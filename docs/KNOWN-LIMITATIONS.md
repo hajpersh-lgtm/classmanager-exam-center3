@@ -77,3 +77,9 @@ deliberate boundaries, not hidden failures.
 - Cloud deployment, database, file storage or a live URL.
 - That every possible UI control has been exercised in a browser; the report lists exactly
   what was driven and what was covered by automation.
+
+## Concurrency
+
+- Two tabs of the same browser are guarded by a revision check: a tab that loaded an older
+  document is refused with `CONFLICT` instead of overwriting the newer one, and reloads the
+  current state. There is still no cross-device or multi-user sync.

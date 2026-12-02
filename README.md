@@ -123,10 +123,11 @@ src/core/                   storage-independent domain layer
   service.js                business rules, authorization, reports, backup orchestration
 src/ui/                     DOM helpers, shell/router, teacher views, student portal
 src/styles/app.css          design tokens and responsive RTL styling
-tests/                      Node test suite (49 tests)
+tests/                      Node test suite (59 tests)
 tools/dev-server.mjs        dependency-free static dev server
 build.mjs                   inlines CSS + modules into the standalone artifact
-docs/                       audit, architecture, test report, limitations, backup notes
+src/styles/fonts/           bundled Vazirmatn variable font + OFL licence
+docs/                       architecture, security, API contracts, migration, responsive, typography, reports
 ```
 
 ## Data and backup
@@ -141,7 +142,11 @@ write. See [docs/BACKUP-COMPATIBILITY.md](docs/BACKUP-COMPATIBILITY.md).
 
 Chromium-based browsers on desktop and Android, Safari on iOS/iPadOS and desktop, and
 Firefox. Layout is RTL, keyboard-navigable, with visible focus states and touch-friendly
-controls. Verified in Chromium at desktop and mobile widths during development.
+controls. Navigation is complete at every width: a grouped sidebar on desktop and tablet, a
+collapsible sidebar on large screens, and on phones a bottom bar plus a drawer that contains
+**every** module. Persian text renders in the bundled Vazirmatn variable font, offline.
+See [docs/RESPONSIVE-DESIGN.md](docs/RESPONSIVE-DESIGN.md) and
+[docs/TYPOGRAPHY.md](docs/TYPOGRAPHY.md).
 
 ## Known limitations
 
@@ -155,7 +160,14 @@ The complete list is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 
 - [Technical audit of v0.7.0](docs/AUDIT.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Security model](docs/SECURITY.md)
+- [API contracts for the future backend](docs/API-CONTRACTS.md)
+- [Data migration to PostgreSQL](docs/MIGRATION.md)
+- [Modernization plan (React/TypeScript, modular monolith)](docs/MODERNIZATION.md)
+- [Responsive design](docs/RESPONSIVE-DESIGN.md)
+- [Typography](docs/TYPOGRAPHY.md)
 - [Backup & migration compatibility](docs/BACKUP-COMPATIBILITY.md)
 - [Test report](docs/TEST-REPORT.md)
+- [Engineering report of this upgrade](docs/UPGRADE-REPORT.md)
 - [Known limitations](docs/KNOWN-LIMITATIONS.md)
 - [Changelog](CHANGELOG.md)

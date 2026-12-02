@@ -692,6 +692,46 @@
     return copy;
   }
 
+  /** A result becomes visible to the student only for practice or graded work. */
+  function submissionReleased(st, submission) {
+    const assignment = submission.assignmentId
+      ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
+      : null;
+    const practice = assignment ? assignment.type === 'practice' : true;
+    return practice || submission.status === 'graded';
+  }
+
+  /**
+   * Student-facing projection of a submission. The stored record keeps the
+   * full snapshot (needed for grading); the student only ever receives their
+   * own answers, without answer keys, correctness or marks before release.
+   */
+  function toStudentSubmission(st, submission) {
+    if (!submission) return null;
+    const released = submissionReleased(st, submission);
+    return {
+      id: submission.id,
+      examTitle: submission.examTitle,
+      status: submission.status,
+      submittedAt: submission.submittedAt,
+      manualPending: !!submission.manualPending,
+      released: released,
+      earned: released ? submission.earned : null,
+      total: released ? submission.total : null,
+      feedback: released ? submission.feedback || '' : '',
+      answers: (submission.answers || []).map((a) => ({
+        questionId: a.questionId,
+        questionText: a.questionText,
+        type: a.type,
+        answer: a.answer,
+        points: a.points,
+        isCorrect: released ? a.isCorrect : null,
+        earned: released ? a.earned : null,
+        feedback: released ? a.feedback || '' : ''
+      }))
+    };
+  }
+
   function previewExam(id) {
     const exam = findIn(getState(), 'exams', id);
     if (!exam) U.fail('NOT_FOUND', 'آزمون پیدا نشد.');
@@ -729,10 +769,11 @@
     const attempts = inWorkspace(st, 'attempts').filter((a) => a.assignmentId === assignment.id);
     const submissions = inWorkspace(st, 'submissions').filter((s) => s.assignmentId === assignment.id);
     const submittedStudents = new Set(submissions.map((s) => s.studentId));
+    const startedStudents = new Set(attempts.map((a) => a.studentId));
     const pending = submissions.filter((s) => s.manualPending).length;
     return {
       studentCount: students.length,
-      started: attempts.length,
+      started: startedStudents.size,
       submitted: submittedStudents.size,
       graded: submissions.length - pending,
       pending: pending,
@@ -981,7 +1022,7 @@
       if (inProgress) {
         if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= now) {
           const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: now });
-          if (closed.submission) return { expired: true, submission: closed.submission };
+          if (closed.submission) return { expired: true, submission: toStudentSubmission(draft, closed.submission) };
           if (assignment.type === 'graded') U.fail('EXPIRED', 'زمان این آزمون به پایان رسیده است.');
         } else {
           return { attempt: safeAttempt(inProgress), resumed: true };
@@ -1042,12 +1083,13 @@
     const remaining = attempt.expiresAt
       ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
       : null;
+    const submission = attempt.submissionId
+      ? inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null
+      : null;
     return {
       attempt: safeAttempt(attempt),
       remainingSeconds: remaining,
-      submission: attempt.submissionId
-        ? U.deepClone(inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null)
-        : null
+      submission: toStudentSubmission(st, submission)
     };
   }
 
@@ -1064,7 +1106,11 @@
       }
       if (attempt.expiresAt && new Date(attempt.expiresAt) <= now) {
         const closed = finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
-        return { expired: true, submission: closed.submission ? U.deepClone(closed.submission) : null, blocked: !!closed.blocked };
+        return {
+          expired: true,
+          submission: toStudentSubmission(draft, closed.submission),
+          blocked: !!closed.blocked
+        };
       }
       const question = (attempt.examSnapshot.questions || []).find((q) => q.id === questionId);
       if (!question) U.fail('NOT_FOUND', 'سؤال پیدا نشد.');
@@ -1085,7 +1131,7 @@
       if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
       if (attempt.status === 'submitted') {
         const existing = draft.submissions.find((s) => s.id === attempt.submissionId);
-        return { submission: U.deepClone(existing || null), duplicate: true };
+        return { submission: toStudentSubmission(draft, existing || null), duplicate: true };
       }
       if (attempt.status === 'expired') U.fail('ATTEMPT_CLOSED', 'این آزمون بسته شده است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
@@ -1093,7 +1139,7 @@
       const auto = !!opts.auto || (attempt.expiresAt && new Date(attempt.expiresAt) <= now);
       const result = finalizeAttempt(draft, attempt, assignment, { auto: !!auto, now: now });
       if (result.blocked) return { blocked: true, submission: null };
-      return { submission: U.deepClone(result.submission), duplicate: false };
+      return { submission: toStudentSubmission(draft, result.submission), duplicate: false };
     }, { reason: 'attempt-submitted' });
   }
 
@@ -1277,17 +1323,30 @@
 
     let participation = null;
     if (f.examId) {
-      const assignmentClassIds = inWorkspace(st, 'assignments')
-        .filter((a) => a.examId === f.examId && !a.deleted)
-        .map((a) => a.classId);
-      const eligible = inWorkspace(st, 'students').filter(
-        (s) => s.status === 'active' && s.classIds.some((id) => assignmentClassIds.includes(id))
+      // Participation is about the exam's active assignments, so it must not
+      // depend on the report's date/student filters. Only active, non-deleted
+      // assignments define the eligible classes; each active student counts once.
+      const examAssignments = inWorkspace(st, 'assignments').filter(
+        (a) => a.examId === f.examId && !a.deleted && (!f.classId || a.classId === f.classId)
       );
-      const submitted = new Set(submissions.map((s) => s.studentId));
+      const activeClassIds = new Set(examAssignments.filter((a) => a.active).map((a) => a.classId));
+      const assignmentIds = new Set(examAssignments.map((a) => a.id));
+      const eligible = U.uniqueBy(
+        inWorkspace(st, 'students').filter(
+          (s) => s.status === 'active' && s.classIds.some((id) => activeClassIds.has(id))
+        ),
+        (s) => s.id
+      );
+      const submitted = new Set(
+        inWorkspace(st, 'submissions')
+          .filter((s) => (s.assignmentId ? assignmentIds.has(s.assignmentId) : s.examId === f.examId))
+          .map((s) => s.studentId)
+      );
+      const submittedCount = eligible.filter((s) => submitted.has(s.id)).length;
       participation = {
         eligible: eligible.length,
-        submitted: eligible.filter((s) => submitted.has(s.id)).length,
-        percent: eligible.length ? U.roundTo((eligible.filter((s) => submitted.has(s.id)).length / eligible.length) * 100, 1) : 0
+        submitted: submittedCount,
+        percent: eligible.length ? U.roundTo((submittedCount / eligible.length) * 100, 1) : 0
       };
     }
 
@@ -1581,6 +1640,7 @@
     addQuestionsToExam,
     previewExam,
     toStudentExam,
+    toStudentSubmission,
     listAssignments,
     assignmentStats,
     createAssignment,

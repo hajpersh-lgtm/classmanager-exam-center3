@@ -151,6 +151,37 @@
       return state;
     }
 
+    /** Revision currently persisted by another tab, or null when unreadable. */
+    function storedRevision() {
+      const parsed = parseStored(adapter.read(key));
+      return parsed.value ? Number(parsed.value.revision) || 0 : null;
+    }
+
+    /**
+     * Another tab wrote the document since this one loaded it. Refusing the
+     * write is the only safe option: continuing would silently discard that
+     * tab's changes. The caller reloads and the user repeats the action.
+     */
+    function assertNoExternalChange(current) {
+      const stored = storedRevision();
+      if (stored != null && stored !== (Number(current.revision) || 0)) {
+        throw new U.AppError(
+          'CONFLICT',
+          'داده‌ها در زبانه یا پنجره دیگری تغییر کرده است. برای جلوگیری از پاک شدن آن تغییرات، این عملیات انجام نشد؛ صفحه به‌روزرسانی می‌شود و می‌توانید دوباره تلاش کنید.'
+        );
+      }
+    }
+
+    /** Re-reads the document written by another tab and notifies listeners. */
+    function reload() {
+      const parsed = parseStored(adapter.read(key));
+      if (!parsed.value) return false;
+      state = M.migrateState(parsed.value).state;
+      ready = true;
+      notify('reload');
+      return true;
+    }
+
     /**
      * Applies `mutator` to a clone, validates the result, persists it and only
      * then swaps it into memory. Returns whatever the mutator returned.
@@ -158,6 +189,7 @@
     function update(mutator, options2) {
       const o = options2 || {};
       const current = getState();
+      assertNoExternalChange(current);
       const draft = U.deepClone(current);
       draft.revision = (Number(draft.revision) || 0) + 1;
       draft.updatedAt = U.nowIso();
@@ -174,8 +206,10 @@
 
     function replace(nextState, options2) {
       const o = options2 || {};
+      const current = getState();
+      assertNoExternalChange(current);
       const draft = M.ensureStateShape(U.deepClone(nextState));
-      draft.revision = (Number(getState().revision) || 0) + 1;
+      draft.revision = (Number(current.revision) || 0) + 1;
       draft.updatedAt = U.nowIso();
       if (o.validate) {
         const errors = o.validate(draft) || [];
@@ -217,9 +251,13 @@
       getState: getState,
       update: update,
       replace: replace,
+      reload: reload,
       subscribe: subscribe,
       exportRaw: exportRaw,
       getDiagnostics: getDiagnostics,
+      getRevision: function () {
+        return Number(getState().revision) || 0;
+      },
       adapter: adapter
     };
   }
