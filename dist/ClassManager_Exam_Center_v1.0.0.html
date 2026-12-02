@@ -52,6 +52,27 @@
   --sidebar-w: 262px;
   --font: "Vazirmatn", Tahoma, "Segoe UI", "Iranian Sans", system-ui, -apple-system, sans-serif;
   --student-grad: linear-gradient(135deg, #4f46e5 0%, #2563eb 45%, #0ea5e9 100%);
+
+  /* Typography scale — Vazirmatn variable font covers 100–900. */
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 22px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --line-tight: 1.45;
+  --line-base: 1.7;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
 }
 
 * { box-sizing: border-box; }
@@ -61,11 +82,13 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font);
-  font-size: 14px;
-  line-height: 1.7;
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
+  line-height: var(--line-base);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-h1, h2, h3, h4 { margin: 0; line-height: 1.45; }
+h1, h2, h3, h4 { margin: 0; line-height: var(--line-tight); font-weight: var(--weight-bold); }
 p { margin: 0; }
 a { color: var(--blue); }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -106,8 +129,8 @@ svg { flex-shrink: 0; }
   box-shadow: 0 8px 20px rgba(79, 124, 255, 0.35);
 }
 .brand b { font-size: 15px; display: block; }
-.brand small { font-size: 10px; color: #a9bce0; display: block; margin-top: 3px; letter-spacing: 0.4px; direction: ltr; text-align: right; }
-.nav-label { font-size: 10px; color: #8fa5cf; padding: 14px 12px 6px; letter-spacing: 0.3px; }
+.brand small { font-size: 11px; color: #a9bce0; display: block; margin-top: 3px; letter-spacing: 0.4px; direction: ltr; text-align: right; }
+.nav-label { font-size: 11px; color: #8fa5cf; padding: 14px 12px 6px; letter-spacing: 0.3px; }
 .nav { display: flex; flex-direction: column; gap: 3px; }
 .nav button {
   border: 0; background: transparent; color: #c7d4ee; text-align: right;
@@ -143,6 +166,55 @@ svg { flex-shrink: 0; }
 }
 .view { padding: 26px 28px 56px; max-width: 1420px; width: 100%; margin: 0 auto; flex: 1; }
 .mobile-nav { display: none; }
+
+/* --------------------------------------- navigation: drawer, collapse, a11y */
+.topbar .menu-btn, .topbar .collapse-btn { display: none; }
+.topbar .icon-btn { width: 40px; height: 40px; }
+.nav-drawer-overlay[hidden] { display: none; }
+.nav-drawer-overlay {
+  position: fixed; inset: 0; z-index: 90; display: flex; justify-content: flex-start;
+  background: rgba(10, 22, 50, 0.45);
+}
+.nav-drawer {
+  width: min(330px, 88vw); height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: linear-gradient(180deg, var(--navy) 0%, #1a2f5c 55%, #1c3868 100%);
+  color: #fff; padding: 16px 14px calc(18px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column;
+  box-shadow: 18px 0 40px rgba(6, 14, 34, 0.35);
+  animation: drawer-in 0.18s ease;
+}
+@keyframes drawer-in {
+  from { transform: translateX(18px); opacity: 0.65; }
+  to { transform: none; opacity: 1; }
+}
+.drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.drawer-brand { padding: 4px 6px 12px; }
+.drawer-close { color: #dbe6ff; background: rgba(255, 255, 255, 0.1); }
+.nav-drawer .nav button { min-height: 44px; font-size: 13.5px; }
+.drawer-foot {
+  margin-top: auto; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex; flex-direction: column; gap: 8px; color: #a9bce0; font-size: 11px;
+}
+.drawer-student {
+  display: flex; align-items: center; gap: 9px; min-height: 44px; border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08);
+  color: #fff; padding: 10px 12px; font-size: 13px;
+}
+body.nav-open { overflow: hidden; }
+
+@media (min-width: 1024px) {
+  .topbar .collapse-btn { display: inline-flex; }
+  .app-shell.nav-collapsed { --sidebar-w: 78px; }
+  .app-shell.nav-collapsed .sidebar { padding: 20px 10px; }
+  .app-shell.nav-collapsed .nav-label,
+  .app-shell.nav-collapsed .brand b,
+  .app-shell.nav-collapsed .brand small,
+  .app-shell.nav-collapsed .side-foot > div,
+  .app-shell.nav-collapsed .mode-chip { display: none; }
+  .app-shell.nav-collapsed .nav button { justify-content: center; padding: 11px 0; }
+  .app-shell.nav-collapsed .nav button span { display: none; }
+  .app-shell.nav-collapsed .brand { justify-content: center; padding-bottom: 14px; }
+}
 
 /* --------------------------------------------------------------- headings */
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -242,14 +314,14 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .badge-violet { background: var(--violet-soft); color: var(--violet); }
 
 /* ------------------------------------------------------------------ table */
-.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .data-table { width: 100%; border-collapse: collapse; min-width: 620px; }
-.data-table th, .data-table td { text-align: right; padding: 11px 12px; border-bottom: 1px solid #eef2f8; font-size: 11.5px; vertical-align: middle; }
+.data-table th, .data-table td { text-align: right; padding: 11px 12px; border-bottom: 1px solid #eef2f8; font-size: var(--text-sm); vertical-align: middle; }
 .data-table th { background: #f8faff; color: var(--muted); font-weight: normal; white-space: nowrap; }
 .data-table tbody tr:hover { background: #fbfcff; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table .row-title { font-weight: bold; font-size: 12px; color: var(--ink); }
-.data-table .sub { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
+.data-table .sub { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 .data-table td.empty-cell { padding: 0; }
 .data-table.compact th, .data-table.compact td { padding: 8px 10px; }
 
@@ -519,22 +591,24 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   .runner-body { grid-template-columns: 1fr; }
   .runner-side { position: static; }
 }
+/* Tablet (768–1023): a real tablet layout — medium sidebar, denser content,
+   two-column cards — instead of a stretched phone. */
+@media (max-width: 1023px) and (min-width: 768px) {
+  .app-shell { --sidebar-w: 214px; }
+  .sidebar { padding: 16px 10px; }
+  .brand { padding-bottom: 16px; }
+  .brand-mark { width: 38px; height: 38px; border-radius: 12px; }
+  .nav button { padding: 10px; font-size: 12.5px; gap: 9px; }
+  .nav-label { padding: 12px 10px 5px; }
+  .view { padding: 22px 18px 44px; }
+  .topbar { padding: 0 18px; }
+  .workspace-chip { max-width: 180px; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 900px) {
-  .sidebar { display: none; }
-  .topbar { padding: 0 16px; height: 62px; }
-  .view { padding: 18px 14px 88px; }
   .grid-2 { grid-template-columns: 1fr; }
   .grid-3 { grid-template-columns: 1fr; }
-  .mobile-nav {
-    display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 60;
-    background: #fff; border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-    justify-content: space-around; box-shadow: 0 -6px 20px rgba(20, 34, 74, 0.06);
-  }
-  .mobile-nav button {
-    border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column;
-    align-items: center; gap: 3px; font-size: 9.5px; padding: 4px 7px; border-radius: 9px; flex: 1;
-  }
-  .mobile-nav button.active { color: var(--blue-strong); background: var(--blue-soft); }
   .page-head h1 { font-size: 19px; }
   .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
   .workspace-chip { display: none; }
@@ -545,6 +619,31 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   .runner-card { padding: 16px; }
   .runner-title b { max-width: 52vw; }
   .runner-top { padding: 10px 12px; }
+}
+
+/* Phone (≤767): drawer holds every module; the bottom bar keeps the four
+   most-used destinations plus «بیشتر». Nothing becomes unreachable. */
+@media (max-width: 767px) {
+  .sidebar { display: none; }
+  .topbar .menu-btn { display: inline-flex; }
+  .topbar { padding: 0 12px; height: 60px; gap: 8px; }
+  .topbar-title { gap: 6px; }
+  .topbar .avatar { display: none; }
+  .view { padding: 16px 12px calc(84px + env(safe-area-inset-bottom)); }
+  .mobile-nav {
+    display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 60;
+    background: #fff; border-top: 1px solid var(--line);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    justify-content: space-around; box-shadow: 0 -6px 20px rgba(20, 34, 74, 0.06);
+  }
+  .mobile-nav button {
+    border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px; font-size: 10.5px;
+    padding: 6px 4px; border-radius: 10px; flex: 1; min-height: 48px; min-width: 44px;
+  }
+  .mobile-nav button.active { color: var(--blue-strong); background: var(--blue-soft); }
+  .mobile-nav .more-btn { color: var(--ink-2); }
+  .btn { min-height: 40px; }
 }
 @media (max-width: 480px) {
   .stats-grid { grid-template-columns: 1fr; }
@@ -776,8 +875,15 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     return list.reduce((acc, item) => acc + (Number(fn ? fn(item) : item) || 0), 0);
   }
 
+  // A cell that starts with = + - @ or a control character is executed as a
+  // formula by Excel/Sheets (CSV formula injection). Text cells are prefixed
+  // with an apostrophe so the value stays readable but is never evaluated.
+  const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
   function csvCell(value) {
-    return '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+    let text = value == null ? '' : String(value);
+    if (typeof value === 'string' && CSV_FORMULA_PREFIX.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
   }
 
   function toCsv(rows) {
@@ -1842,6 +1948,37 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       return state;
     }
 
+    /** Revision currently persisted by another tab, or null when unreadable. */
+    function storedRevision() {
+      const parsed = parseStored(adapter.read(key));
+      return parsed.value ? Number(parsed.value.revision) || 0 : null;
+    }
+
+    /**
+     * Another tab wrote the document since this one loaded it. Refusing the
+     * write is the only safe option: continuing would silently discard that
+     * tab's changes. The caller reloads and the user repeats the action.
+     */
+    function assertNoExternalChange(current) {
+      const stored = storedRevision();
+      if (stored != null && stored !== (Number(current.revision) || 0)) {
+        throw new U.AppError(
+          'CONFLICT',
+          'داده‌ها در زبانه یا پنجره دیگری تغییر کرده است. برای جلوگیری از پاک شدن آن تغییرات، این عملیات انجام نشد؛ صفحه به‌روزرسانی می‌شود و می‌توانید دوباره تلاش کنید.'
+        );
+      }
+    }
+
+    /** Re-reads the document written by another tab and notifies listeners. */
+    function reload() {
+      const parsed = parseStored(adapter.read(key));
+      if (!parsed.value) return false;
+      state = M.migrateState(parsed.value).state;
+      ready = true;
+      notify('reload');
+      return true;
+    }
+
     /**
      * Applies `mutator` to a clone, validates the result, persists it and only
      * then swaps it into memory. Returns whatever the mutator returned.
@@ -1849,6 +1986,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     function update(mutator, options2) {
       const o = options2 || {};
       const current = getState();
+      assertNoExternalChange(current);
       const draft = U.deepClone(current);
       draft.revision = (Number(draft.revision) || 0) + 1;
       draft.updatedAt = U.nowIso();
@@ -1865,8 +2003,10 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
     function replace(nextState, options2) {
       const o = options2 || {};
+      const current = getState();
+      assertNoExternalChange(current);
       const draft = M.ensureStateShape(U.deepClone(nextState));
-      draft.revision = (Number(getState().revision) || 0) + 1;
+      draft.revision = (Number(current.revision) || 0) + 1;
       draft.updatedAt = U.nowIso();
       if (o.validate) {
         const errors = o.validate(draft) || [];
@@ -1908,9 +2048,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       getState: getState,
       update: update,
       replace: replace,
+      reload: reload,
       subscribe: subscribe,
       exportRaw: exportRaw,
       getDiagnostics: getDiagnostics,
+      getRevision: function () {
+        return Number(getState().revision) || 0;
+      },
       adapter: adapter
     };
   }
@@ -3253,6 +3397,46 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     return copy;
   }
 
+  /** A result becomes visible to the student only for practice or graded work. */
+  function submissionReleased(st, submission) {
+    const assignment = submission.assignmentId
+      ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
+      : null;
+    const practice = assignment ? assignment.type === 'practice' : true;
+    return practice || submission.status === 'graded';
+  }
+
+  /**
+   * Student-facing projection of a submission. The stored record keeps the
+   * full snapshot (needed for grading); the student only ever receives their
+   * own answers, without answer keys, correctness or marks before release.
+   */
+  function toStudentSubmission(st, submission) {
+    if (!submission) return null;
+    const released = submissionReleased(st, submission);
+    return {
+      id: submission.id,
+      examTitle: submission.examTitle,
+      status: submission.status,
+      submittedAt: submission.submittedAt,
+      manualPending: !!submission.manualPending,
+      released: released,
+      earned: released ? submission.earned : null,
+      total: released ? submission.total : null,
+      feedback: released ? submission.feedback || '' : '',
+      answers: (submission.answers || []).map((a) => ({
+        questionId: a.questionId,
+        questionText: a.questionText,
+        type: a.type,
+        answer: a.answer,
+        points: a.points,
+        isCorrect: released ? a.isCorrect : null,
+        earned: released ? a.earned : null,
+        feedback: released ? a.feedback || '' : ''
+      }))
+    };
+  }
+
   function previewExam(id) {
     const exam = findIn(getState(), 'exams', id);
     if (!exam) U.fail('NOT_FOUND', 'آزمون پیدا نشد.');
@@ -3290,10 +3474,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const attempts = inWorkspace(st, 'attempts').filter((a) => a.assignmentId === assignment.id);
     const submissions = inWorkspace(st, 'submissions').filter((s) => s.assignmentId === assignment.id);
     const submittedStudents = new Set(submissions.map((s) => s.studentId));
+    const startedStudents = new Set(attempts.map((a) => a.studentId));
     const pending = submissions.filter((s) => s.manualPending).length;
     return {
       studentCount: students.length,
-      started: attempts.length,
+      started: startedStudents.size,
       submitted: submittedStudents.size,
       graded: submissions.length - pending,
       pending: pending,
@@ -3542,7 +3727,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       if (inProgress) {
         if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= now) {
           const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: now });
-          if (closed.submission) return { expired: true, submission: closed.submission };
+          if (closed.submission) return { expired: true, submission: toStudentSubmission(draft, closed.submission) };
           if (assignment.type === 'graded') U.fail('EXPIRED', 'زمان این آزمون به پایان رسیده است.');
         } else {
           return { attempt: safeAttempt(inProgress), resumed: true };
@@ -3603,12 +3788,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const remaining = attempt.expiresAt
       ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
       : null;
+    const submission = attempt.submissionId
+      ? inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null
+      : null;
     return {
       attempt: safeAttempt(attempt),
       remainingSeconds: remaining,
-      submission: attempt.submissionId
-        ? U.deepClone(inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null)
-        : null
+      submission: toStudentSubmission(st, submission)
     };
   }
 
@@ -3625,7 +3811,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       }
       if (attempt.expiresAt && new Date(attempt.expiresAt) <= now) {
         const closed = finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
-        return { expired: true, submission: closed.submission ? U.deepClone(closed.submission) : null, blocked: !!closed.blocked };
+        return {
+          expired: true,
+          submission: toStudentSubmission(draft, closed.submission),
+          blocked: !!closed.blocked
+        };
       }
       const question = (attempt.examSnapshot.questions || []).find((q) => q.id === questionId);
       if (!question) U.fail('NOT_FOUND', 'سؤال پیدا نشد.');
@@ -3646,7 +3836,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
       if (attempt.status === 'submitted') {
         const existing = draft.submissions.find((s) => s.id === attempt.submissionId);
-        return { submission: U.deepClone(existing || null), duplicate: true };
+        return { submission: toStudentSubmission(draft, existing || null), duplicate: true };
       }
       if (attempt.status === 'expired') U.fail('ATTEMPT_CLOSED', 'این آزمون بسته شده است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
@@ -3654,7 +3844,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       const auto = !!opts.auto || (attempt.expiresAt && new Date(attempt.expiresAt) <= now);
       const result = finalizeAttempt(draft, attempt, assignment, { auto: !!auto, now: now });
       if (result.blocked) return { blocked: true, submission: null };
-      return { submission: U.deepClone(result.submission), duplicate: false };
+      return { submission: toStudentSubmission(draft, result.submission), duplicate: false };
     }, { reason: 'attempt-submitted' });
   }
 
@@ -3838,17 +4028,30 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
     let participation = null;
     if (f.examId) {
-      const assignmentClassIds = inWorkspace(st, 'assignments')
-        .filter((a) => a.examId === f.examId && !a.deleted)
-        .map((a) => a.classId);
-      const eligible = inWorkspace(st, 'students').filter(
-        (s) => s.status === 'active' && s.classIds.some((id) => assignmentClassIds.includes(id))
+      // Participation is about the exam's active assignments, so it must not
+      // depend on the report's date/student filters. Only active, non-deleted
+      // assignments define the eligible classes; each active student counts once.
+      const examAssignments = inWorkspace(st, 'assignments').filter(
+        (a) => a.examId === f.examId && !a.deleted && (!f.classId || a.classId === f.classId)
       );
-      const submitted = new Set(submissions.map((s) => s.studentId));
+      const activeClassIds = new Set(examAssignments.filter((a) => a.active).map((a) => a.classId));
+      const assignmentIds = new Set(examAssignments.map((a) => a.id));
+      const eligible = U.uniqueBy(
+        inWorkspace(st, 'students').filter(
+          (s) => s.status === 'active' && s.classIds.some((id) => activeClassIds.has(id))
+        ),
+        (s) => s.id
+      );
+      const submitted = new Set(
+        inWorkspace(st, 'submissions')
+          .filter((s) => (s.assignmentId ? assignmentIds.has(s.assignmentId) : s.examId === f.examId))
+          .map((s) => s.studentId)
+      );
+      const submittedCount = eligible.filter((s) => submitted.has(s.id)).length;
       participation = {
         eligible: eligible.length,
-        submitted: eligible.filter((s) => submitted.has(s.id)).length,
-        percent: eligible.length ? U.roundTo((eligible.filter((s) => submitted.has(s.id)).length / eligible.length) * 100, 1) : 0
+        submitted: submittedCount,
+        percent: eligible.length ? U.roundTo((submittedCount / eligible.length) * 100, 1) : 0
       };
     }
 
@@ -4142,6 +4345,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     addQuestionsToExam,
     previewExam,
     toStudentExam,
+    toStudentSubmission,
     listAssignments,
     assignmentStats,
     createAssignment,
@@ -4234,6 +4438,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     games: '<rect x="3" y="7" width="18" height="11" rx="4"/><path d="M8 10v4M6 12h4"/><circle cx="16" cy="11" r="1"/><circle cx="18" cy="13" r="1"/>',
     student: '<path d="m3 9 9-5 9 5-9 5z"/><path d="M7 12v4c0 1.7 2.2 3 5 3s5-1.3 5-3v-4"/><path d="M21 9v5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    more: '<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>',
+    panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     edit: '<path d="M4 20h4L20 8l-4-4L4 16z"/><path d="m14 6 4 4"/>',
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
@@ -4597,6 +4804,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     { id: 'settings', path: 'settings', title: 'تنظیمات و پشتیبان', icon: 'settings', group: 'سیستم', nav: true }
   ];
 
+  // Most-used destinations in the compact bottom bar. Everything else stays
+  // reachable through «بیشتر» (drawer) — never removed on small screens.
+  const PRIMARY_MOBILE = ['dashboard', 'exams', 'assignments', 'reports'];
+  const COLLAPSE_KEY = 'cmec_nav_collapsed';
+
   const shellState = {
     view: null,
     topbar: null,
@@ -4604,7 +4816,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     mobileNav: null,
     notices: [],
     current: null,
-    params: null
+    params: null,
+    drawer: null,
+    drawerTrigger: null
   };
 
   function routeById(id) {
@@ -4659,7 +4873,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     });
   }
 
-  function buildNav() {
+  function navGroups() {
     const groups = [];
     ROUTES.filter((r) => r.nav).forEach((route) => {
       let group = groups.find((g) => g.name === route.group);
@@ -4669,18 +4883,144 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       }
       group.routes.push(route);
     });
-    const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' });
-    groups.forEach((group) => {
+    return groups;
+  }
+
+  function buildNav(options) {
+    const opts = options || {};
+    const nav = h('nav', { class: 'nav', 'aria-label': opts.label || 'منوی اصلی' });
+    navGroups().forEach((group) => {
       nav.appendChild(h('div', { class: 'nav-label', text: group.name }));
       group.routes.forEach((route) => {
-        const btn = h('button', { type: 'button', dataset: { route: route.id }, onclick: () => navigate(route.path) },
-          D.icon(route.icon, 18),
-          h('span', { text: route.title })
-        );
-        nav.appendChild(btn);
+        nav.appendChild(h('button', {
+          type: 'button',
+          dataset: { route: route.id },
+          onclick: () => {
+            navigate(route.path);
+            if (opts.onSelect) opts.onSelect();
+          }
+        }, D.icon(route.icon, 18), h('span', { text: route.title })));
       });
     });
     return nav;
+  }
+
+  function buildDrawer() {
+    const overlay = h('div', {
+      class: 'nav-drawer-overlay',
+      id: 'nav-drawer',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'همه بخش‌های برنامه',
+      hidden: true
+    });
+    const panel = h('div', { class: 'nav-drawer' });
+    panel.appendChild(h('div', { class: 'drawer-head' },
+      h('div', { class: 'brand drawer-brand' },
+        h('div', { class: 'brand-mark' }, D.icon('student', 22)),
+        h('div', null,
+          h('b', { text: 'ClassManager' }),
+          h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION })
+        )
+      ),
+      D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
+    ));
+    panel.appendChild(buildNav({ label: 'همه بخش‌های برنامه', onSelect: closeDrawer }));
+    panel.appendChild(h('div', { class: 'drawer-foot' },
+      h('button', {
+        type: 'button',
+        class: 'drawer-student',
+        onclick: () => {
+          navigate('student');
+          closeDrawer();
+        }
+      }, D.icon('student', 18), h('span', { text: 'پنل دانش‌آموز' })),
+      h('span', { class: 'mode-chip' }, D.icon('shield', 13), 'حالت مستقل · ذخیره محلی')
+    ));
+    overlay.appendChild(panel);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) closeDrawer();
+    });
+    return overlay;
+  }
+
+  function drawerTriggers() {
+    return Array.prototype.slice.call(document.querySelectorAll('[data-drawer-trigger]'));
+  }
+
+  function isDrawerOpen() {
+    const overlay = document.getElementById('nav-drawer');
+    return !!overlay && !overlay.hidden;
+  }
+
+  function openDrawer(trigger) {
+    const overlay = document.getElementById('nav-drawer');
+    if (!overlay) return;
+    shellState.drawerTrigger = trigger || document.activeElement;
+    overlay.hidden = false;
+    document.body.classList.add('nav-open');
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'true'));
+    const close = overlay.querySelector('.drawer-close');
+    if (close) close.focus();
+  }
+
+  function closeDrawer() {
+    document.body.classList.remove('nav-open');
+    const overlay = document.getElementById('nav-drawer');
+    if (overlay) overlay.hidden = true;
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'false'));
+    if (shellState.drawerTrigger && document.contains(shellState.drawerTrigger)) {
+      try {
+        shellState.drawerTrigger.focus();
+      } catch (err) {
+        /* focus target may be gone after a re-render */
+      }
+    }
+    shellState.drawerTrigger = null;
+  }
+
+  function onKeydown(event) {
+    if (!isDrawerOpen()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const overlay = document.getElementById('nav-drawer');
+    const items = overlay.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function isCollapsed() {
+    try {
+      return root.localStorage.getItem(COLLAPSE_KEY) === '1';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function toggleSidebar() {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+    const next = !shell.classList.contains('nav-collapsed');
+    shell.classList.toggle('nav-collapsed', next);
+    try {
+      root.localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
+    } catch (err) {
+      /* preference is not critical */
+    }
+    const btn = document.querySelector('[data-nav-collapse]');
+    if (btn) btn.setAttribute('aria-pressed', next ? 'true' : 'false');
   }
 
   function buildSidebar() {
@@ -4705,6 +5045,25 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const title = route.id === 'student-run' ? 'اجرای آزمون' : route.title;
     return h('header', { class: 'topbar' },
       h('div', { class: 'topbar-title' },
+        h('button', {
+          class: 'icon-btn menu-btn',
+          type: 'button',
+          'aria-label': 'باز کردن منوی برنامه',
+          'aria-controls': 'nav-drawer',
+          'aria-expanded': 'false',
+          'data-drawer-trigger': 'topbar',
+          onclick: function () {
+            openDrawer(this);
+          }
+        }, D.icon('menu', 20)),
+        h('button', {
+          class: 'icon-btn collapse-btn',
+          type: 'button',
+          'aria-label': 'جمع یا باز کردن نوار کناری',
+          'aria-pressed': isCollapsed() ? 'true' : 'false',
+          'data-nav-collapse': 'true',
+          onclick: toggleSidebar
+        }, D.icon('panel', 19)),
         h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: title }))
       ),
       h('div', { class: 'topbar-actions' },
@@ -4715,16 +5074,25 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     );
   }
 
-  function buildMobileNav(route) {
-    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری موبایل' });
-    ROUTES.filter((r) => r.mobile).forEach((r) => {
-      nav.appendChild(h('button', { type: 'button', dataset: { route: r.id }, onclick: () => navigate(r.path) },
-        D.icon(r.icon, 19), h('span', { text: r.title })
+  function buildMobileNav() {
+    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری سریع' });
+    PRIMARY_MOBILE.forEach((id) => {
+      const route = routeById(id);
+      nav.appendChild(h('button', { type: 'button', dataset: { route: route.id }, onclick: () => navigate(route.path) },
+        D.icon(route.icon, 19), h('span', { text: route.title })
       ));
     });
-    nav.appendChild(h('button', { type: 'button', onclick: () => navigate('student') },
-      D.icon('student', 19), h('span', { text: 'دانش‌آموز' })
-    ));
+    nav.appendChild(h('button', {
+      type: 'button',
+      class: 'more-btn',
+      'aria-label': 'همه بخش‌های برنامه',
+      'aria-controls': 'nav-drawer',
+      'aria-expanded': 'false',
+      'data-drawer-trigger': 'bottom',
+      onclick: function () {
+        openDrawer(this);
+      }
+    }, D.icon('more', 19), h('span', { text: 'بیشتر' })));
     return nav;
   }
 
@@ -4734,6 +5102,14 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       if (el.getAttribute('data-route') === routeId) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     });
+    // A route that only lives in the drawer keeps «بیشتر» marked as current.
+    const more = document.querySelector('.mobile-nav .more-btn');
+    if (more) {
+      const inPrimary = PRIMARY_MOBILE.indexOf(routeId) >= 0;
+      more.classList.toggle('active', !inPrimary);
+      if (inPrimary) more.removeAttribute('aria-current');
+      else more.setAttribute('aria-current', 'page');
+    }
   }
 
   function renderTeacher(route, params) {
@@ -4745,8 +5121,10 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const content = h('div', { id: 'view-content' });
     view.appendChild(content);
     const main = h('div', { class: 'main' }, buildTopbar(route), view);
-    app.appendChild(h('div', { class: 'app-shell' }, buildSidebar(), main));
-    app.appendChild(buildMobileNav(route));
+    app.appendChild(h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, buildSidebar(), main));
+    app.appendChild(buildMobileNav());
+    app.appendChild(buildDrawer());
+    document.body.classList.remove('nav-open');
     shellState.view = content;
     renderView(content, route, params);
     renderNotices();
@@ -4830,11 +5208,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
   function init() {
     root.addEventListener('hashchange', render);
+    document.addEventListener('keydown', onKeydown);
     render();
   }
 
   CM.shell = {
     ROUTES,
+    PRIMARY_MOBILE,
     init,
     render,
     refresh,
@@ -4842,7 +5222,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     navigate,
     addNotice,
     setNotices,
-    parseHash
+    parseHash,
+    openDrawer,
+    closeDrawer
   };
   CM.views = CM.views || {};
   CM.uiState = CM.uiState || {};
@@ -7883,6 +8265,14 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       CM.shell.addNotice(diagnostics.notes.join(' '), 'info');
     }
     CM.diagnostics = diagnostics;
+    // Multi-tab safety: when another tab writes the document, adopt its state
+    // instead of overwriting it on the next edit.
+    root.addEventListener('storage', (event) => {
+      if (!event || event.key !== CM.schema.STORAGE_KEY) return;
+      if (!CM.store.reload()) return;
+      CM.shell.refreshChrome();
+      CM.shell.addNotice('داده‌ها در زبانه دیگری تغییر کرد؛ نمای فعلی با آخرین نسخه به‌روز شد.', 'info');
+    });
   }
 
   CM.app = { boot: boot };

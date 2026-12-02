@@ -20,6 +20,11 @@
     { id: 'settings', path: 'settings', title: 'تنظیمات و پشتیبان', icon: 'settings', group: 'سیستم', nav: true }
   ];
 
+  // Most-used destinations in the compact bottom bar. Everything else stays
+  // reachable through «بیشتر» (drawer) — never removed on small screens.
+  const PRIMARY_MOBILE = ['dashboard', 'exams', 'assignments', 'reports'];
+  const COLLAPSE_KEY = 'cmec_nav_collapsed';
+
   const shellState = {
     view: null,
     topbar: null,
@@ -27,7 +32,9 @@
     mobileNav: null,
     notices: [],
     current: null,
-    params: null
+    params: null,
+    drawer: null,
+    drawerTrigger: null
   };
 
   function routeById(id) {
@@ -82,7 +89,7 @@
     });
   }
 
-  function buildNav() {
+  function navGroups() {
     const groups = [];
     ROUTES.filter((r) => r.nav).forEach((route) => {
       let group = groups.find((g) => g.name === route.group);
@@ -92,18 +99,144 @@
       }
       group.routes.push(route);
     });
-    const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' });
-    groups.forEach((group) => {
+    return groups;
+  }
+
+  function buildNav(options) {
+    const opts = options || {};
+    const nav = h('nav', { class: 'nav', 'aria-label': opts.label || 'منوی اصلی' });
+    navGroups().forEach((group) => {
       nav.appendChild(h('div', { class: 'nav-label', text: group.name }));
       group.routes.forEach((route) => {
-        const btn = h('button', { type: 'button', dataset: { route: route.id }, onclick: () => navigate(route.path) },
-          D.icon(route.icon, 18),
-          h('span', { text: route.title })
-        );
-        nav.appendChild(btn);
+        nav.appendChild(h('button', {
+          type: 'button',
+          dataset: { route: route.id },
+          onclick: () => {
+            navigate(route.path);
+            if (opts.onSelect) opts.onSelect();
+          }
+        }, D.icon(route.icon, 18), h('span', { text: route.title })));
       });
     });
     return nav;
+  }
+
+  function buildDrawer() {
+    const overlay = h('div', {
+      class: 'nav-drawer-overlay',
+      id: 'nav-drawer',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'همه بخش‌های برنامه',
+      hidden: true
+    });
+    const panel = h('div', { class: 'nav-drawer' });
+    panel.appendChild(h('div', { class: 'drawer-head' },
+      h('div', { class: 'brand drawer-brand' },
+        h('div', { class: 'brand-mark' }, D.icon('student', 22)),
+        h('div', null,
+          h('b', { text: 'ClassManager' }),
+          h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION })
+        )
+      ),
+      D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
+    ));
+    panel.appendChild(buildNav({ label: 'همه بخش‌های برنامه', onSelect: closeDrawer }));
+    panel.appendChild(h('div', { class: 'drawer-foot' },
+      h('button', {
+        type: 'button',
+        class: 'drawer-student',
+        onclick: () => {
+          navigate('student');
+          closeDrawer();
+        }
+      }, D.icon('student', 18), h('span', { text: 'پنل دانش‌آموز' })),
+      h('span', { class: 'mode-chip' }, D.icon('shield', 13), 'حالت مستقل · ذخیره محلی')
+    ));
+    overlay.appendChild(panel);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) closeDrawer();
+    });
+    return overlay;
+  }
+
+  function drawerTriggers() {
+    return Array.prototype.slice.call(document.querySelectorAll('[data-drawer-trigger]'));
+  }
+
+  function isDrawerOpen() {
+    const overlay = document.getElementById('nav-drawer');
+    return !!overlay && !overlay.hidden;
+  }
+
+  function openDrawer(trigger) {
+    const overlay = document.getElementById('nav-drawer');
+    if (!overlay) return;
+    shellState.drawerTrigger = trigger || document.activeElement;
+    overlay.hidden = false;
+    document.body.classList.add('nav-open');
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'true'));
+    const close = overlay.querySelector('.drawer-close');
+    if (close) close.focus();
+  }
+
+  function closeDrawer() {
+    document.body.classList.remove('nav-open');
+    const overlay = document.getElementById('nav-drawer');
+    if (overlay) overlay.hidden = true;
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'false'));
+    if (shellState.drawerTrigger && document.contains(shellState.drawerTrigger)) {
+      try {
+        shellState.drawerTrigger.focus();
+      } catch (err) {
+        /* focus target may be gone after a re-render */
+      }
+    }
+    shellState.drawerTrigger = null;
+  }
+
+  function onKeydown(event) {
+    if (!isDrawerOpen()) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const overlay = document.getElementById('nav-drawer');
+    const items = overlay.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function isCollapsed() {
+    try {
+      return root.localStorage.getItem(COLLAPSE_KEY) === '1';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function toggleSidebar() {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+    const next = !shell.classList.contains('nav-collapsed');
+    shell.classList.toggle('nav-collapsed', next);
+    try {
+      root.localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
+    } catch (err) {
+      /* preference is not critical */
+    }
+    const btn = document.querySelector('[data-nav-collapse]');
+    if (btn) btn.setAttribute('aria-pressed', next ? 'true' : 'false');
   }
 
   function buildSidebar() {
@@ -128,6 +261,25 @@
     const title = route.id === 'student-run' ? 'اجرای آزمون' : route.title;
     return h('header', { class: 'topbar' },
       h('div', { class: 'topbar-title' },
+        h('button', {
+          class: 'icon-btn menu-btn',
+          type: 'button',
+          'aria-label': 'باز کردن منوی برنامه',
+          'aria-controls': 'nav-drawer',
+          'aria-expanded': 'false',
+          'data-drawer-trigger': 'topbar',
+          onclick: function () {
+            openDrawer(this);
+          }
+        }, D.icon('menu', 20)),
+        h('button', {
+          class: 'icon-btn collapse-btn',
+          type: 'button',
+          'aria-label': 'جمع یا باز کردن نوار کناری',
+          'aria-pressed': isCollapsed() ? 'true' : 'false',
+          'data-nav-collapse': 'true',
+          onclick: toggleSidebar
+        }, D.icon('panel', 19)),
         h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: title }))
       ),
       h('div', { class: 'topbar-actions' },
@@ -138,16 +290,25 @@
     );
   }
 
-  function buildMobileNav(route) {
-    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری موبایل' });
-    ROUTES.filter((r) => r.mobile).forEach((r) => {
-      nav.appendChild(h('button', { type: 'button', dataset: { route: r.id }, onclick: () => navigate(r.path) },
-        D.icon(r.icon, 19), h('span', { text: r.title })
+  function buildMobileNav() {
+    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری سریع' });
+    PRIMARY_MOBILE.forEach((id) => {
+      const route = routeById(id);
+      nav.appendChild(h('button', { type: 'button', dataset: { route: route.id }, onclick: () => navigate(route.path) },
+        D.icon(route.icon, 19), h('span', { text: route.title })
       ));
     });
-    nav.appendChild(h('button', { type: 'button', onclick: () => navigate('student') },
-      D.icon('student', 19), h('span', { text: 'دانش‌آموز' })
-    ));
+    nav.appendChild(h('button', {
+      type: 'button',
+      class: 'more-btn',
+      'aria-label': 'همه بخش‌های برنامه',
+      'aria-controls': 'nav-drawer',
+      'aria-expanded': 'false',
+      'data-drawer-trigger': 'bottom',
+      onclick: function () {
+        openDrawer(this);
+      }
+    }, D.icon('more', 19), h('span', { text: 'بیشتر' })));
     return nav;
   }
 
@@ -157,6 +318,14 @@
       if (el.getAttribute('data-route') === routeId) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     });
+    // A route that only lives in the drawer keeps «بیشتر» marked as current.
+    const more = document.querySelector('.mobile-nav .more-btn');
+    if (more) {
+      const inPrimary = PRIMARY_MOBILE.indexOf(routeId) >= 0;
+      more.classList.toggle('active', !inPrimary);
+      if (inPrimary) more.removeAttribute('aria-current');
+      else more.setAttribute('aria-current', 'page');
+    }
   }
 
   function renderTeacher(route, params) {
@@ -168,8 +337,10 @@
     const content = h('div', { id: 'view-content' });
     view.appendChild(content);
     const main = h('div', { class: 'main' }, buildTopbar(route), view);
-    app.appendChild(h('div', { class: 'app-shell' }, buildSidebar(), main));
-    app.appendChild(buildMobileNav(route));
+    app.appendChild(h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, buildSidebar(), main));
+    app.appendChild(buildMobileNav());
+    app.appendChild(buildDrawer());
+    document.body.classList.remove('nav-open');
     shellState.view = content;
     renderView(content, route, params);
     renderNotices();
@@ -253,11 +424,13 @@
 
   function init() {
     root.addEventListener('hashchange', render);
+    document.addEventListener('keydown', onKeydown);
     render();
   }
 
   CM.shell = {
     ROUTES,
+    PRIMARY_MOBILE,
     init,
     render,
     refresh,
@@ -265,7 +438,9 @@
     navigate,
     addNotice,
     setNotices,
-    parseHash
+    parseHash,
+    openDrawer,
+    closeDrawer
   };
   CM.views = CM.views || {};
   CM.uiState = CM.uiState || {};

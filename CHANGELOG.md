@@ -3,6 +3,56 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.0.0 (hardening update) — 2026-12-02
+
+Security, data-integrity, responsive-navigation and typography work on top of the 1.0.0
+release. The app version string is unchanged; the standalone artifact is rebuilt (507 KB).
+
+### Security
+
+- Student-safe submission projection (`toStudentSubmission`). `getAttempt`, `submitAttempt`,
+  `saveAttemptAnswer` (expiry) and `startAttempt` (auto-submit) no longer return the stored
+  submission with its answer key and `examSnapshot`; marks, correctness and feedback appear
+  only after release (practice, or graded).
+- CSV formula injection neutralised in every export (`=`, `+`, `-`, `@`, tab, CR prefixed
+  with `'`); numeric cells keep their numeric form.
+- Concurrent tabs: writes carry a revision guard; a stale tab gets `CONFLICT` instead of
+  overwriting, a `storage` listener reloads the document and notifies the user.
+
+### Fixed
+
+- Class participation: eligible students come from active, non-deleted assignments, are
+  de-duplicated, exclude inactive students, and no longer depend on report filters.
+- Assignment statistics count distinct participating students instead of attempts.
+
+### Responsive navigation
+
+- Mobile drawer with **all ten modules** plus the student panel, grouped like the sidebar,
+  with focus trap, `Escape`, focus restore and scroll lock.
+- Bottom bar keeps four primary destinations plus «بیشتر»; it is never the only way in, and
+  «بیشتر» is marked active on drawer-only routes.
+- Dedicated tablet layout (214px sidebar, two-column stats), desktop sidebar collapse to 78px
+  (persisted), phone breakpoint at 767px, 44–48px touch targets, content padding that clears
+  the bottom bar, horizontal table scrolling with momentum.
+
+### Typography
+
+- Vazirmatn variable font (OFL-1.1) bundled locally with its licence and inlined into the
+  standalone build; type-scale and weight tokens in `:root`; readable minimum sizes for table
+  cells, labels and captions.
+
+### Tests and docs
+
+- 10 new tests in `tests/hardening.test.js` (59 total, all passing).
+- New: `docs/SECURITY.md`, `docs/API-CONTRACTS.md`, `docs/MIGRATION.md`,
+  `docs/RESPONSIVE-DESIGN.md`, `docs/TYPOGRAPHY.md`, `docs/MODERNIZATION.md`,
+  `docs/UPGRADE-REPORT.md`; rewritten `docs/ARCHITECTURE.md`, `docs/TEST-REPORT.md`.
+
+### Not changed
+
+- No React/TypeScript/Vite conversion and no backend implementation. The incremental plan and
+  the API contracts are documented; the code is still plain HTML/CSS/JavaScript.
+
 ## 1.0.0 — 2026-12-02
 
 Stable standalone release.

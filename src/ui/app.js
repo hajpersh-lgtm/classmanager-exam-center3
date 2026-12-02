@@ -23,6 +23,14 @@
       CM.shell.addNotice(diagnostics.notes.join(' '), 'info');
     }
     CM.diagnostics = diagnostics;
+    // Multi-tab safety: when another tab writes the document, adopt its state
+    // instead of overwriting it on the next edit.
+    root.addEventListener('storage', (event) => {
+      if (!event || event.key !== CM.schema.STORAGE_KEY) return;
+      if (!CM.store.reload()) return;
+      CM.shell.refreshChrome();
+      CM.shell.addNotice('داده‌ها در زبانه دیگری تغییر کرد؛ نمای فعلی با آخرین نسخه به‌روز شد.', 'info');
+    });
   }
 
   CM.app = { boot: boot };

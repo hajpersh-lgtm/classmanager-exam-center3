@@ -40,7 +40,11 @@ test('an attempt persists answers, resumes after reload and submits exactly once
   assert.equal(resumed.attempt.answers[s.essayQuestionId], 'توضیح کامل');
 
   const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
-  assert.equal(submitted.submission.earned, 2);
+  // A graded exam's mark is not released with the submission response; the
+  // stored record still carries the auto-graded score for the teacher.
+  assert.equal(submitted.submission.earned, null);
+  assert.equal(submitted.submission.released, false);
+  assert.equal(CM.store.getState().submissions[0].earned, 2);
   assert.equal(submitted.submission.manualPending, true);
   assert.equal(submitted.submission.status, 'pending_manual');
 

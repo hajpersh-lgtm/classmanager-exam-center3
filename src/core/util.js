@@ -201,8 +201,15 @@
     return list.reduce((acc, item) => acc + (Number(fn ? fn(item) : item) || 0), 0);
   }
 
+  // A cell that starts with = + - @ or a control character is executed as a
+  // formula by Excel/Sheets (CSV formula injection). Text cells are prefixed
+  // with an apostrophe so the value stays readable but is never evaluated.
+  const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
   function csvCell(value) {
-    return '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+    let text = value == null ? '' : String(value);
+    if (typeof value === 'string' && CSV_FORMULA_PREFIX.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
   }
 
   function toCsv(rows) {
