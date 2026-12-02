@@ -278,7 +278,7 @@
       : base.workspaces;
     state.activeWorkspaceId = U.safeId(raw && raw.activeWorkspaceId) || state.workspaces[0].id;
     if (!state.workspaces.some((w) => w.id === state.activeWorkspaceId)) state.activeWorkspaceId = state.workspaces[0].id;
-    ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games'].forEach((key) => {
+    ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'].forEach((key) => {
       if (!Array.isArray(state[key])) state[key] = [];
     });
     state.revision = Number(raw && raw.revision) || 0;

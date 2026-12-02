@@ -1,9 +1,11 @@
-# ClassManager Exam Center — v1.0.0
+# ClassManager Exam Center — v1.1.0
 
 A complete, standalone Persian (RTL) examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
-runner with autosave/resume, automatic and manual grading, reports, and full JSON
-backup/restore — including migration of the original v0.7.0 data.
+runner with autosave/resume, automatic and manual grading, reports, full JSON
+backup/restore — including migration of the original v0.7.0 data — and CMQ question-package
+import (AI-extracted questions with a validation report, review workspace and teacher
+approval before anything reaches the question bank).
 
 Built with plain HTML, CSS and classic JavaScript modules. No React, no Next.js, no
 TypeScript, no bundler, no runtime dependency, no CDN, no backend and no paid service.
@@ -13,7 +15,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/ClassManager_Exam_Center_v1.0.0.html` in a modern browser. Everything is
+Open `dist/ClassManager_Exam_Center_v1.1.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -61,6 +63,10 @@ node --test tests/*.test.js    # Node 22+, no dependencies
   optional PBKDF2-hashed PIN.
 - Question bank: all five question types, subject/grade/chapter/topic/skill/difficulty/tags,
   filters for every dimension, duplicate detection, and immutable snapshots when added to exams.
+- CMQ import: ZIP package validation (manifest, schema version, every question and asset,
+  duplicate ids, archive hardening), confidence/provenance review states, per-question editing,
+  reordering, deletion, manual additions, individual or bulk approval, and transfer of approved
+  questions into the bank. See `docs/CMQ_STANDARD_SPEC.md` and `docs/PDF_TO_EXAM_WORKFLOW.md`.
 - Exam builder: create, edit, duplicate, delete, archive, publish/unpublish, preview,
   reorder, per-question scores, total-score consistency validation, draft autosave in the
   browser session.
@@ -120,14 +126,17 @@ src/core/                   storage-independent domain layer
   grading.js                auto/manual grading and result calculation
   backup.js                 backup creation, validation, merge
   auth.js                   replaceable auth boundary, PBKDF2 PIN hashing
+  cmq.js                    CMQ package reader, validator, review states
+  cmq-prompt.js             standardized, provider-independent extraction prompt
   service.js                business rules, authorization, reports, backup orchestration
-src/ui/                     DOM helpers, shell/router, teacher views, student portal
+  import-service.js         CMQ import batches, approval, commit into the bank
+src/ui/                     DOM helpers, shell/router, teacher views (incl. teacher-import.js), student portal
 src/styles/app.css          design tokens and responsive RTL styling
-tests/                      Node test suite (59 tests)
+tests/                      Node test suite (96 tests)
 tools/dev-server.mjs        dependency-free static dev server
 build.mjs                   inlines CSS + modules into the standalone artifact
 src/styles/fonts/           bundled Vazirmatn variable font + OFL licence
-docs/                       architecture, security, API contracts, migration, responsive, typography, reports
+docs/                       architecture, security, CMQ standard, PDF workflow, integration spec, migration, responsive, typography, reports
 ```
 
 ## Data and backup
@@ -135,8 +144,8 @@ docs/                       architecture, security, API contracts, migration, re
 State is stored in `localStorage` under `cmec_state_v1`. On first run, the four v0.7.0 keys
 (`cmec_exams_v1`, `cmec_questions_v1`, `cmec_submissions_v1`,
 `cmec_workspace_settings_v1`) are migrated automatically and left untouched. Backups are
-versioned (`format: cmec-backup`, `schemaVersion: 1.0.0`) and fully validated before any
-write. See [docs/BACKUP-COMPATIBILITY.md](docs/BACKUP-COMPATIBILITY.md).
+versioned (`format: cmec-backup`, `schemaVersion` follows the app schema) and fully
+validated before any write. See [docs/BACKUP-COMPATIBILITY.md](docs/BACKUP-COMPATIBILITY.md).
 
 ## Browser support
 

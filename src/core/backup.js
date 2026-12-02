@@ -21,8 +21,76 @@
       assignments: state.assignments.length,
       attempts: state.attempts.length,
       submissions: state.submissions.length,
-      games: state.games.length
+      games: state.games.length,
+      imports: (state.imports || []).length
     };
+  }
+
+  function confidenceValue(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+  }
+
+  const PROVENANCE_VALUES = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'];
+
+  function sanitizeImportQuestions(list) {
+    return (Array.isArray(list) ? list : []).map((raw, index) => {
+      const item = raw && typeof raw === 'object' ? raw : {};
+      const type = S.QUESTION_TYPES[item.type] ? item.type : 'unsupported';
+      const confidence = item.confidence && typeof item.confidence === 'object' ? item.confidence : {};
+      const page = Number(item.page);
+      return {
+        id: U.safeId(item.id) || S.newId('draftq'),
+        cmqId: U.safeText(item.cmqId || '', 80),
+        order: Number.isFinite(Number(item.order)) ? Number(item.order) : index,
+        number: U.safeText(item.number || '', 20),
+        type: type,
+        originalType: U.safeText(item.originalType || 'unknown', 40),
+        text: U.safeText(item.text || '', S.LIMITS.maxQuestionText),
+        options: (Array.isArray(item.options) ? item.options : []).map((o) => U.safeText(o, 400)).filter(Boolean).slice(0, S.LIMITS.maxOptions),
+        correct: type === 'tf' ? item.correct === true : (Number.isInteger(Number(item.correct)) && item.correct != null ? Number(item.correct) : null),
+        acceptedAnswers: (Array.isArray(item.acceptedAnswers) ? item.acceptedAnswers : []).map((a) => U.safeText(a, 300)).filter(Boolean),
+        points: Number(item.points) > 0 ? U.roundTo(Number(item.points), 2) : 1,
+        subject: U.safeText(item.subject || '', 60),
+        topic: U.safeText(item.topic || '', 60),
+        chapter: U.safeText(item.chapter || '', 120),
+        difficulty: S.DIFFICULTIES.indexOf(item.difficulty) >= 0 ? item.difficulty : '',
+        explanation: U.safeText(item.explanation || '', S.LIMITS.maxQuestionText),
+        page: Number.isFinite(page) && page > 0 ? page : null,
+        formulas: (Array.isArray(item.formulas) ? item.formulas : []).map((f) => U.safeText(f, 500)).filter(Boolean).slice(0, 20),
+        assets: (Array.isArray(item.assets) ? item.assets : []).slice(0, 8).map((rawAsset) => {
+          const asset = rawAsset && typeof rawAsset === 'object' ? rawAsset : {};
+          const dataUrl = typeof asset.dataUrl === 'string' && asset.dataUrl.indexOf('data:image/') === 0 ? asset.dataUrl : null;
+          return {
+            path: U.safeText(asset.path || '', 200),
+            mime: /^image\/(png|jpeg|gif|webp)$/.test(String(asset.mime)) ? String(asset.mime) : 'image/png',
+            size: Number(asset.size) || 0,
+            dataUrl: dataUrl,
+            persisted: dataUrl != null
+          };
+        }).filter((asset) => asset.path),
+        provenance: PROVENANCE_VALUES.indexOf(item.provenance) >= 0 ? item.provenance : 'unknown',
+        confidence: {
+          overall: confidenceValue(confidence.overall),
+          text: confidenceValue(confidence.text),
+          options: confidenceValue(confidence.options),
+          answer: confidenceValue(confidence.answer),
+          score: confidenceValue(confidence.score),
+          image: confidenceValue(confidence.image)
+        },
+        extractorWarnings: (Array.isArray(item.extractorWarnings) ? item.extractorWarnings : []).map((w) => U.safeText(w, 300)).filter(Boolean).slice(0, 20),
+        warnings: (Array.isArray(item.warnings) ? item.warnings : []).slice(0, 40).map((w) => ({
+          code: U.safeText((w && w.code) || 'WARNING', 60),
+          message: U.safeText((w && w.message) || '', 400),
+          severity: ['error', 'warn', 'info'].indexOf(w && w.severity) >= 0 ? w.severity : 'warn'
+        })),
+        status: ['high', 'review', 'invalid'].indexOf(item.status) >= 0 ? item.status : 'review',
+        approved: item.approved === true,
+        approvedAt: item.approvedAt || null,
+        edited: item.edited === true,
+        bankQuestionId: U.safeId(item.bankQuestionId) || null
+      };
+    });
   }
 
   function createBackup(state) {
@@ -177,6 +245,25 @@
       status: 'metadata_only',
       createdAt: g.createdAt || U.nowIso()
     }));
+    next.imports = (Array.isArray(next.imports) ? next.imports : []).map((b) => {
+      const batch = b && typeof b === 'object' ? b : {};
+      const questions = sanitizeImportQuestions(batch.questions);
+      return {
+        id: U.safeId(batch.id) || S.newId('imp'),
+        workspaceId: wsId,
+        fileName: U.safeText(batch.fileName || '', 200),
+        byteSize: Number(batch.byteSize) || 0,
+        packageHash: U.safeText(batch.packageHash || '', 80) || null,
+        createdAt: batch.createdAt || U.nowIso(),
+        updatedAt: batch.updatedAt || U.nowIso(),
+        status: batch.status === 'committed' ? 'committed' : 'review',
+        manifest: U.isPlainObject(batch.manifest) ? batch.manifest : null,
+        report: U.isPlainObject(batch.report) ? batch.report : { warnings: [], ignored: [], stats: null },
+        questions: questions,
+        committedAt: batch.committedAt || null,
+        committedCount: questions.filter((q) => q.bankQuestionId).length
+      };
+    });
     return next;
   }
 
@@ -224,7 +311,7 @@
       }
     }
 
-    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games'];
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
     collections.forEach((key) => {
       const list = state[key] || [];
       if (list.length > S.LIMITS.maxRecords) {
@@ -286,7 +373,7 @@
     const wsId = next.activeWorkspaceId;
     const added = {};
     const skipped = {};
-    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games'];
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
     collections.forEach((key) => {
       added[key] = 0;
       skipped[key] = 0;

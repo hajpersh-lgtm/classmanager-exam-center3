@@ -15,7 +15,10 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'grading.js',
   'backup.js',
   'auth.js',
-  'service.js'
+  'cmq.js',
+  'cmq-prompt.js',
+  'service.js',
+  'import-service.js'
 ].forEach((file) => require(path.join(core, file)));
 
 const CM = globalThis.CM;

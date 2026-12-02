@@ -14,6 +14,7 @@
     { id: 'exams', path: 'exams', title: 'آزمون‌ها', icon: 'exam', group: 'آزمون و بانک سؤال', nav: true, mobile: true },
     { id: 'builder', path: 'builder', title: 'آزمون‌ساز', icon: 'builder', group: 'آزمون و بانک سؤال', nav: true },
     { id: 'bank', path: 'bank', title: 'بانک سؤال', icon: 'bank', group: 'آزمون و بانک سؤال', nav: true },
+    { id: 'import', path: 'import', title: 'ورود از CMQ', icon: 'upload', group: 'آزمون و بانک سؤال', nav: true },
     { id: 'assignments', path: 'assignments', title: 'تخصیص آزمون', icon: 'assignment', group: 'اجرا و سنجش', nav: true, mobile: true },
     { id: 'reports', path: 'reports', title: 'نتایج و تصحیح', icon: 'reports', group: 'اجرا و سنجش', nav: true, mobile: true },
     { id: 'games', path: 'games', title: 'بازی‌های آموزشی', icon: 'games', group: 'سیستم', nav: true },

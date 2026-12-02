@@ -1,0 +1,759 @@
+/*
+ * CMQ import workspace: upload a package, read the validation report, then
+ * review, edit, reorder, delete, add and approve questions before anything is
+ * copied into the question bank.
+ */
+(function (root) {
+  'use strict';
+  const CM = root.CM;
+  const D = CM.dom;
+  const U = CM.util;
+  const S = CM.schema;
+  const Q = CM.CMQ;
+  const I = CM.ImportService;
+  const h = D.h;
+
+  const STATUS = {
+    high: { label: 'استخراج مطمئن', tone: 'green', icon: 'check' },
+    review: { label: 'نیازمند بازبینی', tone: 'orange', icon: 'eye' },
+    invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
+  };
+
+  const filterState = {};
+
+  function pct(value) {
+    return value == null ? '—' : U.faNum(Math.round(value * 100)) + '٪';
+  }
+
+  function statusChip(status) {
+    const meta = STATUS[status] || STATUS.review;
+    return h('span', { class: 'cmq-status cmq-status-' + status },
+      D.icon(meta.icon, 14),
+      h('b', { text: meta.label })
+    );
+  }
+
+  function optionLines(value) {
+    return String(value || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function issueList(items, tone) {
+    const list = h('ul', { class: 'cmq-issue-list' + (tone ? ' is-' + tone : '') });
+    (items || []).forEach((item) => {
+      const text = typeof item === 'string' ? item : (item && item.message) || '';
+      if (!text) return;
+      list.appendChild(h('li', { text: text }));
+    });
+    return list;
+  }
+
+  function renderReport(result) {
+    const wrap = h('div', { class: 'cmq-report' });
+    if (result.errors && result.errors.length) {
+      wrap.appendChild(h('div', { class: 'notice notice-error' },
+        D.icon('x', 17),
+        h('div', null, h('b', { text: 'بسته پذیرفته نشد (' + U.faNum(result.errors.length) + ' خطا)' }))
+      ));
+      wrap.appendChild(issueList(result.errors, 'error'));
+    }
+    if (result.warnings && result.warnings.length) {
+      wrap.appendChild(h('details', { class: 'cmq-details', open: result.ok ? true : false },
+        h('summary', { text: 'هشدارهای بسته (' + U.faNum(result.warnings.length) + ')' }),
+        issueList(result.warnings, 'warn')
+      ));
+    }
+    if (result.ok && result.stats) {
+      const stats = result.stats;
+      wrap.appendChild(h('div', { class: 'chip-row', style: { marginTop: '10px' } },
+        D.badge(U.faNum(stats.questionCount) + ' سؤال', 'violet'),
+        D.badge(U.faNum(stats.byStatus.high || 0) + ' مطمئن', 'green'),
+        D.badge(U.faNum(stats.byStatus.review || 0) + ' نیازمند بازبینی', 'orange'),
+        D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red'),
+        D.badge(U.faNum(stats.assetCount || 0) + ' تصویر', 'gray')
+      ));
+    }
+    if (result.ignored && result.ignored.length) {
+      wrap.appendChild(h('p', { class: 'tiny muted', text: 'فایل‌های نادیده‌گرفته‌شده: ' + result.ignored.slice(0, 6).join('، ') }));
+    }
+    return wrap;
+  }
+
+  function copyPrompt() {
+    const text = CM.CMQ_PROMPT.text;
+    const done = () => D.toast('پرامپت کپی شد؛ آن را در گفت‌وگو با هوش مصنوعی جای‌گذاری کنید.', 'ok');
+    const fallback = () => {
+      const area = D.textarea({ value: text, rows: 12 });
+      area.style.position = 'fixed';
+      area.style.top = '-1000px';
+      document.body.appendChild(area);
+      area.select();
+      try {
+        document.execCommand('copy');
+        done();
+      } catch (err) {
+        D.toast('کپی خودکار ممکن نشد؛ متن پرامپت را دستی انتخاب و کپی کنید.', 'error');
+      }
+      area.remove();
+    };
+    if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+      root.navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function renderPromptCard() {
+    const card = h('section', { class: 'card cmq-card-panel' },
+      h('div', { class: 'cmq-panel-head' },
+        h('div', null,
+          h('h3', { text: 'پرامپت استاندارد استخراج (روش دستی)' }),
+          h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی (ChatGPT، Claude، Gemini و…) استفاده کنید. خروجی آن یک بسته CMQ قابل بارگذاری است.' })
+        ),
+        h('div', { class: 'inline' },
+          D.button('کپی پرامپت', { small: true, icon: 'copy', onclick: copyPrompt }),
+          D.button('دانلود پرامپت', {
+            variant: 'secondary',
+            small: true,
+            icon: 'download',
+            onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
+          })
+        )
+      ),
+      h('details', { class: 'cmq-details' },
+        h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + U.faNum(CM.CMQ_PROMPT.version) + ')' }),
+        h('pre', { class: 'cmq-prompt', text: CM.CMQ_PROMPT.text })
+      )
+    );
+    return card;
+  }
+
+  function renderUploadCard() {
+    const fileInput = D.input({ type: 'file', accept: '.zip,application/zip', class: 'cmq-file-input' });
+    const host = h('div', { class: 'cmq-upload-report' });
+    const drop = h('div', { class: 'cmq-drop' },
+      h('div', { class: 'cmq-drop-icon' }, D.icon('upload', 26)),
+      h('b', { text: 'بسته CMQ را انتخاب کنید یا اینجا رها کنید' }),
+      h('p', { class: 'muted', text: 'فایل ZIP شامل manifest.json، questions.json و پوشه assets. حداکثر ۲۰ مگابایت.' }),
+      D.button('انتخاب فایل ZIP', { icon: 'upload', onclick: () => fileInput.click() }),
+      fileInput
+    );
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0];
+      handleFile(file, host);
+    });
+    ['dragenter', 'dragover'].forEach((type) => {
+      drop.addEventListener(type, (event) => {
+        event.preventDefault();
+        drop.classList.add('is-over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((type) => {
+      drop.addEventListener(type, (event) => {
+        event.preventDefault();
+        drop.classList.remove('is-over');
+      });
+    });
+    drop.addEventListener('drop', (event) => {
+      const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
+      handleFile(file, host);
+    });
+    return h('section', { class: 'card cmq-card-panel' },
+      h('div', { class: 'cmq-panel-head' },
+        h('div', null,
+          h('h3', { text: 'بارگذاری بسته CMQ' }),
+          h('p', { class: 'muted', text: 'اعتبارسنجی کامل در همین مرورگر انجام می‌شود؛ این بررسی امنیتی سمت سرور نیست و هیچ سؤالی خودکار منتشر نمی‌شود.' })
+        )
+      ),
+      drop,
+      host
+    );
+  }
+
+  async function handleFile(file, host) {
+    host.textContent = '';
+    if (!file) return;
+    const name = String(file.name || '');
+    if (!/\.zip$/i.test(name)) {
+      host.appendChild(D.notice('فقط بسته ZIP با پسوند ‎.zip‎ پذیرفته می‌شود.', 'error'));
+      return;
+    }
+    const busy = D.notice('در حال بررسی ساختار و اعتبار بسته…', 'info');
+    host.appendChild(busy);
+    try {
+      const bytes = await D.readFileBuffer(file);
+      const result = await Q.validatePackage(bytes, { thresholds: I.getSettings() });
+      host.textContent = '';
+      host.appendChild(renderReport(result));
+      if (!result.ok) {
+        D.toast('بسته معتبر نیست؛ گزارش خطاها را ببینید.', 'error');
+        return;
+      }
+      const batch = I.createBatch(result, { fileName: name, size: file.size });
+      D.toast('بسته تأیید شد؛ ' + U.faNum(batch.questions.length) + ' سؤال برای بازبینی آماده است.', 'ok');
+      CM.shell.navigate('import/' + batch.id);
+    } catch (err) {
+      host.textContent = '';
+      host.appendChild(D.notice('بررسی بسته انجام نشد: ' + (err && err.message ? err.message : 'خطای نامشخص'), 'error'));
+    }
+  }
+
+  function batchRow(batch) {
+    const counts = batch.counts;
+    const statusLabel = batch.status === 'committed' ? 'منتقل‌شده به بانک' : 'در حال بازبینی';
+    return h('div', { class: 'cmq-batch-row' },
+      h('div', { class: 'cmq-batch-main' },
+        h('b', { text: batch.fileName }),
+        h('div', { class: 'tiny muted', text: 'ثبت: ' + U.formatDateTime(batch.createdAt) + ' · ' + statusLabel }),
+        h('div', { class: 'chip-row' },
+          D.badge(U.faNum(counts.total) + ' سؤال', 'gray'),
+          D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
+          counts.invalid ? D.badge(U.faNum(counts.invalid) + ' ناقص', 'red') : null,
+          counts.review ? D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange') : null
+        )
+      ),
+      D.button(batch.status === 'committed' ? 'مشاهده' : 'ادامه بازبینی', {
+        small: true,
+        variant: 'secondary',
+        icon: 'arrowLeft',
+        onclick: () => CM.shell.navigate('import/' + batch.id)
+      })
+    );
+  }
+
+  function renderHome(container) {
+    container.appendChild(D.pageHead(
+      'ورود سؤال از بسته CMQ',
+      'سؤال‌های استخراج‌شده توسط هوش مصنوعی را بازبینی کنید؛ هیچ سؤالی بدون تأیید شما به بانک سؤال نمی‌رود.',
+      [D.button('بانک سؤال', { variant: 'secondary', icon: 'bank', onclick: () => CM.shell.navigate('bank') })]
+    ));
+    container.appendChild(renderUploadCard());
+    container.appendChild(renderPromptCard());
+
+    const batches = I.listBatches();
+    const listCard = h('section', { class: 'card cmq-card-panel' },
+      h('div', { class: 'cmq-panel-head' }, h('h3', { text: 'بسته‌های واردشده' }))
+    );
+    if (!batches.length) {
+      listCard.appendChild(D.emptyState('هنوز بسته‌ای وارد نکرده‌اید', 'پس از بارگذاری یک بسته CMQ، سؤال‌ها اینجا برای بازبینی فهرست می‌شوند.'));
+    } else {
+      batches.forEach((batch) => listCard.appendChild(batchRow(batch)));
+    }
+    container.appendChild(listCard);
+
+    container.appendChild(h('section', { class: 'card cmq-card-panel cmq-help' },
+      h('h3', { text: 'دو روش ورود سؤال' }),
+      h('p', { text: 'روش ۱ (فعال): استخراج با هوش مصنوعی به‌صورت دستی، تحویل بسته CMQ، بازبینی و تأیید معلم.' }),
+      h('p', { text: 'روش ۲ (آینده): بارگذاری مستقیم PDF و استخراج خودکار در سرور. این روش هنوز پیاده‌سازی نشده و در این نسخه هیچ استخراج خودکاری انجام نمی‌شود؛ معماری آن در مستندات مشخص شده است.' })
+    ));
+  }
+
+  function confidencePanel(q) {
+    const c = q.confidence || {};
+    const rows = [
+      ['متن سؤال', c.text],
+      ['گزینه‌ها', c.options],
+      ['پاسخ صحیح', c.answer],
+      ['بارم', c.score],
+      ['تفسیر تصویر', c.image]
+    ].filter((row) => row[1] != null);
+    const wrap = h('div', { class: 'cmq-confidence' },
+      h('div', { class: 'cmq-confidence-head' },
+        h('span', { text: 'اطمینان استخراج' }),
+        h('b', { text: pct(c.overall) })
+      )
+    );
+    if (rows.length) {
+      const list = h('div', { class: 'cmq-confidence-rows' });
+      rows.forEach((row) => {
+        list.appendChild(h('div', { class: 'cmq-confidence-row' },
+          h('span', { text: row[0] }),
+          h('span', { class: 'cmq-bar' }, h('i', { style: { width: Math.round(row[1] * 100) + '%' } })),
+          h('em', { text: pct(row[1]) })
+        ));
+      });
+      wrap.appendChild(list);
+    }
+    return wrap;
+  }
+
+  function sourcePanel(q) {
+    const panel = h('aside', { class: 'cmq-source' });
+    panel.appendChild(h('div', { class: 'cmq-source-head' },
+      h('b', { text: 'منبع و اطمینان' }),
+      q.page ? D.badge('صفحه ' + U.faNum(q.page) + ' PDF', 'gray') : D.badge('صفحه نامشخص', 'gray')
+    ));
+    panel.appendChild(h('div', { class: 'cmq-source-line' },
+      h('span', { class: 'muted', text: 'منشأ پاسخ: ' }),
+      D.badge(Q.PROVENANCE_LABELS[q.provenance] || Q.PROVENANCE_LABELS.unknown,
+        q.provenance === 'explicit' ? 'green' : q.provenance === 'teacher_confirmed' ? 'violet' : q.provenance === 'inferred' ? 'orange' : 'gray')
+    ));
+    if (q.originalType && q.originalType !== 'manual') {
+      panel.appendChild(h('div', { class: 'cmq-source-line' },
+        h('span', { class: 'muted', text: 'نوع در بسته: ' }),
+        h('span', { text: Q.CMQ_TYPES[q.originalType] || q.originalType })
+      ));
+    }
+    panel.appendChild(confidencePanel(q));
+
+    const gallery = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
+    if (gallery) {
+      panel.appendChild(h('div', { class: 'cmq-source-block' }, h('b', { text: 'تصویرهای سؤال' }), gallery));
+    } else if ((q.assets || []).length) {
+      panel.appendChild(h('div', { class: 'cmq-source-block' },
+        h('b', { text: 'تصویرهای پیوست‌شده' }),
+        h('p', { class: 'tiny muted', text: (q.assets || []).map((a) => a.path).join('، ') })
+      ));
+    }
+    if ((q.formulas || []).length) {
+      const box = h('div', { class: 'cmq-source-block' }, h('b', { text: 'فرمول‌ها (LaTeX)' }));
+      q.formulas.forEach((formula) => box.appendChild(h('code', { class: 'cmq-formula', dir: 'ltr', text: formula })));
+      panel.appendChild(box);
+    }
+    const warnings = (q.warnings || []).concat((q.extractorWarnings || []).map((message) => ({ message: message, severity: 'warn' })));
+    if (warnings.length) {
+      panel.appendChild(h('div', { class: 'cmq-source-block' },
+        h('b', { text: 'هشدارها و ابهام‌ها (' + U.faNum(warnings.length) + ')' }),
+        issueList(warnings)
+      ));
+    }
+    return panel;
+  }
+
+  function questionCard(batch, q, index, total) {
+    const locked = batch.status === 'committed';
+    const card = h('article', { class: 'cmq-q cmq-q-' + q.status });
+
+    const header = h('div', { class: 'cmq-q-head' },
+      h('div', { class: 'cmq-q-title' },
+        h('span', { class: 'cmq-q-index', text: U.faNum(index + 1) }),
+        h('div', null,
+          h('b', { text: q.number ? 'سؤال شماره ' + q.number : 'سؤال ' + U.faNum(index + 1) }),
+          h('div', { class: 'tiny muted', text: 'شناسه بسته: ' + q.cmqId + ' · ' + (S.QUESTION_TYPES[q.type] ? S.QUESTION_TYPES[q.type].label : 'نوع نامشخص') })
+        )
+      ),
+      h('div', { class: 'cmq-q-badges' },
+        statusChip(q.status),
+        q.approved ? D.badge('تأییدشده', 'green') : null,
+        q.bankQuestionId ? D.badge('در بانک سؤال', 'violet') : null
+      ),
+      h('div', { class: 'cmq-q-tools' },
+        D.iconButton('up', 'انتقال به بالا', () => move(batch, q, -1, index === 0, locked), 'cmq-move'),
+        D.iconButton('down', 'انتقال به پایین', () => move(batch, q, 1, index === total - 1, locked), 'cmq-move'),
+        D.iconButton('trash', 'حذف سؤال', () => removeQuestion(batch, q, locked), 'danger')
+      )
+    );
+    card.appendChild(header);
+
+    const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
+    const typeSelect = D.select(
+      Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
+      q.type === 'unsupported' ? 'mcq' : q.type
+    );
+    const points = D.input({ type: 'number', min: '0.25', step: '0.25', dir: 'ltr', value: String(q.points || 1) });
+    const subject = D.input({ value: q.subject || '', placeholder: 'درس' });
+    const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
+    const difficulty = D.select(
+      [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((d) => ({ value: d, label: d }))),
+      q.difficulty || ''
+    );
+    const explanation = D.textarea({ rows: 2, value: q.explanation || '', placeholder: 'توضیح یا معیار تصحیح (اختیاری)' });
+
+    const options = D.textarea({ rows: Math.max(2, (q.options || []).length), value: (q.options || []).join('\n'), placeholder: 'هر گزینه در یک خط' });
+    const correct = D.select([], '', {});
+    const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
+    const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
+      q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+
+    function syncCorrectOptions() {
+      const previous = correct.value;
+      const lines = optionLines(options.value);
+      correct.textContent = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '— انتخاب نشده —';
+      correct.appendChild(blank);
+      lines.forEach((line, i) => {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = U.faNum(i + 1) + '. ' + line;
+        correct.appendChild(option);
+      });
+      if (previous !== '' && Number(previous) < lines.length) correct.value = previous;
+      else if (q.correct != null && Number(q.correct) < lines.length) correct.value = String(q.correct);
+      else correct.value = '';
+    }
+    options.addEventListener('input', syncCorrectOptions);
+    syncCorrectOptions();
+
+    const optionsBlock = h('div', { class: 'cmq-field-block' },
+      D.field('گزینه‌ها', options, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
+      D.field('گزینه صحیح', correct)
+    );
+    const acceptedBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ‌های پذیرفته‌شده', accepted));
+    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+
+    function syncTypeBlocks() {
+      const type = typeSelect.value;
+      optionsBlock.hidden = type !== 'mcq';
+      acceptedBlock.hidden = type !== 'short' && type !== 'fill';
+      tfBlock.hidden = type !== 'tf';
+    }
+    typeSelect.addEventListener('change', syncTypeBlocks);
+    syncTypeBlocks();
+
+    const fields = h('div', { class: 'cmq-fields' },
+      D.field('متن سؤال', text),
+      h('div', { class: 'cmq-field-row' },
+        D.field('نوع سؤال', typeSelect),
+        D.field('بارم', points),
+        D.field('سطح دشواری', difficulty)
+      ),
+      optionsBlock,
+      acceptedBlock,
+      tfBlock,
+      h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
+      D.field('توضیح / معیار تصحیح', explanation)
+    );
+    if (q.type === 'unsupported') {
+      fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
+    }
+
+    const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
+    card.appendChild(body);
+
+    const saveBtn = D.button('ذخیره تغییرات', {
+      small: true,
+      icon: 'check',
+      disabled: locked,
+      onclick: () => {
+        const type = typeSelect.value;
+        const patch = {
+          text: text.value,
+          type: type,
+          points: Number(points.value),
+          subject: subject.value,
+          topic: topic.value,
+          difficulty: difficulty.value,
+          explanation: explanation.value
+        };
+        if (type === 'mcq') {
+          patch.options = optionLines(options.value);
+          patch.correct = correct.value === '' ? null : Number(correct.value);
+        } else if (type === 'tf') {
+          patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        } else if (type === 'short' || type === 'fill') {
+          patch.acceptedAnswers = optionLines(accepted.value);
+        } else if (type === 'essay') {
+          patch.options = [];
+          patch.correct = null;
+          patch.acceptedAnswers = [];
+        }
+        try {
+          I.updateDraftQuestion(batch.id, q.id, patch);
+          D.toast('تغییرات سؤال ذخیره شد.', 'ok');
+          CM.shell.refresh();
+        } catch (err) {
+          D.toast(err.message || 'ذخیره تغییرات انجام نشد.', 'error');
+        }
+      }
+    });
+
+    const approveBtn = q.approved
+      ? D.button('لغو تأیید', { variant: 'secondary', small: true, disabled: locked, onclick: () => setApproved(batch, q, false, locked) })
+      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid', onclick: () => setApproved(batch, q, true, locked) });
+
+    const footer = h('div', { class: 'cmq-q-foot' },
+      saveBtn,
+      approveBtn,
+      h('span', { class: 'tiny muted', text: q.status === 'invalid' ? 'تا رفع خطاها تأیید ممکن نیست.' : q.approved ? 'این سؤال برای انتقال به بانک آماده است.' : 'پس از بازبینی، تأیید کنید.' })
+    );
+    card.appendChild(footer);
+    return card;
+  }
+
+  function move(batch, q, delta, blocked, locked) {
+    if (blocked || locked) return;
+    try {
+      I.moveDraftQuestion(batch.id, q.id, delta);
+      CM.shell.refresh();
+    } catch (err) {
+      D.toast(err.message || 'جابه‌جایی انجام نشد.', 'error');
+    }
+  }
+
+  async function removeQuestion(batch, q, locked) {
+    if (locked) return;
+    const ok = await D.confirmDialog({
+      title: 'حذف سؤال از بسته',
+      message: 'سؤال «' + (q.text || '').slice(0, 60) + '…» از فهرست بازبینی حذف شود؟',
+      detail: 'این کار فقط روی بسته ورودی اثر دارد و بانک سؤال را تغییر نمی‌دهد.',
+      confirmText: 'حذف',
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      I.deleteDraftQuestion(batch.id, q.id);
+      D.toast('سؤال حذف شد.', 'ok');
+      CM.shell.refresh();
+    } catch (err) {
+      D.toast(err.message || 'حذف انجام نشد.', 'error');
+    }
+  }
+
+  function setApproved(batch, q, approved, locked) {
+    if (locked) return;
+    try {
+      I.setApproval(batch.id, q.id, approved);
+      CM.shell.refresh();
+    } catch (err) {
+      D.toast(err.message || 'تغییر وضعیت تأیید انجام نشد.', 'error');
+    }
+  }
+
+  function openAddQuestion(batch) {
+    const text = D.textarea({ rows: 3, placeholder: 'متن سؤال…' });
+    const type = D.select(Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })), 'mcq');
+    const points = D.input({ type: 'number', min: '0.25', step: '0.25', dir: 'ltr', value: '1' });
+    const options = D.textarea({ rows: 4, placeholder: 'هر گزینه در یک خط' });
+    const correct = D.input({ type: 'number', min: '0', dir: 'ltr', value: '0', placeholder: 'شماره گزینه صحیح (از ۰)' });
+    const accepted = D.textarea({ rows: 2, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
+    const tfCorrect = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], 'true');
+    const mcqBlock = h('div', null, D.field('گزینه‌ها', options), D.field('شماره گزینه صحیح', correct));
+    const shortBlock = h('div', null, D.field('پاسخ‌های پذیرفته‌شده', accepted));
+    const tfBlock = h('div', null, D.field('پاسخ درست/نادرست', tfCorrect));
+    function sync() {
+      mcqBlock.hidden = type.value !== 'mcq';
+      shortBlock.hidden = type.value !== 'short' && type.value !== 'fill';
+      tfBlock.hidden = type.value !== 'tf';
+    }
+    type.addEventListener('change', sync);
+    sync();
+
+    const m = D.modal({
+      title: 'افزودن سؤال دستی به این بسته',
+      subtitle: 'سؤال دستی هم مثل سؤال‌های استخراج‌شده باید تأیید شود.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('افزودن', {
+          icon: 'plus',
+          onclick: () => {
+            try {
+              I.addDraftQuestion(batch.id, {
+                text: text.value,
+                type: type.value,
+                points: Number(points.value),
+                options: optionLines(options.value),
+                correct: type.value === 'tf' ? tfCorrect.value === 'true' : Number(correct.value),
+                acceptedAnswers: optionLines(accepted.value)
+              });
+              m.close();
+              D.toast('سؤال به فهرست بازبینی اضافه شد.', 'ok');
+              CM.shell.refresh();
+            } catch (err) {
+              D.toast(err.message || 'افزودن سؤال انجام نشد.', 'error');
+            }
+          }
+        })
+      ]
+    });
+    D.append(m.body, [
+      D.field('متن سؤال', text),
+      h('div', { class: 'cmq-field-row' }, D.field('نوع سؤال', type), D.field('بارم', points)),
+      mcqBlock,
+      shortBlock,
+      tfBlock
+    ]);
+  }
+
+  function openThresholds(batch) {
+    const settings = I.getSettings();
+    const high = D.input({ type: 'number', min: '0.05', max: '1', step: '0.05', dir: 'ltr', value: String(settings.high) });
+    const review = D.input({ type: 'number', min: '0.01', max: '0.99', step: '0.05', dir: 'ltr', value: String(settings.review) });
+    const m = D.modal({
+      title: 'آستانه‌های اطمینان',
+      subtitle: 'وضعیت «استخراج مطمئن» تنها وقتی تعیین می‌شود که همه شاخص‌های اطمینان از آستانه بالا بیشتر باشند و پاسخ در منبع صریح باشد.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('ذخیره و بازمحاسبه', {
+          onclick: () => {
+            try {
+              I.saveSettings({ high: Number(high.value), review: Number(review.value) });
+              I.revalidateBatch(batch.id);
+              m.close();
+              D.toast('آستانه‌ها ذخیره و وضعیت سؤال‌ها بازمحاسبه شد.', 'ok');
+              CM.shell.refresh();
+            } catch (err) {
+              D.toast(err.message || 'ذخیره آستانه‌ها انجام نشد.', 'error');
+            }
+          }
+        })
+      ]
+    });
+    D.append(m.body, [
+      h('div', { class: 'cmq-field-row' }, D.field('آستانه اطمینان بالا', high), D.field('آستانه بازبینی', review)),
+      h('p', { class: 'tiny muted', text: 'مقادیر بین ۰ و ۱ هستند؛ آستانه بالا باید بزرگ‌تر از آستانه بازبینی باشد. این تنظیمات در فضای کاری ذخیره می‌شوند.' })
+    ]);
+  }
+
+  function renderReview(container, batch) {
+    const counts = I.summarizeBatch(batch);
+    const locked = batch.status === 'committed';
+
+    container.appendChild(D.pageHead(
+      'بازبینی بسته: ' + batch.fileName,
+      (batch.manifest && batch.manifest.source && batch.manifest.source.fileName ? 'سند منبع: ' + batch.manifest.source.fileName + ' · ' : '') +
+        'سؤال‌ها فقط پس از تأیید شما به بانک سؤال منتقل می‌شوند.',
+      [
+        D.button('بازگشت', { variant: 'ghost', icon: 'arrowRight', onclick: () => CM.shell.navigate('import') })
+      ]
+    ));
+
+    const summary = h('div', { class: 'chip-row', style: { marginBottom: '14px' } },
+      D.badge(U.faNum(counts.total) + ' سؤال', 'gray'),
+      D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
+      D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
+      D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
+      D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
+      D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray')
+    );
+    container.appendChild(summary);
+
+    const actions = h('div', { class: 'cmq-actions' },
+      D.button('تأیید همه سؤال‌های مطمئن', {
+        variant: 'secondary',
+        small: true,
+        icon: 'check',
+        disabled: locked || counts.high <= counts.approved,
+        onclick: () => {
+          try {
+            const result = I.approveHighConfidence(batch.id);
+            D.toast(U.faNum(result.approved) + ' سؤال مطمئن تأیید شد.', 'ok');
+            CM.shell.refresh();
+          } catch (err) {
+            D.toast(err.message || 'تأیید گروهی انجام نشد.', 'error');
+          }
+        }
+      }),
+      D.button('افزودن سؤال دستی', { variant: 'secondary', small: true, icon: 'plus', disabled: locked, onclick: () => openAddQuestion(batch) }),
+      D.button('آستانه‌های اطمینان', { variant: 'ghost', small: true, icon: 'filter', disabled: locked, onclick: () => openThresholds(batch) }),
+      D.button('انتقال تأییدشده‌ها به بانک سؤال', {
+        small: true,
+        icon: 'download',
+        disabled: locked || counts.approved === 0,
+        onclick: async () => {
+          const ok = await D.confirmDialog({
+            title: 'انتقال به بانک سؤال',
+            message: U.faNum(counts.approved) + ' سؤال تأییدشده به بانک سؤال اضافه می‌شود.',
+            detail: 'آزمون‌های منتشرشده و پاسخ‌برگ‌های قبلی تغییری نمی‌کنند؛ بانک سؤال مستقل از آزمون‌هاست.',
+            confirmText: 'انتقال'
+          });
+          if (!ok) return;
+          try {
+            const result = I.commitApproved(batch.id);
+            if (result.errors.length) {
+              D.toast('برخی سؤال‌ها منتقل نشدند: ' + result.errors[0].message, 'error');
+            } else {
+              D.toast(U.faNum(result.created) + ' سؤال به بانک سؤال اضافه شد.', 'ok');
+            }
+            CM.shell.refresh();
+          } catch (err) {
+            D.toast(err.message || 'انتقال انجام نشد.', 'error');
+          }
+        }
+      }),
+      locked ? null : D.button('دور ریختن بسته', {
+        variant: 'ghost',
+        small: true,
+        icon: 'trash',
+        onclick: async () => {
+          const ok = await D.confirmDialog({
+            title: 'دور ریختن بسته',
+            message: 'این بسته و سؤال‌های بازبینی‌نشده آن حذف شود؟',
+            detail: 'سؤال‌هایی که قبلاً به بانک منتقل شده‌اند حذف نمی‌شوند.',
+            confirmText: 'دور بریز',
+            danger: true
+          });
+          if (!ok) return;
+          try {
+            I.discardBatch(batch.id);
+            D.toast('بسته دور ریخته شد.', 'ok');
+            CM.shell.navigate('import');
+          } catch (err) {
+            D.toast(err.message || 'حذف بسته انجام نشد.', 'error');
+          }
+        }
+      })
+    );
+    container.appendChild(actions);
+
+    if (batch.report && batch.report.warnings && batch.report.warnings.length) {
+      const panel = h('details', { class: 'card cmq-card-panel cmq-details', style: { marginTop: '14px' } },
+        h('summary', { text: 'هشدارهای سطح بسته (' + U.faNum(batch.report.warnings.length) + ')' }),
+        issueList(batch.report.warnings)
+      );
+      container.appendChild(panel);
+    }
+
+    const filter = filterState[batch.id] || 'all';
+    const filters = [
+      { id: 'all', label: 'همه' },
+      { id: 'high', label: 'مطمئن' },
+      { id: 'review', label: 'نیازمند بازبینی' },
+      { id: 'invalid', label: 'ناقص' },
+      { id: 'approved', label: 'تأییدشده' }
+    ];
+    const filterBar = h('div', { class: 'chip-row cmq-filters', style: { margin: '16px 0 10px' } });
+    filters.forEach((item) => {
+      const active = filter === item.id;
+      const btn = h('button', {
+        type: 'button',
+        class: 'chip-btn' + (active ? ' active' : ''),
+        'aria-pressed': active ? 'true' : 'false',
+        onclick: () => {
+          filterState[batch.id] = item.id;
+          CM.shell.refresh();
+        }
+      }, item.label);
+      filterBar.appendChild(btn);
+    });
+    container.appendChild(filterBar);
+
+    const visible = batch.questions.filter((q) => {
+      if (filter === 'all') return true;
+      if (filter === 'approved') return q.approved;
+      return q.status === filter;
+    });
+
+    const list = h('div', { class: 'cmq-list' });
+    if (!visible.length) {
+      list.appendChild(D.emptyState('سؤالی در این دسته نیست', 'فیلتر دیگری را انتخاب کنید یا سؤال جدیدی اضافه کنید.'));
+    } else {
+      visible.forEach((q) => {
+        const index = batch.questions.findIndex((item) => item.id === q.id);
+        list.appendChild(questionCard(batch, q, index, batch.questions.length));
+      });
+    }
+    container.appendChild(list);
+  }
+
+  function render(container, params) {
+    if (params && params.id) {
+      const batch = I.getBatch(params.id);
+      if (!batch) {
+        container.appendChild(D.pageHead('بسته پیدا نشد', 'ممکن است دور ریخته شده باشد.', [
+          D.button('بازگشت به ورود CMQ', { variant: 'secondary', onclick: () => CM.shell.navigate('import') })
+        ]));
+        return;
+      }
+      renderReview(container, batch);
+      return;
+    }
+    renderHome(container);
+  }
+
+  CM.views = CM.views || {};
+  CM.views.import = { render };
+})(typeof window !== 'undefined' ? window : globalThis);

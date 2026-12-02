@@ -8,8 +8,8 @@
   const U = CM.util;
 
   const APP_NAME = 'ClassManager Exam Center';
-  const APP_VERSION = '1.0.0';
-  const SCHEMA_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
+  const SCHEMA_VERSION = '1.1.0';
   const STORAGE_KEY = 'cmec_state_v1';
   const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';
 
@@ -118,6 +118,7 @@
       attempts: [],
       submissions: [],
       games: [],
+      imports: [],
       meta: {
         migratedFrom: null,
         legacyKeys: [],

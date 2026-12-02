@@ -1,0 +1,998 @@
+/*
+ * ClassManager Question Format (CMQ) — package reader and validator.
+ *
+ * Pure logic: no DOM, no storage. Reads a ZIP package, validates the manifest
+ * and questions against the CMQ 1.0 schema, checks every referenced asset and
+ * maps each question to a reviewable draft. Nothing here trusts the package:
+ * every field is type-checked, clamped and reported through issues.
+ *
+ * A CMQ package is:
+ *   manifest.json
+ *   questions.json
+ *   assets/<relative paths>
+ *
+ * Security limits mirror what a future server-side validator must enforce:
+ * entry count, per-entry and total uncompressed size, compression ratio,
+ * path traversal, absolute paths, executable/active content, unknown files.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const U = CM.util;
+
+  const FORMAT = 'classmanager-cmq';
+  const SCHEMA_VERSION = '1.0.0';
+  const SUPPORTED_MAJOR = 1;
+
+  const LIMITS = {
+    maxPackageBytes: 20 * 1024 * 1024,
+    maxEntries: 500,
+    maxJsonBytes: 8 * 1024 * 1024,
+    maxEntryBytes: 8 * 1024 * 1024,
+    maxTotalUncompressed: 60 * 1024 * 1024,
+    maxCompressionRatio: 120,
+    maxQuestions: 500,
+    maxOptions: 8,
+    maxQuestionText: 4000,
+    maxAssetsPerQuestion: 8,
+    maxNameLength: 180,
+    // Review-time persistence of image bytes inside localStorage. Larger assets
+    // are validated and listed but not stored (documented CMQ limitation).
+    maxPersistedAssetBytes: 200 * 1024,
+    maxPersistedTotalBytes: 1.5 * 1024 * 1024
+  };
+
+  const THRESHOLDS = { high: 0.85, review: 0.5 };
+
+  const PROVENANCE = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'];
+  const PROVENANCE_LABELS = {
+    explicit: 'صریح در متن منبع',
+    inferred: 'استنباط هوش مصنوعی',
+    teacher_confirmed: 'تأییدشده توسط معلم',
+    unknown: 'نامشخص / در منبع نیامده'
+  };
+
+  const CMQ_TYPES = {
+    single_choice: 'تک‌گزینه‌ای',
+    multiple_select: 'چندگزینه‌ای (چند پاسخ صحیح)',
+    true_false: 'درست / نادرست',
+    essay: 'تشریحی',
+    fill_blank: 'جای خالی',
+    matching: 'تطبیق / ارتباط',
+    numeric: 'پاسخ عددی',
+    short_answer: 'پاسخ کوتاه'
+  };
+
+  // CMQ type -> question type understood by this application.
+  // multiple_select and matching are valid CMQ types but cannot be graded by
+  // this release, so they import as review-only drafts the teacher must convert.
+  const APP_TYPE = {
+    single_choice: 'mcq',
+    multiple_select: null,
+    true_false: 'tf',
+    essay: 'essay',
+    fill_blank: 'fill',
+    matching: null,
+    numeric: 'short',
+    short_answer: 'short'
+  };
+
+  const DIFFICULTY_MAP = {
+    easy: 'آسان',
+    'آسان': 'آسان',
+    medium: 'متوسط',
+    'متوسط': 'متوسط',
+    hard: 'دشوار',
+    'دشوار': 'دشوار'
+  };
+
+  const ASSET_MIME = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp'
+  };
+
+  // Active or executable content is never accepted inside a package.
+  const BLOCKED_EXT = [
+    'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+    'exe', 'dll', 'so', 'dylib', 'bat', 'cmd', 'com', 'sh', 'bash', 'zsh', 'ps1',
+    'py', 'rb', 'php', 'pl', 'jar', 'class', 'wasm', 'vbs', 'scr', 'msi', 'app',
+    'svg', 'xml', 'xsl', 'zip', '7z', 'rar', 'tar', 'gz', 'bz2', 'iso', 'apk', 'dmg'
+  ];
+
+  const ALLOWED_ROOT_FILES = ['manifest.json', 'questions.json'];
+
+  function issue(code, message, severity, extra) {
+    return Object.assign({ code: code, message: message, severity: severity || 'error' }, extra || {});
+  }
+
+  function stripBom(text) {
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  }
+
+  function decodeText(bytes) {
+    return stripBom(new TextDecoder('utf-8').decode(bytes));
+  }
+
+  function extOf(name) {
+    const base = String(name || '').split('/').pop() || '';
+    const dot = base.lastIndexOf('.');
+    return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+  }
+
+  function baseName(name) {
+    return String(name || '').split('/').pop() || '';
+  }
+
+  // ------------------------------------------------------------ ZIP reading
+  function u16(bytes, offset) {
+    return bytes[offset] | (bytes[offset + 1] << 8);
+  }
+
+  function u32(bytes, offset) {
+    return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+  }
+
+  function inflateRaw(bytes) {
+    if (typeof DecompressionStream === 'function') {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Response(stream).arrayBuffer().then((buf) => new Uint8Array(buf));
+    }
+    if (typeof require === 'function') {
+      try {
+        const zlib = require('node:zlib');
+        return Promise.resolve(new Uint8Array(zlib.inflateRawSync(bytes)));
+      } catch (err) {
+        /* fall through to the rejection below */
+      }
+    }
+    return Promise.reject(new Error('این مرورگر از باز کردن بسته‌های فشرده پشتیبانی نمی‌کند.'));
+  }
+
+  function findEndOfCentralDirectory(bytes) {
+    if (bytes.length < 22) return -1;
+    const min = Math.max(0, bytes.length - 65557);
+    for (let i = bytes.length - 22; i >= min; i -= 1) {
+      if (u32(bytes, i) === 0x06054b50) return i;
+    }
+    return -1;
+  }
+
+  /**
+   * Reads the ZIP central directory and inflates every entry.
+   * Resolves {entries, errors}; never throws for malformed input.
+   */
+  function parseZip(input) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const errors = [];
+    if (!bytes || bytes.length < 22) {
+      return Promise.resolve({ entries: [], errors: [issue('ZIP_EMPTY', 'فایل انتخاب‌شده یک بسته ZIP معتبر نیست.')] });
+    }
+    if (bytes.length > LIMITS.maxPackageBytes) {
+      return Promise.resolve({
+        entries: [],
+        errors: [issue('PACKAGE_TOO_LARGE', 'حجم بسته بیش از حد مجاز (' + Math.round(LIMITS.maxPackageBytes / 1048576) + ' مگابایت) است.')]
+      });
+    }
+    const eocd = findEndOfCentralDirectory(bytes);
+    if (eocd < 0) {
+      return Promise.resolve({ entries: [], errors: [issue('ZIP_INVALID', 'ساختار ZIP پیدا نشد؛ فایل ممکن است ناقص یا خراب باشد.')] });
+    }
+    const totalEntries = u16(bytes, eocd + 10);
+    const cdSize = u32(bytes, eocd + 12);
+    const cdOffset = u32(bytes, eocd + 16);
+    if (totalEntries === 0xffff || cdOffset === 0xffffffff) {
+      return Promise.resolve({ entries: [], errors: [issue('ZIP64_UNSUPPORTED', 'بسته‌های ZIP64 پشتیبانی نمی‌شوند؛ بسته را با ساختار معمولی ZIP بسازید.')] });
+    }
+    if (totalEntries > LIMITS.maxEntries) {
+      return Promise.resolve({ entries: [], errors: [issue('TOO_MANY_ENTRIES', 'تعداد فایل‌های داخل بسته بیش از حد مجاز است.')] });
+    }
+    if (cdOffset + cdSize > bytes.length) {
+      return Promise.resolve({ entries: [], errors: [issue('ZIP_INVALID', 'فهرست محتوای ZIP از محدوده فایل بیرون است.')] });
+    }
+
+    const decoder = new TextDecoder('utf-8');
+    const entries = [];
+    let cursor = cdOffset;
+    let totalUncompressed = 0;
+    const tasks = [];
+
+    for (let i = 0; i < totalEntries; i += 1) {
+      if (cursor + 46 > bytes.length || u32(bytes, cursor) !== 0x02014b50) {
+        errors.push(issue('ZIP_INVALID', 'فهرست محتوای ZIP خوانده نشد.'));
+        break;
+      }
+      const flags = u16(bytes, cursor + 8);
+      const method = u16(bytes, cursor + 10);
+      const compressedSize = u32(bytes, cursor + 20);
+      const uncompressedSize = u32(bytes, cursor + 24);
+      const nameLen = u16(bytes, cursor + 28);
+      const extraLen = u16(bytes, cursor + 30);
+      const commentLen = u16(bytes, cursor + 32);
+      const localOffset = u32(bytes, cursor + 42);
+      const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+      cursor += 46 + nameLen + extraLen + commentLen;
+
+      if (flags & 0x1) {
+        errors.push(issue('ZIP_ENCRYPTED', 'فایل «' + name + '» رمزگذاری شده است و پذیرفته نمی‌شود.'));
+        continue;
+      }
+      if (uncompressedSize > LIMITS.maxEntryBytes) {
+        errors.push(issue('ENTRY_TOO_LARGE', 'فایل «' + name + '» بیش از حد بزرگ است.'));
+        continue;
+      }
+      if (compressedSize > 0 && uncompressedSize / compressedSize > LIMITS.maxCompressionRatio) {
+        errors.push(issue('ZIP_BOMB_SUSPECT', 'نسبت فشرده‌سازی فایل «' + name + '» مشکوک است (احتمال بمب ZIP).'));
+        continue;
+      }
+      totalUncompressed += uncompressedSize;
+      if (totalUncompressed > LIMITS.maxTotalUncompressed) {
+        errors.push(issue('PACKAGE_TOO_LARGE', 'حجم باز‌شده بسته بیش از حد مجاز است.'));
+        break;
+      }
+      if (method !== 0 && method !== 8) {
+        errors.push(issue('ZIP_METHOD_UNSUPPORTED', 'روش فشرده‌سازی فایل «' + name + '» پشتیبانی نمی‌شود.'));
+        continue;
+      }
+      if (localOffset + 30 > bytes.length || u32(bytes, localOffset) !== 0x04034b50) {
+        errors.push(issue('ZIP_INVALID', 'سرآیند فایل «' + name + '» معتبر نیست.'));
+        continue;
+      }
+      const localNameLen = u16(bytes, localOffset + 26);
+      const localExtraLen = u16(bytes, localOffset + 28);
+      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      if (dataStart + compressedSize > bytes.length) {
+        errors.push(issue('ZIP_INVALID', 'داده‌های فایل «' + name + '» از محدوده بسته بیرون است.'));
+        continue;
+      }
+      const raw = bytes.subarray(dataStart, dataStart + compressedSize);
+      const entry = {
+        name: name,
+        method: method,
+        size: uncompressedSize,
+        compressedSize: compressedSize,
+        data: null
+      };
+      entries.push(entry);
+      if (method === 0) {
+        entry.data = raw;
+      } else {
+        tasks.push(
+          inflateRaw(raw).then(
+            (out) => {
+              if (out.length !== uncompressedSize) {
+                errors.push(issue('ZIP_INVALID', 'حجم باز‌شده فایل «' + name + '» با فهرست بسته نمی‌خواند.'));
+                return;
+              }
+              entry.data = out;
+            },
+            () => {
+              errors.push(issue('ZIP_INFLATE_FAILED', 'باز کردن فایل فشرده «' + name + '» ممکن نشد.'));
+            }
+          )
+        );
+      }
+    }
+
+    return Promise.all(tasks).then(() => ({ entries: entries, errors: errors }));
+  }
+
+  // --------------------------------------------------------- path hardening
+  function checkEntryName(name, errors, warnings, ignored) {
+    const raw = String(name || '');
+    if (!raw || raw.length > LIMITS.maxNameLength) {
+      errors.push(issue('BAD_PATH', 'نام فایل داخل بسته معتبر نیست.'));
+      return null;
+    }
+    if (raw.indexOf('\\') >= 0) {
+      errors.push(issue('BAD_PATH', 'مسیر «' + raw + '» از بک‌اسلش استفاده می‌کند؛ مسیرها باید با «/» باشند.'));
+      return null;
+    }
+    if (/[\u0000-\u001f\u007f]/.test(raw)) {
+      errors.push(issue('BAD_PATH', 'مسیر «' + raw + '» نویسه کنترلی دارد.'));
+      return null;
+    }
+    if (raw.charAt(0) === '/' || /^[a-zA-Z]:/.test(raw)) {
+      errors.push(issue('ABSOLUTE_PATH', 'مسیر مطلق «' + raw + '» در بسته پذیرفته نمی‌شود.'));
+      return null;
+    }
+    const segments = raw.split('/');
+    if (segments.some((seg) => seg === '..' || seg === '')) {
+      errors.push(issue('PATH_TRAVERSAL', 'مسیر «' + raw + '» تلاش برای خروج از پوشه بسته دارد.'));
+      return null;
+    }
+    if (segments.some((seg) => seg.charAt(0) === '.')) {
+      warnings.push(issue('HIDDEN_FILE', 'فایل پنهان «' + raw + '» نادیده گرفته شد.', 'warn'));
+      ignored.push(raw);
+      return null;
+    }
+    if (raw.indexOf('__MACOSX/') === 0) {
+      warnings.push(issue('MACOSX_ARTIFACT', 'فایل‌های جانبی macOS نادیده گرفته شد.', 'warn'));
+      ignored.push(raw);
+      return null;
+    }
+    if (raw.slice(-1) === '/') {
+      ignored.push(raw);
+      return null;
+    }
+    const ext = extOf(raw);
+    if (BLOCKED_EXT.indexOf(ext) >= 0) {
+      errors.push(issue('EXECUTABLE_CONTENT', 'فایل «' + raw + '» از نوع اجرایی یا فعال است و پذیرفته نمی‌شود.'));
+      return null;
+    }
+    if (ALLOWED_ROOT_FILES.indexOf(raw) < 0) {
+      if (raw.indexOf('assets/') !== 0) {
+        warnings.push(issue('UNEXPECTED_FILE', 'فایل «' + raw + '» خارج از ساختار CMQ است و نادیده گرفته شد.', 'warn'));
+        ignored.push(raw);
+        return null;
+      }
+      if (!ASSET_MIME[ext]) {
+        warnings.push(issue('UNSUPPORTED_ASSET', 'نوع فایل «' + raw + '» به‌عنوان دارایی آموزشی پشتیبانی نمی‌شود.', 'warn'));
+        ignored.push(raw);
+        return null;
+      }
+    }
+    return raw;
+  }
+
+  // ------------------------------------------------------ field normalizers
+  function toNumber(value) {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string' && value.trim() !== '') {
+      const n = Number(value.replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  function normalizeConfidence(input) {
+    const out = { overall: null, text: null, options: null, answer: null, score: null, image: null };
+    if (input == null) return out;
+    if (typeof input === 'number' || typeof input === 'string') {
+      const n = toNumber(input);
+      out.overall = n == null ? null : U.clamp(n, 0, 1);
+      return out;
+    }
+    if (typeof input !== 'object') return out;
+    ['overall', 'text', 'options', 'answer', 'score', 'image'].forEach((key) => {
+      const n = toNumber(input[key]);
+      if (n != null) out[key] = U.clamp(n, 0, 1);
+    });
+    if (out.overall == null) {
+      const values = ['text', 'options', 'answer', 'score', 'image'].map((k) => out[k]).filter((v) => v != null);
+      out.overall = values.length ? Math.min.apply(null, values) : null;
+    }
+    return out;
+  }
+
+  function normalizeProvenance(value, warnings) {
+    const raw = String(value || '').trim().toLowerCase();
+    if (PROVENANCE.indexOf(raw) >= 0) return raw;
+    if (!raw) {
+      warnings.push(issue('MISSING_PROVENANCE', 'منشأ پاسخ در بسته مشخص نشده است.', 'warn'));
+      return 'unknown';
+    }
+    warnings.push(issue('UNKNOWN_PROVENANCE', 'منشأ پاسخ «' + value + '» شناخته نشد؛ نامشخص در نظر گرفته شد.', 'warn'));
+    return 'unknown';
+  }
+
+  function optionTexts(rawOptions) {
+    if (!Array.isArray(rawOptions)) return null;
+    const texts = rawOptions.map((opt) => {
+      if (typeof opt === 'string') return U.safeText(opt, 400);
+      if (opt && typeof opt === 'object') return U.safeText(opt.text || opt.label || '', 400);
+      return '';
+    });
+    return texts;
+  }
+
+  function optionIdAt(rawOptions, index) {
+    const opt = rawOptions[index];
+    return opt && typeof opt === 'object' && opt.id != null ? String(opt.id) : null;
+  }
+
+  /**
+   * Resolves a CMQ answer value to the shape this application grades:
+   * {correct} for mcq/tf, {acceptedAnswers} for short/fill.
+   */
+  function normalizeAnswer(type, value, rawOptions, warnings) {
+    const appType = APP_TYPE[type];
+    if (appType === 'mcq') {
+      const options = optionTexts(rawOptions) || [];
+      if (Array.isArray(value)) {
+        if (value.length === 1) return normalizeAnswer(type, value[0], rawOptions, warnings);
+        warnings.push(issue('INVALID_ANSWER', 'سؤال تک‌گزینه‌ای بیش از یک پاسخ صحیح دارد.', 'error'));
+        return { correct: null };
+      }
+      if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value.trim()))) {
+        const index = Number(value);
+        if (index >= 0 && index < options.length) return { correct: index };
+        warnings.push(issue('INVALID_ANSWER', 'شماره گزینه صحیح خارج از محدوده گزینه‌ها است.', 'error'));
+        return { correct: null };
+      }
+      if (typeof value === 'string' && value.trim()) {
+        const wanted = U.normalizeAnswer(value);
+        let index = options.findIndex((text) => U.normalizeAnswer(text) === wanted);
+        if (index < 0) {
+          index = rawOptions.findIndex((opt) => opt && typeof opt === 'object' && String(opt.id) === value);
+        }
+        if (index >= 0) return { correct: index };
+        warnings.push(issue('INVALID_ANSWER', 'پاسخ صحیح با هیچ‌یک از گزینه‌ها مطابقت ندارد.', 'error'));
+        return { correct: null };
+      }
+      return { correct: null };
+    }
+    if (appType === 'tf') {
+      if (value === true || value === 'true' || value === 'درست' || value === 1 || value === '1') return { correct: true };
+      if (value === false || value === 'false' || value === 'نادرست' || value === 0 || value === '0') return { correct: false };
+      if (value != null) warnings.push(issue('INVALID_ANSWER', 'پاسخ درست/نادرست باید true یا false باشد.', 'error'));
+      return { correct: null };
+    }
+    if (appType === 'short') {
+      const list = Array.isArray(value) ? value : [value];
+      const accepted = list
+        .map((item) => (typeof item === 'object' && item ? item.value : item))
+        .map((item) => (item == null ? '' : U.safeText(String(item), 300)))
+        .filter(Boolean);
+      if (!accepted.length && value != null) {
+        warnings.push(issue('INVALID_ANSWER', 'پاسخ کوتاه قابل خواندن نیست.', 'error'));
+      }
+      return { acceptedAnswers: accepted };
+    }
+    return {};
+  }
+
+  // ------------------------------------------------------------- validation
+  function normalizeManifest(raw, ctx) {
+    const errors = ctx.errors;
+    const warnings = ctx.warnings;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      errors.push(issue('MANIFEST_INVALID', 'manifest.json باید یک شیء JSON باشد.'));
+      return null;
+    }
+    if (String(raw.format || '') !== FORMAT) {
+      errors.push(issue('FORMAT_UNKNOWN', 'شناسه قالب «' + String(raw.format || '—') + '» نیست؛ این فایل بسته CMQ نیست.'));
+    }
+    const version = String(raw.schemaVersion || '');
+    if (!/^\d+\.\d+\.\d+$/.test(version)) {
+      errors.push(issue('MANIFEST_INVALID', 'نسخه schemaVersion در manifest.json معتبر نیست.'));
+    } else if (Number(version.split('.')[0]) !== SUPPORTED_MAJOR) {
+      errors.push(issue('SCHEMA_UNSUPPORTED', 'نسخه قالب CMQ (' + version + ') با این نسخه برنامه سازگار نیست.'));
+    }
+    if (raw.createdAt && Number.isNaN(Date.parse(raw.createdAt))) {
+      warnings.push(issue('MANIFEST_WARNING', 'زمان ساخت بسته (createdAt) قابل خواندن نیست.', 'warn'));
+    }
+    const source = raw.source && typeof raw.source === 'object' ? raw.source : {};
+    if (!source.fileName && !raw.sourceFileName) {
+      warnings.push(issue('MANIFEST_WARNING', 'نام سند منبع در بسته ثبت نشده است.', 'warn'));
+    }
+    const extraction = raw.extraction && typeof raw.extraction === 'object' ? raw.extraction : {};
+    return {
+      format: FORMAT,
+      schemaVersion: version || null,
+      createdAt: raw.createdAt || null,
+      generator: U.safeText(raw.generator || '', 120),
+      source: {
+        fileName: U.safeText(source.fileName || raw.sourceFileName || '', 200),
+        pageCount: toNumber(source.pageCount),
+        subject: U.safeText(source.subject || '', 60),
+        grade: U.safeText(source.grade || '', 20),
+        language: U.safeText(source.language || '', 20)
+      },
+      questionCount: toNumber(raw.questionCount),
+      assetCount: toNumber(raw.assetCount),
+      questionTypes: Array.isArray(raw.questionTypes) ? raw.questionTypes.map((t) => U.safeText(t, 40)).filter(Boolean) : [],
+      extraction: {
+        provider: U.safeText(extraction.provider || '', 80),
+        model: U.safeText(extraction.model || '', 80),
+        promptVersion: U.safeText(extraction.promptVersion || '', 40)
+      },
+      integrity: raw.integrity && typeof raw.integrity === 'object' ? {
+        algorithm: U.safeText(raw.integrity.algorithm || '', 20),
+        questionsSha256: U.safeText(raw.integrity.questionsSha256 || '', 80)
+      } : null,
+      notes: U.safeText(raw.notes || '', 1000)
+    };
+  }
+
+  function normalizeQuestion(raw, index, ctx) {
+    const warnings = [];
+    const invalid = [];
+    const errors = ctx.errors;
+    const q = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+    if (!q) {
+      errors.push(issue('QUESTION_INVALID', 'سؤال شماره ' + U.faNum(index + 1) + ' ساختار معتبری ندارد.'));
+      return null;
+    }
+    const cmqId = U.safeText(q.id || q.questionId || '', 80);
+    if (!cmqId) {
+      errors.push(issue('QUESTION_INVALID', 'شناسه سؤال شماره ' + U.faNum(index + 1) + ' خالی است.'));
+      return null;
+    }
+    if (ctx.seenIds.has(cmqId)) {
+      errors.push(issue('DUPLICATE_QUESTION_ID', 'شناسه سؤال «' + cmqId + '» تکراری است.'));
+      return null;
+    }
+    ctx.seenIds.add(cmqId);
+
+    const originalType = String(q.type || '');
+    if (!CMQ_TYPES[originalType]) {
+      warnings.push(issue('UNSUPPORTED_TYPE', 'نوع سؤال «' + (originalType || '—') + '» در قالب CMQ شناخته نشده است.', 'warn'));
+    }
+    const appType = APP_TYPE[originalType] || null;
+    if (CMQ_TYPES[originalType] && !appType) {
+      warnings.push(issue('TYPE_NOT_GRADABLE', 'نوع «' + CMQ_TYPES[originalType] + '» در این نسخه تصحیح خودکار نمی‌شود؛ پیش از تأیید، نوع سؤال را تغییر دهید یا آن را حذف کنید.', 'warn'));
+    }
+
+    const text = U.safeText(q.text || '', LIMITS.maxQuestionText);
+    if (!text) invalid.push(issue('QUESTION_TEXT_MISSING', 'متن سؤال خالی است.', 'error'));
+
+    const rawOptions = Array.isArray(q.options) ? q.options : [];
+    const options = optionTexts(rawOptions) || [];
+    const needsOptions = originalType === 'single_choice' || originalType === 'multiple_select';
+    if (needsOptions) {
+      if (options.length < 2) invalid.push(issue('OPTIONS_INVALID', 'سؤال گزینه‌ای باید حداقل دو گزینه داشته باشد.', 'error'));
+      if (options.length > LIMITS.maxOptions) invalid.push(issue('OPTIONS_INVALID', 'تعداد گزینه‌ها بیش از حد مجاز است.', 'error'));
+      if (options.some((opt) => !opt)) invalid.push(issue('OPTIONS_INVALID', 'یکی از گزینه‌ها خالی است.', 'error'));
+    }
+
+    const answer = q.answer && typeof q.answer === 'object' ? q.answer : { value: q.answer };
+    const provenance = normalizeProvenance(answer.provenance, warnings);
+    const hasAnswerValue = answer.value !== undefined && answer.value !== null && answer.value !== '';
+    if (!hasAnswerValue && appType && appType !== 'essay') {
+      warnings.push(issue('ANSWER_MISSING', 'پاسخ صحیح در بسته نیامده است؛ معلم باید آن را تعیین کند.', 'warn'));
+    }
+    const normalized = hasAnswerValue ? normalizeAnswer(originalType, answer.value, rawOptions, warnings) : {};
+    warnings.forEach((w) => {
+      if (w.severity === 'error') invalid.push(w);
+    });
+
+    const score = toNumber(q.score != null ? q.score : q.points);
+    if (score == null) {
+      warnings.push(issue('SCORE_MISSING', 'بارم سؤال مشخص نشده است؛ ۱ نمره در نظر گرفته شد.', 'warn'));
+    } else if (score <= 0 || score > 100) {
+      warnings.push(issue('SCORE_INVALID', 'بارم سؤال معتبر نیست؛ ۱ نمره در نظر گرفته شد.', 'warn'));
+    }
+    const points = score != null && score > 0 && score <= 100 ? U.roundTo(score, 2) : 1;
+
+    const confidence = normalizeConfidence(q.confidence);
+    if (confidence.overall == null) {
+      warnings.push(issue('CONFIDENCE_MISSING', 'شاخص اطمینان استخراج ثبت نشده است.', 'warn'));
+    }
+
+    const assetPaths = [];
+    const rawAssets = Array.isArray(q.assets) ? q.assets : (q.assets ? [q.assets] : []);
+    rawAssets.slice(0, LIMITS.maxAssetsPerQuestion).forEach((asset) => {
+      const path = typeof asset === 'string' ? asset : (asset && asset.path) || '';
+      const clean = String(path).trim();
+      if (!clean) return;
+      if (clean.indexOf('..') >= 0 || clean.charAt(0) === '/' || clean.indexOf('\\') >= 0) {
+        invalid.push(issue('ASSET_PATH_INVALID', 'مسیر دارایی «' + clean + '» مجاز نیست.', 'error'));
+        return;
+      }
+      if (!ctx.assets.has(clean)) {
+        invalid.push(issue('ASSET_MISSING', 'دارایی «' + clean + '» در بسته وجود ندارد.', 'error'));
+        return;
+      }
+      assetPaths.push(clean);
+    });
+    if (rawAssets.length > LIMITS.maxAssetsPerQuestion) {
+      warnings.push(issue('ASSET_LIMIT', 'تعداد تصاویر سؤال بیش از حد مجاز است؛ بقیه نادیده گرفته شد.', 'warn'));
+    }
+
+    const formulas = (Array.isArray(q.formulas) ? q.formulas : [])
+      .map((f) => U.safeText(typeof f === 'string' ? f : (f && f.latex) || '', 500))
+      .filter(Boolean)
+      .slice(0, 20);
+
+    const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
+    if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است.', 'warn'));
+
+    const extractorWarnings = (Array.isArray(q.warnings) ? q.warnings : [])
+      .map((w) => (typeof w === 'string' ? w : (w && (w.message || w.code)) || ''))
+      .map((w) => U.safeText(String(w), 300))
+      .filter(Boolean)
+      .slice(0, 20);
+
+    const draft = {
+      id: null,
+      cmqId: cmqId,
+      order: index,
+      number: U.safeText(q.number != null ? String(q.number) : '', 20),
+      type: appType || 'unsupported',
+      originalType: originalType || 'unknown',
+      text: text,
+      options: options,
+      correct: normalized.correct == null ? null : normalized.correct,
+      acceptedAnswers: normalized.acceptedAnswers || [],
+      points: points,
+      subject: U.safeText(q.subject || '', 60),
+      topic: U.safeText(q.topic || '', 60),
+      chapter: U.safeText(q.chapter || '', 120),
+      difficulty: difficulty,
+      explanation: U.safeText(q.explanation || q.rubric || '', LIMITS.maxQuestionText),
+      page: toNumber(q.page != null ? q.page : q.sourcePage),
+      formulas: formulas,
+      assets: assetPaths,
+      provenance: provenance,
+      confidence: confidence,
+      extractorWarnings: extractorWarnings,
+      warnings: [],
+      status: 'review',
+      approved: false,
+      edited: false,
+      bankQuestionId: null
+    };
+
+    invalid.forEach((item) => draft.warnings.push(item));
+    warnings.forEach((item) => {
+      if (item.severity !== 'error') draft.warnings.push(item);
+    });
+    draft.status = deriveStatus(draft, ctx.thresholds);
+    return draft;
+  }
+
+  /**
+   * Three review states, deliberately never inferred from "the AI said so":
+   * invalid (cannot be approved as-is), review (needs teacher attention),
+   * high (clean extraction — still requires explicit teacher approval).
+   */
+  function deriveStatus(draft, thresholds) {
+    const t = thresholds || THRESHOLDS;
+    if (!draft) return 'invalid';
+    if (!draft.text) return 'invalid';
+    if (draft.type === 'unsupported') return 'invalid';
+    if (draft.type === 'mcq') {
+      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
+      if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) return 'invalid';
+    }
+    if (draft.type === 'tf' && typeof draft.correct !== 'boolean') return 'invalid';
+    if ((draft.type === 'short' || draft.type === 'fill') && !(draft.acceptedAnswers || []).length) return 'invalid';
+    if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
+
+    const c = draft.confidence || {};
+    const overall = c.overall;
+    const fieldValues = ['text', 'options', 'answer', 'score', 'image'].map((k) => c[k]).filter((v) => v != null);
+    const clean =
+      draft.provenance === 'explicit' &&
+      !draft.edited &&
+      !(draft.warnings || []).length &&
+      !(draft.extractorWarnings || []).length &&
+      overall != null && overall >= t.high &&
+      fieldValues.every((v) => v >= t.high);
+    if (clean) return 'high';
+    return 'review';
+  }
+
+  /**
+   * Validates a set of inflated ZIP entries as a CMQ package.
+   * Returns a full import report; nothing is stored here.
+   */
+  function validateEntries(entries, options) {
+    const opts = options || {};
+    const thresholds = Object.assign({}, THRESHOLDS, opts.thresholds || {});
+    const errors = [];
+    const warnings = [];
+    const ignored = [];
+    const map = new Map();
+
+    (entries || []).forEach((entry) => {
+      const name = checkEntryName(entry.name, errors, warnings, ignored);
+      if (!name) return;
+      if (map.has(name)) {
+        errors.push(issue('DUPLICATE_ENTRY', 'فایل «' + name + '» دوبار در بسته آمده است.'));
+        return;
+      }
+      map.set(name, entry);
+    });
+
+    const manifestEntry = map.get('manifest.json');
+    const questionsEntry = map.get('questions.json');
+    if (!manifestEntry || !manifestEntry.data) {
+      errors.push(issue('MANIFEST_MISSING', 'فایل manifest.json در بسته پیدا نشد.'));
+    }
+    if (!questionsEntry || !questionsEntry.data) {
+      errors.push(issue('QUESTIONS_MISSING', 'فایل questions.json در بسته پیدا نشد.'));
+    }
+    if (manifestEntry && manifestEntry.size > LIMITS.maxJsonBytes) {
+      errors.push(issue('MANIFEST_INVALID', 'فایل manifest.json بیش از حد بزرگ است.'));
+    }
+    if (questionsEntry && questionsEntry.size > LIMITS.maxJsonBytes) {
+      errors.push(issue('QUESTIONS_INVALID', 'فایل questions.json بیش از حد بزرگ است.'));
+    }
+    if (errors.length) return report(errors, warnings, null, [], new Map(), ignored);
+
+    let manifestRaw;
+    let questionsRaw;
+    try {
+      manifestRaw = JSON.parse(decodeText(manifestEntry.data));
+    } catch (err) {
+      errors.push(issue('MANIFEST_INVALID', 'manifest.json یک JSON معتبر نیست.'));
+    }
+    try {
+      questionsRaw = JSON.parse(decodeText(questionsEntry.data));
+    } catch (err) {
+      errors.push(issue('QUESTIONS_INVALID', 'questions.json یک JSON معتبر نیست.'));
+    }
+    if (errors.length) return report(errors, warnings, null, [], map, ignored);
+
+    const manifest = normalizeManifest(manifestRaw, { errors: errors, warnings: warnings });
+    if (errors.length) return report(errors, warnings, manifest, [], map, ignored);
+
+    if (questionsRaw && !Array.isArray(questionsRaw) && typeof questionsRaw === 'object' && !Array.isArray(questionsRaw.questions)) {
+      errors.push(issue('QUESTIONS_INVALID', 'questions.json باید آرایه‌ای از سؤال‌ها یا شیئی با کلید questions باشد.'));
+      return report(errors, warnings, manifest, [], map, ignored);
+    }
+    let list = Array.isArray(questionsRaw) ? questionsRaw : (questionsRaw.questions || []);
+    if (Array.isArray(questionsRaw)) {
+      warnings.push(issue('QUESTIONS_SHAPE', 'questions.json به‌صورت آرایه خالص آمده است؛ ساختار استاندارد شیء با کلید questions است.', 'warn'));
+    }
+    if (!Array.isArray(list) || !list.length) {
+      errors.push(issue('QUESTIONS_EMPTY', 'بسته هیچ سؤالی ندارد.'));
+      return report(errors, warnings, manifest, [], map, ignored);
+    }
+    if (list.length > LIMITS.maxQuestions) {
+      errors.push(issue('TOO_MANY_QUESTIONS', 'تعداد سؤال‌ها بیش از حد مجاز (' + U.faNum(LIMITS.maxQuestions) + ') است.'));
+      return report(errors, warnings, manifest, [], map, ignored);
+    }
+
+    const assets = new Map();
+    let persistedBytes = 0;
+    map.forEach((entry, name) => {
+      if (name.indexOf('assets/') !== 0) return;
+      const ext = extOf(name);
+      const mime = ASSET_MIME[ext];
+      if (!mime || !entry.data) return;
+      let dataUrl = null;
+      let persisted = false;
+      if (entry.size <= LIMITS.maxPersistedAssetBytes && persistedBytes + entry.size <= LIMITS.maxPersistedTotalBytes) {
+        dataUrl = 'data:' + mime + ';base64,' + bytesToBase64(entry.data);
+        persistedBytes += entry.size;
+        persisted = true;
+      }
+      assets.set(name, { path: name, mime: mime, size: entry.size, dataUrl: dataUrl, persisted: persisted });
+    });
+
+    const ctx = {
+      errors: errors,
+      warnings: warnings,
+      assets: assets,
+      seenIds: new Set(),
+      thresholds: thresholds
+    };
+    const drafts = [];
+    list.forEach((raw, index) => {
+      const draft = normalizeQuestion(raw, index, ctx);
+      if (draft) drafts.push(draft);
+    });
+
+    if (manifest.questionCount != null && manifest.questionCount !== drafts.length) {
+      warnings.push(issue('COUNT_MISMATCH', 'تعداد سؤال اعلام‌شده در manifest با محتوای بسته یکسان نیست.', 'warn'));
+    }
+    const referenced = new Set();
+    drafts.forEach((d) => d.assets.forEach((path) => referenced.add(path)));
+    let assetCount = 0;
+    assets.forEach((asset, path) => {
+      if (referenced.has(path)) assetCount += 1;
+      else warnings.push(issue('ORPHAN_ASSET', 'دارایی «' + path + '» به هیچ سؤالی متصل نیست.', 'warn'));
+    });
+    if (manifest.assetCount != null && manifest.assetCount !== assetCount) {
+      warnings.push(issue('COUNT_MISMATCH', 'تعداد دارایی اعلام‌شده در manifest با بسته یکسان نیست.', 'warn'));
+    }
+
+    drafts.forEach((draft) => {
+      draft.assets = draft.assets.map((path) => assets.get(path)).filter(Boolean);
+      draft.assets.forEach((asset) => {
+        if (!asset.persisted) {
+          draft.warnings.push(issue('ASSET_NOT_PERSISTED', 'تصویر «' + asset.path + '» برای بازبینی در حافظه مرورگر ذخیره نشد (حجم زیاد)؛ در بانک سؤال باید دستی پیوست شود.', 'warn'));
+        }
+      });
+      draft.status = deriveStatus(draft, thresholds);
+    });
+
+    const stats = summarize(drafts, assets);
+    return report(errors, warnings, manifest, drafts, assets, ignored, stats);
+  }
+
+  function summarize(drafts, assets) {
+    const byStatus = { high: 0, review: 0, invalid: 0 };
+    const byType = {};
+    drafts.forEach((d) => {
+      byStatus[d.status] = (byStatus[d.status] || 0) + 1;
+      byType[d.originalType] = (byType[d.originalType] || 0) + 1;
+    });
+    let assetCount = 0;
+    if (assets && assets.forEach) assets.forEach(() => { assetCount += 1; });
+    return { questionCount: drafts.length, byStatus: byStatus, byType: byType, assetCount: assetCount };
+  }
+
+  function report(errors, warnings, manifest, questions, assets, ignored, stats) {
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      warnings: warnings,
+      ignored: ignored || [],
+      manifest: manifest,
+      questions: questions || [],
+      assets: assets || new Map(),
+      stats: stats || summarize(questions || [], assets)
+    };
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    if (typeof btoa === 'function') return btoa(binary);
+    return Buffer.from(bytes).toString('base64');
+  }
+
+  function digestHex(bytes) {
+    if (root.crypto && root.crypto.subtle && typeof root.crypto.subtle.digest === 'function') {
+      return root.crypto.subtle.digest('SHA-256', bytes).then((buf) => {
+        return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      });
+    }
+    if (typeof require === 'function') {
+      try {
+        const nodeCrypto = require('node:crypto');
+        return Promise.resolve(nodeCrypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex'));
+      } catch (err) {
+        /* ignore */
+      }
+    }
+    return Promise.resolve(null);
+  }
+
+  /**
+   * Full package validation: ZIP parse + CMQ schema + integrity fingerprint.
+   */
+  function validatePackage(input, options) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    if (bytes.length > LIMITS.maxPackageBytes) {
+      return Promise.resolve(report(
+        [issue('PACKAGE_TOO_LARGE', 'حجم بسته بیش از حد مجاز است.')], [], null, [], new Map(), []
+      ));
+    }
+    return parseZip(bytes).then((parsed) => {
+      const result = validateEntries(parsed.entries, options);
+      parsed.errors.forEach((err) => result.errors.push(err));
+      if (result.errors.length) result.ok = false;
+      const expected = result.manifest && result.manifest.integrity && result.manifest.integrity.questionsSha256;
+      const questionsEntry = parsed.entries.find((e) => e.name === 'questions.json');
+      const integrityCheck = expected && questionsEntry && questionsEntry.data
+        ? digestHex(questionsEntry.data).then((hex) => {
+            if (!hex) return null;
+            if (hex.toLowerCase() !== String(expected).toLowerCase()) {
+              result.errors.push(issue('INTEGRITY_MISMATCH', 'چکیده امنیتی questions.json با مقدار manifest هم‌خوانی ندارد.'));
+              result.ok = false;
+            }
+            return hex;
+          })
+        : Promise.resolve(null);
+      return integrityCheck.then(() => digestHex(bytes)).then((packageHash) => {
+        result.packageHash = packageHash || null;
+        result.byteSize = bytes.length;
+        return result;
+      });
+    });
+  }
+
+  // ------------------------------------------------------- draft operations
+  function createDraftQuestion(input, order) {
+    const data = input || {};
+    const type = CM.schema.QUESTION_TYPES[data.type] ? data.type : 'mcq';
+    const draft = {
+      id: null,
+      cmqId: U.safeText(data.cmqId || 'manual-' + U.uid('q').slice(-6), 80),
+      order: order || 0,
+      number: '',
+      type: type,
+      originalType: data.originalType || 'manual',
+      text: U.safeText(data.text || '', LIMITS.maxQuestionText),
+      options: Array.isArray(data.options) ? data.options.map((o) => U.safeText(o, 400)).filter(Boolean) : [],
+      correct: type === 'tf' ? data.correct === true : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
+      acceptedAnswers: Array.isArray(data.acceptedAnswers) ? data.acceptedAnswers.map((a) => U.safeText(a, 300)).filter(Boolean) : [],
+      points: Number(data.points) > 0 ? U.roundTo(Number(data.points), 2) : 1,
+      subject: U.safeText(data.subject || '', 60),
+      topic: U.safeText(data.topic || '', 60),
+      chapter: U.safeText(data.chapter || '', 120),
+      difficulty: CM.schema.DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : '',
+      explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
+      page: null,
+      formulas: [],
+      assets: [],
+      provenance: 'teacher_confirmed',
+      confidence: { overall: null, text: null, options: null, answer: null, score: null, image: null },
+      extractorWarnings: [],
+      warnings: [],
+      status: 'review',
+      approved: false,
+      edited: true,
+      bankQuestionId: null
+    };
+    draft.status = deriveStatus(draft);
+    return draft;
+  }
+
+  /**
+   * Applies a teacher edit to a draft and recomputes its review state.
+   * Editing an answer marks provenance as teacher-confirmed — the package's
+   * own claim is never silently kept once a human changed the content.
+   */
+  function applyDraftPatch(draft, patch) {
+    const next = U.deepClone(draft);
+    const p = patch || {};
+    if (p.text != null) next.text = U.safeText(p.text, LIMITS.maxQuestionText);
+    if (p.type != null && CM.schema.QUESTION_TYPES[p.type]) next.type = p.type;
+    if (p.options != null) next.options = (Array.isArray(p.options) ? p.options : []).map((o) => U.safeText(o, 400)).filter(Boolean);
+    if (Object.prototype.hasOwnProperty.call(p, 'correct')) {
+      if (next.type === 'tf') {
+        next.correct = p.correct == null || p.correct === '' ? null : (p.correct === true || p.correct === 'true');
+      } else if (next.type === 'mcq') {
+        if (p.correct == null || p.correct === '') next.correct = null;
+        else {
+          const index = Number(p.correct);
+          next.correct = Number.isInteger(index) ? index : null;
+        }
+      }
+    }
+    if (p.acceptedAnswers != null) {
+      const list = Array.isArray(p.acceptedAnswers) ? p.acceptedAnswers : String(p.acceptedAnswers).split(/\r?\n|\|/);
+      next.acceptedAnswers = list.map((a) => U.safeText(a, 300)).filter(Boolean);
+    }
+    if (p.points != null) {
+      const points = toNumber(p.points);
+      next.points = points != null && points > 0 && points <= 100 ? U.roundTo(points, 2) : 1;
+    }
+    if (p.subject != null) next.subject = U.safeText(p.subject, 60);
+    if (p.topic != null) next.topic = U.safeText(p.topic, 60);
+    if (p.chapter != null) next.chapter = U.safeText(p.chapter, 120);
+    if (p.difficulty != null && CM.schema.DIFFICULTIES.indexOf(p.difficulty) >= 0) next.difficulty = p.difficulty;
+    if (p.explanation != null) next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
+
+    const answerTouched = p.correct != null || p.acceptedAnswers != null;
+    if (answerTouched) next.provenance = 'teacher_confirmed';
+    next.edited = true;
+    next.approved = false;
+
+    // Extractor warnings about the answer no longer apply once a human fixed it.
+    if (answerTouched) {
+      next.warnings = (next.warnings || []).filter((w) => w.code !== 'ANSWER_MISSING' && w.code !== 'INVALID_ANSWER');
+      next.extractorWarnings = (next.extractorWarnings || []).filter((w) => !/answer|پاسخ/i.test(w));
+    }
+    if (p.type != null && CM.schema.QUESTION_TYPES[p.type]) {
+      next.warnings = (next.warnings || []).filter((w) => w.code !== 'TYPE_NOT_GRADABLE' && w.code !== 'UNSUPPORTED_TYPE');
+    }
+    next.status = deriveStatus(next);
+    return next;
+  }
+
+  CM.CMQ = {
+    FORMAT,
+    SCHEMA_VERSION,
+    SUPPORTED_MAJOR,
+    LIMITS,
+    THRESHOLDS,
+    PROVENANCE,
+    PROVENANCE_LABELS,
+    CMQ_TYPES,
+    APP_TYPE,
+    parseZip,
+    validateEntries,
+    validatePackage,
+    deriveStatus,
+    createDraftQuestion,
+    applyDraftPatch,
+    normalizeConfidence,
+    summarize,
+    extOf,
+    baseName
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.CMQ;
+})(typeof window !== 'undefined' ? window : globalThis);

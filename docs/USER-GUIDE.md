@@ -105,6 +105,26 @@ the teacher set one.
   released after the teacher finalizes grading. Open a result to see per-question scores,
   correct answers, explanations and feedback.
 
+## Importing questions from an AI (CMQ)
+
+Exam Center does not call an AI service itself. You ask a capable assistant to read your PDF
+and return a **CMQ package** (a ZIP), then you review and approve the questions.
+
+1. Open **ورود از CMQ** and press **کپی پرامپت** (or **دانلود پرامپت**).
+2. In the AI chat, attach the PDF and paste the prompt. Ask for `exam-import.cmq.zip`.
+3. Back in **ورود از CMQ**, choose the ZIP. The package is checked immediately; blocking
+   errors mean nothing was imported.
+4. Review each question: page number, image, confidence, answer provenance, warnings, and a
+   status label (استخراج مطمئن / نیازمند بازبینی / ناقص یا نامعتبر). Fix the text, options,
+   answer, score, type or topic; reorder, delete, or add questions manually.
+5. Approve questions individually or use **تأیید همه سؤالهای مطمئن**.
+6. Press **انتقال تأییدشدهها به بانک سؤال**. Only approved questions are copied; the batch
+   becomes read-only and stays as a record of the import.
+
+Nothing is published automatically, and a package's own "high confidence" is never treated
+as approval. Uploading a PDF directly (without the AI step) is not supported in this version.
+Full details: `docs/CMQ_STANDARD_SPEC.md` and `docs/PDF_TO_EXAM_WORKFLOW.md`.
+
 ## Backup and restore
 
 **تنظیمات و پشتیبان → دریافت فایل پشتیبان** downloads a JSON file containing everything.

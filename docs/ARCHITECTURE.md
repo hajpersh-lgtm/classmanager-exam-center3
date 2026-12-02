@@ -10,7 +10,7 @@ index.html                     ← modular entry (development + preview)
   src/styles/app.css           ← design tokens, components, responsive rules
   src/core/*.js                ← domain + infrastructure (no DOM)
   src/ui/*.js                  ← rendering only
-dist/ClassManager_Exam_Center_v1.0.0.html  ← build output (styles, scripts, font inlined)
+dist/ClassManager_Exam_Center_v1.1.0.html  ← build output (styles, scripts, font inlined)
 ClassManager_Exam_Center_v0.7.0.html       ← original release, kept for migration tests
 ```
 
@@ -29,18 +29,21 @@ No bundler, no runtime dependency, no network call at runtime.
 | Domain | `core/service.js` | Every business rule and authorization check. UI never mutates state. |
 | Grading | `core/grading.js` | Deterministic auto-grading, manual scoring, summaries. Pure functions. |
 | Backup | `core/backup.js` | Export, full validation, merge/replace, legacy import, sanitizing. |
+| CMQ | `core/cmq.js`, `core/cmq-prompt.js` | ZIP reader, CMQ 1.0 validator, confidence/provenance, review-state derivation, standardized prompt. Pure: no DOM, no storage. |
+| Import | `core/import-service.js` | Import batches (the review workspace), editing, approval, commit into the question bank. |
 | Auth | `core/auth.js` | Replaceable session module (see §5). |
 | Shell | `ui/shell.js` | Hash router, sidebar, drawer, bottom bar, notices. |
-| Views | `ui/teacher-*.js`, `ui/student.js` | Screen rendering; call `CM.Service` only. |
+| Views | `ui/teacher-*.js`, `ui/student.js` | Screen rendering; call `CM.Service` / `CM.ImportService` only. |
 | DOM kit | `ui/dom.js` | `h()`, icons, modal, table, form fields, CSV download. Never `innerHTML` for user data. |
 
 ## 2. Data document
 
-One versioned JSON document in `localStorage` (`cmec_state_v2`), `schemaVersion` in
-`meta.schemaVersion`, monotonic `revision`, `updatedAt`.
+One versioned JSON document in `localStorage` (`cmec_state_v1`), top-level
+`schemaVersion` (currently `1.1.0`), monotonic `revision`, `updatedAt`.
 
 Collections: `workspaces`, `classes`, `students`, `questions`, `exams`, `assignments`,
-`attempts`, `submissions`, `games`. Every record carries `id` and `workspaceId`.
+`attempts`, `submissions`, `games`, `imports`. Every record carries `id` and `workspaceId`;
+`imports` holds CMQ review batches and is additive in schema `1.1.0`.
 
 Invariants:
 
@@ -112,7 +115,33 @@ The examination domain must stay usable as a module of a larger platform:
 - **Server:** replace `CM.Service` with an HTTP client exposing the same function names and
   result shapes (`docs/API-CONTRACTS.md`), and move grading + projections behind it.
 
-## 8. Known architectural limits
+## 8. CMQ import pipeline
+
+```
+ZIP upload ─► CM.CMQ.parseZip (central directory, inflate, path hardening)
+           ─► CM.CMQ.validateEntries (manifest, schema, questions, assets, limits)
+                 ├─ blocking errors ─► report only; nothing is stored
+                 └─ valid ─► CM.ImportService.createBatch ─► state.imports (review)
+                                ─► review workspace (edit / reorder / delete / add / approve)
+                                ─► CM.ImportService.commitApproved
+                                      ─► CM.Service.saveQuestion (normal bank validation + versioning)
+```
+
+Properties that matter:
+
+- The package can never approve itself: `status` is derived by the validator, `approved` is
+  only set by a teacher action, and an `invalid` question cannot be approved at all.
+- A batch is workspace-scoped, included in backups, sanitized on restore, and read-only once
+  committed (`status: "committed"`); committed questions keep `cmq` metadata (package id,
+  question id, page, provenance, confidence).
+- Import never publishes an exam. It writes bank questions; exams keep their own snapshots,
+  so a later bank edit cannot alter a published exam or an existing attempt.
+- Images travel inside the package and are stored as embedded `data:` URLs within a fixed
+  budget; the UI never fetches a package path or an external URL.
+- All of this runs in the browser and is a quality gate, not a security boundary. The same
+  rules must be enforced server-side (`docs/SECURITY_LIMITATIONS_AND_BACKEND_ROADMAP.md`).
+
+## 9. Known architectural limits
 
 - One document per browser profile; no multi-user concurrency beyond the revision guard.
 - Grading runs client-side; it is correct but not authoritative against a determined user.
