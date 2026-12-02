@@ -1,0 +1,272 @@
+/*
+ * Application shell: sidebar, topbar, hash router and view rendering.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const h = D.h;
+
+  const ROUTES = [
+    { id: 'dashboard', path: 'dashboard', title: 'داشبورد', icon: 'dashboard', group: 'فضای کاری', nav: true, mobile: true },
+    { id: 'classes', path: 'classes', title: 'کلاس‌ها', icon: 'school', group: 'فضای کاری', nav: true },
+    { id: 'students', path: 'students', title: 'دانش‌آموزان', icon: 'users', group: 'فضای کاری', nav: true },
+    { id: 'exams', path: 'exams', title: 'آزمون‌ها', icon: 'exam', group: 'آزمون و بانک سؤال', nav: true, mobile: true },
+    { id: 'builder', path: 'builder', title: 'آزمون‌ساز', icon: 'builder', group: 'آزمون و بانک سؤال', nav: true },
+    { id: 'bank', path: 'bank', title: 'بانک سؤال', icon: 'bank', group: 'آزمون و بانک سؤال', nav: true },
+    { id: 'assignments', path: 'assignments', title: 'تخصیص آزمون', icon: 'assignment', group: 'اجرا و سنجش', nav: true, mobile: true },
+    { id: 'reports', path: 'reports', title: 'نتایج و تصحیح', icon: 'reports', group: 'اجرا و سنجش', nav: true, mobile: true },
+    { id: 'games', path: 'games', title: 'بازی‌های آموزشی', icon: 'games', group: 'سیستم', nav: true },
+    { id: 'settings', path: 'settings', title: 'تنظیمات و پشتیبان', icon: 'settings', group: 'سیستم', nav: true }
+  ];
+
+  const shellState = {
+    view: null,
+    topbar: null,
+    nav: null,
+    mobileNav: null,
+    notices: [],
+    current: null,
+    params: null
+  };
+
+  function routeById(id) {
+    return ROUTES.find((r) => r.id === id) || ROUTES[0];
+  }
+
+  function parseHash() {
+    const raw = String(root.location.hash || '').replace(/^#\/?/, '');
+    const parts = raw.split('/').filter(Boolean);
+    if (!parts.length) return { id: 'dashboard', params: {} };
+    if (parts[0] === 'student') {
+      if (parts[1] === 'run' && parts[2]) return { id: 'student-run', params: { attemptId: decodeURIComponent(parts[2]) } };
+      return { id: 'student', params: {} };
+    }
+    const route = ROUTES.find((r) => r.path === parts[0]);
+    if (!route) return { id: 'dashboard', params: {} };
+    return { id: route.id, params: parts[1] ? { id: decodeURIComponent(parts[1]) } : {} };
+  }
+
+  function navigate(path) {
+    const next = path.charAt(0) === '#' ? path : '#/' + path.replace(/^\/+/, '');
+    if (root.location.hash === next) {
+      render();
+      return;
+    }
+    root.location.hash = next;
+  }
+
+  function setNotices(list) {
+    shellState.notices = (list || []).slice();
+    renderNotices();
+  }
+
+  function addNotice(text, tone) {
+    shellState.notices.push({ text: text, tone: tone || 'info' });
+    renderNotices();
+  }
+
+  function renderNotices() {
+    const host = document.getElementById('app-notices');
+    if (!host) return;
+    host.textContent = '';
+    shellState.notices.forEach((notice, index) => {
+      const el = D.notice(notice.text, notice.tone);
+      const close = D.iconButton('x', 'بستن پیام', () => {
+        shellState.notices.splice(index, 1);
+        renderNotices();
+      });
+      el.appendChild(close);
+      el.style.alignItems = 'center';
+      host.appendChild(el);
+    });
+  }
+
+  function buildNav() {
+    const groups = [];
+    ROUTES.filter((r) => r.nav).forEach((route) => {
+      let group = groups.find((g) => g.name === route.group);
+      if (!group) {
+        group = { name: route.group, routes: [] };
+        groups.push(group);
+      }
+      group.routes.push(route);
+    });
+    const nav = h('nav', { class: 'nav', 'aria-label': 'منوی اصلی' });
+    groups.forEach((group) => {
+      nav.appendChild(h('div', { class: 'nav-label', text: group.name }));
+      group.routes.forEach((route) => {
+        const btn = h('button', { type: 'button', dataset: { route: route.id }, onclick: () => navigate(route.path) },
+          D.icon(route.icon, 18),
+          h('span', { text: route.title })
+        );
+        nav.appendChild(btn);
+      });
+    });
+    return nav;
+  }
+
+  function buildSidebar() {
+    const workspace = CM.Service.getWorkspace();
+    const pending = CM.Service.dashboardStats().pendingGrading;
+    return h('aside', { class: 'sidebar', 'aria-label': 'نوار کناری' },
+      h('div', { class: 'brand' },
+        h('div', { class: 'brand-mark' }, D.icon('student', 24)),
+        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION }))
+      ),
+      buildNav(),
+      h('div', { class: 'side-foot' },
+        h('span', { class: 'mode-chip' }, D.icon('shield', 13), 'حالت مستقل · ذخیره محلی'),
+        h('div', { text: workspace.name || 'فضای کاری من' }),
+        pending ? h('div', { text: CM.util.faNum(pending) + ' پاسخ‌برگ در انتظار تصحیح' }) : null
+      )
+    );
+  }
+
+  function buildTopbar(route) {
+    const workspace = CM.Service.getWorkspace();
+    const title = route.id === 'student-run' ? 'اجرای آزمون' : route.title;
+    return h('header', { class: 'topbar' },
+      h('div', { class: 'topbar-title' },
+        h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: title }))
+      ),
+      h('div', { class: 'topbar-actions' },
+        h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),
+        D.button('پنل دانش‌آموز', { variant: 'secondary', small: true, icon: 'student', onclick: () => navigate('student') }),
+        h('div', { class: 'avatar', title: workspace.teacherName || 'معلم', text: (workspace.teacherName || 'م').trim().charAt(0) })
+      )
+    );
+  }
+
+  function buildMobileNav(route) {
+    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری موبایل' });
+    ROUTES.filter((r) => r.mobile).forEach((r) => {
+      nav.appendChild(h('button', { type: 'button', dataset: { route: r.id }, onclick: () => navigate(r.path) },
+        D.icon(r.icon, 19), h('span', { text: r.title })
+      ));
+    });
+    nav.appendChild(h('button', { type: 'button', onclick: () => navigate('student') },
+      D.icon('student', 19), h('span', { text: 'دانش‌آموز' })
+    ));
+    return nav;
+  }
+
+  function highlightNav(routeId) {
+    document.querySelectorAll('[data-route]').forEach((el) => {
+      el.classList.toggle('active', el.getAttribute('data-route') === routeId);
+      if (el.getAttribute('data-route') === routeId) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    });
+  }
+
+  function renderTeacher(route, params) {
+    const app = document.getElementById('app');
+    app.textContent = '';
+    const view = h('div', { class: 'view', id: 'view' });
+    const notices = h('div', { id: 'app-notices' });
+    view.appendChild(notices);
+    const content = h('div', { id: 'view-content' });
+    view.appendChild(content);
+    const main = h('div', { class: 'main' }, buildTopbar(route), view);
+    app.appendChild(h('div', { class: 'app-shell' }, buildSidebar(), main));
+    app.appendChild(buildMobileNav(route));
+    shellState.view = content;
+    renderView(content, route, params);
+    renderNotices();
+    highlightNav(route.id);
+  }
+
+  function renderView(container, route, params) {
+    const view = CM.views[route.id];
+    container.textContent = '';
+    if (!view) {
+      container.appendChild(D.emptyState('این بخش در دسترس نیست', 'صفحه موردنظر پیدا نشد.'));
+      return;
+    }
+    try {
+      view.render(container, params || {});
+    } catch (err) {
+      const message = err && err.message ? err.message : 'خطای نامشخص';
+      container.appendChild(D.notice('نمایش این صفحه ممکن نشد: ' + message, 'error'));
+      if (root.console && root.console.error) root.console.error(err);
+    }
+  }
+
+  function render() {
+    if (CM.uiState && typeof CM.uiState.runnerCleanup === 'function') {
+      const cleanup = CM.uiState.runnerCleanup;
+      CM.uiState.runnerCleanup = null;
+      try {
+        cleanup();
+      } catch (err) {
+        /* ignore */
+      }
+    }
+    const parsed = parseHash();
+    shellState.current = parsed.id;
+    shellState.params = parsed.params;
+    document.querySelectorAll('.modal-overlay').forEach((el) => el.remove());
+    if (parsed.id === 'student' || parsed.id === 'student-run') {
+      const app = document.getElementById('app');
+      app.textContent = '';
+      shellState.view = app;
+      const studentViews = CM.views.student;
+      if (!studentViews) {
+        app.appendChild(D.emptyState('پنل دانش‌آموز در دسترس نیست', ''));
+        return;
+      }
+      try {
+        if (parsed.id === 'student-run') studentViews.renderRun(app, parsed.params);
+        else studentViews.renderPortal(app);
+      } catch (err) {
+        app.appendChild(D.notice('نمایش پنل دانش‌آموز ممکن نشد: ' + (err.message || ''), 'error'));
+        if (root.console) root.console.error(err);
+      }
+      return;
+    }
+    const route = routeById(parsed.id);
+    document.title = route.title + ' | ClassManager Exam Center';
+    renderTeacher(route, parsed.params);
+  }
+
+  function refresh() {
+    const parsed = parseHash();
+    if (parsed.id === 'student' || parsed.id === 'student-run') {
+      render();
+      return;
+    }
+    if (!shellState.view) {
+      render();
+      return;
+    }
+    renderView(shellState.view, routeById(parsed.id), parsed.params);
+    highlightNav(parsed.id);
+    renderNotices();
+  }
+
+  function refreshChrome() {
+    // Sidebar badges / workspace name can change after settings edits.
+    const parsed = parseHash();
+    if (parsed.id === 'student' || parsed.id === 'student-run') return;
+    render();
+  }
+
+  function init() {
+    root.addEventListener('hashchange', render);
+    render();
+  }
+
+  CM.shell = {
+    ROUTES,
+    init,
+    render,
+    refresh,
+    refreshChrome,
+    navigate,
+    addNotice,
+    setNotices,
+    parseHash
+  };
+  CM.views = CM.views || {};
+  CM.uiState = CM.uiState || {};
+})(typeof window !== 'undefined' ? window : globalThis);

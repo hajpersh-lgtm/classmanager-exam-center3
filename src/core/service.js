@@ -1,0 +1,1617 @@
+/*
+ * Application service layer: every business rule lives here. UI code never
+ * mutates the state document directly, which keeps authorization, validation
+ * and persistence in one place.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const U = CM.util;
+  const S = CM.schema;
+  const G = CM.grading;
+  const B = CM.backup;
+
+  function store() {
+    return CM.store;
+  }
+
+  function getState() {
+    return store().getState();
+  }
+
+  function activeWorkspace(st) {
+    const state = st || getState();
+    return state.workspaces.find((w) => w.id === state.activeWorkspaceId) || state.workspaces[0];
+  }
+
+  function wsId(st) {
+    return activeWorkspace(st).id;
+  }
+
+  function inWorkspace(st, key) {
+    const id = wsId(st);
+    return (st[key] || []).filter((item) => item.workspaceId === id);
+  }
+
+  function findIn(st, key, id) {
+    return inWorkspace(st, key).find((item) => item.id === id) || null;
+  }
+
+  function mustFind(st, key, id, label) {
+    const item = findIn(st, key, id);
+    if (!item) U.fail('NOT_FOUND', (label || 'رکورد') + ' پیدا نشد.');
+    return item;
+  }
+
+  function gradingSettings(st) {
+    const ws = activeWorkspace(st);
+    return (ws.settings && ws.settings.grading) || S.defaultGradingSettings();
+  }
+
+  function classMap(st) {
+    const map = new Map();
+    inWorkspace(st, 'classes').forEach((c) => map.set(c.id, c));
+    return map;
+  }
+
+  function studentMap(st) {
+    const map = new Map();
+    inWorkspace(st, 'students').forEach((s) => map.set(s.id, s));
+    return map;
+  }
+
+  function examMap(st) {
+    const map = new Map();
+    inWorkspace(st, 'exams').forEach((e) => map.set(e.id, e));
+    return map;
+  }
+
+  // ---------------------------------------------------------------- workspace
+  function getWorkspace() {
+    return U.deepClone(activeWorkspace(getState()));
+  }
+
+  function updateWorkspace(patch) {
+    CM.auth.requireTeacher();
+    return store().update((draft) => {
+      const ws = activeWorkspace(draft);
+      const input = patch || {};
+      ws.name = U.safeText(input.name != null ? input.name : ws.name, S.LIMITS.maxTitle);
+      ws.schoolName = U.safeText(input.schoolName != null ? input.schoolName : ws.schoolName, S.LIMITS.maxTitle);
+      ws.teacherName = U.safeText(input.teacherName != null ? input.teacherName : ws.teacherName, S.LIMITS.maxName);
+      ws.academicYear = U.safeText(input.academicYear != null ? input.academicYear : ws.academicYear, 20);
+      ws.updatedAt = U.nowIso();
+      if (!ws.name) U.fail('VALIDATION', 'نام فضای کاری الزامی است.');
+      return U.deepClone(ws);
+    });
+  }
+
+  function saveGradingSettings(patch) {
+    CM.auth.requireTeacher();
+    return store().update((draft) => {
+      const ws = activeWorkspace(draft);
+      ws.settings = U.mergeKeepUnknown(ws.settings, {
+        grading: Object.assign({}, S.defaultGradingSettings(), (ws.settings && ws.settings.grading) || {}, patch || {})
+      });
+      ws.updatedAt = U.nowIso();
+      return ws.settings.grading;
+    });
+  }
+
+  function addSubject(name) {
+    CM.auth.requireTeacher();
+    const clean = U.safeText(name, 60);
+    if (!clean) U.fail('VALIDATION', 'نام درس را وارد کنید.');
+    return store().update((draft) => {
+      const ws = activeWorkspace(draft);
+      if (ws.subjects.some((s) => U.normalizeSearch(s.name) === U.normalizeSearch(clean))) {
+        U.fail('DUPLICATE', 'این درس قبلاً ثبت شده است.');
+      }
+      const subject = { id: S.newId('subj'), name: clean };
+      ws.subjects.push(subject);
+      return subject;
+    });
+  }
+
+  function removeSubject(id) {
+    CM.auth.requireTeacher();
+    return store().update((draft) => {
+      const ws = activeWorkspace(draft);
+      const subject = ws.subjects.find((s) => s.id === id);
+      if (!subject) U.fail('NOT_FOUND', 'درس پیدا نشد.');
+      const usedByExam = inWorkspace(draft, 'exams').some((e) => e.subject === subject.name);
+      const usedByQuestion = inWorkspace(draft, 'questions').some((q) => q.subject === subject.name);
+      if (usedByExam || usedByQuestion) {
+        U.fail('IN_USE', 'این درس در آزمون یا بانک سؤال استفاده شده و حذف آن مجاز نیست.');
+      }
+      ws.subjects = ws.subjects.filter((s) => s.id !== id);
+      return true;
+    });
+  }
+
+  // ------------------------------------------------------------------ classes
+  function listClasses() {
+    const st = getState();
+    const counts = new Map();
+    inWorkspace(st, 'students').forEach((s) => {
+      s.classIds.forEach((id) => counts.set(id, (counts.get(id) || 0) + 1));
+    });
+    return inWorkspace(st, 'classes')
+      .map((c) => Object.assign({}, c, { studentCount: counts.get(c.id) || 0 }))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), 'fa'));
+  }
+
+  function createClass(input) {
+    CM.auth.requireTeacher();
+    const draft = S.normalizeClassDraft(input);
+    const errors = S.validateClassDraft(draft);
+    if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    return store().update((state) => {
+      const exists = inWorkspace(state, 'classes').some(
+        (c) => U.normalizeSearch(c.name) === U.normalizeSearch(draft.name)
+      );
+      if (exists) U.fail('DUPLICATE', 'کلاسی با همین نام وجود دارد.');
+      const klass = U.mergeKeepUnknown(input, Object.assign({}, draft, {
+        id: S.newId('class'),
+        workspaceId: wsId(state),
+        createdAt: U.nowIso(),
+        updatedAt: U.nowIso()
+      }));
+      state.classes.push(klass);
+      return klass;
+    });
+  }
+
+  function updateClass(id, input) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const klass = mustFind(state, 'classes', id, 'کلاس');
+      const draft = S.normalizeClassDraft(Object.assign({}, klass, input || {}));
+      const errors = S.validateClassDraft(draft);
+      if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+      const duplicate = inWorkspace(state, 'classes').some(
+        (c) => c.id !== id && U.normalizeSearch(c.name) === U.normalizeSearch(draft.name)
+      );
+      if (duplicate) U.fail('DUPLICATE', 'کلاسی با همین نام وجود دارد.');
+      Object.assign(klass, draft, { updatedAt: U.nowIso() });
+      return klass;
+    });
+  }
+
+  function deleteClass(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const klass = mustFind(state, 'classes', id, 'کلاس');
+      const hasStudents = inWorkspace(state, 'students').some((s) => s.classIds.includes(id));
+      const hasAssignments = inWorkspace(state, 'assignments').some((a) => a.classId === id && !a.deleted);
+      if (hasStudents) U.fail('IN_USE', 'این کلاس دانش‌آموز دارد؛ ابتدا دانش‌آموزان را جابه‌جا یا حذف کنید.');
+      if (hasAssignments) U.fail('IN_USE', 'برای این کلاس تخصیص فعال وجود دارد؛ ابتدا تخصیص‌ها را حذف کنید.');
+      state.classes = state.classes.filter((c) => c.id !== klass.id);
+      return true;
+    });
+  }
+
+  // ----------------------------------------------------------------- students
+  function listStudents(filters) {
+    const f = filters || {};
+    const st = getState();
+    const classes = classMap(st);
+    return inWorkspace(st, 'students')
+      .filter((s) => {
+        if (f.classId && !s.classIds.includes(f.classId)) return false;
+        if (f.status && s.status !== f.status) return false;
+        if (f.search) {
+          const hay = U.normalizeSearch([s.firstName, s.lastName, s.studentCode].join(' '));
+          if (!hay.includes(U.normalizeSearch(f.search))) return false;
+        }
+        return true;
+      })
+      .map((s) => Object.assign({}, s, {
+        classNames: s.classIds.map((id) => (classes.get(id) ? classes.get(id).name : '—'))
+      }))
+      .sort((a, b) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
+  }
+
+  function nextStudentCode(st) {
+    let max = 0;
+    inWorkspace(st, 'students').forEach((s) => {
+      const m = /^S-(\d+)$/i.exec(s.studentCode || '');
+      if (m) max = Math.max(max, Number(m[1]));
+    });
+    return 'S-' + String(max + 1).padStart(4, '0');
+  }
+
+  function createStudent(input) {
+    CM.auth.requireTeacher();
+    const draft = S.normalizeStudentDraft(input);
+    const errors = S.validateStudentDraft(draft);
+    if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    return store().update((state) => {
+      const classIds = new Set(inWorkspace(state, 'classes').map((c) => c.id));
+      draft.classIds = draft.classIds.filter((id) => classIds.has(id));
+      if (!draft.classIds.length) U.fail('VALIDATION', 'کلاس انتخاب‌شده معتبر نیست.');
+      if (draft.studentCode) {
+        const dup = inWorkspace(state, 'students').some(
+          (s) => U.normalizeSearch(s.studentCode) === U.normalizeSearch(draft.studentCode)
+        );
+        if (dup) U.fail('DUPLICATE', 'این کد دانش‌آموزی قبلاً ثبت شده است.');
+      }
+      const student = U.mergeKeepUnknown(input, Object.assign({}, draft, {
+        id: S.newId('student'),
+        workspaceId: wsId(state),
+        studentCode: draft.studentCode || nextStudentCode(state),
+        pinHash: null,
+        pinSalt: null,
+        createdAt: U.nowIso(),
+        updatedAt: U.nowIso()
+      }));
+      state.students.push(student);
+      return student;
+    });
+  }
+
+  function updateStudent(id, input) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const student = mustFind(state, 'students', id, 'دانش‌آموز');
+      const draft = S.normalizeStudentDraft(Object.assign({}, student, input || {}));
+      const errors = S.validateStudentDraft(draft);
+      if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+      const classIds = new Set(inWorkspace(state, 'classes').map((c) => c.id));
+      draft.classIds = draft.classIds.filter((cid) => classIds.has(cid));
+      if (!draft.classIds.length) U.fail('VALIDATION', 'کلاس انتخاب‌شده معتبر نیست.');
+      if (draft.studentCode) {
+        const dup = inWorkspace(state, 'students').some(
+          (s) => s.id !== id && U.normalizeSearch(s.studentCode) === U.normalizeSearch(draft.studentCode)
+        );
+        if (dup) U.fail('DUPLICATE', 'این کد دانش‌آموزی قبلاً ثبت شده است.');
+      }
+      Object.assign(student, draft, { updatedAt: U.nowIso() });
+      return student;
+    });
+  }
+
+  function deleteStudent(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const student = mustFind(state, 'students', id, 'دانش‌آموز');
+      const hasHistory = inWorkspace(state, 'submissions').some((s) => s.studentId === id);
+      if (hasHistory) {
+        U.fail('IN_USE', 'این دانش‌آموز سابقه آزمون دارد؛ به‌جای حذف، وضعیت او را «غیرفعال» کنید تا تاریخچه حفظ شود.');
+      }
+      state.students = state.students.filter((s) => s.id !== student.id);
+      state.attempts = state.attempts.filter((a) => a.studentId !== id);
+      return true;
+    });
+  }
+
+  /** Async because PIN hashing uses WebCrypto; returns the updated student. */
+  async function applyStudentPin(id, pin) {
+    CM.auth.requireTeacher();
+    if (!pin) {
+      store().update((state) => {
+        const student = mustFind(state, 'students', id, 'دانش‌آموز');
+        student.pinHash = null;
+        student.pinSalt = null;
+      });
+      return true;
+    }
+    if (String(pin).length < 4) U.fail('VALIDATION', 'رمز دانش‌آموز باید حداقل ۴ رقم باشد.');
+    if (!CM.auth.supportsPin()) U.fail('UNSUPPORTED', 'امن‌سازی رمز در این مرورگر پشتیبانی نمی‌شود؛ از ورود با کد دانش‌آموزی استفاده کنید.');
+    const hashed = await CM.auth.hashPin(String(pin));
+    if (!hashed) U.fail('UNSUPPORTED', 'امن‌سازی رمز ناموفق بود.');
+    return store().update((state) => {
+      const student = mustFind(state, 'students', id, 'دانش‌آموز');
+      student.pinHash = hashed.hash;
+      student.pinSalt = hashed.salt;
+      delete student.pendingPin;
+      student.updatedAt = U.nowIso();
+      return true;
+    });
+  }
+
+  function importStudents(rows, options) {
+    CM.auth.requireTeacher();
+    const opts = options || {};
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) U.fail('VALIDATION', 'فایل یا فهرست دانش‌آموزان خالی است.');
+    return store().update((state) => {
+      const classId = opts.classId || (inWorkspace(state, 'classes')[0] || {}).id;
+      const klass = findIn(state, 'classes', classId);
+      if (!klass) U.fail('VALIDATION', 'کلاس مقصد معتبر نیست.');
+      const result = { added: 0, skipped: 0, errors: [] };
+      const existingCodes = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.studentCode)).filter(Boolean));
+      const existingNames = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.fullName)));
+      list.forEach((row, index) => {
+        const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
+        const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
+        const code = U.safeText(row.studentCode || row.code || '', 40);
+        if (!first && !last) {
+          result.errors.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
+          return;
+        }
+        const fullName = (first + ' ' + last).trim();
+        if ((code && existingCodes.has(U.normalizeSearch(code))) || existingNames.has(U.normalizeSearch(fullName))) {
+          result.skipped += 1;
+          return;
+        }
+        const student = {
+          id: S.newId('student'),
+          workspaceId: wsId(state),
+          firstName: first || fullName,
+          lastName: last,
+          fullName: fullName,
+          studentCode: code || nextStudentCode(state),
+          classIds: [klass.id],
+          status: 'active',
+          pinHash: null,
+          pinSalt: null,
+          createdAt: U.nowIso(),
+          updatedAt: U.nowIso()
+        };
+        state.students.push(student);
+        existingCodes.add(U.normalizeSearch(student.studentCode));
+        existingNames.add(U.normalizeSearch(fullName));
+        result.added += 1;
+      });
+      return result;
+    });
+  }
+
+  function studentsCsv(filters) {
+    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کلاس‌ها', 'وضعیت']];
+    listStudents(filters).forEach((s) => {
+      rows.push([s.studentCode, s.firstName, s.lastName, s.classNames.join('، '), S.STUDENT_STATUS[s.status] || s.status]);
+    });
+    return U.toCsv(rows);
+  }
+
+  function parseStudentsCsv(text) {
+    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
+    if (!lines.length) return [];
+    function split(line) {
+      const out = [];
+      let cur = '';
+      let quoted = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (quoted) {
+          if (ch === '"' && line[i + 1] === '"') {
+            cur += '"';
+            i += 1;
+          } else if (ch === '"') quoted = false;
+          else cur += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') {
+          out.push(cur);
+          cur = '';
+        } else cur += ch;
+      }
+      out.push(cur);
+      return out.map((v) => v.trim());
+    }
+    const header = split(lines[0]).map((h) => U.normalizeSearch(h));
+    const hasHeader = header.some((h) => h.indexOf('نام') >= 0 || h.indexOf('کد') >= 0);
+    const indexOf = (predicate) => header.findIndex(predicate);
+    const codeIndex = indexOf((h) => h.indexOf('کد') >= 0);
+    const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
+    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0));
+    const rows = [];
+    lines.slice(hasHeader ? 1 : 0).forEach((line) => {
+      const cells = split(line);
+      if (!cells.some(Boolean)) return;
+      if (hasHeader) {
+        rows.push({
+          studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
+          firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
+          lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
+          raw: cells
+        });
+      } else {
+        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', raw: cells });
+      }
+    });
+    return rows;
+  }
+
+  // ---------------------------------------------------------------- questions
+  function listQuestions(filters) {
+    const f = filters || {};
+    const st = getState();
+    return inWorkspace(st, 'questions')
+      .filter((q) => {
+        if (f.subject && q.subject !== f.subject) return false;
+        if (f.grade && q.grade !== f.grade) return false;
+        if (f.chapter && q.chapter !== f.chapter) return false;
+        if (f.topic && q.topic !== f.topic) return false;
+        if (f.type && q.type !== f.type) return false;
+        if (f.difficulty && q.difficulty !== f.difficulty) return false;
+        if (f.skill && U.normalizeSearch(q.skill) !== U.normalizeSearch(f.skill)) return false;
+        if (f.search) {
+          const hay = U.normalizeSearch([q.text, q.chapter, q.topic, q.skill, (q.tags || []).join(' ')].join(' '));
+          if (!hay.includes(U.normalizeSearch(f.search))) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+
+  function findDuplicateQuestion(draft, excludeId) {
+    return inWorkspace(getState(), 'questions').find(
+      (q) =>
+        q.id !== excludeId &&
+        U.normalizeSearch(q.subject) === U.normalizeSearch(draft.subject) &&
+        U.normalizeSearch(q.text) === U.normalizeSearch(draft.text)
+    );
+  }
+
+  function saveQuestion(input, id) {
+    CM.auth.requireTeacher();
+    const draft = S.normalizeQuestionDraft(input);
+    const errors = S.validateQuestionDraft(draft);
+    if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    return store().update((state) => {
+      const existing = id ? mustFind(state, 'questions', id, 'سؤال') : null;
+      const question = U.mergeKeepUnknown(existing || input, Object.assign({}, draft, {
+        id: existing ? existing.id : S.newId('bankq'),
+        workspaceId: wsId(state),
+        version: existing ? (Number(existing.version) || 1) + 1 : 1,
+        createdAt: existing ? existing.createdAt : U.nowIso(),
+        updatedAt: U.nowIso()
+      }));
+      if (existing) {
+        const index = state.questions.findIndex((q) => q.id === existing.id);
+        state.questions[index] = question;
+      } else {
+        state.questions.push(question);
+      }
+      return question;
+    });
+  }
+
+  function deleteQuestion(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const question = mustFind(state, 'questions', id, 'سؤال');
+      state.questions = state.questions.filter((q) => q.id !== question.id);
+      return true;
+    });
+  }
+
+  // -------------------------------------------------------------------- exams
+  function listExams(filters) {
+    const f = filters || {};
+    const st = getState();
+    const assignments = inWorkspace(st, 'assignments').filter((a) => !a.deleted);
+    return inWorkspace(st, 'exams')
+      .filter((ex) => {
+        if (f.status && ex.status !== f.status) return false;
+        if (f.subject && ex.subject !== f.subject) return false;
+        if (f.grade && ex.grade !== f.grade) return false;
+        if (f.search) {
+          const hay = U.normalizeSearch([ex.title, ex.subject, ex.chapter, ex.topic].join(' '));
+          if (!hay.includes(U.normalizeSearch(f.search))) return false;
+        }
+        return true;
+      })
+      .map((ex) => Object.assign({}, ex, {
+        assignmentCount: assignments.filter((a) => a.examId === ex.id).length
+      }))
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+
+  function getExam(id) {
+    const exam = findIn(getState(), 'exams', id);
+    return exam ? U.deepClone(exam) : null;
+  }
+
+  function saveExam(input, id) {
+    CM.auth.requireTeacher();
+    const draft = S.normalizeExamDraft(input);
+    draft.questions = draft.questions.map((q, index) => Object.assign({}, q, { order: index }));
+    draft.totalScore = U.roundTo(U.sum(draft.questions, (q) => q.points), 2);
+    const errors = S.validateExamDraft(draft, { requireQuestions: draft.status === 'published' });
+    if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    return store().update((state) => {
+      const existing = id ? mustFind(state, 'exams', id, 'آزمون') : null;
+      const now = U.nowIso();
+      const exam = U.mergeKeepUnknown(existing || input, Object.assign({}, draft, {
+        id: existing ? existing.id : S.newId('exam'),
+        workspaceId: wsId(state),
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now,
+        publishedAt: draft.status === 'published' ? (existing && existing.publishedAt) || now : null,
+        archivedAt: draft.status === 'archived' ? (existing && existing.archivedAt) || now : null
+      }));
+      if (existing) {
+        const index = state.exams.findIndex((e) => e.id === existing.id);
+        state.exams[index] = exam;
+      } else {
+        state.exams.push(exam);
+      }
+      return exam;
+    });
+  }
+
+  function setExamStatus(id, status) {
+    CM.auth.requireTeacher();
+    if (!S.EXAM_STATUS[status]) U.fail('VALIDATION', 'وضعیت آزمون معتبر نیست.');
+    return store().update((state) => {
+      const exam = mustFind(state, 'exams', id, 'آزمون');
+      if (status === 'published') {
+        const draft = S.normalizeExamDraft(Object.assign({}, exam, { status: 'published' }));
+        const errors = S.validateExamDraft(draft, { requireQuestions: true });
+        if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+        exam.status = 'published';
+        exam.publishedAt = exam.publishedAt || U.nowIso();
+        exam.archivedAt = null;
+      } else if (status === 'archived') {
+        exam.status = 'archived';
+        exam.archivedAt = U.nowIso();
+        let deactivated = 0;
+        state.assignments.forEach((a) => {
+          if (a.examId === exam.id && !a.deleted && a.active) {
+            a.active = false;
+            a.updatedAt = U.nowIso();
+            deactivated += 1;
+          }
+        });
+        exam.updatedAt = U.nowIso();
+        return { exam: U.deepClone(exam), deactivated: deactivated };
+      } else {
+        exam.status = 'draft';
+        exam.publishedAt = null;
+        exam.archivedAt = null;
+      }
+      exam.updatedAt = U.nowIso();
+      return { exam: U.deepClone(exam), deactivated: 0 };
+    });
+  }
+
+  function duplicateExam(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const source = mustFind(state, 'exams', id, 'آزمون');
+      const now = U.nowIso();
+      const copy = U.mergeKeepUnknown(source, Object.assign({}, U.deepClone(source), {
+        id: S.newId('exam'),
+        workspaceId: wsId(state),
+        title: U.safeText(source.title + ' (کپی)', S.LIMITS.maxTitle),
+        status: 'draft',
+        questions: source.questions.map((q) => Object.assign({}, q, { id: S.newId('examq') })),
+        publishedAt: null,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now
+      }));
+      state.exams.push(copy);
+      return copy;
+    });
+  }
+
+  function deleteExam(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const exam = mustFind(state, 'exams', id, 'آزمون');
+      const assignments = inWorkspace(state, 'assignments').filter((a) => a.examId === id && !a.deleted);
+      if (assignments.length) {
+        U.fail('IN_USE', 'برای این آزمون تخصیص ثبت شده است؛ ابتدا تخصیص‌ها را حذف یا بایگانی کنید.');
+      }
+      const hasSubmissions = inWorkspace(state, 'submissions').some((s) => s.examId === id);
+      if (hasSubmissions) {
+        exam.status = 'archived';
+        exam.archivedAt = U.nowIso();
+        exam.updatedAt = U.nowIso();
+        return { archived: true, exam: U.deepClone(exam) };
+      }
+      state.exams = state.exams.filter((e) => e.id !== id);
+      state.attempts = state.attempts.filter((a) => a.examId !== id);
+      return { archived: false };
+    });
+  }
+
+  function reorderExamQuestions(id, orderedIds) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const exam = mustFind(state, 'exams', id, 'آزمون');
+      const map = new Map(exam.questions.map((q) => [q.id, q]));
+      const next = [];
+      (orderedIds || []).forEach((qid) => {
+        if (map.has(qid)) {
+          next.push(map.get(qid));
+          map.delete(qid);
+        }
+      });
+      map.forEach((q) => next.push(q));
+      exam.questions = next.map((q, index) => Object.assign({}, q, { order: index }));
+      exam.updatedAt = U.nowIso();
+      return exam;
+    });
+  }
+
+  /** Appends bank questions to an existing exam as immutable snapshots. */
+  function addQuestionsToExam(examId, bankQuestionIds) {
+    CM.auth.requireTeacher();
+    const ids = Array.isArray(bankQuestionIds) ? bankQuestionIds : [];
+    if (!ids.length) U.fail('VALIDATION', 'هیچ سؤالی انتخاب نشده است.');
+    return store().update((state) => {
+      const exam = mustFind(state, 'exams', examId, 'آزمون');
+      let added = 0;
+      let skipped = 0;
+      ids.forEach((id) => {
+        const source = findIn(state, 'questions', id);
+        if (!source) {
+          skipped += 1;
+          return;
+        }
+        if (exam.questions.some((q) => q.sourceQuestionId === source.id)) {
+          skipped += 1;
+          return;
+        }
+        exam.questions.push(S.snapshotFromBankQuestion(source, 1));
+        added += 1;
+      });
+      if (added) {
+        exam.questions = exam.questions.map((q, index) => Object.assign({}, q, { order: index }));
+        exam.totalScore = U.roundTo(U.sum(exam.questions, (q) => q.points), 2);
+        exam.updatedAt = U.nowIso();
+      }
+      return { added: added, skipped: skipped, exam: U.deepClone(exam) };
+    });
+  }
+
+  /** Student-safe projection: no answer keys, no explanations. */
+  function toStudentExam(exam) {
+    return {
+      id: exam.id,
+      title: exam.title,
+      subject: exam.subject,
+      grade: exam.grade,
+      type: exam.type,
+      instructions: exam.instructions || '',
+      duration: Number(exam.duration) || 0,
+      totalScore: Number(exam.totalScore) || 0,
+      questions: (exam.questions || []).map((q, index) => ({
+        id: q.id,
+        order: index,
+        type: q.type,
+        text: q.text,
+        points: Number(q.points) || 0,
+        options: q.type === 'mcq' ? (q.options || []).slice() : q.type === 'tf' ? ['درست', 'نادرست'] : []
+      }))
+    };
+  }
+
+  /**
+   * The stored attempt keeps the full question snapshot (needed for grading);
+   * anything returned to the student surface is stripped of answer keys.
+   */
+  function safeAttempt(attempt) {
+    const copy = U.deepClone(attempt);
+    copy.examSnapshot = toStudentExam(attempt.examSnapshot || { questions: [] });
+    return copy;
+  }
+
+  function previewExam(id) {
+    const exam = findIn(getState(), 'exams', id);
+    if (!exam) U.fail('NOT_FOUND', 'آزمون پیدا نشد.');
+    return toStudentExam(exam);
+  }
+
+  // -------------------------------------------------------------- assignments
+  function listAssignments(filters) {
+    const f = filters || {};
+    const st = getState();
+    const exams = examMap(st);
+    const classes = classMap(st);
+    return inWorkspace(st, 'assignments')
+      .filter((a) => {
+        if (a.deleted) return false;
+        if (f.examId && a.examId !== f.examId) return false;
+        if (f.classId && a.classId !== f.classId) return false;
+        if (f.active === true && !a.active) return false;
+        if (f.active === false && a.active) return false;
+        return true;
+      })
+      .map((a) => Object.assign({}, a, {
+        examTitle: exams.get(a.examId) ? exams.get(a.examId).title : 'آزمون حذف‌شده',
+        examStatus: exams.get(a.examId) ? exams.get(a.examId).status : null,
+        className: classes.get(a.classId) ? classes.get(a.classId).name : 'کلاس حذف‌شده',
+        stats: assignmentStatsFrom(st, a)
+      }))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+
+  function assignmentStatsFrom(st, assignment) {
+    const students = inWorkspace(st, 'students').filter(
+      (s) => s.classIds.includes(assignment.classId) && s.status === 'active'
+    );
+    const attempts = inWorkspace(st, 'attempts').filter((a) => a.assignmentId === assignment.id);
+    const submissions = inWorkspace(st, 'submissions').filter((s) => s.assignmentId === assignment.id);
+    const submittedStudents = new Set(submissions.map((s) => s.studentId));
+    const pending = submissions.filter((s) => s.manualPending).length;
+    return {
+      studentCount: students.length,
+      started: attempts.length,
+      submitted: submittedStudents.size,
+      graded: submissions.length - pending,
+      pending: pending,
+      completion: students.length ? U.roundTo((submittedStudents.size / students.length) * 100, 1) : 0
+    };
+  }
+
+  function assignmentStats(id) {
+    const assignment = findIn(getState(), 'assignments', id);
+    if (!assignment) U.fail('NOT_FOUND', 'تخصیص پیدا نشد.');
+    return assignmentStatsFrom(getState(), assignment);
+  }
+
+  function createAssignment(input) {
+    CM.auth.requireTeacher();
+    const draft = S.normalizeAssignmentDraft(input);
+    const st = getState();
+    const exam = draft.examId ? findIn(st, 'exams', draft.examId) : null;
+    const klass = draft.classId ? findIn(st, 'classes', draft.classId) : null;
+    const errors = S.validateAssignmentDraft(draft, exam, klass);
+    if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    return store().update((state) => {
+      const assignment = U.mergeKeepUnknown(input, Object.assign({}, draft, {
+        id: S.newId('assignment'),
+        workspaceId: wsId(state),
+        deleted: false,
+        createdAt: U.nowIso(),
+        updatedAt: U.nowIso()
+      }));
+      state.assignments.push(assignment);
+      return assignment;
+    });
+  }
+
+  function updateAssignment(id, input) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const assignment = mustFind(state, 'assignments', id, 'تخصیص');
+      const draft = S.normalizeAssignmentDraft(Object.assign({}, assignment, input || {}));
+      const exam = draft.examId ? findIn(state, 'exams', draft.examId) : null;
+      const klass = draft.classId ? findIn(state, 'classes', draft.classId) : null;
+      const errors = S.validateAssignmentDraft(draft, exam, klass);
+      if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+      const hasAttempts = inWorkspace(state, 'attempts').some((a) => a.assignmentId === id);
+      if (hasAttempts && (draft.examId !== assignment.examId || draft.classId !== assignment.classId)) {
+        U.fail('IN_USE', 'این تخصیص پاسخ ثبت‌شده دارد؛ آزمون و کلاس آن قابل تغییر نیست.');
+      }
+      if (!assignment.active && draft.active && exam && exam.status !== 'published') {
+        U.fail('VALIDATION', 'برای فعال‌سازی، آزمون باید منتشرشده باشد.');
+      }
+      Object.assign(assignment, draft, { updatedAt: U.nowIso() });
+      return assignment;
+    });
+  }
+
+  function setAssignmentActive(id, active) {
+    return updateAssignment(id, { active: !!active });
+  }
+
+  function deleteAssignment(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const assignment = mustFind(state, 'assignments', id, 'تخصیص');
+      assignment.deleted = true;
+      assignment.active = false;
+      assignment.deletedAt = U.nowIso();
+      assignment.updatedAt = U.nowIso();
+      return true;
+    });
+  }
+
+  // ------------------------------------------------------------- student side
+  function findStudentByCode(code) {
+    const clean = U.normalizeSearch(code);
+    if (!clean) return null;
+    return inWorkspace(getState(), 'students').find(
+      (s) => U.normalizeSearch(s.studentCode) === clean || U.normalizeSearch(s.fullName) === clean
+    );
+  }
+
+  async function signInStudent(code, pin) {
+    const student = findStudentByCode(code);
+    if (!student) U.fail('INVALID_CREDENTIALS', 'دانش‌آموزی با این کد پیدا نشد.');
+    if (student.status !== 'active') U.fail('INACTIVE', 'حساب این دانش‌آموز غیرفعال است.');
+    if (student.pinHash) {
+      if (!pin) U.fail('INVALID_CREDENTIALS', 'رمز دانش‌آموزی را وارد کنید.');
+      const ok = await CM.auth.verifyPin(String(pin), student.pinHash, student.pinSalt);
+      if (!ok) U.fail('INVALID_CREDENTIALS', 'رمز دانش‌آموزی درست نیست.');
+    }
+    CM.auth.setStudent(student.id);
+    return U.deepClone(student);
+  }
+
+  function signOutStudent() {
+    CM.auth.setStudent(null);
+  }
+
+  function availabilityOf(assignment, exam, now) {
+    if (!assignment || assignment.deleted || !assignment.active) return 'inactive';
+    if (!exam || exam.status !== 'published' || !Array.isArray(exam.questions) || !exam.questions.length) {
+      return 'unavailable';
+    }
+    const start = U.parseDate(assignment.startsAt);
+    const due = U.parseDate(assignment.dueAt);
+    if (start && now.getTime() < start.getTime()) return 'upcoming';
+    if (due && now.getTime() > due.getTime()) return 'expired';
+    return 'available';
+  }
+
+  function studentAssignments(studentId, nowValue) {
+    CM.auth.requireStudent(studentId);
+    const st = getState();
+    const now = nowValue ? new Date(nowValue) : new Date();
+    const student = findIn(st, 'students', studentId);
+    if (!student) U.fail('NOT_FOUND', 'دانش‌آموز پیدا نشد.');
+    const exams = examMap(st);
+    return inWorkspace(st, 'assignments')
+      .filter((a) => !a.deleted && a.active && student.classIds.includes(a.classId))
+      .map((a) => {
+        const exam = exams.get(a.examId);
+        const availability = availabilityOf(a, exam, now);
+        if (availability === 'unavailable' || availability === 'inactive') return null;
+        const attempt = inWorkspace(st, 'attempts')
+          .filter((x) => x.assignmentId === a.id && x.studentId === studentId && x.status === 'in_progress')
+          .sort((x, y) => String(y.startedAt).localeCompare(String(x.startedAt)))[0] || null;
+        const submissions = inWorkspace(st, 'submissions').filter(
+          (s) => s.assignmentId === a.id && s.studentId === studentId
+        );
+        const latest = submissions.sort((x, y) => String(y.submittedAt).localeCompare(String(x.submittedAt)))[0] || null;
+        const canStart =
+          availability === 'available' &&
+          (a.type === 'practice' || !latest) &&
+          (!attempt || (attempt.expiresAt && new Date(attempt.expiresAt) > now));
+        return {
+          assignment: U.deepClone(a),
+          exam: exam ? toStudentExam(exam) : null,
+          availability: availability,
+          attempt: attempt ? { id: attempt.id, expiresAt: attempt.expiresAt, lastSavedAt: attempt.lastSavedAt } : null,
+          submission: latest ? {
+            id: latest.id,
+            status: latest.status,
+            submittedAt: latest.submittedAt,
+            earned: latest.earned,
+            total: latest.total,
+            manualPending: latest.manualPending
+          } : null,
+          canStart: canStart,
+          attemptCount: submissions.length
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => String(a.assignment.startsAt).localeCompare(String(b.assignment.startsAt)));
+  }
+
+  function sanitizeAnswerValue(question, value) {
+    if (question.type === 'mcq') {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0 || n >= (question.options || []).length) return '';
+      return n;
+    }
+    if (question.type === 'tf') {
+      if (value === true || value === 'true') return true;
+      if (value === false || value === 'false') return false;
+      return '';
+    }
+    return U.safeText(value, S.LIMITS.maxAnswerText);
+  }
+
+  function finalizeAttempt(draft, attempt, assignment, options) {
+    const opts = options || {};
+    const now = opts.now || new Date();
+    if (attempt.status === 'submitted' && attempt.submissionId) {
+      const existing = draft.submissions.find((s) => s.id === attempt.submissionId);
+      if (existing) return { submission: existing };
+    }
+    if (opts.auto && assignment && assignment.deadlinePolicy === 'block') {
+      attempt.status = 'expired';
+      attempt.expiredAt = now.toISOString();
+      attempt.lastSavedAt = attempt.lastSavedAt || null;
+      return { blocked: true, submission: null };
+    }
+    const snapshot = attempt.examSnapshot || { questions: [], totalScore: 0 };
+    const answers = G.gradeAttemptQuestions(snapshot.questions, attempt.answers || {}, gradingSettings(draft));
+    const summary = G.summarizeAnswers(answers);
+    const student = draft.students.find((s) => s.id === attempt.studentId);
+    const submission = {
+      id: S.newId('submission'),
+      workspaceId: attempt.workspaceId,
+      assignmentId: attempt.assignmentId,
+      attemptId: attempt.id,
+      examId: attempt.examId,
+      examTitle: U.safeText(snapshot.title || '', S.LIMITS.maxTitle),
+      examSnapshot: U.deepClone(snapshot),
+      studentId: attempt.studentId,
+      studentName: student ? student.fullName : '',
+      classId: attempt.classId,
+      answers: answers,
+      earned: summary.earned,
+      total: summary.total,
+      correctCount: summary.correctCount,
+      incorrectCount: summary.incorrectCount,
+      unansweredCount: summary.unansweredCount,
+      autoCount: summary.autoCount,
+      manualCount: summary.manualCount,
+      manualPending: summary.manualPending,
+      status: summary.status,
+      feedback: '',
+      startedAt: attempt.startedAt,
+      submittedAt: now.toISOString(),
+      gradedAt: null,
+      autoSubmitted: !!opts.auto
+    };
+    draft.submissions.push(submission);
+    attempt.status = 'submitted';
+    attempt.submittedAt = submission.submittedAt;
+    attempt.submissionId = submission.id;
+    attempt.autoSubmitted = !!opts.auto;
+    return { submission: submission };
+  }
+
+  function startAttempt(assignmentId, studentId, nowValue) {
+    CM.auth.requireStudent(studentId);
+    const now = nowValue ? new Date(nowValue) : new Date();
+    return store().update((draft) => {
+      const student = draft.students.find(
+        (s) => s.id === studentId && s.workspaceId === wsId(draft) && s.status === 'active'
+      );
+      if (!student) U.fail('NOT_FOUND', 'دانش‌آموز فعال پیدا نشد.');
+      const assignment = draft.assignments.find(
+        (a) => a.id === assignmentId && a.workspaceId === wsId(draft) && !a.deleted
+      );
+      if (!assignment || !assignment.active) U.fail('UNAVAILABLE', 'این تخصیص در دسترس نیست.');
+      if (!student.classIds.includes(assignment.classId)) {
+        U.fail('FORBIDDEN', 'این آزمون برای کلاس شما تخصیص نیافته است.');
+      }
+      const exam = draft.exams.find((e) => e.id === assignment.examId && e.workspaceId === wsId(draft));
+      const availability = availabilityOf(assignment, exam, now);
+      if (availability === 'upcoming') U.fail('NOT_STARTED', 'زمان شروع این آزمون هنوز نرسیده است.');
+      if (availability === 'expired') U.fail('EXPIRED', 'مهلت این آزمون به پایان رسیده است.');
+      if (availability !== 'available') U.fail('UNAVAILABLE', 'این آزمون در حال حاضر در دسترس نیست.');
+
+      const attempts = draft.attempts.filter(
+        (a) => a.assignmentId === assignment.id && a.studentId === studentId
+      );
+      const inProgress = attempts.find((a) => a.status === 'in_progress');
+      if (inProgress) {
+        if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= now) {
+          const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: now });
+          if (closed.submission) return { expired: true, submission: closed.submission };
+          if (assignment.type === 'graded') U.fail('EXPIRED', 'زمان این آزمون به پایان رسیده است.');
+        } else {
+          return { attempt: safeAttempt(inProgress), resumed: true };
+        }
+      }
+      const previousSubmission = draft.submissions.find(
+        (s) => s.assignmentId === assignment.id && s.studentId === studentId
+      );
+      if (assignment.type === 'graded' && previousSubmission) {
+        U.fail('ALREADY_SUBMITTED', 'شما قبلاً در این آزمون شرکت کرده‌اید و امکان شرکت دوباره وجود ندارد.');
+      }
+      const duration = Number(exam.duration) || 0;
+      let expiresAt = duration > 0 ? new Date(now.getTime() + duration * 60000) : null;
+      const due = U.parseDate(assignment.dueAt);
+      if (due && (!expiresAt || due.getTime() < expiresAt.getTime())) expiresAt = due;
+      if (expiresAt && expiresAt.getTime() <= now.getTime()) {
+        U.fail('EXPIRED', 'زمان کافی برای شروع آزمون باقی نمانده است.');
+      }
+      const attempt = {
+        id: S.newId('attempt'),
+        workspaceId: wsId(draft),
+        assignmentId: assignment.id,
+        examId: exam.id,
+        classId: assignment.classId,
+        studentId: studentId,
+        startedAt: now.toISOString(),
+        expiresAt: expiresAt ? expiresAt.toISOString() : null,
+        durationMinutes: duration,
+        status: 'in_progress',
+        answers: {},
+        lastSavedAt: null,
+        submittedAt: null,
+        submissionId: null,
+        autoSubmitted: false,
+        examSnapshot: {
+          id: exam.id,
+          title: exam.title,
+          subject: exam.subject,
+          grade: exam.grade,
+          type: exam.type,
+          instructions: exam.instructions || '',
+          duration: Number(exam.duration) || 0,
+          totalScore: Number(exam.totalScore) || 0,
+          questions: U.deepClone(exam.questions || [])
+        }
+      };
+      draft.attempts.push(attempt);
+      return { attempt: safeAttempt(attempt), resumed: false };
+    }, { reason: 'attempt-started' });
+  }
+
+  function getAttempt(attemptId, studentId) {
+    CM.auth.requireStudent(studentId);
+    const st = getState();
+    const attempt = findIn(st, 'attempts', attemptId);
+    if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
+    if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
+    const remaining = attempt.expiresAt
+      ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
+      : null;
+    return {
+      attempt: safeAttempt(attempt),
+      remainingSeconds: remaining,
+      submission: attempt.submissionId
+        ? U.deepClone(inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null)
+        : null
+    };
+  }
+
+  function saveAttemptAnswer(attemptId, questionId, value, studentId, nowValue) {
+    CM.auth.requireStudent(studentId);
+    return store().update((draft) => {
+      const attempt = draft.attempts.find((a) => a.id === attemptId && a.workspaceId === wsId(draft));
+      if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
+      if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
+      const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
+      const now = nowValue ? new Date(nowValue) : new Date();
+      if (attempt.status !== 'in_progress') {
+        U.fail('ATTEMPT_CLOSED', 'این آزمون قبلاً ارسال شده و قابل ویرایش نیست.');
+      }
+      if (attempt.expiresAt && new Date(attempt.expiresAt) <= now) {
+        const closed = finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
+        return { expired: true, submission: closed.submission ? U.deepClone(closed.submission) : null, blocked: !!closed.blocked };
+      }
+      const question = (attempt.examSnapshot.questions || []).find((q) => q.id === questionId);
+      if (!question) U.fail('NOT_FOUND', 'سؤال پیدا نشد.');
+      attempt.answers = attempt.answers || {};
+      attempt.answers[questionId] = sanitizeAnswerValue(question, value);
+      attempt.lastSavedAt = now.toISOString();
+      return { savedAt: attempt.lastSavedAt, value: attempt.answers[questionId] };
+    }, { reason: 'answer-saved' });
+  }
+
+  function submitAttempt(attemptId, options) {
+    const opts = options || {};
+    const studentId = opts.studentId;
+    CM.auth.requireStudent(studentId);
+    return store().update((draft) => {
+      const attempt = draft.attempts.find((a) => a.id === attemptId && a.workspaceId === wsId(draft));
+      if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
+      if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
+      if (attempt.status === 'submitted') {
+        const existing = draft.submissions.find((s) => s.id === attempt.submissionId);
+        return { submission: U.deepClone(existing || null), duplicate: true };
+      }
+      if (attempt.status === 'expired') U.fail('ATTEMPT_CLOSED', 'این آزمون بسته شده است.');
+      const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
+      const now = new Date();
+      const auto = !!opts.auto || (attempt.expiresAt && new Date(attempt.expiresAt) <= now);
+      const result = finalizeAttempt(draft, attempt, assignment, { auto: !!auto, now: now });
+      if (result.blocked) return { blocked: true, submission: null };
+      return { submission: U.deepClone(result.submission), duplicate: false };
+    }, { reason: 'attempt-submitted' });
+  }
+
+  function syncExpiredAttempts(studentId, nowValue) {
+    CM.auth.requireStudent(studentId);
+    const now = nowValue ? new Date(nowValue) : new Date();
+    const st = getState();
+    const expired = inWorkspace(st, 'attempts').filter(
+      (a) => a.studentId === studentId && a.status === 'in_progress' && a.expiresAt && new Date(a.expiresAt) <= now
+    );
+    if (!expired.length) return { closed: 0 };
+    return store().update((draft) => {
+      let closed = 0;
+      draft.attempts
+        .filter((a) => a.studentId === studentId && a.status === 'in_progress')
+        .forEach((attempt) => {
+          if (!attempt.expiresAt || new Date(attempt.expiresAt) > now) return;
+          const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
+          finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
+          closed += 1;
+        });
+      return { closed: closed };
+    }, { reason: 'attempts-expired' });
+  }
+
+  function getStudentResults(studentId) {
+    CM.auth.requireStudent(studentId);
+    const st = getState();
+    const assignments = new Map(inWorkspace(st, 'assignments').map((a) => [a.id, a]));
+    return inWorkspace(st, 'submissions')
+      .filter((s) => s.studentId === studentId)
+      .map((s) => {
+        const assignment = s.assignmentId ? assignments.get(s.assignmentId) : null;
+        const practice = assignment ? assignment.type === 'practice' : true;
+        const released = practice || s.status === 'graded';
+        return {
+          id: s.id,
+          examTitle: s.examTitle,
+          submittedAt: s.submittedAt,
+          status: s.status,
+          manualPending: s.manualPending,
+          assignmentType: assignment ? assignment.type : 'legacy',
+          released: released,
+          earned: released ? s.earned : null,
+          total: released ? s.total : null,
+          percentage: released && s.total ? U.roundTo((s.earned / s.total) * 100, 1) : null,
+          feedback: released ? s.feedback : ''
+        };
+      })
+      .sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+  }
+
+  function getStudentSubmissionDetail(submissionId, studentId) {
+    CM.auth.requireStudent(studentId);
+    const st = getState();
+    const submission = inWorkspace(st, 'submissions').find((s) => s.id === submissionId);
+    if (!submission) U.fail('NOT_FOUND', 'پاسخ‌برگ پیدا نشد.');
+    if (submission.studentId !== studentId) U.fail('FORBIDDEN', 'این پاسخ‌برگ متعلق به دانش‌آموز دیگری است.');
+    const assignment = submission.assignmentId
+      ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
+      : null;
+    const practice = assignment ? assignment.type === 'practice' : true;
+    const released = practice || submission.status === 'graded';
+    if (!released) {
+      return { locked: true, status: submission.status, examTitle: submission.examTitle };
+    }
+    const questions = (submission.examSnapshot && submission.examSnapshot.questions) || [];
+    return {
+      locked: false,
+      id: submission.id,
+      examTitle: submission.examTitle,
+      earned: submission.earned,
+      total: submission.total,
+      status: submission.status,
+      manualPending: submission.manualPending,
+      feedback: submission.feedback,
+      submittedAt: submission.submittedAt,
+      answers: submission.answers.map((a) => {
+        const q = questions.find((x) => x.id === a.questionId);
+        const given = a.answer;
+        const answerText = q
+          ? q.type === 'mcq'
+            ? (q.options || [])[Number(given)] || '—'
+            : q.type === 'tf'
+              ? (given === true ? 'درست' : given === false ? 'نادرست' : '—')
+              : given === '' || given == null ? '—' : String(given)
+          : given === '' || given == null ? '—' : String(given);
+        return {
+          questionText: a.questionText,
+          type: a.type,
+          answer: answerText,
+          points: a.points,
+          earned: a.earned,
+          isCorrect: a.isCorrect,
+          feedback: a.feedback,
+          correctAnswer: q ? (q.type === 'mcq' ? (q.options || [])[q.correct] : q.type === 'tf' ? (q.correct ? 'درست' : 'نادرست') : (q.acceptedAnswers || []).join(' / ') || q.accepted || '') : '',
+          explanation: q ? q.explanation || '' : ''
+        };
+      })
+    };
+  }
+
+  // ------------------------------------------------------------------ grading
+  function getSubmission(submissionId) {
+    CM.auth.requireTeacher();
+    const submission = findIn(getState(), 'submissions', submissionId);
+    if (!submission) U.fail('NOT_FOUND', 'پاسخ‌برگ پیدا نشد.');
+    return U.deepClone(submission);
+  }
+
+  function gradeSubmission(submissionId, options) {
+    CM.auth.requireTeacher();
+    const opts = options || {};
+    return store().update((draft) => {
+      const submission = mustFind(draft, 'submissions', submissionId, 'پاسخ‌برگ');
+      const nextAnswers = G.applyManualScores(submission.answers, opts.scores || {}, opts.feedback);
+      const summary = G.summarizeAnswers(nextAnswers);
+      if (opts.finalize && summary.pendingManual) {
+        U.fail('PENDING_MANUAL', 'تا زمانی که نمره همه سؤال‌های تشریحی ثبت نشود، پاسخ‌برگ نهایی نمی‌شود.');
+      }
+      submission.answers = nextAnswers;
+      submission.earned = summary.earned;
+      submission.total = summary.total;
+      submission.correctCount = summary.correctCount;
+      submission.unansweredCount = summary.unansweredCount;
+      submission.manualPending = summary.manualPending;
+      submission.status = summary.status;
+      if (typeof opts.feedback === 'string') submission.feedback = U.safeText(opts.feedback, S.LIMITS.maxFeedback);
+      submission.gradedAt = summary.manualPending ? null : U.nowIso();
+      submission.updatedAt = U.nowIso();
+      return U.deepClone(submission);
+    }, { reason: 'graded' });
+  }
+
+  function reopenSubmission(submissionId) {
+    CM.auth.requireTeacher();
+    return store().update((draft) => {
+      const submission = mustFind(draft, 'submissions', submissionId, 'پاسخ‌برگ');
+      submission.status = 'pending_manual';
+      submission.manualPending = true;
+      submission.reopenedAt = U.nowIso();
+      submission.gradedAt = null;
+      return U.deepClone(submission);
+    });
+  }
+
+  // ------------------------------------------------------------------ reports
+  function submissionSubject(st, sub) {
+    const exam = sub.examId ? findIn(st, 'exams', sub.examId) : null;
+    if (exam && exam.subject) return exam.subject;
+    return (sub.examSnapshot && sub.examSnapshot.subject) || '';
+  }
+
+  function buildReport(filters) {
+    const f = filters || {};
+    const st = getState();
+    const classes = classMap(st);
+    const students = studentMap(st);
+    let submissions = inWorkspace(st, 'submissions').filter((s) => {
+      if (f.examId && s.examId !== f.examId) return false;
+      if (f.classId && s.classId !== f.classId) return false;
+      if (f.studentId && s.studentId !== f.studentId) return false;
+      if (f.subject && submissionSubject(st, s) !== f.subject) return false;
+      if (f.gradingStatus === 'pending' && !s.manualPending) return false;
+      if (f.gradingStatus === 'graded' && s.manualPending) return false;
+      if (f.from) {
+        const from = U.parseDate(f.from);
+        if (from && new Date(s.submittedAt).getTime() < from.getTime()) return false;
+      }
+      if (f.to) {
+        const to = U.parseDate(f.to);
+        if (to && new Date(s.submittedAt).getTime() > to.getTime() + 86399999) return false;
+      }
+      return true;
+    });
+    submissions = submissions.sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+
+    const graded = submissions.filter((s) => !s.manualPending);
+    const pending = submissions.filter((s) => s.manualPending);
+    const percentages = graded.filter((s) => Number(s.total) > 0).map((s) => (s.earned / s.total) * 100);
+
+    let participation = null;
+    if (f.examId) {
+      const assignmentClassIds = inWorkspace(st, 'assignments')
+        .filter((a) => a.examId === f.examId && !a.deleted)
+        .map((a) => a.classId);
+      const eligible = inWorkspace(st, 'students').filter(
+        (s) => s.status === 'active' && s.classIds.some((id) => assignmentClassIds.includes(id))
+      );
+      const submitted = new Set(submissions.map((s) => s.studentId));
+      participation = {
+        eligible: eligible.length,
+        submitted: eligible.filter((s) => submitted.has(s.id)).length,
+        percent: eligible.length ? U.roundTo((eligible.filter((s) => submitted.has(s.id)).length / eligible.length) * 100, 1) : 0
+      };
+    }
+
+    const rows = submissions.map((s) => {
+      const student = students.get(s.studentId);
+      return {
+        id: s.id,
+        studentId: s.studentId,
+        studentName: s.studentName || (student ? student.fullName : '—'),
+        studentCode: student ? student.studentCode : '',
+        classId: s.classId,
+        className: classes.get(s.classId) ? classes.get(s.classId).name : '—',
+        examId: s.examId,
+        examTitle: s.examTitle,
+        subject: submissionSubject(st, s),
+        assignmentId: s.assignmentId,
+        earned: s.earned,
+        total: s.total,
+        percentage: Number(s.total) > 0 ? U.roundTo((s.earned / s.total) * 100, 1) : null,
+        status: s.manualPending ? 'pending_manual' : 'graded',
+        manualPending: s.manualPending,
+        unanswered: s.unansweredCount || 0,
+        submittedAt: s.submittedAt
+      };
+    });
+
+    let questionStats = [];
+    if (f.examId) {
+      const exam = findIn(st, 'exams', f.examId);
+      const questions = exam && exam.questions.length
+        ? exam.questions
+        : (submissions[0] && submissions[0].examSnapshot && submissions[0].examSnapshot.questions) || [];
+      questionStats = questions.map((q, index) => {
+        const answers = [];
+        submissions.forEach((s) => {
+          const a = (s.answers || []).find((x) => x.questionId === q.id);
+          if (a) answers.push(a);
+        });
+        const answered = answers.filter((a) => a.answer !== '' && a.answer != null);
+        const correct = answers.filter((a) => a.isCorrect === true);
+        const manual = answers.filter((a) => a.type === 'essay');
+        const pending = manual.filter((a) => a.teacherScore == null);
+        const earned = U.sum(answers, (a) => a.earned);
+        return {
+          questionId: q.id,
+          order: index,
+          text: q.text,
+          type: q.type,
+          points: Number(q.points) || 0,
+          answers: answers.length,
+          answered: answered.length,
+          correct: correct.length,
+          correctRate: answered.length ? U.roundTo((correct.length / answered.length) * 100, 1) : null,
+          averageEarned: answers.length ? U.roundTo(earned / answers.length, 2) : null,
+          pendingManual: pending.length
+        };
+      });
+    }
+
+    return {
+      summary: {
+        submissions: submissions.length,
+        graded: graded.length,
+        pending: pending.length,
+        average: percentages.length ? U.roundTo(percentages.reduce((a, b) => a + b, 0) / percentages.length, 1) : null,
+        highest: percentages.length ? U.roundTo(Math.max.apply(null, percentages), 1) : null,
+        lowest: percentages.length ? U.roundTo(Math.min.apply(null, percentages), 1) : null
+      },
+      participation: participation,
+      rows: rows,
+      questionStats: questionStats
+    };
+  }
+
+  function reportCsv(filters) {
+    const report = buildReport(filters);
+    const rows = [
+      ['نام دانش‌آموز', 'کد دانش‌آموزی', 'کلاس', 'آزمون', 'درس', 'نمره', 'نمره کل', 'درصد', 'وضعیت', 'بدون پاسخ', 'تاریخ ارسال']
+    ];
+    report.rows.forEach((r) => {
+      rows.push([
+        r.studentName,
+        r.studentCode,
+        r.className,
+        r.examTitle,
+        r.subject,
+        r.earned,
+        r.total,
+        r.percentage == null ? '' : r.percentage,
+        r.manualPending ? 'در انتظار تصحیح' : 'تصحیح‌شده',
+        r.unanswered,
+        U.formatDateTime(r.submittedAt)
+      ]);
+    });
+    return U.toCsv(rows);
+  }
+
+  function dashboardStats() {
+    const st = getState();
+    const now = new Date();
+    const assignments = inWorkspace(st, 'assignments').filter((a) => !a.deleted);
+    const exams = inWorkspace(st, 'exams');
+    const submissions = inWorkspace(st, 'submissions');
+    const students = inWorkspace(st, 'students');
+    return {
+      classes: inWorkspace(st, 'classes').length,
+      students: students.filter((s) => s.status === 'active').length,
+      exams: exams.filter((e) => e.status === 'published').length,
+      drafts: exams.filter((e) => e.status === 'draft').length,
+      questions: inWorkspace(st, 'questions').length,
+      activeAssignments: assignments.filter((a) => a.active && availabilityOf(a, examMap(st).get(a.examId), now) === 'available').length,
+      submissions: submissions.length,
+      pendingGrading: submissions.filter((s) => s.manualPending).length,
+      recentSubmissions: submissions
+        .slice()
+        .sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)))
+        .slice(0, 5)
+        .map((s) => ({
+          id: s.id,
+          studentName: s.studentName,
+          examTitle: s.examTitle,
+          submittedAt: s.submittedAt,
+          manualPending: s.manualPending,
+          earned: s.earned,
+          total: s.total
+        }))
+    };
+  }
+
+  // ------------------------------------------------------------------- games
+  function listGames() {
+    return inWorkspace(getState(), 'games').slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+
+  function saveGame(input) {
+    CM.auth.requireTeacher();
+    const data = input || {};
+    const title = U.safeText(data.title, S.LIMITS.maxTitle);
+    if (!title) U.fail('VALIDATION', 'نام بازی الزامی است.');
+    return store().update((state) => {
+      const game = {
+        id: S.newId('game'),
+        workspaceId: wsId(state),
+        title: title,
+        subject: U.safeText(data.subject, 60),
+        grade: U.safeText(data.grade, 20),
+        description: U.safeText(data.description, 1000),
+        status: 'metadata_only',
+        createdAt: U.nowIso()
+      };
+      state.games.push(game);
+      return game;
+    });
+  }
+
+  function deleteGame(id) {
+    CM.auth.requireTeacher();
+    return store().update((state) => {
+      const game = mustFind(state, 'games', id, 'بازی');
+      state.games = state.games.filter((g) => g.id !== game.id);
+      return true;
+    });
+  }
+
+  // ------------------------------------------------------------------ backup
+  function exportBackup() {
+    CM.auth.requireTeacher();
+    const payload = B.createBackup(getState());
+    payload.data.meta.lastBackupAt = payload.exportedAt;
+    store().update((draft) => {
+      draft.meta.lastBackupAt = payload.exportedAt;
+      return true;
+    });
+    return payload;
+  }
+
+  function validateBackupPayload(payload) {
+    return B.validatePayload(payload);
+  }
+
+  function importBackup(payload, options) {
+    CM.auth.requireTeacher();
+    const opts = options || {};
+    const result = B.validatePayload(payload);
+    if (!result.ok) {
+      U.fail('INVALID_BACKUP', result.errors[0] || 'فایل پشتیبان معتبر نیست.', result);
+    }
+    const mode = opts.mode === 'replace' ? 'replace' : 'merge';
+    if (mode === 'replace' && opts.confirmReplace !== true) {
+      U.fail('CONFIRM_REQUIRED', 'برای جایگزینی کامل داده‌ها باید تأیید صریح بدهید.');
+    }
+    const current = getState();
+    let nextState;
+    let mergeInfo = null;
+    if (mode === 'merge') {
+      mergeInfo = B.mergeStates(current, result.state);
+      nextState = mergeInfo.state;
+    } else {
+      nextState = U.deepClone(result.state);
+      nextState.activeWorkspaceId = nextState.activeWorkspaceId || current.activeWorkspaceId;
+      // Safety snapshot so a mistaken replace can be undone from the UI.
+      try {
+        store().adapter.write(S.PRE_RESTORE_KEY, JSON.stringify({
+          createdAt: U.nowIso(),
+          mode: mode,
+          state: current
+        }));
+      } catch (err) {
+        U.fail('STORAGE_QUOTA', 'ساخت نسخه امن قبل از بازیابی ممکن نشد؛ بازیابی انجام نشد.');
+      }
+    }
+    nextState.meta = U.mergeKeepUnknown(nextState.meta, {
+      lastImportAt: U.nowIso(),
+      lastImportMode: mode
+    });
+    store().replace(nextState, { reason: 'backup-imported' });
+    return {
+      mode: mode,
+      added: mergeInfo ? mergeInfo.added : null,
+      skipped: mergeInfo ? mergeInfo.skipped : null,
+      warnings: result.warnings,
+      legacy: result.legacy,
+      summary: B.countState(getState())
+    };
+  }
+
+  function getPreRestoreInfo() {
+    const raw = store().adapter.read(S.PRE_RESTORE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return {
+        createdAt: parsed.createdAt || null,
+        mode: parsed.mode || 'replace',
+        counts: parsed.state ? B.countState(parsed.state) : null
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function undoLastRestore() {
+    CM.auth.requireTeacher();
+    const raw = store().adapter.read(S.PRE_RESTORE_KEY);
+    if (!raw) U.fail('NOT_FOUND', 'نسخه امنی برای بازگردانی پیدا نشد.');
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده خوانده نشد.');
+    }
+    if (!parsed || !parsed.state) U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده معتبر نیست.');
+    store().replace(parsed.state, { reason: 'restore-undone' });
+    try {
+      store().adapter.remove(S.PRE_RESTORE_KEY);
+    } catch (err) {
+      /* ignore */
+    }
+    return { counts: B.countState(getState()) };
+  }
+
+  CM.Service = {
+    getWorkspace,
+    updateWorkspace,
+    saveGradingSettings,
+    addSubject,
+    removeSubject,
+    listClasses,
+    createClass,
+    updateClass,
+    deleteClass,
+    listStudents,
+    createStudent,
+    updateStudent,
+    deleteStudent,
+    applyStudentPin,
+    importStudents,
+    studentsCsv,
+    parseStudentsCsv,
+    listQuestions,
+    findDuplicateQuestion,
+    saveQuestion,
+    deleteQuestion,
+    listExams,
+    getExam,
+    saveExam,
+    setExamStatus,
+    duplicateExam,
+    deleteExam,
+    reorderExamQuestions,
+    addQuestionsToExam,
+    previewExam,
+    toStudentExam,
+    listAssignments,
+    assignmentStats,
+    createAssignment,
+    updateAssignment,
+    setAssignmentActive,
+    deleteAssignment,
+    signInStudent,
+    signOutStudent,
+    studentAssignments,
+    startAttempt,
+    getAttempt,
+    saveAttemptAnswer,
+    submitAttempt,
+    syncExpiredAttempts,
+    getStudentResults,
+    getStudentSubmissionDetail,
+    getSubmission,
+    gradeSubmission,
+    reopenSubmission,
+    buildReport,
+    reportCsv,
+    dashboardStats,
+    listGames,
+    saveGame,
+    deleteGame,
+    exportBackup,
+    validateBackupPayload,
+    importBackup,
+    getPreRestoreInfo,
+    undoLastRestore
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.Service;
+})(typeof window !== 'undefined' ? window : globalThis);

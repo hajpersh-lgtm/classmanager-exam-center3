@@ -1,0 +1,161 @@
+# ClassManager Exam Center — v1.0.0
+
+A complete, standalone Persian (RTL) examination platform for teachers and students:
+classes, students, question bank, exam builder, persistent assignments, a timed student
+runner with autosave/resume, automatic and manual grading, reports, and full JSON
+backup/restore — including migration of the original v0.7.0 data.
+
+Built with plain HTML, CSS and classic JavaScript modules. No React, no Next.js, no
+TypeScript, no bundler, no runtime dependency, no CDN, no backend and no paid service.
+It opens and works offline from a single HTML file.
+
+## Quick start
+
+### Use the standalone file
+
+Open `dist/ClassManager_Exam_Center_v1.0.0.html` in a modern browser. Everything is
+inlined; no server is required.
+
+### Run the modular source locally
+
+```sh
+node tools/dev-server.mjs      # http://localhost:3000
+```
+
+Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/student`).
+
+### Build the standalone file
+
+```sh
+node build.mjs                 # writes dist/ClassManager_Exam_Center_v<version>.html
+```
+
+### Run the tests
+
+```sh
+node --test tests/*.test.js    # Node 22+, no dependencies
+```
+
+## First five minutes
+
+1. Open **تنظیمات و پشتیبان** and enter the school / teacher / academic year.
+2. Create a class in **کلاسها**, then add students in **دانشآموزان** (or import a CSV).
+3. Add reusable questions in **بانک سؤال**, or build questions directly in **آزمونساز**.
+4. In the builder, set the title, subject, grade, duration and question scores, then
+   **انتشار آزمون**. Publishing validates that the exam has questions and a valid score.
+5. In **تخصیص آزمون**, assign the published exam to a class, set the window and deadline
+   policy, and activate it.
+6. Open **پنل دانشآموز**, sign in with the student code (for example `S-0001`), start the
+   exam, answer, submit, and return to **نتایج و تصحیح** to grade essays.
+7. In **تنظیمات و پشتیبان**, download a JSON backup. It covers every module.
+
+## What is implemented
+
+### Teacher workspace
+
+- Workspace profile (name, school, teacher, academic year), subject management and
+  configurable auto-grading normalization rules.
+- Classes: create, edit, delete (guarded while students or assignments exist), student counts.
+- Students: stable internal ID + school code, first/last name, multiple class membership,
+  active/inactive status, search, class filter, CSV import/export, per-student exam history,
+  optional PBKDF2-hashed PIN.
+- Question bank: all five question types, subject/grade/chapter/topic/skill/difficulty/tags,
+  filters for every dimension, duplicate detection, and immutable snapshots when added to exams.
+- Exam builder: create, edit, duplicate, delete, archive, publish/unpublish, preview,
+  reorder, per-question scores, total-score consistency validation, draft autosave in the
+  browser session.
+- Assignments: exam + class + practice/graded type + start/deadline + active flag +
+  deadline policy + instructions; edit, activate/deactivate, soft delete; participation,
+  completion and pending-grading statistics.
+- Reports: filters by exam, class, student, subject, date range and grading status;
+  graded-only averages (never misleading when nothing is graded), highest/lowest,
+  participation, question-level performance, CSV export.
+- Backup: full JSON export, complete validation before writing, merge or confirmed replace,
+  legacy v0.7.0 files, unknown-field preservation, pre-restore safety snapshot and undo.
+
+### Student portal (visually separate, no teacher controls)
+
+- Sign-in with school code (and PIN if the teacher set one).
+- Only active assignments for the student's own classes, only published exams with questions.
+- Exam cards show type, subject/grade, question count, duration, deadline and instructions.
+- Runner: countdown from the stored deadline, per-question navigation palette, flagging,
+  answer autosave, resume after leaving or refreshing, confirmation before submit,
+  duplicate-submission protection, automatic submission on timeout, and a configurable
+  “block at deadline” policy.
+- Results: practice results immediately; graded results only after the teacher finalizes
+  grading; per-question review, correct answers, explanations and teacher feedback when released.
+
+### Grading
+
+- Automatic grading for multiple choice, true/false, short answer and fill-in-the-blank
+  with explicit accepted answers only (never guessed).
+- Optional normalization: whitespace, Persian/Arabic characters, digits, punctuation,
+  diacritics and Latin case.
+- Manual essay grading with atomic validation (0..question score), partial-progress saving,
+  finalize guard while any manual score is missing, and reopening for edits.
+- Consistent result calculation: earned, total, percentage, correct/incorrect/unanswered,
+  pending manual grading.
+
+### Security and data integrity
+
+- No user data is ever assigned to `innerHTML`; the UI builds DOM with `textContent`.
+- Imported and form data is type-checked, sanitized, length-capped and validated.
+- Storage writes are clone → validate → persist → verify; failed writes leave memory and
+  stored data untouched and report a clear error (including quota errors).
+- Corrupt stored documents are moved aside, never overwritten.
+- Answer keys are stored only in the internal attempt/submission snapshot; the student-facing
+  projection strips them.
+- Student sessions are checked in the service layer, not just by hiding buttons.
+
+## Project layout
+
+```
+index.html                  development entry (classic scripts, no build)
+src/core/                   storage-independent domain layer
+  util.js                   ids, dates, normalization, CSV, errors
+  schema.js                 schema version, defaults, entity validation
+  storage.js                storage adapters (localStorage / memory)
+  migrations.js             v0.7.0 migration, shape upgrades, unknown fields
+  store.js                  atomic state store, rollback, diagnostics
+  grading.js                auto/manual grading and result calculation
+  backup.js                 backup creation, validation, merge
+  auth.js                   replaceable auth boundary, PBKDF2 PIN hashing
+  service.js                business rules, authorization, reports, backup orchestration
+src/ui/                     DOM helpers, shell/router, teacher views, student portal
+src/styles/app.css          design tokens and responsive RTL styling
+tests/                      Node test suite (49 tests)
+tools/dev-server.mjs        dependency-free static dev server
+build.mjs                   inlines CSS + modules into the standalone artifact
+docs/                       audit, architecture, test report, limitations, backup notes
+```
+
+## Data and backup
+
+State is stored in `localStorage` under `cmec_state_v1`. On first run, the four v0.7.0 keys
+(`cmec_exams_v1`, `cmec_questions_v1`, `cmec_submissions_v1`,
+`cmec_workspace_settings_v1`) are migrated automatically and left untouched. Backups are
+versioned (`format: cmec-backup`, `schemaVersion: 1.0.0`) and fully validated before any
+write. See [docs/BACKUP-COMPATIBILITY.md](docs/BACKUP-COMPATIBILITY.md).
+
+## Browser support
+
+Chromium-based browsers on desktop and Android, Safari on iOS/iPadOS and desktop, and
+Firefox. Layout is RTL, keyboard-navigable, with visible focus states and touch-friendly
+controls. Verified in Chromium at desktop and mobile widths during development.
+
+## Known limitations
+
+This is a standalone browser application, not a production multi-user service. It does not
+provide real authentication, tenant isolation or server-side grading, and `localStorage`
+must not be treated as secure storage. Game execution/upload, PDF/Excel export and question
+import/export are not implemented and are labelled as unavailable rather than simulated.
+The complete list is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+
+## Documentation
+
+- [Technical audit of v0.7.0](docs/AUDIT.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Backup & migration compatibility](docs/BACKUP-COMPATIBILITY.md)
+- [Test report](docs/TEST-REPORT.md)
+- [Known limitations](docs/KNOWN-LIMITATIONS.md)
+- [Changelog](CHANGELOG.md)

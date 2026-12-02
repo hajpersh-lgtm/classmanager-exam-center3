@@ -1,0 +1,231 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { CM, setup, makeScenario, now } = require('./support/harness');
+
+test('students only see active assignments of their own class', () => {
+  setup();
+  const s = makeScenario();
+  const mine = CM.Service.studentAssignments(s.student.id);
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].assignment.id, s.assignment.id);
+  assert.equal(mine[0].availability, 'available');
+  assert.equal(CM.Service.studentAssignments(s.outsider.id).length, 0);
+});
+
+test('unpublished or unassigned examinations are not reachable', () => {
+  setup();
+  const s = makeScenario();
+  CM.Service.setExamStatus(s.exam.id, 'draft');
+  assert.equal(CM.Service.studentAssignments(s.student.id).length, 0);
+  assert.throws(() => CM.Service.startAttempt(s.assignment.id, s.student.id), /در دسترس/);
+  CM.Service.setExamStatus(s.exam.id, 'published');
+  assert.equal(CM.Service.studentAssignments(s.student.id).length, 1);
+});
+
+test('an attempt persists answers, resumes after reload and submits exactly once', () => {
+  setup();
+  const s = makeScenario();
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  assert.ok(started.attempt.id);
+  assert.equal(started.resumed, false);
+
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.essayQuestionId, 'توضیح کامل', s.student.id);
+
+  const resumed = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.attempt.id, started.attempt.id);
+  assert.equal(resumed.attempt.answers[s.mcqQuestionId], 1);
+  assert.equal(resumed.attempt.answers[s.essayQuestionId], 'توضیح کامل');
+
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+  assert.equal(submitted.submission.earned, 2);
+  assert.equal(submitted.submission.manualPending, true);
+  assert.equal(submitted.submission.status, 'pending_manual');
+
+  const duplicate = CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.submission.id, submitted.submission.id);
+
+  const state = CM.store.getState();
+  assert.equal(state.submissions.length, 1);
+  assert.equal(state.attempts[0].status, 'submitted');
+  assert.equal(state.attempts[0].submissionId, submitted.submission.id);
+
+  assert.throws(() => CM.Service.startAttempt(s.assignment.id, s.student.id), /قبلاً/);
+  assert.equal(CM.store.getState().attempts.length, 1);
+});
+
+test('graded results stay hidden until the teacher finishes grading', () => {
+  setup();
+  const s = makeScenario();
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.essayQuestionId, 'پاسخ', s.student.id);
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+
+  let results = CM.Service.getStudentResults(s.student.id);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].released, false);
+  assert.equal(results[0].earned, null);
+  assert.equal(CM.Service.getStudentSubmissionDetail(submitted.submission.id, s.student.id).locked, true);
+
+  CM.Service.gradeSubmission(submitted.submission.id, { scores: { 1: 2.5 }, feedback: 'خوب بود' });
+  results = CM.Service.getStudentResults(s.student.id);
+  assert.equal(results[0].released, true);
+  assert.equal(results[0].earned, 4.5);
+  assert.equal(results[0].percentage, 90);
+  const detail = CM.Service.getStudentSubmissionDetail(submitted.submission.id, s.student.id);
+  assert.equal(detail.locked, false);
+  assert.equal(detail.feedback, 'خوب بود');
+  assert.ok(detail.answers[0].correctAnswer);
+});
+
+test('practice assignments allow a new attempt after submission', () => {
+  setup();
+  const s = makeScenario({ assignmentType: 'practice', examType: 'practice' });
+  const first = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  CM.Service.saveAttemptAnswer(first.attempt.id, s.mcqQuestionId, 1, s.student.id);
+  CM.Service.submitAttempt(first.attempt.id, { studentId: s.student.id });
+
+  const second = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  assert.equal(second.resumed, false);
+  assert.notEqual(second.attempt.id, first.attempt.id);
+  assert.equal(CM.Service.studentAssignments(s.student.id)[0].attemptCount, 1);
+});
+
+test('timeout auto-submits an active attempt and records it as automatic', () => {
+  setup();
+  const s = makeScenario({ duration: 1 });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id, now(0));
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id);
+
+  const sync = CM.Service.syncExpiredAttempts(s.student.id, now(120000));
+  assert.equal(sync.closed, 1);
+  const state = CM.store.getState();
+  assert.equal(state.attempts[0].status, 'submitted');
+  assert.equal(state.attempts[0].autoSubmitted, true);
+  assert.equal(state.submissions.length, 1);
+  assert.equal(state.submissions[0].autoSubmitted, true);
+  assert.equal(state.submissions[0].earned, 2);
+});
+
+test('deadline policy "block" closes the attempt without a submission', () => {
+  setup();
+  const s = makeScenario({ duration: 1, deadlinePolicy: 'block' });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id, now(0));
+  const sync = CM.Service.syncExpiredAttempts(s.student.id, now(120000));
+  assert.equal(sync.closed, 1);
+  const state = CM.store.getState();
+  assert.equal(state.attempts[0].status, 'expired');
+  assert.equal(state.submissions.length, 0);
+  assert.throws(() => CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id }), /بسته/);
+});
+
+test('expired assignments cannot be started and late answers are rejected', () => {
+  setup();
+  const s = makeScenario({ duration: 1 });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id, now(0));
+  const result = CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id, now(120000));
+  assert.equal(result.expired, true);
+  assert.equal(CM.store.getState().submissions.length, 1);
+  assert.throws(
+    () => CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id),
+    /ارسال شده/
+  );
+});
+
+test('assignments cannot be created for drafts or with an invalid window', () => {
+  setup();
+  const s = makeScenario();
+  const draft = CM.Service.saveExam({
+    title: 'پیش‌نویس',
+    subject: 'ریاضی',
+    grade: 'ششم',
+    status: 'draft',
+    questions: [CM.schema.snapshotFromBankQuestion(s.mcq, 1)]
+  });
+  assert.throws(
+    () => CM.Service.createAssignment({ examId: draft.id, classId: s.classroom.id, type: 'graded', startsAt: now(0) }),
+    /منتشرشده/
+  );
+  assert.throws(
+    () => CM.Service.createAssignment({
+      examId: s.exam.id,
+      classId: s.classroom.id,
+      type: 'graded',
+      startsAt: now(0),
+      dueAt: now(-3600000)
+    }),
+    /بعد از زمان شروع/
+  );
+  const past = CM.Service.createAssignment({
+    examId: s.exam.id,
+    classId: s.classroom.id,
+    type: 'graded',
+    startsAt: now(-7200000),
+    dueAt: now(-3600000)
+  });
+  assert.throws(() => CM.Service.startAttempt(past.id, s.student.id), /مهلت/);
+});
+
+test('an assignment with attempts cannot be moved to another exam or class', () => {
+  setup();
+  const s = makeScenario();
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  assert.ok(started.attempt);
+  const otherExam = CM.Service.saveExam({
+    title: 'آزمون دیگر',
+    subject: 'ریاضی',
+    grade: 'ششم',
+    status: 'published',
+    questions: [CM.schema.snapshotFromBankQuestion(s.mcq, 1)]
+  });
+  assert.throws(
+    () => CM.Service.updateAssignment(s.assignment.id, { examId: otherExam.id }),
+    /قابل تغییر نیست/
+  );
+  const updated = CM.Service.updateAssignment(s.assignment.id, { instructions: 'راهنمای تازه' });
+  assert.equal(updated.instructions, 'راهنمای تازه');
+});
+
+test('soft-deleting an assignment hides it but keeps submissions', () => {
+  setup();
+  const s = makeScenario({ assignmentType: 'practice', examType: 'practice' });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id);
+  CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+
+  CM.Service.deleteAssignment(s.assignment.id);
+  assert.equal(CM.Service.studentAssignments(s.student.id).length, 0);
+  assert.equal(CM.Service.listAssignments({}).length, 0);
+  assert.equal(CM.Service.buildReport({}).rows.length, 1);
+});
+
+test('a student session cannot act on another student’s attempt', () => {
+  setup();
+  const s = makeScenario();
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  CM.auth.setStudent(s.outsider.id);
+  assert.throws(
+    () => CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id),
+    /مجاز نیست/
+  );
+  assert.throws(() => CM.Service.getAttempt(started.attempt.id, s.student.id), /مجاز نیست/);
+  CM.auth.setStudent(null);
+});
+
+test('assignment statistics count participation and pending grading', () => {
+  setup();
+  const s = makeScenario();
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.essayQuestionId, 'پاسخ', s.student.id);
+  CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+  const stats = CM.Service.assignmentStats(s.assignment.id);
+  assert.equal(stats.studentCount, 1);
+  assert.equal(stats.submitted, 1);
+  assert.equal(stats.pending, 1);
+  assert.equal(stats.completion, 100);
+});
