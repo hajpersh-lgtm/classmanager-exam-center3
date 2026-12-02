@@ -1,0 +1,288 @@
+/*
+ * ClassManager Exam Center — shared utilities.
+ * No DOM access here: this module is also used by the Node test suite.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
+  const ARABIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
+
+  function toLatinDigits(value) {
+    return String(value == null ? '' : value)
+      .replace(/[۰-۹]/g, (d) => String(PERSIAN_DIGITS.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String(ARABIC_DIGITS.indexOf(d)));
+  }
+
+  function toPersianDigits(value) {
+    return toLatinDigits(value).replace(/[0-9]/g, (d) => PERSIAN_DIGITS[Number(d)]);
+  }
+
+  function faNum(value, options) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '—';
+    const opts = Object.assign({ maximumFractionDigits: 2 }, options || {});
+    try {
+      return n.toLocaleString('fa-IR', opts);
+    } catch (err) {
+      return toPersianDigits(String(n));
+    }
+  }
+
+  function roundTo(value, digits) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 0;
+    const factor = Math.pow(10, digits == null ? 2 : digits);
+    return Math.round((n + Number.EPSILON) * factor) / factor;
+  }
+
+  function clamp(value, min, max) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function nowIso() {
+    return new Date().toISOString();
+  }
+
+  function parseDate(value) {
+    if (!value) return null;
+    const d = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function formatDate(value) {
+    const d = parseDate(value);
+    if (!d) return '—';
+    try {
+      return d.toLocaleDateString('fa-IR');
+    } catch (err) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+
+  function formatDateTime(value) {
+    const d = parseDate(value);
+    if (!d) return '—';
+    try {
+      return d.toLocaleString('fa-IR', { dateStyle: 'short', timeStyle: 'short' });
+    } catch (err) {
+      return d.toISOString().replace('T', ' ').slice(0, 16);
+    }
+  }
+
+  function toLocalInputValue(value) {
+    const d = parseDate(value);
+    if (!d) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function fromLocalInputValue(value) {
+    if (!value) return null;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+
+  function durationLabel(minutes) {
+    const n = Number(minutes);
+    if (!Number.isFinite(n) || n <= 0) return 'بدون محدودیت';
+    return faNum(n) + ' دقیقه';
+  }
+
+  function formatClock(totalSeconds) {
+    const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const m = Math.floor(s / 60);
+    const sec = s % 60;
+    return toPersianDigits(String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0'));
+  }
+
+  /**
+   * Normalizes a free-text answer for comparison. Every option is explicit so the
+   * teacher can see exactly which equivalences are applied during auto-grading.
+   */
+  function normalizeAnswer(input, options) {
+    const o = Object.assign(
+      { whitespace: true, persian: true, caseInsensitive: true, digits: true, punctuation: true, diacritics: true },
+      options || {}
+    );
+    let s = String(input == null ? '' : input);
+    if (o.digits) s = toLatinDigits(s);
+    if (o.persian) {
+      s = s
+        .replace(/[يى]/g, 'ی')
+        .replace(/ك/g, 'ک')
+        .replace(/[ةۀ]/g, 'ه')
+        .replace(/[أإآٱ]/g, 'ا')
+        .replace(/ؤ/g, 'و')
+        .replace(/ئ/g, 'ی');
+    }
+    if (o.diacritics) s = s.replace(/[\u064B-\u0652\u0670\u0640]/g, '');
+    s = s.replace(/[\u200c\u200d\u200e\u200f]/g, ' ');
+    if (o.punctuation) s = s.replace(/[.,،؛;:!?؟«»"'`()\[\]{}…٬]/g, ' ');
+    if (o.whitespace) s = s.replace(/\s+/g, ' ').trim();
+    if (o.caseInsensitive) s = s.toLowerCase();
+    return s;
+  }
+
+  function normalizeSearch(value) {
+    return normalizeAnswer(value, { punctuation: false });
+  }
+
+  /** Coerces any value to safe display text: strips control characters and caps length. */
+  function safeText(value, maxLength) {
+    const limit = maxLength == null ? 2000 : maxLength;
+    let s = String(value == null ? '' : value);
+    s = s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    s = s.replace(/\r\n?/g, '\n');
+    s = s.trim();
+    return s.length > limit ? s.slice(0, limit) : s;
+  }
+
+  function safeId(value) {
+    const s = String(value == null ? '' : value).trim();
+    return /^[A-Za-z0-9_-]{1,80}$/.test(s) ? s : null;
+  }
+
+  function uid(prefix) {
+    const rand = root.crypto && typeof root.crypto.randomUUID === 'function'
+      ? root.crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : Math.random().toString(36).slice(2, 12);
+    return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + rand;
+  }
+
+  function deepClone(value) {
+    if (value == null) return value;
+    if (typeof structuredClone === 'function') {
+      try {
+        return structuredClone(value);
+      } catch (err) {
+        /* fall through to JSON clone */
+      }
+    }
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function isPlainObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  /** Keeps every unknown field from `raw` and applies the known fields on top. */
+  function mergeKeepUnknown(raw, known) {
+    return Object.assign({}, isPlainObject(raw) ? raw : {}, known || {});
+  }
+
+  function sortBy(list, keyFn) {
+    return list.slice().sort((a, b) => {
+      const ka = keyFn(a);
+      const kb = keyFn(b);
+      if (ka < kb) return -1;
+      if (ka > kb) return 1;
+      return 0;
+    });
+  }
+
+  function uniqueBy(list, keyFn) {
+    const seen = new Set();
+    const out = [];
+    list.forEach((item) => {
+      const key = keyFn(item);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(item);
+    });
+    return out;
+  }
+
+  function sum(list, fn) {
+    return list.reduce((acc, item) => acc + (Number(fn ? fn(item) : item) || 0), 0);
+  }
+
+  function csvCell(value) {
+    return '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+  }
+
+  function toCsv(rows) {
+    return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  }
+
+  function debounce(fn, wait) {
+    let timer = null;
+    const wrapped = function () {
+      const args = arguments;
+      const ctx = this;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        fn.apply(ctx, args);
+      }, wait || 300);
+    };
+    wrapped.cancel = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+    wrapped.flush = function () {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = null;
+      fn.apply(this, arguments);
+    };
+    return wrapped;
+  }
+
+  class AppError extends Error {
+    constructor(code, message, details) {
+      super(message);
+      this.name = 'AppError';
+      this.code = code || 'APP_ERROR';
+      this.details = details || null;
+    }
+  }
+
+  function fail(code, message, details) {
+    throw new AppError(code, message, details);
+  }
+
+  function assert(condition, code, message, details) {
+    if (!condition) fail(code, message, details);
+  }
+
+  CM.util = {
+    PERSIAN_DIGITS,
+    toLatinDigits,
+    toPersianDigits,
+    faNum,
+    roundTo,
+    clamp,
+    nowIso,
+    parseDate,
+    formatDate,
+    formatDateTime,
+    toLocalInputValue,
+    fromLocalInputValue,
+    durationLabel,
+    formatClock,
+    normalizeAnswer,
+    normalizeSearch,
+    safeText,
+    safeId,
+    uid,
+    deepClone,
+    isPlainObject,
+    mergeKeepUnknown,
+    sortBy,
+    uniqueBy,
+    sum,
+    csvCell,
+    toCsv,
+    debounce,
+    AppError,
+    fail,
+    assert
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.util;
+})(typeof window !== 'undefined' ? window : globalThis);

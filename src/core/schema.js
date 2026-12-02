@@ -1,0 +1,412 @@
+/*
+ * ClassManager Exam Center — schema, defaults and entity validation.
+ * Pure data: no storage or DOM access.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const U = CM.util;
+
+  const APP_NAME = 'ClassManager Exam Center';
+  const APP_VERSION = '1.0.0';
+  const SCHEMA_VERSION = '1.0.0';
+  const STORAGE_KEY = 'cmec_state_v1';
+  const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';
+
+  const LEGACY_KEYS = {
+    exams: 'cmec_exams_v1',
+    questions: 'cmec_questions_v1',
+    submissions: 'cmec_submissions_v1',
+    settings: 'cmec_workspace_settings_v1'
+  };
+
+  const LIMITS = {
+    maxQuestionsPerExam: 300,
+    maxOptions: 8,
+    maxQuestionText: 4000,
+    maxAnswerText: 8000,
+    maxFeedback: 4000,
+    maxTitle: 160,
+    maxName: 80,
+    maxRecords: 50000,
+    maxImportBytes: 25 * 1024 * 1024
+  };
+
+  const QUESTION_TYPES = {
+    mcq: { label: 'چهارگزینه‌ای', auto: true },
+    tf: { label: 'درست / نادرست', auto: true },
+    short: { label: 'پاسخ کوتاه', auto: true },
+    fill: { label: 'جای خالی', auto: true },
+    essay: { label: 'تشریحی', auto: false }
+  };
+
+  const EXAM_TYPES = {
+    practice: 'تمرینی',
+    graded: 'نمره‌دار',
+    timed: 'زمان‌دار',
+    diagnostic: 'تشخیصی'
+  };
+
+  const EXAM_STATUS = {
+    draft: 'پیش‌نویس',
+    published: 'منتشرشده',
+    archived: 'بایگانی‌شده'
+  };
+
+  const ASSIGNMENT_TYPES = {
+    practice: 'تمرینی',
+    graded: 'نمره‌دار'
+  };
+
+  const DEADLINE_POLICIES = {
+    auto_submit: 'ارسال خودکار پاسخ‌ها در پایان مهلت',
+    block: 'بستن آزمون در پایان مهلت'
+  };
+
+  const DIFFICULTIES = ['آسان', 'متوسط', 'دشوار'];
+  const GRADES = ['اول', 'دوم', 'سوم', 'چهارم', 'پنجم', 'ششم', 'هفتم', 'هشتم', 'نهم', 'دهم', 'یازدهم', 'دوازدهم'];
+  const DEFAULT_SUBJECTS = ['ریاضی', 'علوم', 'فارسی', 'مطالعات اجتماعی', 'عربی', 'هدیه‌های آسمان'];
+  const STUDENT_STATUS = { active: 'فعال', inactive: 'غیرفعال' };
+
+  function defaultGradingSettings() {
+    return {
+      whitespace: true,
+      persian: true,
+      caseInsensitive: true,
+      digits: true,
+      punctuation: true,
+      diacritics: true
+    };
+  }
+
+  function createWorkspace(input) {
+    const data = input || {};
+    const now = U.nowIso();
+    return {
+      id: data.id || 'ws_default',
+      name: U.safeText(data.name || 'فضای کاری من', LIMITS.maxTitle),
+      schoolName: U.safeText(data.schoolName || '', LIMITS.maxTitle),
+      teacherName: U.safeText(data.teacherName || '', LIMITS.maxName),
+      academicYear: U.safeText(data.academicYear || '', 20),
+      language: 'fa',
+      grades: Array.isArray(data.grades) && data.grades.length ? data.grades.slice() : GRADES.slice(),
+      subjects: Array.isArray(data.subjects) && data.subjects.length
+        ? data.subjects.map((s, i) => ({ id: (s && s.id) || 'subj_' + i + '_' + U.uid('x').slice(-4), name: U.safeText((s && s.name) || s, 60) }))
+        : DEFAULT_SUBJECTS.map((name, i) => ({ id: 'subj_default_' + i, name: name })),
+      settings: Object.assign({ grading: defaultGradingSettings() }, data.settings || {}),
+      legacySettings: data.legacySettings || null,
+      createdAt: data.createdAt || now,
+      updatedAt: now
+    };
+  }
+
+  function emptyState() {
+    const workspace = createWorkspace({});
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      appVersion: APP_VERSION,
+      createdAt: U.nowIso(),
+      updatedAt: U.nowIso(),
+      revision: 0,
+      activeWorkspaceId: workspace.id,
+      workspaces: [workspace],
+      classes: [],
+      students: [],
+      questions: [],
+      exams: [],
+      assignments: [],
+      attempts: [],
+      submissions: [],
+      games: [],
+      meta: {
+        migratedFrom: null,
+        legacyKeys: [],
+        lastBackupAt: null,
+        lastImportAt: null,
+        lastRestoreUndoAt: null
+      }
+    };
+  }
+
+  function newId(prefix) {
+    return U.uid(prefix);
+  }
+
+  function cleanQuestionType(type) {
+    return QUESTION_TYPES[type] ? type : 'mcq';
+  }
+
+  function normalizeAcceptedAnswers(input) {
+    let list = [];
+    if (Array.isArray(input)) list = input;
+    else if (typeof input === 'string') list = input.split(/\r?\n|\|/);
+    return U.uniqueBy(
+      list
+        .map((value) => U.safeText(value, 300))
+        .filter((value) => value.length > 0),
+      (value) => U.normalizeAnswer(value)
+    );
+  }
+
+  /**
+   * Normalizes a question draft coming from a form or an imported backup.
+   * Unknown fields are preserved by the caller through mergeKeepUnknown.
+   */
+  function normalizeQuestionDraft(input) {
+    const data = input || {};
+    const type = cleanQuestionType(data.type);
+    const draft = {
+      text: U.safeText(data.text, LIMITS.maxQuestionText),
+      type: type,
+      subject: U.safeText(data.subject || '', 60),
+      grade: U.safeText(data.grade || '', 20),
+      chapter: U.safeText(data.chapter || '', 120),
+      topic: U.safeText(data.topic || '', 120),
+      skill: U.safeText(data.skill || '', 120),
+      difficulty: DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : 'آسان',
+      tags: Array.isArray(data.tags)
+        ? U.uniqueBy(data.tags.map((t) => U.safeText(t, 40)).filter(Boolean), (t) => t)
+        : String(data.tags || '').split(/[,،]/).map((t) => U.safeText(t, 40)).filter(Boolean),
+      explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
+      mediaUrl: U.safeText(data.mediaUrl || '', 500),
+      options: [],
+      correct: null,
+      accepted: '',
+      acceptedAnswers: []
+    };
+    if (type === 'mcq') {
+      const rawOptions = Array.isArray(data.options) ? data.options : [];
+      draft.options = rawOptions.map((o) => U.safeText(o, 400)).filter((o) => o.length > 0);
+      const correct = Number(data.correct);
+      draft.correct = Number.isInteger(correct) ? correct : 0;
+    } else if (type === 'tf') {
+      draft.correct = data.correct === true || data.correct === 'true';
+    } else if (type === 'short' || type === 'fill') {
+      draft.acceptedAnswers = normalizeAcceptedAnswers(
+        data.acceptedAnswers && data.acceptedAnswers.length ? data.acceptedAnswers : data.accepted
+      );
+      draft.accepted = draft.acceptedAnswers[0] || '';
+    }
+    return draft;
+  }
+
+  function validateQuestionDraft(draft) {
+    const errors = [];
+    if (!draft.text) errors.push('متن سؤال الزامی است.');
+    if (draft.text.length > LIMITS.maxQuestionText) errors.push('متن سؤال بیش از حد طولانی است.');
+    if (draft.type === 'mcq') {
+      if (draft.options.length < 2) errors.push('سؤال چهارگزینه‌ای باید حداقل دو گزینه داشته باشد.');
+      if (draft.options.length > LIMITS.maxOptions) errors.push('تعداد گزینه‌ها بیش از حد مجاز است.');
+      if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) {
+        errors.push('گزینه صحیح باید یکی از گزینه‌های موجود باشد.');
+      }
+    }
+    if (draft.type === 'short' || draft.type === 'fill') {
+      if (!draft.acceptedAnswers || !draft.acceptedAnswers.length) {
+        errors.push('برای تصحیح خودکار، حداقل یک پاسخ پذیرفته‌شده وارد کنید.');
+      }
+    }
+    return errors;
+  }
+
+  function normalizeExamQuestion(input, index) {
+    const data = input || {};
+    const base = normalizeQuestionDraft(data);
+    const points = Number(data.points);
+    return U.mergeKeepUnknown(data, {
+      id: U.safeId(data.id) || newId('examq'),
+      sourceQuestionId: U.safeId(data.sourceQuestionId || data.bankQuestionId) || null,
+      sourceVersion: Number(data.sourceVersion || data.bankVersion) || null,
+      order: Number.isFinite(Number(data.order)) ? Number(data.order) : index,
+      type: base.type,
+      text: base.text,
+      subject: base.subject,
+      grade: base.grade,
+      chapter: base.chapter,
+      topic: base.topic,
+      skill: base.skill,
+      difficulty: base.difficulty,
+      tags: base.tags,
+      explanation: base.explanation,
+      mediaUrl: base.mediaUrl,
+      options: base.options,
+      correct: base.correct,
+      accepted: base.accepted,
+      acceptedAnswers: base.acceptedAnswers,
+      points: Number.isFinite(points) && points > 0 ? U.roundTo(points, 2) : 1
+    });
+  }
+
+  function normalizeExamDraft(input) {
+    const data = input || {};
+    const questions = (Array.isArray(data.questions) ? data.questions : []).map(normalizeExamQuestion);
+    return {
+      title: U.safeText(data.title, LIMITS.maxTitle),
+      subject: U.safeText(data.subject || '', 60),
+      grade: U.safeText(data.grade || '', 20),
+      chapter: U.safeText(data.chapter || '', 120),
+      topic: U.safeText(data.topic || '', 120),
+      type: EXAM_TYPES[data.type] ? data.type : 'practice',
+      instructions: U.safeText(data.instructions || data.description || '', LIMITS.maxQuestionText),
+      duration: U.clamp(Number(data.duration) || 0, 0, 24 * 60),
+      status: EXAM_STATUS[data.status] ? data.status : 'draft',
+      questions: questions,
+      totalScore: U.roundTo(U.sum(questions, (q) => q.points), 2)
+    };
+  }
+
+  function validateExamDraft(draft, options) {
+    const opts = options || {};
+    const errors = [];
+    if (!draft.title) errors.push('عنوان آزمون الزامی است.');
+    if (!draft.subject) errors.push('درس آزمون را انتخاب کنید.');
+    if (draft.questions.length > LIMITS.maxQuestionsPerExam) errors.push('تعداد سؤال‌ها بیش از حد مجاز است.');
+    if (opts.requireQuestions !== false && draft.questions.length === 0) {
+      errors.push('آزمون باید حداقل یک سؤال داشته باشد.');
+    }
+    const ids = new Set();
+    draft.questions.forEach((q, i) => {
+      if (ids.has(q.id)) errors.push('شناسه سؤال ' + U.faNum(i + 1) + ' تکراری است.');
+      ids.add(q.id);
+      if (!q.text) errors.push('متن سؤال ' + U.faNum(i + 1) + ' خالی است.');
+      if (!Number.isFinite(q.points) || q.points <= 0) {
+        errors.push('بارم سؤال ' + U.faNum(i + 1) + ' باید بیشتر از صفر باشد.');
+      }
+      if (q.points > 100) errors.push('بارم سؤال ' + U.faNum(i + 1) + ' بیش از حد مجاز است.');
+      if (q.type === 'mcq') {
+        if (!Array.isArray(q.options) || q.options.length < 2) {
+          errors.push('سؤال ' + U.faNum(i + 1) + ' باید حداقل دو گزینه داشته باشد.');
+        } else if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= q.options.length) {
+          errors.push('گزینه صحیح سؤال ' + U.faNum(i + 1) + ' معتبر نیست.');
+        }
+      }
+      if ((q.type === 'short' || q.type === 'fill') && (!q.acceptedAnswers || !q.acceptedAnswers.length)) {
+        errors.push('پاسخ پذیرفته‌شده سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
+      }
+    });
+    const sum = U.roundTo(U.sum(draft.questions, (q) => q.points), 2);
+    if (Math.abs(sum - U.roundTo(draft.totalScore, 2)) > 0.001) {
+      errors.push('مجموع بارم سؤال‌ها با نمره کل آزمون هم‌خوانی ندارد.');
+    }
+    return errors;
+  }
+
+  function normalizeStudentDraft(input) {
+    const data = input || {};
+    const first = U.safeText(data.firstName, LIMITS.maxName);
+    const last = U.safeText(data.lastName, LIMITS.maxName);
+    return {
+      firstName: first,
+      lastName: last,
+      fullName: (first + ' ' + last).trim(),
+      studentCode: U.safeText(data.studentCode || '', 40),
+      classIds: Array.isArray(data.classIds) ? data.classIds.filter((id) => U.safeId(id)) : [],
+      status: STUDENT_STATUS[data.status] ? data.status : 'active'
+    };
+  }
+
+  function validateStudentDraft(draft) {
+    const errors = [];
+    if (!draft.firstName) errors.push('نام دانش‌آموز الزامی است.');
+    if (!draft.classIds.length) errors.push('حداقل یک کلاس برای دانش‌آموز انتخاب کنید.');
+    return errors;
+  }
+
+  function normalizeClassDraft(input) {
+    const data = input || {};
+    return {
+      name: U.safeText(data.name, LIMITS.maxTitle),
+      grade: U.safeText(data.grade || '', 20),
+      subject: U.safeText(data.subject || '', 60),
+      academicYear: U.safeText(data.academicYear || '', 20),
+      note: U.safeText(data.note || '', 500)
+    };
+  }
+
+  function validateClassDraft(draft) {
+    const errors = [];
+    if (!draft.name) errors.push('نام کلاس الزامی است.');
+    return errors;
+  }
+
+  function normalizeAssignmentDraft(input) {
+    const data = input || {};
+    return {
+      examId: U.safeId(data.examId),
+      classId: U.safeId(data.classId),
+      type: ASSIGNMENT_TYPES[data.type] ? data.type : 'graded',
+      startsAt: data.startsAt || U.nowIso(),
+      dueAt: data.dueAt || null,
+      active: data.active !== false,
+      instructions: U.safeText(data.instructions || '', LIMITS.maxQuestionText),
+      deadlinePolicy: DEADLINE_POLICIES[data.deadlinePolicy] ? data.deadlinePolicy : 'auto_submit'
+    };
+  }
+
+  function validateAssignmentDraft(draft, exam, klass) {
+    const errors = [];
+    if (!draft.examId) errors.push('آزمون را انتخاب کنید.');
+    else if (!exam) errors.push('آزمون انتخاب‌شده پیدا نشد.');
+    else if (exam.status !== 'published') errors.push('فقط آزمون منتشرشده را می‌توان تخصیص داد.');
+    else if (!Array.isArray(exam.questions) || !exam.questions.length) errors.push('آزمون انتخاب‌شده سؤالی ندارد.');
+    if (!draft.classId) errors.push('کلاس را انتخاب کنید.');
+    else if (!klass) errors.push('کلاس انتخاب‌شده پیدا نشد.');
+    const start = U.parseDate(draft.startsAt);
+    if (!start) errors.push('زمان شروع معتبر نیست.');
+    if (draft.dueAt) {
+      const due = U.parseDate(draft.dueAt);
+      if (!due) errors.push('مهلت پایان معتبر نیست.');
+      else if (start && due.getTime() <= start.getTime()) errors.push('مهلت پایان باید بعد از زمان شروع باشد.');
+    }
+    return errors;
+  }
+
+  function snapshotFromBankQuestion(question, points) {
+    return normalizeExamQuestion(
+      Object.assign({}, question, {
+        id: newId('examq'),
+        sourceQuestionId: question.id,
+        sourceVersion: question.version || 1,
+        points: points
+      })
+    );
+  }
+
+  CM.schema = {
+    APP_NAME,
+    APP_VERSION,
+    SCHEMA_VERSION,
+    STORAGE_KEY,
+    PRE_RESTORE_KEY,
+    LEGACY_KEYS,
+    LIMITS,
+    QUESTION_TYPES,
+    EXAM_TYPES,
+    EXAM_STATUS,
+    ASSIGNMENT_TYPES,
+    DEADLINE_POLICIES,
+    DIFFICULTIES,
+    GRADES,
+    DEFAULT_SUBJECTS,
+    STUDENT_STATUS,
+    defaultGradingSettings,
+    createWorkspace,
+    emptyState,
+    newId,
+    normalizeQuestionDraft,
+    validateQuestionDraft,
+    normalizeExamQuestion,
+    normalizeExamDraft,
+    validateExamDraft,
+    normalizeStudentDraft,
+    validateStudentDraft,
+    normalizeClassDraft,
+    validateClassDraft,
+    normalizeAssignmentDraft,
+    validateAssignmentDraft,
+    normalizeAcceptedAnswers,
+    snapshotFromBankQuestion
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.schema;
+})(typeof window !== 'undefined' ? window : globalThis);

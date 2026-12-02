@@ -1,0 +1,79 @@
+# Known limitations — 1.0.0
+
+This release is a complete standalone product for one teacher’s device. The following are
+deliberate boundaries, not hidden failures.
+
+## Authentication and security
+
+- **No real authentication.** Teacher mode is open on the device. Student sign-in by school
+  code (+ optional PIN) is a classroom convenience to prevent accidental cross-student access;
+  it is not production authentication.
+- **No server-side authorization.** All checks run in the browser. Anyone with devtools access
+  can change local data, scores or timestamps. A future server must re-authorize and re-grade.
+- **`localStorage` is not secure storage.** It is readable by anyone with access to the browser
+  profile and is not encrypted. Do not store sensitive personal data in the standalone release.
+- **No tenant isolation or RLS.** The data model carries `workspaceId`, but isolation is only
+  logical in one browser.
+- **PIN hashing depends on WebCrypto.** In a browser without `crypto.subtle` (for example a
+  non-secure context), PIN setup is refused with a clear message and code-only sign-in remains.
+
+## Data and scale
+
+- Data lives in one browser profile; there is no sync, multi-device access or concurrent
+  teacher/student use.
+- Browser quota limits apply. The app reports quota errors and never claims a failed write
+  succeeded, but very large histories require a backend.
+- Backup merge remaps incoming records to the active workspace. Merging two different
+  workspaces into one is not offered.
+- Only one workspace is exposed in the UI; the model supports more but there is no switcher.
+
+## Examination behavior
+
+- Time limits are enforced while the app is open (countdown) and on the next portal load
+  (`syncExpiredAttempts`). A closed browser cannot submit at the exact deadline; the attempt
+  is closed/submitted when it is next opened, using the stored `expiresAt`.
+- Attempt snapshots are stored in the browser, so a determined student can inspect the stored
+  answer key with devtools. The UI never displays it before release; server-side grading is
+  required for real exam security.
+- Images are referenced by HTTPS URL. There is no local image upload or object storage.
+- Question import/export and bulk editing are not implemented. (Adding questions from the bank
+  to an exam, one or many, is implemented.)
+- Random question selection and question pools are not implemented.
+
+## Games
+
+- Only game metadata (title, subject, grade, description) is stored. There is no HTML package
+  upload and no execution. The “run” control is disabled and labelled, and the page explains
+  the future sandbox/`postMessage` contract.
+- No student game activity, completion record or score is produced.
+
+## Reporting and export
+
+- CSV export is implemented. PDF and Excel exports are not; the report row model is ready for
+  them.
+- Analytics are descriptive (averages, participation, question performance), not predictive.
+- Averages intentionally exclude submissions with pending manual grading; when no submission
+  is fully graded, the UI shows “—” instead of a misleading number.
+
+## Platform and UX
+
+- Verified in Chromium at desktop and mobile widths. Safari and Firefox were not exercised in
+  this environment; the CSS is standard and the code avoids Chromium-only APIs except
+  WebCrypto (with a fallback path for PIN setup).
+- No offline install/PWA manifest; the standalone HTML file itself works offline.
+- No internationalization beyond Persian (the product is Persian-only by design).
+- No printing stylesheet.
+
+## Backup and migration
+
+- Schema version is `1.0.0`; only the 0.7.0 legacy format and the current format are defined.
+  Unknown fields from newer files are preserved but not interpreted.
+- A forced full reload inside the platform-managed preview browser resets its storage; this is
+  a preview automation behavior, not an app behavior. Normal browsers persist `localStorage`.
+
+## Explicitly not claimed
+
+- Production security, GDPR/student-data compliance, or multi-tenant readiness.
+- Cloud deployment, database, file storage or a live URL.
+- That every possible UI control has been exercised in a browser; the report lists exactly
+  what was driven and what was covered by automation.

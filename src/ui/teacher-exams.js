@@ -1,0 +1,999 @@
+/*
+ * Teacher workspace: exam list, exam builder, question bank and previews.
+ */
+(function (root) {
+  'use strict';
+  const CM = root.CM;
+  const D = CM.dom;
+  const U = CM.util;
+  const S = CM.schema;
+  const h = D.h;
+
+  const DRAFT_KEY = 'cmec_builder_draft_v1';
+
+  function typeLabel(type) {
+    return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type;
+  }
+
+  function subjectList(selected) {
+    const ws = CM.Service.getWorkspace();
+    const names = ws.subjects.map((s) => s.name);
+    if (selected && names.indexOf(selected) < 0) names.push(selected);
+    return names.map((name) => ({ value: name, label: name }));
+  }
+
+  function answerKeyText(q) {
+    if (q.type === 'mcq') return 'پاسخ صحیح: ' + ((q.options || [])[Number(q.correct)] || '—');
+    if (q.type === 'tf') return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    if (q.type === 'short' || q.type === 'fill') return 'پاسخ‌های پذیرفته‌شده: ' + ((q.acceptedAnswers || []).join(' / ') || q.accepted || '—');
+    return 'تصحیح دستی توسط معلم';
+  }
+
+  function statusBadge(status) {
+    if (status === 'published') return D.badge('منتشرشده', 'green');
+    if (status === 'archived') return D.badge('بایگانی‌شده', 'gray');
+    return D.badge('پیش‌نویس', 'orange');
+  }
+
+  // ------------------------------------------------------------ question form
+  function openQuestionForm(options) {
+    const opts = options || {};
+    const q = opts.question || null;
+    const state = {
+      type: q ? q.type : 'mcq',
+      options: q && q.options && q.options.length ? q.options.slice() : ['', '', '', ''],
+      correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
+      tfCorrect: q ? q.correct === true : true,
+      accepted: q ? ((q.acceptedAnswers && q.acceptedAnswers.length ? q.acceptedAnswers : [q.accepted || '']).filter(Boolean).join('\n')) : ''
+    };
+    const text = D.textarea({ value: q ? q.text : '', rows: 3, placeholder: 'متن کامل سؤال…' });
+    const subject = D.select(subjectList(q ? q.subject : ''), q ? q.subject : '', {});
+    const grade = D.select(S.GRADES.map((g) => ({ value: g, label: g })), q ? q.grade : 'ششم');
+    const type = D.select(Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })), state.type);
+    const difficulty = D.select(S.DIFFICULTIES.map((d) => ({ value: d, label: d })), q ? q.difficulty : 'آسان');
+    const chapter = D.input({ value: q ? q.chapter : '', placeholder: 'مثلاً فصل دوم' });
+    const topic = D.input({ value: q ? q.topic : '', placeholder: 'مثلاً جمع کسرها' });
+    const skill = D.input({ value: q ? q.skill : '', placeholder: 'هدف یادگیری (اختیاری)' });
+    const tags = D.input({ value: q && q.tags ? q.tags.join('، ') : '', placeholder: 'با ویرگول جدا کنید' });
+    const explanation = D.textarea({ value: q ? q.explanation || '' : '', rows: 2, placeholder: 'توضیح پاسخ برای معلم (اختیاری)' });
+    const mediaUrl = D.input({ value: q ? q.mediaUrl || '' : '', placeholder: 'نشانی تصویر با https:// (اختیاری)', dir: 'ltr' });
+    const typeArea = h('div');
+    const errorHost = h('div');
+
+    function renderTypeArea() {
+      typeArea.textContent = '';
+      if (state.type === 'mcq') {
+        const optionHost = h('div');
+        state.options.forEach((value, index) => {
+          const inputEl = D.input({ value: value, placeholder: 'گزینه ' + U.faNum(index + 1) });
+          inputEl.addEventListener('input', () => {
+            state.options[index] = inputEl.value;
+            renderCorrectSelect();
+          });
+          const remove = D.iconButton('trash', 'حذف گزینه', () => {
+            if (state.options.length <= 2) {
+              D.toast('هر سؤال چهارگزینه‌ای حداقل دو گزینه دارد.', 'error');
+              return;
+            }
+            state.options.splice(index, 1);
+            if (state.correct >= state.options.length) state.correct = 0;
+            renderTypeArea();
+          }, 'danger');
+          remove.disabled = state.options.length <= 2;
+          optionHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '7px' } }, inputEl, remove));
+        });
+        const correctSelect = D.select([], '');
+        function renderCorrectSelect() {
+          correctSelect.textContent = '';
+          state.options.forEach((opt, index) => {
+            const option = document.createElement('option');
+            option.value = String(index);
+            option.textContent = 'گزینه ' + U.faNum(index + 1) + (opt ? ' — ' + opt.slice(0, 30) : '');
+            if (index === state.correct) option.selected = true;
+            correctSelect.appendChild(option);
+          });
+        }
+        renderCorrectSelect();
+        correctSelect.addEventListener('change', () => {
+          state.correct = Number(correctSelect.value);
+        });
+        D.append(typeArea, [
+          h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'گزینه‌ها' }), optionHost,
+            D.button('افزودن گزینه', { variant: 'ghost', small: true, icon: 'plus', onclick: () => {
+              if (state.options.length >= S.LIMITS.maxOptions) {
+                D.toast('حداکثر ' + U.faNum(S.LIMITS.maxOptions) + ' گزینه مجاز است.', 'error');
+                return;
+              }
+              state.options.push('');
+              renderTypeArea();
+            } })
+          ),
+          D.field('گزینه صحیح', correctSelect)
+        ]);
+      } else if (state.type === 'tf') {
+        const tf = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
+        tf.addEventListener('change', () => {
+          state.tfCorrect = tf.value === 'true';
+        });
+        typeArea.appendChild(D.field('پاسخ صحیح', tf));
+      } else if (state.type === 'short' || state.type === 'fill') {
+        const accepted = D.textarea({ value: state.accepted, rows: 3, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط (مثلاً: ۱۲ و 12)' });
+        accepted.addEventListener('input', () => {
+          state.accepted = accepted.value;
+        });
+        typeArea.appendChild(D.field('پاسخ‌های پذیرفته‌شده *', accepted, 'برای تصحیح خودکار حداقل یک پاسخ لازم است. فاصله‌ها، ی/ك عربی و اعداد فارسی/عربی به‌صورت خودکار یکسان‌سازی می‌شوند.'));
+      } else {
+        typeArea.appendChild(D.notice('این سؤال پس از ارسال، توسط معلم و با نمره‌دهی دستی تصحیح می‌شود.', 'info'));
+      }
+    }
+
+    type.addEventListener('change', () => {
+      state.type = type.value;
+      renderTypeArea();
+    });
+    renderTypeArea();
+
+    const m = D.modal({
+      title: opts.title || (q ? 'ویرایش سؤال' : 'سؤال جدید'),
+      subtitle: opts.subtitle || 'این سؤال به‌صورت نسخه مستقل در آزمون ذخیره می‌شود و تغییرات بعدی بانک روی آن اثر ندارد.',
+      wide: true,
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button(opts.submitLabel || 'ذخیره سؤال', {
+          onclick: () => {
+            errorHost.textContent = '';
+            const input = {
+              text: text.value,
+              subject: subject.value,
+              grade: grade.value,
+              type: type.value,
+              difficulty: difficulty.value,
+              chapter: chapter.value,
+              topic: topic.value,
+              skill: skill.value,
+              tags: tags.value,
+              explanation: explanation.value,
+              mediaUrl: mediaUrl.value,
+              options: state.options,
+              correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
+              acceptedAnswers: state.accepted.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+            };
+            const draft = S.normalizeQuestionDraft(input);
+            const errors = S.validateQuestionDraft(draft);
+            if (draft.mediaUrl && !/^https?:\/\//i.test(draft.mediaUrl)) {
+              errors.push('نشانی تصویر باید با http:// یا https:// شروع شود.');
+            }
+            if (errors.length) {
+              errors.forEach((message) => errorHost.appendChild(D.notice(message, 'error')));
+              return;
+            }
+            try {
+              opts.onSubmit(draft, m);
+            } catch (err) {
+              errorHost.appendChild(D.notice(err.message || 'ذخیره سؤال انجام نشد.', 'error'));
+            }
+          }
+        })
+      ]
+    });
+    D.append(m.body, [
+      errorHost,
+      D.field('متن سؤال *', text),
+      h('div', { class: 'form-grid' },
+        D.field('درس', subject),
+        D.field('پایه', grade),
+        D.field('نوع سؤال', type),
+        D.field('سطح دشواری', difficulty)
+      ),
+      typeArea,
+      h('div', { class: 'form-grid' },
+        D.field('فصل', chapter),
+        D.field('مبحث', topic),
+        D.field('مهارت / هدف یادگیری', skill),
+        D.field('برچسب‌ها', tags)
+      ),
+      D.field('نشانی تصویر سؤال', mediaUrl, 'تصویر از نشانی امن https بارگذاری می‌شود؛ فایل محلی در نسخه مستقل ذخیره نمی‌شود.'),
+      D.field('توضیح پاسخ', explanation)
+    ]);
+  }
+
+  // ---------------------------------------------------------------- previews
+  function renderPreview(exam) {
+    const wrap = h('div');
+    if (exam.instructions) wrap.appendChild(D.notice(exam.instructions, 'info'));
+    const meta = h('div', { class: 'chip-row', style: { marginBottom: '14px' } },
+      D.badge(exam.subject || '—', 'gray'),
+      D.badge(exam.grade || '—', 'gray'),
+      D.badge(U.faNum((exam.questions || []).length) + ' سؤال', 'violet'),
+      D.badge(U.durationLabel(exam.duration), 'gray')
+    );
+    wrap.appendChild(meta);
+    (exam.questions || []).forEach((q, index) => {
+      const block = h('div', { class: 'question-preview' });
+      block.appendChild(h('h4', { text: U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)' }));
+      if (q.mediaUrl) {
+        block.appendChild(h('img', {
+          src: q.mediaUrl,
+          alt: 'تصویر سؤال ' + U.faNum(index + 1),
+          referrerpolicy: 'no-referrer',
+          style: { maxWidth: '100%', borderRadius: '10px', marginBottom: '10px' },
+          loading: 'lazy'
+        }));
+      }
+      if (q.type === 'mcq' || q.type === 'tf') {
+        const opts = q.type === 'mcq' ? q.options || [] : ['درست', 'نادرست'];
+        opts.forEach((opt, i) => {
+          block.appendChild(h('div', { class: 'option-preview' },
+            h('span', { class: 'letter', text: q.type === 'mcq' ? String.fromCharCode(65 + i) : (i === 0 ? '✓' : '✗') }),
+            h('span', { text: opt })
+          ));
+        });
+      } else if (q.type === 'essay') {
+        block.appendChild(h('div', { class: 'option-preview', style: { color: '#8b98ae' } }, 'پاسخ تشریحی — تصحیح توسط معلم'));
+      } else {
+        block.appendChild(h('div', { class: 'option-preview', style: { color: '#8b98ae' } }, 'کادر پاسخ کوتاه'));
+      }
+      wrap.appendChild(block);
+    });
+    return wrap;
+  }
+
+  function openExamPreview(exam) {
+    const m = D.modal({
+      title: 'پیش‌نمایش دانش‌آموز — ' + exam.title,
+      subtitle: 'این نمایش دقیقاً همان چیزی است که دانش‌آموز می‌بیند؛ پاسخنامه و توضیح معلم نمایش داده نمی‌شود.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    D.append(m.body, renderPreview(exam));
+  }
+
+  // ----------------------------------------------------------------- builder
+  function blankDraft() {
+    const ws = CM.Service.getWorkspace();
+    return {
+      examId: null,
+      title: '',
+      subject: ws.subjects[0] ? ws.subjects[0].name : '',
+      grade: 'ششم',
+      chapter: '',
+      topic: '',
+      type: 'practice',
+      duration: 20,
+      instructions: '',
+      status: 'draft',
+      questions: []
+    };
+  }
+
+  function loadDraft(params) {
+    if (params && params.id) {
+      const exam = CM.Service.getExam(params.id);
+      if (!exam) return null;
+      return {
+        examId: exam.id,
+        title: exam.title,
+        subject: exam.subject,
+        grade: exam.grade,
+        chapter: exam.chapter || '',
+        topic: exam.topic || '',
+        type: exam.type,
+        duration: Number(exam.duration) || 0,
+        instructions: exam.instructions || '',
+        status: exam.status === 'archived' ? 'draft' : exam.status,
+        questions: U.deepClone(exam.questions || [])
+      };
+    }
+    try {
+      const raw = root.sessionStorage.getItem(DRAFT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.questions)) return parsed;
+      }
+    } catch (err) {
+      /* ignore corrupt draft */
+    }
+    return blankDraft();
+  }
+
+  function persistDraft(draft) {
+    try {
+      root.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    } catch (err) {
+      /* draft persistence is best-effort */
+    }
+  }
+
+  function clearDraft() {
+    try {
+      root.sessionStorage.removeItem(DRAFT_KEY);
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  function appendBankQuestionsToDraft(questions) {
+    const draft = loadDraft({});
+    let added = 0;
+    let skipped = 0;
+    questions.forEach((q) => {
+      if (draft.questions.some((x) => x.sourceQuestionId === q.id)) {
+        skipped += 1;
+        return;
+      }
+      draft.questions.push(S.snapshotFromBankQuestion(q, 1));
+      added += 1;
+    });
+    persistDraft(draft);
+    if (added) {
+      D.toast(U.faNum(added) + ' سؤال به آزمون‌ساز اضافه شد' + (skipped ? ' · ' + U.faNum(skipped) + ' تکراری رد شد' : '') + '.');
+      CM.shell.navigate(draft.examId ? 'builder/' + draft.examId : 'builder');
+    } else {
+      D.toast('همه سؤال‌های انتخاب‌شده از قبل در آزمون‌ساز وجود دارند.', 'error');
+    }
+  }
+
+  CM.views.builder = {
+    render(container, params) {
+      const draft = loadDraft(params);
+      if (!draft) {
+        container.appendChild(D.pageHead('آزمون‌ساز', 'آزمون موردنظر پیدا نشد.'));
+        container.appendChild(D.emptyState('این آزمون پیدا نشد', 'ممکن است حذف شده باشد.', D.button('بازگشت به آزمون‌ها', { onclick: () => CM.shell.navigate('exams') })));
+        return;
+      }
+      const isEditing = !!draft.examId;
+
+      container.appendChild(D.pageHead(
+        isEditing ? 'ویرایش آزمون' : 'آزمون‌ساز',
+        'مشخصات آزمون را کامل کنید، سؤال‌ها را اضافه و مرتب کنید، سپس پیش‌نویس ذخیره یا آزمون را منتشر کنید.',
+        [
+          D.button('پیش‌نمایش دانش‌آموز', { variant: 'ghost', icon: 'eye', onclick: () => preview() }),
+          D.button('بازگشت به فهرست', { variant: 'ghost', icon: 'arrowRight', onclick: () => CM.shell.navigate('exams') })
+        ]
+      ));
+
+      const errorHost = h('div');
+      container.appendChild(errorHost);
+
+      const title = D.input({ value: draft.title, placeholder: 'مثلاً آزمون فصل کسرها', required: true });
+      const subject = D.select(subjectList(draft.subject), draft.subject);
+      const grade = D.select(S.GRADES.map((g) => ({ value: g, label: g })), draft.grade);
+      const type = D.select(Object.keys(S.EXAM_TYPES).map((k) => ({ value: k, label: S.EXAM_TYPES[k] })), draft.type);
+      const duration = D.input({ type: 'number', min: '0', max: '1440', step: '1', value: String(draft.duration), dir: 'ltr' });
+      const chapter = D.input({ value: draft.chapter, placeholder: 'مثلاً فصل ۲' });
+      const topic = D.input({ value: draft.topic, placeholder: 'مثلاً کسرهای متعارفی' });
+      const instructions = D.textarea({ value: draft.instructions, rows: 3, placeholder: 'راهنمای دانش‌آموز پیش از شروع آزمون…' });
+      const statusSelect = D.select([{ value: 'draft', label: 'پیش‌نویس' }, { value: 'published', label: 'منتشرشده' }], draft.status);
+
+      function bind(inputEl, key, transform) {
+        inputEl.addEventListener('input', () => {
+          draft[key] = transform ? transform(inputEl.value) : inputEl.value;
+          persistDraft(draft);
+          renderSummary();
+        });
+        inputEl.addEventListener('change', () => {
+          draft[key] = transform ? transform(inputEl.value) : inputEl.value;
+          persistDraft(draft);
+          renderSummary();
+        });
+      }
+      bind(title, 'title');
+      bind(subject, 'subject');
+      bind(grade, 'grade');
+      bind(type, 'type');
+      bind(duration, 'duration', (v) => Math.max(0, Number(v) || 0));
+      bind(chapter, 'chapter');
+      bind(topic, 'topic');
+      bind(instructions, 'instructions');
+      bind(statusSelect, 'status');
+
+      const metaCard = h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: '۱. مشخصات آزمون' })),
+        D.field('عنوان آزمون *', title),
+        h('div', { class: 'form-grid' }, D.field('درس', subject), D.field('پایه', grade), D.field('نوع آزمون', type), D.field('مدت زمان (دقیقه)', duration, 'صفر یعنی بدون محدودیت زمانی.')),
+        h('div', { class: 'form-grid' }, D.field('فصل', chapter), D.field('مبحث', topic)),
+        D.field('راهنمای آزمون', instructions)
+      );
+
+      const questionsHost = h('div');
+      const questionCard = h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: '۲. سؤال‌های آزمون' }),
+          h('div', { class: 'btn-row' },
+            D.button('سؤال جدید', { variant: 'secondary', small: true, icon: 'plus', onclick: () => addNewQuestion() }),
+            D.button('افزودن از بانک', { variant: 'ghost', small: true, icon: 'bank', onclick: () => openBankPicker() })
+          )
+        ),
+        questionsHost
+      );
+
+      const summaryHost = h('div');
+      const sideCard = h('div', { class: 'card', style: { position: 'sticky', top: '88px' } },
+        h('div', { class: 'card-head' }, h('h3', { text: '۳. جمع‌بندی و ذخیره' })),
+        summaryHost,
+        D.field('وضعیت آزمون', statusSelect),
+        h('div', { class: 'btn-row' },
+          D.button('ذخیره پیش‌نویس', { variant: 'secondary', onclick: () => save('draft') }),
+          D.button('انتشار آزمون', { icon: 'publish', onclick: () => save('published') })
+        ),
+        h('div', { class: 'btn-row', style: { marginTop: '8px' } },
+          D.button('پیش‌نمایش', { variant: 'ghost', small: true, icon: 'eye', onclick: () => preview() }),
+          D.button(isEditing ? 'حذف تغییرات' : 'پاک‌کردن فرم', { variant: 'ghost', small: true, icon: 'refresh', onclick: reset })
+        ),
+        h('p', { class: 'small muted', style: { marginTop: '12px', lineHeight: '1.9' }, text: 'نمره کل آزمون برابر مجموع بارم سؤال‌هاست و پیش از انتشار بررسی می‌شود. سؤال‌های افزوده‌شده از بانک، نسخه ثابت دارند.' })
+      );
+
+      const layout = h('div', { class: 'builder-layout' }, h('div', null, metaCard, questionCard), h('div', null, sideCard));
+      container.appendChild(layout);
+
+      function renderQuestions() {
+        questionsHost.textContent = '';
+        if (!draft.questions.length) {
+          questionsHost.appendChild(D.emptyState(
+            'هنوز سؤالی اضافه نشده است',
+            'می‌توانید سؤال تازه بسازید یا از بانک سؤال انتخاب کنید. آزمون بدون سؤال قابل انتشار نیست.',
+            h('div', { class: 'btn-row', style: { justifyContent: 'center' } },
+              D.button('سؤال جدید', { small: true, onclick: () => addNewQuestion() }),
+              D.button('افزودن از بانک', { variant: 'ghost', small: true, onclick: () => openBankPicker() })
+            )
+          ));
+          renderSummary();
+          return;
+        }
+        draft.questions.forEach((q, index) => {
+          const points = D.input({ type: 'number', min: '0.25', max: '100', step: '0.25', value: String(q.points), dir: 'ltr', class: 'input' });
+          points.setAttribute('aria-label', 'بارم سؤال ' + U.faNum(index + 1));
+          points.addEventListener('change', () => {
+            const value = Number(points.value);
+            if (!Number.isFinite(value) || value <= 0) {
+              D.toast('بارم سؤال باید بیشتر از صفر باشد.', 'error');
+              points.value = String(q.points);
+              return;
+            }
+            q.points = U.roundTo(value, 2);
+            persistDraft(draft);
+            renderQuestions();
+          });
+          const row = h('div', { class: 'builder-q' },
+            h('span', { class: 'q-num', text: U.faNum(index + 1) }),
+            h('div', { class: 'q-main' },
+              h('b', { text: q.text }),
+              h('small', { text: typeLabel(q.type) + ' · ' + (q.difficulty || '—') + (q.sourceQuestionId ? ' · از بانک (نسخه ' + U.faNum(q.sourceVersion || 1) + ')' : ' · سؤال اختصاصی آزمون') }),
+              h('span', { class: 'answer-key', text: answerKeyText(q) })
+            ),
+            h('div', { class: 'q-score' }, points),
+            h('div', { class: 'q-tools' },
+              D.iconButton('up', 'انتقال به بالا', () => move(index, -1)),
+              D.iconButton('down', 'انتقال به پایین', () => move(index, 1)),
+              D.iconButton('edit', 'ویرایش سؤال', () => editQuestion(index)),
+              D.iconButton('trash', 'حذف از آزمون', () => removeQuestion(index), 'danger')
+            )
+          );
+          questionsHost.appendChild(row);
+        });
+        renderSummary();
+      }
+
+      function move(index, delta) {
+        const target = index + delta;
+        if (target < 0 || target >= draft.questions.length) return;
+        const item = draft.questions.splice(index, 1)[0];
+        draft.questions.splice(target, 0, item);
+        persistDraft(draft);
+        renderQuestions();
+      }
+
+      function removeQuestion(index) {
+        const q = draft.questions[index];
+        D.confirmDialog({
+          title: 'حذف سؤال از آزمون',
+          message: 'سؤال «' + q.text.slice(0, 60) + '» از این آزمون حذف شود؟',
+          detail: 'نسخه اصلی در بانک سؤال تغییر نمی‌کند.',
+          danger: true,
+          confirmText: 'حذف از آزمون'
+        }).then((ok) => {
+          if (!ok) return;
+          draft.questions.splice(index, 1);
+          persistDraft(draft);
+          renderQuestions();
+          D.toast('سؤال از آزمون حذف شد.');
+        });
+      }
+
+      function addNewQuestion() {
+        openQuestionForm({
+          title: 'سؤال جدید برای این آزمون',
+          submitLabel: 'افزودن به آزمون',
+          onSubmit: (question, m) => {
+            const snapshot = S.normalizeExamQuestion(Object.assign({}, question, { id: S.newId('examq'), points: 1 }), draft.questions.length);
+            draft.questions.push(snapshot);
+            persistDraft(draft);
+            m.close();
+            renderQuestions();
+            D.toast('سؤال به آزمون اضافه شد.');
+          }
+        });
+      }
+
+      function editQuestion(index) {
+        const current = draft.questions[index];
+        openQuestionForm({
+          question: current,
+          title: 'ویرایش سؤال آزمون',
+          subtitle: 'ویرایش روی همین نسخه آزمون اثر می‌گذارد؛ پاسخ‌برگ‌های ثبت‌شده قبلی تغییر نمی‌کنند.',
+          submitLabel: 'ذخیره تغییرات',
+          onSubmit: (question, m) => {
+            draft.questions[index] = Object.assign({}, current, question, {
+              id: current.id,
+              sourceQuestionId: current.sourceQuestionId || null,
+              sourceVersion: current.sourceVersion || null
+            });
+            persistDraft(draft);
+            m.close();
+            renderQuestions();
+            D.toast('سؤال آزمون به‌روزرسانی شد.');
+          }
+        });
+      }
+
+      function openBankPicker() {
+        const bank = CM.Service.listQuestions({});
+        const selected = new Set();
+        const listHost = h('div');
+        const search = D.input({ placeholder: 'جست‌وجو در بانک سؤال…' });
+        function renderList() {
+          listHost.textContent = '';
+          const term = U.normalizeSearch(search.value);
+          const filtered = bank.filter((q) => !term || U.normalizeSearch(q.text + ' ' + q.topic + ' ' + q.chapter).includes(term));
+          if (!filtered.length) {
+            listHost.appendChild(D.emptyState('سؤالی پیدا نشد', 'بانک سؤال خالی است یا عبارت جست‌وجو نتیجه‌ای ندارد.', D.button('رفتن به بانک سؤال', { small: true, onclick: () => { m.close(); CM.shell.navigate('bank'); } })));
+            return;
+          }
+          filtered.forEach((q) => {
+            const already = draft.questions.some((x) => x.sourceQuestionId === q.id);
+            const check = h('input', { type: 'checkbox', checked: selected.has(q.id), disabled: already });
+            check.addEventListener('change', () => {
+              if (check.checked) selected.add(q.id);
+              else selected.delete(q.id);
+            });
+            listHost.appendChild(h('label', { class: 'bank-pick' },
+              check,
+              h('div', { class: 'grow' },
+                h('b', { text: q.text }),
+                h('small', { text: [q.subject, q.grade, typeLabel(q.type), q.difficulty, already ? 'قبلاً اضافه شده' : ''].filter(Boolean).join(' · ') })
+              )
+            ));
+          });
+        }
+        search.addEventListener('input', U.debounce(renderList, 120));
+        const m = D.modal({
+          title: 'افزودن سؤال از بانک',
+          subtitle: 'هر سؤال به‌صورت نسخه ثابت به آزمون اضافه می‌شود؛ سؤال‌های تکراری غیرفعال هستند.',
+          wide: true,
+          footer: [
+            D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+            D.button('افزودن انتخاب‌شده‌ها', { onclick: () => {
+              if (!selected.size) {
+                D.toast('حداقل یک سؤال انتخاب کنید.', 'error');
+                return;
+              }
+              let added = 0;
+              selected.forEach((id) => {
+                const q = bank.find((x) => x.id === id);
+                if (!q) return;
+                draft.questions.push(S.snapshotFromBankQuestion(q, 1));
+                added += 1;
+              });
+              persistDraft(draft);
+              m.close();
+              renderQuestions();
+              D.toast(U.faNum(added) + ' سؤال از بانک اضافه شد.');
+            } })
+          ]
+        });
+        D.append(m.body, [D.field('جست‌وجو', search), listHost]);
+        renderList();
+      }
+
+      function renderSummary() {
+        const total = U.roundTo(U.sum(draft.questions, (q) => Number(q.points) || 0), 2);
+        summaryHost.textContent = '';
+        summaryHost.appendChild(h('div', { class: 'summary-box' },
+          h('div', { class: 'summary-metrics' },
+            h('div', null, h('small', { text: 'تعداد سؤال' }), h('b', { text: U.faNum(draft.questions.length) })),
+            h('div', null, h('small', { text: 'مجموع بارم' }), h('b', { text: U.faNum(total) })),
+            h('div', null, h('small', { text: 'زمان' }), h('b', { text: draft.duration ? U.faNum(draft.duration) + ' دقیقه' : 'آزاد' }))
+          ),
+          h('div', { class: 'small muted', style: { textAlign: 'center' }, text: draft.questions.length ? 'نمره کل با مجموع بارم‌ها هم‌خوان است.' : 'برای انتشار، حداقل یک سؤال لازم است.' })
+        ));
+      }
+
+      function preview() {
+        if (!draft.questions.length) {
+          D.toast('ابتدا سؤال‌های آزمون را اضافه کنید.', 'error');
+          return;
+        }
+        openExamPreview({
+          title: draft.title || 'پیش‌نمایش آزمون',
+          subject: draft.subject,
+          grade: draft.grade,
+          duration: draft.duration,
+          instructions: draft.instructions,
+          questions: draft.questions
+        });
+      }
+
+      function save(statusOverride) {
+        errorHost.textContent = '';
+        const payload = {
+          title: draft.title,
+          subject: draft.subject,
+          grade: draft.grade,
+          chapter: draft.chapter,
+          topic: draft.topic,
+          type: draft.type,
+          duration: draft.duration,
+          instructions: draft.instructions,
+          status: statusOverride || draft.status,
+          questions: draft.questions
+        };
+        try {
+          const saved = CM.Service.saveExam(payload, draft.examId);
+          clearDraft();
+          D.toast(saved.status === 'published' ? 'آزمون منتشر شد و آماده تخصیص است.' : 'آزمون به‌صورت پیش‌نویس ذخیره شد.');
+          CM.shell.navigate('exams');
+        } catch (err) {
+          const details = err.details && err.details.errors ? err.details.errors : [err.message || 'ذخیره آزمون انجام نشد.'];
+          details.forEach((message) => errorHost.appendChild(D.notice(message, 'error')));
+          errorHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+
+      function reset() {
+        D.confirmDialog({
+          title: 'پاک‌کردن فرم آزمون',
+          message: 'تغییرات ذخیره‌نشده این فرم پاک شود؟',
+          detail: 'آزمون ذخیره‌شده قبلی (در حالت ویرایش) حذف نمی‌شود.',
+          danger: true,
+          confirmText: 'پاک‌کردن'
+        }).then((ok) => {
+          if (!ok) return;
+          clearDraft();
+          CM.shell.navigate(isEditing ? 'builder/' + draft.examId : 'builder');
+        });
+      }
+
+      renderQuestions();
+    }
+  };
+
+  // ------------------------------------------------------------- exams list
+  CM.views.exams = {
+    render(container) {
+      const filters = { status: '', subject: '', search: '' };
+      container.appendChild(D.pageHead(
+        'آزمون‌ها',
+        'آزمون‌های پیش‌نویس و منتشرشده را مدیریت کنید. تنها آزمون منتشرشده و دارای سؤال قابل تخصیص است.',
+        [
+          D.button('آزمون جدید', { icon: 'plus', onclick: () => CM.shell.navigate('builder') }),
+          D.button('بانک سؤال', { variant: 'secondary', icon: 'bank', onclick: () => CM.shell.navigate('bank') })
+        ]
+      ));
+
+      const search = D.input({ placeholder: 'جست‌وجوی عنوان، درس یا مبحث…' });
+      const status = D.select([{ value: '', label: 'همه وضعیت‌ها' }, { value: 'draft', label: 'پیش‌نویس' }, { value: 'published', label: 'منتشرشده' }, { value: 'archived', label: 'بایگانی‌شده' }], '');
+      const subject = D.select([{ value: '', label: 'همه درس‌ها' }].concat(CM.Service.getWorkspace().subjects.map((s) => ({ value: s.name, label: s.name }))), '');
+      const filterRow = h('div', { class: 'filters' },
+        h('div', { class: 'search-wrap' }, D.icon('search', 16), search),
+        status,
+        subject
+      );
+      const tableHost = h('div');
+      const countLabel = h('span', { class: 'muted small' });
+      container.appendChild(filterRow);
+      container.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'فهرست آزمون‌ها' }), countLabel), tableHost));
+
+      function renderTable() {
+        const exams = CM.Service.listExams(filters);
+        countLabel.textContent = U.faNum(exams.length) + ' آزمون';
+        tableHost.textContent = '';
+        const rows = exams.map((exam) => {
+          const titleCell = h('div', null,
+            h('span', { class: 'row-title', text: exam.title }),
+            h('span', { class: 'sub', text: [exam.chapter, exam.topic].filter(Boolean).join(' · ') || 'بدون فصل/مبحث' })
+          );
+          const actions = h('div', { class: 'btn-row' },
+            D.iconButton('eye', 'پیش‌نمایش', () => {
+              try {
+                openExamPreview(CM.Service.previewExam(exam.id));
+              } catch (err) {
+                D.toast(err.message, 'error');
+              }
+            }),
+            D.iconButton('edit', 'ویرایش در آزمون‌ساز', () => CM.shell.navigate('builder/' + exam.id)),
+            D.iconButton('copy', 'تکرار آزمون', () => {
+              try {
+                CM.Service.duplicateExam(exam.id);
+                D.toast('نسخه کپی به‌صورت پیش‌نویس ساخته شد.');
+                renderTable();
+              } catch (err) {
+                D.toast(err.message, 'error');
+              }
+            }),
+            exam.status === 'published'
+              ? D.iconButton('archive', 'لغو انتشار', async () => {
+                  const ok = await D.confirmDialog({
+                    title: 'لغو انتشار آزمون',
+                    message: 'آزمون «' + exam.title + '» از دسترس دانش‌آموزان خارج شود؟',
+                    detail: 'تخصیص‌های فعال این آزمون دیگر در پنل دانش‌آموز نمایش داده نمی‌شوند. پاسخ‌برگ‌های ثبت‌شده حفظ می‌شوند.',
+                    confirmText: 'لغو انتشار'
+                  });
+                  if (!ok) return;
+                  try {
+                    CM.Service.setExamStatus(exam.id, 'draft');
+                    D.toast('آزمون به پیش‌نویس برگشت.');
+                    renderTable();
+                  } catch (err) {
+                    D.toast(err.message, 'error');
+                  }
+                })
+              : D.iconButton('publish', 'انتشار آزمون', () => {
+                  try {
+                    CM.Service.setExamStatus(exam.id, 'published');
+                    D.toast('آزمون منتشر شد.');
+                    renderTable();
+                  } catch (err) {
+                    D.toast(err.message, 'error');
+                  }
+                }),
+            D.iconButton('trash', 'حذف آزمون', async () => {
+              const ok = await D.confirmDialog({
+                title: 'حذف آزمون',
+                message: 'آزمون «' + exam.title + '» حذف شود؟',
+                detail: 'اگر تخصیص داشته باشد حذف نمی‌شود. اگر پاسخ‌برگ داشته باشد، به‌جای حذف بایگانی می‌شود تا تاریخچه حفظ شود.',
+                danger: true,
+                confirmText: 'حذف'
+              });
+              if (!ok) return;
+              try {
+                const result = CM.Service.deleteExam(exam.id);
+                D.toast(result.archived ? 'آزمون به دلیل داشتن پاسخ‌برگ بایگانی شد.' : 'آزمون حذف شد.');
+                renderTable();
+              } catch (err) {
+                D.toast(err.message, 'error');
+              }
+            }, 'danger')
+          );
+          return [
+            titleCell,
+            h('span', { text: exam.subject + ' · ' + exam.grade }),
+            h('span', { text: U.faNum((exam.questions || []).length) + ' سؤال' }),
+            h('span', { class: 'mono', text: U.faNum(exam.totalScore) }),
+            statusBadge(exam.status),
+            h('span', { text: U.faNum(exam.assignmentCount || 0) }),
+            actions
+          ];
+        });
+        tableHost.appendChild(D.dataTable(['آزمون', 'درس / پایه', 'سؤال', 'نمره کل', 'وضعیت', 'تخصیص', 'عملیات'], rows, {
+          empty: D.emptyState('هنوز آزمونی نساخته‌اید', 'با آزمون‌ساز یک آزمون بسازید، سؤال اضافه کنید و آن را منتشر کنید.', D.button('ساخت آزمون', { small: true, onclick: () => CM.shell.navigate('builder') }))
+        }));
+      }
+      search.addEventListener('input', U.debounce(() => {
+        filters.search = search.value;
+        renderTable();
+      }, 160));
+      status.addEventListener('change', () => {
+        filters.status = status.value;
+        renderTable();
+      });
+      subject.addEventListener('change', () => {
+        filters.subject = subject.value;
+        renderTable();
+      });
+      renderTable();
+    }
+  };
+
+  // ------------------------------------------------------------- question bank
+  CM.views.bank = {
+    render(container) {
+      const filters = { search: '', subject: '', grade: '', chapter: '', topic: '', type: '', difficulty: '', skill: '' };
+      const selected = new Set();
+      const ws = CM.Service.getWorkspace();
+      const chapters = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.chapter).filter(Boolean), (x) => x);
+      const topics = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.topic).filter(Boolean), (x) => x);
+      const skills = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.skill).filter(Boolean), (x) => x);
+
+      container.appendChild(D.pageHead(
+        'بانک سؤال',
+        'سؤال‌ها را بسازید، دسته‌بندی کنید و به آزمون‌ها اضافه کنید. هر بار افزودن، یک نسخه ثابت در آزمون می‌سازد.',
+        [
+          D.button('سؤال جدید', { icon: 'plus', onclick: () => openQuestionForm({ onSubmit: (draft, m) => {
+            const duplicate = CM.Service.findDuplicateQuestion(draft);
+            const save = () => {
+              try {
+                CM.Service.saveQuestion(draft);
+                m.close();
+                D.toast('سؤال در بانک ذخیره شد.');
+                CM.shell.refresh();
+              } catch (err) {
+                D.toast(err.message, 'error');
+              }
+            };
+            if (duplicate) {
+              D.confirmDialog({
+                title: 'سؤال مشابه',
+                message: 'سؤال مشابهی در همین درس وجود دارد. با این حال ذخیره شود؟',
+                confirmText: 'ذخیره'
+              }).then((ok) => { if (ok) save(); });
+            } else save();
+          } }) }),
+          D.button('افزودن انتخاب‌شده‌ها به آزمون‌ساز', { variant: 'secondary', icon: 'builder', onclick: () => {
+            const ids = Array.from(selected);
+            if (!ids.length) {
+              D.toast('ابتدا سؤال‌ها را انتخاب کنید.', 'error');
+              return;
+            }
+            const bank = CM.Service.listQuestions({});
+            appendBankQuestionsToDraft(ids.map((id) => bank.find((q) => q.id === id)).filter(Boolean));
+          } })
+        ]
+      ));
+
+      const search = D.input({ placeholder: 'جست‌وجو در متن، مبحث یا برچسب…' });
+      const subject = D.select([{ value: '', label: 'همه درس‌ها' }].concat(ws.subjects.map((s) => ({ value: s.name, label: s.name }))), '');
+      const grade = D.select([{ value: '', label: 'همه پایه‌ها' }].concat(S.GRADES.map((g) => ({ value: g, label: g }))), '');
+      const type = D.select([{ value: '', label: 'همه نوع‌ها' }].concat(Object.keys(S.QUESTION_TYPES).map((k) => ({ value: k, label: S.QUESTION_TYPES[k].label }))), '');
+      const difficulty = D.select([{ value: '', label: 'همه سطح‌ها' }].concat(S.DIFFICULTIES.map((d) => ({ value: d, label: d }))), '');
+      const chapter = D.select([{ value: '', label: 'همه فصل‌ها' }].concat(chapters.map((c) => ({ value: c, label: c }))), '');
+      const topic = D.select([{ value: '', label: 'همه مباحث' }].concat(topics.map((t) => ({ value: t, label: t }))), '');
+      const skill = D.select([{ value: '', label: 'همه مهارت‌ها' }].concat(skills.map((s) => ({ value: s, label: s }))), '');
+      const filterRow = h('div', { class: 'filters' },
+        h('div', { class: 'search-wrap' }, D.icon('search', 16), search), subject, grade, type, difficulty, chapter, topic, skill
+      );
+      const tableHost = h('div');
+      const countLabel = h('span', { class: 'muted small' });
+      container.appendChild(filterRow);
+      container.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'سؤال‌های بانک' }), h('div', { class: 'inline' }, countLabel, D.button('افزودن به آزمون موجود', { variant: 'ghost', small: true, onclick: () => addToExisting() }))),
+        tableHost
+      ));
+
+      function renderTable() {
+        const questions = CM.Service.listQuestions(filters);
+        countLabel.textContent = U.faNum(questions.length) + ' سؤال';
+        tableHost.textContent = '';
+        const allCheck = h('input', { type: 'checkbox', 'aria-label': 'انتخاب همه' });
+        allCheck.checked = questions.length > 0 && questions.every((q) => selected.has(q.id));
+        allCheck.indeterminate = questions.some((q) => selected.has(q.id)) && !allCheck.checked;
+        allCheck.addEventListener('change', () => {
+          questions.forEach((q) => {
+            if (allCheck.checked) selected.add(q.id);
+            else selected.delete(q.id);
+          });
+          renderTable();
+        });
+        const rows = questions.map((q) => {
+          const check = h('input', { type: 'checkbox', checked: selected.has(q.id), 'aria-label': 'انتخاب سؤال' });
+          check.addEventListener('change', () => {
+            if (check.checked) selected.add(q.id);
+            else selected.delete(q.id);
+          });
+          return [
+            check,
+            h('div', null,
+              h('span', { class: 'row-title', text: q.text }),
+              h('span', { class: 'sub', text: answerKeyText(q) }),
+              h('span', { class: 'sub', text: 'نسخه ' + U.faNum(q.version || 1) + ' · ' + U.formatDateTime(q.updatedAt) })
+            ),
+            h('span', { text: (q.subject || '—') + ' · ' + (q.grade || '—') }),
+            h('span', { text: typeLabel(q.type) }),
+            h('span', { text: [q.chapter, q.topic].filter(Boolean).join(' · ') || '—' }),
+            h('span', { text: q.difficulty || '—' }),
+            h('span', { text: q.skill || '—' }),
+            h('div', { class: 'btn-row' },
+              D.button('افزودن', { variant: 'secondary', small: true, onclick: () => appendBankQuestionsToDraft([q]) }),
+              D.iconButton('edit', 'ویرایش سؤال', () => openQuestionForm({
+                question: q,
+                title: 'ویرایش سؤال بانک',
+                onSubmit: (draft, m) => {
+                  try {
+                    CM.Service.saveQuestion(draft, q.id);
+                    m.close();
+                    D.toast('سؤال به‌روزرسانی شد؛ نسخه‌های داخل آزمون‌ها تغییر نکردند.');
+                    renderTable();
+                  } catch (err) {
+                    D.toast(err.message, 'error');
+                  }
+                }
+              })),
+              D.iconButton('trash', 'حذف سؤال', async () => {
+                const ok = await D.confirmDialog({
+                  title: 'حذف سؤال از بانک',
+                  message: 'سؤال «' + q.text.slice(0, 70) + '» از بانک حذف شود؟',
+                  detail: 'نسخه‌های موجود در آزمون‌ها حذف یا تغییر نمی‌کنند.',
+                  danger: true,
+                  confirmText: 'حذف از بانک'
+                });
+                if (!ok) return;
+                try {
+                  CM.Service.deleteQuestion(q.id);
+                  selected.delete(q.id);
+                  D.toast('سؤال از بانک حذف شد.');
+                  renderTable();
+                } catch (err) {
+                  D.toast(err.message, 'error');
+                }
+              }, 'danger')
+            )
+          ];
+        });
+        tableHost.appendChild(D.dataTable([
+          allCheck,
+          'متن سؤال',
+          'درس / پایه',
+          'نوع',
+          'فصل / مبحث',
+          'سطح',
+          'مهارت',
+          'عملیات'
+        ], rows, {
+          empty: D.emptyState('بانک سؤال خالی است', 'نخستین سؤال را بسازید یا فیلترها را پاک کنید.', D.button('سؤال جدید', { small: true, onclick: () => openQuestionForm({ onSubmit: (draft, m) => { CM.Service.saveQuestion(draft); m.close(); CM.shell.refresh(); } }) }))
+        }));
+      }
+
+      function addToExisting() {
+        const ids = Array.from(selected);
+        if (!ids.length) {
+          D.toast('ابتدا سؤال‌ها را انتخاب کنید.', 'error');
+          return;
+        }
+        const exams = CM.Service.listExams({ status: 'draft' });
+        if (!exams.length) {
+          D.toast('آزمون پیش‌نویسی برای افزودن سؤال وجود ندارد.', 'error');
+          return;
+        }
+        const examSelect = D.select(exams.map((e) => ({ value: e.id, label: e.title + ' · ' + U.faNum((e.questions || []).length) + ' سؤال' })), exams[0].id);
+        const m = D.modal({
+          title: 'افزودن سؤال‌های انتخاب‌شده به آزمون موجود',
+          subtitle: 'فقط آزمون‌های پیش‌نویس قابل انتخاب‌اند تا آزمون منتشرشده ناگهان تغییر نکند.',
+          footer: [
+            D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+            D.button('افزودن', { onclick: () => {
+              try {
+                const result = CM.Service.addQuestionsToExam(examSelect.value, ids);
+                m.close();
+                selected.clear();
+                D.toast(U.faNum(result.added) + ' سؤال به آزمون اضافه شد' + (result.skipped ? ' · ' + U.faNum(result.skipped) + ' تکراری رد شد' : '') + '.');
+                CM.shell.navigate('builder/' + examSelect.value);
+              } catch (err) {
+                D.toast(err.message, 'error');
+              }
+            } })
+          ]
+        });
+        D.append(m.body, [D.field('آزمون مقصد', examSelect), D.notice(U.faNum(ids.length) + ' سؤال انتخاب شده است.', 'info')]);
+      }
+
+      search.addEventListener('input', U.debounce(() => {
+        filters.search = search.value;
+        renderTable();
+      }, 160));
+      [
+        [subject, 'subject'],
+        [grade, 'grade'],
+        [type, 'type'],
+        [difficulty, 'difficulty'],
+        [chapter, 'chapter'],
+        [topic, 'topic'],
+        [skill, 'skill']
+      ].forEach(([el, key]) => {
+        el.addEventListener('change', () => {
+          filters[key] = el.value;
+          renderTable();
+        });
+      });
+      renderTable();
+    }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
