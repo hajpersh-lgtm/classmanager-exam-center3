@@ -1,3 +1,62 @@
+# Test report — 1.1.0 (CMQ import)
+
+Date: 2026-12-02. Environment: Node 22 inside the `node:22-alpine` test container;
+Chromium preview against the sandbox compose service on port 3000.
+
+## 1.1.0 automated suite
+
+```sh
+node --test tests/*.test.js
+```
+
+Result: **96 tests, 96 passed, 0 failed** (≈0.5 s). Baseline was 59/59; 37 tests were added
+in `tests/cmq.test.js`.
+
+| Area | Tests | What is proven |
+| --- | --- | --- |
+| Valid packages | 3 | Stored and deflated ZIPs parse; manifest/questions/assets validated; a matching SHA-256 integrity hash passes and a wrong one blocks the package. |
+| Manifest rules | 5 | Invalid JSON, foreign format id, unsupported major version, invalid `questions.json`, empty question list. |
+| Questions and assets | 8 | Duplicate ids block the package; a missing asset invalidates only that question; unsupported CMQ types import review-only; invalid answer structure detected, never guessed; missing answer stays `unknown`; inferred answer never `high`; low confidence → review; missing/invalid score → 1 point + warning; formulas and multiple assets preserved. |
+| Archive hardening | 6 | `..` traversal, absolute paths, `.js`/`.html`/`.svg` content, declared oversize entries, compression-ratio bombs, duplicate entries, non-ZIP input. |
+| Review workflow | 9 | Batch creation stores nothing in the bank; edit marks `teacher_confirmed` and clears approval; reorder/delete/manual add; invalid draft cannot be approved; bulk approval only touches `high`; commit writes bank questions with CMQ metadata and locks the batch; commit without approval refused; committed batch cannot be discarded; unreviewed batch can be discarded; thresholds configurable and re-derive states. |
+| Integrity | 3 | A published exam snapshot is unchanged by a later bank edit; import batches survive backup export/validation with assets and approval flags; a pre-CMQ state document gains an empty `imports` collection. |
+
+Also run:
+
+- `node --check` on the new core/UI modules — no syntax errors.
+- `node build.mjs` — 23 modules + inlined Vazirmatn → `dist/ClassManager_Exam_Center_v1.1.0.html`
+  (619 KB).
+
+## 1.1.0 browser verification (Chromium, real UI)
+
+Driven end to end in one session against the live preview:
+
+| Check | Result |
+| --- | --- |
+| «ورود از CMQ» route renders, appears in the sidebar, prompt card and upload zone present | Passed |
+| Real CMQ ZIP selected through the file input (2 questions, 1 PNG asset) | Passed: batch created, workspace opened, report had no errors |
+| Review cards: two questions, both «استخراج مطمئن», page reference, confidence bars, embedded image, filled textareas | Passed |
+| Mobile viewport (375 px) of the review workspace | Passed: stacked layout, no horizontal overflow |
+| Edit question text and correct option → save | Passed: text and correct answer persisted (bank row later showed «پاسخ صحیح: ۵»), provenance «تأییدشده توسط معلم» |
+| Approve the edited question | Passed: approval badge, commit button enabled |
+| Commit to the bank (confirm dialog) | Passed: toast «۱ سؤال به بانک سؤال اضافه شد», batch locked |
+| Question bank lists the imported question | Passed: row with edited text, subject/grade, type, topic, difficulty |
+| Cleanup of the records created by the check | Passed: 0 bank questions, 0 batches left |
+
+## 1.1.0 not automatically verified
+
+- Drag-and-drop upload (the file-input path was driven instead), «کپی پرامپت» clipboard
+  write, the threshold modal, the manual-question modal, filter chips, bulk approval and
+  batch discard were exercised by the service tests, not through the browser.
+- Widths 320 / 768 / 1024 / 1280 / 1920 were not individually captured this round; the
+  previous responsive sweep still applies to unchanged layout rules, and the new workspace
+  was checked at 375 px and desktop.
+- Direct PDF extraction and ClassManager synchronization do not exist, so there is nothing
+  to verify (see the status categories in `SECURITY_LIMITATIONS_AND_BACKEND_ROADMAP.md`).
+- Jalali calendar behaviour is not implemented and therefore untested.
+
+---
+
 # Test report — 1.0.0 (hardening update)
 
 Date: 2026-12-02. Environment: Node 22.23.5 inside the project container; Chromium preview

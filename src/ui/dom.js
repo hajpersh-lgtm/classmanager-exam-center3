@@ -230,7 +230,13 @@
   }
 
   function textarea(props) {
-    return h('textarea', Object.assign({ class: 'input', rows: 3 }, props || {}));
+    const attrs = Object.assign({ class: 'input', rows: 3 }, props || {});
+    const value = attrs.value == null ? '' : String(attrs.value);
+    // A textarea ignores the `value` attribute; the property is what renders.
+    delete attrs.value;
+    const el = h('textarea', attrs);
+    el.value = value;
+    return el;
   }
 
   function select(options, value, props) {
@@ -361,6 +367,38 @@
     });
   }
 
+  function readFileBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result || new ArrayBuffer(0)));
+      reader.onerror = () => reject(new Error('خواندن فایل ممکن نشد.'));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  /**
+   * Renders images that arrived inside a CMQ package. Only embedded data URLs
+   * are shown; a package path is never fetched from the network.
+   */
+  function assetGallery(assets, options) {
+    const opts = options || {};
+    const list = (Array.isArray(assets) ? assets : []).filter((asset) => asset && asset.dataUrl);
+    if (!list.length) return null;
+    const wrap = h('div', { class: 'asset-gallery' });
+    list.forEach((asset, index) => {
+      wrap.appendChild(h('figure', { class: 'asset-figure' },
+        h('img', {
+          src: asset.dataUrl,
+          alt: (opts.alt || 'تصویر سؤال') + ' ' + (index + 1),
+          loading: 'lazy',
+          referrerpolicy: 'no-referrer'
+        }),
+        asset.path ? h('figcaption', { text: String(asset.path).split('/').pop() }) : null
+      ));
+    });
+    return wrap;
+  }
+
   function notice(text, tone) {
     return h('div', { class: 'notice' + (tone ? ' notice-' + tone : '') },
       icon(tone === 'warn' ? 'warning' : tone === 'error' ? 'x' : tone === 'ok' ? 'check' : 'info', 17),
@@ -389,6 +427,8 @@
     setBusy: setBusy,
     downloadFile: downloadFile,
     readFileText: readFileText,
+    readFileBuffer: readFileBuffer,
+    assetGallery: assetGallery,
     notice: notice
   };
 })(typeof window !== 'undefined' ? window : globalThis);

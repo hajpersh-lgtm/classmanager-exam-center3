@@ -3,6 +3,62 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.1.0 (CMQ import) — 2026-12-02
+
+AI-extracted questions can now enter Exam Center through a formal, versioned interchange
+format, with a review gate that no package can bypass. Schema `1.1.0` adds an `imports`
+collection (additive migration; existing data untouched).
+
+### Added
+
+- **CMQ — ClassManager Question Format 1.0.0** (`src/core/cmq.js`): ZIP reader (stored and
+  deflate), `manifest.json` + `questions.json` validation, schema-version gate, asset
+  validation, optional SHA-256 integrity check, and eight question types (single choice,
+  multiple select, true/false, essay, fill-in-the-blank, matching, numeric, short answer).
+- **Answer provenance and confidence**: `explicit` / `inferred` / `teacher_confirmed` /
+  `unknown`, per-field confidence, and three review states (`high`, `review`, `invalid`)
+  with configurable thresholds (defaults 0.85 / 0.50). High confidence never equals approval.
+- **Archive hardening**: ZIP Slip and absolute-path rejection, executable/active content
+  rejection (HTML, JS, SVG, XML, archives, binaries), entry-count, per-entry, total-size and
+  compression-ratio limits, duplicate-entry detection, encrypted/ZIP64 rejection.
+- **Review workspace** (`src/ui/teacher-import.js`): upload/drop, validation report, batch
+  history, filters, side-by-side source panel on wide screens (stacked on phones), editable
+  text/type/options/answer/score/subject/topic/difficulty/explanation, reorder, delete,
+  manual question, individual and bulk approval, and transfer of approved questions to the
+  question bank with CMQ metadata.
+- **Standardized extraction prompt** (`src/core/cmq-prompt.js`, v1.0.0), copyable and
+  downloadable from the import page; provider-independent.
+- **Import batches** (`src/core/import-service.js`) stored in the state document, included in
+  backups, sanitized on restore, and locked after commit.
+- Asset images from a package are persisted as embedded `data:` URLs (≤ 200 KB each,
+  ≤ 1.5 MB per package) and rendered in the review workspace, the teacher preview and the
+  student runner.
+- Documentation: `docs/CMQ_STANDARD_SPEC.md`, `docs/PDF_TO_EXAM_WORKFLOW.md`,
+  `docs/CLASSMANAGER_INTEGRATION_SPEC.md`,
+  `docs/SECURITY_LIMITATIONS_AND_BACKEND_ROADMAP.md`.
+
+### Fixed
+
+- `D.textarea()` set `value` as an attribute, so textareas rendered empty. The helper now
+  sets the property; every textarea-based form shows its initial value.
+- Architecture document claimed the storage key `cmec_state_v2` and `meta.schemaVersion`;
+  corrected to the actual `cmec_state_v1` and top-level `schemaVersion`.
+
+### Tests
+
+- 37 new tests in `tests/cmq.test.js` (96 total, all passing): valid/deflated/integrity
+  packages, invalid manifest/questions, unsupported version, duplicate ids, missing assets,
+  unsupported types, invalid answers, provenance and confidence, path traversal, absolute
+  paths, executable content, oversize entries, compression-ratio bombs, duplicate entries,
+  review workflow (edit/reorder/delete/add/approve/commit), snapshot immutability, backup
+  round-trip and migration.
+
+### Not implemented (unchanged status)
+
+- Direct PDF upload with server-side AI extraction (no backend, no fake extraction).
+- ClassManager synchronization (specification only).
+- Jalali (Persian) calendar conversion and picker (next phase).
+
 ## 1.0.0 (hardening update) — 2026-12-02
 
 Security, data-integrity, responsive-navigation and typography work on top of the 1.0.0

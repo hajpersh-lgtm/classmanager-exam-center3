@@ -220,6 +220,8 @@
           loading: 'lazy'
         }));
       }
+      const assets = D.assetGallery(q.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
+      if (assets) block.appendChild(assets);
       if (q.type === 'mcq' || q.type === 'tf') {
         const opts = q.type === 'mcq' ? q.options || [] : ['درست', 'نادرست'];
         opts.forEach((opt, i) => {

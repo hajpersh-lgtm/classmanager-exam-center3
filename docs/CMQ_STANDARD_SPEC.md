@@ -1,0 +1,242 @@
+# CMQ — ClassManager Question Format
+
+Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
+(`src/core/cmq.js`, `src/core/import-service.js`, `src/ui/teacher-import.js`).
+CMQ is the provider-independent interchange format between an AI extraction system and
+Exam Center. Nothing in the format depends on ChatGPT or on any other vendor.
+
+## 1. Design rules
+
+- A package is a ZIP file; suggested name `exam-import.cmq.zip`.
+- Required content: `manifest.json`, `questions.json`, optional `assets/` folder.
+- All asset paths are relative to the package root and never leave it.
+- The format is versioned. `schemaVersion` is `MAJOR.MINOR.PATCH`; a consumer accepts
+  the same `MAJOR` and must not guess fields it does not know (unknown fields are kept).
+- New question types are added by name; an unknown type never breaks a package — the
+  affected question is flagged and the teacher decides what to do with it.
+- No executable or active content, ever: no HTML, JavaScript, SVG, XML, scripts or
+  nested archives. Essential question content must never depend on an external URL.
+- Extraction metadata is optional; nothing in the schema requires a specific AI provider.
+
+## 2. Package structure
+
+```
+exam-import.cmq.zip
+├── manifest.json          required
+├── questions.json         required
+├── assets/                optional
+│   ├── q-001-diagram.png
+│   └── q-002-figure.webp
+└── README.md / LICENSE.txt  optional, ignored
+```
+
+Asset rules:
+
+| Rule | Behaviour |
+| --- | --- |
+| Allowed types | `png`, `jpg`, `jpeg`, `gif`, `webp` |
+| Paths | relative, `/` separators, no `.`/`..` segments, no absolute paths, no drive letters, ≤ 180 chars |
+| Traversal | `..`, absolute paths, backslashes, control characters → **package rejected** |
+| Executable / active | `html, htm, xhtml, js, mjs, cjs, jsx, ts, tsx, exe, dll, so, dylib, bat, cmd, com, sh, bash, zsh, ps1, py, rb, php, pl, jar, class, wasm, vbs, scr, msi, app, svg, xml, xsl, zip, 7z, rar, tar, gz, bz2, iso, apk, dmg` → **package rejected** |
+| Unknown files outside `assets/` | warning, ignored |
+| Unreferenced asset | warning (`ORPHAN_ASSET`), kept in the report |
+| Multiple images per question | supported, up to 8 paths per question |
+| Relationship | each question lists the asset paths it needs in `assets` |
+
+## 3. `manifest.json`
+
+```json
+{
+  "format": "classmanager-cmq",
+  "schemaVersion": "1.0.0",
+  "createdAt": "2026-12-02T10:00:00.000Z",
+  "generator": "chatgpt-manual",
+  "source": {
+    "fileName": "riazi-sheshom.pdf",
+    "pageCount": 12,
+    "subject": "ریاضی",
+    "grade": "ششم",
+    "language": "fa"
+  },
+  "questionCount": 20,
+  "assetCount": 3,
+  "questionTypes": ["single_choice", "true_false", "short_answer"],
+  "extraction": { "provider": "openai", "model": "…", "promptVersion": "1.0.0" },
+  "integrity": { "algorithm": "sha256", "questionsSha256": "…" },
+  "notes": "optional free text"
+}
+```
+
+| Field | Required | Rule |
+| --- | --- | --- |
+| `format` | yes | exactly `classmanager-cmq` |
+| `schemaVersion` | yes | `1.x.y`; a different major version is rejected (`SCHEMA_UNSUPPORTED`) |
+| `createdAt` | recommended | ISO timestamp; unreadable value → warning |
+| `source.fileName` | recommended | original document name |
+| `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
+| `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
+| `assetCount` | optional | count of **referenced** assets; mismatch → warning |
+| `questionTypes` | optional | informational |
+| `extraction.provider`, `extraction.model`, `extraction.promptVersion` | optional | recorded for audit only |
+| `integrity.questionsSha256` | optional | SHA-256 of the raw `questions.json` bytes; mismatch → **package rejected** (`INTEGRITY_MISMATCH`) |
+
+## 4. `questions.json`
+
+```json
+{
+  "format": "classmanager-cmq",
+  "schemaVersion": "1.0.0",
+  "questions": [
+    {
+      "id": "q-001",
+      "number": "1",
+      "type": "single_choice",
+      "text": "حاصل ۲+۲ چند است؟",
+      "options": [
+        { "id": "a", "text": "۳" },
+        { "id": "b", "text": "۴" }
+      ],
+      "answer": { "value": "b", "provenance": "explicit" },
+      "score": 1,
+      "assets": ["assets/q-001-diagram.png"],
+      "formulas": ["\\frac{1}{2}"],
+      "explanation": "…",
+      "subject": "ریاضی",
+      "topic": "جمع",
+      "difficulty": "easy",
+      "page": 3,
+      "confidence": { "overall": 0.94, "text": 0.96, "options": 0.93, "answer": 0.95, "score": 0.9, "image": 0.8 },
+      "warnings": ["پایان سؤال در اسکن محو بود"]
+    }
+  ]
+}
+```
+
+A bare array is also accepted (with a warning) but the object form above is the standard.
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `id` | yes | stable, unique within the package. A duplicate id blocks the package (`DUPLICATE_QUESTION_ID`) |
+| `number` | optional | original numbering, kept as text |
+| `type` | yes | one of the types in §5 |
+| `text` | yes | question text, ≤ 4000 chars |
+| `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
+| `answer.value` | when the source states it | shape depends on the type (§5); `null` when unknown |
+| `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
+| `score` | recommended | number `0 < score ≤ 100`; missing/invalid → 1 point + warning |
+| `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
+| `formulas` | optional | LaTeX strings, ≤ 20, kept as text (no math renderer is bundled) |
+| `explanation` / `rubric` | optional | grading note or rubric |
+| `subject`, `topic`, `chapter` | optional | free text |
+| `difficulty` | optional | `easy`/`medium`/`hard` (Persian values also accepted) |
+| `page` (`sourcePage`) | recommended | 1-based PDF page |
+| `confidence` | recommended | number 0–1 or object `{overall,text,options,answer,score,image}`; `overall` defaults to the minimum of the given fields |
+| `warnings` | optional | strings from the extractor; any warning prevents the `high` state |
+| `reviewStatus` | ignored | a package can never approve itself |
+
+## 5. Question types
+
+| CMQ type | `answer.value` | Exam Center import |
+| --- | --- | --- |
+| `single_choice` | option id, option text, or 0-based index | `mcq` (gradable) |
+| `multiple_select` | array of ids/indexes | **review-only** (`unsupported`); teacher must convert the type before approval |
+| `true_false` | `true` / `false` | `tf` |
+| `essay` | `null` | `essay` (manual grading) |
+| `fill_blank` | string or array of accepted strings | `fill` |
+| `matching` | array of `{left, right}` | **review-only** (`unsupported`) |
+| `numeric` | number | `short` with the number as accepted answer |
+| `short_answer` | string or array of accepted strings | `short` |
+
+`multiple_select` and `matching` are valid CMQ types (the schema and validator accept them)
+but this release cannot grade them. They arrive in the review workspace marked
+«ناقص یا نامعتبر» with the explanation that the type must be changed; they are never
+silently dropped and never auto-approved.
+
+## 6. Answer provenance
+
+The format separates what the document says from what the model guessed:
+
+| Value | Meaning |
+| --- | --- |
+| `explicit` | the answer is written in the source document |
+| `inferred` | the model inferred it; never treated as certain |
+| `teacher_confirmed` | a human set or corrected the answer (set by Exam Center after an edit) |
+| `unknown` | no answer available in the source; `value` must be `null` |
+
+An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state, and an
+answer is never invented to fill a gap. Approval is always a separate, explicit teacher
+action.
+
+## 7. Confidence and review states
+
+Thresholds (workspace settings, editable in the review workspace):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `high` | `0.85` | every reported field confidence and `overall` must be ≥ this value |
+| `review` | `0.50` | documented lower bound; below it the question is still «نیازمند بازبینی», never auto-approved |
+
+Derived states (`CMQ.deriveStatus`):
+
+| State | Label in UI | Rule |
+| --- | --- | --- |
+| `high` | استخراج مطمئن | supported type, answer `explicit`, no importer or extractor warnings, valid score, all confidences ≥ `high`, question not edited by the teacher |
+| `review` | نیازمند بازبینی | complete enough to grade but needs a human look: inferred answer, any warning, low confidence, or any teacher edit |
+| `invalid` | ناقص یا نامعتبر | missing text, missing/invalid answer, missing asset, unsupported type, or an error-level issue |
+
+High confidence is **not** approval: nothing enters the question bank without
+`approved = true`, which only a teacher action sets. Editing any field clears approval and
+moves the question out of `high` (the extraction confidence no longer describes the text).
+
+## 8. Validation rules and limits
+
+Blocking errors (package rejected, nothing stored):
+
+`ZIP_EMPTY`, `ZIP_INVALID`, `ZIP64_UNSUPPORTED`, `ZIP_ENCRYPTED`, `ZIP_METHOD_UNSUPPORTED`,
+`TOO_MANY_ENTRIES`, `ENTRY_TOO_LARGE`, `PACKAGE_TOO_LARGE`, `ZIP_BOMB_SUSPECT`,
+`BAD_PATH`, `PATH_TRAVERSAL`, `ABSOLUTE_PATH`, `EXECUTABLE_CONTENT`, `DUPLICATE_ENTRY`,
+`MANIFEST_MISSING`, `QUESTIONS_MISSING`, `MANIFEST_INVALID`, `QUESTIONS_INVALID`,
+`QUESTIONS_EMPTY`, `TOO_MANY_QUESTIONS`, `FORMAT_UNKNOWN`, `SCHEMA_UNSUPPORTED`,
+`DUPLICATE_QUESTION_ID`, `INTEGRITY_MISMATCH`.
+
+Per-question issues (question marked invalid, rest of the package still usable):
+`ASSET_MISSING`, `ASSET_PATH_INVALID`, `INVALID_ANSWER`, `OPTIONS_INVALID`,
+`QUESTION_TEXT_MISSING`, `TYPE_NOT_GRADABLE`.
+
+Warnings: `ANSWER_MISSING`, `SCORE_MISSING`, `SCORE_INVALID`, `CONFIDENCE_MISSING`,
+`DIFFICULTY_MISSING`, `MISSING_PROVENANCE`, `UNKNOWN_PROVENANCE`, `COUNT_MISMATCH`,
+`ORPHAN_ASSET`, `UNEXPECTED_FILE`, `UNSUPPORTED_ASSET`, `HIDDEN_FILE`, `MACOSX_ARTIFACT`,
+`ASSET_LIMIT`, `ASSET_NOT_PERSISTED`, `QUESTIONS_SHAPE`.
+
+Limits (constants in `src/core/cmq.js`):
+
+| Limit | Value |
+| --- | --- |
+| package size | 20 MB |
+| entries | 500 |
+| uncompressed total | 60 MB |
+| single entry | 8 MB |
+| compression ratio | 120:1 |
+| `manifest.json` / `questions.json` | 8 MB each |
+| questions | 500 |
+| options | 8 |
+| assets per question | 8 |
+| image persisted for review | 200 KB each, 1.5 MB per package |
+
+## 9. Security posture of this implementation
+
+Validation runs **in the browser** and is a quality gate, not a security boundary. A user
+can bypass it with developer tools. It is deliberately written to mirror the server rules
+that a future backend must enforce: size and count limits, ZIP Slip, ZIP bomb ratio,
+executable content, path normalization, integrity hash, and explicit rejection rather than
+"best effort". See `SECURITY_LIMITATIONS_AND_BACKEND_ROADMAP.md`.
+
+## 10. Versioning
+
+- `MAJOR` — breaking change; a consumer rejects a different major version.
+- `MINOR` — additive fields or new question types; older consumers keep unknown fields and
+  flag unknown types.
+- `PATCH` — documentation or clarification only.
+
+CMQ 1.0.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
+truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same version string.

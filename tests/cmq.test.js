@@ -1,0 +1,561 @@
+'use strict';
+/*
+ * CMQ package validation and import-workspace tests: archive hardening,
+ * manifest/questions schema, provenance and confidence, review states, the
+ * draft -> approval -> question-bank flow, and snapshot immutability.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { CM, setup } = require('./support/harness');
+const { buildZip, entry } = require('./support/zip');
+
+const PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000154a24f5f0000000049454e44ae426082',
+  'hex'
+);
+
+function manifest(overrides) {
+  return Object.assign({
+    format: 'classmanager-cmq',
+    schemaVersion: '1.0.0',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    generator: 'test-suite',
+    source: { fileName: 'riazi.pdf', pageCount: 4, subject: 'ریاضی', grade: 'ششم', language: 'fa' },
+    questionCount: 2,
+    assetCount: 1,
+    questionTypes: ['single_choice', 'true_false'],
+    extraction: { provider: 'test-provider', model: 'test-model' }
+  }, overrides || {});
+}
+
+function choiceQuestion(overrides) {
+  return Object.assign({
+    id: 'q-001',
+    number: '1',
+    type: 'single_choice',
+    text: 'حاصل ۲+۲ چند است؟',
+    options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: '۵' }],
+    answer: { value: 'b', provenance: 'explicit' },
+    score: 1,
+    subject: 'ریاضی',
+    topic: 'جمع',
+    difficulty: 'easy',
+    page: 2,
+    assets: ['assets/q-001-diagram.png'],
+    confidence: { overall: 0.95, text: 0.97, options: 0.95, answer: 0.96, score: 0.9, image: 0.9 },
+    warnings: []
+  }, overrides || {});
+}
+
+function tfQuestion(overrides) {
+  return Object.assign({
+    id: 'q-002',
+    number: '2',
+    type: 'true_false',
+    text: 'زمین گرد است.',
+    options: [],
+    answer: { value: true, provenance: 'explicit' },
+    score: 1,
+    subject: 'علوم',
+    difficulty: 'medium',
+    page: 3,
+    confidence: { overall: 0.9, text: 0.9, answer: 0.9, score: 0.9 },
+    warnings: []
+  }, overrides || {});
+}
+
+function buildPackage(options) {
+  const o = options || {};
+  const manifestJson = o.manifest === undefined ? JSON.stringify(manifest(o.manifestOverrides)) : o.manifest;
+  const questions = o.questions || [choiceQuestion(), tfQuestion()];
+  const questionsJson = o.questionsJson === undefined
+    ? JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.0.0', questions: questions })
+    : o.questionsJson;
+  const entries = [entry('manifest.json', manifestJson), entry('questions.json', questionsJson)];
+  (o.assets || [{ name: 'assets/q-001-diagram.png', data: PNG }]).forEach((asset) => {
+    entries.push(entry(asset.name, asset.data, asset.options));
+  });
+  (o.extra || []).forEach((item) => entries.push(item));
+  return buildZip(entries);
+}
+
+async function validate(buffer) {
+  return CM.CMQ.validatePackage(buffer);
+}
+
+function errorCodes(result) {
+  return result.errors.map((err) => err.code);
+}
+
+async function importedBatch() {
+  setup();
+  const result = await validate(buildPackage());
+  assert.equal(result.ok, true, 'fixture package must be valid');
+  const batch = CM.ImportService.createBatch(result, { fileName: 'exam-import.cmq.zip', size: 2048 });
+  return { result: result, batch: batch };
+}
+
+// ------------------------------------------------------------- valid packages
+test('a valid CMQ package parses, validates and reports its contents', async () => {
+  setup();
+  const result = await validate(buildPackage());
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.questions.length, 2);
+  assert.equal(result.manifest.format, 'classmanager-cmq');
+  assert.equal(result.manifest.schemaVersion, '1.0.0');
+  assert.equal(result.manifest.source.fileName, 'riazi.pdf');
+  assert.equal(result.stats.byStatus.high, 2);
+  assert.equal(result.stats.assetCount, 1);
+  assert.match(String(result.packageHash), /^[0-9a-f]{64}$/);
+  const first = result.questions[0];
+  assert.equal(first.type, 'mcq');
+  assert.equal(first.correct, 1);
+  assert.equal(first.points, 1);
+  assert.equal(first.page, 2);
+  assert.equal(first.provenance, 'explicit');
+  assert.equal(first.assets.length, 1);
+  assert.ok(first.assets[0].dataUrl.startsWith('data:image/png;base64,'));
+});
+
+test('a deflated package (method 8) is inflated and validated', async () => {
+  setup();
+  const buffer = buildZip([
+    entry('manifest.json', JSON.stringify(manifest()), { method: 8 }),
+    entry('questions.json', JSON.stringify({ questions: [choiceQuestion({ assets: [] }), tfQuestion()] }), { method: 8 })
+  ]);
+  const result = await validate(buffer);
+  assert.equal(result.ok, true);
+  assert.equal(result.questions.length, 2);
+});
+
+test('an integrity hash that does not match questions.json blocks the package', async () => {
+  setup();
+  const questionsJson = JSON.stringify({ questions: [choiceQuestion(), tfQuestion()] });
+  const goodHash = crypto.createHash('sha256').update(questionsJson).digest('hex');
+  const good = await validate(buildPackage({
+    manifestOverrides: { integrity: { algorithm: 'sha256', questionsSha256: goodHash } },
+    questionsJson: questionsJson
+  }));
+  assert.equal(good.ok, true, 'matching hash should pass');
+
+  const bad = await validate(buildPackage({
+    manifestOverrides: { integrity: { algorithm: 'sha256', questionsSha256: 'f'.repeat(64) } },
+    questionsJson: questionsJson
+  }));
+  assert.equal(bad.ok, false);
+  assert.ok(errorCodes(bad).includes('INTEGRITY_MISMATCH'));
+});
+
+// -------------------------------------------------------------- manifest rules
+test('invalid manifest JSON is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({ manifest: '{ "format": "classmanager-cmq", ' }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('MANIFEST_INVALID'));
+});
+
+test('a foreign format identifier is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({ manifestOverrides: { format: 'quizlet-export' } }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('FORMAT_UNKNOWN'));
+});
+
+test('an unsupported schema major version is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({ manifestOverrides: { schemaVersion: '2.0.0' } }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('SCHEMA_UNSUPPORTED'));
+});
+
+test('invalid questions.json is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({ questionsJson: '{"questions": [}' }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('QUESTIONS_INVALID'));
+});
+
+test('an empty question list is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({ questionsJson: JSON.stringify({ questions: [] }) }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('QUESTIONS_EMPTY'));
+});
+
+test('duplicate question identifiers block the package', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion(), tfQuestion({ id: 'q-001' })]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('DUPLICATE_QUESTION_ID'));
+});
+
+// ------------------------------------------------------- questions and assets
+test('a missing referenced asset marks the question invalid', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({ assets: ['assets/not-there.png'] }), tfQuestion()],
+    assets: []
+  }));
+  assert.equal(result.ok, true, 'one broken question does not block the whole batch');
+  const broken = result.questions[0];
+  assert.equal(broken.status, 'invalid');
+  assert.ok(broken.warnings.some((w) => w.code === 'ASSET_MISSING'));
+  assert.equal(result.questions[1].status, 'high');
+});
+
+test('an unsupported CMQ question type imports as review-only', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ id: 'q-010', type: 'matching', options: [], assets: [], answer: { value: [], provenance: 'explicit' } }),
+      tfQuestion()
+    ]
+  }));
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.type, 'unsupported');
+  assert.equal(draft.originalType, 'matching');
+  assert.equal(draft.status, 'invalid');
+  assert.ok(draft.warnings.some((w) => w.code === 'TYPE_NOT_GRADABLE'));
+});
+
+test('an invalid answer structure is detected, never guessed', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({ answer: { value: 'گزینه ناموجود', provenance: 'explicit' } }), tfQuestion()]
+  }));
+  const draft = result.questions[0];
+  assert.equal(draft.correct, null);
+  assert.equal(draft.status, 'invalid');
+  assert.ok(draft.warnings.some((w) => w.code === 'INVALID_ANSWER'));
+});
+
+test('a question without an answer stays unknown and cannot become high confidence', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({ answer: { value: null, provenance: 'unknown' }, assets: [] }), tfQuestion()]
+  }));
+  const draft = result.questions[0];
+  assert.equal(draft.provenance, 'unknown');
+  assert.equal(draft.correct, null);
+  assert.equal(draft.status, 'invalid', 'a single-choice question without a key is incomplete');
+  assert.ok(draft.warnings.some((w) => w.code === 'ANSWER_MISSING'));
+});
+
+test('an inferred answer is never classified as high confidence', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({ answer: { value: 'b', provenance: 'inferred' } }), tfQuestion()]
+  }));
+  assert.equal(result.questions[0].provenance, 'inferred');
+  assert.equal(result.questions[0].status, 'review');
+});
+
+test('low extraction confidence lands in needs-review, not high', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({ confidence: { overall: 0.6, text: 0.6, options: 0.6, answer: 0.6 } }), tfQuestion()]
+  }));
+  assert.equal(result.questions[0].status, 'review');
+});
+
+test('a missing score falls back to 1 with a warning, and an invalid score is clamped', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ id: 'q-a', score: undefined, assets: [] }),
+      choiceQuestion({ id: 'q-b', score: 0, assets: [] })
+    ]
+  }));
+  assert.equal(result.questions[0].points, 1);
+  assert.ok(result.questions[0].warnings.some((w) => w.code === 'SCORE_MISSING'));
+  assert.equal(result.questions[1].points, 1);
+  assert.ok(result.questions[1].warnings.some((w) => w.code === 'SCORE_INVALID'));
+});
+
+test('mathematical formulas and multiple assets per question are preserved', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [choiceQuestion({
+      formulas: ['\\frac{1}{2}'],
+      assets: ['assets/q-001-diagram.png', 'assets/q-001-diagram-2.png']
+    }), tfQuestion()],
+    assets: [
+      { name: 'assets/q-001-diagram.png', data: PNG },
+      { name: 'assets/q-001-diagram-2.png', data: PNG }
+    ],
+    manifestOverrides: { assetCount: 2 }
+  }));
+  const draft = result.questions[0];
+  assert.deepEqual(draft.formulas, ['\\frac{1}{2}']);
+  assert.equal(draft.assets.length, 2);
+  assert.ok(draft.assets.every((asset) => asset.persisted));
+});
+
+// --------------------------------------------------------- archive hardening
+test('path traversal inside the archive is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    extra: [entry('assets/../../evil.png', PNG)]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('PATH_TRAVERSAL'));
+});
+
+test('absolute asset paths are rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    extra: [entry('/etc/passwd', Buffer.from('root:x:0:0'))]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('ABSOLUTE_PATH'));
+});
+
+test('executable and active content is rejected', async () => {
+  setup();
+  const script = await validate(buildPackage({ extra: [entry('assets/payload.js', 'alert(1)')] }));
+  assert.equal(script.ok, false);
+  assert.ok(errorCodes(script).includes('EXECUTABLE_CONTENT'));
+
+  const page = await validate(buildPackage({ extra: [entry('notes.html', '<script>alert(1)</script>')] }));
+  assert.equal(page.ok, false);
+  assert.ok(errorCodes(page).includes('EXECUTABLE_CONTENT'));
+
+  const svg = await validate(buildPackage({ extra: [entry('assets/diagram.svg', '<svg onload="x()"/>')] }));
+  assert.equal(svg.ok, false);
+  assert.ok(errorCodes(svg).includes('EXECUTABLE_CONTENT'));
+});
+
+test('a declared oversize entry is rejected before inflation', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    extra: [entry('assets/bomb.png', PNG, { declaredSize: 40 * 1024 * 1024 })]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('ENTRY_TOO_LARGE'));
+});
+
+test('a suspicious compression ratio is rejected (ZIP bomb defence)', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    extra: [entry('assets/bomb.png', Buffer.alloc(60000, 0), { method: 8, declaredSize: 5 * 1024 * 1024 })]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('ZIP_BOMB_SUSPECT'));
+});
+
+test('a duplicate archive entry is rejected', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    extra: [entry('manifest.json', JSON.stringify(manifest()))]
+  }));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).includes('DUPLICATE_ENTRY'));
+});
+
+test('a file that is not a ZIP is rejected', async () => {
+  setup();
+  const result = await validate(Buffer.from('این یک فایل متنی است، نه ZIP'));
+  assert.equal(result.ok, false);
+  assert.ok(errorCodes(result).some((code) => code === 'ZIP_INVALID' || code === 'ZIP_EMPTY'));
+});
+
+// ------------------------------------------------------- review workspace flow
+test('import creates a review batch and nothing enters the bank before approval', async () => {
+  const { batch } = await importedBatch();
+  assert.equal(batch.status, 'review');
+  assert.equal(batch.questions.length, 2);
+  assert.ok(batch.questions.every((q) => q.id && q.approved === false));
+  assert.equal(CM.Service.listQuestions({}).length, 0);
+  const counts = CM.ImportService.summarizeBatch(batch);
+  assert.equal(counts.total, 2);
+  assert.equal(counts.high, 2);
+  assert.equal(counts.approved, 0);
+});
+
+test('editing a draft marks the answer teacher-confirmed and clears approval', async () => {
+  const { batch } = await importedBatch();
+  const q = batch.questions[0];
+  CM.ImportService.setApproval(batch.id, q.id, true);
+  const edited = CM.ImportService.updateDraftQuestion(batch.id, q.id, {
+    text: 'حاصل ۲ + ۲ برابر چند است؟',
+    correct: 2,
+    points: 2
+  });
+  assert.equal(edited.provenance, 'teacher_confirmed');
+  assert.equal(edited.edited, true);
+  assert.equal(edited.approved, false);
+  assert.equal(edited.correct, 2);
+  assert.equal(edited.points, 2);
+  assert.equal(edited.status, 'review');
+});
+
+test('reordering, deletion and manual addition work inside the batch', async () => {
+  const { batch } = await importedBatch();
+  const [first, second] = batch.questions;
+  CM.ImportService.moveDraftQuestion(batch.id, second.id, -1);
+  let current = CM.ImportService.getBatch(batch.id);
+  assert.equal(current.questions[0].id, second.id);
+  assert.equal(current.questions[0].order, 0);
+  assert.equal(current.questions[1].id, first.id);
+
+  CM.ImportService.deleteDraftQuestion(batch.id, second.id);
+  current = CM.ImportService.getBatch(batch.id);
+  assert.equal(current.questions.length, 1);
+  assert.equal(current.questions[0].order, 0);
+
+  CM.ImportService.addDraftQuestion(batch.id, {
+    text: 'سؤال دستی معلم',
+    type: 'short',
+    points: 1.5,
+    acceptedAnswers: ['۷']
+  });
+  current = CM.ImportService.getBatch(batch.id);
+  assert.equal(current.questions.length, 2);
+  const manual = current.questions[1];
+  assert.equal(manual.type, 'short');
+  assert.equal(manual.provenance, 'teacher_confirmed');
+  assert.deepEqual(manual.acceptedAnswers, ['۷']);
+});
+
+test('an incomplete draft cannot be approved', async () => {
+  const { batch } = await importedBatch();
+  const broken = batch.questions[0];
+  CM.ImportService.updateDraftQuestion(batch.id, broken.id, { correct: null });
+  const current = CM.ImportService.getBatch(batch.id).questions.find((q) => q.id === broken.id);
+  assert.equal(current.status, 'invalid');
+  assert.throws(() => CM.ImportService.setApproval(batch.id, broken.id, true), /ناقص/);
+});
+
+test('bulk approval covers only high-confidence questions', async () => {
+  const { batch } = await importedBatch();
+  const low = batch.questions[1];
+  CM.ImportService.updateDraftQuestion(batch.id, low.id, { text: 'زمین مسطح است.' });
+  const result = CM.ImportService.approveHighConfidence(batch.id);
+  assert.equal(result.approved, 1);
+  const current = CM.ImportService.getBatch(batch.id);
+  assert.equal(current.questions.filter((q) => q.approved).length, 1);
+  assert.equal(current.questions.find((q) => q.id === low.id).approved, false);
+});
+
+test('commit moves approved questions into the bank with their CMQ metadata', async () => {
+  const { batch } = await importedBatch();
+  const q = batch.questions[0];
+  CM.ImportService.setApproval(batch.id, q.id, true);
+  assert.throws(() => CM.ImportService.commitApproved('missing-batch'), /پیدا نشد/);
+
+  const result = CM.ImportService.commitApproved(batch.id);
+  assert.equal(result.created, 1);
+  assert.equal(result.errors.length, 0);
+
+  const bank = CM.Service.listQuestions({});
+  assert.equal(bank.length, 1);
+  assert.equal(bank[0].text, q.text);
+  assert.equal(bank[0].type, 'mcq');
+  assert.equal(bank[0].correct, 1);
+  assert.deepEqual(bank[0].tags, ['CMQ']);
+  assert.equal(bank[0].cmq.questionId, 'q-001');
+  assert.equal(bank[0].cmq.provenance, 'explicit');
+  assert.equal(bank[0].cmq.page, 2);
+  assert.equal(bank[0].assets.length, 1);
+  assert.ok(bank[0].assets[0].dataUrl.startsWith('data:image/png'));
+
+  const after = CM.ImportService.getBatch(batch.id);
+  assert.equal(after.status, 'committed');
+  assert.equal(after.questions[0].bankQuestionId, bank[0].id);
+  assert.throws(() => CM.ImportService.commitApproved(batch.id), /منتقل شده/);
+  assert.throws(() => CM.ImportService.updateDraftQuestion(batch.id, q.id, { text: 'x' }), /منتقل شده/);
+});
+
+test('commit without any approval is refused', async () => {
+  const { batch } = await importedBatch();
+  assert.throws(() => CM.ImportService.commitApproved(batch.id), /تأییدشده/);
+});
+
+test('a committed batch cannot be discarded and keeps its history', async () => {
+  const { batch } = await importedBatch();
+  CM.ImportService.setApproval(batch.id, batch.questions[0].id, true);
+  CM.ImportService.commitApproved(batch.id);
+  assert.throws(() => CM.ImportService.discardBatch(batch.id), /منتقل/);
+  assert.equal(CM.ImportService.listBatches().length, 1);
+});
+
+test('an unreviewed batch can be discarded', async () => {
+  const { batch } = await importedBatch();
+  CM.ImportService.discardBatch(batch.id);
+  assert.equal(CM.ImportService.listBatches().length, 0);
+  assert.equal(CM.Service.listQuestions({}).length, 0);
+});
+
+test('confidence thresholds are configurable and re-derive review states', async () => {
+  const { batch } = await importedBatch();
+  assert.equal(CM.ImportService.summarizeBatch(batch).high, 2);
+  CM.ImportService.saveSettings({ high: 0.99, review: 0.4 });
+  CM.ImportService.revalidateBatch(batch.id);
+  assert.equal(CM.ImportService.summarizeBatch(CM.ImportService.getBatch(batch.id)).high, 0);
+  assert.throws(() => CM.ImportService.saveSettings({ high: 0.3, review: 0.8 }), /آستانه/);
+});
+
+// --------------------------------------------------- bank / snapshot integrity
+test('editing the bank question never rewrites a published exam snapshot', async () => {
+  const { batch } = await importedBatch();
+  CM.ImportService.setApproval(batch.id, batch.questions[0].id, true);
+  CM.ImportService.commitApproved(batch.id);
+  const bankQuestion = CM.Service.listQuestions({})[0];
+
+  const exam = CM.Service.saveExam({
+    title: 'آزمون ریاضی',
+    subject: 'ریاضی',
+    grade: 'ششم',
+    type: 'graded',
+    questions: [CM.schema.snapshotFromBankQuestion(bankQuestion, 1)]
+  });
+  CM.Service.setExamStatus(exam.id, 'published');
+
+  CM.Service.saveQuestion(Object.assign({}, bankQuestion, { text: 'متن ویرایش‌شده در بانک' }), bankQuestion.id);
+
+  const published = CM.Service.getExam(exam.id);
+  assert.equal(published.questions[0].text, 'حساب ۲+۲ چند است؟'.replace('حساب', 'حاصل'));
+  assert.equal(published.questions[0].correct, 1);
+});
+
+test('import batches survive a backup export and validation round trip', async () => {
+  const { batch } = await importedBatch();
+  CM.ImportService.setApproval(batch.id, batch.questions[0].id, true);
+  const payload = CM.Service.exportBackup();
+  assert.equal(payload.counts.imports, 1);
+  const checked = CM.Service.validateBackupPayload(payload);
+  assert.equal(checked.ok, true, checked.errors.join(' / '));
+  const restored = checked.state.imports[0];
+  assert.equal(restored.id, batch.id);
+  assert.equal(restored.questions.length, 2);
+  assert.equal(restored.questions[0].approved, true);
+  assert.equal(restored.questions[0].provenance, 'explicit');
+  assert.equal(restored.questions[0].assets.length, 1);
+  assert.ok(restored.questions[0].assets[0].dataUrl.startsWith('data:image/png'));
+});
+
+test('a state document written before CMQ gains an empty imports collection', () => {
+  const migrated = CM.migrations.migrateState({
+    schemaVersion: '1.0.0',
+    workspaces: [CM.schema.createWorkspace({})],
+    activeWorkspaceId: 'ws_default',
+    classes: [],
+    students: [],
+    questions: [],
+    exams: [],
+    assignments: [],
+    attempts: [],
+    submissions: [],
+    games: []
+  });
+  assert.equal(migrated.changed, true);
+  assert.equal(migrated.state.schemaVersion, CM.schema.SCHEMA_VERSION);
+  assert.ok(Array.isArray(migrated.state.imports));
+  assert.equal(migrated.state.imports.length, 0);
+  assert.equal(migrated.state.questions.length, 0);
+});
