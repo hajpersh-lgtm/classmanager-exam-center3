@@ -13,7 +13,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
 html = html.replace(/<link rel="stylesheet" href="([^"]+)">/g, (match, href) => {
-  const css = fs.readFileSync(path.join(root, href), 'utf8');
+  const cssPath = path.join(root, href);
+  // Locally bundled fonts become data URIs so the standalone file needs no server.
+  const css = fs.readFileSync(cssPath, 'utf8').replace(/url\("([^"]+\.woff2)"\)/g, (ref, rel) => {
+    const font = fs.readFileSync(path.join(path.dirname(cssPath), rel));
+    return 'url("data:font/woff2;base64,' + font.toString('base64') + '")';
+  });
   return '<style>\n' + css + '\n</style>';
 });
 

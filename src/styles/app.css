@@ -1,6 +1,15 @@
 /* ==========================================================================
    ClassManager Exam Center — design tokens and shared components
    ========================================================================== */
+/* Vazirmatn (OFL-1.1, bundled locally so the app stays offline-capable). */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("fonts/Vazirmatn-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --navy: #14224a;
   --navy-2: #1d3363;
@@ -32,7 +41,7 @@
   --radius-sm: 10px;
   --radius-xs: 8px;
   --sidebar-w: 262px;
-  --font: Tahoma, "Segoe UI", "Iranian Sans", system-ui, -apple-system, sans-serif;
+  --font: "Vazirmatn", Tahoma, "Segoe UI", "Iranian Sans", system-ui, -apple-system, sans-serif;
   --student-grad: linear-gradient(135deg, #4f46e5 0%, #2563eb 45%, #0ea5e9 100%);
 }
 
