@@ -156,7 +156,7 @@ test('reports avoid misleading averages when nothing is graded', () => {
   assert.equal(pending.summary.pending, 1);
   assert.equal(pending.summary.average, null);
 
-  CM.Service.gradeSubmission(submitted.submission.id, { scores: { 1: 3 } });
+  CM.Service.gradeSubmission(submitted.submission.id, { scores: { 1: 3 }, finalize: true });
   const final = CM.Service.buildReport({ examId: s.exam.id });
   assert.equal(final.summary.average, 100);
   assert.equal(final.summary.highest, 100);

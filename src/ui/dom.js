@@ -63,6 +63,7 @@
     archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8"/><path d="M10 12h4"/>',
     play: '<path d="m8 5 11 7-11 7z"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
     check: '<path d="m4 12 5 5L20 6"/>',
     x: '<path d="m5 5 14 14M19 5 5 19"/>',
     up: '<path d="m6 14 6-6 6 6"/>',
@@ -124,6 +125,7 @@
   }
 
   let modalCounter = 0;
+  let openModals = 0;
   function modal(options) {
     const opts = options || {};
     const id = 'modal-' + (modalCounter += 1);
@@ -146,12 +148,18 @@
       opts.footer === false ? null : footer
     );
     const overlay = h('div', { class: 'modal-overlay', id: id }, panel);
+    openModals += 1;
+    let closed = false;
     function close() {
+      if (closed) return;
+      closed = true;
+      openModals = Math.max(0, openModals - 1);
       document.removeEventListener('keydown', onKey);
       overlay.classList.remove('open');
       setTimeout(() => overlay.remove(), 180);
       if (previousFocus && previousFocus.focus) previousFocus.focus();
       if (opts.onClose) opts.onClose();
+      document.dispatchEvent(new CustomEvent('cm:modal-closed'));
     }
     function onKey(event) {
       if (event.key === 'Escape') {
@@ -413,6 +421,9 @@
     toast: toast,
     modal: modal,
     confirmDialog: confirmDialog,
+    hasOpenModal: function () {
+      return openModals > 0;
+    },
     field: field,
     input: input,
     textarea: textarea,

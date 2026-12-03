@@ -1,0 +1,95 @@
+ClassManager Exam Center 1.2.0 — Jalali Calendar Release Report
+
+1. Git
+------
+Branch: remove-old-binary
+Release commit: bf79ca1fc4b90374a31f858535547f915a0aff65
+Parent: 42e466f15f0755e2e6b5bad50f05fd91ef6ab5cb (contains the 1.1.0 fixes)
+This report is added in the commit immediately after the release commit.
+
+2. 1.1.0 integrity fixes preserved
+----------------------------------
+Yes. Commit 465c6903592c18fd9b322ca55143f692d507b7fc is in this branch's history,
+and 42e466f builds on it. The 11 audit fixes are unchanged: fail-closed PIN
+verification, PIN-free backups, submissionReleased gating, unsaved-draft guards,
+CSV formula-injection escaping, duplicate-student handling, 44px touch targets and
+the 14 regression tests in tests/integrity.test.js. No test was removed or weakened.
+
+3. Jalali calendar implemented
+------------------------------
+- src/core/jalali.js — 33-year leap-cycle conversion in both directions, leap-year
+  and month-length rules, Persian month and weekday names, Persian-digit formatting,
+  parsing of Persian/Arabic/Latin digits, date-only helpers, local day bounds.
+- src/ui/datepicker.js — RTL calendar popover with month navigation (year boundaries
+  roll correctly), today and selected-day markers, hour/minute selects, "امروز" and
+  "پاک کردن" actions, typed entry, Escape/outside-click close, and a mobile bottom
+  sheet at ≤640px.
+- util.formatDate / formatDateTime now render Jalali dates with Persian digits and
+  month names instead of relying on the browser fa-IR locale.
+- Date-only values (YYYY-MM-DD) are read as local calendar days; timestamps remain
+  ISO-8601 instants and are rendered in the device timezone, so no day shifts.
+- Report from/to filters use the Jalali date-only picker; buildReport applies local
+  day bounds instead of UTC midnight + 86399999ms.
+- Backup filenames use the local date key.
+- Version 1.2.0 in package.json and schema.APP_VERSION; standalone artifact and
+  release ZIP follow it. Data schema stays 1.1.0 — no shape change.
+
+4. Files and date-sensitive areas changed
+-----------------------------------------
+Added: src/core/jalali.js, src/ui/datepicker.js, tests/jalali.test.js
+Changed: index.html, src/core/util.js, src/core/service.js (report date filters),
+src/core/schema.js (APP_VERSION), src/styles/app.css (picker styles),
+src/ui/dom.js (calendar icon), src/ui/teacher-assignments.js (start/deadline pickers),
+src/ui/teacher-reports.js (date filters), src/ui/teacher-settings.js (backup name),
+tests/support/harness.js, package.json, README.md, CHANGELOG.md,
+docs/ARCHITECTURE.md (module map, date/timezone policy).
+Date-sensitive areas: assignment start and deadline entry, student availability and
+deadline display, submission/grading timestamps on dashboard, class, report and
+student screens, report date filters, backup/restore timestamps and backup filename.
+
+5. Tests and build
+------------------
+node --test tests/*.test.js -> 125 tests, 125 pass, 0 fail.
+New coverage: Nowruz conversion in both directions, leap years, month lengths,
+end/beginning of year, 20-year day-by-day round trip, Persian formatting, typed
+Persian/Arabic/Latin input, invalid dates, no day shift across all 24 hours,
+date-only vs timestamp separation, existing ISO-8601 compatibility, backup/restore
+keeping timestamps exact, exact exam start/due instants and availability, and
+report date-only filters using local days.
+
+node build.mjs -> dist/ClassManager_Exam_Center_v1.2.0.html (659 KB, 25 modules)
+node tools/package-release.mjs -> dist/classmanager-exam-center-1.2.0.zip
+
+6. Browser verification (Chromium, live app)
+--------------------------------------------
+- Assignment form: start field pre-filled as ۱۴۰۵/۰۹/۱۲ ۲۲:۳۵; picker opened with
+  Persian month title "آذر ۱۴۰۵", one today marker and one selected marker.
+- Month navigation: next month -> "دی ۱۴۰۵"; twelve previous -> "آبان ۱۴۰۴"
+  (year boundary crossed correctly).
+- Picking day ۱۵ and setting 10:30 produced ۱۴۰۵/۰۹/۱۵ ۱۰:۳۰; the saved record is
+  2026-12-06T10:30:00.000Z and is displayed as "۱۵ آذر ۱۴۰۵، ساعت ۱۰:۳۰".
+- Deadline picker: picking ۲۰ آذر stored the chosen instant; hour/minute selects
+  stayed in sync with the selected time.
+- Reports: from-date picker set ۱۴۰۵/۰۹/۰۱, closed on pick and re-rendered the report.
+- Mobile (390px): picker renders as a bottom sheet with a 7-column grid, no
+  horizontal page overflow.
+- No console errors. Test records created for the checks were deleted (0 remaining).
+
+7. Release artifacts
+--------------------
+dist/ClassManager_Exam_Center_v1.2.0.html — standalone, 25 modules, styles and the
+Vazirmatn font inlined (659 KB).
+dist/classmanager-exam-center-1.2.0.zip — 66 files, integrity OK, exactly one
+executable (ClassManager_Exam_Center_v1.2.0.html); index.html is the modular entry.
+No 0.7.0 or 1.1.0 executables remain in the repository or the ZIP; the old 1.1.0
+dist artifacts were removed.
+
+8. Remaining limitations
+------------------------
+- The calendar opens on focus; year navigation is by month arrows only (no year
+  dropdown).
+- Time is chosen in 5-minute steps plus the current minute; seconds are not editable.
+- Date-only values are stored as Gregorian YYYY-MM-DD keys (displayed as Jalali).
+- No per-user timezone setting; timestamps render in the device timezone.
+- Client-side storage, grading and authorization limits documented in 1.1.0 remain
+  unchanged.

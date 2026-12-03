@@ -321,7 +321,13 @@
       if (!klass) U.fail('VALIDATION', 'کلاس مقصد معتبر نیست.');
       const result = { added: 0, skipped: 0, errors: [] };
       const existingCodes = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.studentCode)).filter(Boolean));
-      const existingNames = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.fullName)));
+      // Two students may share a name in different classes (common in schools);
+      // only a same-name record in the target class is a real duplicate.
+      const namesInClass = new Set(
+        inWorkspace(state, 'students')
+          .filter((s) => (s.classIds || []).includes(klass.id))
+          .map((s) => U.normalizeSearch(s.fullName))
+      );
       list.forEach((row, index) => {
         const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
         const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
@@ -331,7 +337,7 @@
           return;
         }
         const fullName = (first + ' ' + last).trim();
-        if ((code && existingCodes.has(U.normalizeSearch(code))) || existingNames.has(U.normalizeSearch(fullName))) {
+        if ((code && existingCodes.has(U.normalizeSearch(code))) || namesInClass.has(U.normalizeSearch(fullName))) {
           result.skipped += 1;
           return;
         }
@@ -351,7 +357,7 @@
         };
         state.students.push(student);
         existingCodes.add(U.normalizeSearch(student.studentCode));
-        existingNames.add(U.normalizeSearch(fullName));
+        namesInClass.add(U.normalizeSearch(fullName));
         result.added += 1;
       });
       return result;
@@ -692,13 +698,20 @@
     return copy;
   }
 
-  /** A result becomes visible to the student only for practice or graded work. */
+  /**
+   * A result becomes visible to the student only for practice work or work the
+   * teacher has finalized. A submission with no assignment (legacy 0.7.0 data,
+   * a deleted assignment, or a manually crafted record) is NOT practice: its
+   * partial marks must stay hidden until an explicit grading pass marks it
+   * `graded`.
+   */
   function submissionReleased(st, submission) {
+    if (!submission) return false;
     const assignment = submission.assignmentId
       ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
       : null;
-    const practice = assignment ? assignment.type === 'practice' : true;
-    return practice || submission.status === 'graded';
+    if (assignment && assignment.type === 'practice') return true;
+    return submission.status === 'graded';
   }
 
   /**
@@ -916,8 +929,9 @@
             id: latest.id,
             status: latest.status,
             submittedAt: latest.submittedAt,
-            earned: latest.earned,
-            total: latest.total,
+            released: submissionReleased(st, latest),
+            earned: submissionReleased(st, latest) ? latest.earned : null,
+            total: submissionReleased(st, latest) ? latest.total : null,
             manualPending: latest.manualPending
           } : null,
           canStart: canStart,
@@ -1173,8 +1187,7 @@
       .filter((s) => s.studentId === studentId)
       .map((s) => {
         const assignment = s.assignmentId ? assignments.get(s.assignmentId) : null;
-        const practice = assignment ? assignment.type === 'practice' : true;
-        const released = practice || s.status === 'graded';
+        const released = submissionReleased(st, s);
         return {
           id: s.id,
           examTitle: s.examTitle,
@@ -1198,11 +1211,7 @@
     const submission = inWorkspace(st, 'submissions').find((s) => s.id === submissionId);
     if (!submission) U.fail('NOT_FOUND', 'پاسخ‌برگ پیدا نشد.');
     if (submission.studentId !== studentId) U.fail('FORBIDDEN', 'این پاسخ‌برگ متعلق به دانش‌آموز دیگری است.');
-    const assignment = submission.assignmentId
-      ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
-      : null;
-    const practice = assignment ? assignment.type === 'practice' : true;
-    const released = practice || submission.status === 'graded';
+    const released = submissionReleased(st, submission);
     if (!released) {
       return { locked: true, status: submission.status, examTitle: submission.examTitle };
     }
@@ -1255,20 +1264,35 @@
     const opts = options || {};
     return store().update((draft) => {
       const submission = mustFind(draft, 'submissions', submissionId, 'پاسخ‌برگ');
+      const finalizing = opts.finalize === true;
       const nextAnswers = G.applyManualScores(submission.answers, opts.scores || {}, opts.feedback);
       const summary = G.summarizeAnswers(nextAnswers);
-      if (opts.finalize && summary.pendingManual) {
+      if (finalizing && summary.pendingManual) {
         U.fail('PENDING_MANUAL', 'تا زمانی که نمره همه سؤال‌های تشریحی ثبت نشود، پاسخ‌برگ نهایی نمی‌شود.');
       }
+      const hasManual = nextAnswers.some((a) => a.requiresManual);
       submission.answers = nextAnswers;
       submission.earned = summary.earned;
       submission.total = summary.total;
       submission.correctCount = summary.correctCount;
       submission.unansweredCount = summary.unansweredCount;
-      submission.manualPending = summary.manualPending;
-      submission.status = summary.status;
       if (typeof opts.feedback === 'string') submission.feedback = U.safeText(opts.feedback, S.LIMITS.maxFeedback);
-      submission.gradedAt = summary.manualPending ? null : U.nowIso();
+      if (finalizing) {
+        // Only an explicit finalize publishes the result to the student.
+        submission.status = 'graded';
+        submission.manualPending = false;
+        submission.gradedAt = U.nowIso();
+      } else if (hasManual) {
+        // Saving progress keeps the submission open, even when every score is
+        // already filled in: the teacher still has to finalize it.
+        submission.status = 'pending_manual';
+        submission.manualPending = true;
+        submission.gradedAt = null;
+      } else {
+        submission.status = summary.status;
+        submission.manualPending = summary.manualPending;
+        submission.gradedAt = summary.manualPending ? null : submission.gradedAt || null;
+      }
       submission.updatedAt = U.nowIso();
       return U.deepClone(submission);
     }, { reason: 'graded' });
@@ -1288,9 +1312,12 @@
 
   // ------------------------------------------------------------------ reports
   function submissionSubject(st, sub) {
+    // Reports describe the exam as it was taken; editing the exam afterwards
+    // must not rewrite historical subject labels.
+    const snapshotSubject = (sub.examSnapshot && sub.examSnapshot.subject) || '';
+    if (snapshotSubject) return snapshotSubject;
     const exam = sub.examId ? findIn(st, 'exams', sub.examId) : null;
-    if (exam && exam.subject) return exam.subject;
-    return (sub.examSnapshot && sub.examSnapshot.subject) || '';
+    return (exam && exam.subject) || '';
   }
 
   function buildReport(filters) {
@@ -1305,13 +1332,15 @@
       if (f.subject && submissionSubject(st, s) !== f.subject) return false;
       if (f.gradingStatus === 'pending' && !s.manualPending) return false;
       if (f.gradingStatus === 'graded' && s.manualPending) return false;
+      // Date-only filters are calendar days: they are read as the local day,
+      // never as a UTC instant, so a filter can't drop or add a day.
       if (f.from) {
-        const from = U.parseDate(f.from);
+        const from = U.parseDateOnly(f.from) || U.parseDate(f.from);
         if (from && new Date(s.submittedAt).getTime() < from.getTime()) return false;
       }
       if (f.to) {
-        const to = U.parseDate(f.to);
-        if (to && new Date(s.submittedAt).getTime() > to.getTime() + 86399999) return false;
+        const to = U.endOfLocalDay(U.parseDateOnly(f.to) || U.parseDate(f.to));
+        if (to && new Date(s.submittedAt).getTime() > to.getTime()) return false;
       }
       return true;
     });
@@ -1375,10 +1404,25 @@
 
     let questionStats = [];
     if (f.examId) {
-      const exam = findIn(st, 'exams', f.examId);
-      const questions = exam && exam.questions.length
-        ? exam.questions
-        : (submissions[0] && submissions[0].examSnapshot && submissions[0].examSnapshot.questions) || [];
+      // Per-question statistics come from the snapshot each submission was
+      // graded against, never from the exam's current (possibly edited) questions.
+      const snapshotQuestions = new Map();
+      submissions.forEach((s) => {
+        const snapshot = s.examSnapshot && Array.isArray(s.examSnapshot.questions) ? s.examSnapshot.questions : [];
+        snapshot.forEach((q, index) => {
+          if (!q || !q.id || snapshotQuestions.has(q.id)) return;
+          snapshotQuestions.set(q.id, { question: q, order: index });
+        });
+      });
+      if (!snapshotQuestions.size) {
+        const exam = findIn(st, 'exams', f.examId);
+        (exam && Array.isArray(exam.questions) ? exam.questions : []).forEach((q, index) => {
+          if (q && q.id) snapshotQuestions.set(q.id, { question: q, order: index });
+        });
+      }
+      const questions = Array.from(snapshotQuestions.values())
+        .sort((a, b) => a.order - b.order)
+        .map((entry) => entry.question);
       questionStats = questions.map((q, index) => {
         const answers = [];
         submissions.forEach((s) => {
@@ -1547,26 +1591,37 @@
     } else {
       nextState = U.deepClone(result.state);
       nextState.activeWorkspaceId = nextState.activeWorkspaceId || current.activeWorkspaceId;
-      // Safety snapshot so a mistaken replace can be undone from the UI.
-      try {
-        store().adapter.write(S.PRE_RESTORE_KEY, JSON.stringify({
-          createdAt: U.nowIso(),
-          mode: mode,
-          state: current
-        }));
-      } catch (err) {
-        U.fail('STORAGE_QUOTA', 'ساخت نسخه امن قبل از بازیابی ممکن نشد؛ بازیابی انجام نشد.');
-      }
+    }
+    // Exported files never carry PIN hashes; re-link the ones this device has
+    // so restoring a backup does not silently drop PIN protection.
+    const relinkedPins = B.relinkStudentPins(current, nextState);
+    // Both modes write the same safety snapshot: a merge that turns out wrong
+    // can be rolled back exactly like a replace, and a failed write leaves the
+    // previous document (and its snapshot) untouched.
+    try {
+      store().adapter.write(S.PRE_RESTORE_KEY, JSON.stringify({
+        createdAt: U.nowIso(),
+        mode: mode,
+        state: current
+      }));
+    } catch (err) {
+      U.fail('STORAGE_QUOTA', 'ساخت نسخه امن قبل از بازیابی ممکن نشد؛ بازیابی انجام نشد.');
     }
     nextState.meta = U.mergeKeepUnknown(nextState.meta, {
       lastImportAt: U.nowIso(),
       lastImportMode: mode
     });
-    store().replace(nextState, { reason: 'backup-imported' });
+    // The merged document is validated as a whole before it replaces the live
+    // one, and the swap only happens after a verified write.
+    store().replace(nextState, {
+      reason: 'backup-imported',
+      validate: (draft) => B.validateState(draft)
+    });
     return {
       mode: mode,
       added: mergeInfo ? mergeInfo.added : null,
       skipped: mergeInfo ? mergeInfo.skipped : null,
+      relinkedPins: relinkedPins,
       warnings: result.warnings,
       legacy: result.legacy,
       summary: B.countState(getState())
@@ -1599,7 +1654,10 @@
       U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده خوانده نشد.');
     }
     if (!parsed || !parsed.state) U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده معتبر نیست.');
-    store().replace(parsed.state, { reason: 'restore-undone' });
+    store().replace(parsed.state, {
+      reason: 'restore-undone',
+      validate: (draft) => B.validateState(draft)
+    });
     try {
       store().adapter.remove(S.PRE_RESTORE_KEY);
     } catch (err) {

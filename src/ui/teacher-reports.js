@@ -175,10 +175,26 @@
       const classSelect = D.select([{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((c) => ({ value: c.id, label: c.name }))), filters.classId);
       const studentSelect = D.select([{ value: '', label: 'همه دانش‌آموزان' }].concat(students.map((s) => ({ value: s.id, label: s.fullName + ' · ' + s.studentCode }))), '');
       const subjectSelect = D.select([{ value: '', label: 'همه درس‌ها' }].concat(subjects.map((s) => ({ value: s, label: s }))), '');
-      const fromInput = D.input({ type: 'date', dir: 'ltr', 'aria-label': 'از تاریخ' });
-      const toInput = D.input({ type: 'date', dir: 'ltr', 'aria-label': 'تا تاریخ' });
+      const fromPicker = CM.datepicker.create({
+        dateOnly: true,
+        ariaLabel: 'از تاریخ',
+        placeholder: 'از تاریخ',
+        onChange: () => {
+          filters.from = fromPicker.getValue();
+          renderReport();
+        }
+      });
+      const toPicker = CM.datepicker.create({
+        dateOnly: true,
+        ariaLabel: 'تا تاریخ',
+        placeholder: 'تا تاریخ',
+        onChange: () => {
+          filters.to = toPicker.getValue();
+          renderReport();
+        }
+      });
       const statusSelect = D.select([{ value: '', label: 'همه وضعیت‌ها' }, { value: 'pending', label: 'در انتظار تصحیح' }, { value: 'graded', label: 'تصحیح‌شده' }], '');
-      const filterRow = h('div', { class: 'filters' }, examSelect, classSelect, studentSelect, subjectSelect, fromInput, toInput, statusSelect);
+      const filterRow = h('div', { class: 'filters' }, examSelect, classSelect, studentSelect, subjectSelect, fromPicker.el, toPicker.el, statusSelect);
       container.appendChild(filterRow);
 
       const statsHost = h('div');
@@ -262,8 +278,6 @@
         [classSelect, 'classId'],
         [studentSelect, 'studentId'],
         [subjectSelect, 'subject'],
-        [fromInput, 'from'],
-        [toInput, 'to'],
         [statusSelect, 'gradingStatus']
       ].forEach(([el, key]) => {
         el.addEventListener('change', () => {

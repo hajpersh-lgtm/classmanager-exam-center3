@@ -75,7 +75,7 @@ test('graded results stay hidden until the teacher finishes grading', () => {
   assert.equal(results[0].earned, null);
   assert.equal(CM.Service.getStudentSubmissionDetail(submitted.submission.id, s.student.id).locked, true);
 
-  CM.Service.gradeSubmission(submitted.submission.id, { scores: { 1: 2.5 }, feedback: 'خوب بود' });
+  CM.Service.gradeSubmission(submitted.submission.id, { scores: { 1: 2.5 }, feedback: 'خوب بود', finalize: true });
   results = CM.Service.getStudentResults(s.student.id);
   assert.equal(results[0].released, true);
   assert.equal(results[0].earned, 4.5);

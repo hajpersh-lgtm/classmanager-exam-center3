@@ -38,8 +38,16 @@
     const examSelect = D.select(exams.map((e) => ({ value: e.id, label: e.title + ' · ' + U.faNum(e.questions.length) + ' سؤال · ' + U.faNum(e.totalScore) + ' نمره' })), assignment ? assignment.examId : exams[0].id);
     const classSelect = D.select(classes.map((c) => ({ value: c.id, label: c.name })), assignment ? assignment.classId : classes[0].id);
     const type = D.select(Object.keys(S.ASSIGNMENT_TYPES).map((k) => ({ value: k, label: S.ASSIGNMENT_TYPES[k] })), assignment ? assignment.type : 'graded');
-    const startsAt = D.input({ type: 'datetime-local', value: U.toLocalInputValue(assignment ? assignment.startsAt : new Date()), dir: 'ltr' });
-    const dueAt = D.input({ type: 'datetime-local', value: assignment && assignment.dueAt ? U.toLocalInputValue(assignment.dueAt) : '', dir: 'ltr' });
+    const startsAt = CM.datepicker.create({
+      value: assignment ? assignment.startsAt : new Date().toISOString(),
+      withTime: true,
+      ariaLabel: 'شروع دسترسی'
+    });
+    const dueAt = CM.datepicker.create({
+      value: assignment ? assignment.dueAt : null,
+      withTime: true,
+      ariaLabel: 'مهلت پایان'
+    });
     const policy = D.select(Object.keys(S.DEADLINE_POLICIES).map((k) => ({ value: k, label: S.DEADLINE_POLICIES[k] })), assignment ? assignment.deadlinePolicy : 'auto_submit');
     const instructions = D.textarea({ value: assignment ? assignment.instructions || '' : '', rows: 3, placeholder: 'راهنمای شرکت در آزمون (اختیاری)' });
     const active = h('input', { type: 'checkbox', checked: assignment ? assignment.active : true });
@@ -51,13 +59,13 @@
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button(assignment ? 'ذخیره تغییرات' : 'ثبت تخصیص', {
           onclick: () => {
-            const startIso = U.fromLocalInputValue(startsAt.value);
-            const dueIso = dueAt.value ? U.fromLocalInputValue(dueAt.value) : null;
+            const startIso = startsAt.getValue();
+            const dueIso = dueAt.getValue();
             if (!startIso) {
               D.toast('زمان شروع معتبر نیست.', 'error');
               return;
             }
-            if (dueAt.value && !dueIso) {
+            if (dueAt.hasText() && !dueIso) {
               D.toast('مهلت پایان معتبر نیست.', 'error');
               return;
             }
@@ -88,8 +96,8 @@
       D.field('آزمون *', examSelect),
       h('div', { class: 'form-grid' }, D.field('کلاس *', classSelect), D.field('نوع تخصیص', type)),
       h('div', { class: 'form-grid' },
-        D.field('شروع دسترسی *', startsAt),
-        D.field('مهلت پایان', dueAt, 'خالی یعنی بدون مهلت. زمان پایان باید بعد از شروع باشد.')
+        D.field('شروع دسترسی *', startsAt.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه ثبت می‌شود.'),
+        D.field('مهلت پایان', dueAt.el, 'خالی یعنی بدون مهلت. زمان پایان باید بعد از شروع باشد.')
       ),
       D.field('سیاست پایان مهلت', policy, 'در حالت ارسال خودکار، پاسخ‌های دانش‌آموز در پایان زمان ثبت می‌شود.'),
       D.field('راهنمای دانش‌آموز', instructions),

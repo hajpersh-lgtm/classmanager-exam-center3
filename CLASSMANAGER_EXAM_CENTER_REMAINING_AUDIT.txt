@@ -1,0 +1,130 @@
+ClassManager Exam Center 1.1.0 — Integrity Verification & Fix (final report)
+=============================================================================
+Date: 2026-12-03
+Scope: verify and fix the 11 issues from the previous audit. No new features,
+no framework change, no Jalali calendar, no PDF/AI extraction, no sync.
+
+Each issue was reproduced against the actual implementation before a change
+was made, and every confirmed defect has a regression test.
+
+1. Legacy attempt release — FIXED
+   src/core/service.js (submissionReleased + its three call sites)
+   A submission without a resolvable assignment used to be treated as
+   "practice" and released with its partial marks. It is now released only
+   when its status is `graded`. The student assignment list also stops
+   exposing earned/total before release.
+
+2. PIN fail-open — FIXED
+   src/core/auth.js (verifyPin)
+   A missing/empty hash or salt now fails closed, and an empty PIN never
+   authenticates. A corrupted record (hash kept, salt lost) rejects every PIN.
+
+3. Historical grading — FIXED
+   src/core/service.js (buildReport, submissionSubject)
+   Question statistics and the report subject now come from each submission's
+   exam snapshot, so editing the exam after grading cannot rewrite history.
+   Verified in the browser: after editing a question's text, the report still
+   shows the original text and points.
+
+4. Backup validation (nested) — FIXED
+   src/core/backup.js (validateNestedRecords, sanitizeExamSnapshot,
+   sanitizeAttemptAnswers)
+   examSnapshot objects, their question arrays, submission answer arrays and
+   attempt answers are validated and sanitized before any write; malformed
+   nested data rejects the whole file.
+
+5. CSV imports / identical names — FIXED
+   src/core/service.js (importStudents)
+   Name duplicates are now checked inside the target class only; the same name
+   in another class is imported. Student codes stay globally unique, including
+   within one batch.
+
+6. Save progress — FIXED
+   src/core/service.js (gradeSubmission)
+   Saving scores without `finalize` keeps the submission `pending_manual` even
+   when every score is filled in; only an explicit finalize sets `graded`,
+   stamps gradedAt and releases the result.
+
+7. CSV formula injection — FIXED
+   src/core/util.js (csvCell)
+   The formula check now runs on a probe with leading whitespace, tabs, CR/LF
+   and control characters stripped, so "  =1+1" or "\t@SUM(A1)" is neutralized.
+
+8. Touch targets — FIXED
+   src/styles/app.css (phone media query)
+   Buttons, icon buttons (including the topbar menu), tabs, inputs, checkbox
+   rows, answer options and the question palette reach ≥44×44px on phones.
+   Measured in the browser: primary button 44px, topbar icon 44×44, bottom nav
+   48px, no horizontal overflow.
+
+9. Backup PIN data — FIXED
+   src/core/backup.js (createBackup, relinkStudentPins) + service importBackup
+   Exported files no longer contain pinHash/pinSalt. A restore on the same
+   workspace re-links the existing PINs by student id/code, so PIN sign-in keeps
+   working; older files that still carry a hash remain importable.
+
+10. Merge restore / rollback — FIXED
+    src/core/service.js (importBackup, undoLastRestore), src/core/backup.js
+    (validateState)
+    Both merge and replace now write the same pre-restore safety snapshot, the
+    merged document is validated as a whole before the atomic swap, and undo
+    restores it. A failed write leaves the previous document untouched.
+
+11. Storage events — FIXED
+    src/ui/app.js, src/ui/shell.js, src/ui/dom.js
+    Editable fields and open dialogs mark a draft; an external storage change is
+    deferred (with a notice) instead of reloading over it, and is applied once
+    the draft is finished (view refresh / dialog close). Verified in the
+    browser with a simulated second-tab write.
+
+Tests
+-----
+- `node --test tests/*.test.js`: 110 tests, 110 pass, 0 fail.
+- 14 new regression tests in tests/integrity.test.js (one per issue, plus the
+  assignment-list projection and the touch-target stylesheet contract).
+- Two existing tests that encoded auto-finalize on save were updated to pass
+  `finalize: true`; no test was removed or weakened.
+
+Production build
+----------------
+- `node build.mjs` → dist/ClassManager_Exam_Center_v1.1.0.html (633 KB, 23
+  modules, font embedded as a data URI).
+- `node tools/package-release.mjs` → dist/classmanager-exam-center-1.1.0.zip,
+  63 entries, exactly one standalone HTML plus index.html, no 0.7.0 file,
+  archive integrity OK.
+- Version stays 1.1.0 in package.json, src/core/schema.js and the output name.
+
+Browser verification (preview, local data only)
+-----------------------------------------------
+- Teacher dashboard, results and settings screens render with real data.
+- CSV import of the same name into another class: added 1, skipped 0.
+- Submission stays pending after "save progress" (student sees no marks), then
+  releases after finalize.
+- Question statistics keep the historical snapshot text/points after the exam
+  is edited; the edited text never appears.
+- Student sign-in through the real form opens the student panel.
+- Mobile: 44px targets, no horizontal overflow.
+- The test workspace was removed from the browser at the end of each check.
+
+Git
+---
+- Branch: remove-old-binary
+- Commit containing all fixes, the new tests, the rebuilt dist artifacts and
+  this report: 465c6903592c18fd9b322ca55143f692d507b7fc
+- Push status: pushed to origin/remove-old-binary (working tree clean there).
+- This Git section was corrected in the immediate follow-up commit after the
+  SHA above was known; that follow-up touches this report only, so the final
+  HEAD SHA is reported in the delivery message.
+
+Remaining known limitations (unchanged by this cycle)
+-----------------------------------------------------
+- No server-side authentication or authorization: teacher mode is open on the
+  device and student identity lives in sessionStorage.
+- Grading and answer keys are client-side; browser tools can read them.
+- A graded exam with no manual questions still releases its mark at submission
+  (existing behaviour); only the manual save path was changed to require an
+  explicit finalize.
+- PIN hashes are never exported, so restoring on a different browser requires
+  the teacher to set student PINs again. Same-device restores keep them.
+- Backups and the app remain localStorage-bound: no multi-user isolation, no
+  server-side rate limiting.
