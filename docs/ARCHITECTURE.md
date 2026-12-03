@@ -10,8 +10,8 @@ index.html                     ← modular entry (development + preview)
   src/styles/app.css           ← design tokens, components, responsive rules
   src/core/*.js                ← domain + infrastructure (no DOM)
   src/ui/*.js                  ← rendering only
-dist/ClassManager_Exam_Center_v1.1.0.html  ← build output (styles, scripts, font inlined)
-dist/classmanager-exam-center-1.1.0.zip    ← release package (source, docs, tests, one executable)
+dist/ClassManager_Exam_Center_v1.2.0.html  ← build output (styles, scripts, font inlined)
+dist/classmanager-exam-center-1.2.0.zip    ← release package (source, docs, tests, one executable)
 ```
 
 Plain classic scripts, load order fixed by `index.html`, one global namespace `CM`.
@@ -22,6 +22,7 @@ No bundler, no runtime dependency, no network call at runtime.
 | Layer | File(s) | Rule |
 | --- | --- | --- |
 | Utilities | `core/util.js` | Pure helpers: normalization, dates, Persian digits, CSV (formula-safe), cloning. |
+| Calendar | `core/jalali.js` | Jalali↔Gregorian conversion, leap years, month lengths, Persian formatting and parsing. Date-only keys stay local calendar days; timestamps stay ISO instants. |
 | Schema | `core/schema.js` | Entity factories, normalization, validation, limits, version constants. |
 | Storage | `core/storage.js` | `read/write/remove/keys` adapter interface. `localStorage` and memory implementations. |
 | Migrations | `core/migrations.js` | v0.7.0 keys → current document; idempotent, field-preserving. |
@@ -35,15 +36,28 @@ No bundler, no runtime dependency, no network call at runtime.
 | Shell | `ui/shell.js` | Hash router, sidebar, drawer, bottom bar, notices. |
 | Views | `ui/teacher-*.js`, `ui/student.js` | Screen rendering; call `CM.Service` / `CM.ImportService` only. |
 | DOM kit | `ui/dom.js` | `h()`, icons, modal, table, form fields, CSV download. Never `innerHTML` for user data. |
+| Date picker | `ui/datepicker.js` | Jalali calendar popover with Persian month/weekday names, time selects, today/selected markers and a mobile bottom sheet. Emits ISO instants or date-only keys. |
 
 ## 2. Data document
 
 One versioned JSON document in `localStorage` (`cmec_state_v1`), top-level
-`schemaVersion` (currently `1.1.0`), monotonic `revision`, `updatedAt`.
+`schemaVersion` (currently `1.1.0`; the app version is `1.2.0`), monotonic `revision`, `updatedAt`.
 
 Collections: `workspaces`, `classes`, `students`, `questions`, `exams`, `assignments`,
 `attempts`, `submissions`, `games`, `imports`. Every record carries `id` and `workspaceId`;
 `imports` holds CMQ review batches and is additive in schema `1.1.0`.
+
+## Dates and timezone policy
+
+- Timestamps (`startsAt`, `dueAt`, `submittedAt`, `expiresAt`, `createdAt`, …) are stored
+  as ISO-8601 UTC instants and are never rewritten. They are rendered in the viewer's
+  local timezone, so an instant never shifts to another day.
+- Date-only values (the report `from`/`to` filters) are stored as `YYYY-MM-DD` local
+  calendar days and never pass through UTC.
+- The Jalali picker converts the chosen Jalali day and time to a local `Date` and stores
+  `toISOString()`; availability and deadlines compare against that exact instant.
+- Exam scheduling uses the device's local clock consistently: the instant the teacher
+  picks is the instant students are compared against.
 
 Invariants:
 

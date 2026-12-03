@@ -1,11 +1,13 @@
-# ClassManager Exam Center — v1.1.0
+# ClassManager Exam Center — v1.2.0
 
 A complete, standalone Persian (RTL) examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
 runner with autosave/resume, automatic and manual grading, reports, full JSON
 backup/restore — including migration of the original v0.7.0 data — and CMQ question-package
 import (AI-extracted questions with a validation report, review workspace and teacher
-approval before anything reaches the question bank).
+approval before anything reaches the question bank). Every date is entered and shown in the
+Persian (Jalali) calendar — Persian month names, weekdays and digits — while timestamps stay
+ISO-8601 instants so historical data never shifts.
 
 Built with plain HTML, CSS and classic JavaScript modules. No React, no Next.js, no
 TypeScript, no bundler, no runtime dependency, no CDN, no backend and no paid service.
@@ -15,7 +17,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/ClassManager_Exam_Center_v1.1.0.html` in a modern browser. Everything is
+Open `dist/ClassManager_Exam_Center_v1.2.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally

@@ -3,6 +3,38 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.2.0 (Jalali calendar) — 2026-12-04
+
+A real Persian (Jalali) calendar now drives every date the app shows or accepts.
+Schema stays `1.1.0` — no data shape changed, so existing documents, backups and
+v0.7.0 imports load unchanged.
+
+### Added
+
+- **`src/core/jalali.js`** — 33-year leap-cycle conversion in both directions,
+  leap years, month lengths, Persian month/weekday names, Persian-digit
+  formatting, typed-input parsing (Persian, Arabic and Latin digits) and local
+  date-only keys.
+- **`src/ui/datepicker.js`** — RTL calendar popover with month navigation across
+  year boundaries, today and selected markers, hour/minute selects, today/clear
+  actions, keyboard entry and a mobile bottom sheet.
+- Assignment start/deadline fields and report from/to filters now use the Jalali
+  picker instead of the browser's native date inputs.
+
+### Changed
+
+- `util.formatDate` / `formatDateTime` render Jalali dates with Persian digits
+  instead of relying on the browser's `fa-IR` locale.
+- Report date filters read date-only values as local calendar days (previously
+  UTC midnight), so a filter can no longer drop or add a day.
+- Backup filenames use the local date key.
+- App version `1.2.0`; the standalone artifact and release ZIP follow it.
+
+### Compatibility
+
+- Stored timestamps remain ISO-8601 instants and are never reinterpreted;
+  date-only values stay `YYYY-MM-DD` keys.
+
 ## 1.1.0 (CMQ import) — 2026-12-02
 
 AI-extracted questions can now enter Exam Center through a formal, versioned interchange

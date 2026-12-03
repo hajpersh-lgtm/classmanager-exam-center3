@@ -53,24 +53,67 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
+  function isDateOnly(value) {
+    return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  }
+
+  /**
+   * Date-only keys ("YYYY-MM-DD") are calendar days: they are read as local
+   * midnight and never converted through UTC, so they cannot shift a day.
+   */
+  function parseDateOnly(value) {
+    if (!isDateOnly(value)) return null;
+    const p = value.split('-').map(Number);
+    const d = new Date(p[0], p[1] - 1, p[2], 0, 0, 0, 0);
+    if (d.getFullYear() !== p[0] || d.getMonth() !== p[1] - 1 || d.getDate() !== p[2]) return null;
+    return d;
+  }
+
+  /** Stable `YYYY-MM-DD` key for the local calendar day of a Date/instant. */
+  function toDateOnlyValue(value) {
+    const d = parseDate(value);
+    if (!d) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  function startOfLocalDay(value) {
+    const d = parseDate(value);
+    if (!d) return null;
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+
+  function endOfLocalDay(value) {
+    const d = parseDate(value);
+    if (!d) return null;
+    d.setHours(23, 59, 59, 999);
+    return d;
+  }
+
   function formatDate(value) {
+    const J = CM.jalali;
+    if (J) {
+      // A date-only key is a calendar day, never a UTC instant: reading it as
+      // local midnight keeps the same day in every timezone.
+      const d = isDateOnly(value) ? parseDateOnly(value) : parseDate(value);
+      return d ? J.formatDate(J.partsOf(d)) : '—';
+    }
     const d = parseDate(value);
     if (!d) return '—';
-    try {
-      return d.toLocaleDateString('fa-IR');
-    } catch (err) {
-      return d.toISOString().slice(0, 10);
-    }
+    return d.toISOString().slice(0, 10);
   }
 
   function formatDateTime(value) {
+    const J = CM.jalali;
+    if (J) {
+      if (isDateOnly(value)) return formatDate(value);
+      const d = parseDate(value);
+      return d ? J.formatDateTime(d) : '—';
+    }
     const d = parseDate(value);
     if (!d) return '—';
-    try {
-      return d.toLocaleString('fa-IR', { dateStyle: 'short', timeStyle: 'short' });
-    } catch (err) {
-      return d.toISOString().replace('T', ' ').slice(0, 16);
-    }
+    return d.toISOString().replace('T', ' ').slice(0, 16);
   }
 
   function toLocalInputValue(value) {
@@ -272,6 +315,11 @@
     clamp,
     nowIso,
     parseDate,
+    isDateOnly,
+    parseDateOnly,
+    toDateOnlyValue,
+    startOfLocalDay,
+    endOfLocalDay,
     formatDate,
     formatDateTime,
     toLocalInputValue,

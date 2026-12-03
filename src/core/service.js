@@ -1332,13 +1332,15 @@
       if (f.subject && submissionSubject(st, s) !== f.subject) return false;
       if (f.gradingStatus === 'pending' && !s.manualPending) return false;
       if (f.gradingStatus === 'graded' && s.manualPending) return false;
+      // Date-only filters are calendar days: they are read as the local day,
+      // never as a UTC instant, so a filter can't drop or add a day.
       if (f.from) {
-        const from = U.parseDate(f.from);
+        const from = U.parseDateOnly(f.from) || U.parseDate(f.from);
         if (from && new Date(s.submittedAt).getTime() < from.getTime()) return false;
       }
       if (f.to) {
-        const to = U.parseDate(f.to);
-        if (to && new Date(s.submittedAt).getTime() > to.getTime() + 86399999) return false;
+        const to = U.endOfLocalDay(U.parseDateOnly(f.to) || U.parseDate(f.to));
+        if (to && new Date(s.submittedAt).getTime() > to.getTime()) return false;
       }
       return true;
     });
