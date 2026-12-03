@@ -3,6 +3,40 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.3.0 (all question types) — 2026-12-04
+
+All eight question types now work through the whole lifecycle: creation and
+editing, the question bank, exam building, publishing, the student runner,
+answer saving and submission, automatic and manual grading, score calculation
+and results. Schema stays `1.1.0` — the new answer fields are additive, so
+1.1.0/1.2.0 documents, backups and v0.7.0 imports load unchanged.
+
+### Added
+
+- **Multiple select** (`multi`) — `correctIndexes` answer key, order-independent
+  exact-set grading (all-or-nothing), option editor and student checkboxes.
+- **Matching** (`matching`) — `pairs` with a stable id per pair, optional
+  right-column shuffling, proportional partial credit per correct pair, and a
+  student answer map keyed by pair id so resume keeps the same right order.
+- **Numeric** (`numeric`) — `numericAnswer` plus an absolute `tolerance`;
+  Persian/Arabic digits, `٫`/`,` decimal separators and thousands separators are
+  normalized before comparison.
+- Fill-in-the-blank and short answer accept an explicit `acceptedAnswers` list
+  with a per-question `caseSensitive` switch.
+- CMQ import maps all eight interchange types (`single_choice`, `multiple_select`,
+  `true_false`, `essay`, `fill_blank`, `matching`, `numeric`, `short_answer`) in
+  both directions, including the review workspace editors.
+
+### Changed
+
+- Question bank and exam builder offer all eight types; the multiple-choice label
+  is now «تک‌گزینه‌ای» to distinguish it from multiple select.
+- Answer display in results and reports renders selections, pairs and numeric
+  answers (with the accepted tolerance) instead of raw values.
+- Manual grading summary shows live earned/pending totals while essays are scored.
+- Backup validation and restore keep multiple-select, matching and numeric
+  structures; restoring a backup never finalizes a saved grading draft.
+
 ## 1.2.0 (Jalali calendar) — 2026-12-04
 
 A real Persian (Jalali) calendar now drives every date the app shows or accepts.

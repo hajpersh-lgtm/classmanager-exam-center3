@@ -72,6 +72,15 @@
           .slice(0, S.LIMITS.maxOptions)
           .filter((item) => typeof item === 'number' || typeof item === 'string')
           .map((item) => (typeof item === 'string' ? U.safeText(item, 300) : item));
+      } else if (U.isPlainObject(value)) {
+        // Matching answers: a map of left pair id -> right pair id.
+        const map = {};
+        Object.keys(value).slice(0, S.LIMITS.maxOptions * 4).forEach((key) => {
+          const left = U.safeId(key);
+          const right = U.safeId(value[key]);
+          if (left && right) map[left] = right;
+        });
+        out[id] = map;
       }
     });
     return out;
@@ -85,6 +94,19 @@
       if (!isRecordArray(data[key])) errors.push('بخش ' + key + ' در فایل پشتیبان باید آرایه‌ای از اشیاء باشد.');
     });
     if (errors.length) return;
+    (data.questions || []).forEach((question, index) => {
+      const label = 'سؤال بانک ' + U.faNum(index + 1);
+      if (!U.isPlainObject(question)) {
+        errors.push(label + ' معتبر نیست.');
+        return;
+      }
+      if (question.type === 'multi' && question.correctIndexes != null && !Array.isArray(question.correctIndexes)) {
+        errors.push(label + ': فهرست پاسخ‌های صحیح معتبر نیست.');
+      }
+      if (question.type === 'matching' && question.pairs != null && !Array.isArray(question.pairs)) {
+        errors.push(label + ': فهرست جفت‌های تطبیق معتبر نیست.');
+      }
+    });
     (data.submissions || []).forEach((sub, index) => {
       const label = 'پاسخ‌برگ ' + U.faNum(index + 1);
       if (sub.answers != null && !Array.isArray(sub.answers)) errors.push(label + ': فهرست پاسخ‌ها معتبر نیست.');
@@ -145,6 +167,10 @@
       const type = S.QUESTION_TYPES[item.type] ? item.type : 'unsupported';
       const confidence = item.confidence && typeof item.confidence === 'object' ? item.confidence : {};
       const page = Number(item.page);
+      const options = (Array.isArray(item.options) ? item.options : [])
+        .map((o) => U.safeText(o, 400))
+        .filter(Boolean)
+        .slice(0, S.LIMITS.maxOptions);
       return {
         id: U.safeId(item.id) || S.newId('draftq'),
         cmqId: U.safeText(item.cmqId || '', 80),
@@ -153,8 +179,16 @@
         type: type,
         originalType: U.safeText(item.originalType || 'unknown', 40),
         text: U.safeText(item.text || '', S.LIMITS.maxQuestionText),
-        options: (Array.isArray(item.options) ? item.options : []).map((o) => U.safeText(o, 400)).filter(Boolean).slice(0, S.LIMITS.maxOptions),
+        options: options,
         correct: type === 'tf' ? item.correct === true : (Number.isInteger(Number(item.correct)) && item.correct != null ? Number(item.correct) : null),
+        correctIndexes: type === 'multi' ? S.normalizeCorrectIndexes(item.correctIndexes, options.length) : [],
+        pairs: type === 'matching' ? S.normalizeMatchingPairs(item.pairs) : [],
+        shuffleRight: item.shuffleRight === true,
+        numericAnswer: item.numericAnswer != null && String(item.numericAnswer).trim() !== '' && Number.isFinite(Number(item.numericAnswer))
+          ? Number(item.numericAnswer)
+          : null,
+        tolerance: Number.isFinite(Number(item.tolerance)) && Number(item.tolerance) >= 0 ? Number(item.tolerance) : 0,
+        caseSensitive: item.caseSensitive === true,
         acceptedAnswers: (Array.isArray(item.acceptedAnswers) ? item.acceptedAnswers : []).map((a) => U.safeText(a, 300)).filter(Boolean),
         points: Number(item.points) > 0 ? U.roundTo(Number(item.points), 2) : 1,
         subject: U.safeText(item.subject || '', 60),
@@ -359,6 +393,9 @@
         requiresManual: !!(a && a.requiresManual) || (a && a.type === 'essay')
       }));
       const summary = CM.grading.summarizeAnswers(answers);
+      // Saving grading progress never finalizes a result: a stored pending
+      // submission stays pending even when every score happens to be filled.
+      const keepPending = sub.status === 'pending_manual' || sub.manualPending === true;
       return U.mergeKeepUnknown(sub, {
         id: U.safeId(sub.id) || S.newId('submission'),
         workspaceId: wsId,
@@ -377,8 +414,8 @@
         unansweredCount: summary.unansweredCount,
         autoCount: summary.autoCount,
         manualCount: summary.manualCount,
-        manualPending: summary.manualPending,
-        status: summary.status,
+        manualPending: keepPending ? true : summary.manualPending,
+        status: keepPending ? 'pending_manual' : summary.status,
         feedback: U.safeText(sub.feedback || '', S.LIMITS.maxFeedback),
         submittedAt: sub.submittedAt || U.nowIso(),
         gradedAt: sub.gradedAt || null

@@ -207,20 +207,107 @@ test('a missing referenced asset marks the question invalid', async () => {
   assert.equal(result.questions[1].status, 'high');
 });
 
-test('an unsupported CMQ question type imports as review-only', async () => {
+test('a matching CMQ question imports as a gradable draft with its pairs', async () => {
   setup();
   const result = await validate(buildPackage({
     questions: [
-      choiceQuestion({ id: 'q-010', type: 'matching', options: [], assets: [], answer: { value: [], provenance: 'explicit' } }),
+      choiceQuestion({
+        id: 'q-010',
+        type: 'matching',
+        options: [],
+        assets: [],
+        answer: {
+          value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }],
+          provenance: 'explicit'
+        }
+      }),
       tfQuestion()
     ]
   }));
   assert.equal(result.ok, true);
   const draft = result.questions[0];
-  assert.equal(draft.type, 'unsupported');
+  assert.equal(draft.type, 'matching');
   assert.equal(draft.originalType, 'matching');
+  assert.notEqual(draft.status, 'invalid');
+  assert.equal(draft.pairs.length, 2);
+  assert.equal(draft.pairs[0].left, 'آب');
+  assert.equal(draft.pairs[0].right, 'H2O');
+  assert.ok(!draft.warnings.some((w) => w.code === 'TYPE_NOT_GRADABLE'));
+});
+
+test('all eight CMQ types import, approve and reach the question bank', async () => {
+  setup();
+  const options = [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }, { id: 'c', text: 'ج' }];
+  const base = {
+    options: [],
+    answer: { value: null, provenance: 'explicit' },
+    score: 1,
+    subject: 'علوم',
+    difficulty: 'easy',
+    page: 1,
+    assets: [],
+    confidence: { overall: 0.95, text: 0.95, answer: 0.95, score: 0.95 },
+    warnings: []
+  };
+  const questions = [
+    Object.assign({}, base, { id: 't-1', number: '1', type: 'single_choice', text: 'تک‌گزینه‌ای', options: options, answer: { value: 'a', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-2', number: '2', type: 'multiple_select', text: 'چندگزینه‌ای', options: options, answer: { value: ['a', 'c'], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-3', number: '3', type: 'true_false', text: 'درست یا نادرست', answer: { value: true, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-4', number: '4', type: 'essay', text: 'تشریحی' }),
+    Object.assign({}, base, { id: 't-5', number: '5', type: 'fill_blank', text: 'جای خالی ......', answer: { value: 'پاریس', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-6', number: '6', type: 'matching', text: 'تطبیق', answer: { value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-7', number: '7', type: 'numeric', text: 'عددی', answer: { value: 42, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 't-8', number: '8', type: 'short_answer', text: 'پاسخ کوتاه', answer: { value: ['DNA'], provenance: 'explicit' } })
+  ];
+  const result = await validate(buildPackage({
+    questions: questions,
+    assets: [],
+    manifestOverrides: {
+      questionCount: 8,
+      questionTypes: ['single_choice', 'multiple_select', 'true_false', 'essay', 'fill_blank', 'matching', 'numeric', 'short_answer']
+    }
+  }));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.questions.map((q) => q.type), ['mcq', 'multi', 'tf', 'essay', 'fill', 'matching', 'numeric', 'short']);
+  result.questions.forEach((draft) => assert.notEqual(draft.status, 'invalid', draft.type + ' should be valid'));
+
+  const batch = CM.ImportService.createBatch(result, { fileName: 'eight-types.cmq.zip', size: 1024 });
+  batch.questions.forEach((draft) => CM.ImportService.setApproval(batch.id, draft.id, true));
+  const commit = CM.ImportService.commitApproved(batch.id);
+  assert.equal(commit.created, 8);
+  assert.equal(commit.errors.length, 0);
+
+  const bank = CM.Service.listQuestions({});
+  assert.equal(bank.length, 8);
+  assert.deepEqual(bank.map((q) => q.type).sort(), ['essay', 'fill', 'matching', 'mcq', 'multi', 'numeric', 'short', 'tf']);
+  bank.forEach((q) => {
+    assert.equal(q.cmq.provenance, 'explicit', 'imported answers must not be auto-confirmed');
+  });
+  const multi = bank.find((q) => q.type === 'multi');
+  assert.deepEqual(multi.correctIndexes, [0, 2]);
+  const matching = bank.find((q) => q.type === 'matching');
+  assert.equal(matching.pairs.length, 2);
+  const numeric = bank.find((q) => q.type === 'numeric');
+  assert.equal(numeric.numericAnswer, 42);
+});
+
+test('a multiple-select CMQ answer without a valid option is invalid and cannot be approved', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({
+        id: 'q-011',
+        type: 'multiple_select',
+        options: [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }],
+        answer: { value: ['missing'], provenance: 'explicit' }
+      }),
+      tfQuestion()
+    ]
+  }));
+  const draft = result.questions[0];
+  assert.equal(draft.type, 'multi');
   assert.equal(draft.status, 'invalid');
-  assert.ok(draft.warnings.some((w) => w.code === 'TYPE_NOT_GRADABLE'));
+  assert.ok(draft.warnings.some((w) => w.code === 'INVALID_ANSWER'));
 });
 
 test('an invalid answer structure is detected, never guessed', async () => {

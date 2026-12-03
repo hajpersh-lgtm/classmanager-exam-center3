@@ -8,7 +8,7 @@
   const U = CM.util;
 
   const APP_NAME = 'ClassManager Exam Center';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
   const SCHEMA_VERSION = '1.1.0';
   const STORAGE_KEY = 'cmec_state_v1';
   const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';
@@ -33,11 +33,14 @@
   };
 
   const QUESTION_TYPES = {
-    mcq: { label: 'چهارگزینه‌ای', auto: true },
+    mcq: { label: 'تک‌گزینه‌ای', auto: true },
+    multi: { label: 'چندگزینه‌ای (چند پاسخ)', auto: true },
     tf: { label: 'درست / نادرست', auto: true },
-    short: { label: 'پاسخ کوتاه', auto: true },
+    essay: { label: 'تشریحی', auto: false },
     fill: { label: 'جای خالی', auto: true },
-    essay: { label: 'تشریحی', auto: false }
+    matching: { label: 'تطبیق / جفت‌سازی', auto: true },
+    numeric: { label: 'پاسخ عددی', auto: true },
+    short: { label: 'پاسخ کوتاه', auto: true }
   };
 
   const EXAM_TYPES = {
@@ -149,6 +152,37 @@
     );
   }
 
+  /** Unique, in-range option indexes for a multiple-select answer key. */
+  function normalizeCorrectIndexes(input, optionCount) {
+    const list = Array.isArray(input) ? input : (input == null || input === '' ? [] : [input]);
+    const out = [];
+    list.forEach((value) => {
+      const n = Number(value);
+      if (Number.isInteger(n) && n >= 0 && n < optionCount && out.indexOf(n) < 0) out.push(n);
+    });
+    return out.sort((a, b) => a - b);
+  }
+
+  /**
+   * Matching pairs keep a stable id per pair: the student's answer map and the
+   * grading snapshot refer to these ids, never to display order.
+   */
+  function normalizeMatchingPairs(input) {
+    const list = Array.isArray(input) ? input : [];
+    const seen = new Set();
+    return list.map((raw) => {
+      const pair = raw && typeof raw === 'object' ? raw : {};
+      let id = U.safeId(pair.id);
+      if (!id || seen.has(id)) id = newId('pair');
+      seen.add(id);
+      return {
+        id: id,
+        left: U.safeText(pair.left, 400),
+        right: U.safeText(pair.right, 400)
+      };
+    });
+  }
+
   /**
    * Normalizes a question draft coming from a form or an imported backup.
    * Unknown fields are preserved by the caller through mergeKeepUnknown.
@@ -172,16 +206,39 @@
       mediaUrl: U.safeText(data.mediaUrl || '', 500),
       options: [],
       correct: null,
+      correctIndexes: [],
+      pairs: [],
+      shuffleRight: data.shuffleRight === true,
+      numericAnswer: null,
+      tolerance: 0,
+      caseSensitive: data.caseSensitive === true,
       accepted: '',
       acceptedAnswers: []
     };
-    if (type === 'mcq') {
+    if (type === 'mcq' || type === 'multi') {
       const rawOptions = Array.isArray(data.options) ? data.options : [];
       draft.options = rawOptions.map((o) => U.safeText(o, 400)).filter((o) => o.length > 0);
-      const correct = Number(data.correct);
-      draft.correct = Number.isInteger(correct) ? correct : 0;
+      if (type === 'mcq') {
+        const correct = Number(data.correct);
+        draft.correct = Number.isInteger(correct) ? correct : 0;
+      } else {
+        const rawCorrect = Array.isArray(data.correctIndexes) && data.correctIndexes.length
+          ? data.correctIndexes
+          : data.correct;
+        draft.correctIndexes = normalizeCorrectIndexes(rawCorrect, draft.options.length);
+      }
     } else if (type === 'tf') {
       draft.correct = data.correct === true || data.correct === 'true';
+    } else if (type === 'matching') {
+      draft.pairs = normalizeMatchingPairs(data.pairs);
+    } else if (type === 'numeric') {
+      const hasExpected = data.numericAnswer != null && String(data.numericAnswer).trim() !== '';
+      const expected = hasExpected
+        ? Number(data.numericAnswer)
+        : (typeof data.correct === 'number' ? Number(data.correct) : NaN);
+      draft.numericAnswer = Number.isFinite(expected) ? expected : null;
+      const tolerance = Number(data.tolerance);
+      draft.tolerance = Number.isFinite(tolerance) && tolerance >= 0 ? tolerance : 0;
     } else if (type === 'short' || type === 'fill') {
       draft.acceptedAnswers = normalizeAcceptedAnswers(
         data.acceptedAnswers && data.acceptedAnswers.length ? data.acceptedAnswers : data.accepted
@@ -196,10 +253,50 @@
     if (!draft.text) errors.push('متن سؤال الزامی است.');
     if (draft.text.length > LIMITS.maxQuestionText) errors.push('متن سؤال بیش از حد طولانی است.');
     if (draft.type === 'mcq') {
-      if (draft.options.length < 2) errors.push('سؤال چهارگزینه‌ای باید حداقل دو گزینه داشته باشد.');
+      if (draft.options.length < 2) errors.push('سؤال تک‌گزینه‌ای باید حداقل دو گزینه داشته باشد.');
       if (draft.options.length > LIMITS.maxOptions) errors.push('تعداد گزینه‌ها بیش از حد مجاز است.');
       if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) {
         errors.push('گزینه صحیح باید یکی از گزینه‌های موجود باشد.');
+      }
+    }
+    if (draft.type === 'multi') {
+      if (draft.options.length < 2) errors.push('سؤال چندگزینه‌ای باید حداقل دو گزینه داشته باشد.');
+      if (draft.options.length > LIMITS.maxOptions) errors.push('تعداد گزینه‌ها بیش از حد مجاز است.');
+      if (!draft.correctIndexes || !draft.correctIndexes.length) {
+        errors.push('برای سؤال چندگزینه‌ای حداقل یک پاسخ صحیح انتخاب کنید.');
+      } else if (draft.correctIndexes.some((index) => index < 0 || index >= draft.options.length)) {
+        errors.push('یکی از پاسخ‌های صحیح خارج از گزینه‌های موجود است.');
+      }
+    }
+    if (draft.type === 'matching') {
+      const pairs = draft.pairs || [];
+      if (pairs.length < 2) errors.push('سؤال تطبیق باید حداقل دو جفت داشته باشد.');
+      const ids = new Set();
+      const lefts = new Set();
+      const rights = new Set();
+      pairs.forEach((pair, index) => {
+        const label = 'جفت ' + U.faNum(index + 1);
+        if (!pair || !pair.left || !pair.right) errors.push(label + ' باید هر دو طرف را داشته باشد.');
+        if (pair && pair.id) {
+          if (ids.has(pair.id)) errors.push('شناسه ' + label + ' تکراری است.');
+          ids.add(pair.id);
+        }
+        if (pair && pair.left) {
+          const key = U.normalizeAnswer(pair.left);
+          if (lefts.has(key)) errors.push('متن ستون اول ' + label + ' تکراری است.');
+          lefts.add(key);
+        }
+        if (pair && pair.right) {
+          const key = U.normalizeAnswer(pair.right);
+          if (rights.has(key)) errors.push('متن ستون دوم ' + label + ' تکراری است.');
+          rights.add(key);
+        }
+      });
+    }
+    if (draft.type === 'numeric') {
+      if (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer))) errors.push('پاسخ عددی صحیح را وارد کنید.');
+      if (!Number.isFinite(Number(draft.tolerance)) || Number(draft.tolerance) < 0) {
+        errors.push('مقدار خطای مجاز باید عددی نامنفی باشد.');
       }
     }
     if (draft.type === 'short' || draft.type === 'fill') {
@@ -232,6 +329,12 @@
       mediaUrl: base.mediaUrl,
       options: base.options,
       correct: base.correct,
+      correctIndexes: base.correctIndexes,
+      pairs: base.pairs,
+      shuffleRight: base.shuffleRight,
+      numericAnswer: base.numericAnswer,
+      tolerance: base.tolerance,
+      caseSensitive: base.caseSensitive,
       accepted: base.accepted,
       acceptedAnswers: base.acceptedAnswers,
       points: Number.isFinite(points) && points > 0 ? U.roundTo(points, 2) : 1
@@ -280,6 +383,26 @@
         } else if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= q.options.length) {
           errors.push('گزینه صحیح سؤال ' + U.faNum(i + 1) + ' معتبر نیست.');
         }
+      }
+      if (q.type === 'multi') {
+        if (!Array.isArray(q.options) || q.options.length < 2) {
+          errors.push('سؤال ' + U.faNum(i + 1) + ' باید حداقل دو گزینه داشته باشد.');
+        } else if (!Array.isArray(q.correctIndexes) || !q.correctIndexes.length) {
+          errors.push('پاسخ صحیح سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
+        } else if (q.correctIndexes.some((index) => !Number.isInteger(index) || index < 0 || index >= q.options.length)) {
+          errors.push('یکی از پاسخ‌های صحیح سؤال ' + U.faNum(i + 1) + ' معتبر نیست.');
+        }
+      }
+      if (q.type === 'matching') {
+        const pairs = Array.isArray(q.pairs) ? q.pairs : [];
+        if (pairs.length < 2) {
+          errors.push('سؤال تطبیق ' + U.faNum(i + 1) + ' باید حداقل دو جفت داشته باشد.');
+        } else if (pairs.some((pair) => !pair || !pair.left || !pair.right || !pair.id)) {
+          errors.push('جفت‌های سؤال ' + U.faNum(i + 1) + ' کامل نیستند.');
+        }
+      }
+      if (q.type === 'numeric' && (q.numericAnswer == null || !Number.isFinite(Number(q.numericAnswer)))) {
+        errors.push('پاسخ عددی سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
       }
       if ((q.type === 'short' || q.type === 'fill') && (!q.acceptedAnswers || !q.acceptedAnswers.length)) {
         errors.push('پاسخ پذیرفته‌شده سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
@@ -406,6 +529,8 @@
     normalizeAssignmentDraft,
     validateAssignmentDraft,
     normalizeAcceptedAnswers,
+    normalizeCorrectIndexes,
+    normalizeMatchingPairs,
     snapshotFromBankQuestion
   };
 

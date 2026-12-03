@@ -40,6 +40,13 @@
       .filter(Boolean);
   }
 
+  function pairLines(value) {
+    return optionLines(value).map((line) => {
+      const parts = line.split(/\s*[|←→]\s*/);
+      return { id: '', left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+    });
+  }
+
   function issueList(items, tone) {
     const list = h('ul', { class: 'cmq-issue-list' + (tone ? ' is-' + tone : '') });
     (items || []).forEach((item) => {
@@ -366,6 +373,17 @@
     const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
       q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+    let correctIndexes = Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [];
+    const multiCorrectHost = h('div', { class: 'cmq-field-block' });
+    const pairs = D.textarea({
+      rows: Math.max(2, (q.pairs || []).length),
+      value: (q.pairs || []).map((pair) => pair.left + ' | ' + pair.right).join('\n'),
+      placeholder: 'هر جفت در یک خط: مورد ستون اول | پاسخ ستون دوم'
+    });
+    const shuffle = h('input', { type: 'checkbox', checked: q.shuffleRight === true });
+    const numericAnswer = D.input({ type: 'number', step: 'any', dir: 'ltr', value: q.numericAnswer == null ? '' : String(q.numericAnswer), placeholder: 'پاسخ عددی صحیح' });
+    const tolerance = D.input({ type: 'number', min: '0', step: 'any', dir: 'ltr', value: String(q.tolerance || 0), placeholder: 'خطای مجاز' });
+    const caseSensitive = h('input', { type: 'checkbox', checked: q.caseSensitive === true });
 
     function syncCorrectOptions() {
       const previous = correct.value;
@@ -385,21 +403,64 @@
       else if (q.correct != null && Number(q.correct) < lines.length) correct.value = String(q.correct);
       else correct.value = '';
     }
-    options.addEventListener('input', syncCorrectOptions);
+
+    function syncMultiCorrect() {
+      const lines = optionLines(options.value);
+      correctIndexes = correctIndexes.filter((index) => index < lines.length);
+      multiCorrectHost.textContent = '';
+      const box = h('div', { class: 'chip-row' });
+      lines.forEach((line, i) => {
+        const check = h('input', { type: 'checkbox', checked: correctIndexes.indexOf(i) >= 0 });
+        check.addEventListener('change', () => {
+          if (check.checked) {
+            if (correctIndexes.indexOf(i) < 0) correctIndexes.push(i);
+          } else {
+            correctIndexes = correctIndexes.filter((index) => index !== i);
+          }
+          correctIndexes.sort((a, b) => a - b);
+        });
+        box.appendChild(h('label', { class: 'inline tiny', style: { gap: '5px', minHeight: '44px' } },
+          check, h('span', { text: U.faNum(i + 1) + '. ' + line })
+        ));
+      });
+      multiCorrectHost.appendChild(D.field('پاسخ‌های صحیح *', box, 'برای نمره کامل، دانش‌آموز باید دقیقاً همین مجموعه را انتخاب کند.'));
+    }
+    options.addEventListener('input', () => {
+      syncCorrectOptions();
+      syncMultiCorrect();
+    });
     syncCorrectOptions();
+    syncMultiCorrect();
 
     const optionsBlock = h('div', { class: 'cmq-field-block' },
       D.field('گزینه‌ها', options, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
       D.field('گزینه صحیح', correct)
     );
-    const acceptedBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ‌های پذیرفته‌شده', accepted));
+    const acceptedBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ‌های پذیرفته‌شده', accepted),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, caseSensitive,
+        h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
+      )
+    );
     const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const matchingBlock = h('div', { class: 'cmq-field-block' },
+      D.field('جفت‌های تطبیق', pairs, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
+        h('span', { text: 'ترتیب ستون دوم برای دانش‌آموز تصادفی شود.' })
+      )
+    );
+    const numericBlock = h('div', { class: 'cmq-field-block' },
+      h('div', { class: 'cmq-field-row' }, D.field('پاسخ عددی صحیح', numericAnswer), D.field('خطای مجاز', tolerance))
+    );
 
     function syncTypeBlocks() {
       const type = typeSelect.value;
       optionsBlock.hidden = type !== 'mcq';
+      multiCorrectHost.hidden = type !== 'multi';
       acceptedBlock.hidden = type !== 'short' && type !== 'fill';
       tfBlock.hidden = type !== 'tf';
+      matchingBlock.hidden = type !== 'matching';
+      numericBlock.hidden = type !== 'numeric';
     }
     typeSelect.addEventListener('change', syncTypeBlocks);
     syncTypeBlocks();
@@ -412,8 +473,11 @@
         D.field('سطح دشواری', difficulty)
       ),
       optionsBlock,
+      multiCorrectHost,
       acceptedBlock,
       tfBlock,
+      matchingBlock,
+      numericBlock,
       h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
       D.field('توضیح / معیار تصحیح', explanation)
     );
@@ -442,13 +506,26 @@
         if (type === 'mcq') {
           patch.options = optionLines(options.value);
           patch.correct = correct.value === '' ? null : Number(correct.value);
+        } else if (type === 'multi') {
+          patch.options = optionLines(options.value);
+          patch.correctIndexes = correctIndexes.slice();
         } else if (type === 'tf') {
           patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        } else if (type === 'matching') {
+          patch.pairs = pairLines(pairs.value);
+          patch.shuffleRight = shuffle.checked;
+        } else if (type === 'numeric') {
+          patch.numericAnswer = numericAnswer.value === '' ? null : Number(numericAnswer.value);
+          patch.tolerance = Number(tolerance.value) || 0;
         } else if (type === 'short' || type === 'fill') {
           patch.acceptedAnswers = optionLines(accepted.value);
+          patch.caseSensitive = caseSensitive.checked;
         } else if (type === 'essay') {
           patch.options = [];
           patch.correct = null;
+          patch.correctIndexes = [];
+          patch.pairs = [];
+          patch.numericAnswer = null;
           patch.acceptedAnswers = [];
         }
         try {
@@ -519,15 +596,37 @@
     const points = D.input({ type: 'number', min: '0.25', step: '0.25', dir: 'ltr', value: '1' });
     const options = D.textarea({ rows: 4, placeholder: 'هر گزینه در یک خط' });
     const correct = D.input({ type: 'number', min: '0', dir: 'ltr', value: '0', placeholder: 'شماره گزینه صحیح (از ۰)' });
+    const multiCorrect = D.input({ dir: 'ltr', placeholder: 'شماره گزینه‌های صحیح با کاما، مثلاً 0,2' });
     const accepted = D.textarea({ rows: 2, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const tfCorrect = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], 'true');
+    const pairs = D.textarea({ rows: 3, placeholder: 'هر جفت در یک خط: مورد ستون اول | پاسخ ستون دوم' });
+    const shuffle = h('input', { type: 'checkbox' });
+    const numericAnswer = D.input({ type: 'number', step: 'any', dir: 'ltr', placeholder: 'پاسخ عددی صحیح' });
+    const tolerance = D.input({ type: 'number', min: '0', step: 'any', dir: 'ltr', value: '0', placeholder: 'خطای مجاز' });
+    const caseSensitive = h('input', { type: 'checkbox' });
     const mcqBlock = h('div', null, D.field('گزینه‌ها', options), D.field('شماره گزینه صحیح', correct));
-    const shortBlock = h('div', null, D.field('پاسخ‌های پذیرفته‌شده', accepted));
+    const multiBlock = h('div', null, D.field('گزینه‌ها', options), D.field('شماره گزینه‌های صحیح', multiCorrect));
+    const shortBlock = h('div', null,
+      D.field('پاسخ‌های پذیرفته‌شده', accepted),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, caseSensitive,
+        h('span', { text: 'حساس به بزرگی و کوچکی حروف' })
+      )
+    );
     const tfBlock = h('div', null, D.field('پاسخ درست/نادرست', tfCorrect));
+    const matchingBlock = h('div', null,
+      D.field('جفت‌های تطبیق', pairs),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
+        h('span', { text: 'ترتیب ستون دوم تصادفی شود' })
+      )
+    );
+    const numericBlock = h('div', { class: 'cmq-field-row' }, D.field('پاسخ عددی صحیح', numericAnswer), D.field('خطای مجاز', tolerance));
     function sync() {
       mcqBlock.hidden = type.value !== 'mcq';
+      multiBlock.hidden = type.value !== 'multi';
       shortBlock.hidden = type.value !== 'short' && type.value !== 'fill';
       tfBlock.hidden = type.value !== 'tf';
+      matchingBlock.hidden = type.value !== 'matching';
+      numericBlock.hidden = type.value !== 'numeric';
     }
     type.addEventListener('change', sync);
     sync();
@@ -547,6 +646,12 @@
                 points: Number(points.value),
                 options: optionLines(options.value),
                 correct: type.value === 'tf' ? tfCorrect.value === 'true' : Number(correct.value),
+                correctIndexes: String(multiCorrect.value || '').split(/[,،\s]+/).map((x) => Number(x)).filter((n) => Number.isInteger(n)),
+                pairs: pairLines(pairs.value),
+                shuffleRight: shuffle.checked,
+                numericAnswer: numericAnswer.value === '' ? null : Number(numericAnswer.value),
+                tolerance: Number(tolerance.value) || 0,
+                caseSensitive: caseSensitive.checked,
                 acceptedAnswers: optionLines(accepted.value)
               });
               m.close();
@@ -563,8 +668,11 @@
       D.field('متن سؤال', text),
       h('div', { class: 'cmq-field-row' }, D.field('نوع سؤال', type), D.field('بارم', points)),
       mcqBlock,
+      multiBlock,
       shortBlock,
-      tfBlock
+      tfBlock,
+      matchingBlock,
+      numericBlock
     ]);
   }
 

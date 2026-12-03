@@ -64,16 +64,14 @@
   };
 
   // CMQ type -> question type understood by this application.
-  // multiple_select and matching are valid CMQ types but cannot be graded by
-  // this release, so they import as review-only drafts the teacher must convert.
   const APP_TYPE = {
     single_choice: 'mcq',
-    multiple_select: null,
+    multiple_select: 'multi',
     true_false: 'tf',
     essay: 'essay',
     fill_blank: 'fill',
-    matching: null,
-    numeric: 'short',
+    matching: 'matching',
+    numeric: 'numeric',
     short_answer: 'short'
   };
 
@@ -424,13 +422,72 @@
       }
       return { correct: null };
     }
+    if (appType === 'multi') {
+      const options = optionTexts(rawOptions) || [];
+      const list = Array.isArray(value) ? value : [value];
+      const indexes = [];
+      list.forEach((item) => {
+        let index = -1;
+        if (typeof item === 'number' || (typeof item === 'string' && /^\d+$/.test(item.trim()))) {
+          index = Number(item);
+        } else if (typeof item === 'string' && item.trim()) {
+          const wanted = U.normalizeAnswer(item);
+          index = options.findIndex((text) => U.normalizeAnswer(text) === wanted);
+          if (index < 0) {
+            index = rawOptions.findIndex((opt) => opt && typeof opt === 'object' && String(opt.id) === item);
+          }
+        }
+        if (Number.isInteger(index) && index >= 0 && index < options.length && indexes.indexOf(index) < 0) {
+          indexes.push(index);
+        } else {
+          warnings.push(issue('INVALID_ANSWER', 'یکی از پاسخ‌های صحیح چندگزینه‌ای با گزینه‌ها مطابقت ندارد.', 'error'));
+        }
+      });
+      indexes.sort((a, b) => a - b);
+      if (!indexes.length) warnings.push(issue('INVALID_ANSWER', 'سؤال چندگزینه‌ای پاسخ صحیح ندارد.', 'error'));
+      return { correctIndexes: indexes };
+    }
+    if (appType === 'matching') {
+      const list = Array.isArray(value) ? value : [];
+      const pairs = [];
+      list.forEach((item, index) => {
+        let left = '';
+        let right = '';
+        if (Array.isArray(item)) {
+          left = item[0];
+          right = item[1];
+        } else if (item && typeof item === 'object') {
+          left = item.left;
+          right = item.right;
+        }
+        const cleanLeft = U.safeText(left == null ? '' : left, 400);
+        const cleanRight = U.safeText(right == null ? '' : right, 400);
+        if (!cleanLeft || !cleanRight) {
+          warnings.push(issue('INVALID_ANSWER', 'جفت شماره ' + U.faNum(index + 1) + ' در پاسخ تطبیق کامل نیست.', 'error'));
+          return;
+        }
+        pairs.push({ id: 'pair_cmq_' + (index + 1), left: cleanLeft, right: cleanRight });
+      });
+      if (pairs.length < 2) {
+        warnings.push(issue('INVALID_ANSWER', 'سؤال تطبیق باید حداقل دو جفت داشته باشد.', 'error'));
+      }
+      return { pairs: pairs };
+    }
+    if (appType === 'numeric') {
+      const n = toNumber(value);
+      if (n == null) {
+        warnings.push(issue('INVALID_ANSWER', 'پاسخ عددی قابل خواندن نیست.', 'error'));
+        return { numericAnswer: null };
+      }
+      return { numericAnswer: n };
+    }
     if (appType === 'tf') {
       if (value === true || value === 'true' || value === 'درست' || value === 1 || value === '1') return { correct: true };
       if (value === false || value === 'false' || value === 'نادرست' || value === 0 || value === '0') return { correct: false };
       if (value != null) warnings.push(issue('INVALID_ANSWER', 'پاسخ درست/نادرست باید true یا false باشد.', 'error'));
       return { correct: null };
     }
-    if (appType === 'short') {
+    if (appType === 'short' || appType === 'fill') {
       const list = Array.isArray(value) ? value : [value];
       const accepted = list
         .map((item) => (typeof item === 'object' && item ? item.value : item))
@@ -606,6 +663,12 @@
       text: text,
       options: options,
       correct: normalized.correct == null ? null : normalized.correct,
+      correctIndexes: normalized.correctIndexes || [],
+      pairs: normalized.pairs || [],
+      shuffleRight: false,
+      numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
+      tolerance: 0,
+      caseSensitive: false,
       acceptedAnswers: normalized.acceptedAnswers || [],
       points: points,
       subject: U.safeText(q.subject || '', 60),
@@ -648,6 +711,18 @@
       if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
       if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) return 'invalid';
     }
+    if (draft.type === 'multi') {
+      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
+      const indexes = Array.isArray(draft.correctIndexes) ? draft.correctIndexes : [];
+      if (!indexes.length) return 'invalid';
+      if (indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= draft.options.length)) return 'invalid';
+    }
+    if (draft.type === 'matching') {
+      const pairs = Array.isArray(draft.pairs) ? draft.pairs : [];
+      if (pairs.length < 2) return 'invalid';
+      if (pairs.some((pair) => !pair || !pair.left || !pair.right)) return 'invalid';
+    }
+    if (draft.type === 'numeric' && (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer)))) return 'invalid';
     if (draft.type === 'tf' && typeof draft.correct !== 'boolean') return 'invalid';
     if ((draft.type === 'short' || draft.type === 'fill') && !(draft.acceptedAnswers || []).length) return 'invalid';
     if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
@@ -896,6 +971,14 @@
       text: U.safeText(data.text || '', LIMITS.maxQuestionText),
       options: Array.isArray(data.options) ? data.options.map((o) => U.safeText(o, 400)).filter(Boolean) : [],
       correct: type === 'tf' ? data.correct === true : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
+      correctIndexes: CM.schema.normalizeCorrectIndexes(data.correctIndexes, (Array.isArray(data.options) ? data.options : []).length),
+      pairs: CM.schema.normalizeMatchingPairs(data.pairs),
+      shuffleRight: data.shuffleRight === true,
+      numericAnswer: data.numericAnswer != null && String(data.numericAnswer).trim() !== '' && Number.isFinite(Number(data.numericAnswer))
+        ? Number(data.numericAnswer)
+        : null,
+      tolerance: Number.isFinite(Number(data.tolerance)) && Number(data.tolerance) >= 0 ? Number(data.tolerance) : 0,
+      caseSensitive: data.caseSensitive === true,
       acceptedAnswers: Array.isArray(data.acceptedAnswers) ? data.acceptedAnswers.map((a) => U.safeText(a, 300)).filter(Boolean) : [],
       points: Number(data.points) > 0 ? U.roundTo(Number(data.points), 2) : 1,
       subject: U.safeText(data.subject || '', 60),
@@ -928,7 +1011,18 @@
     const next = U.deepClone(draft);
     const p = patch || {};
     if (p.text != null) next.text = U.safeText(p.text, LIMITS.maxQuestionText);
-    if (p.type != null && CM.schema.QUESTION_TYPES[p.type]) next.type = p.type;
+    if (p.type != null && CM.schema.QUESTION_TYPES[p.type] && p.type !== next.type) {
+      next.type = p.type;
+      // A type change starts from a clean answer shape; stale keys from the
+      // previous type must never be graded against the new one.
+      next.options = [];
+      next.correct = null;
+      next.correctIndexes = [];
+      next.pairs = [];
+      next.numericAnswer = null;
+      next.tolerance = 0;
+      next.acceptedAnswers = [];
+    }
     if (p.options != null) next.options = (Array.isArray(p.options) ? p.options : []).map((o) => U.safeText(o, 400)).filter(Boolean);
     if (Object.prototype.hasOwnProperty.call(p, 'correct')) {
       if (next.type === 'tf') {
@@ -941,6 +1035,19 @@
         }
       }
     }
+    if (p.correctIndexes != null) {
+      next.correctIndexes = CM.schema.normalizeCorrectIndexes(p.correctIndexes, (next.options || []).length);
+    }
+    if (p.pairs != null) next.pairs = CM.schema.normalizeMatchingPairs(p.pairs);
+    if (p.shuffleRight != null) next.shuffleRight = p.shuffleRight === true;
+    if (Object.prototype.hasOwnProperty.call(p, 'numericAnswer')) {
+      next.numericAnswer = p.numericAnswer == null || p.numericAnswer === '' ? null : toNumber(p.numericAnswer);
+    }
+    if (p.tolerance != null) {
+      const tolerance = toNumber(p.tolerance);
+      next.tolerance = tolerance != null && tolerance >= 0 ? tolerance : 0;
+    }
+    if (p.caseSensitive != null) next.caseSensitive = p.caseSensitive === true;
     if (p.acceptedAnswers != null) {
       const list = Array.isArray(p.acceptedAnswers) ? p.acceptedAnswers : String(p.acceptedAnswers).split(/\r?\n|\|/);
       next.acceptedAnswers = list.map((a) => U.safeText(a, 300)).filter(Boolean);
@@ -955,7 +1062,8 @@
     if (p.difficulty != null && CM.schema.DIFFICULTIES.indexOf(p.difficulty) >= 0) next.difficulty = p.difficulty;
     if (p.explanation != null) next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
 
-    const answerTouched = p.correct != null || p.acceptedAnswers != null;
+    const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
+      p.pairs != null || p.numericAnswer != null || p.tolerance != null;
     if (answerTouched) next.provenance = 'teacher_confirmed';
     next.edited = true;
     next.approved = false;

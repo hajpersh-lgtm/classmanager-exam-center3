@@ -666,6 +666,54 @@
     });
   }
 
+  function shuffleIds(ids) {
+    const list = ids.slice();
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = list[i];
+      list[i] = list[j];
+      list[j] = tmp;
+    }
+    return list;
+  }
+
+  /**
+   * Right-column order for a matching question. An attempt snapshot stores its
+   * own order so a resumed attempt shows exactly the same layout; a preview
+   * derives one from the question configuration.
+   */
+  function matchingRightOrder(question) {
+    const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
+    const ids = pairs.map((pair) => pair.id);
+    const stored = Array.isArray(question.rightOrder) ? question.rightOrder : null;
+    if (stored && stored.length === ids.length && ids.every((id) => stored.indexOf(id) >= 0)) return stored.slice();
+    return question.shuffleRight ? shuffleIds(ids) : ids;
+  }
+
+  function studentQuestion(q, index) {
+    const out = {
+      id: q.id,
+      order: index,
+      type: q.type,
+      text: q.text,
+      points: Number(q.points) || 0,
+      options: q.type === 'mcq' || q.type === 'multi'
+        ? (q.options || []).slice()
+        : q.type === 'tf' ? ['درست', 'نادرست'] : []
+    };
+    if (q.type === 'matching') {
+      const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
+      const byId = new Map(pairs.map((pair) => [pair.id, pair]));
+      out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
+      out.rightOptions = matchingRightOrder(q)
+        .map((id) => byId.get(id))
+        .filter(Boolean)
+        .map((pair) => ({ id: pair.id, text: pair.right }));
+      out.shuffleRight = q.shuffleRight === true;
+    }
+    return out;
+  }
+
   /** Student-safe projection: no answer keys, no explanations. */
   function toStudentExam(exam) {
     return {
@@ -677,14 +725,7 @@
       instructions: exam.instructions || '',
       duration: Number(exam.duration) || 0,
       totalScore: Number(exam.totalScore) || 0,
-      questions: (exam.questions || []).map((q, index) => ({
-        id: q.id,
-        order: index,
-        type: q.type,
-        text: q.text,
-        points: Number(q.points) || 0,
-        options: q.type === 'mcq' ? (q.options || []).slice() : q.type === 'tf' ? ['درست', 'نادرست'] : []
-      }))
+      questions: (exam.questions || []).map(studentQuestion)
     };
   }
 
@@ -948,11 +989,34 @@
       if (!Number.isInteger(n) || n < 0 || n >= (question.options || []).length) return '';
       return n;
     }
+    if (question.type === 'multi') {
+      const count = (question.options || []).length;
+      const list = Array.isArray(value) ? value : (value == null || value === '' ? [] : [value]);
+      const out = [];
+      list.forEach((item) => {
+        const n = Number(item);
+        if (Number.isInteger(n) && n >= 0 && n < count && out.indexOf(n) < 0) out.push(n);
+      });
+      return out.sort((a, b) => a - b);
+    }
+    if (question.type === 'matching') {
+      const pairs = Array.isArray(question.pairs) ? question.pairs : [];
+      const ids = new Set(pairs.map((pair) => pair.id));
+      const out = {};
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        Object.keys(value).forEach((leftId) => {
+          const rightId = value[leftId];
+          if (ids.has(leftId) && ids.has(rightId)) out[leftId] = rightId;
+        });
+      }
+      return out;
+    }
     if (question.type === 'tf') {
       if (value === true || value === 'true') return true;
       if (value === false || value === 'false') return false;
       return '';
     }
+    if (question.type === 'numeric') return U.safeText(value, 60);
     return U.safeText(value, S.LIMITS.maxAnswerText);
   }
 
@@ -1080,7 +1144,14 @@
           instructions: exam.instructions || '',
           duration: Number(exam.duration) || 0,
           totalScore: Number(exam.totalScore) || 0,
-          questions: U.deepClone(exam.questions || [])
+          questions: U.deepClone(exam.questions || []).map((question) => {
+            if (question.type !== 'matching') return question;
+            const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
+            const order = pairs.map((pair) => pair.id);
+            return Object.assign({}, question, {
+              rightOrder: question.shuffleRight ? shuffleIds(order) : order
+            });
+          })
         }
       };
       draft.attempts.push(attempt);
@@ -1205,6 +1276,50 @@
       .sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
   }
 
+  function displayAnswerText(question, given) {
+    if (!question) return given === '' || given == null ? '—' : String(given);
+    if (question.type === 'mcq') {
+      const index = Number(given);
+      return Number.isInteger(index) && question.options ? question.options[index] || '—' : '—';
+    }
+    if (question.type === 'multi') {
+      const list = Array.isArray(given) ? given : [];
+      const texts = list.map((index) => (question.options || [])[Number(index)]).filter(Boolean);
+      return texts.length ? texts.join('، ') : '—';
+    }
+    if (question.type === 'matching') {
+      const pairs = Array.isArray(question.pairs) ? question.pairs : [];
+      const byId = new Map(pairs.map((pair) => [pair.id, pair]));
+      const map = given && typeof given === 'object' ? given : {};
+      const lines = pairs
+        .filter((pair) => map[pair.id])
+        .map((pair) => pair.left + ' ← ' + ((byId.get(map[pair.id]) || {}).right || '—'));
+      return lines.length ? lines.join('؛ ') : '—';
+    }
+    if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    return given === '' || given == null ? '—' : String(given);
+  }
+
+  function displayCorrectAnswer(question) {
+    if (!question) return '';
+    if (question.type === 'mcq') return (question.options || [])[Number(question.correct)] || '—';
+    if (question.type === 'multi') {
+      return (question.correctIndexes || []).map((index) => (question.options || [])[index]).filter(Boolean).join(' / ') || '—';
+    }
+    if (question.type === 'matching') {
+      return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
+    }
+    if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+    if (question.type === 'numeric') {
+      const tolerance = Number(question.tolerance) || 0;
+      return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');
+    }
+    if (question.type === 'short' || question.type === 'fill') {
+      return (question.acceptedAnswers || []).join(' / ') || question.accepted || '—';
+    }
+    return '';
+  }
+
   function getStudentSubmissionDetail(submissionId, studentId) {
     CM.auth.requireStudent(studentId);
     const st = getState();
@@ -1228,23 +1343,15 @@
       submittedAt: submission.submittedAt,
       answers: submission.answers.map((a) => {
         const q = questions.find((x) => x.id === a.questionId);
-        const given = a.answer;
-        const answerText = q
-          ? q.type === 'mcq'
-            ? (q.options || [])[Number(given)] || '—'
-            : q.type === 'tf'
-              ? (given === true ? 'درست' : given === false ? 'نادرست' : '—')
-              : given === '' || given == null ? '—' : String(given)
-          : given === '' || given == null ? '—' : String(given);
         return {
           questionText: a.questionText,
           type: a.type,
-          answer: answerText,
+          answer: displayAnswerText(q, a.answer),
           points: a.points,
           earned: a.earned,
           isCorrect: a.isCorrect,
           feedback: a.feedback,
-          correctAnswer: q ? (q.type === 'mcq' ? (q.options || [])[q.correct] : q.type === 'tf' ? (q.correct ? 'درست' : 'نادرست') : (q.acceptedAnswers || []).join(' / ') || q.accepted || '') : '',
+          correctAnswer: displayCorrectAnswer(q),
           explanation: q ? q.explanation || '' : ''
         };
       })
@@ -1431,7 +1538,7 @@
         });
         const answered = answers.filter((a) => a.answer !== '' && a.answer != null);
         const correct = answers.filter((a) => a.isCorrect === true);
-        const manual = answers.filter((a) => a.type === 'essay');
+        const manual = answers.filter((a) => a.requiresManual || a.type === 'essay');
         const pending = manual.filter((a) => a.teacherScore == null);
         const earned = U.sum(answers, (a) => a.earned);
         return {
@@ -1699,6 +1806,8 @@
     previewExam,
     toStudentExam,
     toStudentSubmission,
+    displayAnswerText,
+    displayCorrectAnswer,
     listAssignments,
     assignmentStats,
     createAssignment,
