@@ -262,7 +262,12 @@
   }
 
   function answeredValue(value) {
-    return !(value === undefined || value === null || String(value).trim() === '');
+    if (value === undefined || value === null) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === 'object') {
+      return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
+    }
+    return String(value).trim() !== '';
   }
 
   function renderResultScreen(container, student, submission) {
@@ -488,10 +493,26 @@
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 
-      if (q.type === 'mcq' || q.type === 'tf') {
-        const opts = q.type === 'mcq' ? q.options || [] : ['درست', 'نادرست'];
+      if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
+        const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         const box = h('div', { class: 'runner-options' });
         opts.forEach((opt, i) => {
+          if (q.type === 'multi') {
+            const list = Array.isArray(answers[q.id]) ? answers[q.id] : [];
+            const selected = list.indexOf(i) >= 0;
+            const btn = optionButton(selected ? '☑' : '☐', selected, () => {
+              let next = Array.isArray(answers[q.id]) ? answers[q.id].slice() : [];
+              if (next.indexOf(i) >= 0) next = next.filter((item) => item !== i);
+              else next.push(i);
+              next.sort((a, b) => a - b);
+              answers[q.id] = next;
+              markDirty(q.id);
+              renderCurrent();
+            });
+            btn.appendChild(h('span', { text: opt }));
+            box.appendChild(btn);
+            return;
+          }
           const value = q.type === 'mcq' ? i : i === 0;
           const selected = q.type === 'mcq' ? answers[q.id] === i : answers[q.id] === value;
           const btn = optionButton(q.type === 'mcq' ? String.fromCharCode(65 + i) : (i === 0 ? '✓' : '✗'), selected, () => {
@@ -502,7 +523,48 @@
           btn.appendChild(h('span', { text: opt }));
           box.appendChild(btn);
         });
+        if (q.type === 'multi') {
+          questionHost.appendChild(h('div', { class: 'notice', text: 'یک یا چند گزینه را انتخاب کن. برای دریافت نمره باید مجموعه پاسخ‌های صحیح به‌طور کامل و بدون گزینه اضافه انتخاب شود.' }));
+        }
         questionHost.appendChild(box);
+      } else if (q.type === 'matching') {
+        const map = answers[q.id] && typeof answers[q.id] === 'object' && !Array.isArray(answers[q.id])
+          ? Object.assign({}, answers[q.id])
+          : {};
+        const rows = h('div', { class: 'match-rows' });
+        (q.pairs || []).forEach((pair, index) => {
+          const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
+            (q.rightOptions || []).map((item) => ({ value: item.id, label: item.text }))
+          );
+          const select = D.select(options, map[pair.id] || '', {});
+          select.setAttribute('aria-label', 'پاسخ مورد ' + U.faNum(index + 1));
+          select.addEventListener('change', () => {
+            if (select.value) map[pair.id] = select.value;
+            else delete map[pair.id];
+            answers[q.id] = Object.assign({}, map);
+            markDirty(q.id);
+          });
+          rows.appendChild(h('div', { class: 'match-row' },
+            h('div', { class: 'match-left', text: pair.left }),
+            select
+          ));
+        });
+        questionHost.appendChild(h('div', { class: 'notice', text: 'برای هر مورد در ستون اول، پاسخ درست را از ستون دوم انتخاب کن.' }));
+        questionHost.appendChild(rows);
+      } else if (q.type === 'numeric') {
+        const field = D.input({
+          class: 'runner-answer',
+          inputmode: 'decimal',
+          dir: 'ltr',
+          placeholder: 'پاسخ عددی…',
+          value: typeof answers[q.id] === 'string' ? answers[q.id] : ''
+        });
+        field.addEventListener('input', () => {
+          answers[q.id] = field.value;
+          markDirty(q.id);
+        });
+        questionHost.appendChild(h('div', { class: 'notice', text: 'پاسخ را فقط به‌صورت عدد بنویس؛ اعداد فارسی و جداکننده اعشاری هم پذیرفته می‌شوند.' }));
+        questionHost.appendChild(field);
       } else if (q.type === 'essay') {
         const area = D.textarea({
           class: 'runner-answer',

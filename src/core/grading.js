@@ -13,11 +13,48 @@
     if (typeof value === 'string') return value.trim().length > 0;
     if (typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value);
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === 'object') {
+      return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
+    }
     return false;
   }
 
   function normalizeSettings(settings) {
     return Object.assign({}, S.defaultGradingSettings(), settings || {});
+  }
+
+  /**
+   * Parses a numeric answer typed by a student: Persian/Arabic digits, the
+   * Persian decimal separator, spaces and thousands separators are normalized
+   * before comparison. Returns null when the text is not a plain number.
+   */
+  function parseNumericAnswer(value) {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (value == null) return null;
+    let text = U.toLatinDigits(String(value)).trim();
+    if (!text) return null;
+    text = text.replace(/[\s\u200c\u200d\u200e\u200f]/g, '').replace(/٬/g, '').replace(/٫/g, '.');
+    if (text.indexOf('.') < 0 && text.indexOf(',') >= 0) {
+      // "1,234" is a thousands-separated integer; "1,5" is a decimal comma.
+      if (/^\d{1,3}(,\d{3})+$/.test(text)) text = text.replace(/,/g, '');
+      else text = text.replace(/,/g, '.');
+    } else {
+      text = text.replace(/,/g, '');
+    }
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return null;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function normalizedIndexSet(input) {
+    const list = Array.isArray(input) ? input : [];
+    const set = new Set();
+    list.forEach((value) => {
+      const n = Number(value);
+      if (Number.isInteger(n) && n >= 0) set.add(n);
+    });
+    return set;
   }
 
   function acceptedList(question) {
@@ -47,9 +84,47 @@
       const ok = Number.isInteger(given) && given === correct;
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
     }
+    if (question.type === 'multi') {
+      // Default policy: all-or-nothing. Partial selections earn nothing.
+      const expected = normalizedIndexSet(question.correctIndexes);
+      const given = normalizedIndexSet(answer);
+      if (!expected.size) {
+        return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+      }
+      const ok = expected.size === given.size && Array.from(expected).every((index) => given.has(index));
+      return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
+    }
     if (question.type === 'tf') {
       const given = answer === true || answer === 'true';
       const ok = given === (question.correct === true);
+      return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
+    }
+    if (question.type === 'matching') {
+      const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
+      if (pairs.length < 2) {
+        return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+      }
+      const given = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
+      let correctPairs = 0;
+      pairs.forEach((pair) => {
+        if (given[pair.id] === pair.id) correctPairs += 1;
+      });
+      const earned = U.roundTo((points * correctPairs) / pairs.length, 2);
+      return {
+        auto: true,
+        isCorrect: correctPairs === pairs.length,
+        earned: Math.min(U.roundTo(points, 2), earned),
+        requiresManual: false
+      };
+    }
+    if (question.type === 'numeric') {
+      const expected = parseNumericAnswer(question.numericAnswer);
+      if (expected == null) {
+        return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+      }
+      const given = parseNumericAnswer(answer);
+      const tolerance = Math.max(0, Number(question.tolerance) || 0);
+      const ok = given != null && Math.abs(given - expected) <= tolerance + 1e-9;
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
     }
     if (question.type === 'short' || question.type === 'fill') {
@@ -58,8 +133,9 @@
         // No explicit matching rule: never guess a mark.
         return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
       }
-      const given = U.normalizeAnswer(answer, cfg);
-      const ok = accepted.some((candidate) => U.normalizeAnswer(candidate, cfg) === given);
+      const rule = question.caseSensitive === true ? Object.assign({}, cfg, { caseInsensitive: false }) : cfg;
+      const given = U.normalizeAnswer(answer, rule);
+      const ok = accepted.some((candidate) => U.normalizeAnswer(candidate, rule) === given);
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
     }
     return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
@@ -69,7 +145,9 @@
     return (questions || []).map((q, index) => {
       const raw = answersByQuestionId ? answersByQuestionId[q.id] : undefined;
       const result = gradeAnswer(q, raw, settings);
-      const answer = typeof raw === 'string' ? U.safeText(raw, S.LIMITS.maxAnswerText) : raw;
+      const answer = typeof raw === 'string'
+        ? U.safeText(raw, S.LIMITS.maxAnswerText)
+        : raw && typeof raw === 'object' ? U.deepClone(raw) : raw;
       return {
         questionId: q.id,
         questionText: q.text,
@@ -148,6 +226,7 @@
 
   CM.grading = {
     isAnswered,
+    parseNumericAnswer,
     gradeAnswer,
     gradeAttemptQuestions,
     summarizeAnswers,

@@ -24,7 +24,18 @@
 
   function answerKeyText(q) {
     if (q.type === 'mcq') return 'پاسخ صحیح: ' + ((q.options || [])[Number(q.correct)] || '—');
+    if (q.type === 'multi') {
+      const texts = (q.correctIndexes || []).map((index) => (q.options || [])[index]).filter(Boolean);
+      return 'پاسخ‌های صحیح: ' + (texts.join(' / ') || '—');
+    }
     if (q.type === 'tf') return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    if (q.type === 'matching') {
+      return 'جفت‌ها: ' + ((q.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—');
+    }
+    if (q.type === 'numeric') {
+      const tolerance = Number(q.tolerance) || 0;
+      return 'پاسخ صحیح: ' + U.faNum(q.numericAnswer) + (tolerance > 0 ? ' ± ' + U.faNum(tolerance) : '');
+    }
     if (q.type === 'short' || q.type === 'fill') return 'پاسخ‌های پذیرفته‌شده: ' + ((q.acceptedAnswers || []).join(' / ') || q.accepted || '—');
     return 'تصحیح دستی توسط معلم';
   }
@@ -43,7 +54,15 @@
       type: q ? q.type : 'mcq',
       options: q && q.options && q.options.length ? q.options.slice() : ['', '', '', ''],
       correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
+      correctIndexes: q && Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [],
       tfCorrect: q ? q.correct === true : true,
+      pairs: q && Array.isArray(q.pairs) && q.pairs.length
+        ? q.pairs.map((pair) => ({ id: pair.id || '', left: pair.left || '', right: pair.right || '' }))
+        : [{ id: '', left: '', right: '' }, { id: '', left: '', right: '' }],
+      shuffleRight: q ? q.shuffleRight === true : false,
+      numericAnswer: q && q.numericAnswer != null ? String(q.numericAnswer) : '',
+      tolerance: q && q.tolerance != null ? String(q.tolerance) : '0',
+      caseSensitive: q ? q.caseSensitive === true : false,
       accepted: q ? ((q.acceptedAnswers && q.acceptedAnswers.length ? q.acceptedAnswers : [q.accepted || '']).filter(Boolean).join('\n')) : ''
     };
     const text = D.textarea({ value: q ? q.text : '', rows: 3, placeholder: 'متن کامل سؤال…' });
@@ -62,25 +81,47 @@
 
     function renderTypeArea() {
       typeArea.textContent = '';
-      if (state.type === 'mcq') {
+      if (state.type === 'mcq' || state.type === 'multi') {
+        const multi = state.type === 'multi';
         const optionHost = h('div');
         state.options.forEach((value, index) => {
           const inputEl = D.input({ value: value, placeholder: 'گزینه ' + U.faNum(index + 1) });
           inputEl.addEventListener('input', () => {
             state.options[index] = inputEl.value;
-            renderCorrectSelect();
+            if (!multi) renderCorrectSelect();
           });
           const remove = D.iconButton('trash', 'حذف گزینه', () => {
             if (state.options.length <= 2) {
-              D.toast('هر سؤال چهارگزینه‌ای حداقل دو گزینه دارد.', 'error');
+              D.toast('هر سؤال گزینه‌ای حداقل دو گزینه دارد.', 'error');
               return;
             }
             state.options.splice(index, 1);
             if (state.correct >= state.options.length) state.correct = 0;
+            state.correctIndexes = state.correctIndexes
+              .filter((item) => item !== index)
+              .map((item) => (item > index ? item - 1 : item));
             renderTypeArea();
           }, 'danger');
           remove.disabled = state.options.length <= 2;
-          optionHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '7px' } }, inputEl, remove));
+          if (multi) {
+            const check = h('input', { type: 'checkbox', checked: state.correctIndexes.indexOf(index) >= 0 });
+            check.setAttribute('aria-label', 'گزینه صحیح ' + U.faNum(index + 1));
+            check.addEventListener('change', () => {
+              if (check.checked) {
+                if (state.correctIndexes.indexOf(index) < 0) state.correctIndexes.push(index);
+              } else {
+                state.correctIndexes = state.correctIndexes.filter((item) => item !== index);
+              }
+              state.correctIndexes.sort((a, b) => a - b);
+            });
+            optionHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '7px', flexWrap: 'wrap' } },
+              inputEl,
+              h('label', { class: 'inline tiny', style: { gap: '5px', minHeight: '44px' } }, check, h('span', { text: 'پاسخ صحیح' })),
+              remove
+            ));
+          } else {
+            optionHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '7px' } }, inputEl, remove));
+          }
         });
         const correctSelect = D.select([], '');
         function renderCorrectSelect() {
@@ -93,12 +134,14 @@
             correctSelect.appendChild(option);
           });
         }
-        renderCorrectSelect();
-        correctSelect.addEventListener('change', () => {
-          state.correct = Number(correctSelect.value);
-        });
+        if (!multi) {
+          renderCorrectSelect();
+          correctSelect.addEventListener('change', () => {
+            state.correct = Number(correctSelect.value);
+          });
+        }
         D.append(typeArea, [
-          h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'گزینه‌ها' }), optionHost,
+          h('div', { class: 'field' }, h('span', { class: 'field-label', text: multi ? 'گزینه‌ها و پاسخ‌های صحیح *' : 'گزینه‌ها' }), optionHost,
             D.button('افزودن گزینه', { variant: 'ghost', small: true, icon: 'plus', onclick: () => {
               if (state.options.length >= S.LIMITS.maxOptions) {
                 D.toast('حداکثر ' + U.faNum(S.LIMITS.maxOptions) + ' گزینه مجاز است.', 'error');
@@ -108,7 +151,9 @@
               renderTypeArea();
             } })
           ),
-          D.field('گزینه صحیح', correctSelect)
+          multi
+            ? D.notice('همه گزینه‌های صحیح را علامت بزنید. نمره‌دهی پیش‌فرض «همه یا هیچ» است: فقط تطابق کامل مجموعه پاسخ‌ها نمره می‌گیرد.', 'info')
+            : D.field('گزینه صحیح', correctSelect)
         ]);
       } else if (state.type === 'tf') {
         const tf = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
@@ -116,12 +161,95 @@
           state.tfCorrect = tf.value === 'true';
         });
         typeArea.appendChild(D.field('پاسخ صحیح', tf));
+      } else if (state.type === 'matching') {
+        const pairHost = h('div');
+        state.pairs.forEach((pair, index) => {
+          const left = D.input({ value: pair.left, placeholder: 'مورد ستون اول ' + U.faNum(index + 1) });
+          const right = D.input({ value: pair.right, placeholder: 'پاسخ ستون دوم ' + U.faNum(index + 1) });
+          left.addEventListener('input', () => {
+            pair.left = left.value;
+          });
+          right.addEventListener('input', () => {
+            pair.right = right.value;
+          });
+          const tools = h('div', { class: 'inline' },
+            D.iconButton('up', 'انتقال به بالا', () => {
+              if (index === 0) return;
+              const moved = state.pairs.splice(index, 1)[0];
+              state.pairs.splice(index - 1, 0, moved);
+              renderTypeArea();
+            }),
+            D.iconButton('down', 'انتقال به پایین', () => {
+              if (index === state.pairs.length - 1) return;
+              const moved = state.pairs.splice(index, 1)[0];
+              state.pairs.splice(index + 1, 0, moved);
+              renderTypeArea();
+            }),
+            D.iconButton('trash', 'حذف جفت', () => {
+              if (state.pairs.length <= 2) {
+                D.toast('سؤال تطبیق باید حداقل دو جفت داشته باشد.', 'error');
+                return;
+              }
+              state.pairs.splice(index, 1);
+              renderTypeArea();
+            }, 'danger')
+          );
+          pairHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '8px', alignItems: 'stretch', flexWrap: 'wrap' } },
+            h('span', { class: 'q-num', text: U.faNum(index + 1) }),
+            left,
+            right,
+            tools
+          ));
+        });
+        const shuffle = h('input', { type: 'checkbox', checked: state.shuffleRight });
+        shuffle.addEventListener('change', () => {
+          state.shuffleRight = shuffle.checked;
+        });
+        D.append(typeArea, [
+          h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'جفت‌های تطبیق *' }), pairHost,
+            D.button('افزودن جفت', { variant: 'ghost', small: true, icon: 'plus', onclick: () => {
+              if (state.pairs.length >= 12) {
+                D.toast('حداکثر ۱۲ جفت در هر سؤال مجاز است.', 'error');
+                return;
+              }
+              state.pairs.push({ id: '', left: '', right: '' });
+              renderTypeArea();
+            } })
+          ),
+          h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
+            h('span', { text: 'ترتیب ستون دوم هنگام نمایش برای دانش‌آموز تصادفی شود.' })
+          )
+        ]);
+      } else if (state.type === 'numeric') {
+        const expected = D.input({ value: state.numericAnswer, dir: 'ltr', inputmode: 'decimal', placeholder: 'مثلاً 3.14' });
+        expected.addEventListener('input', () => {
+          state.numericAnswer = expected.value;
+        });
+        const tolerance = D.input({ value: state.tolerance, dir: 'ltr', inputmode: 'decimal', placeholder: '۰' });
+        tolerance.addEventListener('input', () => {
+          state.tolerance = tolerance.value;
+        });
+        D.append(typeArea, [
+          h('div', { class: 'form-grid' },
+            D.field('پاسخ عددی صحیح *', expected, 'اعداد فارسی و عربی و جداکننده اعشاری «٫» نیز پذیرفته می‌شوند.'),
+            D.field('خطای مجاز', tolerance, 'اگر صفر باشد فقط مقدار دقیق پذیرفته می‌شود.')
+          )
+        ]);
       } else if (state.type === 'short' || state.type === 'fill') {
         const accepted = D.textarea({ value: state.accepted, rows: 3, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط (مثلاً: ۱۲ و 12)' });
         accepted.addEventListener('input', () => {
           state.accepted = accepted.value;
         });
-        typeArea.appendChild(D.field('پاسخ‌های پذیرفته‌شده *', accepted, 'برای تصحیح خودکار حداقل یک پاسخ لازم است. فاصله‌ها، ی/ك عربی و اعداد فارسی/عربی به‌صورت خودکار یکسان‌سازی می‌شوند.'));
+        const caseSensitive = h('input', { type: 'checkbox', checked: state.caseSensitive });
+        caseSensitive.addEventListener('change', () => {
+          state.caseSensitive = caseSensitive.checked;
+        });
+        D.append(typeArea, [
+          D.field('پاسخ‌های پذیرفته‌شده *', accepted, 'برای تصحیح خودکار حداقل یک پاسخ لازم است. فاصله‌ها، ی/ك عربی و اعداد فارسی/عربی به‌صورت خودکار یکسان‌سازی می‌شوند.'),
+          h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, caseSensitive,
+            h('span', { text: 'مقایسه به بزرگی و کوچکی حروف انگلیسی حساس باشد.' })
+          )
+        ]);
       } else {
         typeArea.appendChild(D.notice('این سؤال پس از ارسال، توسط معلم و با نمره‌دهی دستی تصحیح می‌شود.', 'info'));
       }
@@ -156,6 +284,12 @@
               mediaUrl: mediaUrl.value,
               options: state.options,
               correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
+              correctIndexes: state.correctIndexes,
+              pairs: state.pairs,
+              shuffleRight: state.shuffleRight,
+              numericAnswer: state.numericAnswer,
+              tolerance: state.tolerance,
+              caseSensitive: state.caseSensitive,
               acceptedAnswers: state.accepted.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
             };
             const draft = S.normalizeQuestionDraft(input);
@@ -222,16 +356,36 @@
       }
       const assets = D.assetGallery(q.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
       if (assets) block.appendChild(assets);
-      if (q.type === 'mcq' || q.type === 'tf') {
-        const opts = q.type === 'mcq' ? q.options || [] : ['درست', 'نادرست'];
+      if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
+        const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         opts.forEach((opt, i) => {
           block.appendChild(h('div', { class: 'option-preview' },
-            h('span', { class: 'letter', text: q.type === 'mcq' ? String.fromCharCode(65 + i) : (i === 0 ? '✓' : '✗') }),
+            h('span', { class: 'letter', text: q.type === 'tf' ? (i === 0 ? '✓' : '✗') : q.type === 'multi' ? '☐' : String.fromCharCode(65 + i) }),
             h('span', { text: opt })
           ));
         });
+      } else if (q.type === 'matching') {
+        const rightOptions = (q.pairs || []).map((pair) => pair.right);
+        if (q.shuffleRight) {
+          for (let i = rightOptions.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = rightOptions[i];
+            rightOptions[i] = rightOptions[j];
+            rightOptions[j] = tmp;
+          }
+        }
+        block.appendChild(h('div', { class: 'small muted', style: { marginBottom: '6px' }, text: 'ستون اول' }));
+        (q.pairs || []).forEach((pair) => {
+          block.appendChild(h('div', { class: 'option-preview' }, h('span', { class: 'letter', text: '؟' }), h('span', { text: pair.left })));
+        });
+        block.appendChild(h('div', { class: 'small muted', style: { margin: '8px 0 6px' }, text: 'گزینه‌های ستون دوم' }));
+        rightOptions.forEach((text) => {
+          block.appendChild(h('div', { class: 'option-preview' }, h('span', { class: 'letter', text: '↔' }), h('span', { text: text })));
+        });
       } else if (q.type === 'essay') {
         block.appendChild(h('div', { class: 'option-preview', style: { color: '#8b98ae' } }, 'پاسخ تشریحی — تصحیح توسط معلم'));
+      } else if (q.type === 'numeric') {
+        block.appendChild(h('div', { class: 'option-preview', style: { color: '#8b98ae' } }, 'کادر پاسخ عددی'));
       } else {
         block.appendChild(h('div', { class: 'option-preview', style: { color: '#8b98ae' } }, 'کادر پاسخ کوتاه'));
       }
@@ -599,11 +753,13 @@
 
       function renderSummary() {
         const total = U.roundTo(U.sum(draft.questions, (q) => Number(q.points) || 0), 2);
+        const manualCount = draft.questions.filter((q) => (S.QUESTION_TYPES[q.type] || {}).auto === false).length;
         summaryHost.textContent = '';
         summaryHost.appendChild(h('div', { class: 'summary-box' },
           h('div', { class: 'summary-metrics' },
             h('div', null, h('small', { text: 'تعداد سؤال' }), h('b', { text: U.faNum(draft.questions.length) })),
             h('div', null, h('small', { text: 'مجموع بارم' }), h('b', { text: U.faNum(total) })),
+            h('div', null, h('small', { text: 'تصحیح دستی' }), h('b', { text: U.faNum(manualCount) })),
             h('div', null, h('small', { text: 'زمان' }), h('b', { text: draft.duration ? U.faNum(draft.duration) + ' دقیقه' : 'آزاد' }))
           ),
           h('div', { class: 'small muted', style: { textAlign: 'center' }, text: draft.questions.length ? 'نمره کل با مجموع بارم‌ها هم‌خوان است.' : 'برای انتشار، حداقل یک سؤال لازم است.' })

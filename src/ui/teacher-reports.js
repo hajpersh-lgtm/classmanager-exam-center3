@@ -10,13 +10,7 @@
   const h = D.h;
 
   function answerDisplay(question, answer) {
-    if (!question) return answer === '' || answer == null ? '—' : String(answer);
-    if (question.type === 'mcq') {
-      const idx = Number(answer);
-      return Number.isInteger(idx) && question.options ? question.options[idx] || '—' : '—';
-    }
-    if (question.type === 'tf') return answer === true ? 'درست' : answer === false ? 'نادرست' : '—';
-    return answer === '' || answer == null ? '—' : String(answer);
+    return CM.Service.displayAnswerText(question, answer);
   }
 
   function openGrading(submissionId, onDone) {
@@ -31,7 +25,38 @@
     const errorHost = h('div');
     const inputs = [];
     const questionHost = h('div');
+    const summaryHost = h('div');
     const feedback = D.textarea({ value: submission.feedback || '', rows: 3, placeholder: 'بازخورد کلی برای دانش‌آموز…' });
+
+    function manualTotals() {
+      let earned = 0;
+      let pending = 0;
+      inputs.forEach((item) => {
+        const raw = item.input.value.trim();
+        if (raw === '') {
+          if (item.answer.teacherScore == null) pending += 1;
+          return;
+        }
+        const value = Number(raw);
+        if (Number.isFinite(value)) earned += value;
+      });
+      return { earned: earned, pending: pending };
+    }
+
+    function renderSummary() {
+      const manual = manualTotals();
+      const auto = U.sum(submission.answers.filter((a) => !a.requiresManual), (a) => Number(a.earned) || 0);
+      const total = U.sum(submission.answers, (a) => Number(a.points) || 0);
+      const earned = U.roundTo(auto + manual.earned, 2);
+      summaryHost.textContent = '';
+      summaryHost.appendChild(h('div', { class: 'summary-box' },
+        h('div', { class: 'summary-metrics' },
+          h('div', null, h('small', { text: 'نمره فعلی' }), h('b', { text: U.faNum(earned) + ' از ' + U.faNum(total) })),
+          h('div', null, h('small', { text: 'سؤال بدون نمره' }), h('b', { text: U.faNum(manual.pending) })),
+          h('div', null, h('small', { text: 'باقی‌مانده' }), h('b', { text: U.faNum(U.roundTo(total - earned, 2)) }))
+        )
+      ));
+    }
 
     submission.answers.forEach((answer, index) => {
       const question = questions.find((q) => q.id === answer.questionId) || null;
@@ -40,15 +65,12 @@
         h('div', { class: 'grade-answer' }, h('span', { class: 'small muted', text: 'پاسخ دانش‌آموز: ' }), answerDisplay(question, answer.answer))
       );
       if (question) {
-        const key = question.type === 'mcq'
-          ? (question.options || [])[Number(question.correct)] || '—'
-          : question.type === 'tf'
-            ? (question.correct ? 'درست' : 'نادرست')
-            : (question.acceptedAnswers || []).join(' / ') || question.accepted || '';
+        const key = CM.Service.displayCorrectAnswer(question);
         if (key) card.appendChild(h('div', { class: 'answer-key', text: 'پاسخ صحیح: ' + key }));
       }
       const controls = h('div', { class: 'grade-controls' });
       if (answer.type === 'essay' || answer.requiresManual) {
+        if (answer.teacherScore == null) controls.appendChild(D.badge('در انتظار نمره دستی', 'orange'));
         const scoreInput = D.input({
           type: 'number',
           min: '0',
@@ -59,7 +81,8 @@
           placeholder: '۰ تا ' + U.faNum(answer.points)
         });
         scoreInput.setAttribute('aria-label', 'نمره سؤال ' + U.faNum(index + 1));
-        inputs.push({ index: index, input: scoreInput, max: Number(answer.points) });
+        scoreInput.addEventListener('input', renderSummary);
+        inputs.push({ index: index, input: scoreInput, max: Number(answer.points), answer: answer });
         controls.appendChild(D.field('نمره سؤال', scoreInput, 'بین صفر و ' + U.faNum(answer.points)));
       } else {
         const tone = answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray';
@@ -130,10 +153,12 @@
     });
     D.append(m.body, [
       errorHost,
-      D.notice('نمره خودکار سؤال‌های بسته محاسبه شده است. فقط سؤال‌های تشریحی نیازمند نمره دستی هستند. تا وقتی همه نمره‌های دستی ثبت نشوند، پاسخ‌برگ «در انتظار تصحیح» می‌ماند.', 'info'),
+      D.notice('نمره خودکار سؤال‌های بسته محاسبه شده است. سؤال‌های تشریحی (و هر سؤالی که پاسخ خودکار ندارد) نیازمند نمره دستی هستند. ذخیره پیشرفت هرگز پاسخ‌برگ را نهایی نمی‌کند؛ تا وقتی همه نمره‌های دستی ثبت نشوند، پاسخ‌برگ «در انتظار تصحیح» می‌ماند.', 'info'),
+      summaryHost,
       questionHost,
       D.field('بازخورد معلم', feedback)
     ]);
+    renderSummary();
   }
 
   CM.views.reports = {

@@ -290,6 +290,12 @@
       explanation: draft.explanation || '',
       options: draft.options || [],
       correct: draft.correct,
+      correctIndexes: draft.correctIndexes || [],
+      pairs: draft.pairs || [],
+      shuffleRight: draft.shuffleRight === true,
+      numericAnswer: draft.numericAnswer,
+      tolerance: draft.tolerance || 0,
+      caseSensitive: draft.caseSensitive === true,
       acceptedAnswers: draft.acceptedAnswers || [],
       tags: ['CMQ'],
       assets: (draft.assets || []).map((asset) => ({
