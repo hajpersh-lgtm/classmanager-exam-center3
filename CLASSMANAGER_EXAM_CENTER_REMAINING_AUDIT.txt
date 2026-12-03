@@ -90,7 +90,7 @@ Production build
 - `node build.mjs` → dist/ClassManager_Exam_Center_v1.1.0.html (633 KB, 23
   modules, font embedded as a data URI).
 - `node tools/package-release.mjs` → dist/classmanager-exam-center-1.1.0.zip,
-  62 entries, exactly one standalone HTML plus index.html, no 0.7.0 file,
+  63 entries, exactly one standalone HTML plus index.html, no 0.7.0 file,
   archive integrity OK.
 - Version stays 1.1.0 in package.json, src/core/schema.js and the output name.
 
@@ -108,10 +108,13 @@ Browser verification (preview, local data only)
 
 Git
 ---
-- Branch: remove-old-binary (no branch switch, no rebase, no force push)
-- Code + tests commit: recorded in the delivery message (the commit before this
-  report). This report is added in the following commit on the same branch.
-- Push status: pushed to origin/remove-old-binary.
+- Branch: remove-old-binary
+- Commit containing all fixes, the new tests, the rebuilt dist artifacts and
+  this report: 465c6903592c18fd9b322ca55143f692d507b7fc
+- Push status: pushed to origin/remove-old-binary (working tree clean there).
+- This Git section was corrected in the immediate follow-up commit after the
+  SHA above was known; that follow-up touches this report only, so the final
+  HEAD SHA is reported in the delivery message.
 
 Remaining known limitations (unchanged by this cycle)
 -----------------------------------------------------
