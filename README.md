@@ -1,4 +1,4 @@
-# ClassManager Exam Center — v1.2.0
+# ClassManager Exam Center — v1.3.0
 
 A complete, standalone Persian (RTL) examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
@@ -17,7 +17,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/ClassManager_Exam_Center_v1.2.0.html` in a modern browser. Everything is
+Open `dist/ClassManager_Exam_Center_v1.3.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -75,7 +75,7 @@ node --test tests/*.test.js    # Node 22+, no dependencies
 - Students: stable internal ID + school code, first/last name, multiple class membership,
   active/inactive status, search, class filter, CSV import/export, per-student exam history,
   optional PBKDF2-hashed PIN.
-- Question bank: all five question types, subject/grade/chapter/topic/skill/difficulty/tags,
+- Question bank: all eight question types, subject/grade/chapter/topic/skill/difficulty/tags,
   filters for every dimension, duplicate detection, and immutable snapshots when added to exams.
 - CMQ import: ZIP package validation (manifest, schema version, every question and asset,
   duplicate ids, archive hardening), confidence/provenance review states, per-question editing,
@@ -107,8 +107,10 @@ node --test tests/*.test.js    # Node 22+, no dependencies
 
 ### Grading
 
-- Automatic grading for multiple choice, true/false, short answer and fill-in-the-blank
-  with explicit accepted answers only (never guessed).
+- Automatic grading for single choice, multiple select (exact set, all-or-nothing),
+  true/false, fill-in-the-blank and short answer with explicit accepted answers only
+  (never guessed), matching with proportional credit per correct pair, and numeric
+  answers within an absolute tolerance.
 - Optional normalization: whitespace, Persian/Arabic characters, digits, punctuation,
   diacritics and Latin case.
 - Manual essay grading with atomic validation (0..question score), partial-progress saving,

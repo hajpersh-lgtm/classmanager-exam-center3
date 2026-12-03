@@ -1,0 +1,153 @@
+ClassManager Exam Center 1.3.0 — All Question Types Release Report
+
+1. Git
+------
+Branch: question-types-workflow
+Release commit: 6e1c23c71d1215b7e66968e22399207320ed2084
+Parent: 9180950 (merge of PR #4 from remove-old-binary — contains 1.2.0 Jalali calendar
+and the 1.1.0 integrity fixes)
+This report, the 1.3.0 CHANGELOG entry and the README version headers are added in the
+commit immediately after the release commit.
+
+2. Previous releases preserved
+------------------------------
+1.1.0 integrity fixes and 1.2.0 Jalali calendar are unchanged. tests/integrity.test.js
+and tests/jalali.test.js pass in the same run as the new tests; no test was removed,
+weakened or skipped. Data schema stays 1.1.0 — the new answer fields are additive, so
+existing documents, 1.1.0/1.2.0 backups and v0.7.0 imports still load.
+
+3. The eight question types
+---------------------------
+key        label                        stored answer                        grading
+---------  ---------------------------  -----------------------------------  ---------------------------
+mcq        تک‌گزینه‌ای                  option index                         exact index
+multi      چندگزینه‌ای (چند پاسخ)        correctIndexes[] (sorted, unique)    exact set, all-or-nothing
+tf         درست / نادرست                 boolean                              exact boolean
+essay      تشریحی                       free text                            manual only, never auto
+fill       جای خالی                     acceptedAnswers[]                    normalized accepted list
+matching   تطبیق / جفت‌سازی              map: left pair id -> right pair id   proportional per pair
+numeric    پاسخ عددی                     numericAnswer + tolerance            absolute tolerance
+short      پاسخ کوتاه                    acceptedAnswers[]                    normalized accepted list
+
+mcq was labelled «چهارگزینه‌ای» before 1.3.0; it is now «تک‌گزینه‌ای» so it is not
+confused with multiple select. short, fill and essay already existed; 1.3.0 added
+multi, matching and numeric and completed the lifecycle for all eight.
+
+4. Lifecycle coverage
+---------------------
+Creation and editing — every type has its own editor in the question bank and the exam
+builder: options plus answer checkboxes for mcq/multi, a true/false toggle, a
+left/right pair editor with optional right-column shuffle for matching, a numeric
+answer plus tolerance for numeric, an accepted-answers list plus case sensitivity for
+fill/short, and a plain text area for essay. schema.normalizeQuestion and
+schema.validateQuestion reject incomplete new-type questions (no correct indexes, no
+pairs, no numeric answer, fewer than two options) with Persian messages.
+
+Exam creation and publishing — questions are stored as immutable snapshots on the exam,
+so later bank edits cannot change a published exam. Publishing still validates question
+count, per-question scores and total score.
+
+Student runner — mcq renders single-select buttons, multi checkboxes, tf two buttons,
+matching a right-column select per left item, numeric a decimal input, fill/short a
+single-line input and essay a text area. A matching attempt snapshot stores its
+right-column order (matchingRightOrder), so leaving and resuming an attempt keeps the
+same order instead of reshuffling.
+
+Answer saving and submission — answer values are sanitized per type before storage:
+arrays are de-duplicated and bounded for multi, pair ids are validated against the
+question for matching, numeric text is length-bounded. Autosave, resume, confirmation,
+timeout submission and duplicate-submission protection are unchanged.
+
+Grading and scores — gradeAnswer handles every type; unanswered answers earn zero
+without becoming manual work. Essay (and any type whose answer key is missing) is
+marked requiresManual instead of guessing. Manual essay grading keeps atomic 0..points
+validation, partial-progress saving, finalize guard and reopening; the summary now
+shows live earned / pending / remaining totals. Earned totals never exceed the exam
+maximum.
+
+Results and reports — result rows and CSV export render the real answer per type
+(selected options, matched pairs, numeric value with the accepted tolerance, accepted
+answers for fill/short) and keep answer keys and explanations hidden until the teacher
+releases the result.
+
+CMQ import — all eight interchange types map in both directions:
+single_choice→mcq, multiple_select→multi, true_false→tf, essay→essay, fill_blank→fill,
+matching→matching, numeric→numeric, short_answer→short. Import validation, the review
+workspace editors and approval into the bank cover the new fields.
+
+Backup and restore — export, validation and restore preserve correctIndexes, pairs,
+shuffleRight, numericAnswer, tolerance, caseSensitive and matching answer maps. A
+restored backup never finalizes a grading draft that was still pending.
+
+5. Grading rules (as implemented in src/core/grading.js)
+--------------------------------------------------------
+- multi: the selected set must equal the key exactly; order does not matter; partial
+  selections earn 0.
+- matching: points × correctPairs / totalPairs, rounded to 2 decimals and capped at the
+  question score; fewer than two pairs falls back to manual grading.
+- numeric: the student's text is normalized (Persian/Arabic digits, ٫ decimal,
+  ٬/space thousands separators, decimal comma) and compared with
+  |given - expected| <= tolerance + 1e-9.
+- fill/short: compared after normalization (whitespace, Persian/Arabic characters,
+  digits, punctuation, diacritics, Latin case) against every accepted answer;
+  caseSensitive disables case folding; an empty accepted list is graded manually.
+- essay: never auto-awarded, even with a full answer.
+
+6. Files changed in the release commit
+--------------------------------------
+Added: tests/question-types.test.js
+Changed: src/core/schema.js, src/core/grading.js, src/core/service.js, src/core/cmq.js,
+src/core/import-service.js, src/core/backup.js, src/ui/student.js,
+src/ui/teacher-exams.js, src/ui/teacher-import.js, src/ui/teacher-reports.js,
+src/styles/app.css, tests/cmq.test.js, package.json (1.3.0), and the rebuilt
+dist artifacts.
+
+7. Tests and build
+------------------
+node --test tests/*.test.js -> 140 tests, 140 pass, 0 fail, 0 skipped.
+tests/question-types.test.js adds 13 tests: multiple-select all-or-nothing and
+order-independent grading; matching proportional credit that never exceeds the maximum;
+numeric Persian digits, decimal separators and tolerance; fill/short accepted answers,
+normalization and case sensitivity; essay never auto-awarded; all eight types render into
+the student snapshot without answer keys; answers persist, resume and grade across all
+types; manual essay grading finalizes exactly once and totals stay within the maximum;
+answer keys stay hidden until release; published snapshots and historical reports ignore
+later bank edits; exam validation rejects incomplete new-type questions; backup/restore
+preserves the new answer structures; restoring a backup never finalizes a grading draft.
+
+node build.mjs -> dist/ClassManager_Exam_Center_v1.3.0.html (700 KB, 25 modules)
+node tools/package-release.mjs -> dist/classmanager-exam-center-1.3.0.zip
+
+8. Browser verification (live app, Chromium)
+--------------------------------------------
+- The app boots and the sidebar reports "Exam Center · v1.3.0".
+- Question bank: the type filter lists all eight types (تک‌گزینه‌ای، چندگزینه‌ای
+  (چند پاسخ)، درست / نادرست، تشریحی، جای خالی، تطبیق / جفت‌سازی، پاسخ عددی، پاسخ کوتاه).
+- New-question dialog: the type select lists the same eight types, and the editor
+  switches to the matching fields (options for mcq/multi, pairs, numeric answer and
+  tolerance, accepted answers).
+- No console errors. No records were created for the check (only the dialog was opened).
+
+Grading, the student runner and reports for the new types are covered by the automated
+tests above; they were not re-driven end to end in the browser in this release.
+
+9. Release artifacts
+--------------------
+dist/ClassManager_Exam_Center_v1.3.0.html — standalone, 25 modules, styles and the
+Vazirmatn font inlined.
+dist/classmanager-exam-center-1.3.0.zip — 69 files: source, docs, tests, this report and
+exactly one executable (ClassManager_Exam_Center_v1.3.0.html); index.html is the modular
+entry. No 1.1.0 or 1.2.0 executables remain in the repository or the ZIP.
+
+10. Remaining limitations
+-------------------------
+- Multiple select is all-or-nothing; there is no partial-credit setting.
+- Matching gives every pair equal weight and needs at least two pairs; per-pair weights
+  are not configurable.
+- Numeric tolerance is absolute, not relative; units, ranges and significant digits are
+  not interpreted.
+- Fill/short matching needs explicit accepted answers (no fuzzy or AI matching), and an
+  empty accepted list sends the question to manual grading.
+- Essay grading remains manual only.
+- Client-side storage, grading and authorization limits documented in 1.1.0 are
+  unchanged.
