@@ -83,6 +83,9 @@
   }
 
   function availabilityBadge(item) {
+    // An admitted attempt keeps running after the admission deadline; the card
+    // must offer resume instead of looking closed.
+    if (item.attempt) return D.badge('در حال اجرا', 'green');
     if (item.availability === 'upcoming') return D.badge('به‌زودی', 'violet');
     if (item.availability === 'expired') return D.badge('پایان یافته', 'gray');
     return D.badge('آماده شرکت', 'green');
@@ -157,7 +160,8 @@
     }));
     const wrap = h('div', { class: 'student-wrap' });
 
-    const openCount = assignments.filter((a) => a.availability === 'available').length;
+    // An admitted attempt counts as open even after the admission deadline.
+    const openCount = assignments.filter((a) => a.availability === 'available' || a.attempt).length;
     wrap.appendChild(h('div', { class: 'student-hero' },
       h('h2', { text: 'سلام ' + student.fullName + '!' }),
       h('p', { text: 'امروز ' + (openCount ? U.faNum(openCount) + ' آزمون آماده شرکت داری.' : 'آزمون فعالی نداری؛ می‌توانی نتیجه‌های قبلی‌ات را ببینی.') }),
@@ -178,7 +182,7 @@
         const assignment = item.assignment;
         const exam = item.exam;
         const card = h('div', {
-          class: 'assignment-card' + (assignment.type === 'practice' ? ' is-practice' : '') + (item.availability === 'expired' ? ' is-expired' : '')
+          class: 'assignment-card' + (assignment.type === 'practice' ? ' is-practice' : '') + (item.availability === 'expired' && !item.attempt ? ' is-expired' : '')
         },
           h('div', { class: 'inline' },
             D.badge(assignment.type === 'practice' ? 'تمرینی' : 'نمره‌دار', assignment.type === 'practice' ? 'gray' : 'violet'),
@@ -200,12 +204,14 @@
           assignment.instructions ? h('div', { class: 'assignment-note', text: assignment.instructions }) : null
         );
         const actions = h('div', { class: 'card-actions' });
-        if (item.availability === 'upcoming') {
+        if (item.attempt) {
+          // An already admitted attempt always resumes with its stored deadline,
+          // even after the admission deadline has passed.
+          actions.appendChild(D.button('ادامه آزمون', { small: true, icon: 'play', onclick: () => CM.shell.navigate('student/run/' + item.attempt.id) }));
+        } else if (item.availability === 'upcoming') {
           actions.appendChild(D.button('شروع از ' + U.formatDateTime(assignment.startsAt), { variant: 'ghost', small: true, disabled: true, icon: 'clock' }));
         } else if (item.availability === 'expired') {
           actions.appendChild(D.button('مهلت پایان یافته', { variant: 'ghost', small: true, disabled: true }));
-        } else if (item.attempt) {
-          actions.appendChild(D.button('ادامه آزمون', { small: true, icon: 'play', onclick: () => CM.shell.navigate('student/run/' + item.attempt.id) }));
         } else if (item.submission && assignment.type === 'graded') {
           actions.appendChild(D.button('ثبت شده', { variant: 'ghost', small: true, disabled: true, icon: 'check' }));
         } else {

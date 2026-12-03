@@ -1499,7 +1499,7 @@ input.runner-answer { min-height: 48px; }
   const U = CM.util;
 
   const APP_NAME = 'ClassManager Exam Center';
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const SCHEMA_VERSION = '1.1.0';
   const STORAGE_KEY = 'cmec_state_v1';
   const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';
@@ -5851,6 +5851,17 @@ input.runner-answer { min-height: 48px; }
     CM.auth.setStudent(null);
   }
 
+  /**
+   * Monotonic clock for an attempt. The device clock can be moved backwards to
+   * gain time, so the effective time never falls before the last moment this
+   * attempt was seen (or its start). A forward jump is honoured — it can only
+   * shorten an attempt, never extend it.
+   */
+  function effectiveNow(attempt, now) {
+    const last = attempt && (U.parseDate(attempt.lastSeenAt) || U.parseDate(attempt.startedAt));
+    return last && last.getTime() > now.getTime() ? last : now;
+  }
+
   function availabilityOf(assignment, exam, now) {
     if (!assignment || assignment.deleted || !assignment.active) return 'inactive';
     if (!exam || exam.status !== 'published' || !Array.isArray(exam.questions) || !exam.questions.length) {
@@ -6024,8 +6035,9 @@ input.runner-answer { min-height: 48px; }
       );
       const inProgress = attempts.find((a) => a.status === 'in_progress');
       if (inProgress) {
-        if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= now) {
-          const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: now });
+        const inProgressNow = effectiveNow(inProgress, now);
+        if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= inProgressNow) {
+          const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: inProgressNow });
           if (closed.submission) return { expired: true, submission: toStudentSubmission(draft, closed.submission) };
           if (assignment.type === 'graded') U.fail('EXPIRED', 'زمان این آزمون به پایان رسیده است.');
         } else {
@@ -6039,9 +6051,12 @@ input.runner-answer { min-height: 48px; }
         U.fail('ALREADY_SUBMITTED', 'شما قبلاً در این آزمون شرکت کرده‌اید و امکان شرکت دوباره وجود ندارد.');
       }
       const duration = Number(exam.duration) || 0;
-      let expiresAt = duration > 0 ? new Date(now.getTime() + duration * 60000) : null;
+      // The assignment deadline controls admission only. Once a student is
+      // admitted, the attempt keeps the full configured duration even when the
+      // deadline passes mid-attempt; an exam without a duration is bounded by
+      // the deadline itself.
       const due = U.parseDate(assignment.dueAt);
-      if (due && (!expiresAt || due.getTime() < expiresAt.getTime())) expiresAt = due;
+      const expiresAt = duration > 0 ? new Date(now.getTime() + duration * 60000) : due;
       if (expiresAt && expiresAt.getTime() <= now.getTime()) {
         U.fail('EXPIRED', 'زمان کافی برای شروع آزمون باقی نمانده است.');
       }
@@ -6054,6 +6069,7 @@ input.runner-answer { min-height: 48px; }
         studentId: studentId,
         startedAt: now.toISOString(),
         expiresAt: expiresAt ? expiresAt.toISOString() : null,
+        lastSeenAt: now.toISOString(),
         durationMinutes: duration,
         status: 'in_progress',
         answers: {},
@@ -6085,14 +6101,15 @@ input.runner-answer { min-height: 48px; }
     }, { reason: 'attempt-started' });
   }
 
-  function getAttempt(attemptId, studentId) {
+  function getAttempt(attemptId, studentId, nowValue) {
     CM.auth.requireStudent(studentId);
     const st = getState();
     const attempt = findIn(st, 'attempts', attemptId);
     if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
     if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
+    const now = effectiveNow(attempt, nowValue ? new Date(nowValue) : new Date());
     const remaining = attempt.expiresAt
-      ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
+      ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - now.getTime()) / 1000))
       : null;
     const submission = attempt.submissionId
       ? inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null
@@ -6111,7 +6128,7 @@ input.runner-answer { min-height: 48px; }
       if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
       if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-      const now = nowValue ? new Date(nowValue) : new Date();
+      const now = effectiveNow(attempt, nowValue ? new Date(nowValue) : new Date());
       if (attempt.status !== 'in_progress') {
         U.fail('ATTEMPT_CLOSED', 'این آزمون قبلاً ارسال شده و قابل ویرایش نیست.');
       }
@@ -6128,6 +6145,7 @@ input.runner-answer { min-height: 48px; }
       attempt.answers = attempt.answers || {};
       attempt.answers[questionId] = sanitizeAnswerValue(question, value);
       attempt.lastSavedAt = now.toISOString();
+      attempt.lastSeenAt = now.toISOString();
       return { savedAt: attempt.lastSavedAt, value: attempt.answers[questionId] };
     }, { reason: 'answer-saved' });
   }
@@ -6146,7 +6164,7 @@ input.runner-answer { min-height: 48px; }
       }
       if (attempt.status === 'expired') U.fail('ATTEMPT_CLOSED', 'این آزمون بسته شده است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-      const now = new Date();
+      const now = effectiveNow(attempt, new Date());
       const auto = !!opts.auto || (attempt.expiresAt && new Date(attempt.expiresAt) <= now);
       const result = finalizeAttempt(draft, attempt, assignment, { auto: !!auto, now: now });
       if (result.blocked) return { blocked: true, submission: null };
@@ -6159,7 +6177,8 @@ input.runner-answer { min-height: 48px; }
     const now = nowValue ? new Date(nowValue) : new Date();
     const st = getState();
     const expired = inWorkspace(st, 'attempts').filter(
-      (a) => a.studentId === studentId && a.status === 'in_progress' && a.expiresAt && new Date(a.expiresAt) <= now
+      (a) => a.studentId === studentId && a.status === 'in_progress' && a.expiresAt &&
+        new Date(a.expiresAt) <= effectiveNow(a, now)
     );
     if (!expired.length) return { closed: 0 };
     return store().update((draft) => {
@@ -6167,9 +6186,10 @@ input.runner-answer { min-height: 48px; }
       draft.attempts
         .filter((a) => a.studentId === studentId && a.status === 'in_progress')
         .forEach((attempt) => {
-          if (!attempt.expiresAt || new Date(attempt.expiresAt) > now) return;
+          const attemptNow = effectiveNow(attempt, now);
+          if (!attempt.expiresAt || new Date(attempt.expiresAt) > attemptNow) return;
           const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-          finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
+          finalizeAttempt(draft, attempt, assignment, { auto: true, now: attemptNow });
           closed += 1;
         });
       return { closed: closed };
@@ -11998,6 +12018,9 @@ input.runner-answer { min-height: 48px; }
   }
 
   function availabilityBadge(item) {
+    // An admitted attempt keeps running after the admission deadline; the card
+    // must offer resume instead of looking closed.
+    if (item.attempt) return D.badge('در حال اجرا', 'green');
     if (item.availability === 'upcoming') return D.badge('به‌زودی', 'violet');
     if (item.availability === 'expired') return D.badge('پایان یافته', 'gray');
     return D.badge('آماده شرکت', 'green');
@@ -12072,7 +12095,8 @@ input.runner-answer { min-height: 48px; }
     }));
     const wrap = h('div', { class: 'student-wrap' });
 
-    const openCount = assignments.filter((a) => a.availability === 'available').length;
+    // An admitted attempt counts as open even after the admission deadline.
+    const openCount = assignments.filter((a) => a.availability === 'available' || a.attempt).length;
     wrap.appendChild(h('div', { class: 'student-hero' },
       h('h2', { text: 'سلام ' + student.fullName + '!' }),
       h('p', { text: 'امروز ' + (openCount ? U.faNum(openCount) + ' آزمون آماده شرکت داری.' : 'آزمون فعالی نداری؛ می‌توانی نتیجه‌های قبلی‌ات را ببینی.') }),
@@ -12093,7 +12117,7 @@ input.runner-answer { min-height: 48px; }
         const assignment = item.assignment;
         const exam = item.exam;
         const card = h('div', {
-          class: 'assignment-card' + (assignment.type === 'practice' ? ' is-practice' : '') + (item.availability === 'expired' ? ' is-expired' : '')
+          class: 'assignment-card' + (assignment.type === 'practice' ? ' is-practice' : '') + (item.availability === 'expired' && !item.attempt ? ' is-expired' : '')
         },
           h('div', { class: 'inline' },
             D.badge(assignment.type === 'practice' ? 'تمرینی' : 'نمره‌دار', assignment.type === 'practice' ? 'gray' : 'violet'),
@@ -12115,12 +12139,14 @@ input.runner-answer { min-height: 48px; }
           assignment.instructions ? h('div', { class: 'assignment-note', text: assignment.instructions }) : null
         );
         const actions = h('div', { class: 'card-actions' });
-        if (item.availability === 'upcoming') {
+        if (item.attempt) {
+          // An already admitted attempt always resumes with its stored deadline,
+          // even after the admission deadline has passed.
+          actions.appendChild(D.button('ادامه آزمون', { small: true, icon: 'play', onclick: () => CM.shell.navigate('student/run/' + item.attempt.id) }));
+        } else if (item.availability === 'upcoming') {
           actions.appendChild(D.button('شروع از ' + U.formatDateTime(assignment.startsAt), { variant: 'ghost', small: true, disabled: true, icon: 'clock' }));
         } else if (item.availability === 'expired') {
           actions.appendChild(D.button('مهلت پایان یافته', { variant: 'ghost', small: true, disabled: true }));
-        } else if (item.attempt) {
-          actions.appendChild(D.button('ادامه آزمون', { small: true, icon: 'play', onclick: () => CM.shell.navigate('student/run/' + item.attempt.id) }));
         } else if (item.submission && assignment.type === 'graded') {
           actions.appendChild(D.button('ثبت شده', { variant: 'ghost', small: true, disabled: true, icon: 'check' }));
         } else {

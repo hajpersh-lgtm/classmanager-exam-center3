@@ -233,3 +233,47 @@ test('assignment statistics count participation and pending grading', () => {
   assert.equal(stats.pending, 1);
   assert.equal(stats.completion, 100);
 });
+
+test('an admitted attempt keeps its full duration after the admission deadline', () => {
+  setup();
+  const s = makeScenario({ duration: 30, dueAt: now(5 * 60000) });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id, now(0));
+  const attempt = CM.store.getState().attempts[0];
+  assert.equal(new Date(attempt.expiresAt).getTime() - new Date(attempt.startedAt).getTime(), 30 * 60000);
+  assert.ok(new Date(attempt.expiresAt).getTime() > new Date(s.assignment.dueAt).getTime());
+
+  // The deadline still blocks new admissions.
+  const late = CM.Service.createStudent({ firstName: 'مریم', lastName: 'کریمی', classIds: [s.classroom.id] });
+  CM.auth.setStudent(late.id);
+  assert.throws(() => CM.Service.startAttempt(s.assignment.id, late.id, now(6 * 60000)), /مهلت/);
+
+  // The admitted student keeps working past the deadline, with the attempt visible.
+  CM.auth.setStudent(s.student.id);
+  const items = CM.Service.studentAssignments(s.student.id, now(6 * 60000));
+  assert.equal(items[0].availability, 'expired');
+  assert.ok(items[0].attempt);
+  const saved = CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id, now(6 * 60000));
+  assert.ok(saved.savedAt);
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: s.student.id });
+  assert.equal(submitted.duplicate, false);
+  assert.equal(CM.store.getState().submissions.length, 1);
+});
+
+test('moving the device clock backwards does not extend an active attempt', () => {
+  setup();
+  const s = makeScenario({ duration: 1 });
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id, now(0));
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 1, s.student.id, now(0));
+
+  const rewound = CM.Service.getAttempt(started.attempt.id, s.student.id, now(-5 * 60000));
+  assert.ok(rewound.remainingSeconds <= 60);
+
+  CM.Service.saveAttemptAnswer(started.attempt.id, s.mcqQuestionId, 2, s.student.id, now(-5 * 60000));
+  const attempt = CM.store.getState().attempts[0];
+  assert.ok(new Date(attempt.lastSeenAt).getTime() >= new Date(attempt.startedAt).getTime());
+
+  // The real deadline still closes the attempt.
+  const sync = CM.Service.syncExpiredAttempts(s.student.id, now(61000));
+  assert.equal(sync.closed, 1);
+  assert.equal(CM.store.getState().submissions.length, 1);
+});

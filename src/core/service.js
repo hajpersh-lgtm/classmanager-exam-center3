@@ -925,6 +925,17 @@
     CM.auth.setStudent(null);
   }
 
+  /**
+   * Monotonic clock for an attempt. The device clock can be moved backwards to
+   * gain time, so the effective time never falls before the last moment this
+   * attempt was seen (or its start). A forward jump is honoured — it can only
+   * shorten an attempt, never extend it.
+   */
+  function effectiveNow(attempt, now) {
+    const last = attempt && (U.parseDate(attempt.lastSeenAt) || U.parseDate(attempt.startedAt));
+    return last && last.getTime() > now.getTime() ? last : now;
+  }
+
   function availabilityOf(assignment, exam, now) {
     if (!assignment || assignment.deleted || !assignment.active) return 'inactive';
     if (!exam || exam.status !== 'published' || !Array.isArray(exam.questions) || !exam.questions.length) {
@@ -1098,8 +1109,9 @@
       );
       const inProgress = attempts.find((a) => a.status === 'in_progress');
       if (inProgress) {
-        if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= now) {
-          const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: now });
+        const inProgressNow = effectiveNow(inProgress, now);
+        if (inProgress.expiresAt && new Date(inProgress.expiresAt) <= inProgressNow) {
+          const closed = finalizeAttempt(draft, inProgress, assignment, { auto: true, now: inProgressNow });
           if (closed.submission) return { expired: true, submission: toStudentSubmission(draft, closed.submission) };
           if (assignment.type === 'graded') U.fail('EXPIRED', 'زمان این آزمون به پایان رسیده است.');
         } else {
@@ -1113,9 +1125,12 @@
         U.fail('ALREADY_SUBMITTED', 'شما قبلاً در این آزمون شرکت کرده‌اید و امکان شرکت دوباره وجود ندارد.');
       }
       const duration = Number(exam.duration) || 0;
-      let expiresAt = duration > 0 ? new Date(now.getTime() + duration * 60000) : null;
+      // The assignment deadline controls admission only. Once a student is
+      // admitted, the attempt keeps the full configured duration even when the
+      // deadline passes mid-attempt; an exam without a duration is bounded by
+      // the deadline itself.
       const due = U.parseDate(assignment.dueAt);
-      if (due && (!expiresAt || due.getTime() < expiresAt.getTime())) expiresAt = due;
+      const expiresAt = duration > 0 ? new Date(now.getTime() + duration * 60000) : due;
       if (expiresAt && expiresAt.getTime() <= now.getTime()) {
         U.fail('EXPIRED', 'زمان کافی برای شروع آزمون باقی نمانده است.');
       }
@@ -1128,6 +1143,7 @@
         studentId: studentId,
         startedAt: now.toISOString(),
         expiresAt: expiresAt ? expiresAt.toISOString() : null,
+        lastSeenAt: now.toISOString(),
         durationMinutes: duration,
         status: 'in_progress',
         answers: {},
@@ -1159,14 +1175,15 @@
     }, { reason: 'attempt-started' });
   }
 
-  function getAttempt(attemptId, studentId) {
+  function getAttempt(attemptId, studentId, nowValue) {
     CM.auth.requireStudent(studentId);
     const st = getState();
     const attempt = findIn(st, 'attempts', attemptId);
     if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
     if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
+    const now = effectiveNow(attempt, nowValue ? new Date(nowValue) : new Date());
     const remaining = attempt.expiresAt
-      ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
+      ? Math.max(0, Math.round((new Date(attempt.expiresAt).getTime() - now.getTime()) / 1000))
       : null;
     const submission = attempt.submissionId
       ? inWorkspace(st, 'submissions').find((s) => s.id === attempt.submissionId) || null
@@ -1185,7 +1202,7 @@
       if (!attempt) U.fail('NOT_FOUND', 'آزمون در حال اجرا پیدا نشد.');
       if (attempt.studentId !== studentId) U.fail('FORBIDDEN', 'این آزمون متعلق به دانش‌آموز دیگری است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-      const now = nowValue ? new Date(nowValue) : new Date();
+      const now = effectiveNow(attempt, nowValue ? new Date(nowValue) : new Date());
       if (attempt.status !== 'in_progress') {
         U.fail('ATTEMPT_CLOSED', 'این آزمون قبلاً ارسال شده و قابل ویرایش نیست.');
       }
@@ -1202,6 +1219,7 @@
       attempt.answers = attempt.answers || {};
       attempt.answers[questionId] = sanitizeAnswerValue(question, value);
       attempt.lastSavedAt = now.toISOString();
+      attempt.lastSeenAt = now.toISOString();
       return { savedAt: attempt.lastSavedAt, value: attempt.answers[questionId] };
     }, { reason: 'answer-saved' });
   }
@@ -1220,7 +1238,7 @@
       }
       if (attempt.status === 'expired') U.fail('ATTEMPT_CLOSED', 'این آزمون بسته شده است.');
       const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-      const now = new Date();
+      const now = effectiveNow(attempt, new Date());
       const auto = !!opts.auto || (attempt.expiresAt && new Date(attempt.expiresAt) <= now);
       const result = finalizeAttempt(draft, attempt, assignment, { auto: !!auto, now: now });
       if (result.blocked) return { blocked: true, submission: null };
@@ -1233,7 +1251,8 @@
     const now = nowValue ? new Date(nowValue) : new Date();
     const st = getState();
     const expired = inWorkspace(st, 'attempts').filter(
-      (a) => a.studentId === studentId && a.status === 'in_progress' && a.expiresAt && new Date(a.expiresAt) <= now
+      (a) => a.studentId === studentId && a.status === 'in_progress' && a.expiresAt &&
+        new Date(a.expiresAt) <= effectiveNow(a, now)
     );
     if (!expired.length) return { closed: 0 };
     return store().update((draft) => {
@@ -1241,9 +1260,10 @@
       draft.attempts
         .filter((a) => a.studentId === studentId && a.status === 'in_progress')
         .forEach((attempt) => {
-          if (!attempt.expiresAt || new Date(attempt.expiresAt) > now) return;
+          const attemptNow = effectiveNow(attempt, now);
+          if (!attempt.expiresAt || new Date(attempt.expiresAt) > attemptNow) return;
           const assignment = draft.assignments.find((a) => a.id === attempt.assignmentId);
-          finalizeAttempt(draft, attempt, assignment, { auto: true, now: now });
+          finalizeAttempt(draft, attempt, assignment, { auto: true, now: attemptNow });
           closed += 1;
         });
       return { closed: closed };
