@@ -44,6 +44,13 @@ collection (additive migration; existing data untouched).
 - Architecture document claimed the storage key `cmec_state_v2` and `meta.schemaVersion`;
   corrected to the actual `cmec_state_v1` and top-level `schemaVersion`.
 
+### Removed
+
+- The legacy standalone `ClassManager_Exam_Center_v0.7.0.html` is no longer in the repository
+  or in the release ZIP; v1.1.0 is the only shipped executable. Nothing else changed: the
+  v0.7.0 migration code, the legacy `localStorage` keys and old-backup import all remain
+  active and tested.
+
 ### Tests
 
 - 37 new tests in `tests/cmq.test.js` (96 total, all passing): valid/deflated/integrity
@@ -172,8 +179,9 @@ Stable standalone release.
 
 ### Preserved
 
-- `ClassManager_Exam_Center_v0.7.0.html` is kept unchanged in the repository.
 - The v0.7.0 localStorage keys are read, migrated and left intact.
+- The v0.7.0 data format stays importable (localStorage and backup files); only the old
+  standalone executable was dropped from the repository in 1.1.0.
 
 ## Phase history (included in 1.0.0)
 

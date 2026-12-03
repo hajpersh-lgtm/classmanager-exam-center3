@@ -32,6 +32,18 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 node build.mjs                 # writes dist/ClassManager_Exam_Center_v<version>.html
 ```
 
+### Build the release ZIP
+
+```sh
+node tools/package-release.mjs # writes dist/classmanager-exam-center-<version>.zip
+```
+
+The ZIP carries the source, docs, tests and exactly one executable file: the standalone
+HTML built from the version in `package.json`. Older standalone builds (for example
+`ClassManager_Exam_Center_v0.7.0.html`) are not part of the repository or any release
+package; their data is still imported through the migration code described in
+[`docs/MIGRATION.md`](docs/MIGRATION.md).
+
 ### Run the tests
 
 ```sh

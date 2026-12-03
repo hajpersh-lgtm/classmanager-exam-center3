@@ -11,7 +11,7 @@ index.html                     ← modular entry (development + preview)
   src/core/*.js                ← domain + infrastructure (no DOM)
   src/ui/*.js                  ← rendering only
 dist/ClassManager_Exam_Center_v1.1.0.html  ← build output (styles, scripts, font inlined)
-ClassManager_Exam_Center_v0.7.0.html       ← original release, kept for migration tests
+dist/classmanager-exam-center-1.1.0.zip    ← release package (source, docs, tests, one executable)
 ```
 
 Plain classic scripts, load order fixed by `index.html`, one global namespace `CM`.
