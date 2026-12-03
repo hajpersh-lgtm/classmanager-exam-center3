@@ -3,6 +3,37 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.4.0 (workflow and timing reliability) — 2026-12-04
+
+Schema stays `1.1.0`: this release changes behavior and documentation, not the stored
+structure, so 1.1.0/1.2.0/1.3.0 documents and backups load unchanged.
+
+### Fixed
+
+- **Admission deadline vs attempt duration.** The assignment deadline now controls new
+  entries only. A student admitted before the deadline keeps the full configured exam
+  duration even when the deadline passes mid-attempt (`expiresAt = startedAt + duration`).
+  An exam without a duration is still bounded by the deadline.
+- **Resume after the admission deadline.** The student portal offers «ادامه آزمون» for an
+  in-progress attempt even when the assignment window has closed, instead of showing a
+  disabled «مهلت پایان یافته» button, the card badge reads «در حال اجرا», and the
+  portal greeting counts the in-progress attempt as an open exam.
+- **Device clock manipulation.** Every attempt stores `lastSeenAt`, and all timing checks
+  use a monotonic effective time (`max(now, lastSeenAt)`), so moving the system clock
+  backwards cannot extend an active attempt or reopen an expired one. A forward jump still
+  expires the attempt. Reloading the page keeps the stored `startedAt`/`expiresAt`, so a
+  refresh never resets the timer.
+- Answers, flags, navigation and submission were re-verified end to end in the browser:
+  eight question types, autosave, resume after a store reload, duplicate-submit guard,
+  manual grading with score-range validation, finalization/release, CSV export and
+  backup/restore.
+
+### Tests
+
+- Two regression tests added to `tests/assignment.test.js`: full duration after admission
+  (late-entry rejection and resume visibility included) and the monotonic clock guard.
+  Full suite: 142 tests passing.
+
 ## 1.3.0 (all question types) — 2026-12-04
 
 All eight question types now work through the whole lifecycle: creation and

@@ -1,0 +1,88 @@
+ClassManager Exam Center — Release 1.4.0 (workflow and timing reliability)
+==========================================================================
+
+Application version : 1.4.0
+Schema version      : 1.1.0 (unchanged — no structural migration)
+Baseline            : v1.3.0 (all eight question types, Jalali calendar, integrity fixes)
+Branch              : question-types-workflow
+
+Scope of this release
+---------------------
+Product-completion release. No framework migration, no visual redesign, no new
+dependency, no backend authentication. Focus: correctness of the exam lifecycle,
+timing rules and data safety.
+
+Behavior changes
+----------------
+1. Admission deadline vs attempt duration
+   - The assignment deadline now controls NEW entries only.
+   - A student admitted before the deadline keeps the full configured duration
+     (expiresAt = startedAt + duration), even when the deadline passes mid-attempt.
+   - An exam without a duration is still bounded by the assignment deadline.
+2. Resume after the admission deadline
+   - The student portal offers «ادامه آزمون» for an in-progress attempt even after
+     the assignment window closes; the card badge shows «در حال اجرا».
+   - The portal greeting counts an in-progress attempt as an open exam.
+3. Device clock guard
+   - Every attempt stores lastSeenAt; all timing checks use
+     max(deviceNow, lastSeenAt), so moving the clock backwards cannot extend an
+     active attempt or reopen an expired one. A forward jump still expires it.
+   - Reloading the page never resets the timer (startedAt/expiresAt are stored).
+
+Question types
+--------------
+All eight types remain intact and were exercised through the browser workflow:
+mcq, multi, tf, essay, fill, matching, numeric, short.
+Grading rules unchanged: essay manual; multi exact-set all-or-nothing; matching
+proportional partial credit capped at the question score; numeric tolerance;
+missing keys never award full marks.
+
+Verification performed
+----------------------
+Automated: node --test tests/*.test.js — 142 tests, 142 pass, 0 fail, 0 skipped.
+New regression tests:
+  - an admitted attempt keeps its full duration after the admission deadline
+    (includes late-entry rejection and resume visibility)
+  - moving the device clock backwards does not extend an active attempt
+
+Browser (Chromium preview, real UI gestures, temporary data removed afterwards):
+  A. Created one question of each of the eight types through the question bank UI.
+  B. Built an exam with all eight types, previewed it as a student, published it.
+  C. Student signed in, started the exam, answered all eight types, flagged a
+     question, saw the answered palette (8/8), reloaded the app store (refresh
+     simulation), kept all eight saved answers, confirmed submission, duplicate
+     submission was refused, success screen shown.
+  D. Teacher opened the submission, an out-of-range score was rejected, a valid
+     score plus feedback was saved as a draft, then finalized (7.5 / 8).
+  E. Student saw the released result and answer key; before release only a
+     "pending grading" message was shown.
+  F. Reports page showed the graded row and CSV export produced a BOM-prefixed
+     Persian CSV with no answer keys; formula-injection cells are prefixed.
+  G. Backup export → review → full replace restore kept all records; an invalid
+     backup was rejected with the import button disabled and data untouched.
+  H. Mobile (375 px): no horizontal overflow on the student portal and reports,
+     all visible action buttons at least 44 px tall; Jalali date picker opens with
+     Persian month/weekday names, selected day, time selects, «امروز» and «پاک کردن».
+
+Not verified in the browser
+---------------------------
+- A literal full document reload cannot be verified inside the platform preview
+  browser: every fresh load replays the user's pane storage snapshot. Refresh
+  recovery was therefore verified by re-initializing the store from localStorage
+  (the exact read path a reload uses) and by unit tests; normal browsers persist
+  localStorage across reloads.
+- Multi-user concurrency and server-side enforcement are out of scope (no backend).
+
+Build
+-----
+dist/ClassManager_Exam_Center_v1.4.0.html   ~702 KB (single file, 25 modules)
+dist/classmanager-exam-center-1.4.0.zip     ~616 KB (69 files, exactly one executable:
+                                            ClassManager_Exam_Center_v1.4.0.html)
+
+Remaining limitations
+---------------------
+- Client-side storage only; no production authentication or authorization.
+- Answer keys live in the local attempt snapshot; devtools can read them.
+- Time enforcement is client-side; the clock guard reduces accidental/tampering
+  extension but a server is required for real enforcement.
+See docs/KNOWN-LIMITATIONS.md for the full list.

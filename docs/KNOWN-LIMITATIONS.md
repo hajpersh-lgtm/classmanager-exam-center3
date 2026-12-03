@@ -1,4 +1,4 @@
-# Known limitations — 1.0.0
+# Known limitations — 1.4.0
 
 This release is a complete standalone product for one teacher’s device. The following are
 deliberate boundaries, not hidden failures.
@@ -32,6 +32,16 @@ deliberate boundaries, not hidden failures.
 - Time limits are enforced while the app is open (countdown) and on the next portal load
   (`syncExpiredAttempts`). A closed browser cannot submit at the exact deadline; the attempt
   is closed/submitted when it is next opened, using the stored `expiresAt`.
+- The assignment deadline controls **admission only**: a student admitted before the
+  deadline receives the full exam duration even if the deadline passes during the attempt.
+  An exam configured without a duration is bounded by the deadline itself.
+- Timing runs in the browser, so a technically capable student can still tamper with local
+  data (see below). Within the client-side design, each attempt stores `lastSeenAt` and all
+  checks use the later of the device clock and that value, so setting the clock backwards
+  cannot extend an active attempt; only a server can enforce time reliably.
+- The stored attempt snapshot contains the answer key (needed for local grading). The UI
+  never shows it before release, but devtools can read it; real exam security needs a
+  server-side grader.
 - Attempt snapshots are stored in the browser, so a determined student can inspect the stored
   answer key with devtools. The UI never displays it before release; server-side grading is
   required for real exam security.
@@ -66,7 +76,7 @@ deliberate boundaries, not hidden failures.
 
 ## Backup and migration
 
-- Schema version is `1.0.0`; only the 0.7.0 legacy format and the current format are defined.
+- Schema version is `1.1.0`; the 0.7.0 legacy format and every 1.1.0+ format are defined.
   Unknown fields from newer files are preserved but not interpreted.
 - A forced full reload inside the platform-managed preview browser resets its storage; this is
   a preview automation behavior, not an app behavior. Normal browsers persist `localStorage`.
