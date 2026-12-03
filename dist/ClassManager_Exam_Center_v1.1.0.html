@@ -643,7 +643,19 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
   .mobile-nav button.active { color: var(--blue-strong); background: var(--blue-soft); }
   .mobile-nav .more-btn { color: var(--ink-2); }
-  .btn { min-height: 40px; }
+  /* Touch targets: primary actions, icon buttons, tabs, checkboxes and answer
+     options reach the 44×44px minimum so they stay usable with a thumb. */
+  .btn, .btn-sm { min-height: 44px; }
+  .icon-btn, .topbar .icon-btn { width: 44px; height: 44px; }
+  .tabs button { min-height: 44px; padding: 11px 14px; }
+  .check { min-height: 44px; align-items: center; margin: 4px 0; }
+  .check input { width: 20px; height: 20px; margin-top: 0; }
+  .input { min-height: 44px; }
+  .option-btn { min-height: 44px; }
+  .palette button { min-height: 44px; }
+  .result-item { min-height: 44px; }
+  .chip { min-height: 36px; padding: 6px 10px; }
+  .chip button { min-width: 32px; min-height: 32px; }
 }
 @media (max-width: 480px) {
   .stats-grid { grid-template-columns: 1fr; }
@@ -967,14 +979,20 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     return list.reduce((acc, item) => acc + (Number(fn ? fn(item) : item) || 0), 0);
   }
 
-  // A cell that starts with = + - @ or a control character is executed as a
-  // formula by Excel/Sheets (CSV formula injection). Text cells are prefixed
-  // with an apostrophe so the value stays readable but is never evaluated.
-  const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+  // A cell that starts with = + - @ is executed as a formula by Excel/Sheets
+  // (CSV formula injection). Spreadsheets ignore leading whitespace and control
+  // characters when they decide that, so the check runs on the trimmed probe,
+  // not on the first raw character. Text cells are prefixed with an apostrophe
+  // so the value stays readable but is never evaluated.
+  const CSV_FORMULA_PREFIX = /^[=+\-@]/;
+  const CSV_LEADING_NOISE = /^[\s\u0000-\u001f\u007f]+/;
 
   function csvCell(value) {
     let text = value == null ? '' : String(value);
-    if (typeof value === 'string' && CSV_FORMULA_PREFIX.test(text)) text = "'" + text;
+    if (typeof value === 'string') {
+      const probe = text.replace(CSV_LEADING_NOISE, '');
+      if (probe && CSV_FORMULA_PREFIX.test(probe)) text = "'" + text;
+    }
     return '"' + text.replace(/"/g, '""') + '"';
   }
 
@@ -2358,6 +2376,112 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
   const PROVENANCE_VALUES = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'];
 
+  /**
+   * Historical snapshot of an exam as it was when an attempt started. Restores
+   * never trust it blindly: unknown fields survive, known fields are normalized
+   * and the question list is capped and sanitized like any other record.
+   */
+  function sanitizeExamSnapshot(raw) {
+    if (!U.isPlainObject(raw)) return null;
+    const questions = (Array.isArray(raw.questions) ? raw.questions : [])
+      .slice(0, S.LIMITS.maxQuestionsPerExam)
+      .map((q, index) => S.normalizeExamQuestion(q, index));
+    return U.mergeKeepUnknown(raw, {
+      id: U.safeId(raw.id) || null,
+      title: U.safeText(raw.title || '', S.LIMITS.maxTitle),
+      subject: U.safeText(raw.subject || '', 60),
+      grade: U.safeText(raw.grade || '', 20),
+      type: S.EXAM_TYPES[raw.type] ? raw.type : 'practice',
+      instructions: U.safeText(raw.instructions || '', S.LIMITS.maxQuestionText),
+      duration: U.clamp(Number(raw.duration) || 0, 0, 24 * 60),
+      totalScore: U.roundTo(Number(raw.totalScore) || 0, 2),
+      questions: questions
+    });
+  }
+
+  /** Answers of an in-progress attempt: safe ids and primitive, bounded values only. */
+  function sanitizeAttemptAnswers(raw) {
+    const out = {};
+    if (!U.isPlainObject(raw)) return out;
+    Object.keys(raw).slice(0, S.LIMITS.maxQuestionsPerExam * 2).forEach((key) => {
+      const id = U.safeId(key);
+      if (!id) return;
+      const value = raw[key];
+      if (typeof value === 'string') out[id] = U.safeText(value, S.LIMITS.maxAnswerText);
+      else if (typeof value === 'number' && Number.isFinite(value)) out[id] = value;
+      else if (typeof value === 'boolean') out[id] = value;
+      else if (Array.isArray(value)) {
+        out[id] = value
+          .slice(0, S.LIMITS.maxOptions)
+          .filter((item) => typeof item === 'number' || typeof item === 'string')
+          .map((item) => (typeof item === 'string' ? U.safeText(item, 300) : item));
+      }
+    });
+    return out;
+  }
+
+  /** Nested structure checks that must reject a file before anything is written. */
+  function validateNestedRecords(data, errors) {
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
+    collections.forEach((key) => {
+      if (data[key] == null) return;
+      if (!isRecordArray(data[key])) errors.push('بخش ' + key + ' در فایل پشتیبان باید آرایه‌ای از اشیاء باشد.');
+    });
+    if (errors.length) return;
+    (data.submissions || []).forEach((sub, index) => {
+      const label = 'پاسخ‌برگ ' + U.faNum(index + 1);
+      if (sub.answers != null && !Array.isArray(sub.answers)) errors.push(label + ': فهرست پاسخ‌ها معتبر نیست.');
+      if (sub.examSnapshot != null) {
+        if (!U.isPlainObject(sub.examSnapshot)) {
+          errors.push(label + ': تصویر آزمون (examSnapshot) معتبر نیست.');
+        } else if (sub.examSnapshot.questions != null && !Array.isArray(sub.examSnapshot.questions)) {
+          errors.push(label + ': فهرست سؤال‌های تصویر آزمون معتبر نیست.');
+        } else if (Array.isArray(sub.examSnapshot.questions) && sub.examSnapshot.questions.length > S.LIMITS.maxQuestionsPerExam) {
+          errors.push(label + ': تعداد سؤال‌های تصویر آزمون بیش از حد مجاز است.');
+        } else if (Array.isArray(sub.examSnapshot.questions) && !sub.examSnapshot.questions.every((q) => U.isPlainObject(q))) {
+          errors.push(label + ': یکی از سؤال‌های تصویر آزمون معتبر نیست.');
+        }
+      }
+      (Array.isArray(sub.answers) ? sub.answers : []).forEach((answer) => {
+        if (!U.isPlainObject(answer)) errors.push(label + ': یکی از پاسخ‌ها معتبر نیست.');
+      });
+    });
+    (data.attempts || []).forEach((attempt, index) => {
+      const label = 'تلاش آزمون ' + U.faNum(index + 1);
+      if (attempt.answers != null && !U.isPlainObject(attempt.answers)) errors.push(label + ': پاسخ‌های ذخیره‌شده معتبر نیستند.');
+      if (attempt.examSnapshot != null) {
+        if (!U.isPlainObject(attempt.examSnapshot)) {
+          errors.push(label + ': تصویر آزمون معتبر نیست.');
+        } else if (attempt.examSnapshot.questions != null && !Array.isArray(attempt.examSnapshot.questions)) {
+          errors.push(label + ': فهرست سؤال‌های تصویر آزمون معتبر نیست.');
+        } else if (Array.isArray(attempt.examSnapshot.questions) && attempt.examSnapshot.questions.length > S.LIMITS.maxQuestionsPerExam) {
+          errors.push(label + ': تعداد سؤال‌های تصویر آزمون بیش از حد مجاز است.');
+        } else if (Array.isArray(attempt.examSnapshot.questions) && !attempt.examSnapshot.questions.every((q) => U.isPlainObject(q))) {
+          errors.push(label + ': یکی از سؤال‌های تصویر آزمون معتبر نیست.');
+        }
+      }
+    });
+  }
+
+  /** Structural checks shared by file validation and merged-state validation. */
+  function validateState(state) {
+    const errors = [];
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
+    collections.forEach((key) => {
+      const list = state[key] || [];
+      if (!Array.isArray(list)) {
+        errors.push('بخش ' + key + ' معتبر نیست.');
+        return;
+      }
+      if (list.length > S.LIMITS.maxRecords) {
+        errors.push('تعداد رکوردهای ' + key + ' بیش از حد مجاز است (' + U.faNum(list.length) + ').');
+      }
+      const dupes = duplicateIds(list);
+      if (dupes.length) errors.push('شناسه تکراری در ' + key + ': ' + dupes.slice(0, 3).join('، '));
+    });
+    return errors;
+  }
+
   function sanitizeImportQuestions(list) {
     return (Array.isArray(list) ? list : []).map((raw, index) => {
       const item = raw && typeof raw === 'object' ? raw : {};
@@ -2418,6 +2542,21 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     });
   }
 
+  /**
+   * PIN hashes and salts are credential material: a 4-digit PIN hashed with
+   * PBKDF2 is trivially brute-forced offline, so a backup file must never carry
+   * them. Restoring on the same workspace re-links the existing PINs by student
+   * id/code (see relinkStudentPins); other devices require the teacher to set
+   * the PINs again.
+   */
+  function stripPinSecrets(state) {
+    (state.students || []).forEach((student) => {
+      delete student.pinHash;
+      delete student.pinSalt;
+    });
+    return state;
+  }
+
   function createBackup(state) {
     return {
       format: CURRENT_FORMAT,
@@ -2426,8 +2565,32 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       appVersion: S.APP_VERSION,
       exportedAt: U.nowIso(),
       counts: countState(state),
-      data: U.deepClone(state)
+      data: stripPinSecrets(U.deepClone(state))
     };
+  }
+
+  /**
+   * Keeps the PIN a workspace already holds when a restored student record has
+   * none, so a restore never silently downgrades PIN-protected sign-in.
+   */
+  function relinkStudentPins(currentState, nextState) {
+    const byId = new Map();
+    const byCode = new Map();
+    ((currentState && currentState.students) || []).forEach((student) => {
+      if (!student || !student.pinHash || !student.pinSalt) return;
+      byId.set(student.id, student);
+      if (student.studentCode) byCode.set(U.normalizeSearch(student.studentCode), student);
+    });
+    let relinked = 0;
+    ((nextState && nextState.students) || []).forEach((student) => {
+      if (!student || student.pinHash || student.pinSalt) return;
+      const source = byId.get(student.id) || byCode.get(U.normalizeSearch(student.studentCode || ''));
+      if (!source) return;
+      student.pinHash = source.pinHash;
+      student.pinSalt = source.pinSalt;
+      relinked += 1;
+    });
+    return relinked;
   }
 
   function isRecordArray(value) {
@@ -2512,14 +2675,17 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
         workspaceId: wsId,
         assignmentId: U.safeId(a.assignmentId),
         examId: U.safeId(a.examId),
+        classId: U.safeId(a.classId) || null,
         studentId: U.safeId(a.studentId),
         status: ['in_progress', 'submitted', 'expired'].indexOf(a.status) >= 0 ? a.status : 'submitted',
-        answers: U.isPlainObject(a.answers) ? a.answers : {},
+        answers: sanitizeAttemptAnswers(a.answers),
+        examSnapshot: sanitizeExamSnapshot(a.examSnapshot),
         startedAt: a.startedAt || U.nowIso(),
         expiresAt: a.expiresAt || null,
         lastSavedAt: a.lastSavedAt || null,
         submittedAt: a.submittedAt || null,
-        submissionId: U.safeId(a.submissionId) || null
+        submissionId: U.safeId(a.submissionId) || null,
+        autoSubmitted: a.autoSubmitted === true
       })
     );
     next.submissions = next.submissions.map((sub) => {
@@ -2546,6 +2712,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
         studentName: U.safeText(sub.studentName, S.LIMITS.maxName),
         examTitle: U.safeText(sub.examTitle, S.LIMITS.maxTitle),
         classId: U.safeId(sub.classId) || null,
+        examSnapshot: sanitizeExamSnapshot(sub.examSnapshot),
         answers: answers,
         earned: summary.earned,
         total: summary.total,
@@ -2630,21 +2797,17 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
         errors.push('ساختار پشتیبان معتبر نیست: بخش‌های اصلی داده وجود ندارند.');
         return { ok: false, errors: errors, warnings: warnings, state: null, legacy: false };
       }
+      validateNestedRecords(payload.data, errors);
+      if (errors.length) {
+        return { ok: false, errors: errors, warnings: warnings, state: null, legacy: false };
+      }
       state = sanitizeState(payload.data);
       if (payload.schemaVersion && String(payload.schemaVersion) !== S.SCHEMA_VERSION) {
         warnings.push('نسخه شمای فایل (' + U.safeText(payload.schemaVersion, 20) + ') با نسخه فعلی (' + S.SCHEMA_VERSION + ') متفاوت است؛ فیلدهای ناشناخته حفظ می‌شوند.');
       }
     }
 
-    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
-    collections.forEach((key) => {
-      const list = state[key] || [];
-      if (list.length > S.LIMITS.maxRecords) {
-        errors.push('تعداد رکوردهای ' + key + ' بیش از حد مجاز است (' + U.faNum(list.length) + ').');
-      }
-      const dupes = duplicateIds(list);
-      if (dupes.length) errors.push('شناسه تکراری در ' + key + ': ' + dupes.slice(0, 3).join('، '));
-    });
+    validateState(state).forEach((error) => errors.push(error));
 
     const classIds = new Set(state.classes.map((c) => c.id));
     const examIds = new Set(state.exams.map((e) => e.id));
@@ -2734,8 +2897,12 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     countState,
     createBackup,
     validatePayload,
+    validateState,
     mergeStates,
-    sanitizeState
+    sanitizeState,
+    sanitizeExamSnapshot,
+    sanitizeAttemptAnswers,
+    relinkStudentPins
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.backup;
@@ -2852,8 +3019,14 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       return { hash: toBase64(new Uint8Array(bits)), salt: toBase64(salt) };
     }
 
+    /**
+     * Fails closed: without a stored hash and salt there is nothing to verify
+     * against, so the attempt is rejected instead of being accepted. An empty
+     * PIN is never a valid credential.
+     */
     async function verifyPin(pin, hash, salt) {
-      if (!hash || !salt) return true;
+      if (!hash || !salt) return false;
+      if (pin == null || String(pin).length === 0) return false;
       const result = await hashPin(pin, salt);
       if (!result) return false;
       return result.hash === hash;
@@ -4317,7 +4490,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       if (!klass) U.fail('VALIDATION', 'کلاس مقصد معتبر نیست.');
       const result = { added: 0, skipped: 0, errors: [] };
       const existingCodes = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.studentCode)).filter(Boolean));
-      const existingNames = new Set(inWorkspace(state, 'students').map((s) => U.normalizeSearch(s.fullName)));
+      // Two students may share a name in different classes (common in schools);
+      // only a same-name record in the target class is a real duplicate.
+      const namesInClass = new Set(
+        inWorkspace(state, 'students')
+          .filter((s) => (s.classIds || []).includes(klass.id))
+          .map((s) => U.normalizeSearch(s.fullName))
+      );
       list.forEach((row, index) => {
         const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
         const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
@@ -4327,7 +4506,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
           return;
         }
         const fullName = (first + ' ' + last).trim();
-        if ((code && existingCodes.has(U.normalizeSearch(code))) || existingNames.has(U.normalizeSearch(fullName))) {
+        if ((code && existingCodes.has(U.normalizeSearch(code))) || namesInClass.has(U.normalizeSearch(fullName))) {
           result.skipped += 1;
           return;
         }
@@ -4347,7 +4526,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
         };
         state.students.push(student);
         existingCodes.add(U.normalizeSearch(student.studentCode));
-        existingNames.add(U.normalizeSearch(fullName));
+        namesInClass.add(U.normalizeSearch(fullName));
         result.added += 1;
       });
       return result;
@@ -4688,13 +4867,20 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     return copy;
   }
 
-  /** A result becomes visible to the student only for practice or graded work. */
+  /**
+   * A result becomes visible to the student only for practice work or work the
+   * teacher has finalized. A submission with no assignment (legacy 0.7.0 data,
+   * a deleted assignment, or a manually crafted record) is NOT practice: its
+   * partial marks must stay hidden until an explicit grading pass marks it
+   * `graded`.
+   */
   function submissionReleased(st, submission) {
+    if (!submission) return false;
     const assignment = submission.assignmentId
       ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
       : null;
-    const practice = assignment ? assignment.type === 'practice' : true;
-    return practice || submission.status === 'graded';
+    if (assignment && assignment.type === 'practice') return true;
+    return submission.status === 'graded';
   }
 
   /**
@@ -4912,8 +5098,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
             id: latest.id,
             status: latest.status,
             submittedAt: latest.submittedAt,
-            earned: latest.earned,
-            total: latest.total,
+            released: submissionReleased(st, latest),
+            earned: submissionReleased(st, latest) ? latest.earned : null,
+            total: submissionReleased(st, latest) ? latest.total : null,
             manualPending: latest.manualPending
           } : null,
           canStart: canStart,
@@ -5169,8 +5356,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       .filter((s) => s.studentId === studentId)
       .map((s) => {
         const assignment = s.assignmentId ? assignments.get(s.assignmentId) : null;
-        const practice = assignment ? assignment.type === 'practice' : true;
-        const released = practice || s.status === 'graded';
+        const released = submissionReleased(st, s);
         return {
           id: s.id,
           examTitle: s.examTitle,
@@ -5194,11 +5380,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const submission = inWorkspace(st, 'submissions').find((s) => s.id === submissionId);
     if (!submission) U.fail('NOT_FOUND', 'پاسخ‌برگ پیدا نشد.');
     if (submission.studentId !== studentId) U.fail('FORBIDDEN', 'این پاسخ‌برگ متعلق به دانش‌آموز دیگری است.');
-    const assignment = submission.assignmentId
-      ? inWorkspace(st, 'assignments').find((a) => a.id === submission.assignmentId)
-      : null;
-    const practice = assignment ? assignment.type === 'practice' : true;
-    const released = practice || submission.status === 'graded';
+    const released = submissionReleased(st, submission);
     if (!released) {
       return { locked: true, status: submission.status, examTitle: submission.examTitle };
     }
@@ -5251,20 +5433,35 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     const opts = options || {};
     return store().update((draft) => {
       const submission = mustFind(draft, 'submissions', submissionId, 'پاسخ‌برگ');
+      const finalizing = opts.finalize === true;
       const nextAnswers = G.applyManualScores(submission.answers, opts.scores || {}, opts.feedback);
       const summary = G.summarizeAnswers(nextAnswers);
-      if (opts.finalize && summary.pendingManual) {
+      if (finalizing && summary.pendingManual) {
         U.fail('PENDING_MANUAL', 'تا زمانی که نمره همه سؤال‌های تشریحی ثبت نشود، پاسخ‌برگ نهایی نمی‌شود.');
       }
+      const hasManual = nextAnswers.some((a) => a.requiresManual);
       submission.answers = nextAnswers;
       submission.earned = summary.earned;
       submission.total = summary.total;
       submission.correctCount = summary.correctCount;
       submission.unansweredCount = summary.unansweredCount;
-      submission.manualPending = summary.manualPending;
-      submission.status = summary.status;
       if (typeof opts.feedback === 'string') submission.feedback = U.safeText(opts.feedback, S.LIMITS.maxFeedback);
-      submission.gradedAt = summary.manualPending ? null : U.nowIso();
+      if (finalizing) {
+        // Only an explicit finalize publishes the result to the student.
+        submission.status = 'graded';
+        submission.manualPending = false;
+        submission.gradedAt = U.nowIso();
+      } else if (hasManual) {
+        // Saving progress keeps the submission open, even when every score is
+        // already filled in: the teacher still has to finalize it.
+        submission.status = 'pending_manual';
+        submission.manualPending = true;
+        submission.gradedAt = null;
+      } else {
+        submission.status = summary.status;
+        submission.manualPending = summary.manualPending;
+        submission.gradedAt = summary.manualPending ? null : submission.gradedAt || null;
+      }
       submission.updatedAt = U.nowIso();
       return U.deepClone(submission);
     }, { reason: 'graded' });
@@ -5284,9 +5481,12 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
   // ------------------------------------------------------------------ reports
   function submissionSubject(st, sub) {
+    // Reports describe the exam as it was taken; editing the exam afterwards
+    // must not rewrite historical subject labels.
+    const snapshotSubject = (sub.examSnapshot && sub.examSnapshot.subject) || '';
+    if (snapshotSubject) return snapshotSubject;
     const exam = sub.examId ? findIn(st, 'exams', sub.examId) : null;
-    if (exam && exam.subject) return exam.subject;
-    return (sub.examSnapshot && sub.examSnapshot.subject) || '';
+    return (exam && exam.subject) || '';
   }
 
   function buildReport(filters) {
@@ -5371,10 +5571,25 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 
     let questionStats = [];
     if (f.examId) {
-      const exam = findIn(st, 'exams', f.examId);
-      const questions = exam && exam.questions.length
-        ? exam.questions
-        : (submissions[0] && submissions[0].examSnapshot && submissions[0].examSnapshot.questions) || [];
+      // Per-question statistics come from the snapshot each submission was
+      // graded against, never from the exam's current (possibly edited) questions.
+      const snapshotQuestions = new Map();
+      submissions.forEach((s) => {
+        const snapshot = s.examSnapshot && Array.isArray(s.examSnapshot.questions) ? s.examSnapshot.questions : [];
+        snapshot.forEach((q, index) => {
+          if (!q || !q.id || snapshotQuestions.has(q.id)) return;
+          snapshotQuestions.set(q.id, { question: q, order: index });
+        });
+      });
+      if (!snapshotQuestions.size) {
+        const exam = findIn(st, 'exams', f.examId);
+        (exam && Array.isArray(exam.questions) ? exam.questions : []).forEach((q, index) => {
+          if (q && q.id) snapshotQuestions.set(q.id, { question: q, order: index });
+        });
+      }
+      const questions = Array.from(snapshotQuestions.values())
+        .sort((a, b) => a.order - b.order)
+        .map((entry) => entry.question);
       questionStats = questions.map((q, index) => {
         const answers = [];
         submissions.forEach((s) => {
@@ -5543,26 +5758,37 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     } else {
       nextState = U.deepClone(result.state);
       nextState.activeWorkspaceId = nextState.activeWorkspaceId || current.activeWorkspaceId;
-      // Safety snapshot so a mistaken replace can be undone from the UI.
-      try {
-        store().adapter.write(S.PRE_RESTORE_KEY, JSON.stringify({
-          createdAt: U.nowIso(),
-          mode: mode,
-          state: current
-        }));
-      } catch (err) {
-        U.fail('STORAGE_QUOTA', 'ساخت نسخه امن قبل از بازیابی ممکن نشد؛ بازیابی انجام نشد.');
-      }
+    }
+    // Exported files never carry PIN hashes; re-link the ones this device has
+    // so restoring a backup does not silently drop PIN protection.
+    const relinkedPins = B.relinkStudentPins(current, nextState);
+    // Both modes write the same safety snapshot: a merge that turns out wrong
+    // can be rolled back exactly like a replace, and a failed write leaves the
+    // previous document (and its snapshot) untouched.
+    try {
+      store().adapter.write(S.PRE_RESTORE_KEY, JSON.stringify({
+        createdAt: U.nowIso(),
+        mode: mode,
+        state: current
+      }));
+    } catch (err) {
+      U.fail('STORAGE_QUOTA', 'ساخت نسخه امن قبل از بازیابی ممکن نشد؛ بازیابی انجام نشد.');
     }
     nextState.meta = U.mergeKeepUnknown(nextState.meta, {
       lastImportAt: U.nowIso(),
       lastImportMode: mode
     });
-    store().replace(nextState, { reason: 'backup-imported' });
+    // The merged document is validated as a whole before it replaces the live
+    // one, and the swap only happens after a verified write.
+    store().replace(nextState, {
+      reason: 'backup-imported',
+      validate: (draft) => B.validateState(draft)
+    });
     return {
       mode: mode,
       added: mergeInfo ? mergeInfo.added : null,
       skipped: mergeInfo ? mergeInfo.skipped : null,
+      relinkedPins: relinkedPins,
       warnings: result.warnings,
       legacy: result.legacy,
       summary: B.countState(getState())
@@ -5595,7 +5821,10 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده خوانده نشد.');
     }
     if (!parsed || !parsed.state) U.fail('INVALID_BACKUP', 'نسخه امن ذخیره‌شده معتبر نیست.');
-    store().replace(parsed.state, { reason: 'restore-undone' });
+    store().replace(parsed.state, {
+      reason: 'restore-undone',
+      validate: (draft) => B.validateState(draft)
+    });
     try {
       store().adapter.remove(S.PRE_RESTORE_KEY);
     } catch (err) {
@@ -6197,6 +6426,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
 
   let modalCounter = 0;
+  let openModals = 0;
   function modal(options) {
     const opts = options || {};
     const id = 'modal-' + (modalCounter += 1);
@@ -6219,12 +6449,18 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       opts.footer === false ? null : footer
     );
     const overlay = h('div', { class: 'modal-overlay', id: id }, panel);
+    openModals += 1;
+    let closed = false;
     function close() {
+      if (closed) return;
+      closed = true;
+      openModals = Math.max(0, openModals - 1);
       document.removeEventListener('keydown', onKey);
       overlay.classList.remove('open');
       setTimeout(() => overlay.remove(), 180);
       if (previousFocus && previousFocus.focus) previousFocus.focus();
       if (opts.onClose) opts.onClose();
+      document.dispatchEvent(new CustomEvent('cm:modal-closed'));
     }
     function onKey(event) {
       if (event.key === 'Escape') {
@@ -6486,6 +6722,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     toast: toast,
     modal: modal,
     confirmDialog: confirmDialog,
+    hasOpenModal: function () {
+      return openModals > 0;
+    },
     field: field,
     input: input,
     textarea: textarea,
@@ -6546,7 +6785,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     current: null,
     params: null,
     drawer: null,
-    drawerTrigger: null
+    drawerTrigger: null,
+    unsavedDraft: false,
+    pendingExternalChange: false
   };
 
   function routeById(id) {
@@ -6554,7 +6795,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
 
   function parseHash() {
-    const raw = String(root.location.hash || '').replace(/^#\/?/, '');
+    const raw = String((root.location && root.location.hash) || '').replace(/^#\/?/, '');
     const parts = raw.split('/').filter(Boolean);
     if (!parts.length) return { id: 'dashboard', params: {} };
     if (parts[0] === 'student') {
@@ -6586,6 +6827,7 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
 
   function renderNotices() {
+    if (typeof document === 'undefined') return;
     const host = document.getElementById('app-notices');
     if (!host) return;
     host.textContent = '';
@@ -6599,6 +6841,53 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
       el.style.alignItems = 'center';
       host.appendChild(el);
     });
+  }
+
+  // -------------------------------------------------- unsaved draft protection
+  // A storage event from another tab must never wipe what the teacher is
+  // typing. Editable fields and open dialogs mark the view as "drafting"; the
+  // external document is adopted only once that work is finished.
+  function isEditableTarget(target) {
+    if (!target || !target.tagName) return false;
+    const tag = String(target.tagName).toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable === true;
+  }
+
+  function markUnsavedDraft() {
+    shellState.unsavedDraft = true;
+  }
+
+  function clearUnsavedDraft() {
+    shellState.unsavedDraft = false;
+  }
+
+  function hasUnsavedDraft() {
+    if (shellState.unsavedDraft) return true;
+    return !!(D.hasOpenModal && D.hasOpenModal());
+  }
+
+  function applyExternalChange() {
+    if (!CM.store || !CM.store.reload()) return 'ignored';
+    refreshChrome();
+    addNotice('داده‌ها در زبانه دیگری تغییر کرد؛ نمای فعلی با آخرین نسخه به‌روز شد.', 'info');
+    return 'reloaded';
+  }
+
+  /** Called on a storage event from another tab. */
+  function handleExternalChange() {
+    if (hasUnsavedDraft()) {
+      shellState.pendingExternalChange = true;
+      addNotice('داده‌ها در زبانه یا پنجره دیگری تغییر کرد. برای جلوگیری از از دست رفتن تغییرات ذخیره‌نشده، به‌روزرسانی خودکار تا پایان ویرایش فعلی به تعویق افتاد.', 'warn');
+      return 'deferred';
+    }
+    return applyExternalChange();
+  }
+
+  /** Adopts a deferred external change once the draft is gone. */
+  function flushExternalChange() {
+    if (!shellState.pendingExternalChange || hasUnsavedDraft()) return 'waiting';
+    shellState.pendingExternalChange = false;
+    return applyExternalChange();
   }
 
   function navGroups() {
@@ -6860,6 +7149,9 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
 
   function renderView(container, route, params) {
+    // A re-render rebuilds every control from stored data, so any draft that
+    // lived in the old DOM is gone.
+    clearUnsavedDraft();
     const view = CM.views[route.id];
     container.textContent = '';
     if (!view) {
@@ -6905,11 +7197,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
         app.appendChild(D.notice('نمایش پنل دانش‌آموز ممکن نشد: ' + (err.message || ''), 'error'));
         if (root.console) root.console.error(err);
       }
+      flushExternalChange();
       return;
     }
     const route = routeById(parsed.id);
     document.title = route.title + ' | ClassManager Exam Center';
     renderTeacher(route, parsed.params);
+    flushExternalChange();
   }
 
   function refresh() {
@@ -6925,10 +7219,12 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     renderView(shellState.view, routeById(parsed.id), parsed.params);
     highlightNav(parsed.id);
     renderNotices();
+    flushExternalChange();
   }
 
   function refreshChrome() {
     // Sidebar badges / workspace name can change after settings edits.
+    if (typeof document === 'undefined') return;
     const parsed = parseHash();
     if (parsed.id === 'student' || parsed.id === 'student-run') return;
     render();
@@ -6937,6 +7233,14 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   function init() {
     root.addEventListener('hashchange', render);
     document.addEventListener('keydown', onKeydown);
+    // Track typed-but-unsaved edits so a storage event from another tab waits.
+    document.addEventListener('input', (event) => {
+      if (isEditableTarget(event.target)) markUnsavedDraft();
+    }, true);
+    document.addEventListener('change', (event) => {
+      if (isEditableTarget(event.target)) markUnsavedDraft();
+    }, true);
+    document.addEventListener('cm:modal-closed', flushExternalChange);
     render();
   }
 
@@ -6952,7 +7256,12 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     setNotices,
     parseHash,
     openDrawer,
-    closeDrawer
+    closeDrawer,
+    markUnsavedDraft,
+    clearUnsavedDraft,
+    hasUnsavedDraft,
+    handleExternalChange,
+    flushExternalChange
   };
   CM.views = CM.views || {};
   CM.uiState = CM.uiState || {};
@@ -10761,12 +11070,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
     }
     CM.diagnostics = diagnostics;
     // Multi-tab safety: when another tab writes the document, adopt its state
-    // instead of overwriting it on the next edit.
+    // instead of overwriting it on the next edit — but never while the user is
+    // in the middle of an unsaved draft (the shell defers until it is finished).
     root.addEventListener('storage', (event) => {
       if (!event || event.key !== CM.schema.STORAGE_KEY) return;
-      if (!CM.store.reload()) return;
-      CM.shell.refreshChrome();
-      CM.shell.addNotice('داده‌ها در زبانه دیگری تغییر کرد؛ نمای فعلی با آخرین نسخه به‌روز شد.', 'info');
+      CM.shell.handleExternalChange();
     });
   }
 

@@ -124,6 +124,7 @@
   }
 
   let modalCounter = 0;
+  let openModals = 0;
   function modal(options) {
     const opts = options || {};
     const id = 'modal-' + (modalCounter += 1);
@@ -146,12 +147,18 @@
       opts.footer === false ? null : footer
     );
     const overlay = h('div', { class: 'modal-overlay', id: id }, panel);
+    openModals += 1;
+    let closed = false;
     function close() {
+      if (closed) return;
+      closed = true;
+      openModals = Math.max(0, openModals - 1);
       document.removeEventListener('keydown', onKey);
       overlay.classList.remove('open');
       setTimeout(() => overlay.remove(), 180);
       if (previousFocus && previousFocus.focus) previousFocus.focus();
       if (opts.onClose) opts.onClose();
+      document.dispatchEvent(new CustomEvent('cm:modal-closed'));
     }
     function onKey(event) {
       if (event.key === 'Escape') {
@@ -413,6 +420,9 @@
     toast: toast,
     modal: modal,
     confirmDialog: confirmDialog,
+    hasOpenModal: function () {
+      return openModals > 0;
+    },
     field: field,
     input: input,
     textarea: textarea,

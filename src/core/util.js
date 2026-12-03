@@ -201,14 +201,20 @@
     return list.reduce((acc, item) => acc + (Number(fn ? fn(item) : item) || 0), 0);
   }
 
-  // A cell that starts with = + - @ or a control character is executed as a
-  // formula by Excel/Sheets (CSV formula injection). Text cells are prefixed
-  // with an apostrophe so the value stays readable but is never evaluated.
-  const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+  // A cell that starts with = + - @ is executed as a formula by Excel/Sheets
+  // (CSV formula injection). Spreadsheets ignore leading whitespace and control
+  // characters when they decide that, so the check runs on the trimmed probe,
+  // not on the first raw character. Text cells are prefixed with an apostrophe
+  // so the value stays readable but is never evaluated.
+  const CSV_FORMULA_PREFIX = /^[=+\-@]/;
+  const CSV_LEADING_NOISE = /^[\s\u0000-\u001f\u007f]+/;
 
   function csvCell(value) {
     let text = value == null ? '' : String(value);
-    if (typeof value === 'string' && CSV_FORMULA_PREFIX.test(text)) text = "'" + text;
+    if (typeof value === 'string') {
+      const probe = text.replace(CSV_LEADING_NOISE, '');
+      if (probe && CSV_FORMULA_PREFIX.test(probe)) text = "'" + text;
+    }
     return '"' + text.replace(/"/g, '""') + '"';
   }
 

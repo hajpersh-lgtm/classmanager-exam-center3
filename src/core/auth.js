@@ -106,8 +106,14 @@
       return { hash: toBase64(new Uint8Array(bits)), salt: toBase64(salt) };
     }
 
+    /**
+     * Fails closed: without a stored hash and salt there is nothing to verify
+     * against, so the attempt is rejected instead of being accepted. An empty
+     * PIN is never a valid credential.
+     */
     async function verifyPin(pin, hash, salt) {
-      if (!hash || !salt) return true;
+      if (!hash || !salt) return false;
+      if (pin == null || String(pin).length === 0) return false;
       const result = await hashPin(pin, salt);
       if (!result) return false;
       return result.hash === hash;

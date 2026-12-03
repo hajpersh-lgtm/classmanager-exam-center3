@@ -35,7 +35,9 @@
     current: null,
     params: null,
     drawer: null,
-    drawerTrigger: null
+    drawerTrigger: null,
+    unsavedDraft: false,
+    pendingExternalChange: false
   };
 
   function routeById(id) {
@@ -43,7 +45,7 @@
   }
 
   function parseHash() {
-    const raw = String(root.location.hash || '').replace(/^#\/?/, '');
+    const raw = String((root.location && root.location.hash) || '').replace(/^#\/?/, '');
     const parts = raw.split('/').filter(Boolean);
     if (!parts.length) return { id: 'dashboard', params: {} };
     if (parts[0] === 'student') {
@@ -75,6 +77,7 @@
   }
 
   function renderNotices() {
+    if (typeof document === 'undefined') return;
     const host = document.getElementById('app-notices');
     if (!host) return;
     host.textContent = '';
@@ -88,6 +91,53 @@
       el.style.alignItems = 'center';
       host.appendChild(el);
     });
+  }
+
+  // -------------------------------------------------- unsaved draft protection
+  // A storage event from another tab must never wipe what the teacher is
+  // typing. Editable fields and open dialogs mark the view as "drafting"; the
+  // external document is adopted only once that work is finished.
+  function isEditableTarget(target) {
+    if (!target || !target.tagName) return false;
+    const tag = String(target.tagName).toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable === true;
+  }
+
+  function markUnsavedDraft() {
+    shellState.unsavedDraft = true;
+  }
+
+  function clearUnsavedDraft() {
+    shellState.unsavedDraft = false;
+  }
+
+  function hasUnsavedDraft() {
+    if (shellState.unsavedDraft) return true;
+    return !!(D.hasOpenModal && D.hasOpenModal());
+  }
+
+  function applyExternalChange() {
+    if (!CM.store || !CM.store.reload()) return 'ignored';
+    refreshChrome();
+    addNotice('داده‌ها در زبانه دیگری تغییر کرد؛ نمای فعلی با آخرین نسخه به‌روز شد.', 'info');
+    return 'reloaded';
+  }
+
+  /** Called on a storage event from another tab. */
+  function handleExternalChange() {
+    if (hasUnsavedDraft()) {
+      shellState.pendingExternalChange = true;
+      addNotice('داده‌ها در زبانه یا پنجره دیگری تغییر کرد. برای جلوگیری از از دست رفتن تغییرات ذخیره‌نشده، به‌روزرسانی خودکار تا پایان ویرایش فعلی به تعویق افتاد.', 'warn');
+      return 'deferred';
+    }
+    return applyExternalChange();
+  }
+
+  /** Adopts a deferred external change once the draft is gone. */
+  function flushExternalChange() {
+    if (!shellState.pendingExternalChange || hasUnsavedDraft()) return 'waiting';
+    shellState.pendingExternalChange = false;
+    return applyExternalChange();
   }
 
   function navGroups() {
@@ -349,6 +399,9 @@
   }
 
   function renderView(container, route, params) {
+    // A re-render rebuilds every control from stored data, so any draft that
+    // lived in the old DOM is gone.
+    clearUnsavedDraft();
     const view = CM.views[route.id];
     container.textContent = '';
     if (!view) {
@@ -394,11 +447,13 @@
         app.appendChild(D.notice('نمایش پنل دانش‌آموز ممکن نشد: ' + (err.message || ''), 'error'));
         if (root.console) root.console.error(err);
       }
+      flushExternalChange();
       return;
     }
     const route = routeById(parsed.id);
     document.title = route.title + ' | ClassManager Exam Center';
     renderTeacher(route, parsed.params);
+    flushExternalChange();
   }
 
   function refresh() {
@@ -414,10 +469,12 @@
     renderView(shellState.view, routeById(parsed.id), parsed.params);
     highlightNav(parsed.id);
     renderNotices();
+    flushExternalChange();
   }
 
   function refreshChrome() {
     // Sidebar badges / workspace name can change after settings edits.
+    if (typeof document === 'undefined') return;
     const parsed = parseHash();
     if (parsed.id === 'student' || parsed.id === 'student-run') return;
     render();
@@ -426,6 +483,14 @@
   function init() {
     root.addEventListener('hashchange', render);
     document.addEventListener('keydown', onKeydown);
+    // Track typed-but-unsaved edits so a storage event from another tab waits.
+    document.addEventListener('input', (event) => {
+      if (isEditableTarget(event.target)) markUnsavedDraft();
+    }, true);
+    document.addEventListener('change', (event) => {
+      if (isEditableTarget(event.target)) markUnsavedDraft();
+    }, true);
+    document.addEventListener('cm:modal-closed', flushExternalChange);
     render();
   }
 
@@ -441,7 +506,12 @@
     setNotices,
     parseHash,
     openDrawer,
-    closeDrawer
+    closeDrawer,
+    markUnsavedDraft,
+    clearUnsavedDraft,
+    hasUnsavedDraft,
+    handleExternalChange,
+    flushExternalChange
   };
   CM.views = CM.views || {};
   CM.uiState = CM.uiState || {};

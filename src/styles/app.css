@@ -634,7 +634,19 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
   }
   .mobile-nav button.active { color: var(--blue-strong); background: var(--blue-soft); }
   .mobile-nav .more-btn { color: var(--ink-2); }
-  .btn { min-height: 40px; }
+  /* Touch targets: primary actions, icon buttons, tabs, checkboxes and answer
+     options reach the 44×44px minimum so they stay usable with a thumb. */
+  .btn, .btn-sm { min-height: 44px; }
+  .icon-btn, .topbar .icon-btn { width: 44px; height: 44px; }
+  .tabs button { min-height: 44px; padding: 11px 14px; }
+  .check { min-height: 44px; align-items: center; margin: 4px 0; }
+  .check input { width: 20px; height: 20px; margin-top: 0; }
+  .input { min-height: 44px; }
+  .option-btn { min-height: 44px; }
+  .palette button { min-height: 44px; }
+  .result-item { min-height: 44px; }
+  .chip { min-height: 36px; padding: 6px 10px; }
+  .chip button { min-width: 32px; min-height: 32px; }
 }
 @media (max-width: 480px) {
   .stats-grid { grid-template-columns: 1fr; }

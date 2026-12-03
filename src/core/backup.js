@@ -33,6 +33,112 @@
 
   const PROVENANCE_VALUES = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'];
 
+  /**
+   * Historical snapshot of an exam as it was when an attempt started. Restores
+   * never trust it blindly: unknown fields survive, known fields are normalized
+   * and the question list is capped and sanitized like any other record.
+   */
+  function sanitizeExamSnapshot(raw) {
+    if (!U.isPlainObject(raw)) return null;
+    const questions = (Array.isArray(raw.questions) ? raw.questions : [])
+      .slice(0, S.LIMITS.maxQuestionsPerExam)
+      .map((q, index) => S.normalizeExamQuestion(q, index));
+    return U.mergeKeepUnknown(raw, {
+      id: U.safeId(raw.id) || null,
+      title: U.safeText(raw.title || '', S.LIMITS.maxTitle),
+      subject: U.safeText(raw.subject || '', 60),
+      grade: U.safeText(raw.grade || '', 20),
+      type: S.EXAM_TYPES[raw.type] ? raw.type : 'practice',
+      instructions: U.safeText(raw.instructions || '', S.LIMITS.maxQuestionText),
+      duration: U.clamp(Number(raw.duration) || 0, 0, 24 * 60),
+      totalScore: U.roundTo(Number(raw.totalScore) || 0, 2),
+      questions: questions
+    });
+  }
+
+  /** Answers of an in-progress attempt: safe ids and primitive, bounded values only. */
+  function sanitizeAttemptAnswers(raw) {
+    const out = {};
+    if (!U.isPlainObject(raw)) return out;
+    Object.keys(raw).slice(0, S.LIMITS.maxQuestionsPerExam * 2).forEach((key) => {
+      const id = U.safeId(key);
+      if (!id) return;
+      const value = raw[key];
+      if (typeof value === 'string') out[id] = U.safeText(value, S.LIMITS.maxAnswerText);
+      else if (typeof value === 'number' && Number.isFinite(value)) out[id] = value;
+      else if (typeof value === 'boolean') out[id] = value;
+      else if (Array.isArray(value)) {
+        out[id] = value
+          .slice(0, S.LIMITS.maxOptions)
+          .filter((item) => typeof item === 'number' || typeof item === 'string')
+          .map((item) => (typeof item === 'string' ? U.safeText(item, 300) : item));
+      }
+    });
+    return out;
+  }
+
+  /** Nested structure checks that must reject a file before anything is written. */
+  function validateNestedRecords(data, errors) {
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
+    collections.forEach((key) => {
+      if (data[key] == null) return;
+      if (!isRecordArray(data[key])) errors.push('بخش ' + key + ' در فایل پشتیبان باید آرایه‌ای از اشیاء باشد.');
+    });
+    if (errors.length) return;
+    (data.submissions || []).forEach((sub, index) => {
+      const label = 'پاسخ‌برگ ' + U.faNum(index + 1);
+      if (sub.answers != null && !Array.isArray(sub.answers)) errors.push(label + ': فهرست پاسخ‌ها معتبر نیست.');
+      if (sub.examSnapshot != null) {
+        if (!U.isPlainObject(sub.examSnapshot)) {
+          errors.push(label + ': تصویر آزمون (examSnapshot) معتبر نیست.');
+        } else if (sub.examSnapshot.questions != null && !Array.isArray(sub.examSnapshot.questions)) {
+          errors.push(label + ': فهرست سؤال‌های تصویر آزمون معتبر نیست.');
+        } else if (Array.isArray(sub.examSnapshot.questions) && sub.examSnapshot.questions.length > S.LIMITS.maxQuestionsPerExam) {
+          errors.push(label + ': تعداد سؤال‌های تصویر آزمون بیش از حد مجاز است.');
+        } else if (Array.isArray(sub.examSnapshot.questions) && !sub.examSnapshot.questions.every((q) => U.isPlainObject(q))) {
+          errors.push(label + ': یکی از سؤال‌های تصویر آزمون معتبر نیست.');
+        }
+      }
+      (Array.isArray(sub.answers) ? sub.answers : []).forEach((answer) => {
+        if (!U.isPlainObject(answer)) errors.push(label + ': یکی از پاسخ‌ها معتبر نیست.');
+      });
+    });
+    (data.attempts || []).forEach((attempt, index) => {
+      const label = 'تلاش آزمون ' + U.faNum(index + 1);
+      if (attempt.answers != null && !U.isPlainObject(attempt.answers)) errors.push(label + ': پاسخ‌های ذخیره‌شده معتبر نیستند.');
+      if (attempt.examSnapshot != null) {
+        if (!U.isPlainObject(attempt.examSnapshot)) {
+          errors.push(label + ': تصویر آزمون معتبر نیست.');
+        } else if (attempt.examSnapshot.questions != null && !Array.isArray(attempt.examSnapshot.questions)) {
+          errors.push(label + ': فهرست سؤال‌های تصویر آزمون معتبر نیست.');
+        } else if (Array.isArray(attempt.examSnapshot.questions) && attempt.examSnapshot.questions.length > S.LIMITS.maxQuestionsPerExam) {
+          errors.push(label + ': تعداد سؤال‌های تصویر آزمون بیش از حد مجاز است.');
+        } else if (Array.isArray(attempt.examSnapshot.questions) && !attempt.examSnapshot.questions.every((q) => U.isPlainObject(q))) {
+          errors.push(label + ': یکی از سؤال‌های تصویر آزمون معتبر نیست.');
+        }
+      }
+    });
+  }
+
+  /** Structural checks shared by file validation and merged-state validation. */
+  function validateState(state) {
+    const errors = [];
+    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
+    collections.forEach((key) => {
+      const list = state[key] || [];
+      if (!Array.isArray(list)) {
+        errors.push('بخش ' + key + ' معتبر نیست.');
+        return;
+      }
+      if (list.length > S.LIMITS.maxRecords) {
+        errors.push('تعداد رکوردهای ' + key + ' بیش از حد مجاز است (' + U.faNum(list.length) + ').');
+      }
+      const dupes = duplicateIds(list);
+      if (dupes.length) errors.push('شناسه تکراری در ' + key + ': ' + dupes.slice(0, 3).join('، '));
+    });
+    return errors;
+  }
+
   function sanitizeImportQuestions(list) {
     return (Array.isArray(list) ? list : []).map((raw, index) => {
       const item = raw && typeof raw === 'object' ? raw : {};
@@ -93,6 +199,21 @@
     });
   }
 
+  /**
+   * PIN hashes and salts are credential material: a 4-digit PIN hashed with
+   * PBKDF2 is trivially brute-forced offline, so a backup file must never carry
+   * them. Restoring on the same workspace re-links the existing PINs by student
+   * id/code (see relinkStudentPins); other devices require the teacher to set
+   * the PINs again.
+   */
+  function stripPinSecrets(state) {
+    (state.students || []).forEach((student) => {
+      delete student.pinHash;
+      delete student.pinSalt;
+    });
+    return state;
+  }
+
   function createBackup(state) {
     return {
       format: CURRENT_FORMAT,
@@ -101,8 +222,32 @@
       appVersion: S.APP_VERSION,
       exportedAt: U.nowIso(),
       counts: countState(state),
-      data: U.deepClone(state)
+      data: stripPinSecrets(U.deepClone(state))
     };
+  }
+
+  /**
+   * Keeps the PIN a workspace already holds when a restored student record has
+   * none, so a restore never silently downgrades PIN-protected sign-in.
+   */
+  function relinkStudentPins(currentState, nextState) {
+    const byId = new Map();
+    const byCode = new Map();
+    ((currentState && currentState.students) || []).forEach((student) => {
+      if (!student || !student.pinHash || !student.pinSalt) return;
+      byId.set(student.id, student);
+      if (student.studentCode) byCode.set(U.normalizeSearch(student.studentCode), student);
+    });
+    let relinked = 0;
+    ((nextState && nextState.students) || []).forEach((student) => {
+      if (!student || student.pinHash || student.pinSalt) return;
+      const source = byId.get(student.id) || byCode.get(U.normalizeSearch(student.studentCode || ''));
+      if (!source) return;
+      student.pinHash = source.pinHash;
+      student.pinSalt = source.pinSalt;
+      relinked += 1;
+    });
+    return relinked;
   }
 
   function isRecordArray(value) {
@@ -187,14 +332,17 @@
         workspaceId: wsId,
         assignmentId: U.safeId(a.assignmentId),
         examId: U.safeId(a.examId),
+        classId: U.safeId(a.classId) || null,
         studentId: U.safeId(a.studentId),
         status: ['in_progress', 'submitted', 'expired'].indexOf(a.status) >= 0 ? a.status : 'submitted',
-        answers: U.isPlainObject(a.answers) ? a.answers : {},
+        answers: sanitizeAttemptAnswers(a.answers),
+        examSnapshot: sanitizeExamSnapshot(a.examSnapshot),
         startedAt: a.startedAt || U.nowIso(),
         expiresAt: a.expiresAt || null,
         lastSavedAt: a.lastSavedAt || null,
         submittedAt: a.submittedAt || null,
-        submissionId: U.safeId(a.submissionId) || null
+        submissionId: U.safeId(a.submissionId) || null,
+        autoSubmitted: a.autoSubmitted === true
       })
     );
     next.submissions = next.submissions.map((sub) => {
@@ -221,6 +369,7 @@
         studentName: U.safeText(sub.studentName, S.LIMITS.maxName),
         examTitle: U.safeText(sub.examTitle, S.LIMITS.maxTitle),
         classId: U.safeId(sub.classId) || null,
+        examSnapshot: sanitizeExamSnapshot(sub.examSnapshot),
         answers: answers,
         earned: summary.earned,
         total: summary.total,
@@ -305,21 +454,17 @@
         errors.push('ساختار پشتیبان معتبر نیست: بخش‌های اصلی داده وجود ندارند.');
         return { ok: false, errors: errors, warnings: warnings, state: null, legacy: false };
       }
+      validateNestedRecords(payload.data, errors);
+      if (errors.length) {
+        return { ok: false, errors: errors, warnings: warnings, state: null, legacy: false };
+      }
       state = sanitizeState(payload.data);
       if (payload.schemaVersion && String(payload.schemaVersion) !== S.SCHEMA_VERSION) {
         warnings.push('نسخه شمای فایل (' + U.safeText(payload.schemaVersion, 20) + ') با نسخه فعلی (' + S.SCHEMA_VERSION + ') متفاوت است؛ فیلدهای ناشناخته حفظ می‌شوند.');
       }
     }
 
-    const collections = ['classes', 'students', 'questions', 'exams', 'assignments', 'attempts', 'submissions', 'games', 'imports'];
-    collections.forEach((key) => {
-      const list = state[key] || [];
-      if (list.length > S.LIMITS.maxRecords) {
-        errors.push('تعداد رکوردهای ' + key + ' بیش از حد مجاز است (' + U.faNum(list.length) + ').');
-      }
-      const dupes = duplicateIds(list);
-      if (dupes.length) errors.push('شناسه تکراری در ' + key + ': ' + dupes.slice(0, 3).join('، '));
-    });
+    validateState(state).forEach((error) => errors.push(error));
 
     const classIds = new Set(state.classes.map((c) => c.id));
     const examIds = new Set(state.exams.map((e) => e.id));
@@ -409,8 +554,12 @@
     countState,
     createBackup,
     validatePayload,
+    validateState,
     mergeStates,
-    sanitizeState
+    sanitizeState,
+    sanitizeExamSnapshot,
+    sanitizeAttemptAnswers,
+    relinkStudentPins
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.backup;
