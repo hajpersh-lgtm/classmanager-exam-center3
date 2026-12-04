@@ -21,7 +21,11 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
   port: Number(process.env.PORT || 4000),
-  databaseUrl: resolveDatabaseUrl(),
+  // Resolved on read: the integration tests point DATABASE_URL at their own
+  // database after this module is loaded, so the value must not be frozen here.
+  get databaseUrl(): string {
+    return resolveDatabaseUrl();
+  },
   appOrigin: process.env.APP_ORIGIN || 'http://localhost:3000',
   accessTokenMinutes: Number(process.env.ACCESS_TOKEN_MINUTES || 30),
   refreshTokenDays: Number(process.env.REFRESH_TOKEN_DAYS || 30),

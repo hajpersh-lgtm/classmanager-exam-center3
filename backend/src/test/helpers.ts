@@ -2,7 +2,6 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../app.module';
 import { ApiExceptionFilter } from '../common/errors';
 import { buildDataSource } from '../database/data-source';
 
@@ -23,6 +22,9 @@ export interface TestContext {
 
 export async function startApp(): Promise<TestContext> {
   process.env.DATABASE_URL = TEST_DB;
+  // Imported after DATABASE_URL is set: AppModule builds its connection options
+  // when the module loads, so a static import would keep the deployment database.
+  const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false });
   app.setGlobalPrefix('api/v1');
   app.use(cookieParser());
