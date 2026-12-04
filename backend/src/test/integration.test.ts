@@ -422,5 +422,9 @@ test('ClassManager Exam Center API — integration', async (t) => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');
     assert.equal(health.body.database, 'connected');
+
+    const ready = await api(ctx, 'GET', '/health/ready');
+    assert.equal(ready.status, 200);
+    assert.equal(ready.body.status, 'ok');
   });
 });

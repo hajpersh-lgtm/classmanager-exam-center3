@@ -2,3 +2,7 @@ node_modules/
 *.log
 .DS_Store
 .env
+.env.production
+
+# Generated backend build output (the Docker image compiles from source).
+backend/dist/

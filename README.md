@@ -1,4 +1,4 @@
-# ClassManager Exam Center — v1.4.0
+# ClassManager Exam Center — v1.5.0
 
 A complete, standalone Persian (RTL) examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
@@ -17,7 +17,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/ClassManager_Exam_Center_v1.4.0.html` in a modern browser. Everything is
+Open `dist/ClassManager_Exam_Center_v1.5.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -27,6 +27,16 @@ node tools/dev-server.mjs      # http://localhost:3000
 ```
 
 Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/student`).
+
+### Run the production server (Docker)
+
+```sh
+docker build -t cmec-exam-center:1.5.0 .
+docker run --rm -p 3000:3000 --env-file .env.production cmec-exam-center:1.5.0
+```
+
+Run the one-shot migration before the first start and see
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for Neon, environment variables and health checks.
 
 ### Build the standalone file
 
