@@ -292,6 +292,20 @@
 
   function dataTable(headers, rows, options) {
     const opts = options || {};
+    // Column form: dataTable({ columns: [{ title, render }], rows }). Used by the
+    // server-backed screens, where each cell is rendered from the row object.
+    if (headers && !Array.isArray(headers) && typeof headers === 'object' && Array.isArray(headers.columns)) {
+      const spec = headers;
+      const columns = spec.columns;
+      const data = Array.isArray(spec.rows) ? spec.rows : [];
+      return dataTable(
+        columns.map((column) => ({ label: column.title })),
+        data.map((row, index) =>
+          columns.map((column) => (typeof column.render === 'function' ? column.render(row, index) : row[column.key]))
+        ),
+        spec
+      );
+    }
     const table = h('table', { class: 'data-table' + (opts.compact ? ' compact' : '') });
     const thead = h('thead');
     const tr = h('tr');

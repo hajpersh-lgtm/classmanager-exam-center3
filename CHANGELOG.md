@@ -3,6 +3,35 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.5.0 (real backend, authentication and server-side security) — 2026-12-04
+
+Phase 1.5 adds an optional multi-user server mode next to the standalone application. The
+standalone v1.4.0 build and its `localStorage` workspace keep working unchanged.
+
+### Added
+
+- **NestJS API + PostgreSQL** (`backend/`) with migrations, TypeORM entities and a versioned
+  REST surface under `/api/v1` (`docs/API-CONTRACTS.md`).
+- **Real authentication.** Teacher registration/login and student login with codes/PINs
+  issued by the server; passwords and PINs are stored as salted scrypt hashes, sessions as
+  httpOnly cookies with a CSRF double-submit token (`docs/SECURITY.md`).
+- **Workspace tenancy.** Every query is scoped to the caller's workspace, so a teacher in one
+  workspace can never read or modify another workspace's data.
+- **Server-side exam execution.** Attempt start/expiry, answer autosave, flags, submission
+  and grading all happen on the server; the answer key never reaches the student browser.
+- **Server-mode UI** (`src/ui/server.js`): teacher workspace (overview, classes, students,
+  question bank, exams, assignments, grading) and a student portal with a server-timed
+  runner and result view, including manual grading, finalization and release.
+- Backend test suites: unit tests plus integration tests against real PostgreSQL
+  (`npm test` in `backend/`, 29 tests), alongside the existing 142 frontend tests.
+
+### Changed
+
+- The sandbox/dev stack now runs PostgreSQL, a one-shot install + migration step, the API and
+  a static web server that proxies `/api/*` so session cookies stay first-party.
+- The DOM table helper accepts a column definition form (`{ columns, rows }`) used by the
+  server-mode screens, while keeping the existing array form.
+
 ## 1.4.0 (workflow and timing reliability) — 2026-12-04
 
 Schema stays `1.1.0`: this release changes behavior and documentation, not the stored

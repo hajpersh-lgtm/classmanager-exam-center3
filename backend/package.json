@@ -8,7 +8,7 @@
     "start": "node dist/main.js",
     "dev": "sh ./dev.sh",
     "migrate": "node dist/database/run-migrations.js",
-    "test": "npm run build && DATABASE_URL=${DATABASE_URL_TEST:-postgres://cmec@localhost:5432/cmec_test} node --test dist/test/",
+    "test": "npm run build && DATABASE_URL_TEST=${DATABASE_URL_TEST:-postgres://cmec@localhost:5432/cmec_test} node --test dist/test/*.test.js",
     "test:integration": "npm run build && node --test dist/test/integration.test.js"
   },
   "dependencies": {
