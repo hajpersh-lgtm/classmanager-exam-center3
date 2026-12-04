@@ -211,6 +211,8 @@ export class WorkspacesController {
     if (dto.classId) await this.assertClass(id, dto.classId);
 
     const code = (dto.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
+    const existing = await this.students.findOne({ where: { workspaceId: id, code } });
+    if (existing) throw errors.conflict('این کد دانش‌آموزی قبلاً در این فضای کاری ثبت شده است.');
     const pin = pinValue();
     const student = await this.students.save({
       workspaceId: id,
