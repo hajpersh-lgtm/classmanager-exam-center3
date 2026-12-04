@@ -1,12 +1,12 @@
+# syntax=docker/dockerfile:1
+
 # Production image for ClassManager Exam Center 1.5.0.
 #
 # One container serves the complete application on port 3000:
 #   nginx  -> static frontend + reverse proxy for /api/ (same origin, first-party cookies)
 #   node   -> the NestJS API on the internal port 4000
 #
-# The backend is compiled in the build stage; the committed backend/dist is never used.
-
-# syntax=docker/dockerfile:1
+# The backend is compiled in the build stage; no committed build output is used.
 
 FROM node:22-bookworm-slim AS build
 WORKDIR /app/backend

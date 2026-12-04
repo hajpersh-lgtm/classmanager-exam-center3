@@ -17,8 +17,8 @@ docker build -t cmec-exam-center:1.5.0 .
 ```
 
 The build stage runs `npm ci` and `npm run build` in `backend/`, so the image always contains
-freshly compiled JavaScript. The committed `backend/dist` is excluded by `.dockerignore` and
-never used. The runtime image also contains `src/core/{util,schema,grading}.js`, which
+freshly compiled JavaScript. `backend/dist` is generated output: it is not tracked and the
+image never copies it. The runtime image also contains `src/core/{util,schema,grading}.js`, which
 `backend/src/shared/engine.ts` loads as the single shared grading engine
 (`CMEC_REPO_ROOT=/app` is set in the image).
 
@@ -111,6 +111,19 @@ DATABASE_URL_TEST=postgres://USER:PASSWORD@HOST:5432/cmec_test npm test
 
 The backend suite compiles the TypeScript first (`npm test` runs `npm run build`) and applies
 the migrations to `DATABASE_URL_TEST`; use a throwaway database, not production.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+
+| Job | What it does |
+| --- | --- |
+| `frontend` | `node --test tests/*.test.js` (no dependencies) |
+| `backend` | `npm ci` + `npm test` in `backend/`, against a PostgreSQL 16 service (`DATABASE_URL_TEST`) |
+| `docker` | `docker build -t cmec-exam-center:ci .`, after both test jobs pass |
+
+`backend/dist/` is generated output and is not tracked; the backend job and the Docker build
+compile it from `backend/src`. Do not commit build output.
 
 ## Operational notes
 
