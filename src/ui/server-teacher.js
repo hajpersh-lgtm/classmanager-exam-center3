@@ -22,6 +22,7 @@
     ['classes', 'کلاس‌ها', 'school'],
     ['students', 'دانش‌آموزان', 'users'],
     ['questions', 'بانک سؤال', 'bank'],
+    ['import', 'ورود از CMQ', 'upload'],
     ['exams', 'آزمون‌ها', 'exam'],
     ['assignments', 'تخصیص‌ها', 'assignment'],
     ['grading', 'نتایج و تصحیح', 'reports'],
@@ -115,6 +116,7 @@
     if (view === 'classes') return renderClasses(body);
     if (view === 'students') return renderStudents(body);
     if (view === 'questions') return renderQuestions(body);
+    if (view === 'import') return renderImport(body);
     if (view === 'exams') return renderExams(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
@@ -579,6 +581,174 @@
       )
     ]);
     drawTable();
+  }
+
+  // ----------------------------------------------------------------- import
+
+  // Maps a reviewed CMQ draft to the question payload the server stores. The
+  // server question model keeps a single media URL, so package images are not
+  // transferred; every other field mirrors the offline CMQ → bank mapping.
+  function cmqPayload(draft, manifest) {
+    const grade = manifest && manifest.source ? manifest.source.grade : '';
+    return {
+      text: draft.text,
+      type: draft.type,
+      subject: draft.subject || '',
+      grade: S.GRADES.indexOf(grade) >= 0 ? grade : '',
+      chapter: draft.chapter || '',
+      topic: draft.topic || '',
+      difficulty: draft.difficulty || 'آسان',
+      explanation: draft.explanation || '',
+      options: draft.options || [],
+      correct: draft.correct,
+      correctIndexes: draft.correctIndexes || [],
+      pairs: draft.pairs || [],
+      shuffleRight: draft.shuffleRight === true,
+      numericAnswer: draft.numericAnswer,
+      tolerance: draft.tolerance || 0,
+      caseSensitive: draft.caseSensitive === true,
+      acceptedAnswers: draft.acceptedAnswers || [],
+      tags: ['CMQ']
+    };
+  }
+
+  function copyText(text) {
+    const done = () => D.toast('متن کپی شد.', 'success');
+    if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+      root.navigator.clipboard.writeText(text).then(done, () => D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'error'));
+    } else {
+      D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'error');
+    }
+  }
+
+  async function renderImport(body) {
+    const prompt = CM.CMQ_PROMPT;
+    const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input' });
+    const reportHost = h('div');
+    let parsed = null;
+
+    function messages(rows) {
+      return (rows || [])
+        .slice(0, 3)
+        .map((row) => (typeof row === 'string' ? row : (row && row.message) || ''))
+        .filter(Boolean)
+        .join(' — ');
+    }
+
+    async function addToBank(button) {
+      const drafts = (parsed.questions || []).filter((row) => row.status !== 'invalid');
+      if (!drafts.length) {
+        D.toast('سؤال قابل انتقالی در این بسته نیست.', 'error');
+        return;
+      }
+      button.disabled = true;
+      let created = 0;
+      try {
+        // The API accepts a bounded batch; large packages are split so one
+        // oversized request cannot fail the whole import.
+        for (let index = 0; index < drafts.length; index += 20) {
+          const questions = drafts.slice(index, index + 20).map((draft) => cmqPayload(draft, parsed.manifest));
+          const result = await client().post(wsPath('/questions/import'), { questions: questions });
+          created += result.created || questions.length;
+        }
+        D.toast(U.faNum(created) + ' سؤال به بانک سؤال افزوده شد.', 'success');
+        refresh('questions');
+      } catch (error) {
+        D.toast(error.message || 'ورود سؤال‌ها انجام نشد.', 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function drawReport() {
+      reportHost.textContent = '';
+      if (!parsed) return;
+      const stats = parsed.stats || { questionCount: 0, byStatus: {} };
+      if (parsed.errors && parsed.errors.length) {
+        reportHost.appendChild(ctx().errorBox('بسته پذیرفته نشد (' + U.faNum(parsed.errors.length) + ' خطا): ' + messages(parsed.errors)));
+      }
+      if (parsed.warnings && parsed.warnings.length) {
+        reportHost.appendChild(ctx().infoBox(U.faNum(parsed.warnings.length) + ' هشدار: ' + messages(parsed.warnings)));
+      }
+      if (!parsed.ok) return;
+      const drafts = parsed.questions || [];
+      const importable = drafts.filter((row) => row.status !== 'invalid');
+      reportHost.appendChild(
+        h('div', { class: 'chip-row', style: { marginTop: '10px' } },
+          D.badge(U.faNum(stats.questionCount) + ' سؤال', 'violet'),
+          D.badge(U.faNum(stats.byStatus.high || 0) + ' مطمئن', 'green'),
+          D.badge(U.faNum(stats.byStatus.review || 0) + ' نیازمند بازبینی', 'orange'),
+          D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red')
+        )
+      );
+      if (drafts.length) {
+        reportHost.appendChild(
+          D.dataTable({
+            columns: [
+              { title: 'متن', render: (row) => String(row.text || '').slice(0, 80) },
+              { title: 'نوع', render: (row) => typeLabel(row.type) },
+              {
+                title: 'وضعیت',
+                render: (row) =>
+                  D.badge(
+                    row.status === 'high' ? 'مطمئن' : row.status === 'review' ? 'بازبینی' : 'ناقص',
+                    row.status === 'high' ? 'green' : row.status === 'review' ? 'orange' : 'red'
+                  )
+              }
+            ],
+            rows: drafts.slice(0, 50)
+          })
+        );
+      }
+      reportHost.appendChild(
+        h('div', { class: 'btn-row' },
+          D.button('افزودن ' + U.faNum(importable.length) + ' سؤال به بانک', {
+            disabled: !importable.length,
+            onclick: (event) => addToBank(event.currentTarget)
+          })
+        )
+      );
+    }
+
+    async function readFile() {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      reportHost.textContent = '';
+      reportHost.appendChild(h('div', { class: 'loading', text: 'در حال بررسی بسته…' }));
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        parsed = await CM.CMQ.validatePackage(bytes, { thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review } });
+      } catch (error) {
+        parsed = { ok: false, errors: [{ message: error.message || 'خواندن بسته ممکن نشد.' }], warnings: [], questions: [] };
+      }
+      drawReport();
+    }
+
+    fileInput.addEventListener('change', readFile);
+
+    ctx().setView(body, [
+      ctx().pageHead('ورود از CMQ', 'بسته استاندارد سؤال را بررسی و سپس به بانک سؤال سرور اضافه کنید.'),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'بسته CMQ' }), D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')),
+        h('p', { class: 'muted small', text: 'بسته باید شامل manifest.json و questions.json باشد. سؤال‌های ناقص منتقل نمی‌شوند. تصاویر داخل بسته در این نسخه به بانک سؤال سرور منتقل نمی‌شوند؛ برای تصویر از نشانی رسانه استفاده کنید.' }),
+        D.field('فایل بسته (ZIP)', fileInput),
+        reportHost
+      ),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'پرامپت استاندارد استخراج' }),
+          h('div', { class: 'inline' },
+            D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(prompt.text) }),
+            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
+          )
+        ),
+        h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بسته CMQ قابل بارگذاری است.' }),
+        h('details', { class: 'cmq-details' },
+          h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + prompt.version + ')' }),
+          h('pre', { class: 'cmq-prompt', text: prompt.text })
+        )
+      )
+    ]);
   }
 
   // ------------------------------------------------------------------ exams
