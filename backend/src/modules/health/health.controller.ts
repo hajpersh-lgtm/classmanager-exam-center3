@@ -1,4 +1,5 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Res } from '@nestjs/common';
+import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config } from '../../config';
 
@@ -15,6 +16,18 @@ export class HealthController {
       apiVersion: config.apiVersion,
       time: new Date().toISOString()
     };
+  }
+
+  /** Readiness probe: 200 only while PostgreSQL is reachable, 503 otherwise. */
+  @Get('ready')
+  async ready(@Res({ passthrough: true }) res: Response) {
+    try {
+      await this.dataSource.query('SELECT 1');
+      return { status: 'ok', database: 'connected' };
+    } catch {
+      res.status(503);
+      return { status: 'error', database: 'unavailable' };
+    }
   }
 
   @Get('db')

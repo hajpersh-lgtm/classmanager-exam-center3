@@ -28,6 +28,16 @@ node tools/dev-server.mjs      # http://localhost:3000
 
 Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/student`).
 
+### Run the production server (Docker)
+
+```sh
+docker build -t cmec-exam-center:1.5.0 .
+docker run --rm -p 3000:3000 --env-file .env.production cmec-exam-center:1.5.0
+```
+
+Run the one-shot migration before the first start and see
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for Neon, environment variables and health checks.
+
 ### Build the standalone file
 
 ```sh

@@ -1,0 +1,9 @@
+.git
+.gitignore
+backend/node_modules
+backend/dist
+dist
+tests
+docs
+.env
+.env.production

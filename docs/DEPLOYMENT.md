@@ -1,0 +1,123 @@
+# Production deployment
+
+ClassManager Exam Center 1.5.0 ships as one container that serves the frontend and the API
+from a **single origin**. nginx listens on port 3000, serves the static app and proxies
+`/api/` to the NestJS process on the internal port 4000. Because the browser only talks to
+one origin, the API's `HttpOnly` session cookies stay first-party.
+
+```
+browser ──> :3000 nginx ──┬── /            static frontend (index.html, src/)
+                          └── /api/        reverse proxy -> 127.0.0.1:4000 NestJS -> PostgreSQL
+```
+
+## Build the image
+
+```sh
+docker build -t cmec-exam-center:1.5.0 .
+```
+
+The build stage runs `npm ci` and `npm run build` in `backend/`, so the image always contains
+freshly compiled JavaScript. The committed `backend/dist` is excluded by `.dockerignore` and
+never used. The runtime image also contains `src/core/{util,schema,grading}.js`, which
+`backend/src/shared/engine.ts` loads as the single shared grading engine
+(`CMEC_REPO_ROOT=/app` is set in the image).
+
+## Configure
+
+Copy the example and fill in real values. Never commit `.env.production`.
+
+```sh
+cp .env.production.example .env.production
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string; see Neon below |
+| `APP_ORIGIN` | Public origin of the app, e.g. `https://exam.example.com` (CORS/origin checks) |
+| `NODE_ENV` | Must be `production` for `Secure` session cookies |
+| `PORT` | Internal API port (default `4000`; nginx proxies to it) |
+| `ACCESS_TOKEN_MINUTES` / `REFRESH_TOKEN_DAYS` | Session lifetimes (defaults `30` / `30`) |
+| `TRUST_PROXY` | Set to `1` when a load balancer or proxy sits in front of the container |
+| `CMEC_REPO_ROOT` | `/app` in the image; where the shared grading engine lives |
+
+`APP_ORIGIN` must match the browser's origin exactly (scheme and host). For multiple origins,
+separate them with commas.
+
+## Neon PostgreSQL
+
+Any standard PostgreSQL provider works. For Neon:
+
+- Use the connection string Neon gives you and keep `sslmode=require`:
+  `postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require`.
+  TLS is enabled by the `sslmode` parameter (verified against a non-TLS server, which the
+  driver refuses); no extra code or `ssl` option is needed.
+- Run migrations against the **direct (non-pooled)** host. The application can use either the
+  direct or the pooled host; the default pool size (10) is well within Neon's limits.
+- `pgcrypto` is created by the initial migration; Neon supports it.
+
+## Run the migration (one shot)
+
+Migrations are **never** run automatically on application startup
+(`migrationsRun: false`). Apply them as a separate step before starting the app:
+
+```sh
+docker run --rm --env-file .env.production cmec-exam-center:1.5.0 \
+  node backend/dist/database/run-migrations.js
+```
+
+The command applies every pending migration in order, exits `0` on success, and prints
+`Database is up to date.` when there is nothing to do. It uses `DATABASE_URL` and fails with a
+non-zero exit code if the database is unreachable. Re-running it is safe: applied migrations
+are recorded in the `migrations` table.
+
+## Start the app
+
+```sh
+docker run --rm -p 3000:3000 --env-file .env.production cmec-exam-center:1.5.0
+```
+
+Deployment platforms should:
+
+1. run the migration command as a release/pre-deploy step,
+2. start the image and route traffic to container port **3000**,
+3. terminate TLS at the platform edge and forward to port 3000,
+4. keep `TRUST_PROXY=1` so client IPs (rate limiting) are read from `X-Forwarded-For`.
+
+The container stops if either nginx or the API exits, rather than serving a half-dead app.
+
+## Health checks
+
+| Path | Meaning |
+| --- | --- |
+| `/api/v1/health` | Liveness: API process is responding |
+| `/api/v1/health/ready` | Readiness: `200` only while PostgreSQL is reachable, `503` otherwise |
+| `/api/v1/health/db` | Detail: database status and applied migration count |
+| `/health` | Unversioned liveness endpoint |
+
+The image's built-in `HEALTHCHECK` calls `/api/v1/health/ready` through nginx, so it verifies
+the proxy, the API and the database together. Point platform health checks at the same path.
+
+## Tests
+
+```sh
+# frontend (Node 22+, no dependencies)
+node --test tests/*.test.js
+
+# backend — needs a disposable PostgreSQL database
+cd backend
+npm ci
+DATABASE_URL_TEST=postgres://USER:PASSWORD@HOST:5432/cmec_test npm test
+```
+
+The backend suite compiles the TypeScript first (`npm test` runs `npm run build`) and applies
+the migrations to `DATABASE_URL_TEST`; use a throwaway database, not production.
+
+## Operational notes
+
+- **Schema changes** are additive migrations only; never enable TypeORM `synchronize`.
+- **Rate limiting** is process-local. Run a single API instance, or replace the limiter with a
+  shared store before scaling horizontally.
+- **Backups** are the database provider's responsibility (Neon supports point-in-time
+  restore); the app also offers per-workspace JSON export.
+- **Secrets** belong in the platform's secret store or an untracked `.env.production`; the
+  repository contains no credentials.

@@ -8,6 +8,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.HealthController = void 0;
 const common_1 = require("@nestjs/common");
@@ -27,6 +30,17 @@ let HealthController = class HealthController {
             time: new Date().toISOString()
         };
     }
+    /** Readiness probe: 200 only while PostgreSQL is reachable, 503 otherwise. */
+    async ready(res) {
+        try {
+            await this.dataSource.query('SELECT 1');
+            return { status: 'ok', database: 'connected' };
+        }
+        catch {
+            res.status(503);
+            return { status: 'error', database: 'unavailable' };
+        }
+    }
     async database() {
         try {
             await this.dataSource.query('SELECT 1');
@@ -45,6 +59,13 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], HealthController.prototype, "health", null);
+__decorate([
+    (0, common_1.Get)('ready'),
+    __param(0, (0, common_1.Res)({ passthrough: true })),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], HealthController.prototype, "ready", null);
 __decorate([
     (0, common_1.Get)('db'),
     __metadata("design:type", Function),
