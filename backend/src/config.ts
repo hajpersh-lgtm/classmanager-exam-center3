@@ -1,0 +1,37 @@
+/*
+ * Environment configuration. Every deployment-specific value comes from the
+ * environment; nothing secret is ever read from the repository.
+ */
+/**
+ * A single connection string is preferred, but standard PG* variables are also
+ * supported so a deployment can inject the password without embedding it in a
+ * URL (and so orchestrators can keep credentials in their own secret store).
+ */
+function resolveDatabaseUrl(): string {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  const { PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE } = process.env;
+  if (!PGHOST || !PGUSER || !PGDATABASE) return '';
+  const auth = PGPASSWORD
+    ? `${encodeURIComponent(PGUSER)}:${encodeURIComponent(PGPASSWORD)}@`
+    : `${encodeURIComponent(PGUSER)}@`;
+  return `postgres://${auth}${PGHOST}:${PGPORT || 5432}/${PGDATABASE}`;
+}
+
+export const config = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  isProd: process.env.NODE_ENV === 'production',
+  port: Number(process.env.PORT || 4000),
+  databaseUrl: resolveDatabaseUrl(),
+  appOrigin: process.env.APP_ORIGIN || 'http://localhost:3000',
+  accessTokenMinutes: Number(process.env.ACCESS_TOKEN_MINUTES || 30),
+  refreshTokenDays: Number(process.env.REFRESH_TOKEN_DAYS || 30),
+  trustProxy: process.env.TRUST_PROXY === '1',
+  version: '1.5.0',
+  apiVersion: 'v1'
+};
+
+export function assertConfig() {
+  if (!config.databaseUrl) {
+    throw new Error('DATABASE_URL is not configured. See backend/.env.example.');
+  }
+}

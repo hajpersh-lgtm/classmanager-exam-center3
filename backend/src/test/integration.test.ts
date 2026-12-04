@@ -1,0 +1,426 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareDatabase, startApp, api, uniqueEmail, TestContext } from './helpers';
+
+/**
+ * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
+ * Nothing here is mocked: every request goes through the HTTP API and the
+ * assertions read what the database actually stored.
+ */
+test('ClassManager Exam Center API — integration', async (t) => {
+  await prepareDatabase();
+  const ctx: TestContext = await startApp();
+  t.after(async () => {
+    await ctx.app.close();
+  });
+
+  const state: any = {};
+
+  await t.test('teacher registration creates a workspace and a session', async () => {
+    const res = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Teacher One',
+      email: uniqueEmail('owner'),
+      password: 'Secret12345',
+      workspaceName: 'Workspace One'
+    });
+    assert.equal(res.status, 201);
+    assert.ok(res.body.accessToken);
+    assert.ok(res.body.refreshToken);
+    assert.ok(res.body.workspace.id);
+    state.teacher = res.body;
+    state.workspaceId = res.body.workspace.id;
+    state.slug = res.body.workspace.slug;
+  });
+
+  await t.test('login failures are generic and never enumerate accounts', async () => {
+    const res = await api(ctx, 'POST', '/auth/teacher/login', { email: state.teacher.user.email, password: 'wrong-password' });
+    assert.equal(res.status, 401);
+    assert.match(res.body.error.message, /نادرست/);
+    const unknown = await api(ctx, 'POST', '/auth/teacher/login', { email: 'nobody@example.com', password: 'whatever' });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.error.message, res.body.error.message);
+  });
+
+  await t.test('refresh tokens rotate and a reused token revokes the family', async () => {
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email: state.teacher.user.email, password: 'Secret12345' });
+    assert.equal(login.status, 201);
+    const rotated = await api(ctx, 'POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
+    assert.equal(rotated.status, 201);
+    assert.notEqual(rotated.body.refreshToken, login.body.refreshToken);
+    const reused = await api(ctx, 'POST', '/auth/refresh', { refreshToken: login.body.refreshToken });
+    assert.equal(reused.status, 401);
+    const afterFamilyKill = await api(ctx, 'POST', '/auth/refresh', { refreshToken: rotated.body.refreshToken });
+    assert.equal(afterFamilyKill.status, 401, 'reuse detection must revoke the whole family');
+  });
+
+  await t.test('logout revokes the access token', async () => {
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email: state.teacher.user.email, password: 'Secret12345' });
+    const me = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
+    assert.equal(me.status, 200);
+    await api(ctx, 'POST', '/auth/logout', {}, login.body.accessToken);
+    const after = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
+    assert.equal(after.status, 401);
+  });
+
+  await t.test('login attempts are rate limited', async () => {
+    const email = uniqueEmail('bruteforce');
+    let limited = false;
+    for (let i = 0; i < 12; i += 1) {
+      const res = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'bad-password' });
+      if (res.status === 429) {
+        limited = true;
+        break;
+      }
+    }
+    assert.equal(limited, true);
+  });
+
+  await t.test('workspace, class and student creation', async () => {
+    const cls = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class A' }, state.teacher.accessToken);
+    assert.equal(cls.status, 201);
+    state.classA = cls.body;
+
+    const clsB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class B' }, state.teacher.accessToken);
+    state.classB = clsB.body;
+
+    const student = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student One', classId: cls.body.id }, state.teacher.accessToken);
+    assert.equal(student.status, 201);
+    assert.ok(student.body.pin, 'a teacher-issued PIN is returned once');
+    state.student = student.body;
+
+    const studentB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student Two', classId: clsB.body.id }, state.teacher.accessToken);
+    state.studentB = studentB.body;
+
+    const dupCode = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Duplicate', code: student.body.code }, state.teacher.accessToken);
+    assert.equal(dupCode.status, 409, 'student codes are unique inside the workspace');
+  });
+
+  await t.test('student login verifies the workspace, code and PIN', async () => {
+    const bad = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: '000000' });
+    assert.equal(bad.status, 401);
+    const ok = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: state.student.pin });
+    assert.equal(ok.status, 201);
+    assert.ok(ok.body.student.id);
+    state.studentToken = ok.body.accessToken;
+    const me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.kind, 'student');
+  });
+
+  await t.test('teacher accounts cannot be created without a strong password', async () => {
+    const res = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Weak',
+      email: uniqueEmail('weak'),
+      password: 'short',
+      workspaceName: 'Weak WS'
+    });
+    assert.equal(res.status, 400);
+  });
+
+  await t.test('cross-workspace access is refused even with valid ids', async () => {
+    const other = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Teacher Two',
+      email: uniqueEmail('other'),
+      password: 'Secret12345',
+      workspaceName: 'Workspace Two'
+    });
+    state.other = other.body;
+    const peek = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/classes`, undefined, other.body.accessToken);
+    assert.equal(peek.status, 403);
+    const peekStudents = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, other.body.accessToken);
+    assert.equal(peekStudents.status, 403);
+    const own = await api(ctx, 'GET', '/workspaces', undefined, other.body.accessToken);
+    assert.equal(own.body.length, 1);
+    assert.notEqual(own.body[0].id, state.workspaceId);
+  });
+
+  await t.test('question bank and exam publishing build an immutable snapshot', async () => {
+    const mcq = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'mcq',
+      text: '2 + 2 = ?',
+      options: ['3', '4'],
+      correct: 1,
+      points: 2,
+      explanation: 'basic arithmetic'
+    }, state.teacher.accessToken);
+    assert.equal(mcq.status, 201);
+    state.question = mcq.body;
+
+    const invalid = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, { type: 'mcq', text: 'bad', options: ['a'], correct: 0 }, state.teacher.accessToken);
+    assert.equal(invalid.status, 422);
+
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Snapshot Exam',
+      durationMinutes: 30,
+      questions: [{ questionId: mcq.body.id, points: 2 }]
+    }, state.teacher.accessToken);
+    assert.equal(exam.status, 201);
+    state.exam = exam.body;
+
+    const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 201);
+    assert.equal(published.body.status, 'published');
+
+    const assign = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id
+    }, state.teacher.accessToken);
+    assert.equal(assign.status, 201);
+    state.assignment = assign.body;
+  });
+
+  await t.test('student snapshot never contains answer keys or explanations', async () => {
+    const list = await api(ctx, 'GET', '/student/assignments', undefined, state.studentToken);
+    assert.equal(list.status, 200);
+    assert.equal(list.body.length, 1);
+    const start = await api(ctx, 'POST', `/student/assignments/${state.assignment.id}/start`, {}, state.studentToken);
+    assert.equal(start.status, 201);
+    state.attempt = start.body.attempt;
+    const raw = JSON.stringify(state.attempt);
+    for (const secret of ['correct', 'correctIndexes', 'acceptedAnswers', 'numericAnswer', 'explanation', 'tolerance']) {
+      assert.equal(raw.includes(`"${secret}"`), false, `student payload leaked ${secret}`);
+    }
+    assert.equal(state.attempt.exam.questions[0].text, '2 + 2 = ?');
+  });
+
+  await t.test('resume returns the same server-side attempt', async () => {
+    const resumed = await api(ctx, 'POST', `/student/assignments/${state.assignment.id}/start`, {}, state.studentToken);
+    assert.equal(resumed.status, 201);
+    assert.equal(resumed.body.resumed, true);
+    assert.equal(resumed.body.attempt.id, state.attempt.id);
+    const again = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentToken);
+    assert.equal(again.body.id, state.attempt.id);
+    assert.ok(again.body.remainingSeconds > 0 && again.body.remainingSeconds <= 30 * 60);
+  });
+
+  await t.test('a student cannot read or answer another student’s attempt', async () => {
+    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.studentB.code, pin: state.studentB.pin });
+    state.studentBToken = otherLogin.body.accessToken;
+    const read = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentBToken);
+    assert.equal(read.status, 403);
+    const write = await api(ctx, 'PUT', `/student/attempts/${state.attempt.id}/answers/${state.question.id}`, { answer: 1 }, state.studentBToken);
+    assert.equal(write.status, 403);
+  });
+
+  await t.test('assignments for another class are not visible and cannot be started', async () => {
+    const list = await api(ctx, 'GET', '/student/assignments', undefined, state.studentBToken);
+    assert.equal(list.body.length, 0);
+    const start = await api(ctx, 'POST', `/student/assignments/${state.assignment.id}/start`, {}, state.studentBToken);
+    assert.equal(start.status, 403);
+  });
+
+  await t.test('answers are validated against the question snapshot', async () => {
+    const bad = await api(ctx, 'PUT', `/student/attempts/${state.attempt.id}/answers/${state.question.id}`, { answer: 99 }, state.studentToken);
+    assert.equal(bad.status, 422);
+    const good = await api(ctx, 'PUT', `/student/attempts/${state.attempt.id}/answers/${state.question.id}`, { answer: 1 }, state.studentToken);
+    assert.equal(good.status, 200);
+    const unknownQuestion = await api(ctx, 'PUT', `/student/attempts/${state.attempt.id}/answers/00000000-0000-0000-0000-000000000000`, { answer: 1 }, state.studentToken);
+    assert.equal(unknownQuestion.status, 422);
+  });
+
+  await t.test('submission is server-graded and idempotent', async () => {
+    const submitted = await api(ctx, 'POST', `/student/attempts/${state.attempt.id}/submit`, { score: 999 }, state.studentToken);
+    assert.equal(submitted.status, 201);
+    assert.equal(submitted.body.status, 'graded');
+    const duplicate = await api(ctx, 'POST', `/student/attempts/${state.attempt.id}/submit`, {}, state.studentToken);
+    assert.equal(duplicate.body.duplicate, true);
+    const record = await ctx.dataSource.query('SELECT total, max_score, status FROM grading_records WHERE attempt_id = $1', [state.attempt.id]);
+    assert.equal(Number(record[0].total), 2, 'client-supplied score is ignored');
+    assert.equal(Number(record[0].max_score), 2);
+  });
+
+  await t.test('results stay hidden until a teacher releases them', async () => {
+    const before = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(before.body.released, false);
+    assert.equal(before.body.score, undefined);
+
+    const subs = await api(ctx, 'GET', `/exams/${state.exam.id}/submissions`, undefined, state.teacher.accessToken);
+    assert.equal(subs.status, 200);
+    assert.equal(subs.body[0].score, 2);
+
+    const finalize = await api(ctx, 'POST', `/submissions/${state.attempt.id}/finalize`, {}, state.teacher.accessToken);
+    assert.equal(finalize.status, 201);
+    const release = await api(ctx, 'POST', `/submissions/${state.attempt.id}/release`, {}, state.teacher.accessToken);
+    assert.equal(release.body.released, true);
+
+    const after = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(after.body.released, true);
+    assert.equal(after.body.result.score, 2);
+    assert.equal(after.body.result.answers[0].correctAnswer, '4');
+  });
+
+  await t.test('a teacher from another workspace cannot grade or release', async () => {
+    const subs = await api(ctx, 'GET', `/exams/${state.exam.id}/submissions`, undefined, state.other.accessToken);
+    assert.equal(subs.status, 403);
+    const release = await api(ctx, 'POST', `/submissions/${state.attempt.id}/release`, {}, state.other.accessToken);
+    assert.equal(release.status, 403);
+  });
+
+  await t.test('all eight question types validate and grade server-side', async () => {
+    const make = async (body: any) => (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, body, state.teacher.accessToken)).body;
+    const questions = [
+      await make({ type: 'mcq', text: 'mcq', options: ['a', 'b'], correct: 1, points: 1 }),
+      await make({ type: 'multi', text: 'multi', options: ['a', 'b', 'c'], correctIndexes: [0, 2], points: 2 }),
+      await make({ type: 'tf', text: 'tf', correct: true, points: 1 }),
+      await make({ type: 'essay', text: 'essay', points: 4 }),
+      await make({ type: 'fill', text: 'fill', acceptedAnswers: ['تهران'], points: 1 }),
+      await make({ type: 'matching', text: 'matching', points: 2, pairs: [{ left: 'A', right: '1' }, { left: 'B', right: '2' }] }),
+      await make({ type: 'numeric', text: 'numeric', numericAnswer: 10, tolerance: 0.5, points: 1 }),
+      await make({ type: 'short', text: 'short', acceptedAnswers: ['پایتخت'], points: 1 })
+    ];
+    const points = [1, 2, 1, 4, 1, 2, 1, 1];
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'All Types',
+      durationMinutes: 60,
+      questions: questions.map((q, index) => ({ questionId: q.id, points: points[index] }))
+    }, state.teacher.accessToken);
+    await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    const assignment = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id
+    }, state.teacher.accessToken);
+    const start = await api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    const attemptId = start.body.attempt.id;
+    const snapshotQuestions = start.body.attempt.exam.questions;
+
+    const matchingQuestion = snapshotQuestions.find((q: any) => q.type === 'matching');
+    const pairId = matchingQuestion.pairs[0].id;
+
+    const answers: any = {
+      mcq: 1,
+      multi: [2, 0],
+      tf: true,
+      essay: 'متن تشریحی',
+      fill: 'تهران',
+      matching: { [pairId]: pairId },
+      numeric: '10.4',
+      short: 'پایتخت'
+    };
+
+    for (const question of snapshotQuestions) {
+      const res = await api(ctx, 'PUT', `/student/attempts/${attemptId}/answers/${question.id}`, { answer: answers[question.type] }, state.studentToken);
+      assert.equal(res.status, 200, `${question.type} rejected: ${JSON.stringify(res.body)}`);
+    }
+
+    const invalidCases: Array<[string, any]> = [
+      ['multi', 'not-an-array'],
+      ['tf', 'true'],
+      ['matching', { bogus: 'x' }],
+      ['numeric', 'abc'],
+      ['essay', { not: 'text' }],
+      ['short', 12]
+    ];
+    for (const [type, value] of invalidCases) {
+      const question = snapshotQuestions.find((q: any) => q.type === type);
+      const res = await api(ctx, 'PUT', `/student/attempts/${attemptId}/answers/${question.id}`, { answer: value }, state.studentToken);
+      assert.equal(res.status, 422, `${type} should reject ${JSON.stringify(value)}`);
+    }
+
+    const submit = await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, state.studentToken);
+    assert.equal(submit.body.status, 'pending_manual', 'essay keeps the submission pending');
+
+    const submission = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
+    assert.equal(submission.status, 200);
+    const essayIndex = submission.body.questions.findIndex((q: any) => q.type === 'essay');
+    assert.ok(essayIndex >= 0);
+    const outOfRange = await api(ctx, 'PATCH', `/submissions/${attemptId}/grade`, { scores: { [essayIndex]: 99 } }, state.teacher.accessToken);
+    assert.equal(outOfRange.status, 422);
+    const prematureFinalize = await api(ctx, 'POST', `/submissions/${attemptId}/finalize`, {}, state.teacher.accessToken);
+    assert.equal(prematureFinalize.status, 409);
+    const graded = await api(ctx, 'PATCH', `/submissions/${attemptId}/grade`, { scores: { [essayIndex]: 3 }, feedback: 'خوب' }, state.teacher.accessToken);
+    assert.equal(graded.status, 200);
+    assert.equal(graded.body.gradingStatus, 'graded');
+    const finalized = await api(ctx, 'POST', `/submissions/${attemptId}/finalize`, {}, state.teacher.accessToken);
+    assert.equal(finalized.body.gradingStatus, 'finalized');
+    assert.ok(finalized.body.score <= finalized.body.total);
+    state.allTypes = { examId: exam.body.id, attemptId };
+  });
+
+  await t.test('server timing: expiry is authoritative and late entry is rejected', async () => {
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Timing Exam',
+      durationMinutes: 5,
+      questions: [{ questionId: state.question.id, points: 2 }]
+    }, state.teacher.accessToken);
+    await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+
+    const late = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id,
+      dueAt: new Date(Date.now() - 60_000).toISOString()
+    }, state.teacher.accessToken);
+    const lateStart = await api(ctx, 'POST', `/student/assignments/${late.body.id}/start`, {}, state.studentToken);
+    assert.equal(lateStart.status, 409);
+    assert.equal(lateStart.body.error.code, 'EXPIRED');
+
+    const open = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id,
+      dueAt: new Date(Date.now() + 10 * 60_000).toISOString()
+    }, state.teacher.accessToken);
+    const started = await api(ctx, 'POST', `/student/assignments/${open.body.id}/start`, {}, state.studentToken);
+    assert.equal(started.status, 201);
+    const attemptId = started.body.attempt.id;
+
+    // Admission deadline passes while the attempt runs: resume must still work.
+    await ctx.dataSource.query('UPDATE exam_assignments SET due_at = now() - interval \'1 minute\' WHERE id = $1', [open.body.id]);
+    const resume = await api(ctx, 'GET', `/student/attempts/${attemptId}`, undefined, state.studentToken);
+    assert.equal(resume.status, 200);
+    assert.equal(resume.body.status, 'in_progress');
+
+    // The browser clock cannot extend the authoritative deadline.
+    await ctx.dataSource.query('UPDATE exam_attempts SET expires_at = now() - interval \'1 minute\' WHERE id = $1', [attemptId]);
+    const expiredSubmit = await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, state.studentToken);
+    assert.equal(expiredSubmit.body.expired, true, JSON.stringify(expiredSubmit.body));
+    const afterExpiry = await api(ctx, 'GET', `/student/attempts/${attemptId}`, undefined, state.studentToken);
+    assert.equal(afterExpiry.body.status, 'expired');
+    const lateAnswer = await api(ctx, 'PUT', `/student/attempts/${attemptId}/answers/${state.question.id}`, { answer: 1 }, state.studentToken);
+    assert.equal(lateAnswer.status, 409);
+  });
+
+  await t.test('historical snapshots survive edits to the question bank', async () => {
+    const before = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentToken);
+    await api(ctx, 'PATCH', `/questions/${state.question.id}`, { text: 'EDITED AFTER PUBLISH' }, state.teacher.accessToken);
+    const after = await api(ctx, 'GET', `/submissions/${state.attempt.id}`, undefined, state.teacher.accessToken);
+    assert.equal(after.body.questions[0].text, '2 + 2 = ?');
+    assert.notEqual(after.body.questions[0].text, 'EDITED AFTER PUBLISH');
+  });
+
+  await t.test('workspace export and import are validated and idempotent', async () => {
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    assert.equal(exported.status, 200);
+    assert.equal(exported.body.format, 'cmec-server-backup');
+    assert.ok(exported.body.students.length >= 2);
+    assert.equal(JSON.stringify(exported.body).includes('password_hash'), false);
+    assert.equal(JSON.stringify(exported.body).includes('pin_hash'), false);
+
+    const unconfirmed = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body }, state.teacher.accessToken);
+    assert.equal(unconfirmed.status, 422);
+
+    const first = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body, confirm: true }, state.teacher.accessToken);
+    assert.equal(first.status, 201);
+    const second = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body, confirm: true }, state.teacher.accessToken);
+    assert.equal(second.status, 201);
+    const students = await ctx.dataSource.query('SELECT count(*)::int AS n FROM students WHERE workspace_id = $1', [state.workspaceId]);
+    assert.equal(students[0].n, 2, 'importing twice must not duplicate students');
+
+    const invalid = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: { format: 'nope' }, confirm: true }, state.teacher.accessToken);
+    assert.equal(invalid.status, 422);
+  });
+
+  await t.test('audit log records sensitive operations', async () => {
+    const audit = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/audit`, undefined, state.teacher.accessToken);
+    assert.equal(audit.status, 200);
+    const actions = audit.body.map((row: any) => row.action);
+    assert.ok(actions.includes('exam.published'));
+    assert.ok(actions.includes('result.released'));
+    assert.ok(actions.includes('auth.student.login'));
+  });
+
+  await t.test('health endpoint reports the database connection', async () => {
+    const health = await api(ctx, 'GET', '/health/db');
+    assert.equal(health.body.status, 'ok');
+    assert.equal(health.body.database, 'connected');
+  });
+});

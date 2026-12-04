@@ -1,0 +1,246 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+  Unique,
+  UpdateDateColumn
+} from 'typeorm';
+
+const ts = { type: 'timestamptz' as const };
+
+@Entity('users')
+@Index('users_email_lower_uq', { synchronize: false })
+export class User {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  @Column({ type: 'varchar', length: 255 }) email: string;
+  @Column({ name: 'password_hash', type: 'text' }) passwordHash: string;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'is_platform_admin', type: 'boolean', default: false }) isPlatformAdmin: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('workspaces')
+@Unique('workspaces_slug_uq', ['slug'])
+export class Workspace {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  @Column({ type: 'varchar', length: 80 }) slug: string;
+  @Column({ type: 'varchar', length: 20, default: 'teacher' }) type: string;
+  @Column({ name: 'owner_user_id', type: 'uuid', nullable: true }) ownerUserId: string | null;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('workspace_memberships')
+@Unique('memberships_workspace_user_uq', ['workspaceId', 'userId'])
+export class WorkspaceMembership {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 20, default: 'teacher' }) role: string;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('classes')
+export class ClassRoom {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 40, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('students')
+@Unique('students_workspace_code_uq', ['workspaceId', 'code'])
+export class Student {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
+  @Column({ type: 'varchar', length: 40 }) code: string;
+  @Column({ name: 'full_name', type: 'varchar', length: 160 }) fullName: string;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('student_credentials')
+export class StudentCredential {
+  @PrimaryGeneratedColumn('uuid', { name: 'student_id' }) studentId: string;
+  @Column({ name: 'pin_hash', type: 'text' }) pinHash: string;
+  @Column({ name: 'pin_salt', type: 'text' }) pinSalt: string;
+  @Column({ name: 'must_change', type: 'boolean', default: true }) mustChange: boolean;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('refresh_sessions')
+export class RefreshSession {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'family_id', type: 'uuid' }) familyId: string;
+  @Column({ name: 'user_id', type: 'uuid', nullable: true }) userId: string | null;
+  @Column({ name: 'student_id', type: 'uuid', nullable: true }) studentId: string | null;
+  @Column({ name: 'access_hash', type: 'text' }) accessHash: string;
+  @Column({ name: 'refresh_hash', type: 'text' }) refreshHash: string;
+  @Column({ name: 'rotated_from', type: 'uuid', nullable: true }) rotatedFrom: string | null;
+  @Column({ name: 'user_agent', type: 'text', default: '' }) userAgent: string;
+  @Column({ type: 'varchar', length: 64, default: '' }) ip: string;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @Column({ name: 'refresh_expires_at', ...ts }) refreshExpiresAt: Date;
+  @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'last_used_at', ...ts, nullable: true }) lastUsedAt: Date | null;
+}
+
+@Entity('questions')
+export class Question {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ type: 'varchar', length: 20 }) type: string;
+  @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('exams')
+export class Exam {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
+  @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  @Column({ type: 'varchar', length: 20, default: 'draft' }) status: string;
+  @Column({ name: 'published_snapshot', type: 'jsonb', nullable: true }) publishedSnapshot: Record<string, unknown> | null;
+  @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('exam_questions')
+@Unique('exam_questions_uq', ['examId', 'questionId'])
+export class ExamQuestion {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'numeric', precision: 8, scale: 2, default: 1 }) points: string;
+}
+
+@Entity('exam_assignments')
+export class ExamAssignment {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
+  @Column({ name: 'student_id', type: 'uuid', nullable: true }) studentId: string | null;
+  @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
+  @Column({ name: 'due_at', ...ts, nullable: true }) dueAt: Date | null;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('exam_attempts')
+@Unique('attempts_assignment_student_uq', ['assignmentId', 'studentId'])
+export class ExamAttempt {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'assignment_id', type: 'uuid' }) assignmentId: string;
+  @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ type: 'varchar', length: 20, default: 'in_progress' }) status: string;
+  @Column({ name: 'started_at', ...ts }) startedAt: Date;
+  @Column({ name: 'expires_at', ...ts, nullable: true }) expiresAt: Date | null;
+  @Column({ name: 'last_seen_at', ...ts }) lastSeenAt: Date;
+  @Column({ name: 'submitted_at', ...ts, nullable: true }) submittedAt: Date | null;
+  @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('exam_answers')
+@Unique('answers_attempt_question_uq', ['attemptId', 'questionId'])
+export class ExamAnswer {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'attempt_id', type: 'uuid' }) attemptId: string;
+  @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
+  @Column({ type: 'jsonb', nullable: true }) answer: unknown;
+  @Column({ type: 'boolean', default: false }) flagged: boolean;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('grading_records')
+export class GradingRecord {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'attempt_id', type: 'uuid' }) attemptId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'auto_score', type: 'numeric', precision: 8, scale: 2, default: 0 }) autoScore: string;
+  @Column({ name: 'manual_score', type: 'numeric', precision: 8, scale: 2, nullable: true }) manualScore: string | null;
+  @Column({ type: 'numeric', precision: 8, scale: 2, default: 0 }) total: string;
+  @Column({ name: 'max_score', type: 'numeric', precision: 8, scale: 2, default: 0 }) maxScore: string;
+  @Column({ type: 'varchar', length: 24, default: 'pending_manual' }) status: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) details: Record<string, unknown>;
+  @Column({ name: 'graded_by', type: 'uuid', nullable: true }) gradedBy: string | null;
+  @Column({ name: 'finalized_at', ...ts, nullable: true }) finalizedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('published_results')
+export class PublishedResult {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'attempt_id', type: 'uuid' }) attemptId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ name: 'released_by', type: 'uuid', nullable: true }) releasedBy: string | null;
+  @Column({ name: 'released_at', ...ts }) releasedAt: Date;
+  @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
+}
+
+@Entity('audit_events')
+export class AuditEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  @Column({ name: 'actor_user_id', type: 'uuid', nullable: true }) actorUserId: string | null;
+  @Column({ name: 'actor_student_id', type: 'uuid', nullable: true }) actorStudentId: string | null;
+  @Column({ type: 'varchar', length: 80 }) action: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) entity: string;
+  @Column({ name: 'entity_id', type: 'varchar', length: 64, default: '' }) entityId: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @Column({ type: 'varchar', length: 64, default: '' }) ip: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+export const ENTITIES = [
+  User,
+  Workspace,
+  WorkspaceMembership,
+  ClassRoom,
+  Student,
+  StudentCredential,
+  RefreshSession,
+  Question,
+  Exam,
+  ExamQuestion,
+  ExamAssignment,
+  ExamAttempt,
+  ExamAnswer,
+  GradingRecord,
+  PublishedResult,
+  AuditEvent
+];

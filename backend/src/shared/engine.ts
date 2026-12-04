@@ -1,0 +1,40 @@
+/*
+ * The grading and validation rules of the standalone app live in src/core and
+ * are plain UMD scripts. The backend loads those exact files so the official
+ * score is produced by the same engine the UI has always used — one source of
+ * truth, no duplicated scoring logic.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+function resolveRepoRoot(): string {
+  const candidates = [
+    process.env.CMEC_REPO_ROOT,
+    process.cwd(),
+    path.resolve(process.cwd(), '..'),
+    path.resolve(__dirname, '../../..'),
+    path.resolve(__dirname, '../..')
+  ].filter(Boolean) as string[];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'src', 'core', 'grading.js'))) return candidate;
+  }
+  throw new Error('Shared exam engine not found (src/core/grading.js). Set CMEC_REPO_ROOT.');
+}
+
+const repoRoot = resolveRepoRoot();
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'util.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'schema.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
+
+const CM = (globalThis as any).CM;
+
+export const shared = {
+  grading,
+  util: CM.util,
+  schema: CM.schema,
+  repoRoot
+};

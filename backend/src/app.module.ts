@@ -1,0 +1,36 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { config } from './config';
+import { ENTITIES } from './database/entities';
+import { InitialSchema1700000000000 } from './database/migrations/1700000000000-InitialSchema';
+import { AuditModule } from './modules/audit/audit.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { WorkspacesModule } from './modules/workspaces/workspaces.module';
+import { QuestionsModule } from './modules/questions/questions.module';
+import { ExamsModule } from './modules/exams/exams.module';
+import { AttemptsModule } from './modules/attempts/attempts.module';
+import { DataModule } from './modules/data/data.module';
+import { HealthController } from './modules/health/health.controller';
+
+@Module({
+  imports: [
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      url: config.databaseUrl,
+      entities: ENTITIES,
+      migrations: [InitialSchema1700000000000],
+      synchronize: false,
+      migrationsRun: false,
+      logging: false
+    }),
+    AuditModule,
+    AuthModule,
+    WorkspacesModule,
+    QuestionsModule,
+    ExamsModule,
+    AttemptsModule,
+    DataModule
+  ],
+  controllers: [HealthController]
+})
+export class AppModule {}
