@@ -1,0 +1,70 @@
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+
+/**
+ * Every failure leaves the API in the same shape:
+ *   { error: { code, message, details? } }
+ * Internal errors (database, stack traces) are never exposed to clients.
+ */
+export class ApiError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly status = HttpStatus.BAD_REQUEST,
+    public readonly details?: unknown
+  ) {
+    super(message);
+  }
+}
+
+export const errors = {
+  unauthorized: (message = 'برای انجام این عملیات باید وارد شوید.') =>
+    new ApiError('UNAUTHORIZED', message, HttpStatus.UNAUTHORIZED),
+  forbidden: (message = 'اجازه دسترسی به این بخش را ندارید.') =>
+    new ApiError('FORBIDDEN', message, HttpStatus.FORBIDDEN),
+  notFound: (message = 'موردی پیدا نشد.') => new ApiError('NOT_FOUND', message, HttpStatus.NOT_FOUND),
+  conflict: (message = 'این عملیات با وضعیت فعلی سازگار نیست.', details?: unknown) =>
+    new ApiError('CONFLICT', message, HttpStatus.CONFLICT, details),
+  validation: (message = 'اطلاعات ارسال‌شده معتبر نیست.', details?: unknown) =>
+    new ApiError('VALIDATION_FAILED', message, HttpStatus.UNPROCESSABLE_ENTITY, details),
+  expired: (message = 'زمان این آزمون به پایان رسیده است.') =>
+    new ApiError('EXPIRED', message, HttpStatus.CONFLICT),
+  rateLimited: (message = 'تلاش‌های بیش از حد. لطفاً کمی بعد دوباره امتحان کنید.') =>
+    new ApiError('RATE_LIMITED', message, HttpStatus.TOO_MANY_REQUESTS)
+};
+
+@Catch()
+export class ApiExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger('ApiException');
+
+  catch(exception: unknown, host: ArgumentsHost) {
+    const ctx = host.switchToHttp();
+    const res = ctx.getResponse();
+
+    if (exception instanceof ApiError) {
+      return res.status(exception.status).json({
+        error: { code: exception.code, message: exception.message, details: exception.details }
+      });
+    }
+
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      const body: any = exception.getResponse();
+      const message =
+        typeof body === 'string' ? body : Array.isArray(body?.message) ? body.message.join('، ') : body?.message || 'خطا در پردازش درخواست.';
+      const code = status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'REQUEST_FAILED';
+      return res.status(status).json({ error: { code, message } });
+    }
+
+    const dbCode = (exception as any)?.code;
+    if (typeof dbCode === 'string' && dbCode.startsWith('23')) {
+      return res.status(HttpStatus.CONFLICT).json({
+        error: { code: 'CONFLICT', message: 'این داده با یک محدودیت پایگاه داده در تضاد است.' }
+      });
+    }
+
+    this.logger.error((exception as any)?.message || String(exception));
+    return res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+      error: { code: 'INTERNAL', message: 'خطای داخلی سرور. لطفاً دوباره تلاش کنید.' }
+    });
+  }
+}

@@ -1,0 +1,37 @@
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import { AppModule } from './app.module';
+import { ApiExceptionFilter } from './common/errors';
+import { assertConfig, config } from './config';
+
+async function bootstrap() {
+  assertConfig();
+  const app = await NestFactory.create(AppModule, { bodyParser: true });
+
+  app.setGlobalPrefix('api/v1');
+  app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(cookieParser());
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
+  app.useGlobalFilters(new ApiExceptionFilter());
+
+  const origins = config.appOrigin.split(',').map((value) => value.trim()).filter(Boolean);
+  app.enableCors({
+    origin: origins.length ? origins : false,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token']
+  });
+
+  const express = app.getHttpAdapter().getInstance();
+  express.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));
+  if (config.trustProxy) express.set('trust proxy', 1);
+
+  await app.listen(config.port, '0.0.0.0');
+  // eslint-disable-next-line no-console
+  console.log(`ClassManager Exam Center API ${config.version} on :${config.port} (${config.nodeEnv})`);
+}
+
+bootstrap();

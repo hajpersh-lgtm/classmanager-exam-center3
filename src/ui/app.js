@@ -1,16 +1,15 @@
 /*
- * Bootstraps storage, auth and the router.
+ * Bootstraps storage, auth, the server connection and the router.
+ *
+ * When the API answers, the app opens the secure server workspace (login is
+ * required). When it does not, the local demonstration workspace is available
+ * explicitly — never as a silent fallback for authentication.
  */
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
 
-  function boot() {
-    if (CM.booted) return;
-    CM.booted = true;
-    CM.auth = CM.createAuth(root);
-    CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
-    CM.store.init();
+  function startLocal() {
     const diagnostics = CM.store.getDiagnostics();
     CM.shell.init();
     if (!diagnostics.available) {
@@ -32,7 +31,17 @@
     });
   }
 
-  CM.app = { boot: boot };
+  function boot() {
+    if (CM.booted) return;
+    CM.booted = true;
+    CM.auth = CM.createAuth(root);
+    CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
+    CM.store.init();
+    if (CM.server) CM.server.start({ onDemo: startLocal });
+    else startLocal();
+  }
+
+  CM.app = { boot: boot, startLocal: startLocal };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

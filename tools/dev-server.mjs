@@ -37,7 +37,37 @@ function safePath(urlPath) {
   return target;
 }
 
+const apiTarget = process.env.CMEC_API_TARGET ? new URL(process.env.CMEC_API_TARGET) : null;
+
+/**
+ * Same-origin API proxy: the browser talks to /api/v1 on this origin, so
+ * session cookies stay first-party. Enabled only when CMEC_API_TARGET is set.
+ */
+function proxy(req, res) {
+  const upstream = http.request(
+    {
+      host: apiTarget.hostname,
+      port: apiTarget.port || 80,
+      path: req.url,
+      method: req.method,
+      headers: { ...req.headers, host: apiTarget.host }
+    },
+    (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+      upstreamRes.pipe(res);
+    }
+  );
+  upstream.on('error', () => {
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: { code: 'BAD_GATEWAY', message: 'سرویس API در دسترس نیست.' } }));
+  });
+  req.pipe(upstream);
+}
+
 const server = http.createServer((req, res) => {
+  if (apiTarget && (req.url.startsWith('/api/') || req.url === '/health')) {
+    return proxy(req, res);
+  }
   let target = safePath(req.url || '/');
   if (!target) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });

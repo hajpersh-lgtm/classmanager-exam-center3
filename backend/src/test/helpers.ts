@@ -1,0 +1,69 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../app.module';
+import { ApiExceptionFilter } from '../common/errors';
+import { buildDataSource } from '../database/data-source';
+
+export const TEST_DB = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
+
+export async function prepareDatabase() {
+  const dataSource = buildDataSource(TEST_DB);
+  await dataSource.initialize();
+  await dataSource.runMigrations({ transaction: 'each' });
+  await dataSource.destroy();
+}
+
+export interface TestContext {
+  app: INestApplication;
+  base: string;
+  dataSource: DataSource;
+}
+
+export async function startApp(): Promise<TestContext> {
+  process.env.DATABASE_URL = TEST_DB;
+  const app = await NestFactory.create(AppModule, { logger: false });
+  app.setGlobalPrefix('api/v1');
+  app.use(cookieParser());
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
+  app.useGlobalFilters(new ApiExceptionFilter());
+  await app.listen(0, '127.0.0.1');
+  const url = await app.getUrl();
+  const base = url.replace('[::1]', '127.0.0.1') + '/api/v1';
+  return { app, base, dataSource: app.get(DataSource) };
+}
+
+export interface ApiResult {
+  status: number;
+  body: any;
+}
+
+export async function api(
+  ctx: TestContext,
+  method: string,
+  path: string,
+  body?: unknown,
+  token?: string
+): Promise<ApiResult> {
+  const res = await fetch(ctx.base + path, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {})
+    },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const text = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  return { status: res.status, body: parsed };
+}
+
+export function uniqueEmail(prefix = 'teacher') {
+  return `${prefix}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@example.com`;
+}

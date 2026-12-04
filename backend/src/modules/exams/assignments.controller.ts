@@ -1,0 +1,141 @@
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { ClassRoom, Exam, ExamAssignment, ExamAttempt, Student } from '../../database/entities';
+import { SessionGuard } from '../auth/session.guard';
+import { CurrentPrincipal, Principal } from '../../common/principal';
+import { errors } from '../../common/errors';
+import { WorkspaceAccess } from '../workspaces/access.service';
+import { AuditService } from '../audit/audit.service';
+
+function actor(principal: Principal): string {
+  if (principal.kind !== 'user') throw errors.forbidden();
+  return principal.userId;
+}
+
+@Controller()
+@UseGuards(SessionGuard)
+export class AssignmentsController {
+  constructor(
+    private readonly access: WorkspaceAccess,
+    private readonly audit: AuditService,
+    @InjectRepository(ExamAssignment) private readonly assignments: Repository<ExamAssignment>,
+    @InjectRepository(Exam) private readonly exams: Repository<Exam>,
+    @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
+    @InjectRepository(Student) private readonly students: Repository<Student>,
+    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
+  ) {}
+
+  @Get('workspaces/:workspaceId/assignments')
+  async list(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
+    await this.access.requireMember(actor(principal), workspaceId);
+    const rows = await this.assignments.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
+    return Promise.all(rows.map((row) => this.view(row)));
+  }
+
+  @Post('workspaces/:workspaceId/assignments')
+  async create(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
+    const userId = actor(principal);
+    await this.access.requireManager(userId, workspaceId);
+
+    const exam = await this.exams.findOne({ where: { id: String(body?.examId || ''), workspaceId } });
+    if (!exam) throw errors.validation('آزمون انتخاب‌شده در این فضای کاری نیست.');
+    if (exam.status !== 'published') throw errors.validation('فقط آزمون منتشرشده قابل تخصیص است.');
+
+    const classId = body?.classId ? String(body.classId) : null;
+    const studentId = body?.studentId ? String(body.studentId) : null;
+    if (!classId && !studentId) throw errors.validation('کلاس یا دانش‌آموز مقصد را انتخاب کنید.');
+
+    if (classId) {
+      const classroom = await this.classes.findOne({ where: { id: classId, workspaceId } });
+      if (!classroom) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+    }
+    if (studentId) {
+      const student = await this.students.findOne({ where: { id: studentId, workspaceId } });
+      if (!student) throw errors.validation('دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.');
+    }
+
+    let dueAt: Date | null = null;
+    if (body?.dueAt) {
+      const parsed = new Date(body.dueAt);
+      if (Number.isNaN(parsed.getTime())) throw errors.validation('مهلت واردشده معتبر نیست.');
+      dueAt = parsed;
+    }
+
+    const row = await this.assignments.save({
+      workspaceId,
+      examId: exam.id,
+      classId,
+      studentId,
+      type: exam.type,
+      dueAt,
+      active: true,
+      createdBy: userId
+    });
+    await this.audit.record({ workspaceId, actorUserId: userId, action: 'assignment.created', entity: 'assignment', entityId: row.id });
+    return this.view(row);
+  }
+
+  @Patch('assignments/:id')
+  async update(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+    const row = await this.assignments.findOne({ where: { id } });
+    if (!row) throw errors.notFound('تخصیص پیدا نشد.');
+    const userId = actor(principal);
+    await this.access.requireManager(userId, row.workspaceId);
+    const patch: any = { updatedAt: new Date() };
+    if (body?.dueAt !== undefined) {
+      if (body.dueAt === null || body.dueAt === '') patch.dueAt = null;
+      else {
+        const parsed = new Date(body.dueAt);
+        if (Number.isNaN(parsed.getTime())) throw errors.validation('مهلت واردشده معتبر نیست.');
+        patch.dueAt = parsed;
+      }
+    }
+    if (body?.active !== undefined) patch.active = body.active === true;
+    await this.assignments.update({ id }, patch);
+    await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.updated', entity: 'assignment', entityId: id });
+    return this.view(await this.assignments.findOneOrFail({ where: { id } }));
+  }
+
+  @Delete('assignments/:id')
+  async remove(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const row = await this.assignments.findOne({ where: { id } });
+    if (!row) throw errors.notFound('تخصیص پیدا نشد.');
+    const userId = actor(principal);
+    await this.access.requireManager(userId, row.workspaceId);
+    const used = await this.attempts.count({ where: { assignmentId: id } });
+    if (used > 0) {
+      await this.assignments.update({ id }, { active: false, updatedAt: new Date() });
+      return { ok: true, deactivated: true };
+    }
+    await this.assignments.delete({ id });
+    await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.deleted', entity: 'assignment', entityId: id });
+    return { ok: true, deleted: true };
+  }
+
+  private async view(row: ExamAssignment) {
+    const [exam, classroom, student, attemptCount] = await Promise.all([
+      this.exams.findOne({ where: { id: row.examId } }),
+      row.classId ? this.classes.findOne({ where: { id: row.classId } }) : Promise.resolve(null),
+      row.studentId ? this.students.findOne({ where: { id: row.studentId } }) : Promise.resolve(null),
+      this.attempts.count({ where: { assignmentId: row.id } })
+    ]);
+    return {
+      id: row.id,
+      workspaceId: row.workspaceId,
+      examId: row.examId,
+      examTitle: exam?.title || '',
+      examStatus: exam?.status || '',
+      duration: exam?.durationMinutes || 0,
+      classId: row.classId,
+      className: classroom?.name || '',
+      studentId: row.studentId,
+      studentName: student?.fullName || '',
+      type: row.type,
+      dueAt: row.dueAt,
+      active: row.active,
+      attemptCount,
+      createdAt: row.createdAt
+    };
+  }
+}
