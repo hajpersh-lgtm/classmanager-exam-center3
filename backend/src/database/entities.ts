@@ -32,6 +32,23 @@ export class Workspace {
   @Column({ type: 'varchar', length: 20, default: 'teacher' }) type: string;
   @Column({ name: 'owner_user_id', type: 'uuid', nullable: true }) ownerUserId: string | null;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  /** Workspace profile, subjects and auto-grading rules (offline settings parity). */
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('workspace_games')
+export class WorkspaceGame {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ type: 'varchar', length: 160 }) title: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 20, default: '' }) grade: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  /** The offline app stores game metadata only; execution is not part of it. */
+  @Column({ type: 'varchar', length: 20, default: 'metadata_only' }) status: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -229,6 +246,7 @@ export class AuditEvent {
 export const ENTITIES = [
   User,
   Workspace,
+  WorkspaceGame,
   WorkspaceMembership,
   ClassRoom,
   Student,

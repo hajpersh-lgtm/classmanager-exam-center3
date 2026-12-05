@@ -20,9 +20,42 @@ import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from './access.service';
 import { hashSecret, pinValue } from '../auth/password';
+import { shared } from '../../shared/engine';
+import { randomUUID } from 'node:crypto';
+
+const GRADING_RULE_KEYS = ['whitespace', 'persian', 'caseInsensitive', 'digits', 'punctuation', 'diacritics'] as const;
+
+function cleanSubjects(input: unknown): Array<{ id: string; name: string }> {
+  const list = Array.isArray(input) ? input : [];
+  const out: Array<{ id: string; name: string }> = [];
+  for (const item of list) {
+    const raw = item && typeof item === 'object' ? (item as any).name : item;
+    const name = String(raw == null ? '' : raw).trim().slice(0, 60);
+    if (!name) continue;
+    if (out.some((subject) => subject.name === name)) continue;
+    const rawId = item && typeof item === 'object' ? String((item as any).id || '').trim() : '';
+    out.push({ id: rawId.slice(0, 64) || 'subj_' + randomUUID().slice(0, 8), name });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function cleanGrading(input: unknown, current: Record<string, unknown>): Record<string, boolean> {
+  const base = Object.assign({}, shared.schema.defaultGradingSettings(), current || {}) as Record<string, boolean>;
+  const patch = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  GRADING_RULE_KEYS.forEach((key) => {
+    if (typeof patch[key] === 'boolean') base[key] = patch[key] as boolean;
+  });
+  return base;
+}
 
 class WorkspaceDto {
-  @IsString() @Length(2, 160) name: string;
+  @IsOptional() @IsString() @Length(2, 160) name?: string;
+  @IsOptional() @IsString() schoolName?: string;
+  @IsOptional() @IsString() teacherName?: string;
+  @IsOptional() @IsString() academicYear?: string;
+  @IsOptional() subjects?: unknown;
+  @IsOptional() grading?: unknown;
 }
 
 class ClassDto {
@@ -78,12 +111,51 @@ export class WorkspacesController {
     return { ...ctx.workspace, role: ctx.role };
   }
 
+  /**
+   * Updates the workspace profile, subject list and auto-grading rules. Every
+   * field is optional so the settings screen can save one card at a time; the
+   * stored `settings` document is merged, never replaced wholesale.
+   */
   @Patch('workspaces/:id')
   async update(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: WorkspaceDto) {
     const userId = teacherOnly(principal);
-    await this.access.requireManager(userId, id);
-    await this.workspaces.update({ id }, { name: dto.name, updatedAt: new Date() });
-    return this.access.requireMember(userId, id).then((ctx) => ({ ...ctx.workspace, role: ctx.role }));
+    const ctx = await this.access.requireManager(userId, id);
+    const current = (ctx.workspace.settings || {}) as Record<string, any>;
+    const patch: any = { updatedAt: new Date() };
+
+    if (dto.name != null) {
+      const name = String(dto.name).trim();
+      if (name.length < 2) throw errors.validation('نام فضای کاری باید حداقل ۲ نویسه باشد.');
+      patch.name = name.slice(0, 160);
+    }
+
+    const settings: Record<string, any> = Object.assign({}, current);
+    if (dto.schoolName != null) settings.schoolName = String(dto.schoolName).trim().slice(0, 160);
+    if (dto.teacherName != null) settings.teacherName = String(dto.teacherName).trim().slice(0, 160);
+    if (dto.academicYear != null) settings.academicYear = String(dto.academicYear).trim().slice(0, 20);
+
+    if (dto.subjects != null) {
+      const previous: any[] = Array.isArray(current.subjects) ? current.subjects : [];
+      const next = cleanSubjects(dto.subjects);
+      const removed = previous.filter((subject) => subject && subject.name && !next.some((item) => item.name === subject.name));
+      for (const subject of removed) {
+        const used = await this.questions
+          .createQueryBuilder('q')
+          .where('q.workspace_id = :id', { id })
+          .andWhere("q.status = 'active'")
+          .andWhere("q.payload->>'subject' = :name", { name: subject.name })
+          .getCount();
+        if (used > 0) throw errors.conflict('درس «' + subject.name + '» در بانک سؤال استفاده شده و حذف آن مجاز نیست.');
+      }
+      settings.subjects = next;
+    }
+
+    if (dto.grading != null) settings.grading = cleanGrading(dto.grading, current.grading);
+    patch.settings = settings;
+
+    await this.workspaces.update({ id }, patch);
+    const updated = await this.access.requireMember(userId, id);
+    return { ...updated.workspace, role: updated.role };
   }
 
   @Get('workspaces/:id/overview')

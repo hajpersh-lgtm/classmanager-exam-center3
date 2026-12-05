@@ -17,17 +17,55 @@
 
   const TYPE_OPTIONS = Object.keys(S.QUESTION_TYPES).map((value) => ({ value: value, label: S.QUESTION_TYPES[value].label }));
 
-  const VIEWS = [
-    ['overview', 'نمای کلی', 'dashboard'],
-    ['classes', 'کلاس‌ها', 'school'],
-    ['students', 'دانش‌آموزان', 'users'],
-    ['questions', 'بانک سؤال', 'bank'],
-    ['import', 'ورود از CMQ', 'upload'],
-    ['exams', 'آزمون‌ها', 'exam'],
-    ['assignments', 'تخصیص‌ها', 'assignment'],
-    ['grading', 'نتایج و تصحیح', 'reports'],
-    ['settings', 'تنظیمات و پشتیبان', 'settings']
+  // Same navigation structure as the offline workspace: grouped sidebar on
+  // desktop, four primary destinations plus «بیشتر» (drawer) on phones.
+  const NAV_GROUPS = [
+    {
+      name: 'فضای کاری',
+      items: [
+        ['overview', 'نمای کلی', 'dashboard'],
+        ['classes', 'کلاس‌ها', 'school'],
+        ['students', 'دانش‌آموزان', 'users']
+      ]
+    },
+    {
+      name: 'آزمون و بانک سؤال',
+      items: [
+        ['questions', 'بانک سؤال', 'bank'],
+        ['import', 'ورود از CMQ', 'upload'],
+        ['exams', 'آزمون‌ها', 'exam']
+      ]
+    },
+    {
+      name: 'اجرا و سنجش',
+      items: [
+        ['assignments', 'تخصیص‌ها', 'assignment'],
+        ['grading', 'نتایج و تصحیح', 'reports']
+      ]
+    },
+    {
+      name: 'سیستم',
+      items: [
+        ['games', 'بازی‌های آموزشی', 'games'],
+        ['settings', 'تنظیمات و پشتیبان', 'settings']
+      ]
+    }
   ];
+  const VIEWS = NAV_GROUPS.reduce((all, group) => all.concat(group.items), []);
+  const PRIMARY_MOBILE = ['overview', 'exams', 'assignments', 'grading'];
+  const COLLAPSE_KEY = 'cmec_server_nav_collapsed';
+  const DRAWER_ID = 'server-nav-drawer';
+  const shellState = { drawerTrigger: null };
+
+  function viewRow(id) {
+    return VIEWS.find((row) => row[0] === id) || VIEWS[0];
+  }
+
+  function roleLabel(role) {
+    if (role === 'owner') return 'مالک';
+    if (role === 'assistant') return 'دستیار';
+    return 'معلم';
+  }
 
   function ctx() {
     return CM.serverCtx;
@@ -79,12 +117,13 @@
   async function render(view) {
     state().view = view;
     const host = ctx().app();
-    const body = h('div', { class: 'page' });
-    const workspace = state().workspace || {};
+    const body = h('div', { class: 'view' });
     ctx().setView(host, [
-      ctx().shellHeader('مرکز آزمون', workspace.name ? workspace.name + ' — ' + workspace.slug : ''),
-      h('div', { class: 'app-shell' }, nav(), body)
+      h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, sidebar(), h('div', { class: 'main' }, topbar(view), body)),
+      mobileNav(),
+      drawer()
     ]);
+    root.document.body.classList.remove('nav-open');
     body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
     try {
       await renderBody(body, view);
@@ -93,23 +132,247 @@
     }
   }
 
-  function nav() {
-    const bar = h('nav', { class: 'side-nav', 'aria-label': 'بخش‌های مدیریت' });
-    VIEWS.forEach(([id, title, icon]) => {
-      bar.appendChild(
+  // ------------------------------------------------------------ navigation
+
+  function isCollapsed() {
+    try {
+      return root.localStorage.getItem(COLLAPSE_KEY) === '1';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function toggleSidebar() {
+    const el = root.document.querySelector('.app-shell');
+    if (!el) return;
+    const next = !el.classList.contains('nav-collapsed');
+    el.classList.toggle('nav-collapsed', next);
+    try {
+      root.localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0');
+    } catch (err) {
+      /* the preference is not critical */
+    }
+    const btn = root.document.querySelector('[data-nav-collapse]');
+    if (btn) btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+  }
+
+  function buildNav(options) {
+    const opts = options || {};
+    const nav = h('nav', { class: 'nav', 'aria-label': 'بخش‌های مدیریت' });
+    NAV_GROUPS.forEach((group) => {
+      nav.appendChild(h('div', { class: 'nav-label', text: group.name }));
+      group.items.forEach(([id, title, icon]) => {
+        const active = state().view === id;
+        nav.appendChild(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: active ? 'active' : '',
+              'aria-current': active ? 'page' : null,
+              onclick: () => {
+                refresh(id);
+                if (opts.onSelect) opts.onSelect();
+              }
+            },
+            D.icon(icon, 18),
+            h('span', { text: title })
+          )
+        );
+      });
+    });
+    return nav;
+  }
+
+  function sidebar() {
+    const workspace = state().workspace || {};
+    return h(
+      'aside',
+      { class: 'sidebar', 'aria-label': 'نوار کناری' },
+      h(
+        'div',
+        { class: 'brand' },
+        h('div', { class: 'brand-mark' }, D.icon('student', 24)),
+        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+      ),
+      buildNav(),
+      h(
+        'div',
+        { class: 'side-foot' },
+        h('span', { class: 'mode-chip' }, D.icon('shield', 13), 'حالت سرور · پایگاه داده'),
+        h('div', { text: workspace.name || 'فضای کاری من' }),
+        h('div', { text: 'نقش: ' + roleLabel(workspace.role) })
+      )
+    );
+  }
+
+  function topbar(view) {
+    const workspace = state().workspace || {};
+    const session = state().session || {};
+    const name = (session.user && session.user.name) || workspace.teacherName || 'معلم';
+    return h(
+      'header',
+      { class: 'topbar' },
+      h(
+        'div',
+        { class: 'topbar-title' },
         h(
           'button',
           {
+            class: 'icon-btn menu-btn',
             type: 'button',
-            class: 'nav-item' + (state().view === id ? ' active' : ''),
-            onclick: () => refresh(id)
+            'aria-label': 'باز کردن منوی برنامه',
+            'aria-controls': DRAWER_ID,
+            'aria-expanded': 'false',
+            'data-drawer-trigger': 'topbar',
+            onclick: function () {
+              openDrawer(this);
+            }
           },
-          D.icon(icon, 18),
-          h('span', { text: title })
+          D.icon('menu', 20)
+        ),
+        h(
+          'button',
+          {
+            class: 'icon-btn collapse-btn',
+            type: 'button',
+            'aria-label': 'جمع یا باز کردن نوار کناری',
+            'aria-pressed': isCollapsed() ? 'true' : 'false',
+            'data-nav-collapse': 'true',
+            onclick: toggleSidebar
+          },
+          D.icon('panel', 19)
+        ),
+        h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: viewRow(view)[1] }))
+      ),
+      h(
+        'div',
+        { class: 'topbar-actions' },
+        h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),
+        D.button('خروج', { variant: 'ghost', small: true, onclick: () => ctx().logout() }),
+        h('div', { class: 'avatar', title: name, text: String(name).trim().charAt(0) || 'م' })
+      )
+    );
+  }
+
+  function mobileNav() {
+    const nav = h('nav', { class: 'mobile-nav', 'aria-label': 'ناوبری سریع' });
+    PRIMARY_MOBILE.forEach((id) => {
+      const row = viewRow(id);
+      const active = state().view === id;
+      nav.appendChild(
+        h(
+          'button',
+          { type: 'button', class: active ? 'active' : '', 'aria-current': active ? 'page' : null, onclick: () => refresh(id) },
+          D.icon(row[2], 19),
+          h('span', { text: row[1] })
         )
       );
     });
-    return bar;
+    const inPrimary = PRIMARY_MOBILE.indexOf(state().view) >= 0;
+    nav.appendChild(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'more-btn' + (inPrimary ? '' : ' active'),
+          'aria-label': 'همه بخش‌های برنامه',
+          'aria-controls': DRAWER_ID,
+          'aria-expanded': 'false',
+          'aria-current': inPrimary ? null : 'page',
+          'data-drawer-trigger': 'bottom',
+          onclick: function () {
+            openDrawer(this);
+          }
+        },
+        D.icon('more', 19),
+        h('span', { text: 'بیشتر' })
+      )
+    );
+    return nav;
+  }
+
+  function drawer() {
+    const overlay = h('div', {
+      class: 'nav-drawer-overlay',
+      id: DRAWER_ID,
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'همه بخش‌های برنامه',
+      hidden: true
+    });
+    const panel = h('div', { class: 'nav-drawer' });
+    panel.appendChild(
+      h(
+        'div',
+        { class: 'drawer-head' },
+        h(
+          'div',
+          { class: 'brand drawer-brand' },
+          h('div', { class: 'brand-mark' }, D.icon('student', 22)),
+          h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+        ),
+        D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
+      )
+    );
+    panel.appendChild(buildNav({ onSelect: closeDrawer }));
+    panel.appendChild(
+      h('div', { class: 'drawer-foot' }, h('span', { class: 'mode-chip' }, D.icon('shield', 13), 'حالت سرور · پایگاه داده'))
+    );
+    overlay.appendChild(panel);
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) closeDrawer();
+    });
+    overlay.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDrawer();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = overlay.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && root.document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && root.document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    return overlay;
+  }
+
+  function drawerTriggers() {
+    return Array.prototype.slice.call(root.document.querySelectorAll('[data-drawer-trigger]'));
+  }
+
+  function openDrawer(trigger) {
+    const overlay = root.document.getElementById(DRAWER_ID);
+    if (!overlay) return;
+    shellState.drawerTrigger = trigger || root.document.activeElement;
+    overlay.hidden = false;
+    root.document.body.classList.add('nav-open');
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'true'));
+    const close = overlay.querySelector('.drawer-close');
+    if (close) close.focus();
+  }
+
+  function closeDrawer() {
+    root.document.body.classList.remove('nav-open');
+    const overlay = root.document.getElementById(DRAWER_ID);
+    if (overlay) overlay.hidden = true;
+    drawerTriggers().forEach((el) => el.setAttribute('aria-expanded', 'false'));
+    if (shellState.drawerTrigger && root.document.contains(shellState.drawerTrigger)) {
+      try {
+        shellState.drawerTrigger.focus();
+      } catch (err) {
+        /* the trigger may be gone after a re-render */
+      }
+    }
+    shellState.drawerTrigger = null;
   }
 
   async function renderBody(body, view) {
@@ -120,6 +383,7 @@
     if (view === 'exams') return renderExams(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
+    if (view === 'games') return renderGames(body);
     if (view === 'settings') return renderSettings(body);
     return renderOverview(body);
   }
@@ -540,6 +804,17 @@
                       'div',
                       { class: 'inline' },
                       D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openQuestionForm(row) }),
+                      D.button('تکثیر', {
+                        variant: 'ghost',
+                        small: true,
+                        icon: 'copy',
+                        onclick: () =>
+                          ctx().withBusy(null, async () => {
+                            await client().post('/questions/' + row.id + '/duplicate');
+                            D.toast('سؤال با همه گزینه‌ها و کلید پاسخ تکثیر شد.', 'success');
+                            refresh('questions');
+                          })()
+                      }),
                       D.button('حذف', {
                         variant: 'ghost',
                         small: true,
@@ -755,8 +1030,10 @@
 
   function openExamForm(exam, questions) {
     const data = exam || {};
-    const selected = new Map();
-    (data.questions || []).forEach((row) => selected.set(row.questionId, Number(row.points) || 0));
+    // The chosen questions keep an explicit order; it is sent as the array
+    // order, which the server stores as each question's position.
+    let chosen = (data.questions || []).map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }));
+    const bankById = new Map(questions.map((row) => [row.id, row]));
 
     const title = D.input({ value: data.title || '', placeholder: 'عنوان آزمون' });
     const description = D.textarea({ rows: 2, value: data.description || '', placeholder: 'توضیح کوتاه (اختیاری)' });
@@ -765,36 +1042,87 @@
       [{ value: 'graded', label: 'نمره‌دار' }, { value: 'practice', label: 'تمرینی' }],
       data.type || 'graded'
     );
+    const chosenHost = h('div', { class: 'list' });
     const picker = h('div', { class: 'bank-pick-list' });
-    questions.forEach((question) => {
-      const points = D.input({
-        type: 'number',
-        min: '0',
-        step: '0.25',
-        value: selected.has(question.id) ? String(selected.get(question.id)) : '1',
-        disabled: !selected.has(question.id)
+    const chosenBlock = h('div', null, h('div', { class: 'muted small', text: 'سؤال‌های انتخاب‌شده (به ترتیب نمایش)' }), chosenHost);
+    const pickerBlock = h('div', null, h('div', { class: 'muted small', style: { marginTop: '10px' }, text: 'افزودن از بانک سؤال' }), picker);
+
+    function moveChosen(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= chosen.length) return;
+      const next = chosen.slice();
+      const row = next.splice(index, 1)[0];
+      next.splice(target, 0, row);
+      chosen = next;
+      drawChosen();
+    }
+
+    function drawChosen() {
+      chosenHost.textContent = '';
+      if (!chosen.length) {
+        chosenHost.appendChild(h('p', { class: 'muted small', text: 'هنوز سؤالی انتخاب نشده است؛ از فهرست پایین اضافه کنید.' }));
+        return;
+      }
+      chosen.forEach((entry, index) => {
+        const question = bankById.get(entry.questionId) || { text: 'سؤال نامشخص', type: '' };
+        const points = D.input({ type: 'number', min: '0', step: '0.25', value: String(entry.points) });
+        points.addEventListener('change', () => {
+          entry.points = Number(points.value) || 0;
+        });
+        chosenHost.appendChild(
+          h(
+            'div',
+            { class: 'list-item' },
+            h(
+              'div',
+              { class: 'grow' },
+              h('b', { text: U.faNum(index + 1) + '. ' + String(question.text || '').slice(0, 70) }),
+              h('small', { class: 'muted', text: typeLabel(question.type) })
+            ),
+            h(
+              'div',
+              { class: 'inline' },
+              h('span', { class: 'muted small', text: 'بارم' }),
+              points,
+              D.iconButton('up', 'انتقال به بالا', () => moveChosen(index, -1)),
+              D.iconButton('down', 'انتقال به پایین', () => moveChosen(index, 1)),
+              D.iconButton(
+                'trash',
+                'حذف از آزمون',
+                () => {
+                  chosen = chosen.filter((row) => row !== entry);
+                  drawChosen();
+                  drawPicker();
+                },
+                'danger'
+              )
+            )
+          )
+        );
       });
-      const check = h('input', {
-        type: 'checkbox',
-        checked: selected.has(question.id),
-        onchange: (event) => {
-          points.disabled = !event.target.checked;
-          if (event.target.checked) selected.set(question.id, Number(points.value) || 0);
-          else selected.delete(question.id);
-        }
+    }
+
+    function drawPicker() {
+      picker.textContent = '';
+      questions.forEach((question) => {
+        const picked = chosen.some((row) => row.questionId === question.id);
+        const check = h('input', {
+          type: 'checkbox',
+          checked: picked,
+          onchange: (event) => {
+            if (event.target.checked) chosen.push({ questionId: question.id, points: 1 });
+            else chosen = chosen.filter((row) => row.questionId !== question.id);
+            drawChosen();
+            drawPicker();
+          }
+        });
+        picker.appendChild(
+          h('label', { class: 'check' }, check, h('span', { text: String(question.text || '').slice(0, 80) + ' — ' + typeLabel(question.type) }))
+        );
       });
-      points.addEventListener('change', () => {
-        if (selected.has(question.id)) selected.set(question.id, Number(points.value) || 0);
-      });
-      picker.appendChild(
-        h(
-          'div',
-          { class: 'inline', style: 'justify-content:space-between;gap:12px;width:100%' },
-          h('label', { class: 'check' }, check, h('span', { text: String(question.text || '').slice(0, 80) + ' — ' + typeLabel(question.type) })),
-          h('div', { class: 'inline' }, h('span', { class: 'muted small', text: 'بارم' }), points)
-        )
-      );
-    });
+    }
+    drawChosen();
+    drawPicker();
 
     const m = D.modal({
       title: exam ? 'ویرایش آزمون' : 'آزمون جدید',
@@ -808,7 +1136,7 @@
               D.toast('عنوان آزمون الزامی است.', 'error');
               return;
             }
-            if (!selected.size) {
+            if (!chosen.length) {
               D.toast('حداقل یک سؤال انتخاب کنید.', 'error');
               return;
             }
@@ -818,7 +1146,7 @@
                 description: description.value.trim(),
                 durationMinutes: Number(duration.value) || 0,
                 type: typeSelect.value,
-                questions: Array.from(selected.entries()).map(([questionId, points]) => ({ questionId: questionId, points: points }))
+                questions: chosen.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
               };
               if (exam) await client().patch('/exams/' + exam.id, payload);
               else await client().post(wsPath('/exams'), payload);
@@ -834,7 +1162,7 @@
       D.field('عنوان آزمون *', title),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
-      h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), picker)
+      h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), chosenHost, picker)
     ]);
   }
 
@@ -911,6 +1239,19 @@
           })
         );
       }
+      buttons.push(
+        D.button('تکثیر', {
+          variant: 'ghost',
+          small: true,
+          icon: 'copy',
+          onclick: () =>
+            ctx().withBusy(null, async () => {
+              await client().post('/exams/' + row.id + '/duplicate');
+              D.toast('آزمون به‌صورت پیش‌نویس تکثیر شد.', 'success');
+              refresh('exams');
+            })()
+        })
+      );
       buttons.push(
         D.button('حذف', {
           variant: 'ghost',
@@ -1294,20 +1635,190 @@
     await load();
   }
 
+  // ------------------------------------------------------------------ games
+
+  // The offline workspace keeps educational-game metadata only (no engine), so
+  // server mode mirrors exactly that: records a teacher can create and remove.
+  async function renderGames(body) {
+    const games = await client().get(wsPath('/games'));
+
+    function openGameForm() {
+      const title = D.input({ placeholder: 'نام بازی' });
+      const subject = D.input({ placeholder: 'درس' });
+      const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), '');
+      const description = D.textarea({ rows: 3, placeholder: 'توضیح کوتاه بازی (اختیاری)' });
+      const m = D.modal({
+        title: 'افزودن بازی آموزشی',
+        subtitle: 'در نسخه آفلاین نیز بازی‌ها به‌صورت فراداده نگهداری می‌شوند.',
+        footer: [
+          D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+          D.button('ذخیره', {
+            onclick: () =>
+              ctx().withBusy(null, async () => {
+                if (!title.value.trim()) throw new Error('نام بازی الزامی است.');
+                await client().post(wsPath('/games'), {
+                  title: title.value.trim(),
+                  subject: subject.value.trim(),
+                  grade: grade.value,
+                  description: description.value.trim()
+                });
+                D.toast('بازی ذخیره شد.', 'success');
+                m.close();
+                refresh('games');
+              })()
+          })
+        ]
+      });
+      D.append(m.body, [
+        D.field('نام بازی *', title),
+        h('div', { class: 'form-grid' }, D.field('درس', subject), D.field('پایه', grade)),
+        D.field('توضیح', description)
+      ]);
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('بازی‌های آموزشی', 'فرا داده بازی‌های آموزشی فضای کاری — همان قابلیت نسخه آفلاین', [
+        D.button('افزودن بازی', { icon: 'plus', onclick: () => openGameForm() })
+      ]),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست بازی‌ها' }), D.badge(U.faNum(games.length) + ' بازی', 'violet')),
+        games.length
+          ? D.dataTable({
+              columns: [
+                { title: 'نام', render: (row) => row.title },
+                { title: 'درس', render: (row) => row.subject || '—' },
+                { title: 'پایه', render: (row) => row.grade || '—' },
+                { title: 'توضیح', render: (row) => row.description || '—' },
+                { title: 'تاریخ', render: (row) => U.formatDateTime(row.createdAt) },
+                {
+                  title: 'عملیات',
+                  render: (row) =>
+                    D.button('حذف', {
+                      variant: 'ghost',
+                      small: true,
+                      onclick: async () => {
+                        const ok = await D.confirmDialog({
+                          title: 'حذف بازی',
+                          message: 'بازی «' + row.title + '» حذف شود؟',
+                          danger: true,
+                          confirmText: 'حذف'
+                        });
+                        if (!ok) return;
+                        ctx().withBusy(null, async () => {
+                          await client().del('/games/' + row.id);
+                          D.toast('بازی حذف شد.', 'success');
+                          refresh('games');
+                        })();
+                      }
+                    })
+                }
+              ],
+              rows: games
+            })
+          : D.emptyState('هنوز بازی‌ای ثبت نشده است.', 'با «افزودن بازی» یک فراداده بازی بسازید.')
+      )
+    ]);
+  }
+
   // --------------------------------------------------------------- settings
 
   async function renderSettings(body) {
     const [workspace, members] = await Promise.all([client().get('/workspaces/' + workspaceId()), client().get(wsPath('/members'))]);
     state().workspace = workspace;
 
+    const settings = workspace.settings || {};
+    const grading = Object.assign({}, S.defaultGradingSettings(), settings.grading || {});
+
+    // profile --------------------------------------------------------------
     const name = D.input({ value: workspace.name || '', placeholder: 'نام فضای کاری' });
-    const saveName = D.button('ذخیره نام', {
+    const schoolName = D.input({ value: settings.schoolName || '', placeholder: 'نام مدرسه' });
+    const teacherName = D.input({ value: settings.teacherName || '', placeholder: 'نام معلم' });
+    const academicYear = D.input({ value: settings.academicYear || '', placeholder: 'مثلاً ۱۴۰۵-۱۴۰۶' });
+    const saveProfile = D.button('ذخیره مشخصات', {
       onclick: () =>
         ctx().withBusy(null, async () => {
-          const updated = await client().patch('/workspaces/' + workspaceId(), { name: name.value.trim() });
+          const updated = await client().patch('/workspaces/' + workspaceId(), {
+            name: name.value.trim(),
+            schoolName: schoolName.value,
+            teacherName: teacherName.value,
+            academicYear: academicYear.value
+          });
           state().workspace = updated;
-          D.toast('نام فضای کاری ذخیره شد.', 'success');
+          D.toast('مشخصات فضای کاری ذخیره شد.', 'success');
           refresh('settings');
+        })()
+    });
+
+    // subjects -------------------------------------------------------------
+    const subjectInput = D.input({ placeholder: 'نام درس جدید…' });
+    const subjectHost = h('div', { class: 'chip-row', style: { marginBottom: '10px' } });
+    function subjectList() {
+      return Array.isArray(settings.subjects) ? settings.subjects.slice() : [];
+    }
+    function saveSubjects(next) {
+      ctx().withBusy(null, async () => {
+        const updated = await client().patch('/workspaces/' + workspaceId(), { subjects: next });
+        state().workspace = updated;
+        D.toast('درس‌ها ذخیره شد.', 'success');
+        refresh('settings');
+      })();
+    }
+    function drawSubjects() {
+      subjectHost.textContent = '';
+      const list = subjectList();
+      if (!list.length) subjectHost.appendChild(h('span', { class: 'muted small', text: 'درسی ثبت نشده است.' }));
+      list.forEach((subject) => {
+        subjectHost.appendChild(
+          h(
+            'span',
+            { class: 'chip' },
+            h('span', { text: subject.name }),
+            D.iconButton('x', 'حذف درس', () => saveSubjects(list.filter((row) => row.id !== subject.id)))
+          )
+        );
+      });
+    }
+    const addSubject = D.button('افزودن درس', {
+      variant: 'secondary',
+      icon: 'plus',
+      onclick: () => {
+        const value = subjectInput.value.trim();
+        if (!value) return D.toast('نام درس را وارد کنید.', 'error');
+        const list = subjectList();
+        if (list.some((row) => row.name === value)) return D.toast('این درس قبلاً ثبت شده است.', 'error');
+        saveSubjects(list.concat([{ id: 'subj_' + Date.now().toString(36), name: value }]));
+      }
+    });
+    drawSubjects();
+
+    // auto-grading rules ---------------------------------------------------
+    const gradingBoxes = {};
+    const gradingLabels = [
+      ['whitespace', 'یکسان‌سازی فاصله‌های اضافی و حذف فاصله ابتدا/انتها'],
+      ['persian', 'یکسان‌سازی حروف فارسی/عربی (ی/ي، ک/ك، ه/ة) و اعداد فارسی/عربی'],
+      ['caseInsensitive', 'نادیده گرفتن بزرگی و کوچکی حروف لاتین'],
+      ['digits', 'تبدیل ارقام فارسی و عربی به ارقام لاتین'],
+      ['punctuation', 'نادیده گرفتن نقطه‌گذاری‌های پایانی (نقطه، ویرگول، علامت سؤال)'],
+      ['diacritics', 'نادیده گرفتن اعراب و کشیده']
+    ];
+    const gradingHost = h('div');
+    gradingLabels.forEach(([key, text]) => {
+      gradingBoxes[key] = h('input', { type: 'checkbox', checked: grading[key] === true });
+      gradingHost.appendChild(h('label', { class: 'check' }, gradingBoxes[key], h('span', { text: text })));
+    });
+    const saveGrading = D.button('ذخیره قواعد تصحیح', {
+      variant: 'secondary',
+      onclick: () =>
+        ctx().withBusy(null, async () => {
+          const patch = {};
+          gradingLabels.forEach(([key]) => {
+            patch[key] = gradingBoxes[key].checked;
+          });
+          const updated = await client().patch('/workspaces/' + workspaceId(), { grading: patch });
+          state().workspace = updated;
+          D.toast('قواعد تصحیح ذخیره شد.', 'success');
         })()
     });
 
@@ -1363,16 +1874,34 @@
     });
 
     ctx().setView(body, [
-      ctx().pageHead('تنظیمات و پشتیبان', 'نام فضای کاری، اعضا و پشتیبان‌گیری از داده‌های سرور'),
+      ctx().pageHead('تنظیمات و پشتیبان', 'مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
       h(
         'div',
         { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فضای کاری' })),
+        h('div', { class: 'card-head' }, h('h3', { text: 'مشخصات فضای کاری' })),
         h('div', { class: 'kv' },
           h('dt', { text: 'نشانی فضای کاری' }), h('dd', { text: workspace.slug || '—' }),
-          h('dt', { text: 'نقش شما' }), h('dd', { text: workspace.role || '—' })
+          h('dt', { text: 'نقش شما' }), h('dd', { text: roleLabel(workspace.role) })
         ),
-        h('div', { class: 'form-grid' }, D.field('نام فضای کاری', name), h('div', { class: 'btn-row' }, saveName))
+        h('div', { class: 'form-grid' }, D.field('نام فضای کاری', name), D.field('نام مدرسه', schoolName)),
+        h('div', { class: 'form-grid' }, D.field('نام معلم', teacherName), D.field('سال تحصیلی', academicYear)),
+        h('div', { class: 'btn-row' }, saveProfile)
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'درس‌ها' })),
+        h('p', { class: 'muted small', text: 'درس‌های فضای کاری برای دسته‌بندی سؤال‌ها و آزمون‌ها استفاده می‌شوند. درسی که در بانک سؤال استفاده شده باشد حذف نمی‌شود.' }),
+        subjectHost,
+        h('div', { class: 'inline' }, subjectInput, addSubject)
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'قواعد تصحیح خودکار پاسخ کوتاه و جای خالی' })),
+        h('p', { class: 'muted small', text: 'این قواعد فقط برای سؤال‌هایی اعمال می‌شود که پاسخ پذیرفته‌شده دارند و هنگام انتشار آزمون در نسخه ثابت آن ذخیره می‌شوند.' }),
+        gradingHost,
+        h('div', { class: 'btn-row' }, saveGrading)
       ),
       h(
         'div',

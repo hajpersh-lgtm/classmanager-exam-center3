@@ -11,7 +11,8 @@ import {
   GradingRecord,
   PublishedResult,
   Question,
-  Student
+  Student,
+  WorkspaceGame
 } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -42,7 +43,8 @@ export class DataController {
     @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
     @InjectRepository(ExamAnswer) private readonly answers: Repository<ExamAnswer>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
-    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>
+    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>,
+    @InjectRepository(WorkspaceGame) private readonly games: Repository<WorkspaceGame>
   ) {}
 
   /** Full workspace export (teacher backup). Never contains credentials. */
@@ -50,13 +52,14 @@ export class DataController {
   async export(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
     const userId = teacher(principal);
     const ctx = await this.access.requireMember(userId, workspaceId);
-    const [classes, students, questions, exams, assignments, attempts] = await Promise.all([
+    const [classes, students, questions, exams, assignments, attempts, games] = await Promise.all([
       this.classes.find({ where: { workspaceId } }),
       this.students.find({ where: { workspaceId } }),
       this.questions.find({ where: { workspaceId } }),
       this.exams.find({ where: { workspaceId } }),
       this.assignments.find({ where: { workspaceId } }),
-      this.attempts.find({ where: { workspaceId } })
+      this.attempts.find({ where: { workspaceId } }),
+      this.games.find({ where: { workspaceId } })
     ]);
     const attemptIds = attempts.map((a) => a.id);
     const [answers, grading, results] = await Promise.all([
@@ -72,13 +75,20 @@ export class DataController {
       version: EXPORT_VERSION,
       applicationVersion: config.version,
       exportedAt: new Date().toISOString(),
-      workspace: { id: ctx.workspace.id, name: ctx.workspace.name, slug: ctx.workspace.slug, type: ctx.workspace.type },
+      workspace: {
+        id: ctx.workspace.id,
+        name: ctx.workspace.name,
+        slug: ctx.workspace.slug,
+        type: ctx.workspace.type,
+        settings: ctx.workspace.settings
+      },
       classes,
       students,
       questions,
       exams,
       assignments,
       attempts,
+      games,
       answers,
       grading,
       results
@@ -99,7 +109,7 @@ export class DataController {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
     }
 
-    const summary = { classes: 0, students: 0, questions: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0 };
+    const summary = { classes: 0, students: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0 };
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
@@ -133,6 +143,16 @@ export class DataController {
           .orIgnore()
           .execute();
         summary.questions += result.identifiers.length;
+      }
+      for (const row of rows(payload.games)) {
+        const result = await tx
+          .createQueryBuilder()
+          .insert()
+          .into(WorkspaceGame)
+          .values({ ...row, workspaceId })
+          .orIgnore()
+          .execute();
+        summary.games += result.identifiers.length;
       }
       for (const row of rows(payload.exams)) {
         const result = await tx

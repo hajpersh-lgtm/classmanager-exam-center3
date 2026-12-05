@@ -58,6 +58,33 @@ export class QuestionsController {
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
   }
 
+  /** Copies a bank question with every option, media and answer key intact. */
+  @Post('questions/:id/duplicate')
+  async duplicate(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    const actor = userId(principal);
+    await this.access.requireManager(actor, row.workspaceId);
+    const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
+    delete payload.clientId;
+    const copy = await this.questions.save({
+      workspaceId: row.workspaceId,
+      type: row.type,
+      payload,
+      status: 'active',
+      createdBy: actor
+    });
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: actor,
+      action: 'question.duplicated',
+      entity: 'question',
+      entityId: copy.id,
+      metadata: { sourceId: row.id }
+    });
+    return this.view(copy);
+  }
+
   @Delete('questions/:id')
   async remove(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const row = await this.questions.findOne({ where: { id } });

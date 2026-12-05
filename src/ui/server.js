@@ -66,6 +66,20 @@
     };
   }
 
+  /** Ends the server session and returns to the sign-in screen. */
+  async function logout() {
+    try {
+      await state.client.post('/auth/logout');
+    } catch (error) {
+      /* the local session is cleared even when the server call fails */
+    }
+    state.session = null;
+    state.workspace = null;
+    state.workspaceId = null;
+    state.data = {};
+    renderAuth();
+  }
+
   function shellHeader(title, subtitle) {
     return h(
       'header',
@@ -80,18 +94,7 @@
         'div',
         { class: 'inline' },
         h('span', { class: 'badge badge-green', text: 'متصل به سرور' }),
-        D.button('خروج', {
-          variant: 'ghost',
-          small: true,
-          onclick: withBusy(null, async () => {
-            await state.client.post('/auth/logout');
-            state.session = null;
-            state.workspace = null;
-            state.workspaceId = null;
-            state.data = {};
-            renderAuth();
-          })
-        })
+        D.button('خروج', { variant: 'ghost', small: true, onclick: withBusy(null, () => logout()) })
       )
     );
   }
@@ -366,7 +369,13 @@
       setView(body, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
         assignments.length ? h('div', { class: 'assignment-grid' }, assignments.map((row) => h('div', { class: 'card' },
-          h('div', { class: 'card-head' }, h('h3', { text: row.examTitle }), D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus ? 'orange' : 'violet')),
+          h('div', { class: 'card-head' },
+            h('h3', { text: row.examTitle }),
+            h('div', { class: 'inline' },
+              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus ? 'orange' : 'violet'),
+              row.released ? D.badge('نتیجه منتشرشده', 'green') : null
+            )
+          ),
           h('p', { class: 'muted', text: 'مدت: ' + U.faNum(row.duration) + ' دقیقه' + (row.dueAt ? ' — مهلت: ' + U.formatDateTime(row.dueAt) : '') }),
           h('div', { class: 'btn-row' },
             row.canStart ? D.button('شروع آزمون', { onclick: withBusy(null, async () => {
@@ -587,6 +596,7 @@
     withBusy: withBusy,
     shellHeader: shellHeader,
     pageHead: pageHead,
+    logout: logout,
     renderTeacher: renderTeacher
   };
   CM.server = { start: start, state: state };

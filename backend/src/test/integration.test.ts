@@ -418,6 +418,129 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.ok(actions.includes('auth.student.login'));
   });
 
+  await t.test('workspace profile, subjects and auto-grading rules persist', async () => {
+    const patch = await api(ctx, 'PATCH', `/workspaces/${state.workspaceId}`, {
+      schoolName: 'دبیرستان نمونه',
+      teacherName: 'Teacher One',
+      academicYear: '۱۴۰۵-۱۴۰۶',
+      subjects: [{ name: 'ریاضی' }, { name: 'علوم' }, { name: 'ریاضی' }],
+      grading: { persian: false, diacritics: false }
+    }, state.teacher.accessToken);
+    assert.equal(patch.status, 200);
+    assert.equal(patch.body.settings.schoolName, 'دبیرستان نمونه');
+    assert.equal(patch.body.settings.subjects.length, 2, 'duplicate subjects are collapsed');
+
+    const fetched = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, state.teacher.accessToken);
+    assert.equal(fetched.body.settings.academicYear, '۱۴۰۵-۱۴۰۶');
+    assert.equal(fetched.body.settings.grading.persian, false);
+    assert.equal(fetched.body.settings.grading.whitespace, true, 'unspecified rules keep their default');
+
+    const other = await api(ctx, 'GET', `/workspaces/${state.other.workspace.id}`, undefined, state.other.accessToken);
+    assert.equal((other.body.settings || {}).schoolName, undefined, 'settings never leak across workspaces');
+
+    const inUse = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'short',
+      text: 'پایتخت ایران؟',
+      acceptedAnswers: ['تهران'],
+      subject: 'ریاضی'
+    }, state.teacher.accessToken);
+    assert.equal(inUse.status, 201);
+    const removal = await api(ctx, 'PATCH', `/workspaces/${state.workspaceId}`, { subjects: [{ name: 'علوم' }] }, state.teacher.accessToken);
+    assert.equal(removal.status, 409, 'a subject used by the question bank cannot be removed');
+  });
+
+  await t.test('published exams inherit the workspace auto-grading rules', async () => {
+    const question = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'short',
+      text: 'قواعد تصحیح',
+      acceptedAnswers: ['سلام']
+    }, state.teacher.accessToken);
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Grading Rules Exam',
+      durationMinutes: 10,
+      questions: [{ questionId: question.body.id, points: 1 }]
+    }, state.teacher.accessToken);
+    const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 201);
+    const rows = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
+    const grading = rows[0].published_snapshot.gradingSettings;
+    assert.equal(grading.persian, false);
+    assert.equal(grading.diacritics, false);
+    assert.equal(grading.whitespace, true);
+  });
+
+  await t.test('educational-game metadata is stored per workspace', async () => {
+    const created = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/games`, {
+      title: 'مسابقه سریع',
+      subject: 'ریاضی',
+      grade: 'ششم',
+      description: 'فراداده'
+    }, state.teacher.accessToken);
+    assert.equal(created.status, 201);
+    const list = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/games`, undefined, state.teacher.accessToken);
+    assert.equal(list.body.length, 1);
+    assert.equal(list.body[0].title, 'مسابقه سریع');
+    const foreign = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/games`, undefined, state.other.accessToken);
+    assert.equal(foreign.status, 403);
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    assert.equal(exported.body.games.length, 1, 'the backup carries game metadata');
+    const removed = await api(ctx, 'DELETE', `/games/${created.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(removed.status, 200);
+    const after = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/games`, undefined, state.teacher.accessToken);
+    assert.equal(after.body.length, 0);
+  });
+
+  await t.test('duplicating a question copies every option and the answer key', async () => {
+    const source = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'mcq',
+      text: 'کدام گزینه درست است؟',
+      options: ['یک', 'دو', 'سه'],
+      correct: 2,
+      explanation: 'کلید'
+    }, state.teacher.accessToken);
+    const copy = await api(ctx, 'POST', `/questions/${source.body.id}/duplicate`, {}, state.teacher.accessToken);
+    assert.equal(copy.status, 201);
+    assert.notEqual(copy.body.id, source.body.id);
+    assert.deepEqual(copy.body.options, ['یک', 'دو', 'سه']);
+    assert.equal(copy.body.correct, 2);
+    assert.equal(copy.body.explanation, 'کلید');
+    const foreign = await api(ctx, 'POST', `/questions/${source.body.id}/duplicate`, {}, state.other.accessToken);
+    assert.equal(foreign.status, 403);
+  });
+
+  await t.test('exam question order is saved and an exam can be duplicated', async () => {
+    const first = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, { type: 'mcq', text: 'اول', options: ['a', 'b'], correct: 0 }, state.teacher.accessToken);
+    const second = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, { type: 'mcq', text: 'دوم', options: ['a', 'b'], correct: 1 }, state.teacher.accessToken);
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Order Exam',
+      durationMinutes: 20,
+      questions: [{ questionId: first.body.id, points: 1 }, { questionId: second.body.id, points: 2 }]
+    }, state.teacher.accessToken);
+    const reordered = await api(ctx, 'PATCH', `/exams/${exam.body.id}`, {
+      questions: [{ questionId: second.body.id, points: 2 }, { questionId: first.body.id, points: 1 }]
+    }, state.teacher.accessToken);
+    assert.equal(reordered.status, 200);
+    const reloaded = await api(ctx, 'GET', `/exams/${exam.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(reloaded.body.questions[0].questionId, second.body.id);
+    assert.equal(reloaded.body.questions[1].questionId, first.body.id);
+
+    const copy = await api(ctx, 'POST', `/exams/${exam.body.id}/duplicate`, {}, state.teacher.accessToken);
+    assert.equal(copy.status, 201);
+    assert.equal(copy.body.status, 'draft');
+    assert.match(copy.body.title, /کپی/);
+    const copyFull = await api(ctx, 'GET', `/exams/${copy.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(copyFull.body.questions[0].questionId, second.body.id, 'the copy keeps the saved order');
+    assert.equal(copyFull.body.questions[0].points, 2);
+  });
+
+  await t.test('the student assignment list only flags released results', async () => {
+    const list = await api(ctx, 'GET', '/student/assignments', undefined, state.studentToken);
+    const row = list.body.find((item: any) => item.assignmentId === state.assignment.id);
+    assert.equal(row.released, true, 'the released result is visible to its owner');
+    const other = await api(ctx, 'GET', '/student/assignments', undefined, state.studentBToken);
+    assert.equal(other.body.length, 0, 'another student never sees this assignment');
+  });
+
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');
