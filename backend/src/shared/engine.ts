@@ -31,11 +31,14 @@ require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const gameEngine = require(path.join(repoRoot, 'src', 'core', 'game-engine.js'));
 
 const CM = (globalThis as any).CM;
 
 export const shared = {
   grading,
+  gameEngine,
   util: CM.util,
   schema: CM.schema,
   taxonomy: CM.taxonomy,

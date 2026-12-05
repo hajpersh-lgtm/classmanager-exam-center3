@@ -17,6 +17,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'migrations.js',
   'store.js',
   'grading.js',
+  'game-engine.js',
   'backup.js',
   'auth.js',
   'cmq.js',

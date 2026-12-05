@@ -343,8 +343,95 @@ export class AuditEvent {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+/**
+ * Educational game bank entry. Separate from the exam tables: a game is a
+ * reusable definition a teacher owns, private by default and optionally shared.
+ */
+@Entity('games')
+export class Game {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'owner_user_id', type: 'uuid', nullable: true }) ownerUserId: string | null;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) topic: string;
+  @Column({ name: 'game_type', type: 'varchar', length: 30 }) gameType: string;
+  @Column({ type: 'varchar', length: 20, default: 'متوسط' }) difficulty: string;
+  @Column({ type: 'text', default: '' }) instructions: string;
+  @Column({ name: 'estimated_minutes', type: 'int', default: 0 }) estimatedMinutes: number;
+  @Column({ name: 'cover_image', type: 'text', default: '' }) coverImage: string;
+  @Column({ type: 'varchar', length: 20, default: 'private' }) visibility: string;
+  @Column({ type: 'varchar', length: 20, default: 'draft' }) status: string;
+  @Column({ type: 'jsonb', default: () => "'{\"stages\":[]}'::jsonb" }) content: Record<string, unknown>;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  @Column({ type: 'int', default: 1 }) version: number;
+  @Column({ name: 'published_version', type: 'int', nullable: true }) publishedVersion: number | null;
+  @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** A published game handed to classes/students, with its own frozen snapshot. */
+@Entity('game_assignments')
+export class GameAssignment {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'game_id', type: 'uuid' }) gameId: string;
+  @Column({ name: 'game_version', type: 'int', default: 1 }) gameVersion: number;
+  @Column({ type: 'varchar', length: 200, default: '' }) title: string;
+  @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
+  @Column({ name: 'class_ids', type: 'jsonb', default: () => "'[]'::jsonb" }) classIds: string[];
+  @Column({ name: 'student_ids', type: 'jsonb', default: () => "'[]'::jsonb" }) studentIds: string[];
+  @Column({ name: 'start_at', ...ts, nullable: true }) startAt: Date | null;
+  @Column({ name: 'end_at', ...ts, nullable: true }) endAt: Date | null;
+  @Column({ name: 'max_attempts', type: 'int', default: 1 }) maxAttempts: number;
+  @Column({ name: 'allow_replay', type: 'boolean', default: false }) allowReplay: boolean;
+  @Column({ name: 'time_limit_seconds', type: 'int', nullable: true }) timeLimitSeconds: number | null;
+  @Column({ type: 'text', default: '' }) instructions: string;
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** One student's play of an assignment, including the server-graded result. */
+@Entity('game_attempts')
+export class GameAttempt {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'assignment_id', type: 'uuid' }) assignmentId: string;
+  @Column({ name: 'game_id', type: 'uuid' }) gameId: string;
+  @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
+  @Column({ name: 'attempt_number', type: 'int', default: 1 }) attemptNumber: number;
+  @Column({ type: 'varchar', length: 20, default: 'in_progress' }) status: string;
+  @Column({ name: 'started_at', ...ts }) startedAt: Date;
+  @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  @Column({ name: 'last_seen_at', ...ts }) lastSeenAt: Date;
+  @Column({ name: 'expires_at', ...ts, nullable: true }) expiresAt: Date | null;
+  @Column({ type: 'numeric', precision: 8, scale: 2, nullable: true }) score: string | null;
+  @Column({ name: 'max_score', type: 'numeric', precision: 8, scale: 2, nullable: true }) maxScore: string | null;
+  @Column({ name: 'correct_count', type: 'int', nullable: true }) correctCount: number | null;
+  @Column({ name: 'incorrect_count', type: 'int', nullable: true }) incorrectCount: number | null;
+  @Column({ name: 'unanswered_count', type: 'int', nullable: true }) unansweredCount: number | null;
+  @Column({ name: 'duration_seconds', type: 'int', nullable: true }) durationSeconds: number | null;
+  @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) answers: Record<string, unknown>;
+  @Column({ type: 'jsonb', nullable: true }) result: Record<string, unknown> | null;
+  @Column({ name: 'finalize_token', type: 'varchar', length: 80, nullable: true }) finalizeToken: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 export const ENTITIES = [
   User,
+  Game,
+  GameAssignment,
+  GameAttempt,
   Workspace,
   WorkspaceGame,
   WorkspaceMembership,

@@ -18,7 +18,8 @@ const UUID_PARAMS = new Set([
   'examId',
   'attemptId',
   'questionId',
-  'assignmentId'
+  'assignmentId',
+  'gameId'
 ]);
 
 @Injectable()
