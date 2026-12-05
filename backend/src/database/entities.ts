@@ -367,6 +367,11 @@ export class Game {
   @Column({ type: 'varchar', length: 20, default: 'draft' }) status: string;
   @Column({ type: 'jsonb', default: () => "'{\"stages\":[]}'::jsonb" }) content: Record<string, unknown>;
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  /** 'native' (five Xdars builders) or 'html5' (an uploaded package). */
+  @Column({ type: 'varchar', length: 20, default: 'native' }) format: string;
+  /** How a result is trusted: server_verified | self_reported | none. */
+  @Column({ name: 'result_mode', type: 'varchar', length: 20, default: 'server_verified' }) resultMode: string;
+  @Column({ name: 'package_id', type: 'uuid', nullable: true }) packageId: string | null;
   @Column({ type: 'int', default: 1 }) version: number;
   @Column({ name: 'published_version', type: 'int', nullable: true }) publishedVersion: number | null;
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
@@ -423,8 +428,65 @@ export class GameAttempt {
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) answers: Record<string, unknown>;
   @Column({ type: 'jsonb', nullable: true }) result: Record<string, unknown> | null;
   @Column({ name: 'finalize_token', type: 'varchar', length: 80, nullable: true }) finalizeToken: string | null;
+  /** Bridge nonce and content capability token of an uploaded HTML5 game. */
+  @Column({ name: 'bridge_nonce', type: 'varchar', length: 80, nullable: true }) bridgeNonce: string | null;
+  @Column({ name: 'content_token', type: 'varchar', length: 80, nullable: true }) contentToken: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One uploaded HTML5 game package (a ZIP or a single HTML file). The files
+ * themselves live in `game_package_files`; the validation report is stored so
+ * the teacher can revisit it without re-uploading.
+ */
+@Entity('game_packages')
+export class GamePackage {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'owner_user_id', type: 'uuid', nullable: true }) ownerUserId: string | null;
+  @Column({ name: 'game_id', type: 'uuid', nullable: true }) gameId: string | null;
+  @Column({ type: 'int', default: 1 }) version: number;
+  @Column({ name: 'original_name', type: 'varchar', length: 255, default: '' }) originalName: string;
+  @Column({ type: 'varchar', length: 10, default: 'zip' }) kind: string;
+  @Column({ name: 'entry_path', type: 'varchar', length: 300, default: 'index.html' }) entryPath: string;
+  @Column({ name: 'size_bytes', type: 'bigint', default: 0 }) sizeBytes: string;
+  @Column({ name: 'file_count', type: 'int', default: 0 }) fileCount: number;
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) manifest: Array<Record<string, unknown>>;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) validation: Record<string, unknown>;
+  @Column({ type: 'varchar', length: 20, default: 'validated' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('game_package_files')
+@Unique('game_package_files_package_path_uq', ['packageId', 'path'])
+export class GamePackageFile {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'package_id', type: 'uuid' }) packageId: string;
+  @Column({ type: 'varchar', length: 400 }) path: string;
+  @Column({ name: 'content_type', type: 'varchar', length: 120, default: 'application/octet-stream' }) contentType: string;
+  @Column({ name: 'size_bytes', type: 'bigint', default: 0 }) sizeBytes: string;
+  @Column({ type: 'bytea' }) content: Buffer;
+}
+
+/**
+ * Short-lived capability token for serving package files inside the sandboxed
+ * iframe. The iframe has an opaque origin, so it cannot rely on session cookies;
+ * the token is created only for an authorized teacher preview or a student's own
+ * attempt and expires quickly.
+ */
+@Entity('game_content_tokens')
+@Index('game_content_tokens_token_uq', ['token'], { unique: true })
+export class GameContentToken {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 80 }) token: string;
+  @Column({ name: 'package_id', type: 'uuid' }) packageId: string;
+  @Column({ name: 'user_id', type: 'uuid', nullable: true }) userId: string | null;
+  @Column({ name: 'student_id', type: 'uuid', nullable: true }) studentId: string | null;
+  @Column({ name: 'attempt_id', type: 'uuid', nullable: true }) attemptId: string | null;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 export const ENTITIES = [
@@ -432,6 +494,9 @@ export const ENTITIES = [
   Game,
   GameAssignment,
   GameAttempt,
+  GamePackage,
+  GamePackageFile,
+  GameContentToken,
   Workspace,
   WorkspaceGame,
   WorkspaceMembership,

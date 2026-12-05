@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -46,6 +46,13 @@ export class StudentGamesController {
   @Post('game-attempts/:attemptId/finish')
   finish(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string, @Body() body: any) {
     return this.games.finishAttempt(studentId(principal), attemptId, body?.token ? String(body.token) : undefined);
+  }
+
+  /** A bridge message from an uploaded HTML5 game (completion / score). */
+  @Post('game-attempts/:attemptId/result')
+  @HttpCode(200)
+  htmlResult(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string, @Body() body: any) {
+    return this.games.submitHtmlResult(studentId(principal), attemptId, body);
   }
 
   @Get('game-attempts/:attemptId/result')

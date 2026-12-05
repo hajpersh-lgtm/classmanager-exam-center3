@@ -92,6 +92,7 @@
     const opts = options || {};
     const host = opts.host;
     const attempt = opts.attempt;
+    if (attempt && attempt.game && attempt.game.format === 'html5') return mountHtml5(options);
     const client = opts.client;
     const readOnly = opts.readOnly === true;
     const game = attempt.game || { stages: [] };
@@ -425,6 +426,209 @@
     if (Object.keys(pending).length) flush();
   }
 
+  // ------------------------------------------------------- HTML5 game player
+
+  const BRIDGE_TYPES = ['game_ready', 'game_started', 'game_progress', 'game_completed', 'game_score', 'game_error'];
+
+  function html5Badge(text, tone) {
+    return h('span', { class: 'badge badge-' + tone, text: text });
+  }
+
+  /**
+   * Runs an uploaded game inside a sandboxed iframe (no allow-same-origin, no
+   * top navigation, no popups) and accepts only bridge messages that carry this
+   * attempt's nonce and come from that exact frame.
+   */
+  function mountHtml5(options) {
+    const opts = options || {};
+    const host = opts.host;
+    const attempt = opts.attempt;
+    const client = opts.client;
+    const info = attempt.html5 || {};
+    const game = attempt.game || {};
+    const readOnly = opts.readOnly === true;
+    let finished = false;
+    let submitting = false;
+    let lastScore = null;
+    let clockTimer = null;
+
+    host.textContent = '';
+    if (!info.contentUrl) {
+      host.appendChild(D.notice('فایل این بازی در دسترس نیست. اتصال خود را بررسی کنید و صفحه را دوباره باز کنید.', 'error'));
+      return;
+    }
+
+    const noticeHost = h('div');
+    const statusBadge = html5Badge('در حال بارگذاری…', 'gray');
+    const progressFill = h('div', { class: 'game-progress-fill' });
+    const progressLabel = h('span', { class: 'muted small', text: 'در انتظار پیام آماده‌شدن بازی…' });
+    const timerBadge = h('span', { class: 'badge badge-orange', text: '—' });
+    const frame = h('iframe', {
+      class: 'game-html5-frame',
+      sandbox: 'allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads',
+      title: game.title || 'بازی آموزشی',
+      src: info.contentUrl + '?nonce=' + encodeURIComponent(info.nonce || '') + '&attemptId=' + encodeURIComponent(attempt.id)
+    });
+
+    function setNotice(text, tone) {
+      noticeHost.textContent = '';
+      if (text) noticeHost.appendChild(D.notice(text, tone || 'info'));
+    }
+
+    function setProgress(percent, message) {
+      const safe = Math.max(0, Math.min(100, Number(percent) || 0));
+      progressFill.style.width = safe + '%';
+      progressLabel.textContent = message ? String(message).slice(0, 200) : 'پیشرفت: ' + U.faNum(safe) + '٪';
+    }
+
+    function cleanup() {
+      window.removeEventListener('message', onMessage);
+      if (clockTimer) clearInterval(clockTimer);
+      frame.setAttribute('src', 'about:blank');
+    }
+
+    function showCompletion(result) {
+      frame.style.display = 'none';
+      const box = h('div', { class: 'card game-html5-result' },
+        h('h3', { text: 'بازی کامل شد' })
+      );
+      if (result && result.showScore && result.score != null) {
+        box.appendChild(h('div', { class: 'result-score' },
+          h('strong', { text: U.faNum(result.score) }),
+          h('span', { class: 'muted', text: ' از ' + U.faNum(result.maxScore) })
+        ));
+        box.appendChild(D.notice(result.message || 'این امتیاز خودگزارش‌شده است و توسط سرور تأیید نشده.', 'warn'));
+      } else {
+        box.appendChild(h('p', { class: 'muted', text: (result && result.message) || 'شرکت شما در این بازی ثبت شد.' }));
+      }
+      box.appendChild(h('div', { class: 'btn-row' },
+        D.button('بازگشت به بازی‌ها', { onclick: () => {
+          cleanup();
+          if (opts.onFinished) opts.onFinished();
+        } })
+      ));
+      host.appendChild(box);
+    }
+
+    async function submitCompletion(type, payload) {
+      if (finished || submitting || readOnly) return;
+      submitting = true;
+      statusBadge.textContent = 'در حال ثبت نتیجه…';
+      statusBadge.className = 'badge badge-orange';
+      try {
+        const body = {
+          type: type,
+          nonce: info.nonce,
+          score: payload && payload.score != null ? payload.score : null,
+          maxScore: payload && payload.maxScore != null ? payload.maxScore : null,
+          summary: payload && payload.summary ? String(payload.summary).slice(0, 1000) : ''
+        };
+        const result = await client.post('/student/game-attempts/' + attempt.id + '/result', body);
+        finished = true;
+        showCompletion(result && result.result ? result.result : result);
+      } catch (error) {
+        submitting = false;
+        statusBadge.textContent = 'ثبت نتیجه ناموفق بود';
+        statusBadge.className = 'badge badge-red';
+        setNotice(error && error.message ? error.message : 'ثبت نتیجه ممکن نشد.', 'error');
+      }
+    }
+
+    async function manualFinish() {
+      if (finished || submitting || readOnly) return;
+      submitting = true;
+      try {
+        const result = await client.post('/student/game-attempts/' + attempt.id + '/finish', {});
+        finished = true;
+        showCompletion(result && result.result ? result.result : result);
+      } catch (error) {
+        submitting = false;
+        setNotice(error && error.message ? error.message : 'پایان بازی ثبت نشد.', 'error');
+      }
+    }
+
+    function onMessage(event) {
+      if (event.source !== frame.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.channel !== 'xdars-game' || data.version !== 1) return;
+      if (!info.nonce || data.nonce !== info.nonce) return;
+      if (data.attemptId && data.attemptId !== attempt.id) return;
+      const type = String(data.type || '');
+      if (BRIDGE_TYPES.indexOf(type) < 0) return;
+      const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+      if (type === 'game_ready') {
+        statusBadge.textContent = 'بازی آماده است';
+        statusBadge.className = 'badge badge-green';
+      } else if (type === 'game_started') {
+        statusBadge.textContent = 'در حال اجرا';
+        statusBadge.className = 'badge badge-green';
+      } else if (type === 'game_progress') {
+        setProgress(payload.percent, payload.message);
+      } else if (type === 'game_error') {
+        setNotice('خطای بازی: ' + String(payload.message || 'نامشخص').slice(0, 300), 'error');
+      } else if (type === 'game_score') {
+        lastScore = payload;
+        setNotice('امتیاز گزارش‌شده توسط بازی: ' + U.faNum(Number(payload.score) || 0) + (payload.maxScore != null ? ' از ' + U.faNum(payload.maxScore) : ''), 'info');
+      } else if (type === 'game_completed') {
+        setProgress(100, 'بازی کامل شد');
+        submitCompletion('game_completed', Object.assign({}, lastScore || {}, payload));
+      }
+    }
+
+    function tick() {
+      if (attempt.remainingSeconds == null) {
+        timerBadge.textContent = 'بدون مهلت زمانی';
+        timerBadge.className = 'badge badge-gray';
+        return;
+      }
+      const now = Date.now();
+      const elapsed = Math.round((now - new Date(attempt.startedAt || now).getTime()) / 1000);
+      const safe = Math.max(0, attempt.remainingSeconds - elapsed);
+      timerBadge.textContent = 'زمان باقی‌مانده: ' + formatSeconds(safe);
+      timerBadge.className = 'badge ' + (safe <= 60 ? 'badge-red' : 'badge-orange');
+      if (safe <= 0 && !finished) {
+        clearInterval(clockTimer);
+        setNotice('زمان بازی به پایان رسید؛ نتیجه در حال ثبت است.', 'info');
+        manualFinish();
+      }
+    }
+
+    window.addEventListener('message', onMessage);
+
+    host.appendChild(h('header', { class: 'topbar game-topbar' },
+      h('div', { class: 'brand' },
+        h('div', { class: 'brand-mark', text: 'آ' }),
+        h('div', null,
+          h('strong', { text: game.title || 'بازی آموزشی' }),
+          h('div', { class: 'muted small', text: 'تلاش ' + U.faNum(attempt.attemptNumber || 1) + ' · ' + G.resultModeLabel(info.resultMode) })
+        )
+      ),
+      h('div', { class: 'inline game-topbar-actions' },
+        statusBadge,
+        timerBadge,
+        D.button('خروج موقت', { variant: 'ghost', small: true, onclick: () => {
+          cleanup();
+          if (opts.onExit) opts.onExit();
+        } })
+      )
+    ));
+    host.appendChild(h('div', { class: 'page game-page' },
+      noticeHost,
+      h('div', { class: 'game-progress' },
+        h('div', { class: 'game-progress-head' }, progressLabel,
+          h('span', { class: 'muted small', text: 'این بازی در محیط ایزوله اجرا می‌شود و به اتصال اینترنت نیاز دارد.' })),
+        h('div', { class: 'game-progress-track' }, progressFill)
+      ),
+      frame,
+      h('div', { class: 'btn-row game-finish-row' },
+        D.button('پایان بازی', { icon: 'check', onclick: () => manualFinish() })
+      )
+    ));
+
+    tick();
+    if (attempt.remainingSeconds != null) clockTimer = setInterval(tick, 1000);
+  }
+
   // ------------------------------------------------------------- game list
 
   /**
@@ -469,6 +673,8 @@
               : D.badge('آماده شروع', 'green');
       const meta = [
         row.typeLabel,
+        row.format === 'html5' ? 'نیازمند اتصال به اینترنت' : null,
+        row.format === 'html5' ? row.resultModeLabel : null,
         row.subject || null,
         row.stageCount ? U.faNum(row.stageCount) + ' مرحله' : null,
         row.timeLimitSeconds ? U.faNum(Math.round(row.timeLimitSeconds / 60)) + ' دقیقه' : null
@@ -519,6 +725,9 @@
       modal.body.appendChild(D.notice(result.message || 'نتیجه پس از اعلام معلم نمایش داده می‌شود.', 'info'));
       return;
     }
+    if (result.selfReported) {
+      modal.body.appendChild(D.notice(result.message || 'این امتیاز توسط خود بازی گزارش شده و توسط سرور تأیید نشده است.', 'warn'));
+    }
     modal.body.appendChild(h('div', { class: 'result-summary' },
       h('div', { class: 'result-score' },
         h('strong', { text: U.faNum(result.score) }),
@@ -530,14 +739,16 @@
         result.durationSeconds != null ? h('span', { class: 'muted small', text: 'زمان: ' + U.faNum(Math.round(result.durationSeconds / 60)) + ' دقیقه' }) : null
       )
     ));
-    modal.body.appendChild(D.dataTable({
-      columns: [
-        { title: 'مرحله', render: (row) => row.prompt || '—' },
-        { title: 'امتیاز', render: (row) => U.faNum(row.earned) + ' / ' + U.faNum(row.points) },
-        { title: 'وضعیت', render: (row) => (row.correct ? D.badge('درست', 'green') : row.answered ? D.badge('نادرست', 'red') : D.badge('بی‌پاسخ', 'gray')) }
-      ],
-      rows: result.stages || []
-    }));
+    if ((result.stages || []).length) {
+      modal.body.appendChild(D.dataTable({
+        columns: [
+          { title: 'مرحله', render: (row) => row.prompt || '—' },
+          { title: 'امتیاز', render: (row) => U.faNum(row.earned) + ' / ' + U.faNum(row.points) },
+          { title: 'وضعیت', render: (row) => (row.correct ? D.badge('درست', 'green') : row.answered ? D.badge('نادرست', 'red') : D.badge('بی‌پاسخ', 'gray')) }
+        ],
+        rows: result.stages || []
+      }));
+    }
   }
 
   CM.gamePlayer = {

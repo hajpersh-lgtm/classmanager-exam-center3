@@ -16,6 +16,7 @@
     grade: '',
     subject: '',
     type: '',
+    format: '',
     difficulty: '',
     status: ''
   };
@@ -56,6 +57,10 @@
   // ------------------------------------------------------------- preview
 
   function previewGame(summary) {
+    if (summary.format === 'html5') {
+      CM.gameUpload.openPreview(summary);
+      return;
+    }
     client().get('/games/' + summary.id).then((game) => {
       const snapshot = G.buildSnapshot({
         id: game.id,
@@ -262,8 +267,16 @@
     gradeSelect.addEventListener('change', () => { filters.grade = gradeSelect.value; render(body); });
     const subjectSelect = D.select([{ value: '', label: 'همهٔ درس‌ها' }].concat(subjectNames.map((name) => ({ value: name, label: name }))), filters.subject);
     subjectSelect.addEventListener('change', () => { filters.subject = subjectSelect.value; render(body); });
-    const typeSelect = D.select([{ value: '', label: 'همهٔ انواع بازی' }].concat(G.GAME_TYPE_ORDER.map((id) => ({ value: id, label: G.typeLabel(id) }))), filters.type);
+    const typeSelect = D.select([{ value: '', label: 'همهٔ انواع بازی' }]
+      .concat(G.GAME_TYPE_ORDER.map((id) => ({ value: id, label: G.typeLabel(id) })))
+      .concat([{ value: 'html5', label: G.FORMAT_LABELS.html5 }]), filters.type);
     typeSelect.addEventListener('change', () => { filters.type = typeSelect.value; render(body); });
+    const formatSelect = D.select([
+      { value: '', label: 'همهٔ فرمت‌ها' },
+      { value: 'native', label: 'بازی بومی اکسدارس' },
+      { value: 'html5', label: 'بازی HTML5 (بارگذاری‌شده)' }
+    ], filters.format);
+    formatSelect.addEventListener('change', () => { filters.format = formatSelect.value; render(body); });
     const difficultySelect = D.select([{ value: '', label: 'همهٔ سطح‌ها' }].concat(G.DIFFICULTIES.map((name) => ({ value: name, label: name }))), filters.difficulty);
     difficultySelect.addEventListener('change', () => { filters.difficulty = difficultySelect.value; render(body); });
     const statusSelect = D.select([
@@ -283,9 +296,19 @@
         onSaved: () => CM.serverCtx.renderTeacher('games')
       })
     });
+    const uploadButton = D.button('بارگذاری بازی HTML5', {
+      variant: 'secondary',
+      icon: 'upload',
+      onclick: () => CM.gameUpload.open({ onSaved: () => CM.serverCtx.renderTeacher('games') })
+    });
+    const promptButton = D.button('راهنمای بازی با هوش مصنوعی', {
+      variant: 'ghost',
+      icon: 'star',
+      onclick: () => CM.gameUpload.openPrompt()
+    });
 
     const children = [
-      CM.serverCtx.pageHead('بانک بازی‌های آموزشی', 'بازی‌های آماده را انتخاب و تخصیص دهید یا بازی تازه بسازید.', createButton),
+      CM.serverCtx.pageHead('بانک بازی‌های آموزشی', 'بازی بومی بسازید یا بازی HTML5 آماده را بارگذاری و تخصیص دهید.', [uploadButton, createButton, promptButton]),
       h('div', { class: 'card game-filters' },
         h('div', { class: 'filter-grid' },
           D.field('جستجو', searchInput),
@@ -293,6 +316,7 @@
           D.field('پایه', gradeSelect),
           D.field('درس', subjectSelect),
           D.field('نوع بازی', typeSelect),
+          D.field('فرمت', formatSelect),
           D.field('سطح', difficultySelect),
           D.field('وضعیت', statusSelect)
         )
@@ -310,13 +334,21 @@
       const actions = [];
       actions.push(D.button('پیش‌نمایش', { variant: 'ghost', small: true, icon: 'eye', onclick: () => previewGame(game) }));
       if (game.isOwner) {
-        actions.push(D.button('ویرایش', { variant: 'secondary', small: true, icon: 'edit', onclick: () => CM.gameBuilder.open({
-          client: client(),
-          workspaceId: workspaceId(),
-          catalog: catalog,
-          game: game,
-          onSaved: () => CM.serverCtx.renderTeacher('games')
-        }) }));
+        actions.push(D.button('ویرایش', { variant: 'secondary', small: true, icon: 'edit', onclick: () => {
+          if (game.format === 'html5') {
+            client().get('/games/' + game.id)
+              .then((full) => CM.gameUpload.open({ game: full, onSaved: () => CM.serverCtx.renderTeacher('games') }))
+              .catch((error) => D.toast(error.message, 'error'));
+            return;
+          }
+          CM.gameBuilder.open({
+            client: client(),
+            workspaceId: workspaceId(),
+            catalog: catalog,
+            game: game,
+            onSaved: () => CM.serverCtx.renderTeacher('games')
+          });
+        } }));
         if (game.status === 'draft') {
           actions.push(D.button('انتشار', { small: true, icon: 'publish', onclick: () => act(game, 'publish') }));
         }
@@ -335,13 +367,20 @@
       grid.appendChild(h('div', { class: 'card game-bank-card' },
         h('div', { class: 'card-head' },
           h('h3', { text: game.title }),
-          h('div', { class: 'inline' }, statusBadge(game), game.isShared ? D.badge('اشتراکی', 'violet') : null)
+          h('div', { class: 'inline' },
+            statusBadge(game),
+            game.isShared ? D.badge('اشتراکی', 'violet') : null,
+            game.format === 'html5' ? D.badge('HTML5', 'violet') : null,
+            game.format === 'html5'
+              ? D.badge(game.resultMode === 'self_reported' ? 'امتیاز خودگزارش‌شده' : 'بدون امتیاز', game.resultMode === 'self_reported' ? 'orange' : 'gray')
+              : D.badge('امتیاز تأییدشده', 'green')
+          )
         ),
         h('p', { class: 'muted small', text: [game.typeLabel, game.subject || null, game.grade || null, game.difficulty].filter(Boolean).join(' · ') }),
         game.description ? h('p', { class: 'game-card-description', text: game.description }) : null,
         h('div', { class: 'game-card-stats' },
-          h('span', { text: U.faNum(game.stageCount) + ' مرحله' }),
-          h('span', { text: U.faNum(game.totalPoints) + ' امتیاز' }),
+          game.format === 'html5' ? h('span', { text: 'بازی HTML5 بارگذاری‌شده' }) : h('span', { text: U.faNum(game.stageCount) + ' مرحله' }),
+          game.format === 'html5' ? null : h('span', { text: U.faNum(game.totalPoints) + ' امتیاز' }),
           game.estimatedMinutes ? h('span', { text: U.faNum(game.estimatedMinutes) + ' دقیقه' }) : null,
           h('span', { text: game.isOwner ? 'ساختهٔ شما' : 'بانک اشتراکی' })
         ),

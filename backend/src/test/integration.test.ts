@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareDatabase, startApp, api, uniqueEmail, uniqueUsername, TestContext } from './helpers';
+import path from 'node:path';
+import { prepareDatabase, startApp, api, apiRaw, uniqueEmail, uniqueUsername, TestContext } from './helpers';
+
+// The ZIP writer is shared with the frontend tests (stored + deflated entries).
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/support/zip.js'));
 
 // The bootstrap endpoint reads the secret at call time, so setting it here is
 // enough even though the config module was imported above.
@@ -1921,6 +1926,241 @@ test('Xdars API — integration', async (t) => {
     assert.equal(overview.body.attempts.completed, 2);
     assert.equal(overview.body.participation.started >= 1, true);
     assert.ok(overview.body.recentAssignments.some((row: any) => row.id === state.gameAssignment.id));
+  });
+
+  // ------------------------------------------------------ uploaded HTML5 games
+
+  await t.test('html5 games: upload, validate, publish, assign, play and report', async () => {
+    const bridgeGame = [
+      '<!doctype html><html dir="rtl"><head><meta charset="utf-8">',
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      '<title>بازی نمونه</title></head><body>',
+      '<script>',
+      'var p = new URLSearchParams(location.search);',
+      'window.parent.postMessage({ channel: "xdars-game", version: 1, type: "game_completed",',
+      '  nonce: p.get("nonce"), attemptId: p.get("attemptId"), payload: { score: 8, maxScore: 10 } }, "*");',
+      '</script></body></html>'
+    ].join('\n');
+    const zip = buildZip([entry('index.html', bridgeGame), entry('assets/app.js', 'console.log("ok");', { method: 8 })]);
+
+    const uploaded = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=self_reported`,
+      zip,
+      'application/zip',
+      state.teacher.accessToken,
+      { 'x-file-name': encodeURIComponent('sample-game.zip') }
+    );
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+    assert.equal(uploaded.body.validation.ok, true);
+    assert.equal(uploaded.body.validation.entryPath, 'index.html');
+    assert.equal(uploaded.body.fileCount, 2);
+    state.html5Package = uploaded.body;
+
+    const created = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/games`,
+      {
+        type: 'html5',
+        packageId: uploaded.body.id,
+        resultMode: 'self_reported',
+        title: 'بازی HTML5 نمونه',
+        subject: 'ریاضی',
+        grade: 'هفتم',
+        instructions: 'تا پایان بازی کنید.'
+      },
+      state.teacher.accessToken
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.format, 'html5');
+    assert.equal(created.body.resultMode, 'self_reported');
+    assert.equal(created.body.typeLabel.length > 0, true);
+    state.html5Game = created.body;
+
+    const published = await api(ctx, 'POST', `/games/${created.body.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 200);
+
+    // The sandboxed iframe reads files through a capability token in the path.
+    const preview = await api(ctx, 'POST', `/games/${created.body.id}/preview-token`, {}, state.teacher.accessToken);
+    assert.equal(preview.status, 200);
+    assert.ok(preview.body.contentUrl.indexOf('/api/v1/game-content/') === 0);
+    const origin = ctx.base.replace(/\/api\/v1$/, '');
+    const entryResponse = await fetch(origin + preview.body.contentUrl);
+    assert.equal(entryResponse.status, 200);
+    assert.match(entryResponse.headers.get('content-type') || '', /text\/html/);
+    assert.match(entryResponse.headers.get('content-security-policy') || '', /sandbox/);
+    const token = preview.body.contentUrl.split('/game-content/')[1].split('/')[0];
+    const assetResponse = await fetch(origin + '/api/v1/game-content/' + token + '/assets/app.js');
+    assert.equal(assetResponse.status, 200);
+    assert.match(assetResponse.headers.get('content-type') || '', /javascript/);
+    const traversal = await fetch(origin + '/api/v1/game-content/' + token + '/%2E%2E%2Fpackage.json');
+    assert.equal(traversal.status, 404, 'path traversal is rejected by the content route');
+    const noToken = await fetch(origin + '/api/v1/game-content/not-a-token/index.html');
+    assert.equal(noToken.status, 404);
+
+    const assignment = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-assignments`,
+      { gameId: created.body.id, classIds: [state.classA.id], maxAttempts: 1 },
+      state.teacher.accessToken
+    );
+    assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
+    assert.equal(assignment.body.format, 'html5');
+    assert.equal(assignment.body.resultMode, 'self_reported');
+
+    const list = await api(ctx, 'GET', '/student/games', undefined, state.studentToken);
+    const row = list.body.find((item: any) => item.assignmentId === assignment.body.id);
+    assert.ok(row);
+    assert.equal(row.format, 'html5');
+    assert.equal(row.resultMode, 'self_reported');
+
+    const started = await api(ctx, 'POST', `/student/games/${assignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+    const attempt = started.body.attempt;
+    assert.ok(attempt.html5 && attempt.html5.nonce, 'the attempt carries a bridge nonce');
+    assert.ok(attempt.html5.contentUrl, 'the attempt carries a content URL');
+
+    const wrongNonce = await api(
+      ctx,
+      'POST',
+      `/student/game-attempts/${attempt.id}/result`,
+      { type: 'game_completed', nonce: 'forged-nonce', score: 10, maxScore: 10 },
+      state.studentToken
+    );
+    assert.equal(wrongNonce.status, 403, 'a forged bridge message is rejected');
+
+    const completed = await api(
+      ctx,
+      'POST',
+      `/student/game-attempts/${attempt.id}/result`,
+      { type: 'game_completed', nonce: attempt.html5.nonce, score: 12, maxScore: 10, summary: 'پایان بازی' },
+      state.studentToken
+    );
+    assert.equal(completed.status, 200, JSON.stringify(completed.body));
+    assert.equal(completed.body.result.score, 10, 'a self-reported score is clamped to maxScore');
+    assert.equal(completed.body.result.selfReported, true);
+
+    const duplicate = await api(
+      ctx,
+      'POST',
+      `/student/game-attempts/${attempt.id}/result`,
+      { type: 'game_completed', nonce: attempt.html5.nonce, score: 1, maxScore: 10 },
+      state.studentToken
+    );
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.body.duplicate, true, 'completion is idempotent');
+
+    const own = await api(ctx, 'GET', `/student/game-attempts/${attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(own.body.showScore, true);
+    assert.equal(own.body.selfReported, true);
+
+    const report = await api(ctx, 'GET', `/game-assignments/${assignment.body.id}/report`, undefined, state.teacher.accessToken);
+    assert.equal(report.status, 200);
+    assert.equal(report.body.format, 'html5');
+    assert.equal(report.body.resultMode, 'self_reported');
+    assert.equal(report.body.scoreless, false);
+    assert.equal(report.body.summary.averageScore, 10);
+    assert.equal(report.body.participation.completed, 1);
+    state.html5Assignment = assignment.body;
+
+    // A scoreless game: completion is recorded, no score is invented.
+    const plainHtml = '<!doctype html><html dir="rtl"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><h1>بازی بدون امتیاز</h1></body></html>';
+    const plainZip = buildZip([entry('index.html', plainHtml)]);
+    const plainUpload = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=none`,
+      plainZip,
+      'application/zip',
+      state.teacher.accessToken,
+      { 'x-file-name': encodeURIComponent('plain-game.zip') }
+    );
+    assert.equal(plainUpload.status, 201, JSON.stringify(plainUpload.body));
+    assert.equal(plainUpload.body.validation.ok, true, 'a scoreless game may omit the bridge (with a warning)');
+
+    const plainGame = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/games`,
+      { type: 'html5', packageId: plainUpload.body.id, resultMode: 'none', title: 'بازی بدون امتیاز' },
+      state.teacher.accessToken
+    );
+    assert.equal(plainGame.status, 201);
+    await api(ctx, 'POST', `/games/${plainGame.body.id}/publish`, {}, state.teacher.accessToken);
+    const plainAssignment = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-assignments`,
+      { gameId: plainGame.body.id, classIds: [state.classA.id] },
+      state.teacher.accessToken
+    );
+    assert.equal(plainAssignment.status, 201);
+    const plainStart = await api(ctx, 'POST', `/student/games/${plainAssignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(plainStart.status, 201);
+    const plainFinish = await api(
+      ctx,
+      'POST',
+      `/student/game-attempts/${plainStart.body.attempt.id}/finish`,
+      {},
+      state.studentToken
+    );
+    assert.equal(plainFinish.status, 201, JSON.stringify(plainFinish.body));
+    assert.equal(plainFinish.body.result.showScore, false);
+    const plainReport = await api(ctx, 'GET', `/game-assignments/${plainAssignment.body.id}/report`, undefined, state.teacher.accessToken);
+    assert.equal(plainReport.body.scoreless, true);
+    assert.equal(plainReport.body.summary.averageScore, null, 'a scoreless game never reports a fake average');
+    assert.equal(plainReport.body.summary.completed, 1);
+
+    // Hostile packages are rejected before anything is stored.
+    const hostile = buildZip([entry('index.html', '<html></html>'), entry('../escape.html', '<html></html>')]);
+    const rejected = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=none`,
+      hostile,
+      'application/zip',
+      state.teacher.accessToken,
+      { 'x-file-name': 'hostile.zip' }
+    );
+    assert.equal(rejected.status, 422);
+    assert.equal(rejected.body.error.details.report.status, 'failed');
+    assert.ok(rejected.body.error.details.report.checks.some((check: any) => check.id === 'unsafe_paths' && check.status === 'failed'));
+
+    const disguised = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=none`,
+      Buffer.from('<html></html>'),
+      'application/zip',
+      state.teacher.accessToken,
+      { 'x-file-name': 'not-a-zip.zip' }
+    );
+    assert.equal(disguised.status, 422, 'the extension and the magic bytes must agree');
+
+    // Authorization: another workspace cannot upload here, a student cannot upload at all.
+    const foreign = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=none`,
+      plainZip,
+      'application/zip',
+      state.other.accessToken,
+      { 'x-file-name': 'plain-game.zip' }
+    );
+    assert.equal(foreign.status, 403);
+    const asStudent = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=none`,
+      plainZip,
+      'application/zip',
+      state.studentToken,
+      { 'x-file-name': 'plain-game.zip' }
+    );
+    assert.equal(asStudent.status, 403);
   });
 
   await t.test('health endpoint reports the database connection', async () => {

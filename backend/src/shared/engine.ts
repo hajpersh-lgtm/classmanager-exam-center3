@@ -33,12 +33,18 @@ require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const gameEngine = require(path.join(repoRoot, 'src', 'core', 'game-engine.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const html5Package = require(path.join(repoRoot, 'src', 'core', 'html5-package.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const html5Prompt = require(path.join(repoRoot, 'src', 'core', 'html5-prompt.js'));
 
 const CM = (globalThis as any).CM;
 
 export const shared = {
   grading,
   gameEngine,
+  html5Package,
+  html5Prompt,
   util: CM.util,
   schema: CM.schema,
   taxonomy: CM.taxonomy,

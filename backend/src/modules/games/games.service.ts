@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { ClassRoom, Game, GameAssignment, GameAttempt, Student, WorkspaceGame } from '../../database/entities';
+import { ClassRoom, Game, GameAssignment, GameAttempt, GamePackage, Student, WorkspaceGame } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
+import { randomToken } from '../auth/password';
+import { GamePackagesService } from './game-packages.service';
 
 const G = shared.gameEngine;
 const U = shared.util;
@@ -66,7 +68,9 @@ export class GamesService {
     @InjectRepository(GameAttempt) private readonly attempts: Repository<GameAttempt>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
-    @InjectRepository(WorkspaceGame) private readonly legacyGames: Repository<WorkspaceGame>
+    @InjectRepository(WorkspaceGame) private readonly legacyGames: Repository<WorkspaceGame>,
+    @InjectRepository(GamePackage) private readonly packages: Repository<GamePackage>,
+    private readonly packageService: GamePackagesService
   ) {}
 
   // ------------------------------------------------------------------- bank
@@ -112,14 +116,16 @@ export class GamesService {
       if (value) qb.andWhere(column + ' = :' + name, { [name]: value });
     });
     const type = text(query?.type || query?.gameType, 30);
-    if (type && G.typeInfo(type)) qb.andWhere('g.gameType = :gameType', { gameType: type });
+    if (type && (G.typeInfo(type) || type === 'html5')) qb.andWhere('g.gameType = :gameType', { gameType: type });
+    const format = text(query?.format, 20);
+    if (format === 'native' || format === 'html5') qb.andWhere('g.format = :format', { format });
 
     const rows = await qb.orderBy('g.updatedAt', 'DESC').take(300).getMany();
     const list = rows.map((row) => this.gameView(row, userId));
     // A plain workspace list (no `scope`) also carries the legacy metadata-only
     // records the offline client stores, so existing clients keep working. The
     // scoped bank queries the server UI uses return real games only.
-    if (query?.scope === undefined && !search && !type && !status) {
+    if (query?.scope === undefined && !search && !type && !status && !format) {
       const legacy = await this.legacyGames.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
       legacy.forEach((row) => list.push(this.legacyGameView(row) as any));
     }
@@ -138,6 +144,9 @@ export class GamesService {
 
   async createGame(userId: string, workspaceId: string, body: any) {
     await this.access.requireManager(userId, workspaceId);
+    if (String(body?.type || body?.format || '') === 'html5') {
+      return this.createHtml5Game(userId, workspaceId, body);
+    }
     // Legacy metadata-only payloads (no game type, no content) still create a
     // workspace game record instead of a playable game.
     if (body && !body.type && !body.gameType && !body.content) {
@@ -185,10 +194,67 @@ export class GamesService {
     return this.gameView(row, userId, { content: true });
   }
 
+  /**
+   * Creates a bank entry from an already validated HTML5 package.
+   *
+   * An uploaded game is never server-verified: the API cannot independently
+   * check an arbitrary third-party game, so it is either self-reported or
+   * scoreless. Native games keep the server-verified engine.
+   */
+  private async createHtml5Game(userId: string, workspaceId: string, body: any) {
+    const packageId = String(body?.packageId || '');
+    if (!isUuid(packageId)) throw errors.validation('بستهٔ بازی انتخاب نشده است.');
+    const pkg = await this.packages.findOne({ where: { id: packageId } });
+    if (!pkg || pkg.workspaceId !== workspaceId) throw errors.validation('بستهٔ بازی پیدا نشد.');
+    const report = (pkg.validation || {}) as any;
+    if (report.status === 'failed') throw errors.validation('این بسته از اعتبارسنجی عبور نکرده و قابل استفاده نیست.');
+
+    const resultMode = body?.resultMode === 'self_reported' ? 'self_reported' : 'none';
+    const title = text(body?.title, 200) || pkg.originalName.replace(/\.[^.]+$/, '') || 'بازی HTML5';
+    const difficulty = ['آسان', 'متوسط', 'دشوار'].includes(String(body?.difficulty)) ? String(body.difficulty) : 'متوسط';
+    const row = await this.games.save({
+      workspaceId,
+      ownerUserId: userId,
+      title,
+      description: text(body?.description, 2000),
+      grade: text(body?.grade, 60),
+      subject: text(body?.subject, 120),
+      chapter: text(body?.chapter, 160),
+      topic: text(body?.topic, 160),
+      gameType: 'html5',
+      format: 'html5',
+      resultMode,
+      packageId: pkg.id,
+      difficulty,
+      instructions: text(body?.instructions, 4000),
+      estimatedMinutes: Math.round(Math.min(600, Math.max(0, num(body?.estimatedMinutes, 0)))),
+      coverImage: text(body?.coverImage, 900000),
+      visibility: 'private',
+      status: 'draft',
+      content: { stages: [] },
+      settings: { showScore: resultMode === 'self_reported' },
+      version: 1,
+      publishedVersion: null,
+      publishedAt: null,
+      createdBy: userId
+    });
+    await this.packages.update({ id: pkg.id }, { gameId: row.id, updatedAt: new Date() });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: 'game.created',
+      entity: 'game',
+      entityId: row.id,
+      metadata: { format: 'html5', packageId: pkg.id, resultMode }
+    });
+    return this.gameView(row, userId, { content: true });
+  }
+
   async updateGame(userId: string, id: string, body: any) {
     const row = await this.games.findOne({ where: { id } });
     if (!row) throw errors.notFound('بازی پیدا نشد.');
     this.assertOwner(userId, row);
+    if (row.format === 'html5') return this.updateHtml5Game(userId, row, body);
     const currentContent = (row.content || {}) as any;
     const merged = {
       type: body?.type != null ? body.type : row.gameType,
@@ -243,6 +309,66 @@ export class GamesService {
     return this.gameView(await this.games.findOneOrFail({ where: { id } }), userId, { content: true });
   }
 
+  /**
+   * Metadata edit of an uploaded game. Replacing the package is a new package
+   * version; existing assignments keep their frozen snapshot and package, so a
+   * replacement never changes a game that was already handed out.
+   */
+  private async updateHtml5Game(userId: string, row: Game, body: any) {
+    const patch: any = { updatedAt: new Date() };
+    if (body?.title !== undefined) {
+      const title = text(body.title, 200);
+      if (!title) throw errors.validation('نام بازی الزامی است.');
+      patch.title = title;
+    }
+    const simple: Array<[string, number]> = [
+      ['description', 2000],
+      ['grade', 60],
+      ['subject', 120],
+      ['chapter', 160],
+      ['topic', 160],
+      ['instructions', 4000]
+    ];
+    simple.forEach(([field, max]) => {
+      if (body?.[field] !== undefined) patch[field] = text(body[field], max);
+    });
+    if (body?.coverImage !== undefined) patch.coverImage = text(body.coverImage, 900000);
+    if (body?.estimatedMinutes !== undefined) {
+      patch.estimatedMinutes = Math.round(Math.min(600, Math.max(0, num(body.estimatedMinutes, 0))));
+    }
+    if (body?.difficulty !== undefined && ['آسان', 'متوسط', 'دشوار'].includes(String(body.difficulty))) {
+      patch.difficulty = String(body.difficulty);
+    }
+    if (body?.resultMode !== undefined) {
+      patch.resultMode = body.resultMode === 'self_reported' ? 'self_reported' : 'none';
+      patch.settings = Object.assign({}, row.settings || {}, { showScore: patch.resultMode === 'self_reported' });
+    }
+    let version = row.version;
+    if (body?.packageId !== undefined && String(body.packageId) !== String(row.packageId || '')) {
+      const packageId = String(body.packageId || '');
+      if (!isUuid(packageId)) throw errors.validation('بستهٔ بازی معتبر نیست.');
+      const pkg = await this.packages.findOne({ where: { id: packageId } });
+      if (!pkg || pkg.workspaceId !== row.workspaceId) throw errors.validation('بستهٔ بازی پیدا نشد.');
+      if (((pkg.validation || {}) as any).status === 'failed') {
+        throw errors.validation('بستهٔ جایگزین از اعتبارسنجی عبور نکرده است.');
+      }
+      patch.packageId = pkg.id;
+      version = row.version + 1;
+      patch.version = version;
+      await this.packages.update({ id: pkg.id }, { gameId: row.id, updatedAt: new Date() });
+    }
+    await this.games.update({ id: row.id }, patch);
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: userId,
+      action: 'game.updated',
+      entity: 'game',
+      entityId: row.id,
+      metadata: { format: 'html5', version }
+    });
+    return this.gameView(await this.games.findOneOrFail({ where: { id: row.id } }), userId, { content: true });
+  }
+
   async duplicateGame(userId: string, workspaceId: string, id: string) {
     await this.access.requireManager(userId, workspaceId);
     const source = await this.findAccessibleGame(userId, id);
@@ -256,6 +382,9 @@ export class GamesService {
       chapter: source.chapter,
       topic: source.topic,
       gameType: source.gameType,
+      format: source.format === 'html5' ? 'html5' : 'native',
+      resultMode: source.format === 'html5' ? source.resultMode : 'server_verified',
+      packageId: source.format === 'html5' ? source.packageId : null,
       difficulty: source.difficulty,
       instructions: source.instructions,
       estimatedMinutes: source.estimatedMinutes,
@@ -301,8 +430,17 @@ export class GamesService {
     const row = await this.games.findOne({ where: { id } });
     if (!row) throw errors.notFound('بازی پیدا نشد.');
     this.assertOwner(userId, row);
-    const stages = ((row.content || {}) as any).stages;
-    if (!Array.isArray(stages) || !stages.length) throw errors.validation('بازی بدون مرحله قابل انتشار نیست.');
+    if (row.format === 'html5') {
+      if (!row.packageId) throw errors.validation('این بازی بستهٔ HTML5 ندارد.');
+      const pkg = await this.packages.findOne({ where: { id: row.packageId } });
+      if (!pkg) throw errors.validation('بستهٔ بازی پیدا نشد.');
+      if (((pkg.validation || {}) as any).status === 'failed') {
+        throw errors.validation('بستهٔ بازی از اعتبارسنجی عبور نکرده و قابل انتشار نیست.');
+      }
+    } else {
+      const stages = ((row.content || {}) as any).stages;
+      if (!Array.isArray(stages) || !stages.length) throw errors.validation('بازی بدون مرحله قابل انتشار نیست.');
+    }
     await this.games.update(
       { id },
       { status: 'published', publishedVersion: row.version, publishedAt: new Date(), updatedAt: new Date() }
@@ -363,7 +501,13 @@ export class GamesService {
     const endAt = parseDate(body?.endAt);
     if (startAt && endAt && endAt.getTime() <= startAt.getTime()) throw errors.validation('پایان تخصیص باید بعد از شروع آن باشد.');
 
-    const snapshot = G.buildSnapshot({ ...(game as any), type: game.gameType }) as Snapshot;
+    let snapshotSource: any = { ...(game as any), type: game.gameType };
+    if (game.format === 'html5') {
+      const pkg = game.packageId ? await this.packages.findOne({ where: { id: game.packageId } }) : null;
+      if (!pkg) throw errors.validation('بستهٔ بازی پیدا نشد.');
+      snapshotSource = { ...snapshotSource, format: 'html5', packageId: pkg.id, entryPath: pkg.entryPath, resultMode: game.resultMode };
+    }
+    const snapshot = G.buildSnapshot(snapshotSource) as Snapshot;
     const maxAttempts = Math.round(Math.min(10, Math.max(1, num(body?.maxAttempts, 1))));
     const allowReplay = body?.allowReplay === true;
     const requestedLimit = body?.timeLimitSeconds;
@@ -523,9 +667,9 @@ export class GamesService {
         attempts: list.length,
         status,
         attemptId: latest ? latest.id : inProgress ? inProgress.id : null,
-        latestScore: latest ? num(latest.score) : null,
+        latestScore: latest && latest.score != null ? num(latest.score) : null,
         bestScore: best ? num(best.score) : null,
-        maxScore: latest ? num(latest.maxScore) : num(snapshot.totalPoints),
+        maxScore: latest && latest.maxScore != null ? num(latest.maxScore) : num(snapshot.totalPoints) || null,
         durationSeconds: latest ? (latest.durationSeconds == null ? null : num(latest.durationSeconds)) : null,
         completedAt: latest ? iso(latest.completedAt) : null,
         history: list.map((row) => ({
@@ -559,8 +703,30 @@ export class GamesService {
     else if (sort === 'duration_desc') students.sort((a, b) => (b.durationSeconds || 0) - (a.durationSeconds || 0));
     else students.sort(byName);
 
+    const resultMode = snapshot.resultMode || (snapshot.format === 'html5' ? 'none' : 'server_verified');
+    const scoreless = snapshot.format === 'html5' && resultMode === 'none';
+    const startedStudents = new Set(attempts.map((row) => row.studentId)).size;
+    const completedStudents = new Set(finalized.map((row) => row.studentId)).size;
+    if (scoreless) {
+      // A game without a score must never show a misleading average.
+      summary.averageScore = null;
+      summary.averagePercent = null;
+      summary.highestScore = null;
+      summary.lowestScore = null;
+      summary.maxScore = null;
+    }
     return {
       assignment: assignmentView,
+      format: snapshot.format === 'html5' ? 'html5' : 'native',
+      resultMode,
+      resultModeLabel: G.resultModeLabel(resultMode),
+      scoreless,
+      participation: {
+        assigned: roster.length,
+        started: startedStudents,
+        completed: completedStudents,
+        completionRate: roster.length ? U.roundTo((completedStudents / roster.length) * 100, 1) : 0
+      },
       summary,
       stagePerformance: summary.stagePerformance,
       students,
@@ -605,6 +771,11 @@ export class GamesService {
       assignmentId: attempt.assignmentId,
       gameId: attempt.gameId,
       gameTitle: snapshot.title,
+      format: snapshot.format === 'html5' ? 'html5' : 'native',
+      resultMode: snapshot.resultMode || 'server_verified',
+      resultModeLabel: G.resultModeLabel(snapshot.resultMode),
+      trust: result.trust || (snapshot.format === 'html5' ? snapshot.resultMode : 'server_verified'),
+      summary: result.summary || '',
       assignmentTitle: assignment ? assignment.title : snapshot.title,
       studentId: attempt.studentId,
       studentName: student ? student.fullName : '',
@@ -645,13 +816,15 @@ export class GamesService {
       attempts.filter((row) => row.status !== 'in_progress').map((row) => row.assignmentId + ':' + row.studentId)
     );
     const finalized = attempts.filter((row) => row.status !== 'in_progress');
-    const scores = finalized.map((row) => num(row.score));
+    // Scoreless HTML5 games must not pull the average toward zero.
+    const scores = finalized.filter((row) => row.score != null).map((row) => num(row.score));
     return {
       games: {
         total: games.length,
         published: games.filter((row) => row.status === 'published').length,
         drafts: games.filter((row) => row.status === 'draft').length,
-        shared: games.filter((row) => row.visibility === 'shared').length
+        shared: games.filter((row) => row.visibility === 'shared').length,
+        html5: games.filter((row) => row.format === 'html5').length
       },
       assignments: {
         total: assignments.length,
@@ -709,13 +882,19 @@ export class GamesService {
       const notStarted = !!(assignment.startAt && assignment.startAt.getTime() > now.getTime());
       const ended = !!(assignment.endAt && assignment.endAt.getTime() <= now.getTime());
       const latest = done.length ? done[done.length - 1] : null;
-      const showScore = (snapshot.settings || {}).showScore !== false;
+      const isHtml5 = snapshot.format === 'html5';
+      const showScore = isHtml5
+        ? snapshot.resultMode === 'self_reported' && (snapshot.settings || {}).showScore !== false
+        : (snapshot.settings || {}).showScore !== false;
       out.push({
         assignmentId: assignment.id,
         gameId: assignment.gameId,
         title: snapshot.title,
         type: snapshot.type,
         typeLabel: G.typeLabel(snapshot.type),
+        format: isHtml5 ? 'html5' : 'native',
+        resultMode: snapshot.resultMode || 'server_verified',
+        resultModeLabel: G.resultModeLabel(snapshot.resultMode),
         subject: snapshot.subject,
         grade: snapshot.grade,
         difficulty: snapshot.difficulty,
@@ -753,6 +932,9 @@ export class GamesService {
       title: snapshot.title,
       type: snapshot.type,
       typeLabel: G.typeLabel(snapshot.type),
+      format: snapshot.format === 'html5' ? 'html5' : 'native',
+      resultMode: snapshot.resultMode || 'server_verified',
+      resultModeLabel: G.resultModeLabel(snapshot.resultMode),
       instructions: assignment.instructions || snapshot.instructions,
       subject: snapshot.subject,
       grade: snapshot.grade,
@@ -789,7 +971,10 @@ export class GamesService {
     const inProgress = existing.find((row) => row.status === 'in_progress');
     if (inProgress) {
       const state = await this.expireIfNeeded(inProgress);
-      if (!state.expired) return { resumed: true, attempt: await this.attemptView(state.attempt) };
+      if (!state.expired) {
+        await this.refreshAttemptToken(state.attempt);
+        return { resumed: true, attempt: await this.attemptView(state.attempt) };
+      }
       const refreshed = await this.attempts.find({ where: { assignmentId, studentId }, order: { attemptNumber: 'ASC' } });
       existing.splice(0, existing.length, ...refreshed);
     }
@@ -803,6 +988,8 @@ export class GamesService {
     }
 
     const snapshot = assignment.snapshot as Snapshot;
+    const isHtml5 = snapshot.format === 'html5';
+    const bridgeNonce = isHtml5 ? randomToken(24) : null;
     const limitSeconds = assignment.timeLimitSeconds || num(snapshot.settings?.timeLimitSeconds);
     let expiresAt: Date | null = limitSeconds > 0 ? new Date(now.getTime() + limitSeconds * 1000) : null;
     if (assignment.endAt && (!expiresAt || assignment.endAt.getTime() < expiresAt.getTime())) expiresAt = assignment.endAt;
@@ -830,7 +1017,9 @@ export class GamesService {
         snapshot,
         answers: {},
         result: null,
-        finalizeToken: null
+        finalizeToken: null,
+        bridgeNonce,
+        contentToken: null
       });
     } catch (error: any) {
       // Two simultaneous starts: the unique constraint keeps one attempt.
@@ -839,6 +1028,17 @@ export class GamesService {
         if (again) return { resumed: true, attempt: await this.attemptView(again) };
       }
       throw error;
+    }
+    if (isHtml5 && snapshot.packageId) {
+      const minutes = Math.min(1440, Math.max(60, Math.ceil((limitSeconds || 0) / 60) + 60));
+      const issued = await this.packageService.issueToken({
+        packageId: snapshot.packageId,
+        studentId: student.id,
+        attemptId: row.id,
+        minutes
+      });
+      await this.attempts.update({ id: row.id }, { contentToken: issued.token });
+      row.contentToken = issued.token;
     }
     await this.audit.record({
       workspaceId: student.workspaceId,
@@ -889,6 +1089,95 @@ export class GamesService {
     }
     await this.attempts.update({ id: attemptId }, { answers: merged, lastSeenAt: new Date(), updatedAt: new Date() });
     return { savedAt: new Date().toISOString(), answers: merged };
+  }
+
+  /**
+   * Accepts a bridge message from an uploaded HTML5 game.
+   *
+   * Only `game_completed` / `game_score` finalize an attempt. The nonce must
+   * match the one issued with the attempt, the student must own it, and the
+   * stored result is always labelled with its trust category — a self-reported
+   * score is never presented as verified.
+   */
+  async submitHtmlResult(studentId: string, attemptId: string, body: any) {
+    await this.requireStudent(studentId);
+    const type = text(body?.type, 40);
+    const allowed = ['game_ready', 'game_started', 'game_progress', 'game_completed', 'game_score', 'game_error'];
+    if (!allowed.includes(type)) throw errors.validation('نوع پیام پل بازی معتبر نیست.');
+    const nonce = text(body?.nonce, 80);
+    const owns = await this.requireOwnedAttempt(studentId, attemptId);
+    if (!owns.bridgeNonce || nonce !== owns.bridgeNonce) {
+      throw errors.forbidden('شناسهٔ امنیتی بازی معتبر نیست.');
+    }
+    if (type !== 'game_completed' && type !== 'game_score') {
+      if (owns.status === 'in_progress') {
+        await this.attempts.update({ id: attemptId }, { lastSeenAt: new Date() });
+      }
+      return { accepted: true, type };
+    }
+
+    return this.dataSource.transaction(async (tx) => {
+      const locked = await tx.query('SELECT id, status FROM game_attempts WHERE id = $1 FOR UPDATE', [attemptId]);
+      if (!locked || !locked[0]) throw errors.notFound('این بازی پیدا نشد.');
+      const fresh = await tx.findOne(GameAttempt, { where: { id: attemptId } });
+      if (!fresh) throw errors.notFound('این بازی پیدا نشد.');
+      if (fresh.status !== 'in_progress') {
+        return { duplicate: true, status: fresh.status, result: this.studentResultPayload(fresh) };
+      }
+      if (fresh.expiresAt && new Date(fresh.expiresAt).getTime() <= Date.now()) {
+        throw errors.expired('زمان این بازی به پایان رسیده است.');
+      }
+      const snapshot = fresh.snapshot as Snapshot;
+      if (snapshot.format !== 'html5') throw errors.validation('این بازی بستهٔ HTML5 ندارد.');
+      const resultMode = snapshot.resultMode === 'self_reported' ? 'self_reported' : 'none';
+      const now = new Date();
+      const durationSeconds = Math.max(0, Math.round((now.getTime() - new Date(fresh.startedAt).getTime()) / 1000));
+
+      let score: number | null = null;
+      let maxScore: number | null = null;
+      if (resultMode === 'self_reported') {
+        const reportedMax = Math.round(Math.min(1000, Math.max(1, num(body?.maxScore, 100))));
+        const reportedScore = num(body?.score, 0);
+        if (!Number.isFinite(reportedScore) || reportedScore < 0) throw errors.validation('امتیاز ارسال‌شده معتبر نیست.');
+        maxScore = reportedMax;
+        score = Math.min(reportedMax, reportedScore);
+      }
+      const result = {
+        format: 'html5',
+        trust: resultMode,
+        source: 'bridge',
+        type: type,
+        score: score,
+        maxScore: maxScore,
+        durationSeconds: durationSeconds,
+        summary: text(body?.summary, 1000),
+        completedAt: now.toISOString()
+      };
+      await tx.update(
+        GameAttempt,
+        { id: attemptId },
+        {
+          status: 'submitted',
+          completedAt: now,
+          lastSeenAt: now,
+          durationSeconds,
+          score: score == null ? null : String(score),
+          maxScore: maxScore == null ? null : String(maxScore),
+          result,
+          updatedAt: now
+        }
+      );
+      await this.audit.record({
+        workspaceId: fresh.workspaceId,
+        actorStudentId: studentId,
+        action: 'game.attempt.finished',
+        entity: 'game_attempt',
+        entityId: attemptId,
+        metadata: { format: 'html5', trust: resultMode, score }
+      });
+      const saved = await tx.findOne(GameAttempt, { where: { id: attemptId } });
+      return { duplicate: false, status: 'submitted', result: this.studentResultPayload(saved || fresh) };
+    });
   }
 
   async finishAttempt(studentId: string, attemptId: string, token?: string) {
@@ -945,6 +1234,11 @@ export class GamesService {
       topic: row.topic,
       type: row.gameType,
       typeLabel: G.typeLabel(row.gameType),
+      format: row.format === 'html5' ? 'html5' : 'native',
+      formatLabel: row.format === 'html5' ? G.FORMAT_LABELS.html5 : G.FORMAT_LABELS.native,
+      resultMode: row.resultMode || 'server_verified',
+      resultModeLabel: G.resultModeLabel(row.resultMode),
+      packageId: row.packageId || null,
       difficulty: row.difficulty,
       instructions: row.instructions,
       estimatedMinutes: row.estimatedMinutes,
@@ -957,6 +1251,7 @@ export class GamesService {
       stageCount: stages.length,
       totalPoints: U.roundTo(U.sum(stages, (stage: any) => num(stage.points)), 2),
       settings: row.settings || {},
+      isHtml5: row.format === 'html5',
       isOwner: row.ownerUserId === userId,
       isShared: row.visibility === 'shared',
       createdAt: iso(row.createdAt),
@@ -992,6 +1287,9 @@ export class GamesService {
       title: row.title || snapshot.title,
       type: snapshot.type,
       typeLabel: G.typeLabel(snapshot.type),
+      format: snapshot.format === 'html5' ? 'html5' : 'native',
+      resultMode: snapshot.resultMode || 'server_verified',
+      resultModeLabel: G.resultModeLabel(snapshot.resultMode),
       subject: snapshot.subject,
       grade: snapshot.grade,
       stageCount: (snapshot.stages || []).length,
@@ -1069,8 +1367,41 @@ export class GamesService {
       serverNow: now.toISOString(),
       game: G.toStudentSnapshot(snapshot),
       answers: attempt.answers || {},
-      totalPoints: num(snapshot.totalPoints)
+      totalPoints: num(snapshot.totalPoints),
+      html5: snapshot.format === 'html5'
+        ? {
+            packageId: snapshot.packageId,
+            entryPath: snapshot.entryPath || 'index.html',
+            resultMode: snapshot.resultMode || 'none',
+            nonce: attempt.bridgeNonce,
+            contentUrl:
+              attempt.contentToken && snapshot.packageId
+                ? this.packageService.contentUrl(attempt.contentToken, snapshot.entryPath || 'index.html')
+                : null
+          }
+        : null
     };
+  }
+
+  /** Re-issues the iframe capability token (and nonce) of a resumed attempt. */
+  private async refreshAttemptToken(attempt: GameAttempt): Promise<GameAttempt> {
+    const snapshot = attempt.snapshot as Snapshot;
+    if (snapshot.format !== 'html5' || !snapshot.packageId) return attempt;
+    const patch: any = {};
+    if (!attempt.bridgeNonce) {
+      patch.bridgeNonce = randomToken(24);
+      attempt.bridgeNonce = patch.bridgeNonce;
+    }
+    const issued = await this.packageService.issueToken({
+      packageId: snapshot.packageId,
+      studentId: attempt.studentId,
+      attemptId: attempt.id,
+      minutes: 1440
+    });
+    patch.contentToken = issued.token;
+    attempt.contentToken = issued.token;
+    await this.attempts.update({ id: attempt.id }, patch);
+    return attempt;
   }
 
   /** Server-authoritative expiry; finalizes exactly once. */
@@ -1102,22 +1433,34 @@ export class GamesService {
       const now = new Date();
       const expired = !!fresh.expiresAt && new Date(fresh.expiresAt).getTime() <= now.getTime();
       const snapshot = fresh.snapshot as Snapshot;
-      const graded = G.gradeAttempt(snapshot, fresh.answers || {});
       const startedAt = new Date(fresh.startedAt).getTime();
       const durationSeconds = Math.max(0, Math.round((now.getTime() - startedAt) / 1000));
-      const result = {
-        gameTitle: snapshot.title,
-        totalPoints: num(snapshot.totalPoints),
-        score: graded.score,
-        maxScore: graded.maxScore,
-        percentage: graded.maxScore > 0 ? U.roundTo((graded.score / graded.maxScore) * 100, 1) : 0,
-        correctCount: graded.correctCount,
-        incorrectCount: graded.incorrectCount,
-        unansweredCount: graded.unansweredCount,
-        stages: graded.stages,
-        finishedAt: now.toISOString(),
-        expired
-      };
+      const isHtml5 = snapshot.format === 'html5';
+      const graded = isHtml5 ? null : G.gradeAttempt(snapshot, fresh.answers || {});
+      const result = isHtml5
+        ? {
+            format: 'html5',
+            trust: snapshot.resultMode === 'self_reported' ? 'self_reported' : 'none',
+            source: 'manual',
+            score: null,
+            maxScore: null,
+            durationSeconds,
+            finishedAt: now.toISOString(),
+            expired
+          }
+        : {
+            gameTitle: snapshot.title,
+            totalPoints: num(snapshot.totalPoints),
+            score: graded.score,
+            maxScore: graded.maxScore,
+            percentage: graded.maxScore > 0 ? U.roundTo((graded.score / graded.maxScore) * 100, 1) : 0,
+            correctCount: graded.correctCount,
+            incorrectCount: graded.incorrectCount,
+            unansweredCount: graded.unansweredCount,
+            stages: graded.stages,
+            finishedAt: now.toISOString(),
+            expired
+          };
       await tx.update(
         GameAttempt,
         { id: attemptId },
@@ -1125,11 +1468,11 @@ export class GamesService {
           status: expired ? 'expired' : 'submitted',
           completedAt: now,
           lastSeenAt: now,
-          score: String(graded.score),
-          maxScore: String(graded.maxScore),
-          correctCount: graded.correctCount,
-          incorrectCount: graded.incorrectCount,
-          unansweredCount: graded.unansweredCount,
+          score: graded ? String(graded.score) : null,
+          maxScore: graded ? String(graded.maxScore) : null,
+          correctCount: graded ? graded.correctCount : null,
+          incorrectCount: graded ? graded.incorrectCount : null,
+          unansweredCount: graded ? graded.unansweredCount : null,
           durationSeconds,
           result,
           finalizeToken: token ? String(token).slice(0, 80) : fresh.finalizeToken,
@@ -1142,7 +1485,7 @@ export class GamesService {
         action: 'game.attempt.finished',
         entity: 'game_attempt',
         entityId: attemptId,
-        metadata: { expired, score: graded.score, maxScore: graded.maxScore }
+        metadata: { expired, score: graded ? graded.score : null, maxScore: graded ? graded.maxScore : null }
       });
       const saved = await tx.findOne(GameAttempt, { where: { id: attemptId } });
       return { duplicate: false, expired, attempt: saved || fresh };
@@ -1154,6 +1497,38 @@ export class GamesService {
     const showScore = (snapshot.settings || {}).showScore !== false;
     if (attempt.status === 'in_progress') return { status: 'in_progress', showScore };
     const result = (attempt.result || {}) as any;
+    if (snapshot.format === 'html5') {
+      const resultMode = snapshot.resultMode === 'self_reported' ? 'self_reported' : 'none';
+      if (resultMode === 'none') {
+        return {
+          status: attempt.status,
+          format: 'html5',
+          resultMode: 'none',
+          showScore: false,
+          completed: true,
+          durationSeconds: attempt.durationSeconds,
+          message: 'بازی کامل شد. این بازی امتیاز ندارد و شرکت شما ثبت شده است.'
+        };
+      }
+      const score = num(result.score);
+      const maxScore = num(result.maxScore);
+      return {
+        status: attempt.status,
+        format: 'html5',
+        resultMode: 'self_reported',
+        trust: 'self_reported',
+        selfReported: true,
+        showScore: true,
+        completed: true,
+        attemptNumber: attempt.attemptNumber,
+        score,
+        maxScore,
+        percentage: maxScore > 0 ? U.roundTo((score / maxScore) * 100, 1) : 0,
+        durationSeconds: attempt.durationSeconds,
+        summary: result.summary || '',
+        message: 'این امتیاز توسط خود بازی گزارش شده و توسط سرور تأیید نشده است.'
+      };
+    }
     if (!showScore) {
       return {
         status: attempt.status,

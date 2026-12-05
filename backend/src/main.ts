@@ -14,6 +14,13 @@ async function bootstrap() {
   // CMQ packages and backups carry inline images, so the JSON body is allowed
   // to exceed Express's 100 KB default.
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  // Uploaded HTML5 games arrive as the raw file, never multipart.
+  app.use(
+    express.raw({
+      type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
+      limit: '26mb'
+    })
+  );
   app.use(express.json({ limit: '8mb' }));
   app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 

@@ -62,6 +62,12 @@
   };
 
   const GAME_TYPE_ORDER = ['mcq', 'truefalse', 'matching', 'word', 'timed'];
+  const FORMAT_LABELS = { native: 'بازی بومی اکسدارس', html5: 'بازی HTML5 (بارگذاری‌شده)' };
+  const RESULT_MODE_LABELS = {
+    server_verified: 'امتیاز تأییدشده توسط سرور',
+    self_reported: 'امتیاز خودگزارش‌شده',
+    none: 'بدون امتیاز'
+  };
   const GAME_STATUS = { draft: 'پیش‌نویس', published: 'منتشرشده', archived: 'بایگانی‌شده' };
   const GAME_VISIBILITY = { private: 'خصوصی', shared: 'بانک اشتراکی' };
   const DIFFICULTIES = ['آسان', 'متوسط', 'دشوار'];
@@ -74,7 +80,12 @@
 
   function typeLabel(type) {
     const info = GAME_TYPES[type];
-    return info ? info.label : String(type || '');
+    if (info) return info.label;
+    return FORMAT_LABELS[type] || String(type || '');
+  }
+
+  function resultModeLabel(mode) {
+    return RESULT_MODE_LABELS[mode] || RESULT_MODE_LABELS.server_verified;
   }
 
   function clampNumber(value, min, max, fallback) {
@@ -302,6 +313,13 @@
       topic: source.topic || '',
       difficulty: source.difficulty || 'متوسط',
       coverImage: source.coverImage || '',
+      // An uploaded HTML5 game carries a package instead of native stages.
+      format: source.format === 'html5' ? 'html5' : 'native',
+      packageId: source.packageId || null,
+      resultMode: ['server_verified', 'self_reported', 'none'].indexOf(source.resultMode) >= 0
+        ? source.resultMode
+        : 'server_verified',
+      entryPath: source.entryPath || null,
       version: Number(source.version) || 1,
       publishedAt: new Date().toISOString(),
       settings: Object.assign({}, source.settings || {}),
@@ -337,6 +355,10 @@
       gameId: source.gameId,
       title: source.title,
       type: source.type,
+      format: source.format === 'html5' ? 'html5' : 'native',
+      packageId: source.packageId || null,
+      resultMode: source.resultMode || 'server_verified',
+      entryPath: source.entryPath || null,
       instructions: source.instructions,
       grade: source.grade,
       subject: source.subject,
@@ -542,8 +564,11 @@
     GAME_VISIBILITY,
     DIFFICULTIES,
     MAX_STAGES,
+    FORMAT_LABELS,
+    RESULT_MODE_LABELS,
     typeInfo,
     typeLabel,
+    resultModeLabel,
     isAnswered,
     stagePrompt,
     validateGame,

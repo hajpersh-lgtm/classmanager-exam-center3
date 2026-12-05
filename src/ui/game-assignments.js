@@ -231,8 +231,12 @@
       D.statCard('شروع‌کرده', U.faNum(summary.started || 0), percent(summary.participationRate) + ' مشارکت', 'play', 'orange'),
       D.statCard('تمام‌کرده', U.faNum(summary.completed || 0), percent(summary.completionRate) + ' تکمیل', 'check', 'green'),
       D.statCard('شرکت‌نکرده', U.faNum(summary.notParticipated || 0), 'بدون تلاش ثبت‌شده', 'users', 'gray'),
-      D.statCard('میانگین امتیاز', summary.averageScore == null ? '—' : U.faNum(summary.averageScore), summary.averagePercent == null ? '' : percent(summary.averagePercent) + ' از حداکثر', 'chart', 'violet'),
-      D.statCard('بیشترین', summary.highestScore == null ? '—' : U.faNum(summary.highestScore), 'کمترین: ' + (summary.lowestScore == null ? '—' : U.faNum(summary.lowestScore)), 'star', 'green'),
+      report.scoreless
+        ? D.statCard('امتیاز', 'بدون امتیاز', 'این بازی امتیاز ندارد', 'chart', 'gray')
+        : D.statCard('میانگین امتیاز', summary.averageScore == null ? '—' : U.faNum(summary.averageScore), summary.averagePercent == null ? '' : percent(summary.averagePercent) + ' از حداکثر', 'chart', 'violet'),
+      report.scoreless
+        ? null
+        : D.statCard('بیشترین', summary.highestScore == null ? '—' : U.faNum(summary.highestScore), 'کمترین: ' + (summary.lowestScore == null ? '—' : U.faNum(summary.lowestScore)), 'star', 'green'),
       D.statCard('میانگین زمان', summary.averageDurationSeconds == null ? '—' : U.formatClock(summary.averageDurationSeconds), 'دقیقه:ثانیه', 'clock', 'orange')
     );
 
@@ -274,12 +278,15 @@
       h('div', { class: 'page-head' },
         h('div', null,
           h('h2', { text: 'گزارش بازی: ' + report.assignment.title }),
-          h('p', { class: 'muted', text: [report.assignment.typeLabel, report.assignment.subject, report.assignment.grade].filter(Boolean).join(' · ') })
+          h('p', { class: 'muted', text: [report.assignment.typeLabel, report.assignment.subject, report.assignment.grade, report.resultModeLabel].filter(Boolean).join(' · ') })
         ),
         h('div', { class: 'inline' }, back, exportButton)
       ),
+      report.scoreless ? D.notice('این بازی امتیاز ندارد؛ گزارش فقط مشارکت، شروع، تکمیل و زمان را نشان می‌دهد.', 'info') : null,
       stats,
-      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'عملکرد مرحله‌ها' })), stageTable),
+      report.scoreless || !(report.stagePerformance || []).length
+        ? null
+        : h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'عملکرد مرحله‌ها' })), stageTable),
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'نتیجهٔ دانش‌آموزان' })),
         h('div', { class: 'filter-grid' }, D.field('وضعیت', statusFilter), D.field('مرتب‌سازی', sortFilter), D.field('جستجو', searchInput)),
@@ -297,6 +304,7 @@
       return;
     }
     const modal = D.modal({ title: 'نتیجهٔ ' + result.studentName, wide: true, footer: [D.button('بستن', { variant: 'ghost', onclick: () => modal.close() })] });
+    const isHtml5 = result.format === 'html5';
     D.append(modal.body, [
       h('div', { class: 'result-summary' },
         h('div', { class: 'result-score' },
@@ -305,21 +313,30 @@
         ),
         h('div', { class: 'result-meta' },
           D.badge(result.status === 'expired' ? 'منقضی' : 'ارسال‌شده', result.status === 'expired' ? 'orange' : 'green'),
+          isHtml5 ? D.badge(result.resultModeLabel || '', result.resultMode === 'self_reported' ? 'orange' : 'gray') : null,
           h('span', { class: 'muted small', text: 'تلاش ' + U.faNum(result.attemptNumber) }),
           result.durationSeconds != null ? h('span', { class: 'muted small', text: 'زمان: ' + U.formatClock(result.durationSeconds) }) : null,
-          h('span', { class: 'muted small', text: 'درست: ' + U.faNum(result.correctCount || 0) + ' · نادرست: ' + U.faNum(result.incorrectCount || 0) + ' · بی‌پاسخ: ' + U.faNum(result.unansweredCount || 0) })
+          isHtml5
+            ? null
+            : h('span', { class: 'muted small', text: 'درست: ' + U.faNum(result.correctCount || 0) + ' · نادرست: ' + U.faNum(result.incorrectCount || 0) + ' · بی‌پاسخ: ' + U.faNum(result.unansweredCount || 0) })
         )
       ),
-      D.dataTable({
-        columns: [
-          { title: 'مرحله', render: (row) => row.prompt || '—' },
-          { title: 'پاسخ دانش‌آموز', render: (row) => row.answer || '—' },
-          { title: 'پاسخ درست', render: (row) => row.correctAnswer || '—' },
-          { title: 'امتیاز', render: (row) => U.faNum(row.earned) + ' / ' + U.faNum(row.points) },
-          { title: 'وضعیت', render: (row) => (row.correct ? D.badge('درست', 'green') : row.answered ? D.badge('نادرست', 'red') : D.badge('بی‌پاسخ', 'gray')) }
-        ],
-        rows: result.stages || []
-      })
+      isHtml5 && result.resultMode === 'self_reported'
+        ? D.notice('این امتیاز توسط خود بازی گزارش شده و توسط سرور تأیید نشده است.', 'warn')
+        : null,
+      isHtml5 && result.summary ? h('p', { class: 'muted', text: result.summary }) : null,
+      (result.stages || []).length
+        ? D.dataTable({
+            columns: [
+              { title: 'مرحله', render: (row) => row.prompt || '—' },
+              { title: 'پاسخ دانش‌آموز', render: (row) => row.answer || '—' },
+              { title: 'پاسخ درست', render: (row) => row.correctAnswer || '—' },
+              { title: 'امتیاز', render: (row) => U.faNum(row.earned) + ' / ' + U.faNum(row.points) },
+              { title: 'وضعیت', render: (row) => (row.correct ? D.badge('درست', 'green') : row.answered ? D.badge('نادرست', 'red') : D.badge('بی‌پاسخ', 'gray')) }
+            ],
+            rows: result.stages || []
+          })
+        : null
     ]);
   }
 

@@ -36,6 +36,12 @@ export async function startApp(): Promise<TestContext> {
   // when the module loads, so a static import would keep the deployment database.
   const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
+  app.use(
+    express.raw({
+      type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
+      limit: '26mb'
+    })
+  );
   app.use(express.json({ limit: '8mb' }));
   app.use(express.urlencoded({ extended: true, limit: '8mb' }));
   app.setGlobalPrefix('api/v1');
@@ -71,6 +77,35 @@ export async function api(
       ...(extraHeaders || {})
     },
     body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const text = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  return { status: res.status, body: parsed };
+}
+
+/** Raw-body request for the game package upload endpoint. */
+export async function apiRaw(
+  ctx: TestContext,
+  method: string,
+  path: string,
+  body: Buffer,
+  contentType: string,
+  token?: string,
+  extraHeaders?: Record<string, string>
+): Promise<ApiResult> {
+  const res = await fetch(ctx.base + path, {
+    method,
+    headers: {
+      'content-type': contentType,
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(extraHeaders || {})
+    },
+    body: new Uint8Array(body)
   });
   const text = await res.text();
   let parsed: any = null;
