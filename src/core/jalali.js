@@ -1,5 +1,5 @@
 /*
- * ClassManager Exam Center — Persian (Jalali) calendar.
+ * Xdars — Persian (Jalali) calendar.
  *
  * Pure conversion and formatting logic (no DOM, no storage), so the same code
  * runs in the browser and in the Node test suite. The arithmetic follows the

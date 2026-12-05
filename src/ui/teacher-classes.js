@@ -294,7 +294,7 @@
           D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, () => CM.shell.refresh()) }),
           D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImport(() => CM.shell.refresh()) }),
           D.button('خروجی CSV', { variant: 'ghost', icon: 'download', onclick: () => {
-            D.downloadFile('classmanager-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
+            D.downloadFile('xdars-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
             D.toast('فهرست دانش‌آموزان آماده شد.');
           } })
         ]

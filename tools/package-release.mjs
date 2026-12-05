@@ -3,9 +3,9 @@
  * Builds the source release ZIP for the current version.
  *
  * Exactly one executable artifact may ship: the standalone HTML produced by
- * build.mjs for the version in package.json. Any other
- * `ClassManager_Exam_Center_v*.html` is a legacy binary and is refused, so an
- * old release can never slip back into the package.
+ * build.mjs for the version in src/core/version.js. Any other
+ * `Xdars_v*.html` or legacy `ClassManager_Exam_Center_v*.html` is refused, so
+ * an old release can never slip back into the package.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,12 +14,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const version = pkg.version;
-const releaseName = 'classmanager-exam-center-' + version;
-const htmlName = 'ClassManager_Exam_Center_v' + version + '.html';
+const versionSource = fs.readFileSync(path.join(root, 'src', 'core', 'version.js'), 'utf8');
+const versionMatch = versionSource.match(/CM\.VERSION\s*=\s*'([^']+)'/);
+if (!versionMatch) fail('CM.VERSION not found in src/core/version.js');
+const version = versionMatch[1];
+if (version !== pkg.version) {
+  fail('version mismatch: package.json ' + pkg.version + ' vs src/core/version.js ' + version);
+}
+const releaseName = 'xdars-' + version;
+const htmlName = 'Xdars_v' + version + '.html';
 const standalone = path.join(root, 'dist', htmlName);
 
-const legacyPattern = /^ClassManager_Exam_Center_v.*\.html$/i;
+const legacyPattern = /^(?:Xdars|ClassManager_Exam_Center)_v.*\.html$/i;
 const skipDirs = new Set(['.git', 'node_modules', 'dist']);
 const skipFiles = new Set(['.DS_Store']);
 

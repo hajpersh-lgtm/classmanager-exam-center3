@@ -1,5 +1,5 @@
 /*
- * API client for the ClassManager Exam Center backend.
+ * API client for the Xdars backend.
  *
  * Session tokens live in httpOnly cookies set by the server; the browser never
  * stores an access token, and this module never writes credentials to

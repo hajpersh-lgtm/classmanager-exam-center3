@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Production image for ClassManager Exam Center 1.5.0.
+# Production image for Xdars 2.0.0.
 #
 # One container serves the complete application on port 3000:
 #   nginx  -> static frontend + reverse proxy for /api/ (same origin, first-party cookies)

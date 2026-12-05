@@ -189,7 +189,7 @@
               D.toast('برای این فیلترها پاسخ‌برگی وجود ندارد.', 'error');
               return;
             }
-            D.downloadFile('classmanager-results.csv', CM.Service.reportCsv(filters), 'text/csv');
+            D.downloadFile('xdars-results.csv', CM.Service.reportCsv(filters), 'text/csv');
             D.toast('گزارش CSV آماده شد.');
           } }),
           D.button('تخصیص‌ها', { variant: 'secondary', icon: 'assignment', onclick: () => CM.shell.navigate('assignments') })

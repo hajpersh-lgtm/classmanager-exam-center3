@@ -1,8 +1,8 @@
 {
-  "name": "cmec-backend",
-  "version": "1.5.0",
+  "name": "xdars-backend",
+  "version": "2.0.0",
   "private": true,
-  "description": "ClassManager Exam Center API (NestJS + PostgreSQL)",
+  "description": "Xdars API (NestJS + PostgreSQL)",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",

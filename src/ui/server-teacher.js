@@ -193,7 +193,7 @@
         'div',
         { class: 'brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
       ),
       buildNav(),
       h(
@@ -310,7 +310,7 @@
           'div',
           { class: 'brand drawer-brand' },
           h('div', { class: 'brand-mark' }, D.icon('student', 22)),
-          h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+          h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
         ),
         D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
       )
@@ -1151,7 +1151,7 @@
           h('h3', { text: 'پرامپت استاندارد استخراج' }),
           h('div', { class: 'inline' },
             D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(prompt.text) }),
-            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
+            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
           )
         ),
         h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بسته CMQ قابل بارگذاری است.' }),
@@ -2081,7 +2081,7 @@
       onclick: () =>
         ctx().withBusy(null, async () => {
           const backup = await client().get(wsPath('/export'));
-          D.downloadFile('cmec-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(backup, null, 2), 'application/json');
+          D.downloadFile('xdars-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(backup, null, 2), 'application/json');
           D.toast('پشتیبان دریافت شد.', 'success');
         })()
     });

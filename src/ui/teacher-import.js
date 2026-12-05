@@ -125,7 +125,7 @@
             variant: 'secondary',
             small: true,
             icon: 'download',
-            onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
+            onclick: () => D.downloadFile('xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
           })
         )
       ),

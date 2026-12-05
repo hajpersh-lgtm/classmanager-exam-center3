@@ -186,8 +186,8 @@
       h('div', { class: 'brand drawer-brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 22)),
         h('div', null,
-          h('b', { text: 'ClassManager' }),
-          h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION })
+          h('b', { text: 'Xdars' }),
+          h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION })
         )
       ),
       D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
@@ -296,7 +296,7 @@
     return h('aside', { class: 'sidebar', 'aria-label': 'نوار کناری' },
       h('div', { class: 'brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION }))
+        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION }))
       ),
       buildNav(),
       h('div', { class: 'side-foot' },
@@ -451,7 +451,7 @@
       return;
     }
     const route = routeById(parsed.id);
-    document.title = route.title + ' | ClassManager Exam Center';
+    document.title = route.title + ' | Xdars';
     renderTeacher(route, parsed.params);
     flushExternalChange();
   }

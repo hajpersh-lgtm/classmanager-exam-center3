@@ -1,5 +1,5 @@
 /*
- * ClassManager Exam Center — question taxonomy.
+ * Xdars — question taxonomy.
  *
  * One shared source of truth for grades, subjects, chapters, topics, question
  * types and difficulty levels. It is pure data + pure functions: the browser

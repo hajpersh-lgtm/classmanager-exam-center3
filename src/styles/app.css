@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ClassManager Exam Center — design tokens and shared components
+   Xdars — design tokens and shared components
    ========================================================================== */
 /* Vazirmatn (OFL-1.1, bundled locally so the app stays offline-capable). */
 @font-face {
@@ -813,7 +813,7 @@ input.runner-answer { min-height: 48px; }
 }
 
 /* ==========================================================================
-   Server mode (v1.5.0): authentication and server-backed workspace
+   Server mode: authentication and server-backed workspace
    ========================================================================== */
 .auth-screen {
   min-height: 100vh;

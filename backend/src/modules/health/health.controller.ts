@@ -11,7 +11,7 @@ export class HealthController {
   health() {
     return {
       status: 'ok',
-      application: 'ClassManager Exam Center API',
+      application: 'Xdars API',
       version: config.version,
       apiVersion: config.apiVersion,
       time: new Date().toISOString()

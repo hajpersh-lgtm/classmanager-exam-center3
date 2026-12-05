@@ -57,4 +57,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build production image
-        run: docker build -t cmec-exam-center:ci .
+        run: docker build -t xdars:ci .

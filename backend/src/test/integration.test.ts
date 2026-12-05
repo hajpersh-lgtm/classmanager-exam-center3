@@ -12,7 +12,7 @@ process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
  * Nothing here is mocked: every request goes through the HTTP API and the
  * assertions read what the database actually stored.
  */
-test('ClassManager Exam Center API — integration', async (t) => {
+test('Xdars API — integration', async (t) => {
   await prepareDatabase();
   const ctx: TestContext = await startApp();
   t.after(async () => {

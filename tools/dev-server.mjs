@@ -96,7 +96,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  process.stdout.write(`ClassManager Exam Center dev server on http://0.0.0.0:${port} (root: ${root})\n`);
+  process.stdout.write(`Xdars dev server on http://0.0.0.0:${port} (root: ${root})\n`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
