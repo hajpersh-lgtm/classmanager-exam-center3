@@ -1,0 +1,221 @@
+'use strict';
+/*
+ * Educational game engine: validation, snapshot immutability, server-side
+ * grading for every game type, and assignment analytics.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { CM } = require('./support/harness');
+
+const G = CM.gameEngine;
+
+function mcqGame(overrides) {
+  return Object.assign({
+    type: 'mcq',
+    title: 'چالش جمع',
+    grade: 'ششم',
+    subject: 'ریاضی',
+    settings: { timeLimitSeconds: 0, maxAttempts: 1, allowReplay: false, showScore: true },
+    content: {
+      stages: [
+        { prompt: '۲ + ۲ چند است؟', options: ['۳', '۴', '۵'], correctIndex: 1, points: 2 },
+        { prompt: '۵ × ۲ چند است؟', options: ['۷', '۱۰'], correctIndex: 1, points: 1 }
+      ]
+    }
+  }, overrides || {});
+}
+
+test('the registry exposes the five required game types', () => {
+  assert.deepEqual(G.GAME_TYPE_ORDER, ['mcq', 'truefalse', 'matching', 'word', 'timed']);
+  G.GAME_TYPE_ORDER.forEach((id) => {
+    assert.ok(G.typeInfo(id), id + ' must be registered');
+    assert.ok(G.typeLabel(id).length > 0);
+  });
+});
+
+test('valid games of every type normalize into canonical content', () => {
+  const cases = [
+    mcqGame(),
+    mcqGame({ type: 'timed', settings: { timeLimitSeconds: 120 } }),
+    {
+      type: 'truefalse',
+      title: 'درست یا نادرست',
+      content: { stages: [{ prompt: 'زمین گرد است.', correct: true, points: 1 }] }
+    },
+    {
+      type: 'matching',
+      title: 'تطبیق پایتخت‌ها',
+      content: { stages: [{ prompt: 'پایتخت‌ها را وصل کنید', points: 4, pairs: [{ left: 'ایران', right: 'تهران' }, { left: 'فرانسه', right: 'پاریس' }] }] }
+    },
+    {
+      type: 'word',
+      title: 'واژه‌یابی',
+      content: { stages: [{ prompt: 'پایتخت ایران', answer: 'تهران', accepted: ['تهرون'], points: 1 }] }
+    }
+  ];
+  cases.forEach((input) => {
+    const result = G.validateGame(input);
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.equal(result.game.content.stages.length, 1 + (input.content.stages.length - 1));
+    result.game.content.stages.forEach((stage) => {
+      assert.ok(stage.id, 'every stage gets an id');
+      assert.ok(Number(stage.points) >= 0);
+    });
+  });
+});
+
+test('invalid definitions are rejected with readable messages', () => {
+  const bad = [
+    G.validateGame({ type: 'mcq', title: '', content: { stages: [] } }),
+    G.validateGame(mcqGame({ content: { stages: [{ prompt: '', options: ['a', 'b'], correctIndex: 0 }] } })),
+    G.validateGame(mcqGame({ content: { stages: [{ prompt: 'x', options: ['a'], correctIndex: 0 }] } })),
+    G.validateGame(mcqGame({ content: { stages: [{ prompt: 'x', options: ['a', 'b'], correctIndex: 5 }] } })),
+    G.validateGame({ type: 'matching', title: 'x', content: { stages: [{ pairs: [{ left: 'a', right: 'b' }] }] } }),
+    G.validateGame({ type: 'word', title: 'x', content: { stages: [{ prompt: 'clue', answer: '' }] } }),
+    G.validateGame({ type: 'nope', title: 'x', content: { stages: [] } })
+  ];
+  bad.forEach((result) => {
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.length > 0);
+    assert.ok(result.errors.every((message) => typeof message === 'string' && message.length > 0));
+  });
+});
+
+test('multiple choice and timed stages are graded on the server', () => {
+  const result = G.validateGame(mcqGame());
+  const snapshot = G.buildSnapshot(Object.assign({ id: 'g1', version: 3 }, result.game));
+  const graded = G.gradeAttempt(snapshot, { stg_1: 1, stg_2: 0 });
+  assert.equal(graded.score, 2);
+  assert.equal(graded.maxScore, 3);
+  assert.equal(graded.correctCount, 1);
+  assert.equal(graded.incorrectCount, 1);
+  assert.equal(graded.unansweredCount, 0);
+  assert.equal(graded.stages[0].correct, true);
+  assert.equal(graded.stages[1].correct, false);
+});
+
+test('true/false stages grade only an exact boolean', () => {
+  const built = G.validateGame({
+    type: 'truefalse',
+    title: 't',
+    content: { stages: [{ prompt: 'a', correct: false, points: 1 }, { prompt: 'b', correct: true, points: 1 }] }
+  });
+  const snapshot = G.buildSnapshot(built.game);
+  const graded = G.gradeAttempt(snapshot, { stg_1: false, stg_2: 'true' });
+  assert.equal(graded.score, 1);
+  assert.equal(graded.stages[0].correct, true);
+  assert.equal(graded.stages[1].correct, false);
+});
+
+test('matching stages give partial credit per correct pair', () => {
+  const built = G.validateGame({
+    type: 'matching',
+    title: 'm',
+    content: {
+      stages: [{
+        points: 3,
+        pairs: [
+          { left: 'الف', right: '۱' },
+          { left: 'ب', right: '۲' },
+          { left: 'ج', right: '۳' }
+        ]
+      }]
+    }
+  });
+  const snapshot = G.buildSnapshot(built.game);
+  const graded = G.gradeAttempt(snapshot, { stg_1: { p1: 'p1', p2: 'p1', p3: 'p3' } });
+  assert.equal(graded.stages[0].correctPairs, 2);
+  assert.equal(graded.stages[0].totalPairs, 3);
+  assert.equal(graded.stages[0].earned, 2);
+  assert.equal(graded.stages[0].correct, false);
+});
+
+test('word stages normalize Persian text before comparing', () => {
+  const built = G.validateGame({
+    type: 'word',
+    title: 'w',
+    content: { stages: [{ prompt: 'پایتخت', answer: 'تهران', accepted: ['تهرون'], points: 1 }, { prompt: 'عدد', answer: '۱۲', points: 1 }] }
+  });
+  const snapshot = G.buildSnapshot(built.game);
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: ' تهران. ' }).score, 1, 'spacing, ZWNJ and punctuation are ignored');
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: 'تهرون' }).score, 1, 'an accepted answer counts');
+  assert.equal(G.gradeAttempt(snapshot, { stg_2: '12' }).score, 1, 'Persian and Latin digits are equivalent');
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: 'شیراز' }).score, 0);
+});
+
+test('a published snapshot is immutable and never leaks the answer key', () => {
+  const source = mcqGame();
+  const built = G.validateGame(source);
+  const snapshot = G.buildSnapshot(Object.assign({ id: 'g1', version: 2 }, built.game));
+
+  // Editing the source game afterwards must not touch the frozen snapshot.
+  source.content.stages[0].options[1] = '۹';
+  source.title = 'تغییر یافته';
+  assert.equal(snapshot.stages[0].options[1], '۴');
+  assert.equal(snapshot.title, 'چالش جمع');
+
+  const studentView = G.toStudentSnapshot(snapshot);
+  const serialized = JSON.stringify(studentView);
+  assert.equal(serialized.includes('correctIndex'), false);
+  assert.equal(serialized.includes('accepted'), false);
+  studentView.stages.forEach((stage) => {
+    assert.equal(stage.correct, undefined);
+    assert.equal(stage.answer, undefined);
+    assert.equal(stage.correctIndex, undefined);
+  });
+});
+
+test('matching student view offers the right column in a non-answer order', () => {
+  const built = G.validateGame({
+    type: 'matching',
+    title: 'm',
+    content: {
+      stages: [{
+        pairs: [
+          { left: 'a', right: '1' },
+          { left: 'b', right: '2' },
+          { left: 'c', right: '3' }
+        ]
+      }]
+    }
+  });
+  const snapshot = G.buildSnapshot(built.game);
+  const view = G.toStudentSnapshot(snapshot);
+  assert.equal(view.stages[0].rights.length, 3);
+  assert.notDeepEqual(view.stages[0].rights.map((row) => row.id), ['p1', 'p2', 'p3']);
+  assert.equal(view.stages[0].pairs, undefined);
+});
+
+test('answer sanitization rejects malformed submissions', () => {
+  const built = G.validateGame(mcqGame());
+  const snapshot = G.buildSnapshot(built.game);
+  assert.equal(G.sanitizeAnswer(snapshot.stages[0], 1), 1);
+  assert.equal(G.sanitizeAnswer(snapshot.stages[0], ''), null);
+  assert.throws(() => G.sanitizeAnswer(snapshot.stages[0], 9), /معتبر نیست/);
+  assert.throws(() => G.sanitizeAnswer(snapshot.stages[0], 'one'), /معتبر نیست/);
+});
+
+test('assignment analytics use only the supplied finalized attempts', () => {
+  const summary = G.summarizeAssignment({
+    rosterIds: ['s1', 's2', 's3', 's4'],
+    stages: [{ id: 'stg_1', points: 2 }, { id: 'stg_2', points: 2 }],
+    attempts: [
+      { studentId: 's1', attemptNumber: 1, status: 'submitted', score: 2, maxScore: 4, durationSeconds: 60, stages: [{ stageId: 'stg_1', answered: true, correct: true }, { stageId: 'stg_2', answered: false, correct: false }] },
+      { studentId: 's2', attemptNumber: 1, status: 'submitted', score: 4, maxScore: 4, durationSeconds: 90, stages: [{ stageId: 'stg_1', answered: true, correct: true }, { stageId: 'stg_2', answered: true, correct: true }] },
+      { studentId: 's3', attemptNumber: 1, status: 'in_progress', score: null, maxScore: null, stages: [] }
+    ]
+  });
+  assert.equal(summary.assigned, 4);
+  assert.equal(summary.started, 2, 'an in-progress attempt is not a finished one');
+  assert.equal(summary.completed, 2);
+  assert.equal(summary.notParticipated, 2);
+  assert.equal(summary.participationRate, 50);
+  assert.equal(summary.completionRate, 50);
+  assert.equal(summary.averageScore, 3);
+  assert.equal(summary.highestScore, 4);
+  assert.equal(summary.lowestScore, 2);
+  assert.equal(summary.averageDurationSeconds, 75);
+  const first = summary.stagePerformance.find((row) => row.stageId === 'stg_1');
+  assert.equal(first.correct, 2);
+  assert.equal(first.rate, 100);
+});

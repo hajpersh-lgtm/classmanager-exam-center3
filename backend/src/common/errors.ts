@@ -59,6 +59,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
 
     const dbCode = (exception as any)?.code;
+    // A malformed identifier (for example a non-UUID path segment) reaches the
+    // database as an invalid text representation. That is a missing resource,
+    // not a server fault, so callers get a 404 instead of a 500.
+    if (dbCode === '22P02') {
+      return res.status(HttpStatus.NOT_FOUND).json({
+        error: { code: 'NOT_FOUND', message: 'شناسه ارسال‌شده معتبر نیست یا پیدا نشد.' }
+      });
+    }
     if (typeof dbCode === 'string' && dbCode.startsWith('23')) {
       return res.status(HttpStatus.CONFLICT).json({
         error: { code: 'CONFLICT', message: 'این داده با یک محدودیت پایگاه داده در تضاد است.' }

@@ -44,11 +44,16 @@
       ]
     },
     {
-      name: 'سیستم',
+      name: 'بازی‌های آموزشی',
       items: [
-        ['games', 'بازی‌های آموزشی', 'games'],
-        ['settings', 'تنظیمات و پشتیبان', 'settings']
+        ['games', 'بانک بازی', 'games'],
+        ['game-assignments', 'تخصیص بازی‌ها', 'assignment'],
+        ['game-reports', 'گزارش بازی‌ها', 'reports']
       ]
+    },
+    {
+      name: 'سیستم',
+      items: [['settings', 'تنظیمات و پشتیبان', 'settings']]
     }
   ];
   const VIEWS = NAV_GROUPS.reduce((all, group) => all.concat(group.items), []);
@@ -383,7 +388,9 @@
     if (view === 'exams') return renderExams(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
-    if (view === 'games') return renderGames(body);
+    if (view === 'games') return CM.gameBank.render(body);
+    if (view === 'game-assignments') return CM.gameAssignments.render(body);
+    if (view === 'game-reports') return CM.gameAssignments.renderReports(body);
     if (view === 'settings') return renderSettings(body);
     return renderOverview(body);
   }
@@ -1759,6 +1766,52 @@
       );
     }
 
+    function questionAnalyticsCard(report) {
+      const questions = report.questions || [];
+      if (!questions.length) return null;
+      const table = (items, metricTitle, tone) =>
+        D.dataTable({
+          columns: [
+            { title: 'سؤال', render: (row) => row.text || '—' },
+            { title: 'پاسخ‌داده', render: (row) => U.faNum(row.answered) },
+            {
+              title: metricTitle,
+              render: (row) =>
+                D.badge(
+                  row.accuracy == null ? U.faNum(row.correct) + ' درست' : U.faNum(row.accuracy) + '٪ دقت',
+                  tone
+                )
+            }
+          ],
+          rows: items
+        });
+      return h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'تحلیل سؤال‌ها بر اساس پاسخ‌برگ‌های ثبت‌شده' })),
+        h(
+          'div',
+          { class: 'grid-2' },
+          h(
+            'div',
+            null,
+            h('h4', { text: 'بیشترین خطا' }),
+            (report.mostMissed || []).length
+              ? table(report.mostMissed, 'دقت', 'red')
+              : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
+          ),
+          h(
+            'div',
+            null,
+            h('h4', { text: 'بیشترین پاسخ درست' }),
+            (report.mostCorrect || []).length
+              ? table(report.mostCorrect, 'تعداد درست', 'green')
+              : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
+          )
+        )
+      );
+    }
+
     function exportCsv() {
       if (!current) return;
       const rows = [['دانش‌آموز', 'کد', 'وضعیت', 'نمره', 'از', 'انتشار', 'تاریخ ارسال']];
@@ -1833,7 +1886,8 @@
           D.statCard('تصحیح‌شده', U.faNum(report.graded), '', 'check', 'green'),
           D.statCard('در انتظار دستی', U.faNum(report.pendingManual), '', 'warning', 'orange'),
           D.statCard('میانگین', report.graded ? U.faNum(report.average) + ' از ' + U.faNum(report.maxScore) : '—', '', 'chart', 'violet')
-        )
+        ),
+        questionAnalyticsCard(report)
       ]);
     }
 
@@ -1853,93 +1907,6 @@
     ]);
     select.addEventListener('change', load);
     await load();
-  }
-
-  // ------------------------------------------------------------------ games
-
-  // The offline workspace keeps educational-game metadata only (no engine), so
-  // server mode mirrors exactly that: records a teacher can create and remove.
-  async function renderGames(body) {
-    const games = await client().get(wsPath('/games'));
-
-    function openGameForm() {
-      const title = D.input({ placeholder: 'نام بازی' });
-      const subject = D.input({ placeholder: 'درس' });
-      const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), '');
-      const description = D.textarea({ rows: 3, placeholder: 'توضیح کوتاه بازی (اختیاری)' });
-      const m = D.modal({
-        title: 'افزودن بازی آموزشی',
-        subtitle: 'در نسخه آفلاین نیز بازی‌ها به‌صورت فراداده نگهداری می‌شوند.',
-        footer: [
-          D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-          D.button('ذخیره', {
-            onclick: () =>
-              ctx().withBusy(null, async () => {
-                if (!title.value.trim()) throw new Error('نام بازی الزامی است.');
-                await client().post(wsPath('/games'), {
-                  title: title.value.trim(),
-                  subject: subject.value.trim(),
-                  grade: grade.value,
-                  description: description.value.trim()
-                });
-                D.toast('بازی ذخیره شد.', 'success');
-                m.close();
-                refresh('games');
-              })()
-          })
-        ]
-      });
-      D.append(m.body, [
-        D.field('نام بازی *', title),
-        h('div', { class: 'form-grid' }, D.field('درس', subject), D.field('پایه', grade)),
-        D.field('توضیح', description)
-      ]);
-    }
-
-    ctx().setView(body, [
-      ctx().pageHead('بازی‌های آموزشی', 'فرا داده بازی‌های آموزشی فضای کاری — همان قابلیت نسخه آفلاین', [
-        D.button('افزودن بازی', { icon: 'plus', onclick: () => openGameForm() })
-      ]),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست بازی‌ها' }), D.badge(U.faNum(games.length) + ' بازی', 'violet')),
-        games.length
-          ? D.dataTable({
-              columns: [
-                { title: 'نام', render: (row) => row.title },
-                { title: 'درس', render: (row) => row.subject || '—' },
-                { title: 'پایه', render: (row) => row.grade || '—' },
-                { title: 'توضیح', render: (row) => row.description || '—' },
-                { title: 'تاریخ', render: (row) => U.formatDateTime(row.createdAt) },
-                {
-                  title: 'عملیات',
-                  render: (row) =>
-                    D.button('حذف', {
-                      variant: 'ghost',
-                      small: true,
-                      onclick: async () => {
-                        const ok = await D.confirmDialog({
-                          title: 'حذف بازی',
-                          message: 'بازی «' + row.title + '» حذف شود؟',
-                          danger: true,
-                          confirmText: 'حذف'
-                        });
-                        if (!ok) return;
-                        ctx().withBusy(null, async () => {
-                          await client().del('/games/' + row.id);
-                          D.toast('بازی حذف شد.', 'success');
-                          refresh('games');
-                        })();
-                      }
-                    })
-                }
-              ],
-              rows: games
-            })
-          : D.emptyState('هنوز بازی‌ای ثبت نشده است.', 'با «افزودن بازی» یک فراداده بازی بسازید.')
-      )
-    ]);
   }
 
   // --------------------------------------------------------------- settings

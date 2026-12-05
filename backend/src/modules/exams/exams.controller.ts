@@ -5,6 +5,7 @@ import { Exam, ExamAttempt, ExamQuestion, Question } from '../../database/entiti
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
@@ -197,7 +198,12 @@ export class ExamsController {
 
   private async replaceQuestions(workspaceId: string, examId: string, rows: any) {
     const list: any[] = Array.isArray(rows) ? rows : [];
-    const bank = list.length ? await this.questions.findByIds(list.map((r) => r.questionId).filter(Boolean)) : [];
+    for (const row of list) {
+      // A non-uuid id can never match a question, and letting it through only
+      // makes Postgres log a failed query.
+      if (!isUuid(row?.questionId)) throw errors.validation('سؤال انتخاب‌شده معتبر نیست.');
+    }
+    const bank = list.length ? await this.questions.findByIds(list.map((r) => r.questionId)) : [];
     for (const row of list) {
       const question = bank.find((q) => q.id === row.questionId);
       if (!question || question.workspaceId !== workspaceId) {

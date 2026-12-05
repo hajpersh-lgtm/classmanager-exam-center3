@@ -25,6 +25,7 @@
     data: {},
     busy: false,
     attempt: null,
+    studentTab: 'exams',
     timer: null,
     onDemo: null
   };
@@ -423,17 +424,47 @@
 
   // --------------------------------------------------------------- student
 
-  async function renderStudent() {
+  async function renderStudent(tab) {
     const me = state.session;
+    state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
     setView(host, [
       shellHeader('Xdars', 'دانش‌آموز: ' + me.student.fullName),
-      h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری آزمون‌ها…' }))
+      h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');
+    body.textContent = '';
+    const tabs = h('div', { class: 'tabs student-tabs', role: 'tablist' },
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state.studentTab === 'exams' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'exams' ? 'true' : 'false',
+        onclick: () => renderStudent('exams')
+      }, h('span', { text: 'آزمون‌های من' })),
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state.studentTab === 'games' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'games' ? 'true' : 'false',
+        onclick: () => renderStudent('games')
+      }, h('span', { text: 'بازی‌های من' }))
+    );
+    body.appendChild(tabs);
+    const pane = h('div', { class: 'student-pane' });
+    body.appendChild(pane);
+    if (state.studentTab === 'games') {
+      CM.gamePlayer.renderStudentGames({
+        host: pane,
+        client: state.client,
+        onPlay: openGameAttempt,
+        onResult: showGameResult
+      });
+      return;
+    }
     try {
       const assignments = await state.client.get('/student/assignments');
-      setView(body, [
+      setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
         assignments.length ? h('div', { class: 'assignment-grid' }, assignments.map((row) => h('div', { class: 'card' },
           h('div', { class: 'card-head' },
@@ -456,8 +487,33 @@
         ))) : D.emptyState('هنوز آزمونی برای شما تخصیص نیافته است.')
       ]);
     } catch (error) {
-      setView(body, errorBox(error.message));
+      setView(pane, errorBox(error.message));
     }
+  }
+
+  // ---------------------------------------------------------- student games
+
+  async function openGameAttempt(attemptId) {
+    try {
+      const attempt = await state.client.get('/student/game-attempts/' + attemptId);
+      if (attempt.expired) {
+        D.toast('زمان این بازی به پایان رسیده است.', 'error');
+        return showGameResult(attemptId);
+      }
+      CM.gamePlayer.mount({
+        host: app(),
+        attempt: attempt,
+        client: state.client,
+        onExit: () => renderStudent('games'),
+        onFinished: () => renderStudent('games')
+      });
+    } catch (error) {
+      D.toast(error.message, 'error');
+    }
+  }
+
+  function showGameResult(attemptId) {
+    CM.gamePlayer.showStudentResult(state.client, attemptId).catch((error) => D.toast(error.message, 'error'));
   }
 
   async function showResult(attemptId) {

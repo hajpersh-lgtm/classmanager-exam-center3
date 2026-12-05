@@ -8,6 +8,7 @@ import { QuestionBank1700000000200 } from './database/migrations/1700000000200-Q
 import { StudentAccounts1700000000300 } from './database/migrations/1700000000300-StudentAccounts';
 import { QuestionTaxonomy1700000000400 } from './database/migrations/1700000000400-QuestionTaxonomy';
 import { SuperAdmin1700000000500 } from './database/migrations/1700000000500-SuperAdmin';
+import { EducationalGames1700000000600 } from './database/migrations/1700000000600-EducationalGames';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module';
@@ -32,7 +33,8 @@ import { HealthController } from './modules/health/health.controller';
         QuestionBank1700000000200,
         StudentAccounts1700000000300,
         QuestionTaxonomy1700000000400,
-        SuperAdmin1700000000500
+        SuperAdmin1700000000500,
+        EducationalGames1700000000600
       ],
       synchronize: false,
       migrationsRun: false,

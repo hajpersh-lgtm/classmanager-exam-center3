@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import {
   Exam,
   ExamAnswer,
@@ -432,6 +432,7 @@ export class AttemptsService {
     const rows = await this.listSubmissions(userId, examId);
     const graded = rows.filter((row) => row.score != null);
     const average = graded.length ? U.roundTo(U.sum(graded, (row: any) => Number(row.score) || 0) / graded.length, 2) : 0;
+    const questions = await this.questionAnalytics(examId);
     return {
       examId: exam.id,
       examTitle: exam.title,
@@ -442,8 +443,72 @@ export class AttemptsService {
       released: rows.filter((row) => row.released).length,
       average,
       maxScore: exam.publishedSnapshot ? (exam.publishedSnapshot as any).totalScore : 0,
+      questions,
+      mostMissed: questions.filter((row: any) => row.incorrect > 0).slice(0, 5),
+      mostCorrect: questions
+        .filter((row: any) => row.correct > 0)
+        .slice()
+        .sort((a: any, b: any) => b.correct - a.correct || b.accuracy - a.accuracy)
+        .slice(0, 5),
       rows
     };
+  }
+
+  /**
+   * Per-question analytics for one exam, aggregated only from persisted
+   * grading records (the server-side result of each submitted answer sheet).
+   * Manually graded questions are counted for participation but left out of
+   * the accuracy ratio, since a teacher score is not a correct/incorrect flag.
+   */
+  private async questionAnalytics(examId: string) {
+    // A grading record only exists once a submitted (or expired) answer sheet
+    // was graded, so the records themselves are the source of truth here.
+    const attempts = await this.attempts.find({ where: { examId } });
+    const ids = attempts.map((row) => row.id);
+    if (!ids.length) return [];
+    const records = await this.grading.find({ where: { attemptId: In(ids) } });
+    const byQuestion = new Map<string, any>();
+    records.forEach((record) => {
+      const details: any = record.details || {};
+      const list = Array.isArray(details.questions) ? details.questions : [];
+      list.forEach((question: any) => {
+        const key = String(question.questionId || '');
+        if (!key) return;
+        if (!byQuestion.has(key)) {
+          byQuestion.set(key, {
+            questionId: key,
+            text: question.text || '',
+            type: question.type || '',
+            points: Number(question.points) || 0,
+            answered: 0,
+            autoGraded: 0,
+            correct: 0,
+            incorrect: 0,
+            earnedTotal: 0,
+            accuracy: 0
+          });
+        }
+        const entry = byQuestion.get(key);
+        const answered = question.answer !== undefined && question.answer !== null && String(question.answer).trim() !== '';
+        if (answered) entry.answered += 1;
+        if (!question.requiresManual) {
+          entry.autoGraded += 1;
+          if (question.isCorrect === true) entry.correct += 1;
+          else if (answered) entry.incorrect += 1;
+        }
+        entry.earnedTotal += Number(question.earned) || 0;
+      });
+    });
+    return Array.from(byQuestion.values())
+      .map((entry) => Object.assign(entry, {
+        earnedTotal: U.roundTo(entry.earnedTotal, 2),
+        accuracy: entry.autoGraded > 0 ? U.roundTo((entry.correct / entry.autoGraded) * 100, 1) : null
+      }))
+      .sort((a: any, b: any) => {
+        const left = a.accuracy == null ? 101 : a.accuracy;
+        const right = b.accuracy == null ? 101 : b.accuracy;
+        return left - right;
+      });
   }
 
   // ---------------------------------------------------------------- internals
