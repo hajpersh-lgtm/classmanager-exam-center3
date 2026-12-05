@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareDatabase, startApp, api, uniqueEmail, TestContext } from './helpers';
+import { prepareDatabase, startApp, api, uniqueEmail, uniqueUsername, TestContext } from './helpers';
 
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
@@ -83,28 +83,142 @@ test('ClassManager Exam Center API — integration', async (t) => {
     const clsB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class B' }, state.teacher.accessToken);
     state.classB = clsB.body;
 
-    const student = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student One', classId: cls.body.id }, state.teacher.accessToken);
+    const student = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Student One', classId: cls.body.id, username: uniqueUsername('one'), password: 'Student123' },
+      state.teacher.accessToken
+    );
     assert.equal(student.status, 201);
-    assert.ok(student.body.pin, 'a teacher-issued PIN is returned once');
-    state.student = student.body;
+    assert.ok(student.body.username, 'the teacher-chosen username is stored');
+    assert.equal(student.body.password, undefined, 'no password is ever returned');
+    assert.equal(student.body.pin, undefined, 'the server no longer mints a PIN');
+    state.student = { ...student.body, password: 'Student123' };
 
-    const studentB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student Two', classId: clsB.body.id }, state.teacher.accessToken);
-    state.studentB = studentB.body;
+    const studentB = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Student Two', classId: clsB.body.id, username: uniqueUsername('two'), password: 'Student456' },
+      state.teacher.accessToken
+    );
+    assert.equal(studentB.status, 201);
+    state.studentB = { ...studentB.body, password: 'Student456' };
 
-    const dupCode = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Duplicate', code: student.body.code }, state.teacher.accessToken);
+    const dupUsername = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Duplicate User', username: state.student.username.toUpperCase(), password: 'Student789' },
+      state.teacher.accessToken
+    );
+    assert.equal(dupUsername.status, 409, 'usernames are unique regardless of case');
+
+    const dupCode = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Duplicate', code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
+      state.teacher.accessToken
+    );
     assert.equal(dupCode.status, 409, 'student codes are unique inside the workspace');
+
+    const missingCredentials = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'No Credentials' },
+      state.teacher.accessToken
+    );
+    assert.equal(missingCredentials.status, 422, 'the teacher must choose the credentials');
   });
 
-  await t.test('student login verifies the workspace, code and PIN', async () => {
-    const bad = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: '000000' });
+  await t.test('student login uses the teacher-chosen username and password', async () => {
+    const bad = await api(ctx, 'POST', '/auth/student/login', { username: state.student.username, password: 'wrong-password' });
     assert.equal(bad.status, 401);
-    const ok = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: state.student.pin });
+    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.error.message, bad.body.error.message, 'failures never reveal which username exists');
+
+    const ok = await api(ctx, 'POST', '/auth/student/login', {
+      username: state.student.username.toUpperCase(),
+      password: state.student.password
+    });
     assert.equal(ok.status, 201);
     assert.ok(ok.body.student.id);
+    assert.equal(ok.body.student.username, state.student.username);
     state.studentToken = ok.body.accessToken;
     const me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
     assert.equal(me.status, 200);
     assert.equal(me.body.kind, 'student');
+  });
+
+  await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {
+    const legacy = await api(ctx, 'POST', '/auth/student/login', {
+      workspace: state.slug,
+      code: state.studentB.code,
+      pin: state.studentB.password
+    });
+    assert.equal(legacy.status, 201);
+    assert.ok(legacy.body.accessToken);
+  });
+
+  await t.test('teacher resets a password and the old session stops working', async () => {
+    const login = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(login.status, 201);
+    const oldToken = login.body.accessToken;
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 200);
+
+    const reset = await api(
+      ctx,
+      'POST',
+      `/students/${state.studentB.id}/credentials/reset`,
+      { password: 'NewPass456' },
+      state.teacher.accessToken
+    );
+    assert.equal(reset.status, 201);
+    assert.equal(reset.body.password, undefined);
+    assert.equal(reset.body.pin, undefined);
+
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 401, 'old sessions are revoked');
+    const oldPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(oldPassword.status, 401);
+    const newPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'NewPass456' });
+    assert.equal(newPassword.status, 201);
+    state.studentB.password = 'NewPass456';
+    state.studentBToken = newPassword.body.accessToken;
+  });
+
+  await t.test('a deactivated account cannot sign in and loses its open session', async () => {
+    const disabled = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.studentB.id}`,
+      { fullName: state.studentB.fullName, classId: state.studentB.classId || null, status: 'inactive' },
+      state.teacher.accessToken
+    );
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.body.status, 'inactive');
+
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.studentBToken)).status, 401, 'open session is revoked');
+
+    const blocked = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body.error.message, /غیرفعال/);
+
+    const wrong = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'not-the-password' });
+    assert.equal(wrong.status, 401, 'a wrong password never reveals the account state');
+
+    const enabled = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.studentB.id}`,
+      { fullName: state.studentB.fullName, classId: state.studentB.classId || null, status: 'active' },
+      state.teacher.accessToken
+    );
+    assert.equal(enabled.status, 200);
+    assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
   });
 
   await t.test('teacher accounts cannot be created without a strong password', async () => {
@@ -194,7 +308,7 @@ test('ClassManager Exam Center API — integration', async (t) => {
   });
 
   await t.test('a student cannot read or answer another student’s attempt', async () => {
-    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.studentB.code, pin: state.studentB.pin });
+    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
     state.studentBToken = otherLogin.body.accessToken;
     const read = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentBToken);
     assert.equal(read.status, 403);

@@ -84,8 +84,11 @@ export class Student {
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
   @Column({ type: 'varchar', length: 40 }) code: string;
+  /** Teacher-chosen, globally unique (case-insensitive) sign-in name. */
+  @Column({ type: 'varchar', length: 60, nullable: true }) username: string | null;
   @Column({ name: 'full_name', type: 'varchar', length: 160 }) fullName: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'last_login_at', ...ts, nullable: true }) lastLoginAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -93,8 +96,8 @@ export class Student {
 @Entity('student_credentials')
 export class StudentCredential {
   @PrimaryGeneratedColumn('uuid', { name: 'student_id' }) studentId: string;
-  @Column({ name: 'pin_hash', type: 'text' }) pinHash: string;
-  @Column({ name: 'pin_salt', type: 'text' }) pinSalt: string;
+  @Column({ name: 'password_hash', type: 'text' }) passwordHash: string;
+  @Column({ name: 'password_salt', type: 'text' }) passwordSalt: string;
   @Column({ name: 'must_change', type: 'boolean', default: true }) mustChange: boolean;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

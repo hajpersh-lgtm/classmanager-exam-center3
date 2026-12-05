@@ -3,6 +3,33 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.5.1 (student accounts owned by the teacher) — 2026-12-05
+
+### Fixed
+
+- **Student sign-in now uses the credentials the teacher set.** Account creation and login
+  share one contract: the teacher chooses a globally unique username and the initial
+  password, and the student signs in with exactly those values. The previous flow minted a
+  random `ST######` code plus a random PIN on the server and then required a workspace slug
+  at login, so a freshly created student could not sign in with anything the teacher knew.
+- **Deactivation and password reset end open sessions.** Disabling an account or resetting
+  its password revokes every session of that student; the session guard also re-checks the
+  account status on every request.
+
+### Added
+
+- Standalone Persian/RTL student portal with username + password, press-and-hold password
+  reveal and a clear inline error; it always lands in the student environment.
+- Teacher account management in the student list: username (unique, case-insensitive),
+  account status, last sign-in, password reset with a teacher-chosen password, and
+  activate/deactivate.
+- Migration `1700000000300-StudentAccounts`: adds `students.username` (globally unique,
+  backfilled from the existing code) and `students.last_login_at`, and renames the
+  credential columns to `password_hash`/`password_salt`. Existing accounts and hashes are
+  preserved; legacy workspace + code + PIN sign-in keeps working.
+- Backend tests for duplicate usernames, wrong passwords, password reset, session
+  revocation and deactivation.
+
 ## 1.5.0 (real backend, authentication and server-side security) — 2026-12-04
 
 Phase 1.5 adds an optional multi-user server mode next to the standalone application. The
