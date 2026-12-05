@@ -1,6 +1,7 @@
-# ClassManager Exam Center — v1.5.0
+# Xdars — v2.0.0
 
-A complete, standalone Persian (RTL) examination platform for teachers and students:
+**Xdars** (اکس‌درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
+examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
 runner with autosave/resume, automatic and manual grading, reports, full JSON
 backup/restore — including migration of the original v0.7.0 data — and CMQ question-package
@@ -17,7 +18,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/ClassManager_Exam_Center_v1.5.0.html` in a modern browser. Everything is
+Open `dist/Xdars_v2.0.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -31,8 +32,8 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 ### Run the production server (Docker)
 
 ```sh
-docker build -t cmec-exam-center:1.5.0 .
-docker run --rm -p 3000:3000 --env-file .env.production cmec-exam-center:1.5.0
+docker build -t xdars:2.0.0 .
+docker run --rm -p 3000:3000 --env-file .env.production xdars:2.0.0
 ```
 
 Run the one-shot migration before the first start and see
@@ -41,19 +42,20 @@ Run the one-shot migration before the first start and see
 ### Build the standalone file
 
 ```sh
-node build.mjs                 # writes dist/ClassManager_Exam_Center_v<version>.html
+node build.mjs                 # writes dist/Xdars_v<version>.html
 ```
 
 ### Build the release ZIP
 
 ```sh
-node tools/package-release.mjs # writes dist/classmanager-exam-center-<version>.zip
+node tools/package-release.mjs # writes dist/xdars-<version>.zip
 ```
 
 The ZIP carries the source, docs, tests and exactly one executable file: the standalone
-HTML built from the version in `package.json`. Older standalone builds (for example
-`ClassManager_Exam_Center_v0.7.0.html`) are not part of the repository or any release
-package; their data is still imported through the migration code described in
+HTML built from the version in `src/core/version.js` (cross-checked against
+`package.json`). Older standalone builds (for example `ClassManager_Exam_Center_v0.7.0.html`)
+are not part of the repository or any release package; their data is still imported through
+the migration code described in
 [`docs/MIGRATION.md`](docs/MIGRATION.md).
 
 ### Run the tests

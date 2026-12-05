@@ -1,7 +1,22 @@
 # Changelog
 
-All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
-standalone release is delivered as **1.0.0** with the phase work below included and tested.
+All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
+versioning.
+
+## 2.0.0 (Xdars brand identity) — 2026-12-05
+
+### Changed
+
+- **Product renamed to Xdars** (اکس‌درس, Xdars.ir) across the UI, page titles, browser
+  metadata, sidebar/drawer brand, login and student screens, API identification and the
+  production image. No layout or workflow was redesigned.
+- **Build artifacts** are now `dist/Xdars_v<version>.html` and `dist/xdars-<version>.zip`;
+  the release tooling still refuses legacy `ClassManager_Exam_Center_v*.html` binaries.
+- **One version source** (`src/core/version.js`), cross-checked by the build and tests
+  against `package.json` and the API, so releases cannot drift between artifacts and UI.
+- Technical identifiers are unchanged for compatibility: storage keys (`cmec_*`), backup
+  formats (`cmec-backup*`), the CMQ format id (`classmanager-cmq`), API routes and the
+  `CMEC_*` environment variables.
 
 ## 1.5.2 (super admin foundation) — 2026-12-05
 

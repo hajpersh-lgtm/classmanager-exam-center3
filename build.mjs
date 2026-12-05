@@ -9,6 +9,13 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const versionSource = fs.readFileSync(path.join(root, 'src', 'core', 'version.js'), 'utf8');
+const versionMatch = versionSource.match(/CM\.VERSION\s*=\s*'([^']+)'/);
+if (!versionMatch) throw new Error('CM.VERSION not found in src/core/version.js');
+const version = versionMatch[1];
+if (version !== pkg.version) {
+  throw new Error('Version mismatch: package.json ' + pkg.version + ' vs src/core/version.js ' + version);
+}
 
 let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
@@ -34,7 +41,7 @@ html = html.replace(scriptPattern, (match, src) => {
 if (!scripts.length) throw new Error('No scripts found to inline.');
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-const out = path.join(root, 'dist', 'ClassManager_Exam_Center_v' + pkg.version + '.html');
+const out = path.join(root, 'dist', 'Xdars_v' + version + '.html');
 fs.writeFileSync(out, html, 'utf8');
 
 const stats = fs.statSync(out);

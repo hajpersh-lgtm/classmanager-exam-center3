@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14224a">
-<meta name="description" content="ClassManager Exam Center — سامانه مدیریت آزمون، تخصیص، اجرا، تصحیح و گزارش برای معلمان و دانش‌آموزان">
-<title>ClassManager Exam Center</title>
+<meta name="description" content="Xdars (اکس‌درس) — سامانه مدیریت آزمون، تخصیص، اجرا، تصحیح و گزارش برای معلمان و دانش‌آموزان">
+<title>Xdars — سامانه آزمون آنلاین</title>
 <style>
 /* ==========================================================================
-   ClassManager Exam Center — design tokens and shared components
+   Xdars — design tokens and shared components
    ========================================================================== */
 /* Vazirmatn (OFL-1.1, bundled locally so the app stays offline-capable). */
 @font-face {
@@ -822,7 +822,7 @@ input.runner-answer { min-height: 48px; }
 }
 
 /* ==========================================================================
-   Server mode (v1.5.0): authentication and server-backed workspace
+   Server mode: authentication and server-backed workspace
    ========================================================================== */
 .auth-screen {
   min-height: 100vh;
@@ -1009,16 +1009,31 @@ input.runner-answer { min-height: 48px; }
 </head>
 <body>
 <div id="app">
-  <div class="boot-screen" role="status">در حال آماده‌سازی مرکز آزمون…</div>
+  <div class="boot-screen" role="status">در حال آماده‌سازی Xdars…</div>
 </div>
 <noscript>
   <div class="boot-screen">برای استفاده از این برنامه، جاوااسکریپت مرورگر باید فعال باشد.</div>
 </noscript>
 
 <script>
+/* ==== src/core/version.js ==== */
+/*
+ * Xdars — single source of truth for the application version.
+ * The build tooling and the backend mirror this value; tests/version.test.js
+ * fails when any of them drift, so a release only has to be bumped here and in
+ * package.json (which the build reads and cross-checks).
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  CM.VERSION = '2.0.0';
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== src/core/util.js ==== */
 /*
- * ClassManager Exam Center — shared utilities.
+ * Xdars — shared utilities.
  * No DOM access here: this module is also used by the Node test suite.
  */
 (function (root) {
@@ -1450,7 +1465,7 @@ input.runner-answer { min-height: 48px; }
 <script>
 /* ==== src/core/jalali.js ==== */
 /*
- * ClassManager Exam Center — Persian (Jalali) calendar.
+ * Xdars — Persian (Jalali) calendar.
  *
  * Pure conversion and formatting logic (no DOM, no storage), so the same code
  * runs in the browser and in the Node test suite. The arithmetic follows the
@@ -1753,7 +1768,7 @@ input.runner-answer { min-height: 48px; }
 <script>
 /* ==== src/core/schema.js ==== */
 /*
- * ClassManager Exam Center — schema, defaults and entity validation.
+ * Xdars — schema, defaults and entity validation.
  * Pure data: no storage or DOM access.
  */
 (function (root) {
@@ -1761,8 +1776,9 @@ input.runner-answer { min-height: 48px; }
   const CM = (root.CM = root.CM || {});
   const U = CM.util;
 
-  const APP_NAME = 'ClassManager Exam Center';
-  const APP_VERSION = '1.5.0';
+  const APP_NAME = 'Xdars';
+  // Set once in src/core/version.js so the UI, backups and build agree.
+  const APP_VERSION = CM.VERSION;
   const SCHEMA_VERSION = '1.1.0';
   const STORAGE_KEY = 'cmec_state_v1';
   const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';
@@ -2310,7 +2326,7 @@ input.runner-answer { min-height: 48px; }
 <script>
 /* ==== src/core/taxonomy.js ==== */
 /*
- * ClassManager Exam Center — question taxonomy.
+ * Xdars — question taxonomy.
  *
  * One shared source of truth for grades, subjects, chapters, topics, question
  * types and difficulty levels. It is pure data + pure functions: the browser
@@ -7714,7 +7730,7 @@ input.runner-answer { min-height: 48px; }
 <script>
 /* ==== src/core/api.js ==== */
 /*
- * API client for the ClassManager Exam Center backend.
+ * API client for the Xdars backend.
  *
  * Session tokens live in httpOnly cookies set by the server; the browser never
  * stores an access token, and this module never writes credentials to
@@ -9876,8 +9892,8 @@ input.runner-answer { min-height: 48px; }
       h('div', { class: 'brand drawer-brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 22)),
         h('div', null,
-          h('b', { text: 'ClassManager' }),
-          h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION })
+          h('b', { text: 'Xdars' }),
+          h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION })
         )
       ),
       D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
@@ -9986,7 +10002,7 @@ input.runner-answer { min-height: 48px; }
     return h('aside', { class: 'sidebar', 'aria-label': 'نوار کناری' },
       h('div', { class: 'brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + CM.schema.APP_VERSION }))
+        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION }))
       ),
       buildNav(),
       h('div', { class: 'side-foot' },
@@ -10141,7 +10157,7 @@ input.runner-answer { min-height: 48px; }
       return;
     }
     const route = routeById(parsed.id);
-    document.title = route.title + ' | ClassManager Exam Center';
+    document.title = route.title + ' | Xdars';
     renderTeacher(route, parsed.params);
     flushExternalChange();
   }
@@ -10597,7 +10613,7 @@ input.runner-answer { min-height: 48px; }
           D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, () => CM.shell.refresh()) }),
           D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImport(() => CM.shell.refresh()) }),
           D.button('خروجی CSV', { variant: 'ghost', icon: 'download', onclick: () => {
-            D.downloadFile('classmanager-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
+            D.downloadFile('xdars-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
             D.toast('فهرست دانش‌آموزان آماده شد.');
           } })
         ]
@@ -12140,7 +12156,7 @@ input.runner-answer { min-height: 48px; }
             variant: 'secondary',
             small: true,
             icon: 'download',
-            onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
+            onclick: () => D.downloadFile('xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
           })
         )
       ),
@@ -13312,7 +13328,7 @@ input.runner-answer { min-height: 48px; }
               D.toast('برای این فیلترها پاسخ‌برگی وجود ندارد.', 'error');
               return;
             }
-            D.downloadFile('classmanager-results.csv', CM.Service.reportCsv(filters), 'text/csv');
+            D.downloadFile('xdars-results.csv', CM.Service.reportCsv(filters), 'text/csv');
             D.toast('گزارش CSV آماده شد.');
           } }),
           D.button('تخصیص‌ها', { variant: 'secondary', icon: 'assignment', onclick: () => CM.shell.navigate('assignments') })
@@ -13629,7 +13645,7 @@ input.runner-answer { min-height: 48px; }
       function exportBackup() {
         try {
           const payload = CM.Service.exportBackup();
-          D.downloadFile('classmanager-backup-' + U.toDateOnlyValue(new Date()) + '.json', JSON.stringify(payload, null, 2), 'application/json');
+          D.downloadFile('xdars-backup-' + U.toDateOnlyValue(new Date()) + '.json', JSON.stringify(payload, null, 2), 'application/json');
           D.toast('فایل پشتیبان آماده شد.');
         } catch (err) {
           D.toast(err.message, 'error');
@@ -15131,7 +15147,7 @@ input.runner-answer { min-height: 48px; }
     return h('header', { class: 'student-top' },
       h('div', { class: 'student-brand' },
         h('span', { class: 'student-mark' }, D.icon('student', 21)),
-        h('div', null, h('div', { text: 'کلاس‌من · مرکز آزمون' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
+        h('div', null, h('div', { text: 'Xdars' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
       ),
       h('div', { class: 'student-top-actions' },
         opts.name ? h('span', { class: 'tiny', style: { background: 'rgba(255,255,255,.16)', padding: '5px 10px', borderRadius: '20px' }, text: opts.name }) : null,
@@ -16015,7 +16031,7 @@ input.runner-answer { min-height: 48px; }
         'div',
         { class: 'brand' },
         h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
       ),
       buildNav(),
       h(
@@ -16132,7 +16148,7 @@ input.runner-answer { min-height: 48px; }
           'div',
           { class: 'brand drawer-brand' },
           h('div', { class: 'brand-mark' }, D.icon('student', 22)),
-          h('div', null, h('b', { text: 'ClassManager' }), h('small', { text: 'Exam Center · v' + S.APP_VERSION }))
+          h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
         ),
         D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
       )
@@ -16973,7 +16989,7 @@ input.runner-answer { min-height: 48px; }
           h('h3', { text: 'پرامپت استاندارد استخراج' }),
           h('div', { class: 'inline' },
             D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(prompt.text) }),
-            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('classmanager-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
+            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
           )
         ),
         h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بسته CMQ قابل بارگذاری است.' }),
@@ -17903,7 +17919,7 @@ input.runner-answer { min-height: 48px; }
       onclick: () =>
         ctx().withBusy(null, async () => {
           const backup = await client().get(wsPath('/export'));
-          D.downloadFile('cmec-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(backup, null, 2), 'application/json');
+          D.downloadFile('xdars-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(backup, null, 2), 'application/json');
           D.toast('پشتیبان دریافت شد.', 'success');
         })()
     });
@@ -18390,7 +18406,7 @@ input.runner-answer { min-height: 48px; }
         'div',
         { class: 'boot-screen', role: 'status' },
         h('div', { class: 'brand-mark', text: 'آ' }),
-        h('p', { text: 'در حال اتصال به سرور مرکز آزمون…' })
+        h('p', { text: 'در حال اتصال به سرور Xdars…' })
       )
     );
   }
@@ -18540,8 +18556,8 @@ input.runner-answer { min-height: 48px; }
           h(
             'div',
             { class: 'card-head' },
-            h('h1', { text: 'مرکز آزمون ClassManager' }),
-            h('p', { class: 'muted', text: 'نسخه ۱.۵.۰ — ورود امن با سرور' })
+            h('h1', { text: 'Xdars' }),
+            h('p', { class: 'muted', text: 'اکس‌درس — سامانه آزمون آنلاین · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) + ' — ورود امن با سرور' })
           ),
           h(
             'div',
@@ -18584,7 +18600,7 @@ input.runner-answer { min-height: 48px; }
     });
     const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
     const errorHost = h('div');
-    const button = D.button('ورود به مرکز آزمون', { type: 'submit' });
+    const button = D.button('ورود به Xdars', { type: 'submit' });
     const form = h(
       'form',
       {
@@ -18682,7 +18698,7 @@ input.runner-answer { min-height: 48px; }
     const me = state.session;
     const host = app();
     setView(host, [
-      shellHeader('مرکز آزمون', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('Xdars', 'دانش‌آموز: ' + me.student.fullName),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری آزمون‌ها…' }))
     ]);
     const body = host.querySelector('.page');

@@ -186,7 +186,7 @@
       function exportBackup() {
         try {
           const payload = CM.Service.exportBackup();
-          D.downloadFile('classmanager-backup-' + U.toDateOnlyValue(new Date()) + '.json', JSON.stringify(payload, null, 2), 'application/json');
+          D.downloadFile('xdars-backup-' + U.toDateOnlyValue(new Date()) + '.json', JSON.stringify(payload, null, 2), 'application/json');
           D.toast('فایل پشتیبان آماده شد.');
         } catch (err) {
           D.toast(err.message, 'error');

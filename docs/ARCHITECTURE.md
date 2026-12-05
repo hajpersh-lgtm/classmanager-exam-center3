@@ -1,4 +1,4 @@
-# Architecture — ClassManager Exam Center
+# Architecture — Xdars
 
 This document describes what the code does today and the boundaries it exposes for the
 ClassManager Next integration. It is written for the next engineer, not for marketing.
@@ -10,8 +10,8 @@ index.html                     ← modular entry (development + preview)
   src/styles/app.css           ← design tokens, components, responsive rules
   src/core/*.js                ← domain + infrastructure (no DOM)
   src/ui/*.js                  ← rendering only
-dist/ClassManager_Exam_Center_v1.2.0.html  ← build output (styles, scripts, font inlined)
-dist/classmanager-exam-center-1.2.0.zip    ← release package (source, docs, tests, one executable)
+dist/Xdars_v<version>.html  ← build output (styles, scripts, font inlined)
+dist/xdars-<version>.zip    ← release package (source, docs, tests, one executable)
 ```
 
 Plain classic scripts, load order fixed by `index.html`, one global namespace `CM`.

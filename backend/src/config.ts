@@ -2,6 +2,7 @@
  * Environment configuration. Every deployment-specific value comes from the
  * environment; nothing secret is ever read from the repository.
  */
+import { APP_VERSION } from './version';
 /**
  * A single connection string is preferred, but standard PG* variables are also
  * supported so a deployment can inject the password without embedding it in a
@@ -35,7 +36,7 @@ export const config = {
   get superAdminBootstrapSecret(): string {
     return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '';
   },
-  version: '1.5.0',
+  version: APP_VERSION,
   apiVersion: 'v1'
 };
 

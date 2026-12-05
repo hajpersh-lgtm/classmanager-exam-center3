@@ -36,7 +36,7 @@ async function bootstrap() {
 
   await app.listen(config.port, '0.0.0.0');
   // eslint-disable-next-line no-console
-  console.log(`ClassManager Exam Center API ${config.version} on :${config.port} (${config.nodeEnv})`);
+  console.log(`Xdars API ${config.version} on :${config.port} (${config.nodeEnv})`);
 }
 
 bootstrap();

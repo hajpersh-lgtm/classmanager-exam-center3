@@ -1,6 +1,6 @@
 # Security limitations and backend roadmap
 
-This document states plainly what this release does **not** secure. Exam Center is a
+This document states plainly what this release does **not** secure. Xdars is a
 standalone, offline-first prototype that stores everything in the browser's `localStorage`.
 
 ## 1. What localStorage cannot provide

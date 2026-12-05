@@ -1,5 +1,5 @@
 /*
- * ClassManager Exam Center — schema, defaults and entity validation.
+ * Xdars — schema, defaults and entity validation.
  * Pure data: no storage or DOM access.
  */
 (function (root) {
@@ -7,8 +7,9 @@
   const CM = (root.CM = root.CM || {});
   const U = CM.util;
 
-  const APP_NAME = 'ClassManager Exam Center';
-  const APP_VERSION = '1.5.0';
+  const APP_NAME = 'Xdars';
+  // Set once in src/core/version.js so the UI, backups and build agree.
+  const APP_VERSION = CM.VERSION;
   const SCHEMA_VERSION = '1.1.0';
   const STORAGE_KEY = 'cmec_state_v1';
   const PRE_RESTORE_KEY = 'cmec_state_prerestore_v1';

@@ -26,7 +26,7 @@
     return h('header', { class: 'student-top' },
       h('div', { class: 'student-brand' },
         h('span', { class: 'student-mark' }, D.icon('student', 21)),
-        h('div', null, h('div', { text: 'کلاس‌من · مرکز آزمون' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
+        h('div', null, h('div', { text: 'Xdars' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
       ),
       h('div', { class: 'student-top-actions' },
         opts.name ? h('span', { class: 'tiny', style: { background: 'rgba(255,255,255,.16)', padding: '5px 10px', borderRadius: '20px' }, text: opts.name }) : null,

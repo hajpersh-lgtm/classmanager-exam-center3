@@ -107,7 +107,7 @@ the teacher set one.
 
 ## Importing questions from an AI (CMQ)
 
-Exam Center does not call an AI service itself. You ask a capable assistant to read your PDF
+Xdars does not call an AI service itself. You ask a capable assistant to read your PDF
 and return a **CMQ package** (a ZIP), then you review and approve the questions.
 
 1. Open **ورود از CMQ** and press **کپی پرامپت** (or **دانلود پرامپت**).

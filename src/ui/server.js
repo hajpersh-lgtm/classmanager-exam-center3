@@ -135,7 +135,7 @@
         'div',
         { class: 'boot-screen', role: 'status' },
         h('div', { class: 'brand-mark', text: 'آ' }),
-        h('p', { text: 'در حال اتصال به سرور مرکز آزمون…' })
+        h('p', { text: 'در حال اتصال به سرور Xdars…' })
       )
     );
   }
@@ -285,8 +285,8 @@
           h(
             'div',
             { class: 'card-head' },
-            h('h1', { text: 'مرکز آزمون ClassManager' }),
-            h('p', { class: 'muted', text: 'نسخه ۱.۵.۰ — ورود امن با سرور' })
+            h('h1', { text: 'Xdars' }),
+            h('p', { class: 'muted', text: 'اکس‌درس — سامانه آزمون آنلاین · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) + ' — ورود امن با سرور' })
           ),
           h(
             'div',
@@ -329,7 +329,7 @@
     });
     const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
     const errorHost = h('div');
-    const button = D.button('ورود به مرکز آزمون', { type: 'submit' });
+    const button = D.button('ورود به Xdars', { type: 'submit' });
     const form = h(
       'form',
       {
@@ -427,7 +427,7 @@
     const me = state.session;
     const host = app();
     setView(host, [
-      shellHeader('مرکز آزمون', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('Xdars', 'دانش‌آموز: ' + me.student.fullName),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری آزمون‌ها…' }))
     ]);
     const body = host.querySelector('.page');

@@ -1,5 +1,5 @@
 /*
- * ClassManager Exam Center — shared utilities.
+ * Xdars — shared utilities.
  * No DOM access here: this module is also used by the Node test suite.
  */
 (function (root) {

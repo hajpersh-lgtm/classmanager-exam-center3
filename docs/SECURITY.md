@@ -1,4 +1,4 @@
-# Security model — ClassManager Exam Center
+# Security model — Xdars
 
 Status: **standalone client application**. The document below separates what is enforced by
 code today from what only a backend can enforce, so nobody mistakes one for the other.
