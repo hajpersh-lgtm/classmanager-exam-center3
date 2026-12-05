@@ -215,7 +215,7 @@
       },
       ctx().infoBox('برای امنیت حساب، گذرواژه اولیه مدیر کل باید در نخستین ورود تغییر کند.'),
       D.field('گذرواژه فعلی', D.passwordToggle(current)),
-      D.field('گذرواژه جدید', D.passwordToggle(next), 'حداقل ۸ نویسه'),
+      D.field('گذرواژه جدید', D.passwordToggle(next), 'حداقل ۱۲ نویسه'),
       D.field('تکرار گذرواژه جدید', D.passwordToggle(confirm)),
       errorHost,
       h('div', { class: 'btn-row' }, button, D.button('خروج', { variant: 'ghost', onclick: () => ctx().logout() }))

@@ -434,6 +434,71 @@ test('ClassManager Exam Center API — integration', async (t) => {
     state.superToken = newLogin.body.accessToken;
   });
 
+  await t.test('super admin password changes require at least twelve characters', async () => {
+    const currentPassword = 'BrandNewSuperSecret123!';
+    // 8 to 11 characters: rejected by the server, not only by the screen.
+    for (const shortPassword of ['Admin123', 'Admin1234', 'Admin12345', 'Admin123456']) {
+      const res = await api(
+        ctx,
+        'POST',
+        '/auth/password',
+        { currentPassword, newPassword: shortPassword },
+        state.superToken
+      );
+      assert.equal(
+        res.status,
+        422,
+        `${shortPassword.length} characters must be rejected for a super admin: ${JSON.stringify(res.body)}`
+      );
+      assert.match(res.body.error.message, /۱۲/);
+    }
+
+    // A rejected attempt changes nothing: the old password still signs in and
+    // the current session stays usable.
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email: state.superAdmin.email, password: currentPassword })).status,
+      201
+    );
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.superToken)).status, 200);
+
+    // Exactly twelve characters is accepted.
+    const twelveCharacterPassword = 'Admin12345!?';
+    assert.equal(twelveCharacterPassword.length, 12);
+    const accepted = await api(
+      ctx,
+      'POST',
+      '/auth/password',
+      { currentPassword, newPassword: twelveCharacterPassword },
+      state.superToken
+    );
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email: state.superAdmin.email, password: twelveCharacterPassword })).status,
+      201
+    );
+  });
+
+  await t.test('ordinary accounts keep the eight-character password policy', async () => {
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Password Policy Teacher',
+      email: uniqueEmail('password-policy'),
+      password: 'Secret12345',
+      workspaceName: 'Password Policy Workspace'
+    });
+    assert.equal(registered.status, 201);
+    const token = registered.body.accessToken;
+
+    const seven = await api(ctx, 'POST', '/auth/password', { currentPassword: 'Secret12345', newPassword: 'Short7!' }, token);
+    assert.equal(seven.status, 400, 'seven characters stays invalid');
+
+    const eight = await api(ctx, 'POST', '/auth/password', { currentPassword: 'Secret12345', newPassword: 'Teacher8' }, token);
+    assert.equal(eight.status, 201, JSON.stringify(eight.body));
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email: registered.body.user.email, password: 'Teacher8' })).status,
+      201
+    );
+  });
+
   await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {
     const legacy = await api(ctx, 'POST', '/auth/student/login', {
       workspace: state.slug,

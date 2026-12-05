@@ -69,6 +69,10 @@ Security properties:
   refuses **every** admin operation (see §4), so the rule does not depend on the
   browser. The current session is kept and every other session for that account
   is revoked.
+- `POST /api/v1/auth/password` enforces a **12-character minimum for the
+  platform administrator**, for the first change and for every later one. The
+  server rejects a shorter value regardless of what the screen allows; ordinary
+  teacher and student accounts keep their existing 8-character policy.
 - No workspace or membership is created.
 - The action is written to `audit_events` as `admin.bootstrap.created` without
   the password or the secret.

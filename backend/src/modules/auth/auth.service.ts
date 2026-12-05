@@ -233,7 +233,17 @@ export class AuthService {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw errors.unauthorized();
     if (!verifySecret(currentPassword || '', user.passwordHash)) throw errors.validation('گذرواژه فعلی نادرست است.');
-    if (!newPassword || newPassword.length < 8) throw errors.validation('گذرواژه جدید باید حداقل ۸ نویسه باشد.');
+    // The platform administrator holds every permission, so its password keeps
+    // the same 12-character floor the bootstrap enforces. Ordinary teacher
+    // accounts keep the existing 8-character policy.
+    const isPlatformAdmin = user.isPlatformAdmin === true;
+    if (!newPassword || newPassword.length < (isPlatformAdmin ? 12 : 8)) {
+      throw errors.validation(
+        isPlatformAdmin
+          ? 'گذرواژه جدید باید حداقل ۱۲ نویسه باشد.'
+          : 'گذرواژه جدید باید حداقل ۸ نویسه باشد.'
+      );
+    }
     if (newPassword === currentPassword) throw errors.validation('گذرواژه جدید باید با گذرواژه فعلی متفاوت باشد.');
     await this.users.update(
       { id: userId },
