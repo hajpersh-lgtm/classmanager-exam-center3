@@ -1766,6 +1766,52 @@
       );
     }
 
+    function questionAnalyticsCard(report) {
+      const questions = report.questions || [];
+      if (!questions.length) return null;
+      const table = (items, metricTitle, tone) =>
+        D.dataTable({
+          columns: [
+            { title: 'سؤال', render: (row) => row.text || '—' },
+            { title: 'پاسخ‌داده', render: (row) => U.faNum(row.answered) },
+            {
+              title: metricTitle,
+              render: (row) =>
+                D.badge(
+                  row.accuracy == null ? U.faNum(row.correct) + ' درست' : U.faNum(row.accuracy) + '٪ دقت',
+                  tone
+                )
+            }
+          ],
+          rows: items
+        });
+      return h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'تحلیل سؤال‌ها بر اساس پاسخ‌برگ‌های ثبت‌شده' })),
+        h(
+          'div',
+          { class: 'grid-2' },
+          h(
+            'div',
+            null,
+            h('h4', { text: 'بیشترین خطا' }),
+            (report.mostMissed || []).length
+              ? table(report.mostMissed, 'دقت', 'red')
+              : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
+          ),
+          h(
+            'div',
+            null,
+            h('h4', { text: 'بیشترین پاسخ درست' }),
+            (report.mostCorrect || []).length
+              ? table(report.mostCorrect, 'تعداد درست', 'green')
+              : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
+          )
+        )
+      );
+    }
+
     function exportCsv() {
       if (!current) return;
       const rows = [['دانش‌آموز', 'کد', 'وضعیت', 'نمره', 'از', 'انتشار', 'تاریخ ارسال']];
@@ -1840,7 +1886,8 @@
           D.statCard('تصحیح‌شده', U.faNum(report.graded), '', 'check', 'green'),
           D.statCard('در انتظار دستی', U.faNum(report.pendingManual), '', 'warning', 'orange'),
           D.statCard('میانگین', report.graded ? U.faNum(report.average) + ' از ' + U.faNum(report.maxScore) : '—', '', 'chart', 'violet')
-        )
+        ),
+        questionAnalyticsCard(report)
       ]);
     }
 

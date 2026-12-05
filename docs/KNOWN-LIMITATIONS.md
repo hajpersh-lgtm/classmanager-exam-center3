@@ -52,16 +52,42 @@ deliberate boundaries, not hidden failures.
 
 ## Games
 
-- Only game metadata (title, subject, grade, description) is stored. There is no HTML package
-  upload and no execution. The “run” control is disabled and labelled, and the page explains
-  the future sandbox/`postMessage` contract.
-- No student game activity, completion record or score is produced.
+- The standalone (offline) build stores game metadata only: no gameplay, attempts or scores.
+  The playable game system — five game types (multiple-choice, true/false, matching, word,
+  timed), builder, publishing, assignments, student gameplay, server-side scoring and
+  analytics — runs in the server workspace only.
+- There is no HTML package upload or sandboxed third-party game execution.
+
+## Online and offline parity
+
+The standalone build keeps everything in `localStorage`; the server workspace keeps it in
+PostgreSQL with server-side authorization and grading. Shared exam functionality (question
+bank, exam builder, publishing, assignments, student attempts, grading, results, reports,
+backup/import) exists in both. These differences are intentional:
+
+| Capability | Server workspace | Standalone (offline) |
+| --- | --- | --- |
+| Authentication / authorization | Server sessions, workspace isolation, per-role checks | None (single-device convenience) |
+| Time enforcement | Server clock (`expiresAt`, `lastSeenAt`) | Device clock with a monotonic guard |
+| Grading | Server-side, from the frozen published snapshot | In-browser, from the stored snapshot |
+| Question analytics (most-missed / most-correct) | Aggregated from persisted grading records | Not available |
+| Educational games (5 types, assignments, gameplay, analytics) | Full system | Metadata-only records |
+| Cross-device / multi-user | Yes | No (one browser profile) |
+| CSV export | Yes | Yes |
+| PDF / Excel export | Not implemented | Not implemented |
+
+Interruption recovery: online, every answer is stored on the server as the student types
+(`PUT .../answers/:questionId`) and the remaining time is recalculated from the server clock,
+so a reload, a closed tab or a dropped connection resumes the same attempt with its saved
+answers. Offline, the same answers persist in `localStorage` and an attempt whose deadline
+passed while the app was closed is closed on the next load.
 
 ## Reporting and export
 
 - CSV export is implemented. PDF and Excel exports are not; the report row model is ready for
   them.
-- Analytics are descriptive (averages, participation, question performance), not predictive.
+- Analytics are descriptive (averages, participation and — in the server workspace — per-question
+  performance), not predictive.
 - Averages intentionally exclude submissions with pending manual grading; when no submission
   is fully graded, the UI shows “—” instead of a misleading number.
 

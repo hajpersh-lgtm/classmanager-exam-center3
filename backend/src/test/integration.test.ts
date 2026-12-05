@@ -708,6 +708,22 @@ test('Xdars API — integration', async (t) => {
     assert.equal(after.body.result.answers[0].correctAnswer, '4');
   });
 
+  await t.test('exam report aggregates real per-question analytics', async () => {
+    const report = await api(ctx, 'GET', `/exams/${state.exam.id}/report`, undefined, state.teacher.accessToken);
+    assert.equal(report.status, 200);
+    assert.ok(Array.isArray(report.body.questions), 'the report carries per-question rows');
+    const row = report.body.questions.find((item: any) => item.questionId === state.question.id);
+    assert.ok(row, 'the answered question appears in the analytics');
+    assert.equal(row.answered, 1, 'answered count comes from persisted grading records');
+    assert.equal(row.correct, 1);
+    assert.equal(row.incorrect, 0);
+    assert.equal(row.accuracy, 100);
+    assert.equal(report.body.mostCorrect[0].questionId, state.question.id);
+    assert.equal(report.body.mostMissed.length, 0);
+    const foreign = await api(ctx, 'GET', `/exams/${state.exam.id}/report`, undefined, state.other.accessToken);
+    assert.equal(foreign.status, 403, 'analytics are workspace-isolated');
+  });
+
   await t.test('a teacher from another workspace cannot grade or release', async () => {
     const subs = await api(ctx, 'GET', `/exams/${state.exam.id}/submissions`, undefined, state.other.accessToken);
     assert.equal(subs.status, 403);
