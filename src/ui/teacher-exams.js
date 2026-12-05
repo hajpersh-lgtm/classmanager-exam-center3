@@ -7,6 +7,7 @@
   const D = CM.dom;
   const U = CM.util;
   const S = CM.schema;
+  const T = CM.taxonomy;
   const h = D.h;
 
   const DRAFT_KEY = 'cmec_builder_draft_v1';
@@ -66,12 +67,26 @@
       accepted: q ? ((q.acceptedAnswers && q.acceptedAnswers.length ? q.acceptedAnswers : [q.accepted || '']).filter(Boolean).join('\n')) : ''
     };
     const text = D.textarea({ value: q ? q.text : '', rows: 3, placeholder: 'متن کامل سؤال…' });
-    const subject = D.select(subjectList(q ? q.subject : ''), q ? q.subject : '', {});
-    const grade = D.select(S.GRADES.map((g) => ({ value: g, label: g })), q ? q.grade : 'ششم');
+    const ws = CM.Service.getWorkspace();
+    const catalog = T.workspaceCatalog(ws, CM.Service.listQuestions({}));
+    const defaults = opts.defaults || {};
+    const taxonomy = CM.taxonomyFields.create({
+      catalog: catalog,
+      values: {
+        grade: q ? q.grade : defaults.grade || '',
+        subject: q ? q.subject : defaults.subject || '',
+        chapter: q ? q.chapter : '',
+        topic: q ? q.topic : ''
+      },
+      requireGradeSubject: true,
+      onAddTopic: (name, subjectName) => {
+        const canonical = CM.Service.saveTopic(subjectName, name);
+        T.addLocalTopic(subjectName, canonical, catalog);
+        return canonical;
+      }
+    });
     const type = D.select(Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })), state.type);
     const difficulty = D.select(S.DIFFICULTIES.map((d) => ({ value: d, label: d })), q ? q.difficulty : 'آسان');
-    const chapter = D.input({ value: q ? q.chapter : '', placeholder: 'مثلاً فصل دوم' });
-    const topic = D.input({ value: q ? q.topic : '', placeholder: 'مثلاً جمع کسرها' });
     const skill = D.input({ value: q ? q.skill : '', placeholder: 'هدف یادگیری (اختیاری)' });
     const tags = D.input({ value: q && q.tags ? q.tags.join('، ') : '', placeholder: 'با ویرگول جدا کنید' });
     const explanation = D.textarea({ value: q ? q.explanation || '' : '', rows: 2, placeholder: 'توضیح پاسخ برای معلم (اختیاری)' });
@@ -270,14 +285,15 @@
         D.button(opts.submitLabel || 'ذخیره سؤال', {
           onclick: () => {
             errorHost.textContent = '';
+            const taxValues = taxonomy.values();
             const input = {
               text: text.value,
-              subject: subject.value,
-              grade: grade.value,
+              subject: taxValues.subject,
+              grade: taxValues.grade,
               type: type.value,
               difficulty: difficulty.value,
-              chapter: chapter.value,
-              topic: topic.value,
+              chapter: taxValues.chapter,
+              topic: taxValues.topic,
               skill: skill.value,
               tags: tags.value,
               explanation: explanation.value,
@@ -294,6 +310,8 @@
             };
             const draft = S.normalizeQuestionDraft(input);
             const errors = S.validateQuestionDraft(draft);
+            if (!draft.grade) errors.unshift('پایه تحصیلی را انتخاب کنید.');
+            if (!draft.subject) errors.unshift('درس را انتخاب کنید.');
             if (draft.mediaUrl && !/^https?:\/\//i.test(draft.mediaUrl)) {
               errors.push('نشانی تصویر باید با http:// یا https:// شروع شود.');
             }
@@ -314,15 +332,12 @@
       errorHost,
       D.field('متن سؤال *', text),
       h('div', { class: 'form-grid' },
-        D.field('درس', subject),
-        D.field('پایه', grade),
         D.field('نوع سؤال', type),
         D.field('سطح دشواری', difficulty)
       ),
+      taxonomy.el,
       typeArea,
       h('div', { class: 'form-grid' },
-        D.field('فصل', chapter),
-        D.field('مبحث', topic),
         D.field('مهارت / هدف یادگیری', skill),
         D.field('برچسب‌ها', tags)
       ),
@@ -660,6 +675,7 @@
         openQuestionForm({
           title: 'سؤال جدید برای این آزمون',
           submitLabel: 'افزودن به آزمون',
+          defaults: { grade: draft.grade, subject: draft.subject },
           onSubmit: (question, m) => {
             const snapshot = S.normalizeExamQuestion(Object.assign({}, question, { id: S.newId('examq'), points: 1 }), draft.questions.length);
             draft.questions.push(snapshot);
@@ -694,61 +710,193 @@
 
       function openBankPicker() {
         const bank = CM.Service.listQuestions({});
-        const selected = new Set();
-        const listHost = h('div');
-        const search = D.input({ placeholder: 'جست‌وجو در بانک سؤال…' });
-        function renderList() {
-          listHost.textContent = '';
-          const term = U.normalizeSearch(search.value);
-          const filtered = bank.filter((q) => !term || U.normalizeSearch(q.text + ' ' + q.topic + ' ' + q.chapter).includes(term));
-          if (!filtered.length) {
-            listHost.appendChild(D.emptyState('سؤالی پیدا نشد', 'بانک سؤال خالی است یا عبارت جست‌وجو نتیجه‌ای ندارد.', D.button('رفتن به بانک سؤال', { small: true, onclick: () => { m.close(); CM.shell.navigate('bank'); } })));
-            return;
-          }
-          filtered.forEach((q) => {
-            const already = draft.questions.some((x) => x.sourceQuestionId === q.id);
-            const check = h('input', { type: 'checkbox', checked: selected.has(q.id), disabled: already });
-            check.addEventListener('change', () => {
-              if (check.checked) selected.add(q.id);
-              else selected.delete(q.id);
-            });
-            listHost.appendChild(h('label', { class: 'bank-pick' },
-              check,
-              h('div', { class: 'grow' },
-                h('b', { text: q.text }),
-                h('small', { text: [q.subject, q.grade, typeLabel(q.type), q.difficulty, already ? 'قبلاً اضافه شده' : ''].filter(Boolean).join(' · ') })
-              )
-            ));
+        const catalog = T.workspaceCatalog(CM.Service.getWorkspace(), bank);
+        const selected = new Map();
+        const view = { page: 1, sort: 'newest' };
+        const PAGE = 20;
+        const listHost = h('div', { class: 'bank-picker-list' });
+        const pagerHost = h('div');
+        const selectedHost = h('div', { class: 'selected-list' });
+        const countBadge = D.badge('۰ انتخاب', 'violet');
+        const status = h('span', { class: 'muted small' });
+        const addBtn = D.button('افزودن به آزمون', { disabled: true, onclick: () => addSelected() });
+        let filters = null;
+
+        const search = D.input({ placeholder: 'جست‌وجو در متن، مبحث یا برچسب…', class: 'input search-input' });
+        const type = D.select([{ value: '', label: 'همه نوع‌ها' }].concat(Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label }))), '');
+        const difficulty = D.select([{ value: '', label: 'همه سطوح' }].concat(S.DIFFICULTIES.map((value) => ({ value: value, label: value }))), '');
+
+        function values() {
+          return Object.assign({}, filters ? filters.values() : {}, {
+            search: search.value.trim(),
+            type: type.value,
+            difficulty: difficulty.value
           });
         }
-        search.addEventListener('input', U.debounce(renderList, 120));
+
+        function ready() {
+          const v = values();
+          return !!(v.grade && v.subject);
+        }
+
+        function pickerRow(row) {
+          const already = draft.questions.some((x) => x.sourceQuestionId === row.id);
+          const checked = selected.has(row.id) || already;
+          const check = h('input', { type: 'checkbox', checked: checked, disabled: already, 'aria-label': 'انتخاب سؤال' });
+          check.addEventListener('change', () => {
+            if (check.checked) selected.set(row.id, row);
+            else selected.delete(row.id);
+            drawSelection();
+            drawList();
+          });
+          const meta = [typeLabel(row.type), row.grade, row.subject, row.chapter].filter(Boolean).join(' • ');
+          return h(
+            'label',
+            { class: 'bank-pick' + (checked ? ' is-selected' : '') },
+            check,
+            h(
+              'div',
+              { class: 'grow' },
+              h('b', { text: row.text }),
+              h('small', { text: meta }),
+              h(
+                'div',
+                { class: 'pick-meta' },
+                already ? D.badge('در این آزمون', 'green') : null,
+                row.difficulty ? D.badge(row.difficulty, 'gray') : null,
+                D.badge(U.faNum(row.points || 1) + ' نمره', 'violet')
+              )
+            )
+          );
+        }
+
+        function drawSelection() {
+          const size = selected.size;
+          countBadge.textContent = U.faNum(size) + ' انتخاب';
+          addBtn.disabled = size === 0;
+          addBtn.textContent = '';
+          addBtn.appendChild(D.icon('plus', 16));
+          addBtn.appendChild(h('span', { text: size ? 'افزودن ' + U.faNum(size) + ' سؤال' : 'افزودن به آزمون' }));
+          selectedHost.textContent = '';
+          if (!size) {
+            selectedHost.appendChild(h('p', { class: 'muted small', text: 'هنوز سؤالی انتخاب نشده است.' }));
+            return;
+          }
+          Array.from(selected.values()).forEach((row) => {
+            selectedHost.appendChild(
+              h(
+                'div',
+                { class: 'selected-item' },
+                h('div', { class: 'grow' }, h('span', { text: row.text })),
+                D.iconButton('x', 'حذف از انتخاب', () => {
+                  selected.delete(row.id);
+                  drawSelection();
+                  drawList();
+                })
+              )
+            );
+          });
+        }
+
+        function drawList() {
+          listHost.textContent = '';
+          pagerHost.textContent = '';
+          if (!ready()) {
+            status.textContent = '';
+            listHost.appendChild(D.emptyState('پایه و درس را انتخاب کنید', 'تا پیش از انتخاب پایه و درس، فهرست سؤالات نمایش داده نمی‌شود.'));
+            return;
+          }
+          const rows = CM.Service.listQuestions(Object.assign({}, values(), { sort: view.sort }));
+          const totalPages = Math.max(1, Math.ceil(rows.length / PAGE));
+          if (view.page > totalPages) view.page = totalPages;
+          const start = rows.length ? (view.page - 1) * PAGE + 1 : 0;
+          const end = Math.min(rows.length, view.page * PAGE);
+          status.textContent = rows.length ? 'نمایش ' + U.faNum(start) + ' تا ' + U.faNum(end) + ' از ' + U.faNum(rows.length) + ' سؤال' : '';
+          if (!rows.length) {
+            listHost.appendChild(
+              D.emptyState(
+                'سؤالی پیدا نشد',
+                'بانک سؤال خالی است یا فیلترها نتیجه‌ای ندارند.',
+                D.button('رفتن به بانک سؤال', { small: true, onclick: () => { m.close(); CM.shell.navigate('bank'); } })
+              )
+            );
+            return;
+          }
+          rows.slice((view.page - 1) * PAGE, view.page * PAGE).forEach((row) => listHost.appendChild(pickerRow(row)));
+          if (totalPages > 1) {
+            pagerHost.appendChild(
+              D.pager({
+                page: view.page,
+                totalPages: totalPages,
+                onChange: (next) => {
+                  view.page = next;
+                  drawList();
+                }
+              })
+            );
+          }
+        }
+
+        function addSelected() {
+          if (!selected.size) {
+            D.toast('حداقل یک سؤال انتخاب کنید.', 'error');
+            return;
+          }
+          let added = 0;
+          let skipped = 0;
+          selected.forEach((q) => {
+            if (draft.questions.some((x) => x.sourceQuestionId === q.id)) {
+              skipped += 1;
+              return;
+            }
+            draft.questions.push(S.snapshotFromBankQuestion(q, Number(q.points) || 1));
+            added += 1;
+          });
+          persistDraft(draft);
+          m.close();
+          renderQuestions();
+          if (added) D.toast(U.faNum(added) + ' سؤال از بانک اضافه شد' + (skipped ? ' · ' + U.faNum(skipped) + ' تکراری رد شد' : '') + '.');
+          else D.toast('همه سؤال‌های انتخاب‌شده از قبل در آزمون هستند.', 'error');
+        }
+
         const m = D.modal({
           title: 'افزودن سؤال از بانک',
-          subtitle: 'هر سؤال به‌صورت نسخه ثابت به آزمون اضافه می‌شود؛ سؤال‌های تکراری غیرفعال هستند.',
+          subtitle: 'هر سؤال به‌صورت نسخه ثابت به آزمون اضافه می‌شود؛ انتخاب‌ها بین صفحه‌ها و فیلترها حفظ می‌شوند.',
           wide: true,
-          footer: [
-            D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-            D.button('افزودن انتخاب‌شده‌ها', { onclick: () => {
-              if (!selected.size) {
-                D.toast('حداقل یک سؤال انتخاب کنید.', 'error');
-                return;
-              }
-              let added = 0;
-              selected.forEach((id) => {
-                const q = bank.find((x) => x.id === id);
-                if (!q) return;
-                draft.questions.push(S.snapshotFromBankQuestion(q, Number(q.points) || 1));
-                added += 1;
-              });
-              persistDraft(draft);
-              m.close();
-              renderQuestions();
-              D.toast(U.faNum(added) + ' سؤال از بانک اضافه شد.');
-            } })
-          ]
+          footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), addBtn]
         });
-        D.append(m.body, [D.field('جست‌وجو', search), listHost]);
-        renderList();
+
+        filters = CM.taxonomyFields.create({
+          catalog: catalog,
+          values: { grade: draft.grade, subject: draft.subject, chapter: '', topic: '' },
+          requireGradeSubject: true,
+          onChange: () => {
+            view.page = 1;
+            drawList();
+          }
+        });
+        search.addEventListener('input', U.debounce(() => { view.page = 1; drawList(); }, 200));
+        type.addEventListener('change', () => { view.page = 1; drawList(); });
+        difficulty.addEventListener('change', () => { view.page = 1; drawList(); });
+
+        D.append(m.body, [
+          h(
+            'div',
+            { class: 'picker-layout' },
+            h(
+              'div',
+              { class: 'picker-main' },
+              filters.el,
+              h('div', { class: 'filters bank-filters' }, search, type, difficulty),
+              h('div', { class: 'picker-status' }, status),
+              listHost,
+              pagerHost
+            ),
+            h('div', { class: 'picker-side' }, h('h4', null, h('span', { text: 'سؤال‌های انتخاب‌شده' }), countBadge), selectedHost)
+          )
+        ]);
+        drawSelection();
+        drawList();
       }
 
       function renderSummary() {
@@ -955,12 +1103,12 @@
   // ------------------------------------------------------------- question bank
   CM.views.bank = {
     render(container) {
-      const filters = { search: '', subject: '', grade: '', chapter: '', topic: '', type: '', difficulty: '', skill: '' };
       const selected = new Set();
       const ws = CM.Service.getWorkspace();
-      const chapters = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.chapter).filter(Boolean), (x) => x);
-      const topics = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.topic).filter(Boolean), (x) => x);
+      const catalog = T.workspaceCatalog(ws, CM.Service.listQuestions({}));
       const skills = U.uniqueBy(CM.Service.listQuestions({}).map((q) => q.skill).filter(Boolean), (x) => x);
+      let page = 1;
+      const PAGE = 50;
 
       container.appendChild(D.pageHead(
         'بانک سؤال',
@@ -1000,16 +1148,33 @@
 
       container.appendChild(D.notice('بانک سؤال اشتراکی (انتشار سؤال و استفاده از سؤال معلمان دیگر) به سرور نیاز دارد و فقط در حالت سرور در دسترس است. در حالت نمایشی محلی، بانک شما خصوصی می‌ماند.', 'info'));
 
-      const search = D.input({ placeholder: 'جست‌وجو در متن، مبحث یا برچسب…' });
-      const subject = D.select([{ value: '', label: 'همه درس‌ها' }].concat(ws.subjects.map((s) => ({ value: s.name, label: s.name }))), '');
-      const grade = D.select([{ value: '', label: 'همه پایه‌ها' }].concat(S.GRADES.map((g) => ({ value: g, label: g }))), '');
+      const taxonomy = CM.taxonomyFields.create({
+        catalog: catalog,
+        values: { grade: '', subject: '', chapter: '', topic: '' },
+        requireGradeSubject: false,
+        onChange: () => {
+          page = 1;
+          renderTable();
+        }
+      });
+      const search = D.input({ placeholder: 'جست‌وجو در متن، توضیح، مبحث یا برچسب…', class: 'input search-input' });
       const type = D.select([{ value: '', label: 'همه نوع‌ها' }].concat(Object.keys(S.QUESTION_TYPES).map((k) => ({ value: k, label: S.QUESTION_TYPES[k].label }))), '');
       const difficulty = D.select([{ value: '', label: 'همه سطح‌ها' }].concat(S.DIFFICULTIES.map((d) => ({ value: d, label: d }))), '');
-      const chapter = D.select([{ value: '', label: 'همه فصل‌ها' }].concat(chapters.map((c) => ({ value: c, label: c }))), '');
-      const topic = D.select([{ value: '', label: 'همه مباحث' }].concat(topics.map((t) => ({ value: t, label: t }))), '');
       const skill = D.select([{ value: '', label: 'همه مهارت‌ها' }].concat(skills.map((s) => ({ value: s, label: s }))), '');
-      const filterRow = h('div', { class: 'filters' },
-        h('div', { class: 'search-wrap' }, D.icon('search', 16), search), subject, grade, type, difficulty, chapter, topic, skill
+      const sort = D.select(
+        [
+          { value: 'updated', label: 'آخرین ویرایش' },
+          { value: 'newest', label: 'تازه‌ترین' },
+          { value: 'oldest', label: 'قدیمی‌ترین' },
+          { value: 'text', label: 'الفبایی' }
+        ],
+        'updated'
+      );
+      const filterRow = h(
+        'div',
+        null,
+        taxonomy.el,
+        h('div', { class: 'filters bank-filters' }, search, type, difficulty, skill, sort)
       );
       const tableHost = h('div');
       const countLabel = h('span', { class: 'muted small' });
@@ -1020,20 +1185,30 @@
       ));
 
       function renderTable() {
-        const questions = CM.Service.listQuestions(filters);
+        const values = Object.assign({}, taxonomy.values(), {
+          search: search.value.trim(),
+          type: type.value,
+          difficulty: difficulty.value,
+          skill: skill.value,
+          sort: sort.value
+        });
+        const questions = CM.Service.listQuestions(values);
+        const totalPages = Math.max(1, Math.ceil(questions.length / PAGE));
+        if (page > totalPages) page = totalPages;
+        const pageRows = questions.slice((page - 1) * PAGE, page * PAGE);
         countLabel.textContent = U.faNum(questions.length) + ' سؤال';
         tableHost.textContent = '';
         const allCheck = h('input', { type: 'checkbox', 'aria-label': 'انتخاب همه' });
-        allCheck.checked = questions.length > 0 && questions.every((q) => selected.has(q.id));
-        allCheck.indeterminate = questions.some((q) => selected.has(q.id)) && !allCheck.checked;
+        allCheck.checked = pageRows.length > 0 && pageRows.every((q) => selected.has(q.id));
+        allCheck.indeterminate = pageRows.some((q) => selected.has(q.id)) && !allCheck.checked;
         allCheck.addEventListener('change', () => {
-          questions.forEach((q) => {
+          pageRows.forEach((q) => {
             if (allCheck.checked) selected.add(q.id);
             else selected.delete(q.id);
           });
           renderTable();
         });
-        const rows = questions.map((q) => {
+        const rows = pageRows.map((q) => {
           const check = h('input', { type: 'checkbox', checked: selected.has(q.id), 'aria-label': 'انتخاب سؤال' });
           check.addEventListener('change', () => {
             if (check.checked) selected.add(q.id);
@@ -1100,6 +1275,18 @@
         ], rows, {
           empty: D.emptyState('بانک سؤال خالی است', 'نخستین سؤال را بسازید یا فیلترها را پاک کنید.', D.button('سؤال جدید', { small: true, onclick: () => openQuestionForm({ onSubmit: (draft, m) => { CM.Service.saveQuestion(draft); m.close(); CM.shell.refresh(); } }) }))
         }));
+        if (totalPages > 1) {
+          tableHost.appendChild(
+            D.pager({
+              page: page,
+              totalPages: totalPages,
+              onChange: (next) => {
+                page = next;
+                renderTable();
+              }
+            })
+          );
+        }
       }
 
       function addToExisting() {
@@ -1136,20 +1323,12 @@
       }
 
       search.addEventListener('input', U.debounce(() => {
-        filters.search = search.value;
+        page = 1;
         renderTable();
-      }, 160));
-      [
-        [subject, 'subject'],
-        [grade, 'grade'],
-        [type, 'type'],
-        [difficulty, 'difficulty'],
-        [chapter, 'chapter'],
-        [topic, 'topic'],
-        [skill, 'skill']
-      ].forEach(([el, key]) => {
+      }, 180));
+      [type, difficulty, skill, sort].forEach((el) => {
         el.addEventListener('change', () => {
-          filters[key] = el.value;
+          page = 1;
           renderTable();
         });
       });

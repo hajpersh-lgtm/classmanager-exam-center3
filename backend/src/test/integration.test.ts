@@ -970,6 +970,224 @@ test('ClassManager Exam Center API — integration', async (t) => {
     }
   });
 
+  await t.test('taxonomy: catalog, dependent lists and topic dedupe', async () => {
+    const catalog = await api(ctx, 'GET', '/taxonomy', undefined, state.teacher.accessToken);
+    assert.equal(catalog.status, 200);
+    assert.ok(catalog.body.grades.some((row: any) => row.name === 'ششم'));
+    assert.ok(catalog.body.gradeSubjects.some((row: any) => row.grade === 'ششم' && row.subject === 'ریاضی'));
+    assert.ok(catalog.body.chapters.some((row: any) => row.subject === 'ریاضی' && row.grade === 'ششم'));
+    assert.ok(catalog.body.questionTypes.length >= 8, 'the project question types are all exposed');
+    assert.ok(catalog.body.difficulties.includes('دشوار'));
+    assert.equal(catalog.body.grades.some((row: any) => row.name === 'رياضي'), false, 'standard names are canonical');
+
+    assert.equal((await api(ctx, 'GET', '/taxonomy', undefined, state.studentToken)).status, 403, 'students never read the teacher catalog');
+    assert.equal((await api(ctx, 'POST', '/taxonomy/topics', { name: 'تست' }, state.studentToken)).status, 403);
+    assert.equal(
+      (await api(ctx, 'POST', '/taxonomy/grades', { name: 'پیش‌دانشگاهی' }, state.teacher.accessToken)).status,
+      403,
+      'a normal teacher cannot change the global lists'
+    );
+
+    const first = await api(
+      ctx,
+      'POST',
+      '/taxonomy/topics',
+      { name: '  تفريق اعداد مرکب ', subject: 'رياضي' },
+      state.teacher.accessToken
+    );
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.created, true);
+    const second = await api(
+      ctx,
+      'POST',
+      '/taxonomy/topics',
+      { name: 'تفریق اعداد مرکب', subject: 'ریاضی' },
+      state.teacher.accessToken
+    );
+    assert.equal(second.body.created, false, 'spacing and Arabic-letter variants reuse the topic');
+    assert.equal(second.body.topic.id, first.body.topic.id);
+    const distinct = await api(
+      ctx,
+      'POST',
+      '/taxonomy/topics',
+      { name: 'تفریق اعداد اعشاری', subject: 'ریاضی' },
+      state.teacher.accessToken
+    );
+    assert.equal(distinct.body.created, true, 'a genuinely different topic is never merged');
+  });
+
+  await t.test('question bank: server-side pagination, tolerant search and safe access', async () => {
+    const created: any[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const res = await api(
+        ctx,
+        'POST',
+        `/workspaces/${state.workspaceId}/questions`,
+        {
+          type: 'mcq',
+          text: `صفحه‌بندی ${index}`,
+          options: ['الف', 'ب'],
+          correct: 0,
+          grade: 'ششم',
+          subject: 'رياضي',
+          chapter: 'کسرها',
+          topic: 'تفريق اعداد مرکب',
+          difficulty: 'آسان'
+        },
+        state.teacher.accessToken
+      );
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      created.push(res.body);
+    }
+    // The legacy spellings were canonicalized against the catalog.
+    assert.equal(created[0].grade, 'ششم');
+    assert.equal(created[0].subject, 'ریاضی');
+
+    const page1 = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?page=1&pageSize=2&grade=${encodeURIComponent('ششم')}&subject=${encodeURIComponent('ریاضی')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(page1.status, 200);
+    assert.equal(page1.body.items.length, 2, 'a page never returns more than pageSize rows');
+    assert.equal(page1.body.page, 1);
+    assert.ok(page1.body.total >= 3);
+    assert.equal(page1.body.totalPages, Math.ceil(page1.body.total / 2));
+
+    const page2 = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?page=2&pageSize=2&grade=${encodeURIComponent('ششم')}&subject=${encodeURIComponent('ریاضی')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(page2.body.page, 2);
+    assert.ok(page2.body.items.length >= 1);
+    assert.notEqual(page1.body.items[0].id, page2.body.items[0].id, 'pages never repeat a row');
+
+    const search = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?page=1&pageSize=20&q=${encodeURIComponent('صفحه بندي')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.ok(search.body.items.length >= 3, 'Arabic yeh and ZWNJ still match the Persian text');
+
+    const topicFilter = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?page=1&pageSize=20&subject=${encodeURIComponent('ریاضی')}&topic=${encodeURIComponent('تفریق اعداد مرکب')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.ok(topicFilter.body.items.length >= 3, 'classification filters use the normalized key');
+
+    const sharedPage = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}&page=1&pageSize=1`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(sharedPage.status, 200);
+    assert.equal(sharedPage.body.items.length <= 1, true);
+    assert.equal(typeof sharedPage.body.total, 'number');
+    assert.equal(sharedPage.body.items[0].workspaceId, undefined, 'shared pages never leak the owner');
+
+    assert.equal(
+      (await api(ctx, 'GET', `/workspaces/${state.workspaceId}/questions?page=1`, undefined, state.other.accessToken)).status,
+      403,
+      'another workspace cannot read the personal bank'
+    );
+    assert.equal(
+      (
+        await api(
+          ctx,
+          'POST',
+          `/workspaces/${state.workspaceId}/questions/lookup`,
+          { ids: [state.bankQuestion.id] },
+          state.other.accessToken
+        )
+      ).status,
+      403,
+      'another workspace cannot look questions up by id'
+    );
+
+    for (const row of created) {
+      await api(ctx, 'DELETE', `/questions/${row.id}`, undefined, state.teacher.accessToken);
+    }
+  });
+
+  await t.test('taxonomy: a platform admin can extend the global catalog', async () => {
+    const suffix = Date.now().toString(36);
+    const gradeName = 'پیش‌دانشگاهی ' + suffix;
+    const subjectName = 'زمین‌شناسی ' + suffix;
+    const chapterName = 'ساختار زمین ' + suffix;
+    await ctx.dataSource.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [state.other.user.id]);
+    try {
+      const grade = await api(
+        ctx,
+        'POST',
+        '/taxonomy/grades',
+        { name: gradeName, level: 'متوسطه دوم' },
+        state.other.accessToken
+      );
+      assert.equal(grade.status, 201, JSON.stringify(grade.body));
+      const subject = await api(
+        ctx,
+        'POST',
+        '/taxonomy/subjects',
+        { name: subjectName, gradeIds: [grade.body.id] },
+        state.other.accessToken
+      );
+      assert.equal(subject.status, 201, JSON.stringify(subject.body));
+      const chapter = await api(
+        ctx,
+        'POST',
+        '/taxonomy/chapters',
+        { subjectId: subject.body.id, gradeId: grade.body.id, name: chapterName },
+        state.other.accessToken
+      );
+      assert.equal(chapter.status, 201, JSON.stringify(chapter.body));
+      const duplicate = await api(
+        ctx,
+        'POST',
+        '/taxonomy/chapters',
+        { subjectId: subject.body.id, gradeId: grade.body.id, name: ' ' + chapterName + ' ' },
+        state.other.accessToken
+      );
+      assert.equal(duplicate.status, 409, 'a spacing variant is not a new chapter');
+
+      const catalog = await api(ctx, 'GET', '/taxonomy', undefined, state.other.accessToken);
+      assert.ok(catalog.body.grades.some((row: any) => row.name === gradeName));
+      assert.ok(catalog.body.gradeSubjects.some((row: any) => row.grade === gradeName && row.subject === subjectName));
+      assert.ok(catalog.body.chapters.some((row: any) => row.subject === subjectName && row.name === chapterName));
+    } finally {
+      await ctx.dataSource.query('DELETE FROM taxonomy_chapters WHERE name = $1', [chapterName]);
+      await ctx.dataSource.query('DELETE FROM taxonomy_subjects WHERE name = $1', [subjectName]);
+      await ctx.dataSource.query('DELETE FROM taxonomy_grades WHERE name = $1', [gradeName]);
+      await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [state.other.user.id]);
+    }
+  });
+
+  await t.test('exam metadata carries the grade and subject used by the picker', async () => {
+    const exam = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/exams`,
+      { title: 'آزمون دسته‌بندی', grade: 'ششم', subject: 'ریاضی', questions: [] },
+      state.teacher.accessToken
+    );
+    assert.equal(exam.status, 201, JSON.stringify(exam.body));
+    assert.equal(exam.body.grade, 'ششم');
+    assert.equal(exam.body.subject, 'ریاضی');
+    const removed = await api(ctx, 'DELETE', `/exams/${exam.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(removed.status, 200);
+  });
+
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');

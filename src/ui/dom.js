@@ -388,6 +388,50 @@
     return el;
   }
 
+  /**
+   * Page navigation for server-side pagination. Only the current page is in the
+   * DOM, so the control reports the real page count instead of slicing rows.
+   */
+  /**
+   * Page navigation for server-side pagination. Only the current page is in the
+   * DOM, so the control reports the real page count instead of slicing rows.
+   */
+  function pager(options) {
+    const opts = options || {};
+    const page = Math.max(1, Number(opts.page) || 1);
+    const totalPages = Math.max(1, Number(opts.totalPages) || 1);
+    const faNum = CM.util && CM.util.faNum ? CM.util.faNum : (value) => String(value);
+    const prev = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm',
+        disabled: page <= 1,
+        onclick: () => opts.onChange && opts.onChange(page - 1)
+      },
+      icon('arrowRight', 15),
+      h('span', { text: 'قبلی' })
+    );
+    const next = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm',
+        disabled: page >= totalPages,
+        onclick: () => opts.onChange && opts.onChange(page + 1)
+      },
+      h('span', { text: 'بعدی' }),
+      icon('arrowLeft', 15)
+    );
+    return h(
+      'div',
+      { class: 'pager' },
+      prev,
+      h('span', { class: 'pager-label', text: 'صفحه ' + faNum(page) + ' از ' + faNum(totalPages) }),
+      next
+    );
+  }
+
   function iconButton(name, label, onclick, extraClass) {
     return h('button', {
       class: 'icon-btn ' + (extraClass || ''),
@@ -485,6 +529,7 @@
     dataTable: dataTable,
     button: button,
     iconButton: iconButton,
+    pager: pager,
     setBusy: setBusy,
     downloadFile: downloadFile,
     readFileText: readFileText,

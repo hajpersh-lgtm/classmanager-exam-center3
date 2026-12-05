@@ -413,7 +413,16 @@
         exams.length
           ? D.dataTable({
               columns: [
-                { title: 'عنوان', render: (row) => row.title },
+                {
+                  title: 'عنوان',
+                  render: (row) =>
+                    h(
+                      'div',
+                      null,
+                      h('span', { class: 'row-title', text: row.title }),
+                      h('span', { class: 'sub', text: [row.grade, row.subject].filter(Boolean).join(' · ') || 'بدون پایه/درس' })
+                    )
+                },
                 {
                   title: 'وضعیت',
                   render: (row) =>
@@ -1157,6 +1166,13 @@
   // ------------------------------------------------------------------ exams
 
   function openExamForm(exam, questions) {
+    CM.taxonomyFields
+      .load(client())
+      .then((catalog) => buildExamForm(exam, questions, catalog))
+      .catch(() => buildExamForm(exam, questions, CM.taxonomy.catalog()));
+  }
+
+  function buildExamForm(exam, questions, catalog) {
     const data = exam || {};
     // The chosen questions keep an explicit order; it is sent as the array
     // order, which the server stores as each question's position.
@@ -1170,19 +1186,66 @@
       [{ value: 'graded', label: 'نمره‌دار' }, { value: 'practice', label: 'تمرینی' }],
       data.type || 'graded'
     );
+
+    // The exam's own grade/subject pre-fill the question picker and narrow the
+    // initial list to the right part of the bank.
+    const gradeNames = (catalog.grades || []).filter((row) => row.active !== false).map((row) => row.name);
+    const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), data.grade || gradeNames[0] || 'ششم');
+    const subjectSelect = D.select([], '');
+    function fillSubjects(preferred) {
+      const names = CM.taxonomyFields.subjectNames(catalog, gradeSelect.value);
+      const list = names.length ? names : (catalog.subjects || []).map((row) => row.name);
+      const current = preferred != null ? preferred : subjectSelect.value || '';
+      subjectSelect.textContent = '';
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = '— انتخاب درس —';
+      subjectSelect.appendChild(empty);
+      list.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        if (name === current) option.selected = true;
+        subjectSelect.appendChild(option);
+      });
+      if (current && list.indexOf(current) < 0) {
+        const legacy = document.createElement('option');
+        legacy.value = current;
+        legacy.textContent = current + ' (قدیمی)';
+        legacy.selected = true;
+        subjectSelect.appendChild(legacy);
+      }
+      if (!subjectSelect.value && list.length) subjectSelect.value = list[0];
+    }
+    fillSubjects(data.subject || '');
+    gradeSelect.addEventListener('change', () => fillSubjects(''));
+
     const chosenHost = h('div', { class: 'list' });
     const addFromBankButton = D.button('افزودن از بانک سؤال', {
       variant: 'secondary',
       icon: 'bank',
       onclick: () =>
         CM.teacherQuestionBank.openPicker({
+          exam: { grade: gradeSelect.value, subject: subjectSelect.value },
           selectedIds: chosen.map((row) => row.questionId),
-          onAdd: (question) => {
-            bankById.set(question.id, question);
-            if (!chosen.some((row) => row.questionId === question.id)) {
+          onAddMany: (rows) => {
+            let added = 0;
+            let skipped = 0;
+            rows.forEach((question) => {
+              bankById.set(question.id, question);
+              if (chosen.some((row) => row.questionId === question.id)) {
+                skipped += 1;
+                return;
+              }
               chosen.push({ questionId: question.id, points: Number(question.points) || 1 });
-            }
+              added += 1;
+            });
             drawChosen();
+            if (added) {
+              D.toast(U.faNum(added) + ' سؤال به آزمون اضافه شد' + (skipped ? ' · ' + U.faNum(skipped) + ' تکراری رد شد' : '') + '.', 'success');
+            } else {
+              D.toast('همه سؤال‌های انتخاب‌شده از قبل در آزمون هستند.', 'error');
+            }
           }
         })
     });
@@ -1243,6 +1306,20 @@
 
     drawChosen();
 
+    // Fill in the text of already-chosen questions without loading the bank.
+    async function hydrateChosen() {
+      const missing = chosen.map((row) => row.questionId).filter((id) => id && !bankById.has(id));
+      if (!missing.length) return;
+      try {
+        const rows = await client().post(wsPath('/questions/lookup'), { ids: missing });
+        rows.forEach((row) => bankById.set(row.id, row));
+        drawChosen();
+      } catch (error) {
+        /* a missing detail never blocks editing the exam */
+      }
+    }
+    hydrateChosen();
+
     const m = D.modal({
       title: exam ? 'ویرایش آزمون' : 'آزمون جدید',
       subtitle: 'سؤال‌ها هنگام انتشار به نسخهٔ ثابت تبدیل می‌شوند.',
@@ -1263,6 +1340,8 @@
               const payload = {
                 title: title.value.trim(),
                 description: description.value.trim(),
+                grade: gradeSelect.value,
+                subject: subjectSelect.value,
                 durationMinutes: Number(duration.value) || 0,
                 type: typeSelect.value,
                 questions: chosen.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
@@ -1279,6 +1358,7 @@
     });
     D.append(m.body, [
       D.field('عنوان آزمون *', title),
+      h('div', { class: 'form-grid' }, D.field('پایه تحصیلی', gradeSelect), D.field('درس', subjectSelect)),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
       h(
@@ -1329,12 +1409,14 @@
   }
 
   async function renderExams(body) {
-    const [exams, questions] = await Promise.all([client().get(wsPath('/exams')), client().get(wsPath('/questions'))]);
+    // The exam list never pulls the whole question bank: chosen question texts
+    // are loaded in one small batch when the form opens.
+    const exams = await client().get(wsPath('/exams'));
 
     function actions(row) {
       const buttons = [];
       if (row.status === 'draft') {
-        buttons.push(D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openExamForm(row, questions) }));
+        buttons.push(D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openExamForm(row, []) }));
         buttons.push(
           D.button('انتشار', {
             small: true,
@@ -1401,7 +1483,7 @@
 
     ctx().setView(body, [
       ctx().pageHead('آزمون‌ها', 'ساخت، ویرایش، انتشار، پیش‌نمایش و بایگانی آزمون‌ها', [
-        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, questions) })
+        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, []) })
       ]),
       h(
         'div',

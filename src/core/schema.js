@@ -205,7 +205,10 @@
       chapter: U.safeText(data.chapter || '', 120),
       topic: U.safeText(data.topic || '', 120),
       skill: U.safeText(data.skill || '', 120),
-      difficulty: DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : 'آسان',
+      difficulty: DIFFICULTIES.indexOf(data.difficulty) >= 0
+        ? data.difficulty
+        // A legacy value outside the standard list is preserved, never rewritten.
+        : (U.safeText(data.difficulty || '', 20) || 'آسان'),
       points: normalizePoints(data.points),
       tags: Array.isArray(data.tags)
         ? U.uniqueBy(data.tags.map((t) => U.safeText(t, 40)).filter(Boolean), (t) => t)
