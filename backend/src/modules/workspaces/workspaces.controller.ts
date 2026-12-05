@@ -179,7 +179,7 @@ export class WorkspacesController {
   async listMembers(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const userId = teacherOnly(principal);
     await this.access.requireMember(userId, id);
-    const rows = await this.memberships.find({ where: { workspaceId: id } });
+    const rows = await this.memberships.find({ where: { workspaceId: id, status: 'active' } });
     const users = rows.length ? await this.users.findByIds(rows.map((r) => r.userId)) : [];
     return rows.map((row) => {
       const user = users.find((u) => u.id === row.userId);

@@ -1837,6 +1837,20 @@
           refresh('settings');
         })()
     });
+    const canManageMembers = ['owner', 'teacher'].includes(workspace.role);
+    function removeMember(member) {
+      return ctx().withBusy(null, async () => {
+        const ok = await D.confirmDialog({
+          title: 'حذف عضو',
+          message: (member.name || member.email || 'این عضو') + ' از فضای کاری حذف شود؟',
+          confirmText: 'حذف'
+        });
+        if (!ok) return;
+        await client().del(wsPath('/members/' + member.id));
+        D.toast('عضو از فضای کاری حذف شد.', 'success');
+        refresh('settings');
+      })();
+    }
 
     const importInput = h('input', { type: 'file', accept: '.json,application/json', class: 'input' });
     const exportButton = D.button('دریافت پشتیبان JSON', {
@@ -1913,7 +1927,14 @@
                 { title: 'نام', render: (row) => row.name || '—' },
                 { title: 'ایمیل', render: (row) => row.email || '—' },
                 { title: 'نقش', render: (row) => row.role },
-                { title: 'وضعیت', render: (row) => D.badge(row.status === 'active' ? 'فعال' : row.status, row.status === 'active' ? 'green' : 'gray') }
+                { title: 'وضعیت', render: (row) => D.badge(row.status === 'active' ? 'فعال' : row.status, row.status === 'active' ? 'green' : 'gray') },
+                {
+                  title: '',
+                  render: (row) =>
+                    canManageMembers && row.role !== 'owner'
+                      ? D.iconButton('x', 'حذف عضو', () => removeMember(row))
+                      : ''
+                }
               ],
               rows: members
             })
