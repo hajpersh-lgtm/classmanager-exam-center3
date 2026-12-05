@@ -1,10 +1,9 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { User } from '../../database/entities';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { SessionGuard } from '../auth/session.guard';
+import { PlatformAdminService } from '../admin/admin.service';
+import { PERMISSIONS } from '../admin/permissions';
 import { TaxonomyService } from './taxonomy.service';
 
 function teacherId(principal: Principal): string {
@@ -17,7 +16,7 @@ function teacherId(principal: Principal): string {
 export class TaxonomyController {
   constructor(
     private readonly taxonomy: TaxonomyService,
-    @InjectRepository(User) private readonly users: Repository<User>
+    private readonly admin: PlatformAdminService
   ) {}
 
   /** The whole controlled vocabulary, read once per session by every form. */
@@ -86,10 +85,7 @@ export class TaxonomyController {
 
   private async assertAdmin(principal: Principal): Promise<string> {
     const actor = teacherId(principal);
-    const user = await this.users.findOne({ where: { id: actor } });
-    if (!user || user.isPlatformAdmin !== true) {
-      throw errors.forbidden('مدیریت فهرست‌های سراسری فقط برای مدیر پلتفرم در دسترس است.');
-    }
-    return actor;
+    const user = await this.admin.requirePermission(actor, PERMISSIONS.SETTINGS_MANAGE);
+    return user.id;
   }
 }

@@ -7,6 +7,7 @@ import { WorkspaceSettingsAndGames1700000000100 } from './database/migrations/17
 import { QuestionBank1700000000200 } from './database/migrations/1700000000200-QuestionBank';
 import { StudentAccounts1700000000300 } from './database/migrations/1700000000300-StudentAccounts';
 import { QuestionTaxonomy1700000000400 } from './database/migrations/1700000000400-QuestionTaxonomy';
+import { SuperAdmin1700000000500 } from './database/migrations/1700000000500-SuperAdmin';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module';
@@ -16,6 +17,7 @@ import { GamesModule } from './modules/games/games.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
 import { DataModule } from './modules/data/data.module';
+import { AdminModule } from './modules/admin/admin.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -29,7 +31,8 @@ import { HealthController } from './modules/health/health.controller';
         WorkspaceSettingsAndGames1700000000100,
         QuestionBank1700000000200,
         StudentAccounts1700000000300,
-        QuestionTaxonomy1700000000400
+        QuestionTaxonomy1700000000400,
+        SuperAdmin1700000000500
       ],
       synchronize: false,
       migrationsRun: false,
@@ -37,6 +40,7 @@ import { HealthController } from './modules/health/health.controller';
     }),
     AuditModule,
     AuthModule,
+    AdminModule,
     WorkspacesModule,
     QuestionsModule,
     TaxonomyModule,

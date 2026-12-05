@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareDatabase, startApp, api, uniqueEmail, uniqueUsername, TestContext } from './helpers';
 
+// The bootstrap endpoint reads the secret at call time, so setting it here is
+// enough even though the config module was imported above.
+const BOOTSTRAP_SECRET = 'integration-bootstrap-secret-2026-very-long';
+process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
+
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
  * Nothing here is mocked: every request goes through the HTTP API and the
@@ -152,6 +157,209 @@ test('ClassManager Exam Center API — integration', async (t) => {
     const me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
     assert.equal(me.status, 200);
     assert.equal(me.body.kind, 'student');
+    assert.equal(me.body.role, 'student');
+    assert.deepEqual(me.body.permissions, []);
+  });
+
+  await t.test('super admin bootstrap: the secret is mandatory and wrong secrets are rejected', async () => {
+    const missing = await api(ctx, 'POST', '/admin/bootstrap', {
+      email: uniqueEmail('admin'),
+      password: 'SuperSecret12345!'
+    });
+    assert.equal(missing.status, 403);
+
+    const wrong = await api(
+      ctx,
+      'POST',
+      '/admin/bootstrap',
+      { email: uniqueEmail('admin'), password: 'SuperSecret12345!' },
+      undefined,
+      { 'x-super-admin-bootstrap-secret': 'not-the-configured-secret' }
+    );
+    assert.equal(wrong.status, 403);
+    assert.equal(JSON.stringify(wrong.body).includes('not-the-configured-secret'), false);
+
+    const short = await api(
+      ctx,
+      'POST',
+      '/admin/bootstrap',
+      { email: uniqueEmail('admin'), password: 'short' },
+      undefined,
+      { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+    );
+    assert.equal(short.status, 422);
+    assert.equal(JSON.stringify(short.body).includes(BOOTSTRAP_SECRET), false);
+  });
+
+  await t.test('super admin bootstrap: creates exactly one account and cannot run twice', async () => {
+    const email = uniqueEmail('superadmin');
+    const password = 'SuperSecret12345!';
+    const res = await api(
+      ctx,
+      'POST',
+      '/admin/bootstrap',
+      { name: 'مدیر کل آزمون', email, password },
+      undefined,
+      { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.user.role, 'super_admin');
+    assert.equal(res.body.user.isPlatformAdmin, true);
+    assert.equal(res.body.user.mustChangePassword, true);
+    assert.equal(res.body.user.passwordHash, undefined);
+    const serialized = JSON.stringify(res.body);
+    assert.equal(serialized.includes(password), false, 'the password is never returned');
+    assert.equal(serialized.includes(BOOTSTRAP_SECRET), false, 'the secret is never returned');
+
+    const rows = await ctx.dataSource.query(
+      'SELECT is_platform_admin, must_change_password, password_hash FROM users WHERE lower(email) = lower($1)',
+      [email]
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].is_platform_admin, true);
+    assert.equal(rows[0].must_change_password, true);
+    assert.notEqual(rows[0].password_hash, password);
+    assert.match(rows[0].password_hash, /^scrypt\$/);
+
+    state.superAdmin = { email, password };
+
+    const second = await api(
+      ctx,
+      'POST',
+      '/admin/bootstrap',
+      { email: uniqueEmail('second-admin'), password: 'AnotherSecret12345!' },
+      undefined,
+      { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+    );
+    assert.equal(second.status, 409, 'a second initial admin can never be created');
+    const admins = await ctx.dataSource.query('SELECT count(*)::int AS count FROM users WHERE is_platform_admin = true');
+    assert.equal(admins[0].count, 1);
+
+    const audit = await ctx.dataSource.query(
+      "SELECT metadata FROM audit_events WHERE action = 'admin.bootstrap.created' ORDER BY created_at DESC LIMIT 1"
+    );
+    assert.equal(audit.length, 1);
+    assert.equal(JSON.stringify(audit).includes(password), false);
+    assert.equal(JSON.stringify(audit).includes(BOOTSTRAP_SECRET), false);
+  });
+
+  await t.test('public registration cannot create or claim a super admin role', async () => {
+    const res = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Sneaky Teacher',
+      email: uniqueEmail('sneaky'),
+      password: 'Secret12345',
+      workspaceName: 'Sneaky Workspace',
+      role: 'super_admin',
+      isPlatformAdmin: true
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.user.role, 'teacher');
+    assert.equal(res.body.user.isPlatformAdmin, false);
+    const me = await api(ctx, 'GET', '/auth/me', undefined, res.body.accessToken);
+    assert.equal(me.body.role, 'teacher');
+    assert.deepEqual(me.body.permissions, []);
+    state.sneaky = res.body;
+  });
+
+  await t.test('super admin signs in and reads the platform overview without a workspace', async () => {
+    const login = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: state.superAdmin.email,
+      password: state.superAdmin.password
+    });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    assert.equal(login.body.user.role, 'super_admin');
+    state.superToken = login.body.accessToken;
+
+    const me = await api(ctx, 'GET', '/auth/me', undefined, state.superToken);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.role, 'super_admin');
+    assert.equal(me.body.mustChangePassword, true);
+    assert.ok(me.body.permissions.includes('admin.content.manage'));
+    assert.ok(me.body.permissions.includes('admin.settings.manage'));
+
+    const workspaces = await api(ctx, 'GET', '/workspaces', undefined, state.superToken);
+    assert.equal(workspaces.status, 200);
+    assert.deepEqual(workspaces.body, [], 'the role does not depend on workspace membership');
+
+    const overview = await api(ctx, 'GET', '/admin/overview', undefined, state.superToken);
+    assert.equal(overview.status, 200, JSON.stringify(overview.body));
+    assert.equal(overview.body.role, 'super_admin');
+    assert.ok(overview.body.stats.teachers >= 1);
+    assert.ok(overview.body.permissions.includes('admin.overview.view'));
+  });
+
+  await t.test('admin routes reject anonymous, teacher and student callers', async () => {
+    assert.equal((await api(ctx, 'GET', '/admin/overview')).status, 401);
+    assert.equal((await api(ctx, 'GET', '/admin/overview', undefined, state.teacher.accessToken)).status, 403);
+    assert.equal((await api(ctx, 'GET', '/admin/overview', undefined, state.studentToken)).status, 403);
+
+    // A forged role in a header or query string is ignored; only the stored
+    // account decides.
+    assert.equal(
+      (await api(ctx, 'GET', '/admin/overview', undefined, state.teacher.accessToken, { 'x-role': 'super_admin' })).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx, 'GET', '/admin/overview?role=super_admin', undefined, state.teacher.accessToken)).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx, 'GET', '/questions/reports', undefined, state.teacher.accessToken)).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx, 'GET', '/questions/reports', undefined, state.studentToken)).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx, 'GET', '/questions/reports', undefined, state.superToken)).status,
+      200
+    );
+  });
+
+  await t.test('membership roles cannot be used to escalate to super admin', async () => {
+    const invite = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/members`,
+      { email: state.sneaky.user.email, role: 'super_admin' },
+      state.teacher.accessToken
+    );
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    assert.equal(invite.body.role, 'teacher', 'the platform role is never granted by a workspace invitation');
+    const me = await api(ctx, 'GET', '/auth/me', undefined, state.sneaky.accessToken);
+    assert.equal(me.body.role, 'teacher');
+    assert.equal(me.body.user.isPlatformAdmin, false);
+  });
+
+  await t.test('super admin changes the bootstrap password and keeps the current session', async () => {
+    const changed = await api(
+      ctx,
+      'POST',
+      '/auth/password',
+      { currentPassword: state.superAdmin.password, newPassword: 'BrandNewSuperSecret123!' },
+      state.superToken
+    );
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+
+    const me = await api(ctx, 'GET', '/auth/me', undefined, state.superToken);
+    assert.equal(me.status, 200, 'the session that changed the password stays valid');
+    assert.equal(me.body.mustChangePassword, false);
+
+    const oldLogin = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: state.superAdmin.email,
+      password: state.superAdmin.password
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: state.superAdmin.email,
+      password: 'BrandNewSuperSecret123!'
+    });
+    assert.equal(newLogin.status, 201);
+    assert.equal(newLogin.body.user.mustChangePassword, false);
+    state.superToken = newLogin.body.accessToken;
   });
 
   await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {

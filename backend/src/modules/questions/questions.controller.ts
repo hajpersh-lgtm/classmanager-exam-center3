@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Question, QuestionReport, User } from '../../database/entities';
+import { Question, QuestionReport } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -9,6 +9,8 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { TaxonomyService } from '../taxonomy/taxonomy.service';
+import { PlatformAdminService } from '../admin/admin.service';
+import { PERMISSIONS } from '../admin/permissions';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -24,7 +26,7 @@ export class QuestionsController {
     private readonly taxonomy: TaxonomyService,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
-    @InjectRepository(User) private readonly users: Repository<User>
+    private readonly admin: PlatformAdminService
   ) {}
 
   // ------------------------------------------------------------ personal bank
@@ -342,7 +344,7 @@ export class QuestionsController {
   /** Platform-admin review queue. Teachers never reach this route. */
   @Get('questions/reports')
   async listReports(@CurrentPrincipal() principal: Principal) {
-    await this.assertAdmin(principal);
+    await this.admin.requirePermission(userId(principal), PERMISSIONS.REPORTS_MANAGE);
     const reports = await this.reports.find({ where: { status: 'open' }, order: { createdAt: 'DESC' }, take: 100 });
     const ids = Array.from(new Set(reports.map((row) => row.questionId)));
     const rows = ids.length ? await this.questions.findByIds(ids) : [];
@@ -375,7 +377,8 @@ export class QuestionsController {
 
   @Post('questions/:id/moderate')
   async moderate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
-    const actor = await this.assertAdmin(principal);
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const actor = admin.id;
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const action = String(body?.action || '');
@@ -408,13 +411,6 @@ export class QuestionsController {
   }
 
   // ------------------------------------------------------------------ helpers
-
-  private async assertAdmin(principal: Principal): Promise<string> {
-    const actor = userId(principal);
-    const user = await this.users.findOne({ where: { id: actor } });
-    if (!user || user.isPlatformAdmin !== true) throw errors.forbidden('این بخش فقط برای مدیر پلتفرم در دسترس است.');
-    return actor;
-  }
 
   /**
    * Shared, combinable filters. Text search and every classification filter run

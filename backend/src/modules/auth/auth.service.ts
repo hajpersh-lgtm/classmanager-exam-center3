@@ -1,13 +1,15 @@
 import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Not, Repository } from 'typeorm';
 import { RefreshSession, Student, StudentCredential, User, Workspace, WorkspaceMembership } from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
+import { publicUser } from './public-user';
+import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
 
 interface Meta {
   ip?: string;
@@ -55,7 +57,10 @@ export class AuthService {
         name: String(input.name || '').trim() || 'معلم',
         email,
         passwordHash,
-        status: 'active'
+        status: 'active',
+        // Public registration can never create a platform admin.
+        isPlatformAdmin: false,
+        mustChangePassword: false
       });
       const workspace = await tx.save(Workspace, {
         name: String(input.workspaceName || '').trim() || 'فضای کاری من',
@@ -78,7 +83,7 @@ export class AuthService {
     });
 
     const session = await this.issue(created.user.id, null, null, meta);
-    return { user: this.publicUser(created.user), workspace: created.workspace, ...session };
+    return { user: publicUser(created.user), workspace: created.workspace, ...session };
   }
 
   async loginTeacher(input: { email: string; password: string }, meta: Meta) {
@@ -91,7 +96,7 @@ export class AuthService {
     const session = await this.issue(user.id, null, null, meta);
     await this.audit.record({ actorUserId: user.id, action: 'auth.teacher.login', entity: 'user', entityId: user.id, ip: meta.ip });
     const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id } });
-    return { user: this.publicUser(user), workspace: workspace || null, ...session };
+    return { user: publicUser(user), workspace: workspace || null, ...session };
   }
 
   // ---------------------------------------------------------------- students
@@ -224,13 +229,23 @@ export class AuthService {
     return { ok: true };
   }
 
-  async changePassword(userId: string, currentPassword: string, newPassword: string, meta: Meta) {
+  async changePassword(userId: string, currentPassword: string, newPassword: string, meta: Meta, sessionId?: string) {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw errors.unauthorized();
     if (!verifySecret(currentPassword || '', user.passwordHash)) throw errors.validation('گذرواژه فعلی نادرست است.');
     if (!newPassword || newPassword.length < 8) throw errors.validation('گذرواژه جدید باید حداقل ۸ نویسه باشد.');
-    await this.users.update({ id: userId }, { passwordHash: hashSecret(newPassword), updatedAt: new Date() });
-    await this.sessions.update({ userId }, { revokedAt: new Date() });
+    if (newPassword === currentPassword) throw errors.validation('گذرواژه جدید باید با گذرواژه فعلی متفاوت باشد.');
+    await this.users.update(
+      { id: userId },
+      { passwordHash: hashSecret(newPassword), mustChangePassword: false, updatedAt: new Date() }
+    );
+    // Keep the session that performed the change (so a forced first-login
+    // change does not immediately sign the user out) and revoke every other one.
+    if (sessionId) {
+      await this.sessions.update({ userId, id: Not(sessionId) }, { revokedAt: new Date() });
+    } else {
+      await this.sessions.update({ userId }, { revokedAt: new Date() });
+    }
     await this.audit.record({ actorUserId: userId, action: 'auth.password.changed', entity: 'user', entityId: userId, ip: meta.ip });
     return { ok: true };
   }
@@ -240,12 +255,22 @@ export class AuthService {
       const user = await this.users.findOne({ where: { id: principal.userId } });
       if (!user) throw errors.unauthorized();
       const memberships = await this.memberships.find({ where: { userId: user.id, status: 'active' } });
-      return { kind: 'user', user: this.publicUser(user), memberships };
+      const role = roleForUser(user);
+      return {
+        kind: 'user',
+        role,
+        user: publicUser(user),
+        memberships,
+        permissions: permissionsForRole(role),
+        mustChangePassword: user.mustChangePassword === true
+      };
     }
     const student = await this.students.findOne({ where: { id: principal.studentId! } });
     if (!student) throw errors.unauthorized();
     return {
       kind: 'student',
+      role: STUDENT_ROLE,
+      permissions: [],
       student: {
         id: student.id,
         code: student.code,
@@ -288,10 +313,6 @@ export class AuthService {
     });
 
     return { accessToken, refreshToken, csrfToken, expiresAt };
-  }
-
-  private publicUser(user: User) {
-    return { id: user.id, name: user.name, email: user.email, status: user.status, isPlatformAdmin: user.isPlatformAdmin === true };
   }
 
   private async uniqueSlug(name: string): Promise<string> {

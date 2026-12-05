@@ -20,6 +20,8 @@ export class User {
   @Column({ name: 'password_hash', type: 'text' }) passwordHash: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'is_platform_admin', type: 'boolean', default: false }) isPlatformAdmin: boolean;
+  /** Forces the one-time super-admin password to be replaced on first sign-in. */
+  @Column({ name: 'must_change_password', type: 'boolean', default: false }) mustChangePassword: boolean;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

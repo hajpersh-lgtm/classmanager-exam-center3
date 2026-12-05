@@ -977,3 +977,21 @@ input.runner-answer { min-height: 48px; }
   .topic-row .btn { width: 100%; }
   .pager { gap: 6px; }
 }
+
+/* ------------------------------------------------------------------ super admin
+   The controlled admin landing page: identity, permission list and the
+   existing question-report queue. Reuses the standard card/stat components. */
+.admin-identity { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.admin-identity .inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin-permissions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.admin-permissions li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-xs); background: #fbfcff; font-size: var(--text-sm); }
+.admin-permissions li svg { color: var(--green); flex-shrink: 0; }
+.admin-report-list { display: grid; gap: 10px; margin-top: 10px; }
+.admin-report { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; background: #fff; display: grid; gap: 8px; }
+.admin-report-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.admin-report-head strong { font-size: var(--text-sm); line-height: var(--line-base); word-break: break-word; }
+.admin-report .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 560px) {
+  .admin-identity { align-items: flex-start; }
+  .admin-permissions { grid-template-columns: 1fr; }
+}

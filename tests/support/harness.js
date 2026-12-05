@@ -8,6 +8,7 @@ const path = require('node:path');
 const core = path.join(__dirname, '..', '..', 'src', 'core');
 [
   'util.js',
+  'admin.js',
   'jalali.js',
   'schema.js',
   'taxonomy.js',

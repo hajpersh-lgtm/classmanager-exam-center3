@@ -196,6 +196,7 @@ The complete list is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 - [Technical audit of v0.7.0](docs/AUDIT.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Security model](docs/SECURITY.md)
+- [Super admin and secure bootstrap](docs/SUPER_ADMIN.md)
 - [API contracts for the future backend](docs/API-CONTRACTS.md)
 - [Data migration to PostgreSQL](docs/MIGRATION.md)
 - [Modernization plan (React/TypeScript, modular monolith)](docs/MODERNIZATION.md)

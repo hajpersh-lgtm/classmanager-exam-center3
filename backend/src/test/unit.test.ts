@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hashSecret, verifySecret, studentCode, pinValue } from '../modules/auth/password';
 import { RateLimiter } from '../modules/auth/rate-limit';
+import {
+  PERMISSIONS,
+  SUPER_ADMIN_PERMISSIONS,
+  permissionsForRole,
+  roleForUser,
+  roleHasPermission
+} from '../modules/admin/permissions';
+import { secretsMatch } from '../modules/admin/secrets';
 import { shared } from '../shared/engine';
 
 test('password hashing: scrypt hashes are salted, verifiable and never plaintext', () => {
@@ -23,6 +31,27 @@ test('student codes and PINs are generated, not hardcoded', () => {
   for (const code of codes) assert.match(code, /^[A-Z2-9]{6}$/);
   const pin = pinValue();
   assert.match(pin, /^\d{6}$/);
+});
+
+test('platform roles: only a stored platform admin gets admin permissions', () => {
+  assert.equal(roleForUser({ isPlatformAdmin: true }), 'super_admin');
+  assert.equal(roleForUser({ isPlatformAdmin: false }), 'teacher');
+  assert.equal(roleForUser(null), 'teacher');
+  assert.deepEqual(permissionsForRole('teacher'), []);
+  assert.deepEqual(permissionsForRole('student'), []);
+  assert.deepEqual(permissionsForRole('super_admin'), SUPER_ADMIN_PERMISSIONS);
+  for (const permission of Object.values(PERMISSIONS)) {
+    assert.equal(roleHasPermission('super_admin', permission), true);
+    assert.equal(roleHasPermission('teacher', permission), false);
+  }
+});
+
+test('bootstrap secret comparison is constant-time and rejects empty values', () => {
+  assert.equal(secretsMatch('correct-secret-value', 'correct-secret-value'), true);
+  assert.equal(secretsMatch('wrong-secret-value', 'correct-secret-value'), false);
+  assert.equal(secretsMatch('', 'correct-secret-value'), false);
+  assert.equal(secretsMatch('correct-secret-value', ''), false);
+  assert.equal(secretsMatch(null, 'correct-secret-value'), false);
 });
 
 test('rate limiter blocks after the configured number of attempts and resets', () => {

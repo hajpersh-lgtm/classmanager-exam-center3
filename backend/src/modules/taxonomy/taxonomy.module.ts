@@ -6,9 +6,9 @@ import {
   TaxonomyGrade,
   TaxonomyGradeSubject,
   TaxonomySubject,
-  TaxonomyTopic,
-  User
+  TaxonomyTopic
 } from '../../database/entities';
+import { AdminModule } from '../admin/admin.module';
 import { TaxonomyController } from './taxonomy.controller';
 import { TaxonomyService } from './taxonomy.service';
 
@@ -20,9 +20,9 @@ import { TaxonomyService } from './taxonomy.service';
       TaxonomyGradeSubject,
       TaxonomyChapter,
       TaxonomyTopic,
-      Question,
-      User
-    ])
+      Question
+    ]),
+    AdminModule
   ],
   controllers: [TaxonomyController],
   providers: [TaxonomyService],
