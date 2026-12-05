@@ -4,13 +4,22 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { DataSource } from 'typeorm';
 import { ApiExceptionFilter } from '../common/errors';
+import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
 import { buildDataSource } from '../database/data-source';
 
 export const TEST_DB = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
 
 export async function prepareDatabase() {
+  // The suite asserts on a virgin database (one-time super admin bootstrap,
+  // unique codes), so every run starts from an empty schema. Only a database
+  // whose name ends in *_test is ever reset.
+  if (!/\/[^/?]*_test(\?|$)/.test(TEST_DB)) {
+    throw new Error('prepareDatabase refuses to reset a database that is not named *_test.');
+  }
   const dataSource = buildDataSource(TEST_DB);
   await dataSource.initialize();
+  await dataSource.query('DROP SCHEMA IF EXISTS public CASCADE');
+  await dataSource.query('CREATE SCHEMA public');
   await dataSource.runMigrations({ transaction: 'each' });
   await dataSource.destroy();
 }
@@ -32,6 +41,8 @@ export async function startApp(): Promise<TestContext> {
   app.setGlobalPrefix('api/v1');
   app.use(cookieParser());
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
+  // Same global pipeline as main.ts, so tests exercise the real request path.
+  app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();

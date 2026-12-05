@@ -5,6 +5,7 @@ import { Question, QuestionReport } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
@@ -153,7 +154,7 @@ export class QuestionsController {
   async lookup(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
     await this.access.requireMember(userId(principal), workspaceId);
     const ids: string[] = Array.isArray(body?.ids)
-      ? body.ids.filter((id: unknown) => typeof id === 'string' && id.length > 0).slice(0, 300)
+      ? body.ids.filter(isUuid).slice(0, 300)
       : [];
     if (!ids.length) return [];
     const rows = await this.questions.find({ where: { workspaceId, id: In(ids), status: 'active' } });

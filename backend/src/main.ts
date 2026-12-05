@@ -6,6 +6,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/errors';
+import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
 import { assertConfig, config } from './config';
 
 async function bootstrap() {
@@ -20,6 +21,7 @@ async function bootstrap() {
   app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cookieParser());
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
+  app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
 
   const origins = config.appOrigin.split(',').map((value) => value.trim()).filter(Boolean);
