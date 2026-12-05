@@ -312,6 +312,11 @@
 
   function openPreview(game) {
     client().post('/games/' + game.id + '/preview-token', {}).then((session) => {
+      // Every id-shaped query parameter is validated as a uuid, so the preview
+      // correlation id has to look like a real attempt id.
+      const previewAttemptId = root.crypto && root.crypto.randomUUID
+        ? root.crypto.randomUUID()
+        : '00000000-0000-0000-0000-000000000000';
       const modal = D.modal({
         title: 'پیش‌نمایش: ' + game.title,
         subtitle: 'بازی در محیط ایزوله اجرا می‌شود و به داده‌های اپلیکیشن دسترسی ندارد.',
@@ -322,14 +327,14 @@
         class: 'game-html5-frame',
         sandbox: 'allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads',
         title: 'پیش‌نمایش بازی ' + game.title,
-        src: session.contentUrl + '?nonce=' + encodeURIComponent(session.nonce) + '&attemptId=preview'
+        src: session.contentUrl + '?nonce=' + encodeURIComponent(session.nonce) + '&attemptId=' + encodeURIComponent(previewAttemptId)
       });
       const status = h('div', { class: 'muted small', text: 'در انتظار پیام آماده‌شدن بازی…' });
       function onMessage(event) {
         if (event.source !== frame.contentWindow) return;
         const data = event.data;
         if (!data || typeof data !== 'object' || data.channel !== 'xdars-game' || data.version !== 1) return;
-        if (data.nonce !== session.nonce || data.attemptId !== 'preview') return;
+        if (data.nonce !== session.nonce || data.attemptId !== previewAttemptId) return;
         if (data.type === 'game_ready') status.textContent = 'بازی آماده است.';
         if (data.type === 'game_progress') status.textContent = 'پیشرفت: ' + U.faNum(Number((data.payload || {}).percent) || 0) + '٪';
         if (data.type === 'game_completed' || data.type === 'game_score') {

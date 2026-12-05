@@ -56,7 +56,9 @@
     '  };',
     '  window.Xdars.ready();',
     '})();',
-    '</script>'
+    // Escaped so the standalone build can inline this module inside a script
+    // element; the string still carries the real closing tag at runtime.
+    '<\/script>'
   ].join('\n');
 
   const DEFAULTS = {

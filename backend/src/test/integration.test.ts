@@ -1958,6 +1958,24 @@ test('Xdars API — integration', async (t) => {
     assert.equal(uploaded.body.fileCount, 2);
     state.html5Package = uploaded.body;
 
+    // A standalone HTML file is a valid package too. It has no ZIP entry list,
+    // so the stored size must come from the uploaded bytes (regression: it was
+    // "undefined" and the bigint insert failed with a misleading 404).
+    const singleHtml = await apiRaw(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/game-packages?resultMode=self_reported`,
+      Buffer.from(bridgeGame, 'utf8'),
+      'text/html',
+      state.teacher.accessToken,
+      { 'x-file-name': encodeURIComponent('standalone-game.html') }
+    );
+    assert.equal(singleHtml.status, 201, JSON.stringify(singleHtml.body));
+    assert.equal(singleHtml.body.kind, 'html');
+    assert.equal(singleHtml.body.fileCount, 1);
+    assert.equal(singleHtml.body.sizeBytes, Buffer.byteLength(bridgeGame));
+    assert.equal(singleHtml.body.validation.ok, true);
+
     const created = await api(
       ctx,
       'POST',

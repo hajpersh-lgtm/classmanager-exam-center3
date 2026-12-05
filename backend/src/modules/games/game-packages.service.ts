@@ -67,7 +67,10 @@ export class GamePackagesService {
       throw errors.validation('بسته از اعتبارسنجی عبور نکرد؛ گزارش اعتبارسنجی را بررسی کنید.', { report });
     }
 
-    const parsed = kind === 'zip' ? await H.readFiles(buffer) : { error: null, files: [{ path: 'index.html', data: buffer }] };
+    // A standalone HTML upload is one file whose size is the buffer itself; the
+    // ZIP reader reports each entry's size, so both paths must carry `size`
+    // (it is stored in a bigint column and "undefined" would fail the insert).
+    const parsed = kind === 'zip' ? await H.readFiles(buffer) : { error: null, files: [{ path: 'index.html', size: buffer.length, data: buffer }] };
     if (parsed.error) throw errors.validation(parsed.error);
     const extractable = H.extractable(report, parsed.files);
     if (!extractable.length) throw errors.validation('هیچ فایل قابل ذخیره‌ای در بسته پیدا نشد.');

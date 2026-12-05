@@ -39,6 +39,19 @@ test('the product identity is Xdars in the app metadata and the shell', () => {
   assert.equal(read('src/ui/server.js').includes('ClassManager'), false);
 });
 
+test('every module inlined by the standalone build is safe to embed', () => {
+  // build.mjs refuses a module containing a literal closing script tag, because
+  // it inlines each one inside a <script> element. This caught a broken 2.2.0
+  // build when the HTML5 bridge snippet was embedded in a prompt string.
+  const closing = '</scr' + 'ipt>';
+  const html = read('index.html');
+  const sources = Array.from(html.matchAll(/<script src="([^"]+)"><\/script>/g)).map((m) => m[1]);
+  assert.ok(sources.length > 0, 'index.html must list the modules to inline');
+  for (const src of sources) {
+    assert.equal(read(src).includes(closing), false, src + ' must not contain a literal closing script tag');
+  }
+});
+
 test('the build writes the Xdars artifact name', () => {
   assert.match(read('build.mjs'), /'Xdars_v' \+ version \+ '\.html'/);
   assert.match(read('tools/package-release.mjs'), /'xdars-' \+ version/);

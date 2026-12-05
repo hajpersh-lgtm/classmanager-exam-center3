@@ -607,7 +607,8 @@
       .filter((file) => file.data && !pathProblem(file.path) && file.path.indexOf(prefix) === 0)
       .map((file) => ({
         path: file.path.slice(prefix.length),
-        size: file.size,
+        // Callers may hand us a raw buffer (single HTML file) without a size.
+        size: file.size != null ? file.size : (file.data ? file.data.length : 0),
         contentType: contentTypeFor(file.path),
         data: file.data
       }))
