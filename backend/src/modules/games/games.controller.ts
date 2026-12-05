@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -51,11 +51,13 @@ export class GamesController {
   }
 
   @Post('games/:id/publish')
+  @HttpCode(200)
   publish(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     return this.games.publishGame(teacherId(principal), id);
   }
 
   @Post('games/:id/share')
+  @HttpCode(200)
   share(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
     return this.games.setSharing(teacherId(principal), id, body?.shared === true);
   }

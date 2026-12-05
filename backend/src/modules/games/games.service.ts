@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { ClassRoom, Game, GameAssignment, GameAttempt, Student } from '../../database/entities';
+import { ClassRoom, Game, GameAssignment, GameAttempt, Student, WorkspaceGame } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
@@ -65,7 +65,8 @@ export class GamesService {
     @InjectRepository(GameAssignment) private readonly assignments: Repository<GameAssignment>,
     @InjectRepository(GameAttempt) private readonly attempts: Repository<GameAttempt>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
-    @InjectRepository(Student) private readonly students: Repository<Student>
+    @InjectRepository(Student) private readonly students: Repository<Student>,
+    @InjectRepository(WorkspaceGame) private readonly legacyGames: Repository<WorkspaceGame>
   ) {}
 
   // ------------------------------------------------------------------- bank
@@ -114,16 +115,46 @@ export class GamesService {
     if (type && G.typeInfo(type)) qb.andWhere('g.gameType = :gameType', { gameType: type });
 
     const rows = await qb.orderBy('g.updatedAt', 'DESC').take(300).getMany();
-    return rows.map((row) => this.gameView(row, userId));
+    const list = rows.map((row) => this.gameView(row, userId));
+    // A plain workspace list (no `scope`) also carries the legacy metadata-only
+    // records the offline client stores, so existing clients keep working. The
+    // scoped bank queries the server UI uses return real games only.
+    if (query?.scope === undefined && !search && !type && !status) {
+      const legacy = await this.legacyGames.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
+      legacy.forEach((row) => list.push(this.legacyGameView(row) as any));
+    }
+    return list;
   }
 
   async getGame(userId: string, id: string) {
+    const legacy = isUuid(id) ? await this.legacyGames.findOne({ where: { id } }) : null;
+    if (legacy) {
+      await this.access.requireMember(userId, legacy.workspaceId);
+      return this.legacyGameView(legacy);
+    }
     const game = await this.findAccessibleGame(userId, id);
     return this.gameView(game, userId, { content: true });
   }
 
   async createGame(userId: string, workspaceId: string, body: any) {
     await this.access.requireManager(userId, workspaceId);
+    // Legacy metadata-only payloads (no game type, no content) still create a
+    // workspace game record instead of a playable game.
+    if (body && !body.type && !body.gameType && !body.content) {
+      const title = text(body.title, 160);
+      if (!title) throw errors.validation('نام بازی الزامی است.');
+      const row = await this.legacyGames.save({
+        workspaceId,
+        title,
+        subject: text(body.subject, 60),
+        grade: text(body.grade, 20),
+        description: text(body.description, 1000),
+        status: 'metadata_only',
+        createdBy: userId
+      });
+      await this.audit.record({ workspaceId, actorUserId: userId, action: 'game.created', entity: 'game', entityId: row.id });
+      return this.legacyGameView(row);
+    }
     const result = G.validateGame(body || {});
     if (!result.ok) throw errors.validation(result.errors[0], { errors: result.errors });
     const game = result.game;
@@ -251,7 +282,15 @@ export class GamesService {
 
   async archiveGame(userId: string, id: string) {
     const row = await this.games.findOne({ where: { id } });
-    if (!row) throw errors.notFound('بازی پیدا نشد.');
+    if (!row) {
+      // Legacy metadata records are deleted, exactly as the old endpoint did.
+      const legacy = await this.legacyGames.findOne({ where: { id } });
+      if (!legacy) throw errors.notFound('بازی پیدا نشد.');
+      await this.access.requireManager(userId, legacy.workspaceId);
+      await this.legacyGames.delete({ id });
+      await this.audit.record({ workspaceId: legacy.workspaceId, actorUserId: userId, action: 'game.deleted', entity: 'game', entityId: id });
+      return { ok: true };
+    }
     this.assertOwner(userId, row);
     await this.games.update({ id }, { status: 'archived', visibility: 'private', updatedAt: new Date() });
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'game.archived', entity: 'game', entityId: id });
@@ -842,7 +881,11 @@ export class GamesService {
     for (const key of keys) {
       const stage = byId.get(key);
       if (!stage) throw errors.validation('یکی از مراحل بازی معتبر نیست.');
-      merged[key] = G.sanitizeAnswer(stage, (answers as Record<string, unknown>)[key]);
+      try {
+        merged[key] = G.sanitizeAnswer(stage, (answers as Record<string, unknown>)[key]);
+      } catch (error) {
+        throw errors.validation((error as Error)?.message || 'پاسخ ارسال‌شده معتبر نیست.');
+      }
     }
     await this.attempts.update({ id: attemptId }, { answers: merged, lastSeenAt: new Date(), updatedAt: new Date() });
     return { savedAt: new Date().toISOString(), answers: merged };
@@ -921,6 +964,20 @@ export class GamesService {
     };
     if (options.content) view.content = { stages };
     return view;
+  }
+
+  private legacyGameView(row: WorkspaceGame) {
+    return {
+      id: row.id,
+      workspaceId: row.workspaceId,
+      title: row.title,
+      subject: row.subject,
+      grade: row.grade,
+      description: row.description,
+      status: row.status,
+      legacy: true,
+      createdAt: iso(row.createdAt)
+    };
   }
 
   private assignmentView(row: GameAssignment, attempts: GameAttempt[], assignedCount?: number) {

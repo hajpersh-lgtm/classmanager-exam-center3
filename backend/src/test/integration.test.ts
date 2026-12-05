@@ -1689,7 +1689,7 @@ test('Xdars API — integration', async (t) => {
     );
     assert.equal(otherAssign.status, 201, JSON.stringify(otherAssign.body));
     assert.equal(otherAssign.body.workspaceId, otherWorkspaceId);
-    assert.equal(otherAssign.body.gameVersion, state.game.publishedVersion);
+    assert.equal(otherAssign.body.gameVersion, 2, 'the assignment freezes the published version');
 
     const crossClass = await api(
       ctx,
