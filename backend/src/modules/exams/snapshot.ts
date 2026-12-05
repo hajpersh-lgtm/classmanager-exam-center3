@@ -20,6 +20,7 @@ export interface SnapshotQuestion {
   caseSensitive?: boolean;
   shuffleRight?: boolean;
   mediaUrl?: string;
+  assets?: Array<{ path: string; mime: string; size?: number; dataUrl: string }>;
   subject?: string;
   difficulty?: string;
   tags?: string[];
@@ -39,7 +40,12 @@ export interface ExamSnapshot {
 }
 
 /** Builds the immutable published snapshot from the question bank. */
-export function buildSnapshot(exam: Exam, links: ExamQuestion[], bank: Question[]): ExamSnapshot {
+export function buildSnapshot(
+  exam: Exam,
+  links: ExamQuestion[],
+  bank: Question[],
+  workspaceGrading?: Record<string, unknown> | null
+): ExamSnapshot {
   const byId = new Map(bank.map((row) => [row.id, row]));
   const questions = links
     .slice()
@@ -63,7 +69,7 @@ export function buildSnapshot(exam: Exam, links: ExamQuestion[], bank: Question[
     type: exam.type,
     durationMinutes: Number(exam.durationMinutes) || 0,
     settings,
-    gradingSettings: (settings as any).grading || shared.schema.defaultGradingSettings(),
+    gradingSettings: (settings as any).grading || workspaceGrading || shared.schema.defaultGradingSettings(),
     totalScore: shared.util.roundTo(shared.util.sum(questions, (q: any) => Number(q.points) || 0), 2),
     publishedAt: new Date().toISOString(),
     questions
@@ -106,6 +112,7 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
         out.shuffleRight = q.shuffleRight === true;
       }
       if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+      if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
       return out;
     })
   };

@@ -3,10 +3,12 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { config } from './config';
 import { ENTITIES } from './database/entities';
 import { InitialSchema1700000000000 } from './database/migrations/1700000000000-InitialSchema';
+import { WorkspaceSettingsAndGames1700000000100 } from './database/migrations/1700000000100-WorkspaceSettingsAndGames';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module';
 import { QuestionsModule } from './modules/questions/questions.module';
+import { GamesModule } from './modules/games/games.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
 import { DataModule } from './modules/data/data.module';
@@ -18,7 +20,7 @@ import { HealthController } from './modules/health/health.controller';
       type: 'postgres',
       url: config.databaseUrl,
       entities: ENTITIES,
-      migrations: [InitialSchema1700000000000],
+      migrations: [InitialSchema1700000000000, WorkspaceSettingsAndGames1700000000100],
       synchronize: false,
       migrationsRun: false,
       logging: false
@@ -27,6 +29,7 @@ import { HealthController } from './modules/health/health.controller';
     AuthModule,
     WorkspacesModule,
     QuestionsModule,
+    GamesModule,
     ExamsModule,
     AttemptsModule,
     DataModule

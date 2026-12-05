@@ -56,6 +56,43 @@ export class ExamsController {
     return this.view(exam);
   }
 
+  /** Copies an exam as a new draft, keeping its questions, points and settings. */
+  @Post('exams/:id/duplicate')
+  async duplicate(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const exam = await this.exams.findOne({ where: { id } });
+    if (!exam) throw errors.notFound('آزمون پیدا نشد.');
+    const userId = actor(principal);
+    await this.access.requireManager(userId, exam.workspaceId);
+
+    const links = await this.links.find({ where: { examId: id }, order: { position: 'ASC' } });
+    const copy = await this.exams.save({
+      workspaceId: exam.workspaceId,
+      title: (exam.title + ' (کپی)').slice(0, 200),
+      description: exam.description,
+      durationMinutes: exam.durationMinutes,
+      type: exam.type,
+      settings: exam.settings,
+      status: 'draft',
+      createdBy: userId
+    });
+    if (links.length) {
+      await this.replaceQuestions(
+        exam.workspaceId,
+        copy.id,
+        links.map((link) => ({ questionId: link.questionId, points: Number(link.points) }))
+      );
+    }
+    await this.audit.record({
+      workspaceId: exam.workspaceId,
+      actorUserId: userId,
+      action: 'exam.duplicated',
+      entity: 'exam',
+      entityId: copy.id,
+      metadata: { sourceId: exam.id }
+    });
+    return this.view(copy);
+  }
+
   @Get('exams/:id')
   async get(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const exam = await this.exams.findOne({ where: { id } });
@@ -94,7 +131,7 @@ export class ExamsController {
     const exam = await this.exams.findOne({ where: { id } });
     if (!exam) throw errors.notFound('آزمون پیدا نشد.');
     const userId = actor(principal);
-    await this.access.requireManager(userId, exam.workspaceId);
+    const ctx = await this.access.requireManager(userId, exam.workspaceId);
 
     const links = await this.links.find({ where: { examId: id } });
     if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار نیست.');
@@ -105,7 +142,10 @@ export class ExamsController {
       if (attempts > 0) throw errors.conflict('این آزمون شرکت‌کننده دارد؛ نسخه منتشرشده تغییر نمی‌کند.');
     }
 
-    const snapshot = buildSnapshot(exam, links, bank);
+    // Auto-grading rules are a workspace setting in the offline app; an exam
+    // that carries its own rules keeps them, otherwise the workspace wins.
+    const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
+    const snapshot = buildSnapshot(exam, links, bank, workspaceGrading);
     await this.exams.update({ id }, { status: 'published', publishedSnapshot: snapshot as any, publishedAt: new Date(), updatedAt: new Date() });
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.published', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }), true);
@@ -179,7 +219,8 @@ export class ExamsController {
       releaseAnswers: settings.releaseAnswers !== false,
       releaseExplanation: settings.releaseExplanation !== false,
       showScoreBeforeRelease: settings.showScoreBeforeRelease === true,
-      grading: settings.grading && typeof settings.grading === 'object' ? settings.grading : shared.schema.defaultGradingSettings()
+      // null means «use the workspace auto-grading rules» at publish time.
+      grading: settings.grading && typeof settings.grading === 'object' ? settings.grading : null
     };
   }
 

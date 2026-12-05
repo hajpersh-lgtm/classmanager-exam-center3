@@ -49,6 +49,7 @@ export class AttemptsService {
       if (!exam || exam.status !== 'published') continue;
       const attempt = await this.attempts.findOne({ where: { assignmentId: row.id, studentId: student.id } });
       const submission = attempt ? await this.grading.findOne({ where: { attemptId: attempt.id } }) : null;
+      const released = attempt ? await this.results.findOne({ where: { attemptId: attempt.id } }) : null;
       out.push({
         assignmentId: row.id,
         examId: exam.id,
@@ -61,6 +62,8 @@ export class AttemptsService {
         attemptStatus: attempt?.status || null,
         expiresAt: attempt?.expiresAt || null,
         gradingStatus: submission?.status || null,
+        // The student may only see a score once the teacher released it.
+        released: !!released,
         canStart: !attempt && !(row.dueAt && row.dueAt.getTime() <= now.getTime()),
         canResume: !!attempt && attempt.status === 'in_progress'
       });

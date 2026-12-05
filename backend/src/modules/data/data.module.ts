@@ -9,7 +9,8 @@ import {
   GradingRecord,
   PublishedResult,
   Question,
-  Student
+  Student,
+  WorkspaceGame
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
@@ -26,7 +27,8 @@ import { DataController } from './data.controller';
       ExamAttempt,
       ExamAnswer,
       GradingRecord,
-      PublishedResult
+      PublishedResult,
+      WorkspaceGame
     ]),
     AuditModule,
     WorkspacesModule

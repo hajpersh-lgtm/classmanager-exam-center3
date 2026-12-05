@@ -383,6 +383,27 @@ test('mathematical formulas and multiple assets per question are preserved', asy
   assert.ok(draft.assets.every((asset) => asset.persisted));
 });
 
+test('an oversized image is reported, never silently dropped', async () => {
+  setup();
+  const bigPng = Buffer.concat([PNG, Buffer.alloc(220 * 1024, 0x20)]);
+  const result = await validate(buildPackage({
+    assets: [{ name: 'assets/q-001-diagram.png', data: bigPng }]
+  }));
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.assets.length, 1);
+  assert.equal(draft.assets[0].persisted, false);
+  assert.equal(draft.assets[0].dataUrl, null);
+  assert.ok(draft.warnings.some((w) => w.code === 'ASSET_NOT_PERSISTED'), 'the teacher sees an explicit warning');
+  assert.ok(result.assetBytes instanceof Map, 'raw bytes stay beside the report for a browser-side retry');
+  assert.equal(result.assetBytes.get('assets/q-001-diagram.png').length, bigPng.length);
+  assert.equal('bytes' in draft.assets[0], false, 'raw bytes never leak into a stored draft');
+
+  // Node has no canvas: the report is returned unchanged and nothing throws.
+  const after = await CM.CMQ.optimizeAssets(result);
+  assert.equal(after.questions[0].assets[0].persisted, false);
+});
+
 // --------------------------------------------------------- archive hardening
 test('path traversal inside the archive is rejected', async () => {
   setup();

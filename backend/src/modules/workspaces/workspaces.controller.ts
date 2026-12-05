@@ -20,9 +20,42 @@ import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from './access.service';
 import { hashSecret, pinValue } from '../auth/password';
+import { shared } from '../../shared/engine';
+import { randomUUID } from 'node:crypto';
+
+const GRADING_RULE_KEYS = ['whitespace', 'persian', 'caseInsensitive', 'digits', 'punctuation', 'diacritics'] as const;
+
+function cleanSubjects(input: unknown): Array<{ id: string; name: string }> {
+  const list = Array.isArray(input) ? input : [];
+  const out: Array<{ id: string; name: string }> = [];
+  for (const item of list) {
+    const raw = item && typeof item === 'object' ? (item as any).name : item;
+    const name = String(raw == null ? '' : raw).trim().slice(0, 60);
+    if (!name) continue;
+    if (out.some((subject) => subject.name === name)) continue;
+    const rawId = item && typeof item === 'object' ? String((item as any).id || '').trim() : '';
+    out.push({ id: rawId.slice(0, 64) || 'subj_' + randomUUID().slice(0, 8), name });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function cleanGrading(input: unknown, current: Record<string, unknown>): Record<string, boolean> {
+  const base = Object.assign({}, shared.schema.defaultGradingSettings(), current || {}) as Record<string, boolean>;
+  const patch = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  GRADING_RULE_KEYS.forEach((key) => {
+    if (typeof patch[key] === 'boolean') base[key] = patch[key] as boolean;
+  });
+  return base;
+}
 
 class WorkspaceDto {
-  @IsString() @Length(2, 160) name: string;
+  @IsOptional() @IsString() @Length(2, 160) name?: string;
+  @IsOptional() @IsString() schoolName?: string;
+  @IsOptional() @IsString() teacherName?: string;
+  @IsOptional() @IsString() academicYear?: string;
+  @IsOptional() subjects?: unknown;
+  @IsOptional() grading?: unknown;
 }
 
 class ClassDto {
@@ -78,12 +111,51 @@ export class WorkspacesController {
     return { ...ctx.workspace, role: ctx.role };
   }
 
+  /**
+   * Updates the workspace profile, subject list and auto-grading rules. Every
+   * field is optional so the settings screen can save one card at a time; the
+   * stored `settings` document is merged, never replaced wholesale.
+   */
   @Patch('workspaces/:id')
   async update(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: WorkspaceDto) {
     const userId = teacherOnly(principal);
-    await this.access.requireManager(userId, id);
-    await this.workspaces.update({ id }, { name: dto.name, updatedAt: new Date() });
-    return this.access.requireMember(userId, id).then((ctx) => ({ ...ctx.workspace, role: ctx.role }));
+    const ctx = await this.access.requireManager(userId, id);
+    const current = (ctx.workspace.settings || {}) as Record<string, any>;
+    const patch: any = { updatedAt: new Date() };
+
+    if (dto.name != null) {
+      const name = String(dto.name).trim();
+      if (name.length < 2) throw errors.validation('نام فضای کاری باید حداقل ۲ نویسه باشد.');
+      patch.name = name.slice(0, 160);
+    }
+
+    const settings: Record<string, any> = Object.assign({}, current);
+    if (dto.schoolName != null) settings.schoolName = String(dto.schoolName).trim().slice(0, 160);
+    if (dto.teacherName != null) settings.teacherName = String(dto.teacherName).trim().slice(0, 160);
+    if (dto.academicYear != null) settings.academicYear = String(dto.academicYear).trim().slice(0, 20);
+
+    if (dto.subjects != null) {
+      const previous: any[] = Array.isArray(current.subjects) ? current.subjects : [];
+      const next = cleanSubjects(dto.subjects);
+      const removed = previous.filter((subject) => subject && subject.name && !next.some((item) => item.name === subject.name));
+      for (const subject of removed) {
+        const used = await this.questions
+          .createQueryBuilder('q')
+          .where('q.workspace_id = :id', { id })
+          .andWhere("q.status = 'active'")
+          .andWhere("q.payload->>'subject' = :name", { name: subject.name })
+          .getCount();
+        if (used > 0) throw errors.conflict('درس «' + subject.name + '» در بانک سؤال استفاده شده و حذف آن مجاز نیست.');
+      }
+      settings.subjects = next;
+    }
+
+    if (dto.grading != null) settings.grading = cleanGrading(dto.grading, current.grading);
+    patch.settings = settings;
+
+    await this.workspaces.update({ id }, patch);
+    const updated = await this.access.requireMember(userId, id);
+    return { ...updated.workspace, role: updated.role };
   }
 
   @Get('workspaces/:id/overview')
@@ -107,7 +179,7 @@ export class WorkspacesController {
   async listMembers(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const userId = teacherOnly(principal);
     await this.access.requireMember(userId, id);
-    const rows = await this.memberships.find({ where: { workspaceId: id } });
+    const rows = await this.memberships.find({ where: { workspaceId: id, status: 'active' } });
     const users = rows.length ? await this.users.findByIds(rows.map((r) => r.userId)) : [];
     return rows.map((row) => {
       const user = users.find((u) => u.id === row.userId);
@@ -130,13 +202,13 @@ export class WorkspacesController {
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
     if (!user) throw errors.notFound('کاربری با این ایمیل ثبت نشده است. ابتدا حساب معلم بسازد.');
     const existing = await this.memberships.findOne({ where: { workspaceId: id, userId: user.id } });
-    if (existing) throw errors.conflict('این کاربر عضو فضای کاری است.');
-    const row = await this.memberships.save({
-      workspaceId: id,
-      userId: user.id,
-      role: ['owner', 'teacher', 'assistant'].includes(dto.role || '') ? dto.role! : 'teacher',
-      status: 'active'
-    });
+    if (existing && existing.status === 'active') throw errors.conflict('این کاربر عضو فضای کاری است.');
+    const role = ['owner', 'teacher', 'assistant'].includes(dto.role || '') ? dto.role! : 'teacher';
+    // A previously removed member is re-activated instead of blocked, so an
+    // accidental removal never locks that teacher out for good.
+    const row = existing
+      ? await this.memberships.save({ ...existing, role, status: 'active', updatedAt: new Date() })
+      : await this.memberships.save({ workspaceId: id, userId: user.id, role, status: 'active' });
     await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'membership.added', entity: 'user', entityId: user.id });
     return { id: row.id, userId: user.id, role: row.role, status: row.status, name: user.name, email: user.email };
   }
@@ -144,12 +216,16 @@ export class WorkspacesController {
   @Delete('workspaces/:id/members/:membershipId')
   async removeMember(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Param('membershipId') membershipId: string) {
     const userId = teacherOnly(principal);
-    const ctx = await this.access.requireManager(userId, id);
-    if (ctx.workspace.ownerUserId === userId && ctx.role !== 'owner') throw errors.forbidden();
+    await this.access.requireManager(userId, id);
     const row = await this.memberships.findOne({ where: { id: membershipId, workspaceId: id } });
     if (!row) throw errors.notFound();
     if (row.role === 'owner') throw errors.conflict('مالک فضای کاری قابل حذف نیست.');
-    await this.memberships.update({ id: membershipId }, { status: 'removed', updatedAt: new Date() });
+    if (row.status === 'active') {
+      // Access is re-checked against an active membership on every request, so
+      // the removed member loses access immediately without touching their data.
+      await this.memberships.update({ id: membershipId }, { status: 'removed', updatedAt: new Date() });
+      await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'membership.removed', entity: 'user', entityId: row.userId });
+    }
     return { ok: true };
   }
 
