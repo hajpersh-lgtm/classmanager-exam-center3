@@ -1,0 +1,284 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ApiError } from '../common/errors';
+import { Principal } from '../common/principal';
+import { AiGatewayService } from '../modules/ai/ai-gateway.service';
+import { aiErrors } from '../modules/ai/ai.errors';
+import {
+  AiProvider,
+  AiProviderError,
+  AiProviderRequest,
+  AiProviderResponse
+} from '../modules/ai/providers/ai-provider';
+import { AiProviderRegistry, createDefaultProviderRegistry } from '../modules/ai/providers/registry';
+import { MockAiProvider } from '../modules/ai/providers/mock.provider';
+
+const teacher: Principal = {
+  kind: 'user',
+  userId: '11111111-1111-1111-1111-111111111111',
+  sessionId: '22222222-2222-2222-2222-222222222222'
+};
+
+const SECRET = 'sk-test-ai-credential-sentinel';
+
+const ENV_KEYS = ['AI_PROVIDER', 'AI_MODEL', 'AI_API_KEY', 'AI_TIMEOUT_MS', 'AI_PROVIDER_SETTINGS', 'NODE_ENV'] as const;
+
+/** Runs a check with a temporary environment, restoring every key afterwards. */
+async function withEnv(values: Partial<Record<(typeof ENV_KEYS)[number], string>>, run: () => Promise<void>) {
+  const saved = new Map<string, string | undefined>();
+  for (const key of ENV_KEYS) saved.set(key, process.env[key]);
+  try {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+class StubProvider implements AiProvider {
+  readonly requiresApiKey = true;
+  calls = 0;
+
+  constructor(
+    readonly id: string,
+    private readonly run: (request: AiProviderRequest) => Promise<AiProviderResponse>
+  ) {}
+
+  async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
+    this.calls += 1;
+    return this.run(request);
+  }
+}
+
+function harness(providers: AiProvider[], options: { reserve?: () => Promise<any> } = {}) {
+  const recorded: any[] = [];
+  const quota = {
+    reserve: options.reserve || (async () => ({ period: '2026-12-05', limit: 10, used: 1, remaining: 9 })),
+    summary: async () => ({ period: '2026-12-05', limit: 10, used: 1, remaining: 9 }),
+    setLimit: async () => undefined,
+    limitFor: async () => 10,
+    used: async () => 0
+  };
+  const usage = {
+    record: async (event: any) => {
+      recorded.push(event);
+    },
+    listForUser: async () => []
+  };
+  const registry = new AiProviderRegistry(providers);
+  const gateway = new AiGatewayService(registry, quota as any, usage as any);
+  return { gateway, recorded, registry };
+}
+
+test('provider switching: the active adapter and model come from server configuration only', async () => {
+  const alpha = new StubProvider('alpha', async (request) => ({
+    text: `alpha:${request.model}:${request.prompt}`,
+    usage: { totalTokens: 3 }
+  }));
+  const beta = new StubProvider('beta', async (request) => ({ text: `beta:${request.model}` }));
+  const { gateway, recorded } = harness([alpha, beta]);
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    const first = await gateway.generate(teacher, { feature: 'test.switch', prompt: 'hello' });
+    assert.equal(first.provider, 'alpha');
+    assert.equal(first.model, 'model-a');
+    assert.equal(first.text, 'alpha:model-a:hello');
+
+    process.env.AI_PROVIDER = 'beta';
+    process.env.AI_MODEL = 'model-b';
+    const second = await gateway.generate(teacher, { feature: 'test.switch', prompt: 'hello' });
+    assert.equal(second.provider, 'beta');
+    assert.equal(second.model, 'model-b');
+    assert.equal(beta.calls, 1, 'the switched adapter receives the next request');
+    assert.equal(alpha.calls, 1, 'the previous adapter is not called again');
+  });
+
+  assert.deepEqual(
+    recorded.map((event) => event.status),
+    ['succeeded', 'succeeded']
+  );
+});
+
+test('unconfigured or unknown providers return AI_NOT_CONFIGURED without calling anything', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'never' }));
+  const { gateway, recorded } = harness([provider]);
+
+  await withEnv({ AI_PROVIDER: '', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.missing', prompt: 'hi' }),
+      (error: any) => error instanceof ApiError && error.code === 'AI_NOT_CONFIGURED'
+    );
+  });
+
+  await withEnv({ AI_PROVIDER: 'does-not-exist', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.missing', prompt: 'hi' }),
+      (error: any) => error instanceof ApiError && error.code === 'AI_NOT_CONFIGURED'
+    );
+  });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: '' }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.missing', prompt: 'hi' }),
+      (error: any) => error instanceof ApiError && error.code === 'AI_NOT_CONFIGURED'
+    );
+  });
+
+  assert.equal(provider.calls, 0, 'an unconfigured gateway never reaches a provider');
+  assert.equal(recorded.length, 0, 'nothing is charged when AI is not configured');
+});
+
+test('provider failures are normalized and never leak upstream detail', async () => {
+  const cases: Array<[string, string]> = [
+    ['AI_INVALID_CREDENTIALS', 'AI_INVALID_CREDENTIALS'],
+    ['AI_UNAVAILABLE', 'AI_UNAVAILABLE'],
+    ['AI_TIMEOUT', 'AI_TIMEOUT'],
+    ['AI_RATE_LIMITED', 'AI_RATE_LIMITED'],
+    ['AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_PROVIDER_QUOTA_EXHAUSTED'],
+    ['AI_INVALID_RESPONSE', 'AI_INVALID_RESPONSE']
+  ];
+
+  for (const [providerCode, expected] of cases) {
+    const provider = new StubProvider('alpha', async () => {
+      throw new AiProviderError(providerCode as any);
+    });
+    const { gateway } = harness([provider]);
+    await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+      await assert.rejects(
+        () => gateway.generate(teacher, { feature: 'test.errors', prompt: 'hi' }),
+        (error: any) => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(error.code, expected);
+          assert.equal(JSON.stringify(error).includes(SECRET), false);
+          return true;
+        }
+      );
+    });
+  }
+
+  // An unexpected adapter exception becomes a generic unavailable error whose
+  // message never repeats the upstream text.
+  const leaky = new StubProvider('alpha', async () => {
+    throw new Error('upstream failed with key sk-live-do-not-echo');
+  });
+  const { gateway, recorded } = harness([leaky]);
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.errors', prompt: 'hi' }),
+      (error: any) => {
+        assert.equal(error.code, 'AI_UNAVAILABLE');
+        assert.equal(error.message.includes('sk-live-do-not-echo'), false);
+        return true;
+      }
+    );
+  });
+  assert.equal(recorded.at(-1).status, 'failed');
+});
+
+test('structured JSON output is validated, never trusted blindly', async () => {
+  const valid = new StubProvider('alpha', async () => ({ text: '{"ok":true}', json: { ok: true } }));
+  const { gateway: goodGateway } = harness([valid]);
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    const result = await goodGateway.generate(teacher, { feature: 'test.json', prompt: 'hi', json: true });
+    assert.deepEqual(result.json, { ok: true });
+  });
+
+  const invalid = new StubProvider('alpha', async () => ({ text: 'this is not json' }));
+  const { gateway: badGateway } = harness([invalid]);
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => badGateway.generate(teacher, { feature: 'test.json', prompt: 'hi', json: true }),
+      (error: any) => error.code === 'AI_INVALID_RESPONSE'
+    );
+  });
+});
+
+test('credentials never appear in a gateway result or status description', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'answer' }));
+  const { gateway } = harness([provider]);
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    const result = await gateway.generate(teacher, { feature: 'test.secret', prompt: 'hi' });
+    assert.equal(JSON.stringify(result).includes(SECRET), false);
+    assert.equal(JSON.stringify(gateway.describe()).includes(SECRET), false);
+    assert.equal(provider.calls, 1);
+  });
+});
+
+test('teacher quota is checked before the provider call and rejections are recorded', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'never' }));
+  const { gateway, recorded } = harness([provider], {
+    reserve: async () => {
+      throw aiErrors.teacherQuotaExhausted({ period: '2026-12-05', limit: 1, used: 1, remaining: 0 });
+    }
+  });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.quota', prompt: 'hi' }),
+      (error: any) => error.code === 'AI_TEACHER_QUOTA_EXHAUSTED'
+    );
+  });
+
+  assert.equal(provider.calls, 0, 'the provider is never called once quota is exhausted');
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].status, 'rejected');
+  assert.equal(recorded[0].errorCode, 'AI_TEACHER_QUOTA_EXHAUSTED');
+});
+
+test('non-teacher principals cannot consume AI quota', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'never' }));
+  const { gateway } = harness([provider]);
+  const student: Principal = {
+    kind: 'student',
+    studentId: '33333333-3333-3333-3333-333333333333',
+    workspaceId: '44444444-4444-4444-4444-444444444444',
+    sessionId: '55555555-5555-5555-5555-555555555555'
+  };
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(student, { feature: 'test.auth', prompt: 'hi' }),
+      (error: any) => error.code === 'FORBIDDEN'
+    );
+  });
+  assert.equal(provider.calls, 0);
+});
+
+test('the mock adapter is test-only, clearly labelled and never a production fallback', async () => {
+  await withEnv({ NODE_ENV: 'production' }, async () => {
+    assert.equal(createDefaultProviderRegistry().resolve('mock'), null);
+  });
+
+  await withEnv({ NODE_ENV: 'test' }, async () => {
+    assert.ok(createDefaultProviderRegistry().resolve('mock') instanceof MockAiProvider);
+  });
+
+  const mock = new MockAiProvider();
+  const text = await mock.generate({
+    model: 'mock-model',
+    apiKey: '',
+    prompt: 'سلام',
+    json: false,
+    timeoutMs: 1000,
+    settings: {},
+    signal: new AbortController().signal
+  });
+  assert.match(text.text, /^\[mock-ai\]/, 'mock output is always labelled');
+  assert.ok(text.usage && Number(text.usage.totalTokens) > 0);
+
+  const structured = await mock.generate({
+    model: 'mock-model',
+    apiKey: '',
+    prompt: 'سلام',
+    json: true,
+    timeoutMs: 1000,
+    settings: {},
+    signal: new AbortController().signal
+  });
+  assert.equal((structured.json as any).mock, true);
+});

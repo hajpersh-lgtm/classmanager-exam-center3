@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
+import { aiPayloadGuard } from '../modules/ai/ai-payload';
 import { buildDataSource } from '../database/data-source';
 
 export const TEST_DB = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
@@ -37,6 +38,7 @@ export async function startApp(): Promise<TestContext> {
   // when the module loads, so a static import would keep the deployment database.
   const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
+  app.use('/api/v1/ai', aiPayloadGuard);
   app.use(
     express.raw({
       type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],

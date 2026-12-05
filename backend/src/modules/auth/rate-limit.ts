@@ -42,3 +42,6 @@ export const loginLimiter = new RateLimiter(10, 15 * 60 * 1000);
 
 /** The one-time super-admin bootstrap is a high-value target; keep it tight. */
 export const bootstrapLimiter = new RateLimiter(10, 15 * 60 * 1000);
+
+/** Per-teacher AI request burst guard, in addition to the daily quota. */
+export const aiLimiter = new RateLimiter(30, 60 * 1000);

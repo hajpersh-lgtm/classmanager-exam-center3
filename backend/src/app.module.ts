@@ -12,6 +12,7 @@ import { GamesModule } from './modules/games/games.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
 import { DataModule } from './modules/data/data.module';
+import { AiModule } from './modules/ai/ai.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { HealthController } from './modules/health/health.controller';
 
@@ -37,7 +38,8 @@ import { HealthController } from './modules/health/health.controller';
     GamesModule,
     ExamsModule,
     AttemptsModule,
-    DataModule
+    DataModule,
+    AiModule
   ],
   controllers: [HealthController]
 })

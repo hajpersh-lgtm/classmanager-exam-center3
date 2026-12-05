@@ -15,6 +15,16 @@ const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/supp
 const BOOTSTRAP_SECRET = 'integration-bootstrap-secret-2026-very-long';
 process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
 
+// AI gateway configuration for the suite. The mock adapter is registered only
+// because NODE_ENV is "test"; no external provider is contacted anywhere.
+const AI_TEST_KEY = 'sk-test-ai-credential-sentinel';
+process.env.NODE_ENV = 'test';
+process.env.AI_PROVIDER = 'mock';
+process.env.AI_MODEL = 'mock-model-1';
+process.env.AI_API_KEY = AI_TEST_KEY;
+process.env.AI_TIMEOUT_MS = '2000';
+process.env.AI_DAILY_REQUEST_LIMIT = '50';
+
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
  * Nothing here is mocked: every request goes through the HTTP API and the
@@ -2249,6 +2259,227 @@ test('Xdars API — integration', async (t) => {
       [state.html5Package.id]
     );
     assert.equal(files[0].n, state.html5Package.fileCount, 'package files are never touched');
+  });
+
+  // ---------------------------------------------------------------- AI gateway
+
+  await t.test('AI routes require an authenticated teacher', async () => {
+    const anon = await api(ctx, 'POST', '/ai/generate', { feature: 'test.auth', prompt: 'hi' });
+    assert.equal(anon.status, 401);
+    assert.equal((await api(ctx, 'GET', '/ai/status')).status, 401);
+
+    const student = await api(ctx, 'POST', '/ai/generate', { feature: 'test.auth', prompt: 'hi' }, state.studentToken);
+    assert.equal(student.status, 403);
+    assert.equal(student.body.error.code, 'FORBIDDEN');
+    assert.equal((await api(ctx, 'GET', '/ai/usage', undefined, state.studentToken)).status, 403);
+  });
+
+  await t.test('AI status reports the configured provider and only the caller quota', async () => {
+    const res = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.configured, true);
+    assert.equal(res.body.provider, 'mock');
+    assert.equal(res.body.model, 'mock-model-1');
+    assert.equal(res.body.quota.limit, 50);
+    assert.equal(res.body.quota.used, 0);
+    assert.equal(res.body.quota.remaining, 50);
+    assert.equal(JSON.stringify(res.body).includes(AI_TEST_KEY), false, 'no credential reaches the client');
+  });
+
+  await t.test('AI generation passes through the gateway and records teacher usage', async () => {
+    const res = await api(
+      ctx,
+      'POST',
+      '/ai/generate',
+      {
+        feature: 'test.generate',
+        prompt: 'سلام',
+        // Identity and quota are taken from the session; these must be ignored.
+        userId: state.sneaky.user.id,
+        teacherId: state.sneaky.user.id,
+        quota: 999999,
+        dailyLimit: 999999
+      },
+      state.teacher.accessToken
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.provider, 'mock');
+    assert.equal(res.body.model, 'mock-model-1');
+    assert.match(res.body.text, /^\[mock-ai\]/);
+    assert.ok(res.body.usage.totalTokens > 0);
+    assert.equal(res.body.quota.used, 1);
+    assert.equal(JSON.stringify(res.body).includes(AI_TEST_KEY), false);
+
+    const stored = await ctx.dataSource.query(
+      'SELECT user_id, feature, provider, model, status FROM ai_usage_events ORDER BY created_at DESC LIMIT 1'
+    );
+    assert.equal(stored[0].user_id, state.teacher.user.id, 'the session identity wins over the body');
+    assert.equal(stored[0].feature, 'test.generate');
+    assert.equal(stored[0].status, 'succeeded');
+
+    const usage = await api(ctx, 'GET', '/ai/usage', undefined, state.teacher.accessToken);
+    assert.equal(usage.status, 200);
+    assert.equal(usage.body.events.length, 1);
+    assert.equal(usage.body.events[0].status, 'succeeded');
+    assert.equal(JSON.stringify(usage.body).includes('سلام'), false, 'prompts are never stored or returned');
+  });
+
+  await t.test('AI usage is isolated per teacher', async () => {
+    const otherUsage = await api(ctx, 'GET', '/ai/usage', undefined, state.sneaky.accessToken);
+    assert.equal(otherUsage.status, 200);
+    assert.equal(otherUsage.body.events.length, 0);
+    assert.equal(otherUsage.body.quota.used, 0);
+
+    const generated = await api(
+      ctx,
+      'POST',
+      '/ai/generate',
+      { feature: 'test.other', prompt: 'hello' },
+      state.sneaky.accessToken
+    );
+    assert.equal(generated.status, 201);
+
+    const mine = await api(ctx, 'GET', '/ai/usage', undefined, state.teacher.accessToken);
+    assert.equal(mine.body.events.length, 1, 'another teacher cannot add to this ledger');
+    assert.equal(mine.body.quota.used, 1);
+  });
+
+  await t.test('AI supports structured JSON output', async () => {
+    const res = await api(
+      ctx,
+      'POST',
+      '/ai/generate',
+      { feature: 'test.json', prompt: 'x', json: true },
+      state.teacher.accessToken
+    );
+    assert.equal(res.status, 201);
+    assert.equal(res.body.json.mock, true);
+  });
+
+  await t.test('the AI provider is switched by server configuration, not by the client', async () => {
+    const previous = process.env.AI_PROVIDER;
+    process.env.AI_PROVIDER = 'not-a-configured-provider';
+    try {
+      const off = await api(
+        ctx,
+        'POST',
+        '/ai/generate',
+        { feature: 'test.switch', prompt: 'x' },
+        state.teacher.accessToken
+      );
+      assert.equal(off.status, 503);
+      assert.equal(off.body.error.code, 'AI_NOT_CONFIGURED');
+      assert.equal(JSON.stringify(off.body).includes(AI_TEST_KEY), false);
+      const status = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+      assert.equal(status.body.configured, false);
+    } finally {
+      process.env.AI_PROVIDER = previous;
+    }
+    const back = await api(ctx, 'POST', '/ai/generate', { feature: 'test.switch', prompt: 'x' }, state.teacher.accessToken);
+    assert.equal(back.status, 201);
+  });
+
+  await t.test('teacher quota is enforced before the provider is called', async () => {
+    const userId = state.teacher.user.id;
+    const before = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+    const used = before.body.quota.used;
+    await ctx.dataSource.query(
+      `INSERT INTO ai_teacher_limits (user_id, daily_limit) VALUES ($1, $2)
+       ON CONFLICT (user_id) DO UPDATE SET daily_limit = $2`,
+      [userId, used]
+    );
+    try {
+      const rejected = await api(
+        ctx,
+        'POST',
+        '/ai/generate',
+        { feature: 'test.quota', prompt: 'x' },
+        state.teacher.accessToken
+      );
+      assert.equal(rejected.status, 429);
+      assert.equal(rejected.body.error.code, 'AI_TEACHER_QUOTA_EXHAUSTED');
+
+      const usage = await api(ctx, 'GET', '/ai/usage', undefined, state.teacher.accessToken);
+      assert.equal(usage.body.events[0].status, 'rejected');
+      assert.equal(usage.body.events[0].errorCode, 'AI_TEACHER_QUOTA_EXHAUSTED');
+      assert.equal(usage.body.quota.used, used, 'a rejected request consumes no quota');
+    } finally {
+      await ctx.dataSource.query('DELETE FROM ai_teacher_limits WHERE user_id = $1', [userId]);
+    }
+  });
+
+  await t.test('concurrent requests cannot bypass the daily quota', async () => {
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'AI Concurrency',
+      email: uniqueEmail('ai-concurrent'),
+      password: 'Secret12345',
+      workspaceName: 'AI Concurrency Workspace'
+    });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    const token = registered.body.accessToken;
+    const userId = registered.body.user.id;
+    await ctx.dataSource.query('INSERT INTO ai_teacher_limits (user_id, daily_limit) VALUES ($1, 1)', [userId]);
+
+    const [first, second] = await Promise.all([
+      api(ctx, 'POST', '/ai/generate', { feature: 'test.concurrent', prompt: 'one' }, token),
+      api(ctx, 'POST', '/ai/generate', { feature: 'test.concurrent', prompt: 'two' }, token)
+    ]);
+    const statuses = [first.status, second.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 429], JSON.stringify([first.body, second.body]));
+
+    const counter = await ctx.dataSource.query('SELECT used FROM ai_usage_counters WHERE user_id = $1', [userId]);
+    assert.equal(counter[0].used, 1, 'only one concurrent request takes the last slot');
+  });
+
+  await t.test('a platform admin can override a teacher limit; teachers cannot', async () => {
+    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const forbidden = await api(ctx, 'PUT', path, { dailyLimit: 5 }, state.teacher.accessToken);
+    assert.equal(forbidden.status, 403);
+
+    const set = await api(ctx, 'PUT', path, { dailyLimit: 5 }, state.superToken);
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    assert.equal(set.body.dailyLimit, 5);
+    const status = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+    assert.equal(status.body.quota.limit, 5);
+
+    const cleared = await api(ctx, 'PUT', path, { dailyLimit: null }, state.superToken);
+    assert.equal(cleared.status, 200);
+    const restored = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+    assert.equal(restored.body.quota.limit, 50);
+  });
+
+  await t.test('oversized AI payloads are rejected before parsing', async () => {
+    const res = await api(
+      ctx,
+      'POST',
+      '/ai/generate',
+      { feature: 'test.payload', prompt: 'x'.repeat(70_000) },
+      state.teacher.accessToken
+    );
+    assert.equal(res.status, 413);
+    assert.equal(res.body.error.code, 'PAYLOAD_TOO_LARGE');
+  });
+
+  await t.test('AI requests are rate limited per teacher', async () => {
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'AI Burst',
+      email: uniqueEmail('ai-burst'),
+      password: 'Secret12345',
+      workspaceName: 'AI Burst Workspace'
+    });
+    assert.equal(registered.status, 201);
+    const token = registered.body.accessToken;
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < 31; i += 1) {
+      const res = await api(ctx, 'POST', '/ai/generate', { feature: 'test.burst', prompt: 'x' }, token);
+      const key = `${res.status}:${res.body?.error?.code || 'ok'}`;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    assert.equal(
+      Object.keys(counts).includes('429:RATE_LIMITED'),
+      true,
+      'the per-teacher burst limiter engages: ' + JSON.stringify(counts)
+    );
   });
 
   await t.test('health endpoint reports the database connection', async () => {

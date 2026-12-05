@@ -8,6 +8,7 @@ import { AppModule } from './app.module';
 import { corsOptions } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
 import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
+import { aiPayloadGuard } from './modules/ai/ai-payload';
 import { assertConfig, config } from './config';
 
 async function bootstrap() {
@@ -15,6 +16,8 @@ async function bootstrap() {
   // CMQ packages and backups carry inline images, so the JSON body is allowed
   // to exceed Express's 100 KB default.
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  // AI prompts are small; refuse an oversized body before any parser buffers it.
+  app.use('/api/v1/ai', aiPayloadGuard);
   // Uploaded HTML5 games arrive as the raw file, never multipart.
   app.use(
     express.raw({
