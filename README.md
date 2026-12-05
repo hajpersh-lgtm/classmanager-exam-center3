@@ -1,4 +1,4 @@
-# Xdars — v2.0.0
+# Xdars — v2.2.0
 
 **Xdars** (اکس‌درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
 examination platform for teachers and students:
@@ -18,7 +18,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/Xdars_v2.0.0.html` in a modern browser. Everything is
+Open `dist/Xdars_v2.2.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -32,8 +32,8 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 ### Run the production server (Docker)
 
 ```sh
-docker build -t xdars:2.0.0 .
-docker run --rm -p 3000:3000 --env-file .env.production xdars:2.0.0
+docker build -t xdars:2.2.0 .
+docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.0
 ```
 
 Run the one-shot migration before the first start and see
@@ -156,11 +156,14 @@ src/core/                   storage-independent domain layer
   auth.js                   replaceable auth boundary, PBKDF2 PIN hashing
   cmq.js                    CMQ package reader, validator, review states
   cmq-prompt.js             standardized, provider-independent extraction prompt
+  game-engine.js            shared gameplay engine (browser and server-side grading)
+  html5-package.js          HTML5 package validation (browser and API)
+  html5-prompt.js           copy-ready prompt for generating a compatible HTML5 game
   service.js                business rules, authorization, reports, backup orchestration
   import-service.js         CMQ import batches, approval, commit into the bank
 src/ui/                     DOM helpers, shell/router, teacher views (incl. teacher-import.js), student portal
 src/styles/app.css          design tokens and responsive RTL styling
-tests/                      Node test suite (96 tests)
+tests/                      Node test suite (201 tests)
 tools/dev-server.mjs        dependency-free static dev server
 build.mjs                   inlines CSS + modules into the standalone artifact
 src/styles/fonts/           bundled Vazirmatn variable font + OFL licence
@@ -187,14 +190,15 @@ See [docs/RESPONSIVE-DESIGN.md](docs/RESPONSIVE-DESIGN.md) and
 
 ## Known limitations
 
-This is a standalone browser application, not a production multi-user service. It does not
-provide real authentication, tenant isolation or server-side grading, and `localStorage`
-must not be treated as secure storage. Game execution/upload, PDF/Excel export and question
-import/export are not implemented and are labelled as unavailable rather than simulated.
-The complete list is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+The standalone browser build has no authentication, tenant isolation or server-side grading,
+and `localStorage` must not be treated as secure storage. Educational games and uploaded
+HTML5 packages run only in the server workspace; PDF/Excel export is not implemented and is
+labelled as unavailable rather than simulated. The complete list is in
+[docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
 
 ## Documentation
 
+- [HTML5 game packages](docs/HTML5-GAMES.md)
 - [Technical audit of v0.7.0](docs/AUDIT.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Security model](docs/SECURITY.md)

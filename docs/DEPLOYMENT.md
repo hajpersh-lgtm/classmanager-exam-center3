@@ -1,6 +1,6 @@
 # Production deployment
 
-Xdars 2.0.0 ships as one container that serves the frontend and the API
+Xdars 2.2.0 ships as one container that serves the frontend and the API
 from a **single origin**. nginx listens on port 3000, serves the static app and proxies
 `/api/` to the NestJS process on the internal port 4000. Because the browser only talks to
 one origin, the API's `HttpOnly` session cookies stay first-party.
@@ -13,7 +13,7 @@ browser ──> :3000 nginx ──┬── /            static frontend (index.
 ## Build the image
 
 ```sh
-docker build -t xdars:2.0.0 .
+docker build -t xdars:2.2.0 .
 ```
 
 The build stage runs `npm ci` and `npm run build` in `backend/`, so the image always contains
@@ -61,7 +61,7 @@ Migrations are **never** run automatically on application startup
 (`migrationsRun: false`). Apply them as a separate step before starting the app:
 
 ```sh
-docker run --rm --env-file .env.production xdars:2.0.0 \
+docker run --rm --env-file .env.production xdars:2.2.0 \
   node backend/dist/database/run-migrations.js
 ```
 
@@ -73,7 +73,7 @@ are recorded in the `migrations` table.
 ## Start the app
 
 ```sh
-docker run --rm -p 3000:3000 --env-file .env.production xdars:2.0.0
+docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.0
 ```
 
 Deployment platforms should:

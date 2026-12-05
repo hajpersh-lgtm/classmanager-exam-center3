@@ -3,6 +3,56 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## 2.2.0 (uploaded HTML5 games) — 2026-12-05
+
+### Added
+
+- **HTML5 game packages.** A teacher uploads a ZIP bundle or a single `.html` file; the
+  browser and the API validate it with the same module (extension **and** magic bytes, entry,
+  path and compression limits, static JavaScript syntax check) and store it in PostgreSQL
+  (`game_packages`, `game_package_files`) so backups keep games and results together.
+- **Sandboxed playback.** Students play in an iframe on an opaque origin (no session cookie,
+  `connect-src 'none'`), reading files through a short-lived capability token and reporting
+  through a versioned `postMessage` bridge. Result modes: `self_reported` (stored and labelled
+  as untrusted) and `none` (participation only).
+- **Teacher preview** with a 30-minute token and an **AI prompt generator** that produces a
+  compatible game (`src/core/html5-prompt.js`).
+- Docs: `docs/HTML5-GAMES.md`; `docs/KNOWN-LIMITATIONS.md` updated for 2.2.0.
+
+### Fixed
+
+- The student player threw `ReferenceError: G is not defined` when opening an uploaded game
+  («ادامه بازی» in «بازی‌های من»), leaving a blank screen; the shared engine is now bound in
+  the player, with a regression test.
+- Single-file HTML uploads stored `size_bytes` as `undefined`, which failed the insert; both
+  upload paths now carry the size, covered by an integration test.
+- Teacher game preview iframes 404'd because the preview attempt id was not a UUID; the
+  player now correlates attempts by UUID.
+
+## 2.1.0 (educational games) — 2026-12-05
+
+### Added
+
+- **Educational game ecosystem** for the server workspace: a game bank, a teacher builder,
+  publishing/assignment, student gameplay, server-side scoring and analytics, on three new
+  tables (`games`, `game_assignments`, `game_attempts`) and a shared engine
+  (`src/core/game-engine.js`) used by both the browser and the NestJS API.
+- Five game types: multiple-choice, true/false, matching pairs, word/answer and timed quiz.
+- Immutable published snapshots: an assignment never changes when its game is edited.
+  Student answers are stored on the server and graded from the frozen snapshot — the client
+  never sends a score. Duplicate submissions are rejected, and attempt limits and deadlines
+  are enforced server-side.
+- Teacher bank with search/filter/sort, draft/published/archived badges, preview, duplicate,
+  share and archive; assignment reports with participation/completion rates, averages, best
+  scores, per-stage performance, the not-participated list and CSV export.
+- Student portal: assigned games with instructions, attempt limits, resume-in-progress,
+  autosave with offline queueing, and a result screen with a per-stage breakdown.
+- **Exam question analytics:** the exam report aggregates per-question performance from
+  persisted grading records (`questions[]`, `mostMissed`, `mostCorrect`) and renders a
+  «تحلیل سؤال‌ها» card in the teacher's results view. Manually graded questions are excluded
+  from the accuracy ratio.
+- Legacy workspace game metadata endpoints are preserved for offline clients.
+
 ## 2.0.0 (Xdars brand identity) — 2026-12-05
 
 ### Changed
