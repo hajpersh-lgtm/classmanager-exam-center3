@@ -494,6 +494,19 @@
     ]);
   }
 
+  /** Bank list rows carry only the image count, so the images load on demand. */
+  async function openAssets(row) {
+    const detail = await client().get('/questions/' + row.id);
+    const m = D.modal({
+      title: 'تصاویر سؤال',
+      subtitle: snippet(row.text, 80),
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    const gallery = D.assetGallery(detail.assets, { alt: 'تصویر سؤال' });
+    D.append(m.body, [gallery || D.emptyState('این سؤال تصویری ندارد.', 'تصاویر همراه بسته CMQ ذخیره می‌شوند.')]);
+  }
+
   function openReport(row, onDone) {
     const reason = D.select(REPORT_REASONS, 'wrong_answer');
     const note = D.textarea({ rows: 3, placeholder: 'توضیح بیشتر (اختیاری)' });
@@ -936,11 +949,13 @@
           ),
           metaChips(row),
           row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
-          D.assetGallery(row.assets, { alt: 'تصویر سؤال' }),
           h(
             'div',
             { class: 'bank-actions' },
             D.button('ویرایش', { variant: 'ghost', small: true, icon: 'edit', onclick: () => openForm(row, () => show('personal')) }),
+            row.assetCount
+              ? D.button('تصاویر', { variant: 'ghost', small: true, icon: 'eye', onclick: () => ctx().withBusy(null, () => openAssets(row))() })
+              : null,
             D.button('افزودن به آزمون', { variant: 'ghost', small: true, icon: 'exam', onclick: () => ctx().withBusy(null, () => openAddToExam(row))() }),
             D.button('تکثیر', {
               variant: 'ghost',

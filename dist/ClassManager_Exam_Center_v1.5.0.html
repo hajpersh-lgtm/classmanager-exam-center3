@@ -8822,7 +8822,7 @@ input.runner-answer { min-height: 48px; }
     const gradeSelect = D.select([], '', { 'aria-label': 'پایه تحصیلی' });
     const subjectSelect = D.select([], '', { 'aria-label': 'درس' });
     const chapterSelect = D.select([], '', { 'aria-label': 'فصل' });
-    const topicInput = D.input({ placeholder: 'جست‌وجو یا افزودن مبحث…', list: uid + '-topics' });
+    const topicInput = D.input({ placeholder: 'جست‌وجو یا افزودن مبحث…', list: uid + '-topics', 'aria-label': 'مبحث' });
     topicInput.setAttribute('autocomplete', 'off');
     const topicList = h('datalist', { id: uid + '-topics' });
     const addTopicBtn = D.button('افزودن', { variant: 'ghost', small: true, icon: 'plus', title: 'افزودن مبحث جدید به فهرست' });
@@ -14224,6 +14224,19 @@ input.runner-answer { min-height: 48px; }
     ]);
   }
 
+  /** Bank list rows carry only the image count, so the images load on demand. */
+  async function openAssets(row) {
+    const detail = await client().get('/questions/' + row.id);
+    const m = D.modal({
+      title: 'تصاویر سؤال',
+      subtitle: snippet(row.text, 80),
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    const gallery = D.assetGallery(detail.assets, { alt: 'تصویر سؤال' });
+    D.append(m.body, [gallery || D.emptyState('این سؤال تصویری ندارد.', 'تصاویر همراه بسته CMQ ذخیره می‌شوند.')]);
+  }
+
   function openReport(row, onDone) {
     const reason = D.select(REPORT_REASONS, 'wrong_answer');
     const note = D.textarea({ rows: 3, placeholder: 'توضیح بیشتر (اختیاری)' });
@@ -14650,16 +14663,29 @@ input.runner-answer { min-height: 48px; }
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(typeLabel(row.type), 'violet'), publishBadge(row))),
+            h(
+              'div',
+              { class: 'bank-card-title' },
+              h('strong', { text: snippet(row.text, 150) }),
+              h(
+                'div',
+                { class: 'bank-meta' },
+                D.badge(typeLabel(row.type), 'violet'),
+                publishBadge(row),
+                row.assetCount ? D.badge(U.faNum(row.assetCount) + ' تصویر', 'gray') : null
+              )
+            ),
             pointsBadge(row)
           ),
           metaChips(row),
           row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
-          D.assetGallery(row.assets, { alt: 'تصویر سؤال' }),
           h(
             'div',
             { class: 'bank-actions' },
             D.button('ویرایش', { variant: 'ghost', small: true, icon: 'edit', onclick: () => openForm(row, () => show('personal')) }),
+            row.assetCount
+              ? D.button('تصاویر', { variant: 'ghost', small: true, icon: 'eye', onclick: () => ctx().withBusy(null, () => openAssets(row))() })
+              : null,
             D.button('افزودن به آزمون', { variant: 'ghost', small: true, icon: 'exam', onclick: () => ctx().withBusy(null, () => openAddToExam(row))() }),
             D.button('تکثیر', {
               variant: 'ghost',

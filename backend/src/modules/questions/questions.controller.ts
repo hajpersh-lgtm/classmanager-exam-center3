@@ -361,6 +361,18 @@ export class QuestionsController {
     });
   }
 
+  /**
+   * One bank question with its inline images. List rows stay light (count only),
+   * so this is the route the card uses when the teacher asks to see the images.
+   */
+  @Get('questions/:id')
+  async detail(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row || row.status !== 'active') throw errors.notFound('سؤال پیدا نشد.');
+    await this.access.requireMember(userId(principal), row.workspaceId);
+    return this.view(row, true);
+  }
+
   @Post('questions/:id/moderate')
   async moderate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
     const actor = await this.assertAdmin(principal);

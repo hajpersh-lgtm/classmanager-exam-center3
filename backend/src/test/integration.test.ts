@@ -668,13 +668,32 @@ test('ClassManager Exam Center API — integration', async (t) => {
           text: 'شکل زیر چه رنگی است؟',
           options: ['قرمز', 'آبی'],
           correct: 0,
-          assets: [{ path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl }]
+          assets: [
+            { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
+            { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
+          ]
         }
       ]
     }, state.teacher.accessToken);
     assert.equal(imported.status, 201);
     const question = imported.body.questions[0];
     assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
+
+    // A bank list row reports the image count and never carries the bytes, so
+    // the card can show "۱ تصویر" without downloading the inline data URL.
+    const listed = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?page=1&pageSize=20&q=${encodeURIComponent('شکل زیر چه رنگی')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    const listedRow = listed.body.items.find((row: any) => row.id === question.id);
+    assert.ok(listedRow, 'the imported question is on the first page');
+    assert.equal(listedRow.assetCount, 2, 'a list row reports how many images the question carries');
+    assert.equal(listedRow.assets, undefined, 'a list row never carries the inline images');
+    const detail = await api(ctx, 'GET', `/questions/${question.id}`, undefined, state.teacher.accessToken);
+    assert.equal(detail.body.assets.length, 2, 'the detail route still returns the images themselves');
 
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Image Exam',
@@ -988,11 +1007,15 @@ test('ClassManager Exam Center API — integration', async (t) => {
       'a normal teacher cannot change the global lists'
     );
 
+    // Topics are global and the test database survives between runs, so every run
+    // registers its own names: a fixed name would already exist on the next run
+    // and `created` would be false for reasons that have nothing to do with dedupe.
+    const run = Date.now().toString(36);
     const first = await api(
       ctx,
       'POST',
       '/taxonomy/topics',
-      { name: '  تفريق اعداد مرکب ', subject: 'رياضي' },
+      { name: `  تفريق اعداد مرکب ${run} `, subject: 'رياضي' },
       state.teacher.accessToken
     );
     assert.equal(first.status, 201, JSON.stringify(first.body));
@@ -1001,7 +1024,7 @@ test('ClassManager Exam Center API — integration', async (t) => {
       ctx,
       'POST',
       '/taxonomy/topics',
-      { name: 'تفریق اعداد مرکب', subject: 'ریاضی' },
+      { name: `تفریق اعداد مرکب ${run}`, subject: 'ریاضی' },
       state.teacher.accessToken
     );
     assert.equal(second.body.created, false, 'spacing and Arabic-letter variants reuse the topic');
@@ -1010,7 +1033,7 @@ test('ClassManager Exam Center API — integration', async (t) => {
       ctx,
       'POST',
       '/taxonomy/topics',
-      { name: 'تفریق اعداد اعشاری', subject: 'ریاضی' },
+      { name: `تفریق اعداد اعشاری ${run}`, subject: 'ریاضی' },
       state.teacher.accessToken
     );
     assert.equal(distinct.body.created, true, 'a genuinely different topic is never merged');
@@ -1042,6 +1065,7 @@ test('ClassManager Exam Center API — integration', async (t) => {
     // The legacy spellings were canonicalized against the catalog.
     assert.equal(created[0].grade, 'ششم');
     assert.equal(created[0].subject, 'ریاضی');
+    assert.equal(created[0].assetCount, 0, 'a question without images reports zero, never undefined');
 
     const page1 = await api(
       ctx,
