@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common
 import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { config } from '../../config';
+import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
@@ -99,8 +100,8 @@ export class AuthController {
   @UseGuards(SessionGuard)
   @Post('password')
   async changePassword(@CurrentPrincipal() principal: Principal, @Body() dto: ChangePasswordDto, @Req() req: any) {
-    if (principal.kind !== 'user') throw new Error('only teachers change passwords');
-    return this.auth.changePassword(principal.userId, dto.currentPassword, dto.newPassword, meta(req));
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب‌های کاربری معلم و مدیر کل است.');
+    return this.auth.changePassword(principal.userId, dto.currentPassword, dto.newPassword, meta(req), principal.sessionId);
   }
 
   @UseGuards(SessionGuard)

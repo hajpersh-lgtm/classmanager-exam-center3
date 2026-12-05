@@ -30,6 +30,11 @@ export const config = {
   accessTokenMinutes: Number(process.env.ACCESS_TOKEN_MINUTES || 30),
   refreshTokenDays: Number(process.env.REFRESH_TOKEN_DAYS || 30),
   trustProxy: process.env.TRUST_PROXY === '1',
+  // Read on access: the integration suite sets the secret after the module is
+  // loaded, and a deployment may rotate it without a code change.
+  get superAdminBootstrapSecret(): string {
+    return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '';
+  },
   version: '1.5.0',
   apiVersion: 'v1'
 };

@@ -7,6 +7,7 @@ import { WorkspaceSettingsAndGames1700000000100 } from './migrations/17000000001
 import { QuestionBank1700000000200 } from './migrations/1700000000200-QuestionBank';
 import { StudentAccounts1700000000300 } from './migrations/1700000000300-StudentAccounts';
 import { QuestionTaxonomy1700000000400 } from './migrations/1700000000400-QuestionTaxonomy';
+import { SuperAdmin1700000000500 } from './migrations/1700000000500-SuperAdmin';
 
 export function buildDataSource(url = config.databaseUrl): DataSource {
   return new DataSource({
@@ -18,7 +19,8 @@ export function buildDataSource(url = config.databaseUrl): DataSource {
       WorkspaceSettingsAndGames1700000000100,
       QuestionBank1700000000200,
       StudentAccounts1700000000300,
-      QuestionTaxonomy1700000000400
+      QuestionTaxonomy1700000000400,
+      SuperAdmin1700000000500
     ],
     synchronize: false,
     logging: false

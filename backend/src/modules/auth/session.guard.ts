@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { RefreshSession, Student, User } from '../../database/entities';
 import { sha256 } from './password';
 import { errors } from '../../common/errors';
+import { roleForUser } from '../admin/permissions';
 
 const ACCESS_COOKIE = 'cmec_at';
 const CSRF_COOKIE = 'cmec_csrf';
@@ -43,7 +44,13 @@ export class SessionGuard implements CanActivate {
     if (session.userId) {
       const user = await this.dataSource.getRepository(User).findOne({ where: { id: session.userId } });
       if (!user || user.status !== 'active') throw errors.unauthorized('حساب کاربری فعال نیست.');
-      req.principal = { kind: 'user', userId: user.id, sessionId: session.id };
+      req.principal = {
+        kind: 'user',
+        userId: user.id,
+        sessionId: session.id,
+        role: roleForUser(user),
+        isPlatformAdmin: user.isPlatformAdmin === true
+      };
     } else if (session.studentId) {
       const student = await this.dataSource.getRepository(Student).findOne({ where: { id: session.studentId } });
       if (!student || student.status !== 'active') throw errors.unauthorized('حساب دانش‌آموز فعال نیست.');
@@ -51,7 +58,8 @@ export class SessionGuard implements CanActivate {
         kind: 'student',
         studentId: student.id,
         workspaceId: student.workspaceId,
-        sessionId: session.id
+        sessionId: session.id,
+        role: 'student'
       };
     } else {
       throw errors.unauthorized();

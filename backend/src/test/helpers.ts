@@ -49,13 +49,15 @@ export async function api(
   method: string,
   path: string,
   body?: unknown,
-  token?: string
+  token?: string,
+  extraHeaders?: Record<string, string>
 ): Promise<ApiResult> {
   const res = await fetch(ctx.base + path, {
     method,
     headers: {
       'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {})
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(extraHeaders || {})
     },
     body: body === undefined ? undefined : JSON.stringify(body)
   });

@@ -3,6 +3,35 @@
 All notable changes to ClassManager Exam Center. Versions follow semantic versioning; the
 standalone release is delivered as **1.0.0** with the phase work below included and tested.
 
+## 1.5.2 (super admin foundation) — 2026-12-05
+
+### Added
+
+- **Platform `super_admin` role** (`users.is_platform_admin`), independent of workspace
+  membership, with a server-side permission catalog for the future central management
+  panel (`admin.overview.view`, user/teacher/student/workspace/content/report/settings
+  management).
+- **One-time, secret-protected bootstrap** (`POST /api/v1/admin/bootstrap`): disabled
+  without `SUPER_ADMIN_BOOTSTRAP_SECRET`, refuses once an admin exists, hashes the password
+  with the project's scrypt helper, forces a password change on first sign-in and never
+  returns or logs the password or secret.
+- **`GET /api/v1/admin/overview`** guarded by `SessionGuard` + `PermissionsGuard`, plus a
+  minimal read-only admin landing page with identity, granted permissions, platform counts
+  and the existing question-report queue.
+
+### Security
+
+- Admin routes resolve the role from the database on every request; forged roles in headers,
+  query strings or bodies are ignored. Existing moderation and taxonomy admin routes now use
+  the same `PlatformAdminService` check.
+- Changing a password keeps the session that performed the change and revokes every other
+  session; `must_change_password` is cleared atomically.
+
+### Database
+
+- Migration `1700000000500-SuperAdmin`: adds `users.must_change_password` and a partial
+  index for the platform-admin lookup. It creates no account.
+
 ## 1.5.1 (student accounts owned by the teacher) — 2026-12-05
 
 ### Fixed

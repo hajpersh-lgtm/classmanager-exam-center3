@@ -39,3 +39,6 @@ export class RateLimiter {
 }
 
 export const loginLimiter = new RateLimiter(10, 15 * 60 * 1000);
+
+/** The one-time super-admin bootstrap is a high-value target; keep it tight. */
+export const bootstrapLimiter = new RateLimiter(10, 15 * 60 * 1000);

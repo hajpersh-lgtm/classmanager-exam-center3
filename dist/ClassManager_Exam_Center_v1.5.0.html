@@ -987,6 +987,24 @@ input.runner-answer { min-height: 48px; }
   .pager { gap: 6px; }
 }
 
+/* ------------------------------------------------------------------ super admin
+   The controlled admin landing page: identity, permission list and the
+   existing question-report queue. Reuses the standard card/stat components. */
+.admin-identity { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.admin-identity .inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin-permissions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.admin-permissions li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-xs); background: #fbfcff; font-size: var(--text-sm); }
+.admin-permissions li svg { color: var(--green); flex-shrink: 0; }
+.admin-report-list { display: grid; gap: 10px; margin-top: 10px; }
+.admin-report { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; background: #fff; display: grid; gap: 8px; }
+.admin-report-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.admin-report-head strong { font-size: var(--text-sm); line-height: var(--line-base); word-break: break-word; }
+.admin-report .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 560px) {
+  .admin-identity { align-items: flex-start; }
+  .admin-permissions { grid-template-columns: 1fr; }
+}
+
 </style>
 </head>
 <body>
@@ -1347,6 +1365,85 @@ input.runner-answer { min-height: 48px; }
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.util;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== src/core/admin.js ==== */
+/*
+ * Client-side view of the platform role.
+ *
+ * This module only decides what the interface shows. It is NOT an access
+ * control: every admin operation is authorised again by the API from the
+ * stored account, so tampering with these values changes nothing server-side.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  const SUPER_ADMIN_ROLE = 'super_admin';
+  const TEACHER_ROLE = 'teacher';
+  const STUDENT_ROLE = 'student';
+
+  const PERMISSION_LABELS = {
+    'admin.overview.view': 'مشاهده نمای کلی سامانه',
+    'admin.users.view': 'مشاهده اطلاعات مدیریتی کاربران',
+    'admin.teachers.manage': 'مدیریت وضعیت حساب معلمان',
+    'admin.students.manage': 'مدیریت وضعیت حساب دانش‌آموزان',
+    'admin.workspaces.manage': 'مدیریت فضاهای کاری و مدارس',
+    'admin.content.manage': 'مدیریت محتوای اشتراکی',
+    'admin.reports.manage': 'رسیدگی به گزارش‌ها و تخلفات',
+    'admin.settings.manage': 'مدیریت تنظیمات عمومی سامانه'
+  };
+
+  function roleOf(session) {
+    if (!session) return null;
+    if (session.role) return session.role;
+    if (session.kind === 'student') return STUDENT_ROLE;
+    const user = session.user || {};
+    if (user.role) return user.role;
+    if (user.isPlatformAdmin === true) return SUPER_ADMIN_ROLE;
+    return session.kind === 'user' ? TEACHER_ROLE : null;
+  }
+
+  function isSuperAdmin(session) {
+    return roleOf(session) === SUPER_ADMIN_ROLE;
+  }
+
+  function permissions(session) {
+    return session && Array.isArray(session.permissions) ? session.permissions : [];
+  }
+
+  function can(session, permission) {
+    return permissions(session).indexOf(permission) !== -1;
+  }
+
+  function mustChangePassword(session) {
+    if (!session) return false;
+    if (session.mustChangePassword === true) return true;
+    return !!(session.user && session.user.mustChangePassword === true);
+  }
+
+  function roleLabel(role) {
+    if (role === SUPER_ADMIN_ROLE) return 'مدیر کل سامانه';
+    if (role === STUDENT_ROLE) return 'دانش‌آموز';
+    return 'معلم';
+  }
+
+  CM.admin = {
+    SUPER_ADMIN_ROLE,
+    TEACHER_ROLE,
+    STUDENT_ROLE,
+    PERMISSION_LABELS,
+    roleOf,
+    isSuperAdmin,
+    permissions,
+    can,
+    mustChangePassword,
+    roleLabel
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.admin;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -17908,6 +18005,253 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== src/ui/super-admin.js ==== */
+/*
+ * Server mode — super admin (platform owner).
+ *
+ * This is intentionally a small, read-only landing surface, not the central
+ * management panel. It proves the role and permissions the server grants,
+ * shows a few platform counts, and lets the owner review existing question
+ * reports. Every request is authorised again by the API.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function me() {
+    return state().session || {};
+  }
+
+  function shell() {
+    return ctx().shellHeader('مدیر کل سامانه', 'مدیریت مرکزی Xdars');
+  }
+
+  async function render() {
+    const host = ctx().app();
+    ctx().setView(host, [
+      shell(),
+      h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری وضعیت سامانه…' }))
+    ]);
+    const page = host.querySelector('.page');
+    try {
+      const overview = await client().get('/admin/overview');
+      renderOverview(page, overview);
+    } catch (error) {
+      ctx().setView(page, [
+        ctx().errorBox(error.message || 'بارگذاری وضعیت مدیر کل ممکن نشد.'),
+        h('div', { class: 'btn-row' }, D.button('بازگشت به ورود', { variant: 'secondary', onclick: () => ctx().logout() }))
+      ]);
+    }
+  }
+
+  function renderOverview(page, overview) {
+    const user = overview.user || me().user || {};
+    const stats = overview.stats || {};
+    const moderationHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری گزارش‌ها…' }));
+
+    ctx().setView(page, [
+      ctx().pageHead(
+        'وضعیت مدیر کل',
+        'حساب شما مالک سطح مدیریتی کل سامانه Xdars است. این صفحه فقط وضعیت را نشان می‌دهد؛ پنل کامل مدیریت مرکزی در مرحله بعد ساخته می‌شود.'
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'هویت و نقش' }), D.badge('مدیر کل سامانه', 'violet')),
+        h(
+          'div',
+          { class: 'admin-identity' },
+          h('div', null, h('strong', { text: user.name || 'مدیر کل' }), h('div', { class: 'muted small', text: user.email || '' })),
+          h('div', { class: 'inline' },
+            D.badge(user.status === 'active' ? 'حساب فعال' : user.status || '—', user.status === 'active' ? 'green' : 'red'),
+            D.badge('مستقل از فضای کاری', 'orange')
+          )
+        ),
+        h('p', { class: 'muted small', text: 'نقش مدیر کل از حساب ذخیره‌شده در سرور خوانده می‌شود و با عضویت در فضای کاری یا مقدارهای ارسالی مرورگر تغییر نمی‌کند.' })
+      ),
+      h('div', { class: 'stat-grid' },
+        D.statCard('معلمان', U.faNum(stats.teachers == null ? 0 : stats.teachers), 'حساب‌های معلم', 'users'),
+        D.statCard('دانش‌آموزان', U.faNum(stats.students == null ? 0 : stats.students), 'حساب‌های دانش‌آموز', 'student', 'green'),
+        D.statCard('فضاهای کاری', U.faNum(stats.workspaces == null ? 0 : stats.workspaces), 'مدارس و فضای معلمان', 'school', 'violet'),
+        D.statCard('سؤال اشتراکی', U.faNum(stats.sharedQuestions == null ? 0 : stats.sharedQuestions), 'منتشرشده در بانک مشترک', 'bank'),
+        D.statCard('گزارش باز', U.faNum(stats.pendingReports == null ? 0 : stats.pendingReports), 'در انتظار بازبینی', 'warning', 'orange')
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'مجوزهای مدیریتی' }), D.badge(U.faNum((overview.permissions || []).length) + ' مجوز', 'violet')),
+        h('p', { class: 'muted small', text: 'این مجوزها در سرور تعیین می‌شوند. مخفی‌کردن دکمه در مرورگر جای کنترل دسترسی را نمی‌گیرد.' }),
+        permissionList(overview)
+      ),
+      moderationHost
+    ]);
+
+    loadModeration(moderationHost);
+  }
+
+  function permissionList(overview) {
+    const labels = overview.permissionLabels || CM.admin.PERMISSION_LABELS;
+    const list = h('ul', { class: 'admin-permissions' });
+    (overview.permissions || []).forEach((permission) => {
+      list.appendChild(h('li', null, D.icon('check', 16), h('span', { text: labels[permission] || permission })));
+    });
+    return list;
+  }
+
+  async function loadModeration(host) {
+    try {
+      const reports = await client().get('/questions/reports');
+      if (!reports.length) {
+        ctx().setView(host, [
+          h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' }), D.badge('مدیر کل', 'violet')),
+          D.emptyState('گزارشی در انتظار بازبینی نیست.', 'گزارش‌های جدید معلمان اینجا نمایش داده می‌شوند.')
+        ]);
+        return;
+      }
+      const list = h('div', { class: 'admin-report-list' });
+      reports.forEach((report) => list.appendChild(reportCard(report, host)));
+      ctx().setView(host, [
+        h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' }), D.badge(U.faNum(reports.length) + ' گزارش', 'orange')),
+        list
+      ]);
+    } catch (error) {
+      ctx().setView(host, [
+        h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' })),
+        ctx().errorBox(error.message || 'بارگذاری گزارش‌ها ممکن نشد.')
+      ]);
+    }
+  }
+
+  function reportCard(report, host) {
+    const question = report.question || {};
+    const text = String(question.text || 'سؤال حذف‌شده');
+    return h(
+      'article',
+      { class: 'admin-report' },
+      h(
+        'div',
+        { class: 'admin-report-head' },
+        h('strong', { text: text.length > 160 ? text.slice(0, 159) + '…' : text }),
+        report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green')
+      ),
+      h('div', { class: 'chip-row' },
+        D.badge('دلیل: ' + (report.reason || '—'), 'orange'),
+        question.subject ? h('span', { class: 'chip', text: question.subject }) : null,
+        question.grade ? h('span', { class: 'chip', text: 'پایه ' + question.grade }) : null
+      ),
+      report.note ? h('p', { class: 'muted small', text: report.note }) : null,
+      h(
+        'div',
+        { class: 'btn-row' },
+        D.button('رد سؤال', {
+          variant: 'ghost',
+          small: true,
+          icon: 'x',
+          onclick: ctx().withBusy(null, async () => {
+            await client().post('/questions/' + report.questionId + '/moderate', {
+              action: 'reject',
+              note: report.note || 'ردشده پس از بازبینی'
+            });
+            D.toast('سؤال از بانک اشتراکی خارج شد.', 'success');
+            await loadModeration(host);
+          })
+        }),
+        D.button('بازگرداندن', {
+          variant: 'secondary',
+          small: true,
+          icon: 'check',
+          onclick: ctx().withBusy(null, async () => {
+            await client().post('/questions/' + report.questionId + '/moderate', { action: 'restore' });
+            D.toast('سؤال تأیید و منتشر شد.', 'success');
+            await loadModeration(host);
+          })
+        })
+      )
+    );
+  }
+
+  /** Forced first sign-in: replace the bootstrap password before using the role. */
+  function renderPasswordChange() {
+    const current = D.input({ type: 'password', autocomplete: 'current-password' });
+    const next = D.input({ type: 'password', autocomplete: 'new-password' });
+    const confirm = D.input({ type: 'password', autocomplete: 'new-password' });
+    const errorHost = h('div');
+    const button = D.button('ثبت گذرواژه جدید', { type: 'submit' });
+
+    const form = h(
+      'form',
+      {
+        class: 'form-grid',
+        onsubmit: async (event) => {
+          event.preventDefault();
+          errorHost.textContent = '';
+          if (!current.value || !next.value) {
+            errorHost.appendChild(ctx().errorBox('گذرواژه فعلی و گذرواژه جدید را وارد کنید.'));
+            return;
+          }
+          if (next.value !== confirm.value) {
+            errorHost.appendChild(ctx().errorBox('تکرار گذرواژه جدید مطابقت ندارد.'));
+            return;
+          }
+          D.setBusy(button, true);
+          try {
+            await client().post('/auth/password', { currentPassword: current.value, newPassword: next.value });
+            const fresh = await client().get('/auth/me');
+            D.toast('گذرواژه مدیر کل تغییر کرد.', 'success');
+            await ctx().enterSession(fresh);
+          } catch (error) {
+            errorHost.appendChild(ctx().errorBox(error.message || 'تغییر گذرواژه انجام نشد.'));
+          } finally {
+            D.setBusy(button, false);
+          }
+        }
+      },
+      ctx().infoBox('برای امنیت حساب، گذرواژه اولیه مدیر کل باید در نخستین ورود تغییر کند.'),
+      D.field('گذرواژه فعلی', D.passwordToggle(current)),
+      D.field('گذرواژه جدید', D.passwordToggle(next), 'حداقل ۱۲ نویسه'),
+      D.field('تکرار گذرواژه جدید', D.passwordToggle(confirm)),
+      errorHost,
+      h('div', { class: 'btn-row' }, button, D.button('خروج', { variant: 'ghost', onclick: () => ctx().logout() }))
+    );
+
+    ctx().setView(
+      ctx().app(),
+      h(
+        'div',
+        { class: 'auth-screen' },
+        h(
+          'div',
+          { class: 'card auth-card' },
+          h('div', { class: 'card-head' },
+            h('h1', { text: 'تعیین گذرواژه مدیر کل' }),
+            h('p', { class: 'muted', text: 'حساب شما با گذرواژه اولیه ساخته شده است؛ پیش از ورود به مدیریت، آن را تغییر دهید.' })
+          ),
+          form
+        )
+      )
+    );
+  }
+
+  CM.superAdmin = { render: render, renderPasswordChange: renderPasswordChange };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== src/ui/server.js ==== */
 /*
  * Server mode: real authentication and server-backed exam workflows.
@@ -18294,11 +18638,21 @@ input.runner-answer { min-height: 48px; }
 
   async function enterSession(me) {
     state.session = me;
-    state.lastKind = me && me.kind === 'student' ? 'student' : 'teacher';
+    const isAdmin = !!(CM.admin && CM.admin.isSuperAdmin(me));
+    state.lastKind = me && me.kind === 'student' ? 'student' : isAdmin ? 'admin' : 'teacher';
     if (me && me.csrfToken && state.client.setCsrf) state.client.setCsrf(me.csrfToken);
     if (me.kind === 'student') {
       state.mode = 'student';
       return renderStudent();
+    }
+    // A super admin owns the whole installation and does not need a workspace.
+    // The role comes from the server; a browser flag can never reach this path.
+    if (isAdmin) {
+      state.mode = 'admin';
+      state.workspace = null;
+      state.workspaceId = null;
+      if (CM.admin.mustChangePassword(me)) return CM.superAdmin.renderPasswordChange();
+      return CM.superAdmin.render();
     }
     state.mode = 'teacher';
     const workspaces = await state.client.get('/workspaces');
@@ -18567,7 +18921,8 @@ input.runner-answer { min-height: 48px; }
     shellHeader: shellHeader,
     pageHead: pageHead,
     logout: logout,
-    renderTeacher: renderTeacher
+    renderTeacher: renderTeacher,
+    enterSession: enterSession
   };
   CM.server = { start: start, state: state };
 })(typeof window !== 'undefined' ? window : globalThis);

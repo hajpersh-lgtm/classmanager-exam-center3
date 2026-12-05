@@ -1,0 +1,133 @@
+# Super Admin (مدیر کل سامانه)
+
+This document describes the platform-owner role added in version 1.5.0 and the
+secure one-time process that creates the first account. It is the operational
+reference for deployments and for the future central management panel.
+
+## 1. Roles
+
+| Role | Stored where | Scope | How it is created |
+| --- | --- | --- | --- |
+| `super_admin` | `users.is_platform_admin = true` | Whole Xdars installation; **independent of workspace membership** | Only the secret-protected bootstrap endpoint |
+| `teacher` | `users` + `workspace_memberships` | Own workspace only | Public teacher registration |
+| `student` | `students` + `student_credentials` | Own account, assigned exams and own results | Teacher-created account |
+
+The role is resolved from the database on every request (`SessionGuard` and
+`PermissionsGuard`). A role, header or body value sent by the browser is never
+used as a source of authority. Public registration always stores
+`is_platform_admin = false`; there is no API that lets a user change their own
+role.
+
+## 2. Permission catalog
+
+Permissions are defined in `backend/src/modules/admin/permissions.ts`:
+
+| Permission | Intended future capability |
+| --- | --- |
+| `admin.overview.view` | Central overview / platform status |
+| `admin.users.view` | Read platform-wide user information |
+| `admin.teachers.manage` | Suspend / reactivate teacher accounts |
+| `admin.students.manage` | Suspend / reactivate student accounts |
+| `admin.workspaces.manage` | Manage workspaces and schools |
+| `admin.content.manage` | Publish / reject / restore shared content |
+| `admin.reports.manage` | Review question reports and moderation queues |
+| `admin.settings.manage` | Manage global taxonomy and platform settings |
+
+`super_admin` currently holds all of them; teachers and students hold none.
+`GET /api/v1/auth/me` returns `role`, `permissions` and `mustChangePassword` for
+the signed-in account, so a future panel can render only what the server grants.
+Adding a new admin route means adding a permission constant and applying
+`@RequirePermissions(...)` (or `PlatformAdminService.requirePermission`) — the
+authentication system does not need to change.
+
+## 3. Creating the first super admin
+
+The bootstrap endpoint is:
+
+```
+POST /api/v1/admin/bootstrap
+X-Super-Admin-Bootstrap-Secret: <the configured secret>
+Content-Type: application/json
+
+{ "name": "مدیر کل", "email": "admin@example.com", "password": "<at least 12 characters>" }
+```
+
+Security properties:
+
+- The endpoint is **disabled** unless `SUPER_ADMIN_BOOTSTRAP_SECRET` is set to a
+  value of at least 16 characters on the server.
+- The secret is compared in constant time and is never returned, logged or
+  written to the repository.
+- The password is hashed with the project's scrypt helper; the clear value is
+  never stored, returned or logged.
+- The first successful call creates exactly one platform admin. Any later call
+  returns `409`, even with the correct secret, so the process cannot mint a
+  second initial account.
+- A PostgreSQL advisory lock closes the race between two concurrent calls.
+- The account is created with `must_change_password = true`; the UI forces a
+  password change on first sign-in. Until that change is done, the server
+  refuses **every** admin operation (see §4), so the rule does not depend on the
+  browser. The current session is kept and every other session for that account
+  is revoked.
+- `POST /api/v1/auth/password` enforces a **12-character minimum for the
+  platform administrator**, for the first change and for every later one. The
+  server rejects a shorter value regardless of what the screen allows; ordinary
+  teacher and student accounts keep their existing 8-character policy.
+- No workspace or membership is created.
+- The action is written to `audit_events` as `admin.bootstrap.created` without
+  the password or the secret.
+- If the email already belongs to a user (for example a teacher), bootstrap
+  refuses instead of promoting or overwriting that account.
+- Migrations never create an admin account; running migrations alone is safe.
+
+### Configuration
+
+1. Generate a long random value, for example:
+   `openssl rand -base64 48`
+2. Store it in the deployment's secret store as `SUPER_ADMIN_BOOTSTRAP_SECRET`.
+   Do not put it in `.env.production`, the repository, the frontend or an HTML
+   file.
+3. Restart the API so the value is present in the process environment.
+4. Call the endpoint once with the chosen email and password.
+5. After success, **remove or rotate** the secret and restart the API. The
+   endpoint is then disabled; the existing account is unaffected.
+
+On Base44 the value belongs in the app's encrypted secret store (Secrets page),
+which is delivered to the container through `/run/base44/app.env`.
+
+### First sign-in
+
+The super admin signs in through the normal teacher sign-in form with the email
+and initial password. The server returns `role: "super_admin"`; the UI opens the
+forced password-change screen, then the read-only admin landing page. The admin
+does not need a workspace.
+
+## 4. Server-side enforcement
+
+- `POST /api/v1/admin/bootstrap` — public, secret-gated, one-time.
+- `GET /api/v1/admin/overview` — `SessionGuard` + `PermissionsGuard`
+  (`admin.overview.view`).
+- `GET /api/v1/questions/reports` — `admin.reports.manage`.
+- `POST /api/v1/questions/:id/moderate` — `admin.content.manage`.
+- Global taxonomy writes (`/taxonomy/grades|subjects|chapters`) —
+  `admin.settings.manage`.
+
+Teachers and students receive `403` on every admin route. Anonymous requests
+receive `401`. Hiding a button in the browser is never treated as access
+control.
+
+While `users.must_change_password = true`, every admin operation above returns
+`403` with `error.code = "PASSWORD_CHANGE_REQUIRED"`. The check lives in both
+`PermissionsGuard` and `PlatformAdminService.requireSuperAdmin`, so a route
+cannot be reached by an API client that skips the forced-change screen;
+`POST /api/v1/auth/password` stays available so the account can complete the
+change. Only the session that performed the change survives it — every other
+session of the account (access and refresh token) is revoked.
+
+## 5. UI scope
+
+This milestone deliberately ships a **small, read-only landing page** (identity,
+granted permissions, platform counts, and the existing question-report queue).
+The full central management panel is intentionally not built yet. The role,
+permission catalog and server guards are the foundation it will use after the
+ClassManager integration.

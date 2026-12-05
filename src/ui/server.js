@@ -383,11 +383,21 @@
 
   async function enterSession(me) {
     state.session = me;
-    state.lastKind = me && me.kind === 'student' ? 'student' : 'teacher';
+    const isAdmin = !!(CM.admin && CM.admin.isSuperAdmin(me));
+    state.lastKind = me && me.kind === 'student' ? 'student' : isAdmin ? 'admin' : 'teacher';
     if (me && me.csrfToken && state.client.setCsrf) state.client.setCsrf(me.csrfToken);
     if (me.kind === 'student') {
       state.mode = 'student';
       return renderStudent();
+    }
+    // A super admin owns the whole installation and does not need a workspace.
+    // The role comes from the server; a browser flag can never reach this path.
+    if (isAdmin) {
+      state.mode = 'admin';
+      state.workspace = null;
+      state.workspaceId = null;
+      if (CM.admin.mustChangePassword(me)) return CM.superAdmin.renderPasswordChange();
+      return CM.superAdmin.render();
     }
     state.mode = 'teacher';
     const workspaces = await state.client.get('/workspaces');
@@ -656,7 +666,8 @@
     shellHeader: shellHeader,
     pageHead: pageHead,
     logout: logout,
-    renderTeacher: renderTeacher
+    renderTeacher: renderTeacher,
+    enterSession: enterSession
   };
   CM.server = { start: start, state: state };
 })(typeof window !== 'undefined' ? window : globalThis);
