@@ -767,6 +767,11 @@
         .map((pair) => ({ id: pair.id, text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
+    // The server snapshot carries both image shapes to the student; the offline
+    // projection keeps the same contract so the offline preview and runner show
+    // the question image too.
+    if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+    if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
     return out;
   }
 

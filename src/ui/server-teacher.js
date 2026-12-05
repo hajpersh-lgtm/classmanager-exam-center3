@@ -1382,6 +1382,18 @@
         (preview.exam.questions || []).map((question, index) => {
           const key = keys.get(question.id) || {};
           const options = question.options && question.options.length ? ' — گزینه‌ها: ' + question.options.join(' / ') : '';
+          // The snapshot keeps both the external image URL and the inline CMQ
+          // images; the preview must show exactly what the student receives.
+          const media = question.mediaUrl
+            ? h('img', {
+                src: question.mediaUrl,
+                alt: 'تصویر سؤال ' + U.faNum(index + 1),
+                referrerpolicy: 'no-referrer',
+                loading: 'lazy',
+                style: { maxWidth: '100%', borderRadius: '10px', marginTop: '8px' }
+              })
+            : null;
+          const gallery = D.assetGallery(question.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
           return h(
             'div',
             { class: 'list-item' },
@@ -1390,6 +1402,8 @@
               { class: 'grow' },
               h('b', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + typeLabel(question.type) + ' (' + U.faNum(question.points) + ' نمره)' }),
               h('div', { text: question.text }),
+              media,
+              gallery,
               h('small', { class: 'muted', text: 'کلید: ' + answerKeyText(key) + options })
             )
           );

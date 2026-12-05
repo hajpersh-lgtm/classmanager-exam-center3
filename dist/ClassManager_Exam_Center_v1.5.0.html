@@ -6455,6 +6455,11 @@ input.runner-answer { min-height: 48px; }
         .map((pair) => ({ id: pair.id, text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
+    // The server snapshot carries both image shapes to the student; the offline
+    // projection keeps the same contract so the offline preview and runner show
+    // the question image too.
+    if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+    if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
     return out;
   }
 
@@ -17102,6 +17107,18 @@ input.runner-answer { min-height: 48px; }
         (preview.exam.questions || []).map((question, index) => {
           const key = keys.get(question.id) || {};
           const options = question.options && question.options.length ? ' — گزینه‌ها: ' + question.options.join(' / ') : '';
+          // The snapshot keeps both the external image URL and the inline CMQ
+          // images; the preview must show exactly what the student receives.
+          const media = question.mediaUrl
+            ? h('img', {
+                src: question.mediaUrl,
+                alt: 'تصویر سؤال ' + U.faNum(index + 1),
+                referrerpolicy: 'no-referrer',
+                loading: 'lazy',
+                style: { maxWidth: '100%', borderRadius: '10px', marginTop: '8px' }
+              })
+            : null;
+          const gallery = D.assetGallery(question.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
           return h(
             'div',
             { class: 'list-item' },
@@ -17110,6 +17127,8 @@ input.runner-answer { min-height: 48px; }
               { class: 'grow' },
               h('b', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + typeLabel(question.type) + ' (' + U.faNum(question.points) + ' نمره)' }),
               h('div', { text: question.text }),
+              media,
+              gallery,
               h('small', { class: 'muted', text: 'کلید: ' + answerKeyText(key) + options })
             )
           );

@@ -709,6 +709,13 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(start.status, 201, JSON.stringify(start.body));
     assert.equal(start.body.attempt.exam.questions[0].assets[0].dataUrl, dataUrl, 'the student snapshot carries the image');
 
+    // The teacher's preview reads the same published snapshot; it must hand the
+    // images to the builder preview instead of a text-only projection.
+    const preview = await api(ctx, 'GET', `/exams/${exam.body.id}/preview`, undefined, state.teacher.accessToken);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.exam.questions[0].assets[0].dataUrl, dataUrl, 'the preview carries the question image');
+    assert.equal(preview.body.keys[0].assets.length, 2, 'the preview answer key keeps every image');
+
     // A genuine PNG (valid signature) padded past the per-image budget: it is
     // not stored, but the response says so instead of dropping it silently.
     const padded = Buffer.concat([png, Buffer.alloc(300 * 1024, 0x20)]);
