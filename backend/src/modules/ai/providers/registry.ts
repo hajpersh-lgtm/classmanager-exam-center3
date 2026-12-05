@@ -1,4 +1,5 @@
 import { AiProvider } from './ai-provider';
+import { GeminiProvider } from './gemini.provider';
 import { MockAiProvider } from './mock.provider';
 
 /**
@@ -28,13 +29,13 @@ export class AiProviderRegistry {
 }
 
 /**
- * The production registry intentionally contains no external adapter yet: a
- * provider is only added after it has been verified for the deployment target.
- * The mock adapter is registered exclusively for the automated test suite, so
- * it can never answer a real request or act as a fallback.
+ * Production adapters are registered here; which one answers a request is
+ * decided solely by the server-side `AI_PROVIDER` setting. The mock adapter is
+ * registered exclusively for the automated test suite, so it can never answer
+ * a real request or act as a fallback.
  */
 export function createDefaultProviderRegistry(): AiProviderRegistry {
-  const registry = new AiProviderRegistry();
+  const registry = new AiProviderRegistry([new GeminiProvider()]);
   if (process.env.NODE_ENV === 'test') registry.register(new MockAiProvider());
   return registry;
 }

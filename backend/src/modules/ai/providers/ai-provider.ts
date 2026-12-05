@@ -10,6 +10,11 @@ export interface AiProviderUsage {
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;
+  /** Monetary cost, either reported by the provider or estimated from pricing. */
+  cost?: number;
+  currency?: string;
+  /** True when `cost` was estimated locally, not reported by the provider. */
+  costEstimated?: boolean;
 }
 
 export interface AiProviderRequest {
