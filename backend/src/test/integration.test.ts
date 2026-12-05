@@ -1564,6 +1564,16 @@ test('Xdars API — integration', async (t) => {
     assert.equal(removed.status, 200);
   });
 
+  await t.test('malformed ids are rejected as not found instead of a server error', async () => {
+    const exam = await api(ctx, 'GET', '/exams/not-a-uuid', undefined, state.teacher.accessToken);
+    assert.equal(exam.status, 404);
+    assert.equal(exam.body.error.code, 'NOT_FOUND');
+
+    const question = await api(ctx, 'PATCH', '/questions/not-a-uuid', { text: 'x' }, state.teacher.accessToken);
+    assert.equal(question.status, 404);
+    assert.equal(question.body.error.code, 'NOT_FOUND');
+  });
+
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');
