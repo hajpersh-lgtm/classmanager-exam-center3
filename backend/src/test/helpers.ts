@@ -1,4 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import http from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import express from 'express';
@@ -6,6 +7,7 @@ import { DataSource } from 'typeorm';
 import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
+import { aiPayloadGuard } from '../modules/ai/ai-payload';
 import { buildDataSource } from '../database/data-source';
 
 export const TEST_DB = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
@@ -37,6 +39,7 @@ export async function startApp(): Promise<TestContext> {
   // when the module loads, so a static import would keep the deployment database.
   const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
+  app.use('/api/v1/ai', aiPayloadGuard);
   app.use(
     express.raw({
       type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
@@ -118,6 +121,69 @@ export async function apiRaw(
     parsed = text;
   }
   return { status: res.status, body: parsed };
+}
+
+/**
+ * Streams a body without a Content-Length header (Node then frames it as
+ * `Transfer-Encoding: chunked`), so a limit that only trusts the header can be
+ * tested on the wire. The body is written in 16 KB chunks, like a real client.
+ */
+export async function apiChunked(
+  ctx: TestContext,
+  method: string,
+  path: string,
+  body: string,
+  token?: string,
+  extraHeaders?: Record<string, string>
+): Promise<ApiResult> {
+  const target = new URL(ctx.base + path);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname + target.search,
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(extraHeaders || {})
+        }
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          let parsed: any = null;
+          try {
+            parsed = text ? JSON.parse(text) : null;
+          } catch {
+            parsed = text;
+          }
+          resolve({ status: res.statusCode || 0, body: parsed });
+        });
+      }
+    );
+    req.on('error', (error: any) => {
+      if (settled) return;
+      // A 413 can reset the socket while the body is still being written; the
+      // status is then reported as 0 instead of hanging the suite.
+      if (error?.code === 'EPIPE' || error?.code === 'ECONNRESET') {
+        settled = true;
+        resolve({ status: 0, body: error.code });
+        return;
+      }
+      settled = true;
+      reject(error);
+    });
+    const size = 16 * 1024;
+    for (let i = 0; i < body.length; i += size) req.write(body.slice(i, i + size));
+    req.end();
+  });
 }
 
 export function uniqueEmail(prefix = 'teacher') {

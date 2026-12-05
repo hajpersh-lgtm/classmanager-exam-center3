@@ -489,8 +489,60 @@ export class GameContentToken {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+// ----------------------------------------------------------------- AI usage
+//
+// Provider-independent usage accounting for the central AI gateway. Records
+// never contain prompts, provider responses or credentials: only identity,
+// routing metadata, outcome and optional token counts, so they stay safe for
+// reporting and quota adjustments.
+
+@Entity('ai_usage_events')
+export class AiUsageEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  @Column({ type: 'varchar', length: 60 }) feature: string;
+  @Column({ type: 'varchar', length: 60 }) provider: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) model: string;
+  /** succeeded | failed | rejected */
+  @Column({ type: 'varchar', length: 20 }) status: string;
+  @Column({ name: 'error_code', type: 'varchar', length: 60, nullable: true }) errorCode: string | null;
+  @Column({ name: 'prompt_tokens', type: 'int', nullable: true }) promptTokens: number | null;
+  @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
+  @Column({ name: 'total_tokens', type: 'int', nullable: true }) totalTokens: number | null;
+  @Column({ name: 'latency_ms', type: 'int', default: 0 }) latencyMs: number;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  /** Set once when the reserved request was refunded; the refund idempotency gate. */
+  @Column({ name: 'refunded_at', type: 'timestamptz', nullable: true }) refundedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/**
+ * Atomic per-teacher request counter, one row per teacher per UTC day. Quota is
+ * reserved with a single conditional upsert so concurrent requests cannot both
+ * pass the same remaining slot.
+ */
+@Entity('ai_usage_counters')
+export class AiUsageCounter {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' }) userId: string;
+  @PrimaryColumn({ type: 'varchar', length: 10 }) period: string;
+  @Column({ type: 'int', default: 0 }) used: number;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** Optional per-teacher override of the environment's daily request limit. */
+@Entity('ai_teacher_limits')
+export class AiTeacherLimit {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ name: 'daily_limit', type: 'int' }) dailyLimit: number;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 export const ENTITIES = [
   User,
+  AiUsageEvent,
+  AiUsageCounter,
+  AiTeacherLimit,
   Game,
   GameAssignment,
   GameAttempt,

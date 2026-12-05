@@ -10,6 +10,6 @@ import { PlatformAdminService } from './admin.service';
   imports: [TypeOrmModule.forFeature([User]), AuditModule],
   controllers: [AdminController],
   providers: [PlatformAdminService, PermissionsGuard],
-  exports: [PlatformAdminService]
+  exports: [PlatformAdminService, PermissionsGuard]
 })
 export class AdminModule {}
