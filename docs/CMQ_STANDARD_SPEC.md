@@ -221,15 +221,18 @@ Limits (constants in `src/core/cmq.js`):
 | questions | 500 |
 | options | 8 |
 | assets per question | 8 |
-| image persisted for review | 200 KB each, 1.5 MB per package |
+| image persisted for review | 200 KB each, 1.5 MB per package (larger images are re-encoded in the browser first; an image that still does not fit is reported to the teacher, never dropped silently) |
 
 ## 9. Security posture of this implementation
 
-Validation runs **in the browser** and is a quality gate, not a security boundary. A user
-can bypass it with developer tools. It is deliberately written to mirror the server rules
-that a future backend must enforce: size and count limits, ZIP Slip, ZIP bomb ratio,
-executable content, path normalization, integrity hash, and explicit rejection rather than
-"best effort". See `SECURITY_LIMITATIONS_AND_BACKEND_ROADMAP.md`.
+The offline import workspace validates **in the browser**, and that pass is a quality gate,
+not a security boundary. Server mode therefore re-validates every question it receives: the
+image count, per-image and total size limits, the declared MIME type, the `data:` URL shape
+and the leading bytes of the decoded image. A payload whose signature contradicts its declared
+type is rejected with `422`, and an image that exceeds the budget is returned in the
+response's `warnings` list so the teacher is told which file did not travel. Oversized images
+are first re-encoded in the browser (WebP/JPEG, downscaled only as far as needed); an image
+that still cannot fit keeps an explicit warning instead of disappearing.
 
 ## 10. Versioning
 

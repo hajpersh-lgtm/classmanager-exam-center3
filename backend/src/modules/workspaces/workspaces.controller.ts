@@ -202,13 +202,13 @@ export class WorkspacesController {
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
     if (!user) throw errors.notFound('کاربری با این ایمیل ثبت نشده است. ابتدا حساب معلم بسازد.');
     const existing = await this.memberships.findOne({ where: { workspaceId: id, userId: user.id } });
-    if (existing) throw errors.conflict('این کاربر عضو فضای کاری است.');
-    const row = await this.memberships.save({
-      workspaceId: id,
-      userId: user.id,
-      role: ['owner', 'teacher', 'assistant'].includes(dto.role || '') ? dto.role! : 'teacher',
-      status: 'active'
-    });
+    if (existing && existing.status === 'active') throw errors.conflict('این کاربر عضو فضای کاری است.');
+    const role = ['owner', 'teacher', 'assistant'].includes(dto.role || '') ? dto.role! : 'teacher';
+    // A previously removed member is re-activated instead of blocked, so an
+    // accidental removal never locks that teacher out for good.
+    const row = existing
+      ? await this.memberships.save({ ...existing, role, status: 'active', updatedAt: new Date() })
+      : await this.memberships.save({ workspaceId: id, userId: user.id, role, status: 'active' });
     await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'membership.added', entity: 'user', entityId: user.id });
     return { id: row.id, userId: user.id, role: row.role, status: row.status, name: user.name, email: user.email };
   }
@@ -216,12 +216,16 @@ export class WorkspacesController {
   @Delete('workspaces/:id/members/:membershipId')
   async removeMember(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Param('membershipId') membershipId: string) {
     const userId = teacherOnly(principal);
-    const ctx = await this.access.requireManager(userId, id);
-    if (ctx.workspace.ownerUserId === userId && ctx.role !== 'owner') throw errors.forbidden();
+    await this.access.requireManager(userId, id);
     const row = await this.memberships.findOne({ where: { id: membershipId, workspaceId: id } });
     if (!row) throw errors.notFound();
     if (row.role === 'owner') throw errors.conflict('مالک فضای کاری قابل حذف نیست.');
-    await this.memberships.update({ id: membershipId }, { status: 'removed', updatedAt: new Date() });
+    if (row.status === 'active') {
+      // Access is re-checked against an active membership on every request, so
+      // the removed member loses access immediately without touching their data.
+      await this.memberships.update({ id: membershipId }, { status: 'removed', updatedAt: new Date() });
+      await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'membership.removed', entity: 'user', entityId: row.userId });
+    }
     return { ok: true };
   }
 

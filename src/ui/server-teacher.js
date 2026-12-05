@@ -861,8 +861,9 @@
   // ----------------------------------------------------------------- import
 
   // Maps a reviewed CMQ draft to the question payload the server stores. The
-  // server question model keeps a single media URL, so package images are not
-  // transferred; every other field mirrors the offline CMQ → bank mapping.
+  // question model keeps the bounded inline image set (path, mime, size and
+  // data URL), so package images travel with their question; every other field
+  // mirrors the offline CMQ → bank mapping.
   function cmqPayload(draft, manifest) {
     const grade = manifest && manifest.source ? manifest.source.grade : '';
     return {
@@ -921,15 +922,38 @@
       }
       button.disabled = true;
       let created = 0;
+      const skipped = [];
       try {
-        // The API accepts a bounded batch; large packages are split so one
-        // oversized request cannot fail the whole import.
-        for (let index = 0; index < drafts.length; index += 20) {
-          const questions = drafts.slice(index, index + 20).map((draft) => cmqPayload(draft, parsed.manifest));
+        // The API accepts a bounded batch; large or image-heavy packages are
+        // split by both count and payload size so one oversized request cannot
+        // fail the whole import.
+        const payloads = drafts.map((draft) => cmqPayload(draft, parsed.manifest));
+        const chunks = [];
+        let current = [];
+        let bytes = 0;
+        payloads.forEach((payload) => {
+          const size = JSON.stringify(payload).length;
+          if (current.length && (current.length >= 20 || bytes + size > 3 * 1024 * 1024)) {
+            chunks.push(current);
+            current = [];
+            bytes = 0;
+          }
+          current.push(payload);
+          bytes += size;
+        });
+        if (current.length) chunks.push(current);
+        for (const questions of chunks) {
           const result = await client().post(wsPath('/questions/import'), { questions: questions });
           created += result.created || questions.length;
+          (result.warnings || []).forEach((row) => skipped.push(row));
         }
         D.toast(U.faNum(created) + ' سؤال به بانک سؤال افزوده شد.', 'success');
+        if (skipped.length) {
+          D.toast(
+            U.faNum(skipped.length) + ' تصویر منتقل نشد (' + skipped.slice(0, 2).map((row) => row.path || row.message).join('، ') + ')؛ آن را کوچک‌تر یا دستی پیوست کنید.',
+            'error'
+          );
+        }
         refresh('questions');
       } catch (error) {
         D.toast(error.message || 'ورود سؤال‌ها انجام نشد.', 'error');
@@ -945,11 +969,22 @@
       if (parsed.errors && parsed.errors.length) {
         reportHost.appendChild(ctx().errorBox('بسته پذیرفته نشد (' + U.faNum(parsed.errors.length) + ' خطا): ' + messages(parsed.errors)));
       }
-      if (parsed.warnings && parsed.warnings.length) {
-        reportHost.appendChild(ctx().infoBox(U.faNum(parsed.warnings.length) + ' هشدار: ' + messages(parsed.warnings)));
+      const drafts = parsed.questions || [];
+      // Per-question warnings (an image that could not be carried, for example)
+      // belong in the report too — an image must never disappear silently.
+      const questionWarnings = [];
+      drafts.forEach((draft, index) => {
+        (draft.warnings || []).forEach((row) => {
+          if (row && row.code && row.code.indexOf('ASSET_') === 0) {
+            questionWarnings.push({ message: 'سؤال ' + U.faNum(index + 1) + ': ' + row.message });
+          }
+        });
+      });
+      const allWarnings = (parsed.warnings || []).concat(questionWarnings);
+      if (allWarnings.length) {
+        reportHost.appendChild(ctx().infoBox(U.faNum(allWarnings.length) + ' هشدار: ' + messages(allWarnings)));
       }
       if (!parsed.ok) return;
-      const drafts = parsed.questions || [];
       const importable = drafts.filter((row) => row.status !== 'invalid');
       reportHost.appendChild(
         h('div', { class: 'chip-row', style: { marginTop: '10px' } },
@@ -965,6 +1000,15 @@
             columns: [
               { title: 'متن', render: (row) => String(row.text || '').slice(0, 80) },
               { title: 'نوع', render: (row) => typeLabel(row.type) },
+              {
+                title: 'تصویر',
+                render: (row) => {
+                  const list = row.assets || [];
+                  if (!list.length) return '—';
+                  const carried = list.filter((asset) => asset && asset.dataUrl).length;
+                  return D.badge(U.faNum(carried) + ' از ' + U.faNum(list.length), carried === list.length ? 'green' : 'orange');
+                }
+              },
               {
                 title: 'وضعیت',
                 render: (row) =>
@@ -996,6 +1040,8 @@
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         parsed = await CM.CMQ.validatePackage(bytes, { thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review } });
+        // Shrink oversized package images before they would be dropped.
+        if (parsed.ok && CM.CMQ.optimizeAssets) await CM.CMQ.optimizeAssets(parsed);
       } catch (error) {
         parsed = { ok: false, errors: [{ message: error.message || 'خواندن بسته ممکن نشد.' }], warnings: [], questions: [] };
       }
@@ -1846,6 +1892,8 @@
         const ok = await D.confirmDialog({
           title: 'حذف عضو',
           message: (member.name || member.email || 'این عضو') + ' از فضای کاری حذف شود؟',
+          detail: 'دسترسی این عضو بلافاصله قطع می‌شود؛ داده‌های فضای کاری دست‌نخورده می‌ماند.',
+          danger: true,
           confirmText: 'حذف'
         });
         if (!ok) return;

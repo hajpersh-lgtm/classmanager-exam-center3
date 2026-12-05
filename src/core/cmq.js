@@ -36,8 +36,8 @@
     maxQuestionText: 4000,
     maxAssetsPerQuestion: 8,
     maxNameLength: 180,
-    // Review-time persistence of image bytes inside localStorage. Larger assets
-    // are validated and listed but not stored (documented CMQ limitation).
+    // Persistence budget for inline image bytes. In a browser, larger images
+    // are re-encoded by optimizeAssets() before they are reported as dropped.
     maxPersistedAssetBytes: 200 * 1024,
     maxPersistedTotalBytes: 1.5 * 1024 * 1024
   };
@@ -814,12 +814,16 @@
     }
 
     const assets = new Map();
+    // Raw bytes stay beside the report (never on the draft) so a browser can
+    // re-encode an oversized image instead of dropping it.
+    const assetBytes = new Map();
     let persistedBytes = 0;
     map.forEach((entry, name) => {
       if (name.indexOf('assets/') !== 0) return;
       const ext = extOf(name);
       const mime = ASSET_MIME[ext];
       if (!mime || !entry.data) return;
+      assetBytes.set(name, entry.data);
       let dataUrl = null;
       let persisted = false;
       if (entry.size <= LIMITS.maxPersistedAssetBytes && persistedBytes + entry.size <= LIMITS.maxPersistedTotalBytes) {
@@ -861,14 +865,14 @@
       draft.assets = draft.assets.map((path) => assets.get(path)).filter(Boolean);
       draft.assets.forEach((asset) => {
         if (!asset.persisted) {
-          draft.warnings.push(issue('ASSET_NOT_PERSISTED', 'تصویر «' + asset.path + '» برای بازبینی در حافظه مرورگر ذخیره نشد (حجم زیاد)؛ در بانک سؤال باید دستی پیوست شود.', 'warn'));
+          draft.warnings.push(issue('ASSET_NOT_PERSISTED', 'تصویر «' + asset.path + '» از سقف حجم مجاز بزرگ‌تر است و منتقل نشد؛ آن را کوچک‌تر یا دستی پیوست کنید.', 'warn'));
         }
       });
       draft.status = deriveStatus(draft, thresholds);
     });
 
     const stats = summarize(drafts, assets);
-    return report(errors, warnings, manifest, drafts, assets, ignored, stats);
+    return report(errors, warnings, manifest, drafts, assets, ignored, stats, assetBytes);
   }
 
   function summarize(drafts, assets) {
@@ -883,7 +887,7 @@
     return { questionCount: drafts.length, byStatus: byStatus, byType: byType, assetCount: assetCount };
   }
 
-  function report(errors, warnings, manifest, questions, assets, ignored, stats) {
+  function report(errors, warnings, manifest, questions, assets, ignored, stats, assetBytes) {
     return {
       ok: errors.length === 0,
       errors: errors,
@@ -892,6 +896,7 @@
       manifest: manifest,
       questions: questions || [],
       assets: assets || new Map(),
+      assetBytes: assetBytes || new Map(),
       stats: stats || summarize(questions || [], assets)
     };
   }
@@ -904,6 +909,118 @@
     }
     if (typeof btoa === 'function') return btoa(binary);
     return Buffer.from(bytes).toString('base64');
+  }
+
+  /**
+   * Re-encodes one oversized package image so it fits the persistence budget.
+   * Browser-only; resolves to null when no usable encoding is small enough.
+   */
+  function compressImage(asset, bytes, limit) {
+    const blob = new Blob([bytes], { type: asset.mime });
+    const url = URL.createObjectURL(blob);
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('image decode failed'));
+      };
+      image.onload = () => {
+        URL.revokeObjectURL(url);
+        try {
+          const width = image.naturalWidth || image.width || 1;
+          const height = image.naturalHeight || image.height || 1;
+          const canvas = document.createElement('canvas');
+          const context = canvas.getContext('2d');
+          if (!context) return reject(new Error('canvas unavailable'));
+          // Largest faithful encoding first; only shrink further when needed.
+          const attempts = [
+            [1600, 'image/webp', 0.82],
+            [1600, 'image/webp', 0.62],
+            [1200, 'image/webp', 0.7],
+            [1200, 'image/jpeg', 0.72],
+            [900, 'image/webp', 0.66],
+            [900, 'image/jpeg', 0.68],
+            [700, 'image/webp', 0.6],
+            [600, 'image/jpeg', 0.6]
+          ];
+          for (const [maxSide, mime, quality] of attempts) {
+            const scale = Math.min(1, maxSide / Math.max(width, height));
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            context.clearRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL(mime, quality);
+            if (!dataUrl || dataUrl.indexOf('data:' + mime + ';base64,') !== 0) continue;
+            const size = Math.floor(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4);
+            if (size <= limit) return resolve({ mime: mime, size: size, dataUrl: dataUrl });
+          }
+          resolve(null);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      image.src = url;
+    });
+  }
+
+  /**
+   * Browser-only: shrinks package images that exceed the persistence budget so
+   * they travel with their question. Assets that cannot be compressed keep the
+   * explicit «not transferred» warning instead of disappearing silently.
+   * In Node (tests) there is no canvas, so the report is returned unchanged.
+   */
+  async function optimizeAssets(report, options) {
+    const opts = options || {};
+    if (!report || !report.assets || !report.assetBytes) return report;
+    if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof Blob === 'undefined') return report;
+    const perAsset = Number(opts.maxBytes) || LIMITS.maxPersistedAssetBytes;
+    const perTotal = Number(opts.maxTotalBytes) || LIMITS.maxPersistedTotalBytes;
+    let total = 0;
+    report.assets.forEach((asset) => {
+      if (asset && asset.persisted) total += asset.size;
+    });
+    const pending = Array.from(report.assets.values()).filter((asset) => asset && !asset.persisted && asset.mime !== 'image/gif');
+    for (const asset of pending) {
+      const bytes = report.assetBytes.get(asset.path);
+      const room = perTotal - total;
+      if (!bytes || room <= 0) continue;
+      try {
+        const next = await compressImage(asset, bytes, Math.min(perAsset, room));
+        if (!next) continue;
+        asset.dataUrl = next.dataUrl;
+        asset.mime = next.mime;
+        asset.size = next.size;
+        asset.persisted = true;
+        asset.compressed = true;
+        total += next.size;
+      } catch (err) {
+        /* the asset keeps its original, explicitly reported state */
+      }
+    }
+    refreshAssetWarnings(report);
+    return report;
+  }
+
+  /** Rebuilds the per-question image warnings after a compression pass. */
+  function refreshAssetWarnings(report) {
+    (report.questions || []).forEach((draft) => {
+      if (!draft) return;
+      draft.warnings = (draft.warnings || []).filter(
+        (row) => !row || (row.code !== 'ASSET_NOT_PERSISTED' && row.code !== 'ASSET_COMPRESSED')
+      );
+      (draft.assets || []).forEach((asset) => {
+        if (!asset) return;
+        if (!asset.persisted) {
+          draft.warnings.push(issue(
+            'ASSET_NOT_PERSISTED',
+            'تصویر «' + asset.path + '» از سقف حجم مجاز بزرگ‌تر است و فشرده‌سازی هم کافی نبود؛ آن را دستی و کوچک‌تر پیوست کنید.',
+            'warn'
+          ));
+        } else if (asset.compressed) {
+          draft.warnings.push(issue('ASSET_COMPRESSED', 'تصویر «' + asset.path + '» برای انتقال، به‌طور خودکار فشرده شد.', 'info'));
+        }
+      });
+    });
   }
 
   function digestHex(bytes) {
@@ -1093,6 +1210,7 @@
     parseZip,
     validateEntries,
     validatePackage,
+    optimizeAssets,
     deriveStatus,
     createDraftQuestion,
     applyDraftPatch,

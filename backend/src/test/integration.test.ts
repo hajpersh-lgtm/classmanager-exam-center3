@@ -576,14 +576,79 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(start.status, 201, JSON.stringify(start.body));
     assert.equal(start.body.attempt.exam.questions[0].assets[0].dataUrl, dataUrl, 'the student snapshot carries the image');
 
-    const huge = 'data:image/png;base64,' + 'A'.repeat(300 * 1024);
+    // A genuine PNG (valid signature) padded past the per-image budget: it is
+    // not stored, but the response says so instead of dropping it silently.
+    const padded = Buffer.concat([png, Buffer.alloc(300 * 1024, 0x20)]);
     const oversized = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
       type: 'essay',
       text: 'تصویر بزرگ',
-      assets: [{ path: 'assets/big.png', mime: 'image/png', size: 300 * 1024, dataUrl: huge }]
+      assets: [{ path: 'assets/big.png', mime: 'image/png', size: padded.length, dataUrl: 'data:image/png;base64,' + padded.toString('base64') }]
     }, state.teacher.accessToken);
     assert.equal(oversized.status, 201);
-    assert.equal(oversized.body.assets, undefined, 'an oversized image is dropped instead of stored');
+    assert.equal(oversized.body.assets, undefined, 'an oversized image is not stored');
+    assert.equal(oversized.body.warnings[0].code, 'ASSET_TOO_LARGE', 'the teacher is told the image did not travel');
+    assert.equal(oversized.body.warnings[0].path, 'assets/big.png');
+  });
+
+  await t.test('an image whose bytes contradict its declared type is rejected', async () => {
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const res = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'essay',
+      text: 'تصویر جعلی',
+      assets: [
+        {
+          path: 'assets/fake.png',
+          mime: 'image/png',
+          size: jpegBytes.length,
+          dataUrl: 'data:image/png;base64,' + jpegBytes.toString('base64')
+        }
+      ]
+    }, state.teacher.accessToken);
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+    assert.match(res.body.error.message, /هم‌خوان نیست/);
+  });
+
+  await t.test('a removed member loses access and the owner cannot be removed', async () => {
+    const invitee = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Invited Teacher',
+      email: uniqueEmail('invitee'),
+      password: 'Secret12345',
+      workspaceName: 'Invitee Workspace'
+    });
+    assert.equal(invitee.status, 201);
+    const invite = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/members`, {
+      email: invitee.body.user.email,
+      role: 'teacher'
+    }, state.teacher.accessToken);
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+
+    const before = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    assert.equal(before.status, 200, 'the invited member can read the workspace');
+
+    const removed = await api(ctx, 'DELETE', `/workspaces/${state.workspaceId}/members/${invite.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(removed.status, 200);
+
+    const after = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    assert.equal(after.status, 403, 'the removed member loses access immediately');
+    const ownList = await api(ctx, 'GET', '/workspaces', undefined, invitee.body.accessToken);
+    assert.equal(ownList.body.some((row: any) => row.id === state.workspaceId), false, 'the workspace disappears from their list');
+
+    const members = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/members`, undefined, state.teacher.accessToken);
+    const owner = members.body.find((row: any) => row.role === 'owner');
+    assert.ok(owner);
+    const ownerRemoval = await api(ctx, 'DELETE', `/workspaces/${state.workspaceId}/members/${owner.id}`, undefined, state.teacher.accessToken);
+    assert.equal(ownerRemoval.status, 409, 'the owner can never be removed');
+
+    const foreign = await api(ctx, 'DELETE', `/workspaces/${state.workspaceId}/members/${invite.body.id}`, undefined, state.other.accessToken);
+    assert.equal(foreign.status, 403, 'a teacher from another workspace cannot remove members');
+
+    const reinvite = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/members`, {
+      email: invitee.body.user.email,
+      role: 'teacher'
+    }, state.teacher.accessToken);
+    assert.equal(reinvite.status, 201, 'a removed member can be invited again');
+    const restored = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    assert.equal(restored.status, 200, 're-inviting restores access');
   });
 
   await t.test('health endpoint reports the database connection', async () => {
