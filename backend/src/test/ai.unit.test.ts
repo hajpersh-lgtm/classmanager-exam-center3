@@ -56,10 +56,18 @@ class StubProvider implements AiProvider {
   }
 }
 
-function harness(providers: AiProvider[], options: { reserve?: () => Promise<any> } = {}) {
+function harness(
+  providers: AiProvider[],
+  options: { reserve?: () => Promise<any>; recordFails?: boolean } = {}
+) {
   const recorded: any[] = [];
+  const refunds: Array<{ eventId: string; userId: string; period: string }> = [];
   const quota = {
     reserve: options.reserve || (async () => ({ period: '2026-12-05', limit: 10, used: 1, remaining: 9 })),
+    refund: async (eventId: string, userId: string, period: string) => {
+      refunds.push({ eventId, userId, period });
+      return true;
+    },
     summary: async () => ({ period: '2026-12-05', limit: 10, used: 1, remaining: 9 }),
     setLimit: async () => undefined,
     limitFor: async () => 10,
@@ -67,13 +75,15 @@ function harness(providers: AiProvider[], options: { reserve?: () => Promise<any
   };
   const usage = {
     record: async (event: any) => {
+      if (options.recordFails) throw new Error('ledger unavailable');
       recorded.push(event);
+      return `event-${recorded.length}`;
     },
     listForUser: async () => []
   };
   const registry = new AiProviderRegistry(providers);
   const gateway = new AiGatewayService(registry, quota as any, usage as any);
-  return { gateway, recorded, registry };
+  return { gateway, recorded, refunds, registry };
 }
 
 test('provider switching: the active adapter and model come from server configuration only', async () => {
@@ -281,4 +291,128 @@ test('the mock adapter is test-only, clearly labelled and never a production fal
     signal: new AbortController().signal
   });
   assert.equal((structured.json as any).mock, true);
+});
+
+// ---------------------------------------------------------------- refunds
+
+test('every provider failure is recorded and refunds the reserved slot once', async () => {
+  const codes = [
+    'AI_INVALID_CREDENTIALS',
+    'AI_UNAVAILABLE',
+    'AI_TIMEOUT',
+    'AI_RATE_LIMITED',
+    'AI_PROVIDER_QUOTA_EXHAUSTED',
+    'AI_INVALID_RESPONSE'
+  ];
+
+  for (const code of codes) {
+    const provider = new StubProvider('alpha', async () => {
+      throw new AiProviderError(code as any);
+    });
+    const { gateway, recorded, refunds } = harness([provider]);
+
+    await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+      await assert.rejects(
+        () => gateway.generate(teacher, { feature: 'test.refund', prompt: 'hi' }),
+        (error: any) => error instanceof ApiError && error.code === code
+      );
+    });
+
+    assert.equal(recorded.length, 1, `${code}: the failed attempt stays in the ledger`);
+    assert.equal(recorded[0].status, 'failed');
+    assert.equal(recorded[0].errorCode, code);
+    assert.equal(refunds.length, 1, `${code}: exactly one refund`);
+    assert.equal(refunds[0].eventId, 'event-1', `${code}: the ledger row is the refund token`);
+    assert.equal(refunds[0].userId, teacher.userId);
+    assert.equal(refunds[0].period, '2026-12-05', `${code}: the reservation period is refunded`);
+  }
+});
+
+test('an unexpected adapter exception is refunded as unavailable', async () => {
+  const provider = new StubProvider('alpha', async () => {
+    throw new Error('socket hang up');
+  });
+  const { gateway, recorded, refunds } = harness([provider]);
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.refund', prompt: 'hi' }),
+      (error: any) => error.code === 'AI_UNAVAILABLE'
+    );
+  });
+
+  assert.equal(recorded[0].status, 'failed');
+  assert.equal(refunds.length, 1);
+});
+
+test('a refund keeps the reservation period, even after UTC midnight', async () => {
+  const provider = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_TIMEOUT');
+  });
+  // The reservation happened on 2026-12-04; the failure is handled after midnight.
+  const { gateway, refunds } = harness([provider], {
+    reserve: async () => ({ period: '2026-12-04', limit: 10, used: 10, remaining: 0 })
+  });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.midnight', prompt: 'hi' }),
+      (error: any) => error.code === 'AI_TIMEOUT'
+    );
+  });
+
+  assert.equal(refunds.length, 1);
+  assert.equal(refunds[0].period, '2026-12-04', 'the day that was charged is the day refunded');
+});
+
+test('client-side outcomes never refund quota', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'never' }));
+
+  // Teacher quota rejection: the slot was never taken, so nothing is given back.
+  const exhausted = harness([provider], {
+    reserve: async () => {
+      throw aiErrors.teacherQuotaExhausted({ period: '2026-12-05', limit: 1, used: 1, remaining: 0 });
+    }
+  });
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => exhausted.gateway.generate(teacher, { feature: 'test.refund', prompt: 'hi' }),
+      (error: any) => error.code === 'AI_TEACHER_QUOTA_EXHAUSTED'
+    );
+  });
+  assert.equal(exhausted.refunds.length, 0);
+  assert.equal(exhausted.recorded[0].status, 'rejected');
+
+  // Authorization failure: no reservation is made at all.
+  const student: Principal = {
+    kind: 'student',
+    studentId: '33333333-3333-3333-3333-333333333333',
+    workspaceId: '44444444-4444-4444-4444-444444444444',
+    sessionId: '55555555-5555-5555-5555-555555555555'
+  };
+  const forbidden = harness([provider]);
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => forbidden.gateway.generate(student, { feature: 'test.refund', prompt: 'hi' }),
+      (error: any) => error.code === 'FORBIDDEN'
+    );
+  });
+  assert.equal(forbidden.refunds.length, 0);
+  assert.equal(forbidden.recorded.length, 0);
+});
+
+test('a refund needs a stored ledger row, so it can never be granted twice', async () => {
+  const provider = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_TIMEOUT');
+  });
+  const { gateway, refunds } = harness([provider], { recordFails: true });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generate(teacher, { feature: 'test.refund', prompt: 'hi' }),
+      (error: any) => error.code === 'AI_TIMEOUT'
+    );
+  });
+
+  assert.equal(refunds.length, 0, 'without an event id there is no refund token');
 });

@@ -512,6 +512,8 @@ export class AiUsageEvent {
   @Column({ name: 'total_tokens', type: 'int', nullable: true }) totalTokens: number | null;
   @Column({ name: 'latency_ms', type: 'int', default: 0 }) latencyMs: number;
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  /** Set once when the reserved request was refunded; the refund idempotency gate. */
+  @Column({ name: 'refunded_at', type: 'timestamptz', nullable: true }) refundedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 

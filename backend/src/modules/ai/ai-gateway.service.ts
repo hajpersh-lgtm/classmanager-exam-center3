@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ApiError, errors } from '../../common/errors';
 import { Principal } from '../../common/principal';
 import { AiConfig, getAiConfig } from './ai.config';
-import { aiErrorForProviderCode, aiErrors } from './ai.errors';
+import { aiErrorForProviderCode, aiErrors, isRefundableAiError } from './ai.errors';
 import { AiQuotaService, AiQuotaSummary } from './ai-quota.service';
 import { AiUsageService } from './ai-usage.service';
 import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from './providers/ai-provider';
@@ -107,7 +107,7 @@ export class AiGatewayService {
       }
     } catch (error) {
       const mapped = this.normalize(error, provider.id);
-      await this.record({
+      const eventId = await this.record({
         userId: user.userId,
         workspaceId: user.workspaceId,
         feature: input.feature,
@@ -117,6 +117,12 @@ export class AiGatewayService {
         errorCode: mapped.code,
         latencyMs: Date.now() - startedAt
       });
+      // The failed attempt stays in the ledger; only provider-side failures give
+      // the reserved slot back, and the event id makes the refund idempotent.
+      // Without a stored event there is no refund token, so nothing is credited.
+      if (eventId && isRefundableAiError(mapped.code)) {
+        await this.refund(eventId, user.userId, quota.period);
+      }
       throw mapped;
     }
 
@@ -201,12 +207,23 @@ export class AiGatewayService {
     return aiErrorForProviderCode(code);
   }
 
-  private async record(input: Parameters<AiUsageService['record']>[0]): Promise<void> {
+  private async record(input: Parameters<AiUsageService['record']>[0]): Promise<string | null> {
     try {
-      await this.usage.record(input);
+      return await this.usage.record(input);
     } catch {
       // Usage accounting must never turn a provider answer into a failure.
       this.logger.warn('AI usage record could not be stored');
+      return null;
+    }
+  }
+
+  private async refund(eventId: string, userId: string, period: string): Promise<void> {
+    try {
+      await this.quota.refund(eventId, userId, period);
+    } catch {
+      // A refund failure must not hide the provider error from the caller; the
+      // unreleased slot is visible in the ledger and can be reconciled.
+      this.logger.warn('AI quota refund could not be applied');
     }
   }
 }

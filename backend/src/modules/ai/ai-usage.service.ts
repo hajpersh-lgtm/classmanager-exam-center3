@@ -25,8 +25,9 @@ export interface AiUsageInput {
 export class AiUsageService {
   constructor(@InjectRepository(AiUsageEvent) private readonly events: Repository<AiUsageEvent>) {}
 
-  async record(input: AiUsageInput): Promise<void> {
-    await this.events.insert({
+  /** Returns the stored event id; the gateway uses it as the refund token. */
+  async record(input: AiUsageInput): Promise<string | null> {
+    const inserted = await this.events.insert({
       userId: input.userId,
       workspaceId: input.workspaceId ?? null,
       feature: input.feature,
@@ -40,6 +41,8 @@ export class AiUsageService {
       latencyMs: Math.max(0, Math.round(input.latencyMs ?? 0)),
       metadata: input.metadata ?? {}
     });
+    const id = inserted.identifiers[0]?.id;
+    return typeof id === 'string' ? id : null;
   }
 
   /** Newest-first history for one teacher. Other teachers are never included. */

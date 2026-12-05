@@ -1,4 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import http from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import express from 'express';
@@ -120,6 +121,69 @@ export async function apiRaw(
     parsed = text;
   }
   return { status: res.status, body: parsed };
+}
+
+/**
+ * Streams a body without a Content-Length header (Node then frames it as
+ * `Transfer-Encoding: chunked`), so a limit that only trusts the header can be
+ * tested on the wire. The body is written in 16 KB chunks, like a real client.
+ */
+export async function apiChunked(
+  ctx: TestContext,
+  method: string,
+  path: string,
+  body: string,
+  token?: string,
+  extraHeaders?: Record<string, string>
+): Promise<ApiResult> {
+  const target = new URL(ctx.base + path);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname + target.search,
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(extraHeaders || {})
+        }
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          let parsed: any = null;
+          try {
+            parsed = text ? JSON.parse(text) : null;
+          } catch {
+            parsed = text;
+          }
+          resolve({ status: res.statusCode || 0, body: parsed });
+        });
+      }
+    );
+    req.on('error', (error: any) => {
+      if (settled) return;
+      // A 413 can reset the socket while the body is still being written; the
+      // status is then reported as 0 instead of hanging the suite.
+      if (error?.code === 'EPIPE' || error?.code === 'ECONNRESET') {
+        settled = true;
+        resolve({ status: 0, body: error.code });
+        return;
+      }
+      settled = true;
+      reject(error);
+    });
+    const size = 16 * 1024;
+    for (let i = 0; i < body.length; i += size) req.write(body.slice(i, i + size));
+    req.end();
+  });
 }
 
 export function uniqueEmail(prefix = 'teacher') {

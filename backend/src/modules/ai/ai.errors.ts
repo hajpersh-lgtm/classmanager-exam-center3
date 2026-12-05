@@ -30,6 +30,25 @@ export const aiErrors = {
     new ApiError('AI_INVALID_RESPONSE', 'پاسخ سرویس هوش مصنوعی معتبر نبود.', HttpStatus.BAD_GATEWAY)
 };
 
+/**
+ * Provider-side failures: the caller never received a usable answer, so the
+ * reserved quota slot is refunded. Client-side outcomes (authentication,
+ * authorization, validation, teacher quota rejection, not configured) are
+ * deliberately absent — they must never credit quota back.
+ */
+export const REFUNDABLE_AI_ERROR_CODES = [
+  'AI_INVALID_CREDENTIALS',
+  'AI_UNAVAILABLE',
+  'AI_TIMEOUT',
+  'AI_RATE_LIMITED',
+  'AI_PROVIDER_QUOTA_EXHAUSTED',
+  'AI_INVALID_RESPONSE'
+] as const;
+
+export function isRefundableAiError(code: string): boolean {
+  return (REFUNDABLE_AI_ERROR_CODES as readonly string[]).includes(code);
+}
+
 /** Maps an adapter failure code to the public error, with no upstream detail. */
 export function aiErrorForProviderCode(code: AiProviderErrorCode | string): ApiError {
   switch (code) {

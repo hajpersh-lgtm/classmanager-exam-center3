@@ -4,7 +4,11 @@ import path from 'node:path';
 import { config } from '../config';
 import { GameContentTokenCleanup } from '../modules/games/game-content-token-cleanup.service';
 import { GamePackagesService } from '../modules/games/game-packages.service';
-import { prepareDatabase, startApp, api, apiRaw, uniqueEmail, uniqueUsername, TestContext } from './helpers';
+import { prepareDatabase, startApp, api, apiRaw, apiChunked, uniqueEmail, uniqueUsername, TestContext } from './helpers';
+import { AiQuotaService } from '../modules/ai/ai-quota.service';
+import { AiUsageService } from '../modules/ai/ai-usage.service';
+import { AiProviderRegistry } from '../modules/ai/providers/registry';
+import { AiProvider, AiProviderError, AiProviderRequest, AiProviderResponse } from '../modules/ai/providers/ai-provider';
 
 // The ZIP writer is shared with the frontend tests (stored + deflated entries).
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -24,6 +28,22 @@ process.env.AI_MODEL = 'mock-model-1';
 process.env.AI_API_KEY = AI_TEST_KEY;
 process.env.AI_TIMEOUT_MS = '2000';
 process.env.AI_DAILY_REQUEST_LIMIT = '50';
+
+/**
+ * Test-only adapter that fails on demand (`fail:AI_TIMEOUT` in the prompt).
+ * It is registered on the running app's registry by the tests that need it and
+ * never exists in the production registry, so the real gateway, quota and
+ * ledger path is what gets exercised.
+ */
+class FailingProvider implements AiProvider {
+  readonly id = 'test-fail';
+  readonly requiresApiKey = false;
+
+  async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
+    const match = request.prompt.match(/fail:([A-Z_]+)/);
+    throw new AiProviderError((match ? match[1] : 'AI_UNAVAILABLE') as any);
+  }
+}
 
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
@@ -2480,6 +2500,225 @@ test('Xdars API — integration', async (t) => {
       true,
       'the per-teacher burst limiter engages: ' + JSON.stringify(counts)
     );
+  });
+
+  // ------------------------------------------------------- AI quota refunds
+
+  // One teacher serves every refund and payload check below: registration is
+  // rate limited per IP and these assertions do not need separate accounts.
+  const refundTeacher = await api(ctx, 'POST', '/auth/teacher/register', {
+    name: 'AI Refund',
+    email: uniqueEmail('ai-refund'),
+    password: 'Secret12345',
+    workspaceName: 'AI Refund Workspace'
+  });
+  assert.equal(refundTeacher.status, 201, JSON.stringify(refundTeacher.body));
+  const refundToken = refundTeacher.body.accessToken;
+  const refundUserId = refundTeacher.body.user.id;
+
+  await t.test('a provider failure keeps the ledger row and refunds the reserved quota', async () => {
+    const registry = ctx.app.get(AiProviderRegistry);
+    registry.register(new FailingProvider());
+    const previousProvider = process.env.AI_PROVIDER;
+    process.env.AI_PROVIDER = 'test-fail';
+
+    const token = refundToken;
+
+    try {
+      const failed = await api(
+        ctx,
+        'POST',
+        '/ai/generate',
+        { feature: 'test.refund', prompt: 'fail:AI_TIMEOUT' },
+        token
+      );
+      assert.equal(failed.status, 504);
+      assert.equal(failed.body.error.code, 'AI_TIMEOUT');
+
+      const status = await api(ctx, 'GET', '/ai/status', undefined, token);
+      assert.equal(status.body.quota.used, 0, 'the reserved slot is given back');
+      assert.equal(status.body.quota.remaining, 50);
+
+      const usage = await api(ctx, 'GET', '/ai/usage', undefined, token);
+      const row = usage.body.events[0];
+      assert.equal(row.status, 'failed', 'the failed attempt stays in the ledger');
+      assert.equal(row.errorCode, 'AI_TIMEOUT');
+      assert.ok(row.refundedAt, 'the ledger row is marked refunded');
+      assert.equal(JSON.stringify(usage.body).includes('fail:AI_TIMEOUT'), false, 'no prompt is stored');
+    } finally {
+      if (previousProvider === undefined) delete process.env.AI_PROVIDER;
+      else process.env.AI_PROVIDER = previousProvider;
+    }
+  });
+
+  await t.test('refunds are idempotent under concurrency and never go negative', async () => {
+    const quota = ctx.app.get(AiQuotaService);
+    const usage = ctx.app.get(AiUsageService);
+    const userId = refundUserId;
+    const period = quota.period();
+
+    await ctx.dataSource.query(
+      `INSERT INTO ai_usage_counters (user_id, period, used) VALUES ($1, $2, 1)
+       ON CONFLICT (user_id, period) DO UPDATE SET used = 1`,
+      [userId, period]
+    );
+    const eventId = await usage.record({
+      userId,
+      feature: 'test.refund',
+      provider: 'test-fail',
+      model: 'mock-model-1',
+      status: 'failed',
+      errorCode: 'AI_TIMEOUT'
+    });
+    assert.ok(eventId, 'the failed attempt is stored and returns its id');
+
+    const results = await Promise.all([
+      quota.refund(eventId as string, userId, period),
+      quota.refund(eventId as string, userId, period)
+    ]);
+    assert.deepEqual(results.slice().sort(), [false, true], 'exactly one caller wins the refund');
+    assert.equal(await quota.used(userId, period), 0, 'the counter is decremented once');
+
+    assert.equal(await quota.refund(eventId as string, userId, period), false, 'a repeated refund is a no-op');
+    assert.equal(await quota.used(userId, period), 0, 'the counter never goes negative');
+  });
+
+  await t.test('a refund keeps the reservation period across UTC midnight', async () => {
+    const quota = ctx.app.get(AiQuotaService);
+    const usage = ctx.app.get(AiUsageService);
+    const userId = refundUserId;
+    // The request was reserved on this day; the failure is handled later.
+    const chargedPeriod = '1999-12-31';
+    const today = quota.period();
+    assert.notEqual(today, chargedPeriod);
+
+    await ctx.dataSource.query(`INSERT INTO ai_usage_counters (user_id, period, used) VALUES ($1, $2, 1)`, [
+      userId,
+      chargedPeriod
+    ]);
+    // The current day already has spending of its own; it must stay untouched.
+    await ctx.dataSource.query(
+      `INSERT INTO ai_usage_counters (user_id, period, used) VALUES ($1, $2, 2)
+       ON CONFLICT (user_id, period) DO UPDATE SET used = 2`,
+      [userId, today]
+    );
+    const eventId = await usage.record({
+      userId,
+      feature: 'test.midnight',
+      provider: 'test-fail',
+      model: 'mock-model-1',
+      status: 'failed',
+      errorCode: 'AI_TIMEOUT'
+    });
+    assert.ok(eventId);
+
+    assert.equal(await quota.refund(eventId as string, userId, chargedPeriod), true);
+    assert.equal(await quota.used(userId, chargedPeriod), 0, 'the charged day is refunded');
+    assert.equal(await quota.used(userId, today), 2, 'the current day is never touched');
+
+    const rows = await ctx.dataSource.query(
+      `SELECT period, used FROM ai_usage_counters WHERE user_id = $1 ORDER BY period`,
+      [userId]
+    );
+    assert.deepEqual(
+      rows.map((row: any) => [row.period, row.used]),
+      [
+        [chargedPeriod, 0],
+        [today, 2]
+      ],
+      'only the reservation period is decremented'
+    );
+
+    // Leave the current-day counter as the later payload checks expect it.
+    await ctx.dataSource.query(`DELETE FROM ai_usage_counters WHERE user_id = $1 AND period = $2`, [userId, today]);
+  });
+
+  // -------------------------------------------------------- Admin audit log
+
+  await t.test('a platform admin quota change is written to the audit log', async () => {
+    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const admin = await ctx.dataSource.query('SELECT id FROM users WHERE email = $1', [state.superAdmin.email]);
+    assert.equal(admin.length, 1);
+
+    const set = await api(ctx, 'PUT', path, { dailyLimit: 7 }, state.superToken);
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+
+    const rows = await ctx.dataSource.query(
+      `SELECT actor_user_id, entity, entity_id, metadata, created_at FROM audit_events
+        WHERE action = 'admin.ai_quota.updated' AND entity_id = $1
+        ORDER BY created_at DESC LIMIT 1`,
+      [state.teacher.user.id]
+    );
+    assert.equal(rows.length, 1, 'the successful change is audited');
+    const row = rows[0];
+    assert.equal(row.actor_user_id, admin[0].id, 'the acting admin is recorded');
+    assert.equal(row.entity, 'user');
+    assert.equal(row.entity_id, state.teacher.user.id, 'the target teacher is recorded');
+    assert.equal(row.metadata.teacherId, state.teacher.user.id);
+    assert.equal(row.metadata.previousLimit, 50);
+    assert.equal(row.metadata.newLimit, 7);
+    assert.ok(row.created_at, 'the audit row carries its timestamp');
+    const serialized = JSON.stringify(row);
+    assert.equal(serialized.includes('prompt'), false, 'no prompt is stored');
+    assert.equal(serialized.includes('AI_API_KEY'), false, 'no credential is stored');
+
+    // Restore the teacher's default so later assertions keep their meaning.
+    const cleared = await api(ctx, 'PUT', path, { dailyLimit: null }, state.superToken);
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  });
+
+  await t.test('an unauthorized quota change writes no audit record', async () => {
+    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const before = await ctx.dataSource.query(
+      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.ai_quota.updated'`
+    );
+
+    const denied = await api(ctx, 'PUT', path, { dailyLimit: 9 }, state.teacher.accessToken);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error.code, 'FORBIDDEN');
+
+    const after = await ctx.dataSource.query(
+      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.ai_quota.updated'`
+    );
+    assert.equal(after[0].n, before[0].n, 'a rejected attempt is never audited as a change');
+
+    const status = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
+    assert.equal(status.body.quota.limit, 50, 'the teacher limit is untouched');
+  });
+
+  // ------------------------------------------------------- AI payload limits
+
+  await t.test('an AI body without Content-Length is rejected while it streams', async () => {
+    const token = refundToken;
+
+    const payload = JSON.stringify({ feature: 'test.payload', prompt: 'x'.repeat(70_000) });
+    const res = await apiChunked(ctx, 'POST', '/ai/generate', payload, token);
+    assert.equal(res.status, 413);
+    assert.equal(res.body.error.code, 'PAYLOAD_TOO_LARGE');
+
+    const status = await api(ctx, 'GET', '/ai/status', undefined, token);
+    assert.equal(status.body.quota.used, 0, 'a rejected body never reaches the gateway');
+  });
+
+  await t.test('an explicitly chunked AI body over the limit is rejected', async () => {
+    const token = refundToken;
+
+    const payload = JSON.stringify({ feature: 'test.payload', prompt: 'x'.repeat(70_000) });
+    const res = await apiChunked(ctx, 'POST', '/ai/generate', payload, token, {
+      'transfer-encoding': 'chunked'
+    });
+    assert.equal(res.status, 413);
+    assert.equal(res.body.error.code, 'PAYLOAD_TOO_LARGE');
+  });
+
+  await t.test('a chunked AI body within the limit still works', async () => {
+    const token = refundToken;
+
+    const payload = JSON.stringify({ feature: 'test.payload', prompt: 'hello chunked' });
+    const res = await apiChunked(ctx, 'POST', '/ai/generate', payload, token);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.match(res.body.text, /^\[mock-ai\]/);
+    assert.equal(res.body.quota.used, 1);
   });
 
   await t.test('health endpoint reports the database connection', async () => {
