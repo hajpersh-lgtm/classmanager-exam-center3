@@ -12,6 +12,7 @@
   const CM = root.CM;
   const D = CM.dom;
   const U = CM.util;
+  const G = CM.gameEngine;
   const h = D.h;
 
   const PROGRESS_PREFIX = 'cmec_game_progress_';

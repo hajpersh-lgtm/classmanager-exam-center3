@@ -1,4 +1,4 @@
-# Known limitations — 1.4.0
+# Known limitations — 2.2.0
 
 This release is a complete standalone product for one teacher’s device. The following are
 deliberate boundaries, not hidden failures.
@@ -56,7 +56,20 @@ deliberate boundaries, not hidden failures.
   The playable game system — five game types (multiple-choice, true/false, matching, word,
   timed), builder, publishing, assignments, student gameplay, server-side scoring and
   analytics — runs in the server workspace only.
-- There is no HTML package upload or sandboxed third-party game execution.
+- Uploaded HTML5 packages (a ZIP bundle or a single `.html` file) run in a
+  sandboxed iframe on an opaque origin, with no session cookie and no network
+  access (`connect-src 'none'`). See `docs/HTML5-GAMES.md` for the format, the
+  validation rules and the bridge protocol.
+- HTML5 games need an internet connection: their files stream from the API
+  through a short-lived capability token, so they are not available in the
+  offline standalone build.
+- Package validation is static (extension, magic bytes, paths, entry limits,
+  JavaScript syntax). It is not a malware scan and cannot prove a game behaves.
+- A score a game reports is `self_reported`: it is stored and labelled as
+  untrusted, never as server-verified. Use the `none` result mode when the score
+  matters.
+- There is no automatic play-through or screenshot of an uploaded game; the
+  teacher preview (30-minute token) is the review step.
 
 ## Online and offline parity
 
@@ -72,6 +85,7 @@ backup/import) exists in both. These differences are intentional:
 | Grading | Server-side, from the frozen published snapshot | In-browser, from the stored snapshot |
 | Question analytics (most-missed / most-correct) | Aggregated from persisted grading records | Not available |
 | Educational games (5 types, assignments, gameplay, analytics) | Full system | Metadata-only records |
+| Uploaded HTML5 games | Sandboxed iframe, packages in PostgreSQL, results collected | Not available |
 | Cross-device / multi-user | Yes | No (one browser profile) |
 | CSV export | Yes | Yes |
 | PDF / Excel export | Not implemented | Not implemented |
