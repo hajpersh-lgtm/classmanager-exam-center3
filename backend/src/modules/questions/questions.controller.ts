@@ -118,7 +118,36 @@ export class QuestionsController {
     const problems = shared.schema.validateQuestionDraft(draft);
     if (problems.length) throw errors.validation(problems[0], problems);
     if (input && input.id) draft.clientId = String(input.id).slice(0, 64);
+    const assets = this.mediaAssets(input);
+    if (assets.length) draft.assets = assets;
     return draft;
+  }
+
+  /**
+   * Inline question images carried by a CMQ package. The offline app keeps the
+   * same bounded set (8 files, 200 KB each, 1.5 MB total) so a package image
+   * travels with its question instead of being dropped.
+   */
+  private mediaAssets(input: any) {
+    const rows = Array.isArray(input && input.assets) ? input.assets.slice(0, 8) : [];
+    const out: Array<{ path: string; mime: string; size: number; dataUrl: string }> = [];
+    let total = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const mime = String(row.mime || '');
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(mime)) continue;
+      const dataUrl = typeof row.dataUrl === 'string' ? row.dataUrl : '';
+      if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) continue;
+      if (dataUrl.length > 280 * 1024 || total + dataUrl.length > 1.6 * 1024 * 1024) continue;
+      total += dataUrl.length;
+      out.push({
+        path: String(row.path || '').slice(0, 180),
+        mime,
+        size: Number(row.size) || 0,
+        dataUrl
+      });
+    }
+    return out;
   }
 
   private view(row: Question) {

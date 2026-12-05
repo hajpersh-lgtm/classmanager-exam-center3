@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/errors';
@@ -9,7 +10,11 @@ import { assertConfig, config } from './config';
 
 async function bootstrap() {
   assertConfig();
-  const app = await NestFactory.create(AppModule, { bodyParser: true });
+  // CMQ packages and backups carry inline images, so the JSON body is allowed
+  // to exceed Express's 100 KB default.
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(express.json({ limit: '8mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 
   app.setGlobalPrefix('api/v1');
   app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
@@ -25,9 +30,9 @@ async function bootstrap() {
     allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token']
   });
 
-  const express = app.getHttpAdapter().getInstance();
-  express.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));
-  if (config.trustProxy) express.set('trust proxy', 1);
+  const server = app.getHttpAdapter().getInstance();
+  server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));
+  if (config.trustProxy) server.set('trust proxy', 1);
 
   await app.listen(config.port, '0.0.0.0');
   // eslint-disable-next-line no-console

@@ -506,6 +506,8 @@
           }))
       ));
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
+      const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
+      if (questionAssets) body.appendChild(questionAssets);
 
       if (question.type === 'mcq' || question.type === 'tf') {
         const options = question.type === 'tf' ? ['درست', 'نادرست'] : question.options;

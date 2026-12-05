@@ -20,6 +20,7 @@ export interface SnapshotQuestion {
   caseSensitive?: boolean;
   shuffleRight?: boolean;
   mediaUrl?: string;
+  assets?: Array<{ path: string; mime: string; size?: number; dataUrl: string }>;
   subject?: string;
   difficulty?: string;
   tags?: string[];
@@ -111,6 +112,7 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
         out.shuffleRight = q.shuffleRight === true;
       }
       if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+      if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
       return out;
     })
   };

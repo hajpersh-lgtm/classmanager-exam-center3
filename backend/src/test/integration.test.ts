@@ -541,6 +541,51 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(other.body.length, 0, 'another student never sees this assignment');
   });
 
+  await t.test('CMQ question images travel with the question into the student snapshot', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const dataUrl = 'data:image/png;base64,' + png.toString('base64');
+    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
+      questions: [
+        {
+          type: 'mcq',
+          text: 'شکل زیر چه رنگی است؟',
+          options: ['قرمز', 'آبی'],
+          correct: 0,
+          assets: [{ path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl }]
+        }
+      ]
+    }, state.teacher.accessToken);
+    assert.equal(imported.status, 201);
+    const question = imported.body.questions[0];
+    assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
+
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Image Exam',
+      durationMinutes: 10,
+      questions: [{ questionId: question.id, points: 1 }]
+    }, state.teacher.accessToken);
+    await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    const assignment = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id
+    }, state.teacher.accessToken);
+    const start = await api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    assert.equal(start.body.attempt.exam.questions[0].assets[0].dataUrl, dataUrl, 'the student snapshot carries the image');
+
+    const huge = 'data:image/png;base64,' + 'A'.repeat(300 * 1024);
+    const oversized = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'essay',
+      text: 'تصویر بزرگ',
+      assets: [{ path: 'assets/big.png', mime: 'image/png', size: 300 * 1024, dataUrl: huge }]
+    }, state.teacher.accessToken);
+    assert.equal(oversized.status, 201);
+    assert.equal(oversized.body.assets, undefined, 'an oversized image is dropped instead of stored');
+  });
+
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');

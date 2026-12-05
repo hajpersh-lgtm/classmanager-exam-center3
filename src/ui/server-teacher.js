@@ -883,7 +883,10 @@
       tolerance: draft.tolerance || 0,
       caseSensitive: draft.caseSensitive === true,
       acceptedAnswers: draft.acceptedAnswers || [],
-      tags: ['CMQ']
+      tags: ['CMQ'],
+      assets: (draft.assets || [])
+        .filter((asset) => asset && asset.dataUrl)
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl }))
     };
   }
 
@@ -1005,7 +1008,7 @@
       ctx().pageHead('ورود از CMQ', 'بسته استاندارد سؤال را بررسی و سپس به بانک سؤال سرور اضافه کنید.'),
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'بسته CMQ' }), D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')),
-        h('p', { class: 'muted small', text: 'بسته باید شامل manifest.json و questions.json باشد. سؤال‌های ناقص منتقل نمی‌شوند. تصاویر داخل بسته در این نسخه به بانک سؤال سرور منتقل نمی‌شوند؛ برای تصویر از نشانی رسانه استفاده کنید.' }),
+        h('p', { class: 'muted small', text: 'بسته باید شامل manifest.json و questions.json باشد. سؤال‌های ناقص منتقل نمی‌شوند. تصاویر کوچک بسته (تا ۲۰۰ کیلوبایت هر فایل و ۱٫۵ مگابایت در کل بسته) همراه سؤال به بانک منتقل می‌شوند؛ تصاویر بزرگ‌تر باید با نشانی رسانه پیوست شوند.' }),
         D.field('فایل بسته (ZIP)', fileInput),
         reportHost
       ),
