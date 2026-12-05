@@ -1,4 +1,4 @@
-# Known limitations — 2.2.0
+# Known limitations — 2.2.1
 
 This release is a complete standalone product for one teacher’s device. The following are
 deliberate boundaries, not hidden failures.
@@ -70,6 +70,9 @@ deliberate boundaries, not hidden failures.
   matters.
 - There is no automatic play-through or screenshot of an uploaded game; the
   teacher preview (30-minute token) is the review step.
+- Token cleanup is in-process: every API instance prunes expired
+  `game_content_tokens` on its own timer. The statement deletes expired rows
+  only, so several instances running it at once is safe.
 
 ## Online and offline parity
 

@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { corsOptions } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
 import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
 import { assertConfig, config } from './config';
@@ -31,13 +32,7 @@ async function bootstrap() {
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
 
-  const origins = config.appOrigin.split(',').map((value) => value.trim()).filter(Boolean);
-  app.enableCors({
-    origin: origins.length ? origins : false,
-    credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token']
-  });
+  app.enableCors(corsOptions());
 
   const server = app.getHttpAdapter().getInstance();
   server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));

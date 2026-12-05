@@ -3,6 +3,31 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## 2.2.1 (release maintenance) — 2026-12-05
+
+### Fixed
+
+- **HTML5 migration registration.** `Html5GamePackages1700000000700` was missing from the
+  application's migration list, so a database prepared through the app module alone lacked
+  `game_packages`, `game_package_files` and `game_content_tokens`. The application and
+  `npm run migrate` now read one registry (`backend/src/database/migrations/index.ts`), and a
+  test fails when a migration file is unregistered, duplicated or out of order.
+- **CORS preflight for HTML5 uploads.** `X-File-Name` is an allowed header now, so uploading a
+  package from a frontend served on a different allowed origin is no longer blocked by the
+  browser. The origin allow-list, credentials and every other allowed header are unchanged.
+- **Expired game content tokens are removed.** A small in-process job deletes
+  `game_content_tokens` rows whose `expires_at` has passed (once at startup, then every 15
+  minutes; `GAME_CONTENT_TOKEN_CLEANUP_MINUTES`, `0` disables). It never deletes active tokens
+  or package files, skips a tick while a run is in flight, and logs database errors instead of
+  failing the API.
+
+### Changed
+
+- Version 2.2.1 in `package.json`, `backend/package.json`, the lockfile, `src/core/version.js`
+  and the API's `APP_VERSION`.
+- Release artifacts: `dist/Xdars_v2.2.1.html` and `dist/xdars-2.2.1.zip`.
+- `docs/TEST-REPORT.md` and `docs/AUDIT.md` are marked as historical reports.
+
 ## 2.2.0 (uploaded HTML5 games) — 2026-12-05
 
 ### Added
