@@ -35,6 +35,10 @@ export class PermissionsGuard implements CanActivate {
     if (!user || user.status !== 'active' || user.isPlatformAdmin !== true) {
       throw errors.forbidden('این بخش فقط برای مدیر کل سامانه در دسترس است.');
     }
+    // The bootstrap account must replace its initial password first. This is a
+    // server-side rule, so an API client that ignores the browser's forced
+    // change screen still cannot use the role.
+    if (user.mustChangePassword === true) throw errors.passwordChangeRequired();
 
     const required =
       this.reflector.getAllAndOverride<Permission[]>(ADMIN_PERMISSIONS_KEY, [context.getHandler(), context.getClass()]) || [];

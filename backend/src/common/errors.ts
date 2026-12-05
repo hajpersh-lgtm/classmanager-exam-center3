@@ -22,6 +22,9 @@ export const errors = {
   forbidden: (message = 'اجازه دسترسی به این بخش را ندارید.') =>
     new ApiError('FORBIDDEN', message, HttpStatus.FORBIDDEN),
   notFound: (message = 'موردی پیدا نشد.') => new ApiError('NOT_FOUND', message, HttpStatus.NOT_FOUND),
+  passwordChangeRequired: (
+    message = 'پیش از استفاده از بخش مدیریت، گذرواژه اولیه خود را تغییر دهید.'
+  ) => new ApiError('PASSWORD_CHANGE_REQUIRED', message, HttpStatus.FORBIDDEN),
   conflict: (message = 'این عملیات با وضعیت فعلی سازگار نیست.', details?: unknown) =>
     new ApiError('CONFLICT', message, HttpStatus.CONFLICT, details),
   validation: (message = 'اطلاعات ارسال‌شده معتبر نیست.', details?: unknown) =>

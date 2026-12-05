@@ -65,8 +65,10 @@ Security properties:
   second initial account.
 - A PostgreSQL advisory lock closes the race between two concurrent calls.
 - The account is created with `must_change_password = true`; the UI forces a
-  password change on first sign-in. The current session is kept and every other
-  session for that account is revoked.
+  password change on first sign-in. Until that change is done, the server
+  refuses **every** admin operation (see §4), so the rule does not depend on the
+  browser. The current session is kept and every other session for that account
+  is revoked.
 - No workspace or membership is created.
 - The action is written to `audit_events` as `admin.bootstrap.created` without
   the password or the secret.
@@ -109,6 +111,14 @@ does not need a workspace.
 Teachers and students receive `403` on every admin route. Anonymous requests
 receive `401`. Hiding a button in the browser is never treated as access
 control.
+
+While `users.must_change_password = true`, every admin operation above returns
+`403` with `error.code = "PASSWORD_CHANGE_REQUIRED"`. The check lives in both
+`PermissionsGuard` and `PlatformAdminService.requireSuperAdmin`, so a route
+cannot be reached by an API client that skips the forced-change screen;
+`POST /api/v1/auth/password` stays available so the account can complete the
+change. Only the session that performed the change survives it — every other
+session of the account (access and refresh token) is revoked.
 
 ## 5. UI scope
 

@@ -47,6 +47,10 @@ export class PlatformAdminService {
     if (!user || user.status !== 'active' || user.isPlatformAdmin !== true) {
       throw errors.forbidden('این بخش فقط برای مدیر کل سامانه در دسترس است.');
     }
+    // Enforced here as well as in PermissionsGuard: this is the choke point for
+    // every admin-permission route (overview, reports, moderation, taxonomy),
+    // so a not-yet-changed bootstrap password can never perform one.
+    if (user.mustChangePassword === true) throw errors.passwordChangeRequired();
     return user;
   }
 

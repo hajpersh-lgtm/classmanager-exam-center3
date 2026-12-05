@@ -194,14 +194,28 @@ test('ClassManager Exam Center API — integration', async (t) => {
   await t.test('super admin bootstrap: creates exactly one account and cannot run twice', async () => {
     const email = uniqueEmail('superadmin');
     const password = 'SuperSecret12345!';
-    const res = await api(
-      ctx,
-      'POST',
-      '/admin/bootstrap',
-      { name: 'مدیر کل آزمون', email, password },
-      undefined,
-      { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+    // Three simultaneous calls holding the same valid secret: the advisory lock
+    // must let exactly one of them create the account.
+    const attempts = await Promise.all(
+      [0, 1, 2].map(() =>
+        api(
+          ctx,
+          'POST',
+          '/admin/bootstrap',
+          { name: 'مدیر کل آزمون', email, password },
+          undefined,
+          { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+        )
+      )
     );
+    const created = attempts.filter((attempt) => attempt.status === 201);
+    assert.equal(
+      created.length,
+      1,
+      'concurrent bootstrap calls create exactly one admin: ' + JSON.stringify(attempts.map((a) => a.status))
+    );
+    assert.equal(attempts.filter((attempt) => attempt.status === 409).length, 2);
+    const res = created[0];
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(res.body.ok, true);
     assert.equal(res.body.user.role, 'super_admin');
@@ -244,6 +258,29 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(JSON.stringify(audit).includes(BOOTSTRAP_SECRET), false);
   });
 
+  await t.test('removing the bootstrap secret closes the endpoint completely', async () => {
+    const previous = process.env.SUPER_ADMIN_BOOTSTRAP_SECRET;
+    delete process.env.SUPER_ADMIN_BOOTSTRAP_SECRET;
+    try {
+      // Even someone who kept the old secret gains nothing once it is gone.
+      const res = await api(
+        ctx,
+        'POST',
+        '/admin/bootstrap',
+        { email: uniqueEmail('late-admin'), password: 'AnotherSecret12345!' },
+        undefined,
+        { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+      );
+      assert.equal(res.status, 403);
+      assert.equal(JSON.stringify(res.body).includes(BOOTSTRAP_SECRET), false);
+      const admins = await ctx.dataSource.query('SELECT count(*)::int AS count FROM users WHERE is_platform_admin = true');
+      assert.equal(admins[0].count, 1, 'no second admin path opens when the secret is removed');
+    } finally {
+      if (previous === undefined) delete process.env.SUPER_ADMIN_BOOTSTRAP_SECRET;
+      else process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = previous;
+    }
+  });
+
   await t.test('public registration cannot create or claim a super admin role', async () => {
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Sneaky Teacher',
@@ -282,11 +319,14 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(workspaces.status, 200);
     assert.deepEqual(workspaces.body, [], 'the role does not depend on workspace membership');
 
-    const overview = await api(ctx, 'GET', '/admin/overview', undefined, state.superToken);
-    assert.equal(overview.status, 200, JSON.stringify(overview.body));
-    assert.equal(overview.body.role, 'super_admin');
-    assert.ok(overview.body.stats.teachers >= 1);
-    assert.ok(overview.body.permissions.includes('admin.overview.view'));
+    // The initial password is still in place, so the server refuses every admin
+    // operation — not only the screen the browser happens to render.
+    const blockedOverview = await api(ctx, 'GET', '/admin/overview', undefined, state.superToken);
+    assert.equal(blockedOverview.status, 403, JSON.stringify(blockedOverview.body));
+    assert.equal(blockedOverview.body.error.code, 'PASSWORD_CHANGE_REQUIRED');
+    const blockedReports = await api(ctx, 'GET', '/questions/reports', undefined, state.superToken);
+    assert.equal(blockedReports.status, 403, 'moderation is blocked too, not just the overview route');
+    assert.equal(blockedReports.body.error.code, 'PASSWORD_CHANGE_REQUIRED');
   });
 
   await t.test('admin routes reject anonymous, teacher and student callers', async () => {
@@ -312,10 +352,11 @@ test('ClassManager Exam Center API — integration', async (t) => {
       (await api(ctx, 'GET', '/questions/reports', undefined, state.studentToken)).status,
       403
     );
-    assert.equal(
-      (await api(ctx, 'GET', '/questions/reports', undefined, state.superToken)).status,
-      200
-    );
+    // A real super admin is still refused here because the initial password has
+    // not been replaced yet (see the password-change test for the allowed case).
+    const reportsWhileFlagged = await api(ctx, 'GET', '/questions/reports', undefined, state.superToken);
+    assert.equal(reportsWhileFlagged.status, 403);
+    assert.equal(reportsWhileFlagged.body.error.code, 'PASSWORD_CHANGE_REQUIRED');
   });
 
   await t.test('membership roles cannot be used to escalate to super admin', async () => {
@@ -334,6 +375,15 @@ test('ClassManager Exam Center API — integration', async (t) => {
   });
 
   await t.test('super admin changes the bootstrap password and keeps the current session', async () => {
+    // A second signed-in session of the same account, to prove the change keeps
+    // only the session that performed it.
+    const otherSession = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: state.superAdmin.email,
+      password: state.superAdmin.password
+    });
+    assert.equal(otherSession.status, 201);
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, otherSession.body.accessToken)).status, 200);
+
     const changed = await api(
       ctx,
       'POST',
@@ -346,6 +396,28 @@ test('ClassManager Exam Center API — integration', async (t) => {
     const me = await api(ctx, 'GET', '/auth/me', undefined, state.superToken);
     assert.equal(me.status, 200, 'the session that changed the password stays valid');
     assert.equal(me.body.mustChangePassword, false);
+
+    assert.equal(
+      (await api(ctx, 'GET', '/auth/me', undefined, otherSession.body.accessToken)).status,
+      401,
+      'every other session of the account is revoked'
+    );
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/refresh', { refreshToken: otherSession.body.refreshToken })).status,
+      401,
+      'a revoked session cannot be refreshed'
+    );
+
+    const overview = await api(ctx, 'GET', '/admin/overview', undefined, state.superToken);
+    assert.equal(overview.status, 200, JSON.stringify(overview.body));
+    assert.equal(overview.body.role, 'super_admin');
+    assert.ok(overview.body.stats.teachers >= 1);
+    assert.ok(overview.body.permissions.includes('admin.overview.view'));
+    assert.equal(
+      (await api(ctx, 'GET', '/questions/reports', undefined, state.superToken)).status,
+      200,
+      'admin operations open up once the password has been changed'
+    );
 
     const oldLogin = await api(ctx, 'POST', '/auth/teacher/login', {
       email: state.superAdmin.email,
