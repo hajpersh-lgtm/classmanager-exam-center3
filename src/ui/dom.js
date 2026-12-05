@@ -237,6 +237,41 @@
     return h('input', Object.assign({ type: 'text', class: 'input' }, props || {}));
   }
 
+  /**
+   * Wraps a password input with a press-and-hold reveal control. The value is
+   * only visible while the button is held (pointer or Space/Enter), so a
+   * password is never left on screen by accident.
+   */
+  function passwordToggle(inputEl) {
+    const toggle = h('button', {
+      type: 'button',
+      class: 'pw-toggle',
+      'aria-label': 'نمایش موقت رمز عبور',
+      title: 'برای دیدن رمز، نگه دارید'
+    }, h('span', { text: 'نمایش' }));
+    const show = () => {
+      inputEl.type = 'text';
+      toggle.classList.add('active');
+    };
+    const hide = () => {
+      inputEl.type = 'password';
+      toggle.classList.remove('active');
+    };
+    toggle.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      show();
+    });
+    ['pointerup', 'pointerleave', 'pointercancel', 'blur'].forEach((name) => toggle.addEventListener(name, hide));
+    toggle.addEventListener('keydown', (event) => {
+      if (event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault();
+        show();
+      }
+    });
+    toggle.addEventListener('keyup', hide);
+    return h('div', { class: 'pw-wrap' }, inputEl, toggle);
+  }
+
   function textarea(props) {
     const attrs = Object.assign({ class: 'input', rows: 3 }, props || {});
     const value = attrs.value == null ? '' : String(attrs.value);
@@ -440,6 +475,7 @@
     },
     field: field,
     input: input,
+    passwordToggle: passwordToggle,
     textarea: textarea,
     select: select,
     badge: badge,

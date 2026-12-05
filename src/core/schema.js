@@ -140,6 +140,13 @@
     return QUESTION_TYPES[type] ? type : 'mcq';
   }
 
+  /** A bank question's default mark; never negative, capped at 100. */
+  function normalizePoints(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return 1;
+    return U.roundTo(Math.min(number, 100), 2);
+  }
+
   function normalizeAcceptedAnswers(input) {
     let list = [];
     if (Array.isArray(input)) list = input;
@@ -199,6 +206,7 @@
       topic: U.safeText(data.topic || '', 120),
       skill: U.safeText(data.skill || '', 120),
       difficulty: DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : 'آسان',
+      points: normalizePoints(data.points),
       tags: Array.isArray(data.tags)
         ? U.uniqueBy(data.tags.map((t) => U.safeText(t, 40)).filter(Boolean), (t) => t)
         : String(data.tags || '').split(/[,،]/).map((t) => U.safeText(t, 40)).filter(Boolean),
@@ -252,6 +260,9 @@
     const errors = [];
     if (!draft.text) errors.push('متن سؤال الزامی است.');
     if (draft.text.length > LIMITS.maxQuestionText) errors.push('متن سؤال بیش از حد طولانی است.');
+    if (!Number.isFinite(Number(draft.points)) || Number(draft.points) <= 0 || Number(draft.points) > 100) {
+      errors.push('بارم سؤال باید عددی بین ۰ و ۱۰۰ باشد.');
+    }
     if (draft.type === 'mcq') {
       if (draft.options.length < 2) errors.push('سؤال تک‌گزینه‌ای باید حداقل دو گزینه داشته باشد.');
       if (draft.options.length > LIMITS.maxOptions) errors.push('تعداد گزینه‌ها بیش از حد مجاز است.');
@@ -517,6 +528,7 @@
     createWorkspace,
     emptyState,
     newId,
+    normalizePoints,
     normalizeQuestionDraft,
     validateQuestionDraft,
     normalizeExamQuestion,

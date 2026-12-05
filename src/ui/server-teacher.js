@@ -378,7 +378,7 @@
   async function renderBody(body, view) {
     if (view === 'classes') return renderClasses(body);
     if (view === 'students') return renderStudents(body);
-    if (view === 'questions') return renderQuestions(body);
+    if (view === 'questions') return CM.teacherQuestionBank.render(body);
     if (view === 'import') return renderImport(body);
     if (view === 'exams') return renderExams(body);
     if (view === 'assignments') return renderAssignments(body);
@@ -525,53 +525,149 @@
 
   // --------------------------------------------------------------- students
 
+  const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,40}$/;
+  const PASSWORD_MIN = 6;
+
+  /** Mirrors the server contract, so a mistake is caught before the request. */
+  function accountProblem(usernameValue, passwordValue, requirePassword) {
+    const username = String(usernameValue || '').trim().toLowerCase();
+    if (!username) return 'نام کاربری را وارد کنید.';
+    if (!USERNAME_PATTERN.test(username)) {
+      return 'نام کاربری باید ۳ تا ۴۰ نویسه و فقط شامل حروف انگلیسی، رقم، نقطه، خط تیره و زیرخط باشد.';
+    }
+    const password = String(passwordValue || '');
+    if (requirePassword && !password) return 'رمز عبور اولیه را وارد کنید.';
+    if (password && password.length < PASSWORD_MIN) return 'رمز عبور باید حداقل ۶ نویسه باشد.';
+    return '';
+  }
+
   function openStudentForm(student, classes) {
     const name = D.input({ value: student ? student.fullName : '', placeholder: 'نام و نام خانوادگی' });
+    const username = D.input({
+      value: student && student.username ? student.username : '',
+      placeholder: 'مثلاً ali.ahmadi',
+      dir: 'ltr',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
+    const password = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
     const classSelect = D.select(
       [{ value: '', label: 'بدون کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
       student ? student.classId || '' : ''
     );
+    const status = D.select([{ value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }], student ? student.status : 'active');
     const m = D.modal({
       title: student ? 'ویرایش دانش‌آموز' : 'دانش‌آموز جدید',
-      subtitle: 'کد دانش‌آموزی و رمز ورود توسط سرور صادر می‌شود.',
+      subtitle: student
+        ? 'نام کاربری قابل تغییر است؛ رمز فعلی قابل مشاهده نیست و فقط بازنشانی می‌شود.'
+        : 'نام کاربری و رمز عبور را خودتان تعیین می‌کنید؛ دانش‌آموز با همین‌ها وارد می‌شود.',
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-        D.button(student ? 'ذخیره تغییرات' : 'افزودن دانش‌آموز', {
+        student ? D.button('بازنشانی رمز', { variant: 'ghost', onclick: () => { m.close(); openResetPassword(student); } }) : null,
+        D.button(student ? 'ذخیره تغییرات' : 'ساخت حساب دانش‌آموز', {
           onclick: () => {
             if (!name.value.trim()) {
               D.toast('نام دانش‌آموز را وارد کنید.', 'error');
+              name.focus();
+              return;
+            }
+            const problem = accountProblem(username.value, password.value, !student);
+            if (problem) {
+              D.toast(problem, 'error');
               return;
             }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value || undefined };
+              const payload = { fullName: name.value.trim(), classId: classSelect.value || null, username: username.value.trim() };
               if (student) {
+                payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
-                D.toast('دانش‌آموز به‌روزرسانی شد.', 'success');
+                D.toast('حساب دانش‌آموز به‌روزرسانی شد.', 'success');
                 m.close();
                 refresh('students');
                 return;
               }
+              payload.password = password.value;
               const created = await client().post(wsPath('/students'), payload);
               m.close();
-              showCredentials(created);
+              const done = D.modal({ title: 'حساب دانش‌آموز ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done.close() })] });
+              D.append(done.body, [
+                ctx().infoBox('نام کاربری: ' + created.username + ' — رمز عبور همان است که وارد کردید.'),
+                h('p', {
+                  class: 'muted',
+                  text: 'رمز فقط به‌صورت هش ذخیره می‌شود و دوباره نمایش داده نمی‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
+                })
+              ]);
+              refresh('students');
+            })();
+          }
+        })
+      ].filter(Boolean)
+    });
+    D.append(m.body, [
+      D.field('نام دانش‌آموز *', name),
+      h(
+        'div',
+        { class: 'form-grid' },
+        D.field('نام کاربری *', username, 'دانش‌آموز با این نام وارد می‌شود؛ بین همه دانش‌آموزان یکتاست.'),
+        student
+          ? D.field('وضعیت حساب', status)
+          : D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
+      ),
+      D.field('کلاس', classSelect)
+    ].filter(Boolean));
+  }
+
+  function openResetPassword(student) {
+    const password = D.input({ type: 'password', placeholder: 'رمز عبور جدید', dir: 'ltr', autocomplete: 'new-password' });
+    const m = D.modal({
+      title: 'بازنشانی رمز عبور',
+      subtitle: 'دانش‌آموز: ' + student.fullName + ' — نام کاربری: ' + (student.username || '—'),
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('ثبت رمز جدید', {
+          onclick: () => {
+            const problem = accountProblem(student.username || 'x', password.value, true);
+            if (problem && problem !== 'نام کاربری را وارد کنید.') {
+              D.toast(problem, 'error');
+              return;
+            }
+            ctx().withBusy(null, async () => {
+              await client().post('/students/' + student.id + '/credentials/reset', { password: password.value });
+              m.close();
+              D.toast('رمز عبور تغییر کرد؛ ورودهای قبلی دانش‌آموز بسته شد.', 'success');
               refresh('students');
             })();
           }
         })
       ]
     });
-    D.append(m.body, [D.field('نام دانش‌آموز *', name), D.field('کلاس', classSelect)]);
+    D.append(m.body, [
+      D.field('رمز عبور جدید *', D.passwordToggle(password), 'دانش‌آموز با همین رمز وارد می‌شود. رمز فعلی قابل بازیابی یا نمایش نیست.'),
+      ctx().infoBox('با ثبت رمز جدید، همه نشست‌های باز دانش‌آموز بسته می‌شود و باید دوباره وارد شود.')
+    ]);
   }
 
-  function showCredentials(student) {
-    const m = D.modal({
-      title: 'ورود دانش‌آموز صادر شد',
-      footer: [D.button('فهمیدم', { onclick: () => m.close() })]
-    });
-    D.append(m.body, [
-      ctx().infoBox('کد دانش‌آموزی: ' + student.code + ' — رمز ورود: ' + student.pin),
-      h('p', { class: 'muted', text: 'این رمز فقط همین یک بار نمایش داده می‌شود؛ در صورت فراموشی از دکمه بازنشانی رمز استفاده کنید.' })
-    ]);
+  async function toggleStudentStatus(student) {
+    const next = student.status === 'active' ? 'inactive' : 'active';
+    if (next === 'inactive') {
+      const ok = await D.confirmDialog({
+        title: 'غیرفعال کردن حساب',
+        message: 'حساب «' + student.fullName + '» غیرفعال شود؟',
+        detail: 'دانش‌آموز بلافاصله از حساب خارج می‌شود و تا فعال‌سازی دوباره نمی‌تواند وارد شود.',
+        danger: true,
+        confirmText: 'غیرفعال کن'
+      });
+      if (!ok) return;
+    }
+    ctx().withBusy(null, async () => {
+      await client().patch('/students/' + student.id, {
+        fullName: student.fullName,
+        classId: student.classId || null,
+        status: next
+      });
+      D.toast(next === 'active' ? 'حساب دانش‌آموز فعال شد.' : 'حساب غیرفعال شد و دسترسی او بسته شد.', 'success');
+      refresh('students');
+    })();
   }
 
   async function renderStudents(body) {
@@ -587,13 +683,18 @@
         rows.length
           ? D.dataTable({
               columns: [
-                { title: 'نام', render: (row) => row.fullName },
-                { title: 'کد دانش‌آموزی', render: (row) => row.code },
+                {
+                  title: 'نام',
+                  render: (row) =>
+                    h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
+                },
+                { title: 'نام کاربری', render: (row) => h('span', { class: 'mono', text: row.username || '—' }) },
                 { title: 'کلاس', render: (row) => classMap.get(row.classId) || '—' },
                 {
                   title: 'وضعیت',
                   render: (row) => D.badge(row.status === 'active' ? 'فعال' : 'غیرفعال', row.status === 'active' ? 'green' : 'gray')
                 },
+                { title: 'آخرین ورود', render: (row) => (row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : '—') },
                 {
                   title: 'عملیات',
                   render: (row) =>
@@ -601,46 +702,24 @@
                       'div',
                       { class: 'inline' },
                       D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openStudentForm(row, classes) }),
-                      D.button('بازنشانی رمز', {
+                      D.button('بازنشانی رمز', { variant: 'ghost', small: true, onclick: () => openResetPassword(row) }),
+                      D.button(row.status === 'active' ? 'غیرفعال' : 'فعال', {
                         variant: 'ghost',
                         small: true,
-                        onclick: () =>
-                          ctx().withBusy(null, async () => {
-                            const result = await client().post('/students/' + row.id + '/credentials/reset');
-                            const m = D.modal({ title: 'رمز جدید', footer: [D.button('فهمیدم', { onclick: () => m.close() })] });
-                            D.append(m.body, [ctx().infoBox('رمز جدید ' + row.fullName + ': ' + result.pin)]);
-                          })()
-                      }),
-                      D.button('حذف', {
-                        variant: 'ghost',
-                        small: true,
-                        onclick: async () => {
-                          const ok = await D.confirmDialog({
-                            title: 'غیرفعال‌سازی دانش‌آموز',
-                            message: 'دانش‌آموز «' + row.fullName + '» غیرفعال شود؟ دیگر نمی‌تواند وارد شود.',
-                            danger: true,
-                            confirmText: 'غیرفعال کن'
-                          });
-                          if (!ok) return;
-                          ctx().withBusy(null, async () => {
-                            await client().del('/students/' + row.id);
-                            D.toast('دانش‌آموز غیرفعال شد.', 'success');
-                            refresh('students');
-                          })();
-                        }
+                        onclick: () => toggleStudentStatus(row)
                       })
                     )
                 }
               ],
               rows: rows
             })
-          : D.emptyState('دانش‌آموزی ثبت نشده است.', 'دانش‌آموز جدید را با کلاسش اضافه کنید.')
+          : D.emptyState('دانش‌آموزی ثبت نشده است.', 'دانش‌آموز جدید را با کلاس و اطلاعات ورودش اضافه کنید.')
       );
     }
 
     filter.addEventListener('change', drawTable);
     ctx().setView(body, [
-      ctx().pageHead('دانش‌آموزان', 'کد و رمز ورود هر دانش‌آموز فقط روی سرور نگهداری می‌شود.', [
+      ctx().pageHead('دانش‌آموزان', 'نام کاربری و رمز ورود هر دانش‌آموز را شما تعیین می‌کنید؛ رمز فقط هش‌شده روی سرور نگهداری می‌شود.', [
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
       ]),
@@ -1092,9 +1171,21 @@
       data.type || 'graded'
     );
     const chosenHost = h('div', { class: 'list' });
-    const picker = h('div', { class: 'bank-pick-list' });
-    const chosenBlock = h('div', null, h('div', { class: 'muted small', text: 'سؤال‌های انتخاب‌شده (به ترتیب نمایش)' }), chosenHost);
-    const pickerBlock = h('div', null, h('div', { class: 'muted small', style: { marginTop: '10px' }, text: 'افزودن از بانک سؤال' }), picker);
+    const addFromBankButton = D.button('افزودن از بانک سؤال', {
+      variant: 'secondary',
+      icon: 'bank',
+      onclick: () =>
+        CM.teacherQuestionBank.openPicker({
+          selectedIds: chosen.map((row) => row.questionId),
+          onAdd: (question) => {
+            bankById.set(question.id, question);
+            if (!chosen.some((row) => row.questionId === question.id)) {
+              chosen.push({ questionId: question.id, points: Number(question.points) || 1 });
+            }
+            drawChosen();
+          }
+        })
+    });
 
     function moveChosen(index, delta) {
       const target = index + delta;
@@ -1141,7 +1232,6 @@
                 () => {
                   chosen = chosen.filter((row) => row !== entry);
                   drawChosen();
-                  drawPicker();
                 },
                 'danger'
               )
@@ -1151,27 +1241,7 @@
       });
     }
 
-    function drawPicker() {
-      picker.textContent = '';
-      questions.forEach((question) => {
-        const picked = chosen.some((row) => row.questionId === question.id);
-        const check = h('input', {
-          type: 'checkbox',
-          checked: picked,
-          onchange: (event) => {
-            if (event.target.checked) chosen.push({ questionId: question.id, points: 1 });
-            else chosen = chosen.filter((row) => row.questionId !== question.id);
-            drawChosen();
-            drawPicker();
-          }
-        });
-        picker.appendChild(
-          h('label', { class: 'check' }, check, h('span', { text: String(question.text || '').slice(0, 80) + ' — ' + typeLabel(question.type) }))
-        );
-      });
-    }
     drawChosen();
-    drawPicker();
 
     const m = D.modal({
       title: exam ? 'ویرایش آزمون' : 'آزمون جدید',
@@ -1211,7 +1281,12 @@
       D.field('عنوان آزمون *', title),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
-      h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), chosenHost, picker)
+      h(
+        'div',
+        { class: 'field' },
+        h('div', { class: 'inline bank-add-row' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), addFromBankButton),
+        chosenHost
+      )
     ]);
   }
 

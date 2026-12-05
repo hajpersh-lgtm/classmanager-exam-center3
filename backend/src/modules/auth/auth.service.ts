@@ -7,6 +7,7 @@ import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { hashSecret, randomToken, sha256, verifySecret } from './password';
+import { normalizeUsername } from './student-account';
 
 interface Meta {
   ip?: string;
@@ -95,22 +96,48 @@ export class AuthService {
 
   // ---------------------------------------------------------------- students
 
-  async loginStudent(input: { workspace: string; code: string; pin: string }, meta: Meta) {
-    const workspaceKey = String(input.workspace || '').trim();
-    const workspace = await this.workspaces.findOne({
-      where: [{ slug: workspaceKey.toLowerCase() }, { slug: workspaceKey }]
-    });
-    const generic = errors.unauthorized('کد دانش‌آموزی یا رمز ورود نادرست است.');
+  async loginStudent(
+    input: { username?: string; password?: string; workspace?: string; code?: string; pin?: string },
+    meta: Meta
+  ) {
+    if (input.username != null || input.password != null) {
+      return this.loginStudentByUsername(input.username, input.password, meta);
+    }
+    return this.loginStudentLegacy(input.workspace || '', input.code || '', input.pin || '', meta);
+  }
+
+  /**
+   * Current sign-in: the username and password the teacher chose when the
+   * account was created. The username lookup is case-insensitive on the
+   * normalized value; the password is compared only against the stored scrypt
+   * hash, so creation and login share one contract.
+   */
+  private async loginStudentByUsername(usernameInput: unknown, passwordInput: unknown, meta: Meta) {
+    const generic = errors.unauthorized('نام کاربری یا رمز عبور نادرست است.');
+    const username = normalizeUsername(usernameInput);
+    const password = String(passwordInput == null ? '' : passwordInput);
+    if (!username || !password) throw generic;
+
+    const student = await this.students
+      .createQueryBuilder('s')
+      .where('lower(s.username) = :username', { username })
+      .getOne();
+    if (!student) throw generic;
+
+    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
+    if (!credential || !verifySecret(password, credential.passwordHash)) throw generic;
+
+    // The account state is revealed only after the password proves ownership,
+    // so a stranger cannot probe which usernames exist.
+    if (student.status !== 'active') {
+      throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
+    }
+
+    const workspace = await this.workspaces.findOne({ where: { id: student.workspaceId } });
     if (!workspace || workspace.status !== 'active') throw generic;
 
-    const student = await this.students.findOne({
-      where: { workspaceId: workspace.id, code: String(input.code || '').trim().toUpperCase() }
-    });
-    if (!student || student.status !== 'active') throw generic;
-    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(String(input.pin || ''), credential.pinHash)) throw generic;
-
     const session = await this.issue(null, student.id, null, meta);
+    await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
     await this.audit.record({
       workspaceId: workspace.id,
       actorStudentId: student.id,
@@ -119,10 +146,45 @@ export class AuthService {
       entityId: student.id,
       ip: meta.ip
     });
+    return this.studentSession(student, workspace, session);
+  }
+
+  /** Legacy sign-in (workspace slug + code + PIN) for accounts created before usernames. */
+  private async loginStudentLegacy(workspaceInput: string, codeInput: string, pinInput: string, meta: Meta) {
+    const workspaceKey = String(workspaceInput || '').trim();
+    const workspace = await this.workspaces.findOne({
+      where: [{ slug: workspaceKey.toLowerCase() }, { slug: workspaceKey }]
+    });
+    const generic = errors.unauthorized('کد دانش‌آموزی یا رمز ورود نادرست است.');
+    if (!workspace || workspace.status !== 'active') throw generic;
+
+    const student = await this.students.findOne({
+      where: { workspaceId: workspace.id, code: String(codeInput || '').trim().toUpperCase() }
+    });
+    if (!student || student.status !== 'active') throw generic;
+    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
+    if (!credential || !verifySecret(String(pinInput || ''), credential.passwordHash)) throw generic;
+
+    const session = await this.issue(null, student.id, null, meta);
+    await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
+    await this.audit.record({
+      workspaceId: workspace.id,
+      actorStudentId: student.id,
+      action: 'auth.student.login',
+      entity: 'student',
+      entityId: student.id,
+      ip: meta.ip
+    });
+    return this.studentSession(student, workspace, session);
+  }
+
+  /** One public shape for a student session, shared by both sign-in paths. */
+  private studentSession(student: Student, workspace: Workspace, session: IssuedSession) {
     return {
       student: {
         id: student.id,
         code: student.code,
+        username: student.username,
         fullName: student.fullName,
         classId: student.classId,
         workspaceId: student.workspaceId
@@ -187,9 +249,11 @@ export class AuthService {
       student: {
         id: student.id,
         code: student.code,
+        username: student.username,
         fullName: student.fullName,
         classId: student.classId,
-        workspaceId: student.workspaceId
+        workspaceId: student.workspaceId,
+        lastLoginAt: student.lastLoginAt
       }
     };
   }
@@ -227,7 +291,7 @@ export class AuthService {
   }
 
   private publicUser(user: User) {
-    return { id: user.id, name: user.name, email: user.email, status: user.status };
+    return { id: user.id, name: user.name, email: user.email, status: user.status, isPlatformAdmin: user.isPlatformAdmin === true };
   }
 
   private async uniqueSlug(name: string): Promise<string> {

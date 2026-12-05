@@ -477,7 +477,7 @@
         skipped += 1;
         return;
       }
-      draft.questions.push(S.snapshotFromBankQuestion(q, 1));
+      draft.questions.push(S.snapshotFromBankQuestion(q, Number(q.points) || 1));
       added += 1;
     });
     persistDraft(draft);
@@ -737,7 +737,7 @@
               selected.forEach((id) => {
                 const q = bank.find((x) => x.id === id);
                 if (!q) return;
-                draft.questions.push(S.snapshotFromBankQuestion(q, 1));
+                draft.questions.push(S.snapshotFromBankQuestion(q, Number(q.points) || 1));
                 added += 1;
               });
               persistDraft(draft);
@@ -997,6 +997,8 @@
           } })
         ]
       ));
+
+      container.appendChild(D.notice('بانک سؤال اشتراکی (انتشار سؤال و استفاده از سؤال معلمان دیگر) به سرور نیاز دارد و فقط در حالت سرور در دسترس است. در حالت نمایشی محلی، بانک شما خصوصی می‌ماند.', 'info'));
 
       const search = D.input({ placeholder: 'جست‌وجو در متن، مبحث یا برچسب…' });
       const subject = D.select([{ value: '', label: 'همه درس‌ها' }].concat(ws.subjects.map((s) => ({ value: s.name, label: s.name }))), '');

@@ -84,8 +84,11 @@ export class Student {
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
   @Column({ type: 'varchar', length: 40 }) code: string;
+  /** Teacher-chosen, globally unique (case-insensitive) sign-in name. */
+  @Column({ type: 'varchar', length: 60, nullable: true }) username: string | null;
   @Column({ name: 'full_name', type: 'varchar', length: 160 }) fullName: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'last_login_at', ...ts, nullable: true }) lastLoginAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -93,8 +96,8 @@ export class Student {
 @Entity('student_credentials')
 export class StudentCredential {
   @PrimaryGeneratedColumn('uuid', { name: 'student_id' }) studentId: string;
-  @Column({ name: 'pin_hash', type: 'text' }) pinHash: string;
-  @Column({ name: 'pin_salt', type: 'text' }) pinSalt: string;
+  @Column({ name: 'password_hash', type: 'text' }) passwordHash: string;
+  @Column({ name: 'password_salt', type: 'text' }) passwordSalt: string;
   @Column({ name: 'must_change', type: 'boolean', default: true }) mustChange: boolean;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -125,8 +128,33 @@ export class Question {
   @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  /** private | shared — a shared question is visible in the cross-workspace bank. */
+  @Column({ type: 'varchar', length: 20, default: 'private' }) visibility: string;
+  /** private | published | rejected — only `published` rows appear in the shared bank. */
+  @Column({ name: 'publish_status', type: 'varchar', length: 20, default: 'private' }) publishStatus: string;
+  @Column({ name: 'shared_at', ...ts, nullable: true }) sharedAt: Date | null;
+  @Column({ name: 'shared_by', type: 'uuid', nullable: true }) sharedBy: string | null;
+  @Column({ name: 'report_count', type: 'int', default: 0 }) reportCount: number;
+  @Column({ name: 'moderation_note', type: 'text', default: '' }) moderationNote: string;
+  /** Set on a personal copy that was imported from the shared bank. */
+  @Column({ name: 'source_question_id', type: 'uuid', nullable: true }) sourceQuestionId: string | null;
+  @Column({ name: 'bank_version', type: 'int', default: 1 }) bankVersion: number;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('question_reports')
+export class QuestionReport {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
+  @Column({ name: 'reporter_user_id', type: 'uuid', nullable: true }) reporterUserId: string | null;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  @Column({ type: 'varchar', length: 60, default: '' }) reason: string;
+  @Column({ type: 'text', default: '' }) note: string;
+  @Column({ type: 'varchar', length: 20, default: 'open' }) status: string;
+  @Column({ name: 'resolved_by', type: 'uuid', nullable: true }) resolvedBy: string | null;
+  @Column({ name: 'resolved_at', ...ts, nullable: true }) resolvedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 @Entity('exams')
@@ -253,6 +281,7 @@ export const ENTITIES = [
   StudentCredential,
   RefreshSession,
   Question,
+  QuestionReport,
   Exam,
   ExamQuestion,
   ExamAssignment,

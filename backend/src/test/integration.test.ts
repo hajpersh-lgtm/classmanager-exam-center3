@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareDatabase, startApp, api, uniqueEmail, TestContext } from './helpers';
+import { prepareDatabase, startApp, api, uniqueEmail, uniqueUsername, TestContext } from './helpers';
 
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
@@ -83,28 +83,142 @@ test('ClassManager Exam Center API — integration', async (t) => {
     const clsB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class B' }, state.teacher.accessToken);
     state.classB = clsB.body;
 
-    const student = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student One', classId: cls.body.id }, state.teacher.accessToken);
+    const student = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Student One', classId: cls.body.id, username: uniqueUsername('one'), password: 'Student123' },
+      state.teacher.accessToken
+    );
     assert.equal(student.status, 201);
-    assert.ok(student.body.pin, 'a teacher-issued PIN is returned once');
-    state.student = student.body;
+    assert.ok(student.body.username, 'the teacher-chosen username is stored');
+    assert.equal(student.body.password, undefined, 'no password is ever returned');
+    assert.equal(student.body.pin, undefined, 'the server no longer mints a PIN');
+    state.student = { ...student.body, password: 'Student123' };
 
-    const studentB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Student Two', classId: clsB.body.id }, state.teacher.accessToken);
-    state.studentB = studentB.body;
+    const studentB = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Student Two', classId: clsB.body.id, username: uniqueUsername('two'), password: 'Student456' },
+      state.teacher.accessToken
+    );
+    assert.equal(studentB.status, 201);
+    state.studentB = { ...studentB.body, password: 'Student456' };
 
-    const dupCode = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students`, { fullName: 'Duplicate', code: student.body.code }, state.teacher.accessToken);
+    const dupUsername = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Duplicate User', username: state.student.username.toUpperCase(), password: 'Student789' },
+      state.teacher.accessToken
+    );
+    assert.equal(dupUsername.status, 409, 'usernames are unique regardless of case');
+
+    const dupCode = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Duplicate', code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
+      state.teacher.accessToken
+    );
     assert.equal(dupCode.status, 409, 'student codes are unique inside the workspace');
+
+    const missingCredentials = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'No Credentials' },
+      state.teacher.accessToken
+    );
+    assert.equal(missingCredentials.status, 422, 'the teacher must choose the credentials');
   });
 
-  await t.test('student login verifies the workspace, code and PIN', async () => {
-    const bad = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: '000000' });
+  await t.test('student login uses the teacher-chosen username and password', async () => {
+    const bad = await api(ctx, 'POST', '/auth/student/login', { username: state.student.username, password: 'wrong-password' });
     assert.equal(bad.status, 401);
-    const ok = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.student.code, pin: state.student.pin });
+    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.error.message, bad.body.error.message, 'failures never reveal which username exists');
+
+    const ok = await api(ctx, 'POST', '/auth/student/login', {
+      username: state.student.username.toUpperCase(),
+      password: state.student.password
+    });
     assert.equal(ok.status, 201);
     assert.ok(ok.body.student.id);
+    assert.equal(ok.body.student.username, state.student.username);
     state.studentToken = ok.body.accessToken;
     const me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
     assert.equal(me.status, 200);
     assert.equal(me.body.kind, 'student');
+  });
+
+  await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {
+    const legacy = await api(ctx, 'POST', '/auth/student/login', {
+      workspace: state.slug,
+      code: state.studentB.code,
+      pin: state.studentB.password
+    });
+    assert.equal(legacy.status, 201);
+    assert.ok(legacy.body.accessToken);
+  });
+
+  await t.test('teacher resets a password and the old session stops working', async () => {
+    const login = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(login.status, 201);
+    const oldToken = login.body.accessToken;
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 200);
+
+    const reset = await api(
+      ctx,
+      'POST',
+      `/students/${state.studentB.id}/credentials/reset`,
+      { password: 'NewPass456' },
+      state.teacher.accessToken
+    );
+    assert.equal(reset.status, 201);
+    assert.equal(reset.body.password, undefined);
+    assert.equal(reset.body.pin, undefined);
+
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 401, 'old sessions are revoked');
+    const oldPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(oldPassword.status, 401);
+    const newPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'NewPass456' });
+    assert.equal(newPassword.status, 201);
+    state.studentB.password = 'NewPass456';
+    state.studentBToken = newPassword.body.accessToken;
+  });
+
+  await t.test('a deactivated account cannot sign in and loses its open session', async () => {
+    const disabled = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.studentB.id}`,
+      { fullName: state.studentB.fullName, classId: state.studentB.classId || null, status: 'inactive' },
+      state.teacher.accessToken
+    );
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.body.status, 'inactive');
+
+    assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.studentBToken)).status, 401, 'open session is revoked');
+
+    const blocked = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body.error.message, /غیرفعال/);
+
+    const wrong = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'not-the-password' });
+    assert.equal(wrong.status, 401, 'a wrong password never reveals the account state');
+
+    const enabled = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.studentB.id}`,
+      { fullName: state.studentB.fullName, classId: state.studentB.classId || null, status: 'active' },
+      state.teacher.accessToken
+    );
+    assert.equal(enabled.status, 200);
+    assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
   });
 
   await t.test('teacher accounts cannot be created without a strong password', async () => {
@@ -194,7 +308,7 @@ test('ClassManager Exam Center API — integration', async (t) => {
   });
 
   await t.test('a student cannot read or answer another student’s attempt', async () => {
-    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { workspace: state.slug, code: state.studentB.code, pin: state.studentB.pin });
+    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
     state.studentBToken = otherLogin.body.accessToken;
     const read = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentBToken);
     assert.equal(read.status, 403);
@@ -649,6 +763,211 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(reinvite.status, 201, 'a removed member can be invited again');
     const restored = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
     assert.equal(restored.status, 200, 're-inviting restores access');
+  });
+
+  await t.test('question bank: metadata, points and combined filters', async () => {
+    const created = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'short',
+      text: 'کسرهای هم‌مخرج',
+      subject: 'ریاضی',
+      grade: 'ششم',
+      chapter: 'کسر',
+      topic: 'جمع',
+      difficulty: 'دشوار',
+      points: 2.5,
+      tags: ['کسر', 'جمع'],
+      acceptedAnswers: ['۵']
+    }, state.teacher.accessToken);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.points, 2.5);
+    assert.deepEqual(created.body.tags, ['کسر', 'جمع']);
+    assert.equal(created.body.publishStatus, 'private');
+    state.bankQuestion = created.body;
+
+    const filtered = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?subject=${encodeURIComponent('ریاضی')}&grade=${encodeURIComponent('ششم')}&difficulty=${encodeURIComponent('دشوار')}&type=short&tag=${encodeURIComponent('جمع')}&q=${encodeURIComponent('کسر')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.body.length, 1);
+    assert.equal(filtered.body[0].id, created.body.id);
+
+    const none = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?tag=${encodeURIComponent('برچسب-ناموجود')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(none.body.length, 0);
+  });
+
+  await t.test('question bank: publishing exposes a sanitized shared question', async () => {
+    const published = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.publishStatus, 'published');
+
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(shared.status, 200);
+    const row = shared.body.find((item: any) => item.id === state.bankQuestion.id);
+    assert.ok(row, 'another workspace sees the published question');
+    assert.equal(row.text, 'کسرهای هم‌مخرج');
+    assert.equal(row.points, 2.5);
+    assert.equal(row.workspaceId, undefined, 'the owning workspace id never leaks');
+    assert.equal(row.createdBy, undefined, 'the author id never leaks');
+    assert.equal(row.imported, false);
+
+    const personal = await api(ctx, 'GET', `/workspaces/${state.other.workspace.id}/questions`, undefined, state.other.accessToken);
+    assert.equal(personal.body.some((item: any) => item.id === state.bankQuestion.id), false, 'sharing does not copy into another workspace');
+  });
+
+  await t.test('question bank: a shared question imports as a private copy', async () => {
+    const imported = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.other.workspace.id}/questions/from-shared/${state.bankQuestion.id}`,
+      {},
+      state.other.accessToken
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.alreadyImported, false);
+    assert.equal(imported.body.workspaceId, state.other.workspace.id);
+    assert.equal(imported.body.sourceQuestionId, state.bankQuestion.id);
+    assert.equal(imported.body.publishStatus, 'private');
+    assert.equal(imported.body.points, 2.5);
+    assert.deepEqual(imported.body.acceptedAnswers, ['۵']);
+    state.importedQuestion = imported.body;
+
+    const again = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.other.workspace.id}/questions/from-shared/${state.bankQuestion.id}`,
+      {},
+      state.other.accessToken
+    );
+    assert.equal(again.body.alreadyImported, true);
+    assert.equal(again.body.id, imported.body.id, 'importing twice never duplicates the copy');
+
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    const row = shared.body.find((item: any) => item.id === state.bankQuestion.id);
+    assert.equal(row.imported, true);
+  });
+
+  await t.test('question bank: a personal copy is independent of the shared source', async () => {
+    await api(ctx, 'PATCH', `/questions/${state.importedQuestion.id}`, { text: 'نسخه ویرایش‌شده' }, state.other.accessToken);
+    const source = await api(ctx, 'GET', `/questions/shared/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(source.body.text, 'کسرهای هم‌مخرج');
+
+    const removed = await api(ctx, 'DELETE', `/questions/${state.importedQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(removed.status, 200);
+    const stillThere = await api(ctx, 'GET', `/questions/shared/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(stillThere.status, 200, 'deleting the copy leaves the shared source intact');
+  });
+
+  await t.test('question bank: another workspace cannot edit, delete or publish the question', async () => {
+    const patch = await api(ctx, 'PATCH', `/questions/${state.bankQuestion.id}`, { text: 'hijack' }, state.other.accessToken);
+    assert.equal(patch.status, 403);
+    const del = await api(ctx, 'DELETE', `/questions/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(del.status, 403);
+    const publish = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.other.accessToken);
+    assert.equal(publish.status, 403);
+  });
+
+  await t.test('question bank: unpublishing withdraws the shared question', async () => {
+    const unpub = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/unpublish`, {}, state.teacher.accessToken);
+    assert.equal(unpub.body.publishStatus, 'private');
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(shared.body.some((item: any) => item.id === state.bankQuestion.id), false);
+    await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.teacher.accessToken);
+  });
+
+  await t.test('question bank: reports are recorded once and teachers cannot moderate', async () => {
+    const report = await api(
+      ctx,
+      'POST',
+      `/questions/${state.bankQuestion.id}/report`,
+      { reason: 'wrong_answer', note: 'کلید اشتباه است' },
+      state.other.accessToken
+    );
+    assert.equal(report.status, 201, JSON.stringify(report.body));
+    assert.equal(report.body.alreadyReported, false);
+    assert.equal(report.body.reportCount, 1);
+
+    const again = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/report`, { reason: 'other' }, state.other.accessToken);
+    assert.equal(again.body.alreadyReported, true);
+    assert.equal(again.body.reportCount, 1, 'a repeated report does not inflate the count');
+
+    const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.other.accessToken);
+    assert.equal(queue.status, 403, 'a non-admin teacher cannot open the review queue');
+    const moderate = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/moderate`, { action: 'reject' }, state.other.accessToken);
+    assert.equal(moderate.status, 403);
+  });
+
+  await t.test('question bank: a platform admin can reject and restore shared content', async () => {
+    await ctx.dataSource.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [state.other.user.id]);
+    try {
+      const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.other.accessToken);
+      assert.equal(queue.status, 200, JSON.stringify(queue.body));
+      assert.ok(queue.body.some((row: any) => row.questionId === state.bankQuestion.id));
+
+      const rejected = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'reject', note: 'نامناسب' },
+        state.other.accessToken
+      );
+      assert.equal(rejected.status, 201);
+      assert.equal(rejected.body.publishStatus, 'rejected');
+      const hidden = await api(
+        ctx,
+        'GET',
+        `/questions/shared?workspaceId=${state.workspaceId}`,
+        undefined,
+        state.teacher.accessToken
+      );
+      assert.equal(hidden.body.some((item: any) => item.id === state.bankQuestion.id), false, 'rejected content leaves the shared bank');
+
+      const restored = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'restore' },
+        state.other.accessToken
+      );
+      assert.equal(restored.body.publishStatus, 'published');
+      const visible = await api(
+        ctx,
+        'GET',
+        `/questions/shared?workspaceId=${state.workspaceId}`,
+        undefined,
+        state.teacher.accessToken
+      );
+      assert.ok(visible.body.some((item: any) => item.id === state.bankQuestion.id));
+    } finally {
+      await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [state.other.user.id]);
+    }
   });
 
   await t.test('health endpoint reports the database connection', async () => {

@@ -72,3 +72,8 @@ export async function api(
 export function uniqueEmail(prefix = 'teacher') {
   return `${prefix}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@example.com`;
 }
+
+/** Usernames are global, so every test run needs its own. */
+export function uniqueUsername(prefix = 'student') {
+  return `${prefix}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 6)}`;
+}

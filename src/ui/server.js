@@ -18,6 +18,7 @@
     health: null,
     mode: 'checking',
     session: null,
+    lastKind: null,
     workspace: null,
     workspaceId: null,
     view: 'overview',
@@ -66,18 +67,20 @@
     };
   }
 
-  /** Ends the server session and returns to the sign-in screen. */
+  /** Ends the server session and returns to the sign-in screen for that role. */
   async function logout() {
+    const wasStudent = state.lastKind === 'student';
     try {
       await state.client.post('/auth/logout');
     } catch (error) {
       /* the local session is cleared even when the server call fails */
     }
     state.session = null;
+    state.lastKind = null;
     state.workspace = null;
     state.workspaceId = null;
     state.data = {};
-    renderAuth();
+    renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
 
   function shellHeader(title, subtitle) {
@@ -106,9 +109,11 @@
     state.client = CM.api.createClient();
     state.client.on((event) => {
       if (event.type === 'unauthorized' && state.session) {
+        const wasStudent = state.lastKind === 'student';
         state.session = null;
+        state.lastKind = null;
         D.toast('نشست شما منقضی شد. دوباره وارد شوید.', 'error');
-        renderAuth();
+        renderAuth(wasStudent ? 'student-login' : 'teacher-login');
       }
     });
     renderChecking();
@@ -212,6 +217,9 @@
     state.mode = 'auth';
     state.session = null;
     const active = tab || 'teacher-login';
+    // The student portal is its own screen: simple, standalone and never mixed
+    // with teacher sign-in.
+    if (active === 'student-login') return renderStudentLogin();
     const errorHost = h('div');
     const panel = h('div');
 
@@ -264,32 +272,6 @@
         h('div', { class: 'btn-row' }, button)
       );
       panel.appendChild(form);
-    } else {
-      const workspace = D.input({ placeholder: 'نشانی فضای کاری (مثلاً my-school)', autocomplete: 'username' });
-      const code = D.input({ placeholder: 'کد دانش‌آموزی', autocomplete: 'username' });
-      const pin = D.input({ type: 'password', placeholder: 'رمز ورود صادرشده توسط معلم', autocomplete: 'current-password' });
-      const button = D.button('ورود دانش‌آموز', { type: 'submit' });
-      panel.appendChild(
-        h(
-          'form',
-          {
-            class: 'form-grid',
-            onsubmit: submit(button, async () => {
-              await state.client.post('/auth/student/login', {
-                workspace: workspace.value.trim(),
-                code: code.value.trim(),
-                pin: pin.value
-              });
-              enterSession(await state.client.get('/auth/me'));
-            })
-          },
-          label('فضای کاری', workspace),
-          label('کد دانش‌آموزی', code),
-          label('رمز ورود', pin),
-          errorHost,
-          h('div', { class: 'btn-row' }, button)
-        )
-      );
     }
 
     setView(
@@ -310,10 +292,15 @@
             'div',
             { class: 'tabs', role: 'tablist' },
             h('button', { class: 'tab' + (active === 'teacher-login' ? ' active' : ''), type: 'button', onclick: () => show('teacher-login') }, h('span', { text: 'ورود معلم' })),
-            h('button', { class: 'tab' + (active === 'teacher-register' ? ' active' : ''), type: 'button', onclick: () => show('teacher-register') }, h('span', { text: 'ثبت‌نام معلم' })),
-            h('button', { class: 'tab' + (active === 'student-login' ? ' active' : ''), type: 'button', onclick: () => show('student-login') }, h('span', { text: 'ورود دانش‌آموز' }))
+            h('button', { class: 'tab' + (active === 'teacher-register' ? ' active' : ''), type: 'button', onclick: () => show('teacher-register') }, h('span', { text: 'ثبت‌نام معلم' }))
           ),
           panel,
+          h(
+            'div',
+            { class: 'auth-switch' },
+            h('span', { class: 'muted small', text: 'دانش‌آموز هستید؟' }),
+            D.button('ورود دانش‌آموز', { variant: 'secondary', small: true, onclick: () => renderAuth('student-login') })
+          ),
           h(
             'p',
             { class: 'muted small' },
@@ -325,8 +312,78 @@
     );
   }
 
+  /**
+   * The student sign-in screen. It is deliberately separate from the teacher
+   * card: one purpose, two fields, Persian and RTL, and it always lands the
+   * student in the student environment (the role comes from the server).
+   */
+  function renderStudentLogin() {
+    state.mode = 'auth';
+    state.session = null;
+    const username = D.input({
+      placeholder: 'نام کاربری',
+      autocomplete: 'username',
+      autocapitalize: 'none',
+      spellcheck: 'false',
+      dir: 'ltr'
+    });
+    const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
+    const errorHost = h('div');
+    const button = D.button('ورود به مرکز آزمون', { type: 'submit' });
+    const form = h(
+      'form',
+      {
+        class: 'form-grid student-auth-form',
+        onsubmit: withBusy(button, async () => {
+          errorHost.textContent = '';
+          if (!username.value.trim() || !password.value) {
+            errorHost.appendChild(errorBox('نام کاربری و رمز عبور را وارد کنید.'));
+            return;
+          }
+          try {
+            await state.client.post('/auth/student/login', { username: username.value.trim(), password: password.value });
+            await enterSession(await state.client.get('/auth/me'));
+          } catch (error) {
+            errorHost.appendChild(errorBox(error.message || 'ورود انجام نشد. دوباره تلاش کنید.'));
+          }
+        })
+      },
+      label('نام کاربری', username),
+      label('رمز عبور', D.passwordToggle(password)),
+      errorHost,
+      h('div', { class: 'btn-row' }, button)
+    );
+
+    setView(
+      app(),
+      h(
+        'div',
+        { class: 'auth-screen auth-screen-student' },
+        h(
+          'div',
+          { class: 'card auth-card student-auth-card' },
+          h(
+            'div',
+            { class: 'student-auth-head' },
+            h('div', { class: 'brand-mark brand-mark-lg', text: 'آ' }),
+            h('h1', { text: 'ورود دانش‌آموز' }),
+            h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+          ),
+          form,
+          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
+          h(
+            'div',
+            { class: 'auth-switch' },
+            D.button('بازگشت به ورود معلم', { variant: 'ghost', small: true, onclick: () => renderAuth('teacher-login') })
+          )
+        )
+      )
+    );
+  }
+
   async function enterSession(me) {
     state.session = me;
+    state.lastKind = me && me.kind === 'student' ? 'student' : 'teacher';
     if (me && me.csrfToken && state.client.setCsrf) state.client.setCsrf(me.csrfToken);
     if (me.kind === 'student') {
       state.mode = 'student';

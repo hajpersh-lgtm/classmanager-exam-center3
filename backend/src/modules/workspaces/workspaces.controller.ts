@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import {
   ClassRoom,
@@ -8,6 +8,7 @@ import {
   ExamAttempt,
   ExamAssignment,
   Question,
+  RefreshSession,
   Student,
   StudentCredential,
   User,
@@ -19,7 +20,8 @@ import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from './access.service';
-import { hashSecret, pinValue } from '../auth/password';
+import { hashSecret } from '../auth/password';
+import { assertPassword, assertUsername } from '../auth/student-account';
 import { shared } from '../../shared/engine';
 import { randomUUID } from 'node:crypto';
 
@@ -67,7 +69,12 @@ class ClassDto {
 class StudentDto {
   @IsString() @Length(1, 160) fullName: string;
   @IsOptional() @IsString() code?: string;
-  @IsOptional() @IsUUID() classId?: string;
+  @IsOptional() @IsUUID() classId?: string | null;
+  /** Teacher-chosen sign-in name; required when the account is created. */
+  @IsOptional() @IsString() username?: string;
+  /** Teacher-chosen initial password; required when the account is created. */
+  @IsOptional() @IsString() password?: string;
+  @IsOptional() @IsString() status?: string;
 }
 
 class InviteDto {
@@ -86,11 +93,13 @@ export class WorkspacesController {
   constructor(
     private readonly access: WorkspaceAccess,
     private readonly audit: AuditService,
+    private readonly dataSource: DataSource,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(WorkspaceMembership) private readonly memberships: Repository<WorkspaceMembership>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
+    @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamAssignment) private readonly assignments: Repository<ExamAssignment>,
@@ -277,7 +286,8 @@ export class WorkspacesController {
     await this.access.requireMember(teacherOnly(principal), id);
     const where: any = { workspaceId: id };
     if (classId) where.classId = classId;
-    return this.students.find({ where, order: { fullName: 'ASC' } });
+    const rows = await this.students.find({ where, order: { fullName: 'ASC' } });
+    return rows.map((row) => this.publicStudent(row));
   }
 
   @Post('workspaces/:id/students')
@@ -286,20 +296,35 @@ export class WorkspacesController {
     await this.access.requireManager(userId, id);
     if (dto.classId) await this.assertClass(id, dto.classId);
 
+    // The teacher decides both credentials. The server never invents them and
+    // never returns a password, so what was typed here is what signs in later.
+    const username = assertUsername(dto.username);
+    const password = assertPassword(dto.password);
+    await this.assertUsernameFree(username);
+
     const code = (dto.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
     const existing = await this.students.findOne({ where: { workspaceId: id, code } });
     if (existing) throw errors.conflict('این کد دانش‌آموزی قبلاً در این فضای کاری ثبت شده است.');
-    const pin = pinValue();
-    const student = await this.students.save({
-      workspaceId: id,
-      classId: dto.classId || null,
-      code,
-      fullName: dto.fullName.trim(),
-      status: 'active'
+
+    const student = await this.dataSource.transaction(async (tx) => {
+      const saved = await tx.save(Student, {
+        workspaceId: id,
+        classId: dto.classId || null,
+        code,
+        username,
+        fullName: dto.fullName.trim(),
+        status: 'active'
+      });
+      await tx.save(StudentCredential, {
+        studentId: saved.id,
+        passwordHash: hashSecret(password),
+        passwordSalt: 'scrypt',
+        mustChange: false
+      });
+      return saved;
     });
-    await this.credentials.save({ studentId: student.id, pinHash: hashSecret(pin), pinSalt: 'scrypt', mustChange: true });
     await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'student.created', entity: 'student', entityId: student.id });
-    return { ...student, pin };
+    return this.publicStudent(student);
   }
 
   @Patch('students/:studentId')
@@ -308,11 +333,25 @@ export class WorkspacesController {
     if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
     await this.access.requireManager(teacherOnly(principal), row.workspaceId);
     if (dto.classId) await this.assertClass(row.workspaceId, dto.classId);
-    await this.students.update(
-      { id: studentId },
-      { fullName: dto.fullName, classId: dto.classId === undefined ? row.classId : dto.classId, updatedAt: new Date() }
-    );
-    return this.students.findOne({ where: { id: studentId } });
+
+    const patch: any = {
+      fullName: dto.fullName.trim(),
+      classId: dto.classId === undefined ? row.classId : dto.classId || null,
+      updatedAt: new Date()
+    };
+    if (dto.username !== undefined) {
+      const username = assertUsername(dto.username);
+      await this.assertUsernameFree(username, studentId);
+      patch.username = username;
+    }
+    if (dto.status !== undefined) {
+      if (!['active', 'inactive'].includes(dto.status)) throw errors.validation('وضعیت حساب معتبر نیست.');
+      patch.status = dto.status;
+    }
+    await this.students.update({ id: studentId }, patch);
+    // Deactivation must also end the sessions that are already open.
+    if (patch.status === 'inactive') await this.revokeStudentSessions(studentId);
+    return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }));
   }
 
   @Delete('students/:studentId')
@@ -321,17 +360,26 @@ export class WorkspacesController {
     if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
     await this.access.requireManager(teacherOnly(principal), row.workspaceId);
     await this.students.update({ id: studentId }, { status: 'inactive', updatedAt: new Date() });
+    await this.revokeStudentSessions(studentId);
     return { ok: true };
   }
 
   @Post('students/:studentId/credentials/reset')
-  async resetCredential(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string) {
+  async resetCredential(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string, @Body() body: any) {
     const row = await this.students.findOne({ where: { id: studentId } });
     if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
     const userId = teacherOnly(principal);
     await this.access.requireManager(userId, row.workspaceId);
-    const pin = pinValue();
-    await this.credentials.save({ studentId, pinHash: hashSecret(pin), pinSalt: 'scrypt', mustChange: true, updatedAt: new Date() });
+    const password = assertPassword(body?.password);
+    await this.credentials.save({
+      studentId,
+      passwordHash: hashSecret(password),
+      passwordSalt: 'scrypt',
+      mustChange: false,
+      updatedAt: new Date()
+    });
+    // A new password invalidates every session that was opened with the old one.
+    await this.revokeStudentSessions(studentId);
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: userId,
@@ -339,7 +387,7 @@ export class WorkspacesController {
       entity: 'student',
       entityId: studentId
     });
-    return { ok: true, pin };
+    return { ok: true };
   }
 
   @Post('workspaces/:id/students/import')
@@ -350,36 +398,107 @@ export class WorkspacesController {
     if (!rows.length) throw errors.validation('فهرست دانش‌آموزان خالی است.');
     if (rows.length > 500) throw errors.validation('حداکثر ۵۰۰ دانش‌آموز در هر بار وارد کردن.');
     const created: any[] = [];
-    for (const row of rows) {
+    const issues: Array<{ row: number; message: string }> = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index] || {};
       const fullName = String(row.fullName || row.name || '').trim();
-      if (!fullName) continue;
+      if (!fullName) {
+        issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
+        continue;
+      }
+      let username: string;
+      let password: string;
+      try {
+        username = assertUsername(row.username);
+        password = assertPassword(row.password);
+      } catch (err: any) {
+        issues.push({ row: index + 1, message: err?.message || 'نام کاربری یا رمز عبور معتبر نیست.' });
+        continue;
+      }
+      if (await this.usernameTaken(username)) {
+        issues.push({ row: index + 1, message: 'این نام کاربری قبلاً استفاده شده است.' });
+        continue;
+      }
+      if (row.classId) {
+        try {
+          await this.assertClass(id, row.classId);
+        } catch (err: any) {
+          issues.push({ row: index + 1, message: err?.message || 'کلاس معتبر نیست.' });
+          continue;
+        }
+      }
       const code = String(row.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
       const exists = await this.students.findOne({ where: { workspaceId: id, code } });
-      if (exists) continue;
-      const pin = pinValue();
-      const student = await this.students.save({
-        workspaceId: id,
-        classId: row.classId || null,
-        code,
-        fullName,
-        status: 'active'
+      if (exists) {
+        issues.push({ row: index + 1, message: 'کد دانش‌آموزی تکراری است.' });
+        continue;
+      }
+      const student = await this.dataSource.transaction(async (tx) => {
+        const saved = await tx.save(Student, {
+          workspaceId: id,
+          classId: row.classId || null,
+          code,
+          username,
+          fullName,
+          status: 'active'
+        });
+        await tx.save(StudentCredential, {
+          studentId: saved.id,
+          passwordHash: hashSecret(password),
+          passwordSalt: 'scrypt',
+          mustChange: false
+        });
+        return saved;
       });
-      await this.credentials.save({ studentId: student.id, pinHash: hashSecret(pin), pinSalt: 'scrypt', mustChange: true });
-      created.push({ ...student, pin });
+      created.push(this.publicStudent(student));
     }
     await this.audit.record({
       workspaceId: id,
       actorUserId: userId,
       action: 'students.imported',
       entity: 'student',
-      metadata: { count: created.length }
+      metadata: { count: created.length, skipped: issues.length }
     });
-    return { created: created.length, students: created };
+    return { created: created.length, skipped: issues.length, errors: issues, students: created };
   }
 
   private async assertClass(workspaceId: string, classId: string) {
     const row = await this.classes.findOne({ where: { id: classId, workspaceId } });
     if (!row) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+  }
+
+  /** Usernames are global: two students anywhere can never share one. */
+  private async usernameTaken(username: string, exceptStudentId?: string): Promise<boolean> {
+    const qb = this.students.createQueryBuilder('s').where('lower(s.username) = :username', { username });
+    if (exceptStudentId) qb.andWhere('s.id <> :exceptStudentId', { exceptStudentId });
+    return !!(await qb.getOne());
+  }
+
+  private async assertUsernameFree(username: string, exceptStudentId?: string) {
+    if (await this.usernameTaken(username, exceptStudentId)) {
+      throw errors.conflict('این نام کاربری قبلاً استفاده شده است. نام دیگری انتخاب کنید.');
+    }
+  }
+
+  /** Ends every open session of a student (password reset, deactivation). */
+  private async revokeStudentSessions(studentId: string) {
+    await this.sessions.update({ studentId }, { revokedAt: new Date() });
+  }
+
+  /** The only student shape the API returns: no hash, no salt, no plaintext. */
+  private publicStudent(student: Student) {
+    return {
+      id: student.id,
+      workspaceId: student.workspaceId,
+      classId: student.classId,
+      code: student.code,
+      username: student.username,
+      fullName: student.fullName,
+      status: student.status,
+      lastLoginAt: student.lastLoginAt,
+      createdAt: student.createdAt,
+      updatedAt: student.updatedAt
+    };
   }
 
   private async uniqueCode(workspaceId: string): Promise<string> {

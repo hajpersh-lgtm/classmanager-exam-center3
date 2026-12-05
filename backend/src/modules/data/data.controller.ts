@@ -135,11 +135,24 @@ export class DataController {
         summary.students += result.identifiers.length;
       }
       for (const row of rows(payload.questions)) {
+        // A backup is untrusted input: it may restore question content, but it
+        // can never restore a shared/published state (that is a server decision
+        // made through the publish endpoint and its validation).
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Question)
-          .values({ ...row, workspaceId })
+          .values({
+            ...row,
+            workspaceId,
+            visibility: 'private',
+            publishStatus: 'private',
+            sharedAt: null,
+            sharedBy: null,
+            reportCount: 0,
+            moderationNote: '',
+            sourceQuestionId: null
+          })
           .orIgnore()
           .execute();
         summary.questions += result.identifiers.length;

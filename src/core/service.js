@@ -433,6 +433,7 @@
         if (f.type && q.type !== f.type) return false;
         if (f.difficulty && q.difficulty !== f.difficulty) return false;
         if (f.skill && U.normalizeSearch(q.skill) !== U.normalizeSearch(f.skill)) return false;
+        if (f.tag && !(q.tags || []).some((tag) => U.normalizeSearch(tag).includes(U.normalizeSearch(f.tag)))) return false;
         if (f.search) {
           const hay = U.normalizeSearch([q.text, q.chapter, q.topic, q.skill, (q.tags || []).join(' ')].join(' '));
           if (!hay.includes(U.normalizeSearch(f.search))) return false;
@@ -654,7 +655,7 @@
           skipped += 1;
           return;
         }
-        exam.questions.push(S.snapshotFromBankQuestion(source, 1));
+        exam.questions.push(S.snapshotFromBankQuestion(source, Number(source.points) || 1));
         added += 1;
       });
       if (added) {

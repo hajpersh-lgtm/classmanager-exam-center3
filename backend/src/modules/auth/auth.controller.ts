@@ -21,9 +21,13 @@ class TeacherLoginDto {
 }
 
 class StudentLoginDto {
-  @IsString() workspace: string;
-  @IsString() code: string;
-  @IsString() pin: string;
+  /** Current contract: the teacher-chosen username and password. */
+  @IsOptional() @IsString() username?: string;
+  @IsOptional() @IsString() password?: string;
+  /** Legacy contract (accounts created before usernames existed). */
+  @IsOptional() @IsString() workspace?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() pin?: string;
 }
 
 class RefreshDto {
@@ -61,7 +65,8 @@ export class AuthController {
 
   @Post('student/login')
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const key = `student:${meta(req).ip}:${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+    const identity = dto.username != null ? String(dto.username).trim().toLowerCase() : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+    const key = `student:${meta(req).ip}:${identity}`;
     loginLimiter.hit(key);
     const result = await this.auth.loginStudent(dto, meta(req));
     loginLimiter.reset(key);
