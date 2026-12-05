@@ -4,6 +4,7 @@ import { config } from './config';
 import { ENTITIES } from './database/entities';
 import { InitialSchema1700000000000 } from './database/migrations/1700000000000-InitialSchema';
 import { WorkspaceSettingsAndGames1700000000100 } from './database/migrations/1700000000100-WorkspaceSettingsAndGames';
+import { QuestionBank1700000000200 } from './database/migrations/1700000000200-QuestionBank';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module';
@@ -20,7 +21,7 @@ import { HealthController } from './modules/health/health.controller';
       type: 'postgres',
       url: config.databaseUrl,
       entities: ENTITIES,
-      migrations: [InitialSchema1700000000000, WorkspaceSettingsAndGames1700000000100],
+      migrations: [InitialSchema1700000000000, WorkspaceSettingsAndGames1700000000100, QuestionBank1700000000200],
       synchronize: false,
       migrationsRun: false,
       logging: false

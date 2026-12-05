@@ -842,3 +842,62 @@ input.runner-answer { min-height: 48px; }
 @media (max-width: 760px) {
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   Question bank — personal + shared bank, detail, picker
+   ========================================================================== */
+.bank-tabs { margin-top: 4px; }
+.bank-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; align-items: center; }
+.bank-filters .search-input { grid-column: span 2; }
+.bank-filters .input { width: 100%; min-width: 0; }
+.bank-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.bank-card {
+  display: flex; flex-direction: column; gap: 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: #fff;
+  padding: 14px; box-shadow: var(--shadow-sm);
+}
+.bank-card.bank-shared { border-color: #dbe5ff; }
+.bank-card.bank-moderation { border-color: #ffe3b3; }
+.bank-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.bank-card-title { min-width: 0; }
+.bank-card-title strong { display: block; font-size: 12.5px; line-height: 1.85; color: var(--ink); word-break: break-word; }
+.bank-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.bank-points { flex-shrink: 0; font-size: 11px; font-weight: 700; color: var(--violet); background: var(--violet-soft); border-radius: 20px; padding: 3px 9px; }
+.bank-chips { margin: 0; }
+.bank-explanation { font-size: 11px; line-height: 1.9; color: var(--muted); margin: 0; }
+.bank-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; border-top: 1px solid #eef2f8; }
+.bank-actions .btn { flex: 0 0 auto; }
+.bank-note { margin: 0 0 12px; }
+.bank-add-row { justify-content: space-between; margin-bottom: 8px; }
+.bank-add-row .field-label { margin: 0; }
+.bank-options { display: grid; gap: 6px; margin: 4px 0; }
+.bank-option {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fbfcff; font-size: 12px;
+}
+.bank-option.is-correct { border-color: #bfe9d6; background: var(--green-soft); color: #0d6b4d; }
+.bank-option-index {
+  width: 22px; height: 22px; flex-shrink: 0; display: grid; place-items: center;
+  border-radius: 7px; background: #eef3ff; color: var(--blue-strong); font-size: 10.5px; font-weight: 700;
+}
+.bank-option-text { flex: 1; min-width: 0; word-break: break-word; }
+.bank-arrow { color: var(--muted-2); }
+.bank-answer { margin: 6px 0; }
+.bank-detail-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.bank-picker-list { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; display: grid; gap: 6px; margin-top: 8px; }
+.bank-picker-list .loading { padding: 20px; text-align: center; }
+.bank-picker-list .empty-state { border: 0; padding: 18px 10px; }
+.bank-pick { display: flex; gap: 10px; align-items: center; padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px; }
+.bank-pick .grow { flex: 1; min-width: 0; }
+.bank-pick b { display: block; font-size: 11.5px; line-height: 1.9; word-break: break-word; }
+.bank-pick small { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
+@media (max-width: 900px) {
+  .bank-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bank-filters .search-input { grid-column: 1 / -1; }
+}
+@media (max-width: 560px) {
+  .bank-grid { grid-template-columns: 1fr; }
+  .bank-filters { grid-template-columns: 1fr; }
+  .bank-filters .search-input { grid-column: auto; }
+  .bank-pick { flex-wrap: wrap; }
+}

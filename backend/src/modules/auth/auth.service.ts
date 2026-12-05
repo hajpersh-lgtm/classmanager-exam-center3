@@ -227,7 +227,7 @@ export class AuthService {
   }
 
   private publicUser(user: User) {
-    return { id: user.id, name: user.name, email: user.email, status: user.status };
+    return { id: user.id, name: user.name, email: user.email, status: user.status, isPlatformAdmin: user.isPlatformAdmin === true };
   }
 
   private async uniqueSlug(name: string): Promise<string> {

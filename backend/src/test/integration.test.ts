@@ -651,6 +651,211 @@ test('ClassManager Exam Center API — integration', async (t) => {
     assert.equal(restored.status, 200, 're-inviting restores access');
   });
 
+  await t.test('question bank: metadata, points and combined filters', async () => {
+    const created = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'short',
+      text: 'کسرهای هم‌مخرج',
+      subject: 'ریاضی',
+      grade: 'ششم',
+      chapter: 'کسر',
+      topic: 'جمع',
+      difficulty: 'دشوار',
+      points: 2.5,
+      tags: ['کسر', 'جمع'],
+      acceptedAnswers: ['۵']
+    }, state.teacher.accessToken);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.points, 2.5);
+    assert.deepEqual(created.body.tags, ['کسر', 'جمع']);
+    assert.equal(created.body.publishStatus, 'private');
+    state.bankQuestion = created.body;
+
+    const filtered = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?subject=${encodeURIComponent('ریاضی')}&grade=${encodeURIComponent('ششم')}&difficulty=${encodeURIComponent('دشوار')}&type=short&tag=${encodeURIComponent('جمع')}&q=${encodeURIComponent('کسر')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.body.length, 1);
+    assert.equal(filtered.body[0].id, created.body.id);
+
+    const none = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?tag=${encodeURIComponent('برچسب-ناموجود')}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(none.body.length, 0);
+  });
+
+  await t.test('question bank: publishing exposes a sanitized shared question', async () => {
+    const published = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.publishStatus, 'published');
+
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(shared.status, 200);
+    const row = shared.body.find((item: any) => item.id === state.bankQuestion.id);
+    assert.ok(row, 'another workspace sees the published question');
+    assert.equal(row.text, 'کسرهای هم‌مخرج');
+    assert.equal(row.points, 2.5);
+    assert.equal(row.workspaceId, undefined, 'the owning workspace id never leaks');
+    assert.equal(row.createdBy, undefined, 'the author id never leaks');
+    assert.equal(row.imported, false);
+
+    const personal = await api(ctx, 'GET', `/workspaces/${state.other.workspace.id}/questions`, undefined, state.other.accessToken);
+    assert.equal(personal.body.some((item: any) => item.id === state.bankQuestion.id), false, 'sharing does not copy into another workspace');
+  });
+
+  await t.test('question bank: a shared question imports as a private copy', async () => {
+    const imported = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.other.workspace.id}/questions/from-shared/${state.bankQuestion.id}`,
+      {},
+      state.other.accessToken
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.alreadyImported, false);
+    assert.equal(imported.body.workspaceId, state.other.workspace.id);
+    assert.equal(imported.body.sourceQuestionId, state.bankQuestion.id);
+    assert.equal(imported.body.publishStatus, 'private');
+    assert.equal(imported.body.points, 2.5);
+    assert.deepEqual(imported.body.acceptedAnswers, ['۵']);
+    state.importedQuestion = imported.body;
+
+    const again = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.other.workspace.id}/questions/from-shared/${state.bankQuestion.id}`,
+      {},
+      state.other.accessToken
+    );
+    assert.equal(again.body.alreadyImported, true);
+    assert.equal(again.body.id, imported.body.id, 'importing twice never duplicates the copy');
+
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    const row = shared.body.find((item: any) => item.id === state.bankQuestion.id);
+    assert.equal(row.imported, true);
+  });
+
+  await t.test('question bank: a personal copy is independent of the shared source', async () => {
+    await api(ctx, 'PATCH', `/questions/${state.importedQuestion.id}`, { text: 'نسخه ویرایش‌شده' }, state.other.accessToken);
+    const source = await api(ctx, 'GET', `/questions/shared/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(source.body.text, 'کسرهای هم‌مخرج');
+
+    const removed = await api(ctx, 'DELETE', `/questions/${state.importedQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(removed.status, 200);
+    const stillThere = await api(ctx, 'GET', `/questions/shared/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(stillThere.status, 200, 'deleting the copy leaves the shared source intact');
+  });
+
+  await t.test('question bank: another workspace cannot edit, delete or publish the question', async () => {
+    const patch = await api(ctx, 'PATCH', `/questions/${state.bankQuestion.id}`, { text: 'hijack' }, state.other.accessToken);
+    assert.equal(patch.status, 403);
+    const del = await api(ctx, 'DELETE', `/questions/${state.bankQuestion.id}`, undefined, state.other.accessToken);
+    assert.equal(del.status, 403);
+    const publish = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.other.accessToken);
+    assert.equal(publish.status, 403);
+  });
+
+  await t.test('question bank: unpublishing withdraws the shared question', async () => {
+    const unpub = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/unpublish`, {}, state.teacher.accessToken);
+    assert.equal(unpub.body.publishStatus, 'private');
+    const shared = await api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(shared.body.some((item: any) => item.id === state.bankQuestion.id), false);
+    await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/publish`, {}, state.teacher.accessToken);
+  });
+
+  await t.test('question bank: reports are recorded once and teachers cannot moderate', async () => {
+    const report = await api(
+      ctx,
+      'POST',
+      `/questions/${state.bankQuestion.id}/report`,
+      { reason: 'wrong_answer', note: 'کلید اشتباه است' },
+      state.other.accessToken
+    );
+    assert.equal(report.status, 201, JSON.stringify(report.body));
+    assert.equal(report.body.alreadyReported, false);
+    assert.equal(report.body.reportCount, 1);
+
+    const again = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/report`, { reason: 'other' }, state.other.accessToken);
+    assert.equal(again.body.alreadyReported, true);
+    assert.equal(again.body.reportCount, 1, 'a repeated report does not inflate the count');
+
+    const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.other.accessToken);
+    assert.equal(queue.status, 403, 'a non-admin teacher cannot open the review queue');
+    const moderate = await api(ctx, 'POST', `/questions/${state.bankQuestion.id}/moderate`, { action: 'reject' }, state.other.accessToken);
+    assert.equal(moderate.status, 403);
+  });
+
+  await t.test('question bank: a platform admin can reject and restore shared content', async () => {
+    await ctx.dataSource.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [state.other.user.id]);
+    try {
+      const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.other.accessToken);
+      assert.equal(queue.status, 200, JSON.stringify(queue.body));
+      assert.ok(queue.body.some((row: any) => row.questionId === state.bankQuestion.id));
+
+      const rejected = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'reject', note: 'نامناسب' },
+        state.other.accessToken
+      );
+      assert.equal(rejected.status, 201);
+      assert.equal(rejected.body.publishStatus, 'rejected');
+      const hidden = await api(
+        ctx,
+        'GET',
+        `/questions/shared?workspaceId=${state.workspaceId}`,
+        undefined,
+        state.teacher.accessToken
+      );
+      assert.equal(hidden.body.some((item: any) => item.id === state.bankQuestion.id), false, 'rejected content leaves the shared bank');
+
+      const restored = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'restore' },
+        state.other.accessToken
+      );
+      assert.equal(restored.body.publishStatus, 'published');
+      const visible = await api(
+        ctx,
+        'GET',
+        `/questions/shared?workspaceId=${state.workspaceId}`,
+        undefined,
+        state.teacher.accessToken
+      );
+      assert.ok(visible.body.some((item: any) => item.id === state.bankQuestion.id));
+    } finally {
+      await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [state.other.user.id]);
+    }
+  });
+
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');

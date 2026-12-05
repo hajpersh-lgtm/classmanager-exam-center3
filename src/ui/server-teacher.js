@@ -378,7 +378,7 @@
   async function renderBody(body, view) {
     if (view === 'classes') return renderClasses(body);
     if (view === 'students') return renderStudents(body);
-    if (view === 'questions') return renderQuestions(body);
+    if (view === 'questions') return CM.teacherQuestionBank.render(body);
     if (view === 'import') return renderImport(body);
     if (view === 'exams') return renderExams(body);
     if (view === 'assignments') return renderAssignments(body);
@@ -1092,9 +1092,21 @@
       data.type || 'graded'
     );
     const chosenHost = h('div', { class: 'list' });
-    const picker = h('div', { class: 'bank-pick-list' });
-    const chosenBlock = h('div', null, h('div', { class: 'muted small', text: 'سؤال‌های انتخاب‌شده (به ترتیب نمایش)' }), chosenHost);
-    const pickerBlock = h('div', null, h('div', { class: 'muted small', style: { marginTop: '10px' }, text: 'افزودن از بانک سؤال' }), picker);
+    const addFromBankButton = D.button('افزودن از بانک سؤال', {
+      variant: 'secondary',
+      icon: 'bank',
+      onclick: () =>
+        CM.teacherQuestionBank.openPicker({
+          selectedIds: chosen.map((row) => row.questionId),
+          onAdd: (question) => {
+            bankById.set(question.id, question);
+            if (!chosen.some((row) => row.questionId === question.id)) {
+              chosen.push({ questionId: question.id, points: Number(question.points) || 1 });
+            }
+            drawChosen();
+          }
+        })
+    });
 
     function moveChosen(index, delta) {
       const target = index + delta;
@@ -1141,7 +1153,6 @@
                 () => {
                   chosen = chosen.filter((row) => row !== entry);
                   drawChosen();
-                  drawPicker();
                 },
                 'danger'
               )
@@ -1151,27 +1162,7 @@
       });
     }
 
-    function drawPicker() {
-      picker.textContent = '';
-      questions.forEach((question) => {
-        const picked = chosen.some((row) => row.questionId === question.id);
-        const check = h('input', {
-          type: 'checkbox',
-          checked: picked,
-          onchange: (event) => {
-            if (event.target.checked) chosen.push({ questionId: question.id, points: 1 });
-            else chosen = chosen.filter((row) => row.questionId !== question.id);
-            drawChosen();
-            drawPicker();
-          }
-        });
-        picker.appendChild(
-          h('label', { class: 'check' }, check, h('span', { text: String(question.text || '').slice(0, 80) + ' — ' + typeLabel(question.type) }))
-        );
-      });
-    }
     drawChosen();
-    drawPicker();
 
     const m = D.modal({
       title: exam ? 'ویرایش آزمون' : 'آزمون جدید',
@@ -1211,7 +1202,12 @@
       D.field('عنوان آزمون *', title),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
-      h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), chosenHost, picker)
+      h(
+        'div',
+        { class: 'field' },
+        h('div', { class: 'inline bank-add-row' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), addFromBankButton),
+        chosenHost
+      )
     ]);
   }
 
