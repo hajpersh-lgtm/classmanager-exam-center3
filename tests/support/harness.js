@@ -10,6 +10,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'util.js',
   'jalali.js',
   'schema.js',
+  'taxonomy.js',
   'storage.js',
   'migrations.js',
   'store.js',

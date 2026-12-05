@@ -101,3 +101,24 @@ test('question bank — one question is reused across exams and snapshots stay f
   assert.equal(CM.Service.getExam(second.id).questions[0].text, 'متن اصلی سؤال');
   assert.equal(CM.Service.getExam(first.id).questions[0].points, 2.5);
 });
+
+test('question bank — the exam preview keeps the question images', () => {
+  setup();
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const bank = CM.Service.saveQuestion({
+    text: 'شکل زیر چه رنگی است؟',
+    type: 'essay',
+    subject: 'ریاضی',
+    grade: 'ششم',
+    mediaUrl: 'https://example.com/diagram.png',
+    assets: [{ path: 'assets/red.png', mime: 'image/png', size: 12, dataUrl }]
+  });
+
+  const exam = CM.Service.saveExam({ title: 'آزمون تصویری', subject: 'ریاضی', grade: 'ششم', type: 'graded', duration: 10, status: 'draft', questions: [] });
+  CM.Service.addQuestionsToExam(exam.id, [bank.id]);
+
+  const preview = CM.Service.previewExam(exam.id);
+  assert.equal(preview.questions[0].mediaUrl, 'https://example.com/diagram.png', 'the external image URL reaches the preview');
+  assert.equal(preview.questions[0].assets[0].dataUrl, dataUrl, 'the inline bank image reaches the preview');
+  assert.equal(preview.questions[0].correct, undefined, 'the preview still hides the answer key');
+});

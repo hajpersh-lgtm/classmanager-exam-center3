@@ -424,23 +424,31 @@
   function listQuestions(filters) {
     const f = filters || {};
     const st = getState();
-    return inWorkspace(st, 'questions')
+    const key = (value) => U.normalizeSearch(value || '');
+    const rows = inWorkspace(st, 'questions')
       .filter((q) => {
-        if (f.subject && q.subject !== f.subject) return false;
-        if (f.grade && q.grade !== f.grade) return false;
-        if (f.chapter && q.chapter !== f.chapter) return false;
-        if (f.topic && q.topic !== f.topic) return false;
+        // Classification filters compare normalized keys, so an old question
+        // spelled "رياضي" still matches "ریاضی".
+        if (f.subject && key(q.subject) !== key(f.subject)) return false;
+        if (f.grade && key(q.grade) !== key(f.grade)) return false;
+        if (f.chapter && key(q.chapter) !== key(f.chapter)) return false;
+        if (f.topic && key(q.topic) !== key(f.topic)) return false;
         if (f.type && q.type !== f.type) return false;
-        if (f.difficulty && q.difficulty !== f.difficulty) return false;
-        if (f.skill && U.normalizeSearch(q.skill) !== U.normalizeSearch(f.skill)) return false;
-        if (f.tag && !(q.tags || []).some((tag) => U.normalizeSearch(tag).includes(U.normalizeSearch(f.tag)))) return false;
+        if (f.difficulty && key(q.difficulty) !== key(f.difficulty)) return false;
+        if (f.skill && key(q.skill) !== key(f.skill)) return false;
+        if (f.tag && !(q.tags || []).some((tag) => key(tag).includes(key(f.tag)))) return false;
         if (f.search) {
-          const hay = U.normalizeSearch([q.text, q.chapter, q.topic, q.skill, (q.tags || []).join(' ')].join(' '));
-          if (!hay.includes(U.normalizeSearch(f.search))) return false;
+          const hay = key([q.text, q.chapter, q.topic, q.skill, q.explanation, (q.tags || []).join(' ')].join(' '));
+          if (!hay.includes(key(f.search))) return false;
         }
         return true;
-      })
-      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      });
+    const sort = f.sort || 'updated';
+    if (sort === 'newest') rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    else if (sort === 'oldest') rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    else if (sort === 'text') rows.sort((a, b) => key(a.text).localeCompare(key(b.text)));
+    else rows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return rows;
   }
 
   function findDuplicateQuestion(draft, excludeId) {
@@ -457,9 +465,31 @@
     const draft = S.normalizeQuestionDraft(input);
     const errors = S.validateQuestionDraft(draft);
     if (errors.length) U.fail('VALIDATION', errors[0], { errors: errors });
+    // Canonicalize against the offline catalog (standard + workspace entries) so
+    // a spelling variant reuses the existing category instead of creating one.
+    const T = CM.taxonomy;
+    const before = getState();
+    const catalog = T.workspaceCatalog(activeWorkspace(before), inWorkspace(before, 'questions'));
+    const grade = T.resolveName(T.gradeNames(catalog), draft.grade) || draft.grade;
+    const subject = T.resolveName(T.subjectsForGrade(grade, catalog), draft.subject) || draft.subject;
+    const chapter = T.resolveName(T.chaptersFor(subject, grade, catalog), draft.chapter) || draft.chapter;
+    const topic = draft.topic ? T.resolveName(T.topicsFor(subject, catalog), draft.topic) || draft.topic : '';
+    const classified = Object.assign({}, draft, { grade: grade, subject: subject, chapter: chapter, topic: topic }, T.classification({ grade: grade, subject: subject, chapter: chapter, topic: topic }));
     return store().update((state) => {
       const existing = id ? mustFind(state, 'questions', id, 'سؤال') : null;
-      const question = U.mergeKeepUnknown(existing || input, Object.assign({}, draft, {
+      // A topic the teacher typed is remembered in the workspace, so it can be
+      // reused after a reload without creating a duplicate.
+      const wsRow = state.workspaces.find((w) => w.id === wsId(state));
+      if (wsRow && topic) {
+        wsRow.settings = wsRow.settings || {};
+        const savedTopics = Array.isArray(wsRow.settings.topics) ? wsRow.settings.topics : [];
+        const key = T.normalizeTopic(topic);
+        if (!savedTopics.some((row) => row && T.normalizeTopic(row.name) === key && (row.subject || '') === subject)) {
+          savedTopics.push({ subject: subject, name: topic });
+        }
+        wsRow.settings.topics = savedTopics;
+      }
+      const question = U.mergeKeepUnknown(existing || input, Object.assign({}, classified, {
         id: existing ? existing.id : S.newId('bankq'),
         workspaceId: wsId(state),
         version: existing ? (Number(existing.version) || 1) + 1 : 1,
@@ -482,6 +512,31 @@
       const question = mustFind(state, 'questions', id, 'سؤال');
       state.questions = state.questions.filter((q) => q.id !== question.id);
       return true;
+    });
+  }
+
+  /**
+   * Remembers a topic in the workspace so it is reusable after a reload. An
+   * equivalent topic (spacing/letter variants) is reused, never duplicated.
+   */
+  function saveTopic(subject, name) {
+    CM.auth.requireTeacher();
+    const T = CM.taxonomy;
+    const value = String(name || '').trim();
+    if (!value) U.fail('VALIDATION', 'نام مبحث را وارد کنید.');
+    return store().update((state) => {
+      const ws = activeWorkspace(state);
+      ws.settings = ws.settings || {};
+      const list = Array.isArray(ws.settings.topics) ? ws.settings.topics : [];
+      const catalog = T.workspaceCatalog(ws, inWorkspace(state, 'questions'));
+      const canonical = T.resolveName(T.topicsFor(subject, catalog), value) || value;
+      const key = T.normalizeTopic(canonical);
+      if (!list.some((row) => row && T.normalizeTopic(row.name) === key && (row.subject || '') === subject)) {
+        list.push({ subject: subject, name: canonical });
+      }
+      ws.settings.topics = list;
+      ws.updatedAt = U.nowIso();
+      return canonical;
     });
   }
 
@@ -712,6 +767,11 @@
         .map((pair) => ({ id: pair.id, text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
+    // The server snapshot carries both image shapes to the student; the offline
+    // projection keeps the same contract so the offline preview and runner show
+    // the question image too.
+    if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+    if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
     return out;
   }
 
@@ -1816,6 +1876,7 @@
     findDuplicateQuestion,
     saveQuestion,
     deleteQuestion,
+    saveTopic,
     listExams,
     getExam,
     saveExam,

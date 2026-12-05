@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Question, QuestionReport, User } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -8,6 +8,7 @@ import { errors } from '../../common/errors';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
+import { TaxonomyService } from '../taxonomy/taxonomy.service';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -20,6 +21,7 @@ export class QuestionsController {
   constructor(
     private readonly access: WorkspaceAccess,
     private readonly audit: AuditService,
+    private readonly taxonomy: TaxonomyService,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
     @InjectRepository(User) private readonly users: Repository<User>
@@ -39,19 +41,25 @@ export class QuestionsController {
       .where('q.workspace_id = :workspaceId', { workspaceId })
       .andWhere("q.status = 'active'");
     this.applyFilters(qb, query);
-    const rows = await qb.orderBy('q.created_at', 'DESC').getMany();
-    return rows.map((row) => this.view(row));
+    // A paged request gets an envelope; the plain call keeps returning an array
+    // so every existing screen (and old client) keeps working unchanged.
+    if (this.isPaged(query)) return this.pagedResult(qb, query, (row) => this.view(row, false));
+    this.applySort(qb, query);
+    const rows = await qb.getMany();
+    // Inline images are heavy; a list row carries only their count.
+    return rows.map((row) => this.view(row, false));
   }
 
   @Post('workspaces/:workspaceId/questions')
   async create(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
-    const { draft: payload, warnings } = this.validate(body);
+    const { draft: payload, warnings, searchText } = await this.validate(body, actor);
     const row = await this.questions.save({
       workspaceId,
       type: payload.type,
       payload,
+      searchText,
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
@@ -68,7 +76,7 @@ export class QuestionsController {
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const actor = userId(principal);
     await this.access.requireManager(actor, row.workspaceId);
-    const { draft: payload, warnings } = this.validate(Object.assign({}, row.payload, body));
+    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), actor);
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
     const rejected = row.publishStatus === 'rejected';
@@ -76,6 +84,7 @@ export class QuestionsController {
       { id },
       {
         payload,
+        searchText,
         type: payload.type,
         visibility: rejected ? 'private' : row.visibility,
         publishStatus: rejected ? 'private' : row.publishStatus,
@@ -97,10 +106,12 @@ export class QuestionsController {
     await this.access.requireManager(actor, row.workspaceId);
     const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
     delete payload.clientId;
+    Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
       workspaceId: row.workspaceId,
       type: row.type,
       payload,
+      searchText: shared.taxonomy.searchText(payload),
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
@@ -135,6 +146,18 @@ export class QuestionsController {
     return { ok: true };
   }
 
+  /** Batch lookup for an exam's chosen questions (never the whole bank). */
+  @Post('workspaces/:workspaceId/questions/lookup')
+  async lookup(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
+    await this.access.requireMember(userId(principal), workspaceId);
+    const ids: string[] = Array.isArray(body?.ids)
+      ? body.ids.filter((id: unknown) => typeof id === 'string' && id.length > 0).slice(0, 300)
+      : [];
+    if (!ids.length) return [];
+    const rows = await this.questions.find({ where: { workspaceId, id: In(ids), status: 'active' } });
+    return rows.map((row) => this.view(row, false));
+  }
+
   @Post('workspaces/:workspaceId/questions/import')
   async importMany(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
     const actor = userId(principal);
@@ -145,12 +168,13 @@ export class QuestionsController {
     const saved: any[] = [];
     const warnings: Array<{ code: string; path: string; message: string }> = [];
     for (const row of rows) {
-      const { draft: payload, warnings: rowWarnings } = this.validate(row);
+      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(row, actor);
       rowWarnings.forEach((warning) => warnings.push(warning));
       const created = await this.questions.save({
         workspaceId,
         type: payload.type,
         payload,
+        searchText,
         status: 'active',
         visibility: 'private',
         publishStatus: 'private',
@@ -178,15 +202,25 @@ export class QuestionsController {
       .andWhere("q.visibility = 'shared'")
       .andWhere("q.publish_status = 'published'");
     this.applyFilters(qb, query);
-    const limit = Math.min(Math.max(Number(query?.limit) || 60, 1), 100);
-    const rows = await qb
-      .orderBy('q.shared_at', 'DESC', 'NULLS LAST')
-      .addOrderBy('q.created_at', 'DESC')
-      .take(limit)
-      .getMany();
     const imported = await this.importedSourceIds(query?.workspaceId, userId(principal));
     // List payloads stay light: inline images are only returned by the detail
     // route, so a page of shared questions never carries megabytes of base64.
+    if (this.isPaged(query)) {
+      const { page, pageSize } = this.paging(query);
+      const total = await qb.getCount();
+      this.applySharedSort(qb, query);
+      const rows = await qb.skip((page - 1) * pageSize).take(pageSize).getMany();
+      return {
+        items: rows.map((row) => this.sharedView(row, imported.has(row.id), false)),
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize))
+      };
+    }
+    const limit = Math.min(Math.max(Number(query?.limit) || 60, 1), 100);
+    this.applySharedSort(qb, query);
+    const rows = await qb.take(limit).getMany();
     return rows.map((row) => this.sharedView(row, imported.has(row.id), false));
   }
 
@@ -214,10 +248,12 @@ export class QuestionsController {
     if (existing) return { ...this.view(existing), alreadyImported: true };
     const payload: any = JSON.parse(JSON.stringify(source.payload || {}));
     delete payload.clientId;
+    Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
       workspaceId,
       type: source.type,
       payload,
+      searchText: shared.taxonomy.searchText(payload),
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
@@ -325,6 +361,18 @@ export class QuestionsController {
     });
   }
 
+  /**
+   * One bank question with its inline images. List rows stay light (count only),
+   * so this is the route the card uses when the teacher asks to see the images.
+   */
+  @Get('questions/:id')
+  async detail(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row || row.status !== 'active') throw errors.notFound('سؤال پیدا نشد.');
+    await this.access.requireMember(userId(principal), row.workspaceId);
+    return this.view(row, true);
+  }
+
   @Post('questions/:id/moderate')
   async moderate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
     const actor = await this.assertAdmin(principal);
@@ -368,26 +416,70 @@ export class QuestionsController {
     return actor;
   }
 
-  /** Shared, combinable filters over the normalized question payload. */
+  /**
+   * Shared, combinable filters. Text search and every classification filter run
+   * on normalized keys, so "كسرها" matches "کسرها" and extra spaces never hide a
+   * question. All work happens in SQL — the browser only receives one page.
+   */
   private applyFilters(qb: any, query: Record<string, string>) {
-    const text = String(query?.q || query?.search || '').trim();
-    if (text) qb.andWhere("q.payload->>'text' ILIKE :search", { search: `%${text}%` });
+    const text = shared.taxonomy.normalizeTopic(query?.q || query?.search || '');
+    if (text) qb.andWhere('q.search_text LIKE :search', { search: `%${text}%` });
     const fields: Array<[string, string]> = [
-      ['subject', 'subject'],
-      ['grade', 'grade'],
-      ['chapter', 'chapter'],
-      ['topic', 'topic'],
-      ['difficulty', 'difficulty']
+      ['grade', 'gradeKey'],
+      ['subject', 'subjectKey'],
+      ['chapter', 'chapterKey'],
+      ['topic', 'topicKey'],
+      ['difficulty', 'difficultyKey']
     ];
-    for (const [param, field] of fields) {
-      const value = String(query?.[param] || '').trim();
-      if (value) qb.andWhere(`q.payload->>'${field}' = :${param}`, { [param]: value });
+    for (const [param, key] of fields) {
+      const value = shared.taxonomy.normalizeTopic(query?.[param] || '');
+      if (value) qb.andWhere(`q.payload->>'${key}' = :${param}`, { [param]: value });
     }
     const type = String(query?.type || '').trim();
     if (type) qb.andWhere('q.type = :type', { type });
     const tag = String(query?.tag || '').trim();
     if (tag) qb.andWhere("q.payload->'tags' @> CAST(:tag AS jsonb)", { tag: JSON.stringify([tag]) });
     return qb;
+  }
+
+  private isPaged(query: Record<string, string>) {
+    return query?.page != null || query?.pageSize != null;
+  }
+
+  private paging(query: Record<string, string>) {
+    const page = Math.max(1, Math.floor(Number(query?.page) || 1));
+    const requested = Math.floor(Number(query?.pageSize) || 20);
+    const pageSize = Math.min(Math.max(requested, 1), 100);
+    return { page, pageSize };
+  }
+
+  private applySort(qb: any, query: Record<string, string>) {
+    const sort = String(query?.sort || 'newest');
+    if (sort === 'oldest') return qb.orderBy('q.created_at', 'ASC');
+    if (sort === 'updated') return qb.orderBy('q.updated_at', 'DESC');
+    if (sort === 'text') return qb.orderBy('q.search_text', 'ASC').addOrderBy('q.created_at', 'DESC');
+    return qb.orderBy('q.created_at', 'DESC');
+  }
+
+  private applySharedSort(qb: any, query: Record<string, string>) {
+    const sort = String(query?.sort || 'newest');
+    if (sort === 'oldest') return qb.orderBy('q.shared_at', 'ASC', 'NULLS LAST').addOrderBy('q.created_at', 'ASC');
+    if (sort === 'updated') return qb.orderBy('q.updated_at', 'DESC');
+    return qb.orderBy('q.shared_at', 'DESC', 'NULLS LAST').addOrderBy('q.created_at', 'DESC');
+  }
+
+  private async pagedResult(qb: any, query: Record<string, string>, mapper: (row: Question) => any) {
+    const { page, pageSize } = this.paging(query);
+    const total = await qb.getCount();
+    this.applySort(qb, query);
+    const rows = await qb.skip((page - 1) * pageSize).take(pageSize).getMany();
+    return {
+      items: rows.map(mapper),
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
+    };
   }
 
   private async importedSourceIds(workspaceId: string | undefined, actor: string): Promise<Set<string>> {
@@ -407,14 +499,18 @@ export class QuestionsController {
     return new Set(rows.map((row) => row.source));
   }
 
-  private validate(input: any) {
-    const draft = shared.schema.normalizeQuestionDraft(input);
+  private async validate(input: any, actor?: string | null) {
+    // Canonicalize against the shared taxonomy first, registering a legacy value
+    // so an old question can always be saved again without losing its category.
+    const canonical = await this.taxonomy.canonicalizePayload(Object.assign({}, input || {}), actor || null);
+    const draft = shared.schema.normalizeQuestionDraft(canonical);
     const problems = shared.schema.validateQuestionDraft(draft);
     if (problems.length) throw errors.validation(problems[0], problems);
     if (input && input.id) draft.clientId = String(input.id).slice(0, 64);
     const media = this.mediaAssets(input);
     if (media.assets.length) draft.assets = media.assets;
-    return { draft, warnings: media.warnings };
+    Object.assign(draft, shared.taxonomy.classification(draft));
+    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft) };
   }
 
   /**
@@ -486,12 +582,14 @@ export class QuestionsController {
     return false;
   }
 
-  private view(row: Question) {
+  private view(row: Question, includeAssets = true) {
     const payload = (row.payload || {}) as any;
+    const assetCount = Array.isArray(payload.assets) ? payload.assets.length : 0;
     // The row owns identity/ownership/workflow; a restored payload may carry
     // stale copies of those keys, so the authoritative values come last.
-    return {
+    const out: any = {
       ...payload,
+      assetCount,
       id: row.id,
       workspaceId: row.workspaceId,
       status: row.status,
@@ -505,6 +603,8 @@ export class QuestionsController {
       sourceQuestionId: row.sourceQuestionId,
       bankVersion: row.bankVersion || 1
     };
+    if (!includeAssets) delete out.assets;
+    return out;
   }
 
   /**

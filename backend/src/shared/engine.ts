@@ -28,6 +28,8 @@ require(path.join(repoRoot, 'src', 'core', 'util.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
 
 const CM = (globalThis as any).CM;
@@ -36,5 +38,6 @@ export const shared = {
   grading,
   util: CM.util,
   schema: CM.schema,
+  taxonomy: CM.taxonomy,
   repoRoot
 };

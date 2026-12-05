@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   Entity,
   Index,
+  PrimaryColumn,
   PrimaryGeneratedColumn,
   Unique,
   UpdateDateColumn
@@ -120,12 +121,78 @@ export class RefreshSession {
   @Column({ name: 'last_used_at', ...ts, nullable: true }) lastUsedAt: Date | null;
 }
 
+// ------------------------------------------------------------------ taxonomy
+//
+// The controlled vocabulary shared by every question form and filter. Names are
+// the stable, human-facing key (questions keep their grade/subject/chapter/topic
+// names, so old payloads and exam snapshots stay valid); ids and relations keep
+// the catalog extensible and let a chapter belong to one subject and, when the
+// textbook differs, to one grade.
+
+@Entity('taxonomy_grades')
+@Unique('taxonomy_grades_name_uq', ['name'])
+export class TaxonomyGrade {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 60 }) name: string;
+  @Column({ type: 'varchar', length: 40, default: 'عمومی' }) level: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('taxonomy_subjects')
+@Unique('taxonomy_subjects_name_uq', ['name'])
+export class TaxonomySubject {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 120 }) name: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('taxonomy_grade_subjects')
+export class TaxonomyGradeSubject {
+  @PrimaryColumn({ name: 'grade_id', type: 'uuid' }) gradeId: string;
+  @PrimaryColumn({ name: 'subject_id', type: 'uuid' }) subjectId: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+}
+
+@Entity('taxonomy_chapters')
+@Index('taxonomy_chapters_subject_idx', ['subjectId', 'gradeId', 'position'])
+export class TaxonomyChapter {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'subject_id', type: 'uuid' }) subjectId: string;
+  @Column({ name: 'grade_id', type: 'uuid', nullable: true }) gradeId: string | null;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('taxonomy_topics')
+@Index('taxonomy_topics_normalized_idx', ['normalized'])
+export class TaxonomyTopic {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'subject_id', type: 'uuid', nullable: true }) subjectId: string | null;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  /** Case/spacing/letter-variant-insensitive key; uniqueness lives on this. */
+  @Column({ type: 'varchar', length: 200 }) normalized: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 @Entity('questions')
 export class Question {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ type: 'varchar', length: 20 }) type: string;
   @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
+  /**
+   * Normalized haystack (text, chapter, topic, tags, explanation) used by the
+   * Persian-tolerant search. Written on every save; never trusted from clients.
+   */
+  @Column({ name: 'search_text', type: 'text', default: '' }) searchText: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
   /** private | shared — a shared question is visible in the cross-workspace bank. */
@@ -163,6 +230,9 @@ export class Exam {
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ type: 'varchar', length: 200 }) title: string;
   @Column({ type: 'text', default: '' }) description: string;
+  /** The exam's own grade/subject, used to pre-filter the question picker. */
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
   @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
   @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
@@ -280,6 +350,11 @@ export const ENTITIES = [
   Student,
   StudentCredential,
   RefreshSession,
+  TaxonomyGrade,
+  TaxonomySubject,
+  TaxonomyGradeSubject,
+  TaxonomyChapter,
+  TaxonomyTopic,
   Question,
   QuestionReport,
   Exam,
