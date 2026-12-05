@@ -18,6 +18,14 @@ function resolveDatabaseUrl(): string {
   return `postgres://${auth}${PGHOST}:${PGPORT || 5432}/${PGDATABASE}`;
 }
 
+/** Expired HTML5 game content tokens are removed every N minutes; 0 disables. */
+function resolveTokenCleanupMinutes(): number {
+  const raw = process.env.GAME_CONTENT_TOKEN_CLEANUP_MINUTES;
+  if (raw === undefined || raw.trim() === '') return 15;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : 15;
+}
+
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
@@ -37,7 +45,8 @@ export const config = {
     return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '';
   },
   version: APP_VERSION,
-  apiVersion: 'v1'
+  apiVersion: 'v1',
+  gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes()
 };
 
 export function assertConfig() {

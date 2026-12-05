@@ -1,0 +1,27 @@
+import { InitialSchema1700000000000 } from './1700000000000-InitialSchema';
+import { WorkspaceSettingsAndGames1700000000100 } from './1700000000100-WorkspaceSettingsAndGames';
+import { QuestionBank1700000000200 } from './1700000000200-QuestionBank';
+import { StudentAccounts1700000000300 } from './1700000000300-StudentAccounts';
+import { QuestionTaxonomy1700000000400 } from './1700000000400-QuestionTaxonomy';
+import { SuperAdmin1700000000500 } from './1700000000500-SuperAdmin';
+import { EducationalGames1700000000600 } from './1700000000600-EducationalGames';
+import { Html5GamePackages1700000000700 } from './1700000000700-Html5GamePackages';
+
+/**
+ * The one migration registry.
+ *
+ * The application (TypeOrmModule) and the `npm run migrate` runner
+ * (`data-source.ts`) both read this list, so a new migration can never be
+ * applied by one path and silently skipped by the other. Order is the order
+ * TypeORM records and applies; never edit an applied migration, add a new one.
+ */
+export const MIGRATIONS = [
+  InitialSchema1700000000000,
+  WorkspaceSettingsAndGames1700000000100,
+  QuestionBank1700000000200,
+  StudentAccounts1700000000300,
+  QuestionTaxonomy1700000000400,
+  SuperAdmin1700000000500,
+  EducationalGames1700000000600,
+  Html5GamePackages1700000000700
+];

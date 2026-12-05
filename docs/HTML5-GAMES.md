@@ -1,6 +1,6 @@
 # HTML5 game packages
 
-Xdars 2.2.0 lets a teacher upload a finished HTML5 game (a ZIP bundle or a
+Xdars 2.2.1 lets a teacher upload a finished HTML5 game (a ZIP bundle or a
 single `.html` file), validate it, publish it as a game, assign it to classes or
 students, and collect results. This document describes the package format, the
 validation rules, the storage model, the sandbox, and the bridge a game uses to
@@ -92,6 +92,12 @@ Because the iframe cannot use the session cookie, it reads its files through a
 short-lived capability token (`game_content_tokens`): 30 minutes for a teacher
 preview, up to 24 hours for a student attempt (capped by the attempt's time
 limit).
+
+Expired rows are housekeeping: the API deletes tokens whose `expires_at` has
+passed once at startup and then every 15 minutes
+(`GAME_CONTENT_TOKEN_CLEANUP_MINUTES`, `0` disables it). Active tokens, packages
+and package files are never deleted, a tick that overlaps a running cleanup is
+skipped, and a database error is logged without stopping the API.
 
 ## Bridge protocol
 

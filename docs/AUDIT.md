@@ -1,4 +1,8 @@
-# Technical audit — ClassManager Exam Center v0.7.0
+# Technical audit — ClassManager Exam Center v0.7.0 — historical
+
+> **Historical document.** This audit describes the 0.7.0 baseline the rewrite started from;
+> the gaps it lists were addressed in the releases described in `CHANGELOG.md`. It is not a
+> report on the current code.
 
 Scope: `ClassManager_Exam_Center_v0.7.0.html` (1,116 lines, ~96 KB, single file, Persian RTL).
 This audit was the starting point; the implementation phases that follow it are described

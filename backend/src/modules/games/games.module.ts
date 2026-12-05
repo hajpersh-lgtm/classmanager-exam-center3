@@ -16,6 +16,7 @@ import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { GamesController } from './games.controller';
 import { GameContentController, GamePackagesController } from './game-packages.controller';
 import { GamePackagesService } from './game-packages.service';
+import { GameContentTokenCleanup } from './game-content-token-cleanup.service';
 import { StudentGamesController } from './student-games.controller';
 import { GamesService } from './games.service';
 
@@ -36,6 +37,7 @@ import { GamesService } from './games.service';
     WorkspacesModule
   ],
   controllers: [GamesController, StudentGamesController, GamePackagesController, GameContentController],
-  providers: [GamesService, GamePackagesService]
+  providers: [GamesService, GamePackagesService, GameContentTokenCleanup],
+  exports: [GameContentTokenCleanup]
 })
 export class GamesModule {}

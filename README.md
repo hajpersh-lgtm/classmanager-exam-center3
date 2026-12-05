@@ -1,4 +1,4 @@
-# Xdars — v2.2.0
+# Xdars — v2.2.1
 
 **Xdars** (اکس‌درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
 examination platform for teachers and students:
@@ -18,7 +18,7 @@ It opens and works offline from a single HTML file.
 
 ### Use the standalone file
 
-Open `dist/Xdars_v2.2.0.html` in a modern browser. Everything is
+Open `dist/Xdars_v2.2.1.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -32,8 +32,8 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 ### Run the production server (Docker)
 
 ```sh
-docker build -t xdars:2.2.0 .
-docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.0
+docker build -t xdars:2.2.1 .
+docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.1
 ```
 
 Run the one-shot migration before the first start and see
@@ -141,6 +141,27 @@ node --test tests/*.test.js    # Node 22+, no dependencies
   projection strips them.
 - Student sessions are checked in the service layer, not just by hiding buttons.
 
+### Server workspace (PostgreSQL + NestJS API)
+
+The same product also runs as a server workspace (`backend/`): accounts with roles, classes and
+students, the question bank, exam builder, assignments and grading — all authorized and graded
+on the server.
+
+- **HTML5 game packages.** A teacher uploads a finished game as a ZIP bundle or a single
+  `.html` file; the browser and the API validate it with the same module (extension **and**
+  magic bytes, entry file, path and size limits, static JavaScript syntax check) and the
+  package is stored in PostgreSQL.
+- **Teacher preview** in a sandboxed iframe through a 30-minute capability token, plus a
+  copy-ready AI prompt for generating a compatible game.
+- **Student gameplay** in the same sandbox (opaque origin, no session cookie, no network), with
+  server-side assignment, attempt limits, deadlines, resumable attempts and result reports; a
+  self-reported score is stored and labelled as untrusted.
+- **Five native game types** (multiple choice, true/false, matching, word/answer, timed quiz)
+  with a teacher builder, publishing, assignments, student gameplay and analytics.
+- Expired capability tokens are pruned by a small in-process cleanup job.
+
+See [`docs/HTML5-GAMES.md`](docs/HTML5-GAMES.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
 ## Project layout
 
 ```
@@ -163,6 +184,7 @@ src/core/                   storage-independent domain layer
   import-service.js         CMQ import batches, approval, commit into the bank
 src/ui/                     DOM helpers, shell/router, teacher views (incl. teacher-import.js), student portal
 src/styles/app.css          design tokens and responsive RTL styling
+backend/                    NestJS API, PostgreSQL schema/migrations and its test suite
 tests/                      Node test suite (201 tests)
 tools/dev-server.mjs        dependency-free static dev server
 build.mjs                   inlines CSS + modules into the standalone artifact

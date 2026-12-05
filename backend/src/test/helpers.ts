@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { DataSource } from 'typeorm';
+import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
 import { buildDataSource } from '../database/data-source';
@@ -45,6 +46,8 @@ export async function startApp(): Promise<TestContext> {
   app.use(express.json({ limit: '8mb' }));
   app.use(express.urlencoded({ extended: true, limit: '8mb' }));
   app.setGlobalPrefix('api/v1');
+  // Same CORS policy as main.ts, so the upload preflight is exercised for real.
+  app.enableCors(corsOptions());
   app.use(cookieParser());
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
   // Same global pipeline as main.ts, so tests exercise the real request path.

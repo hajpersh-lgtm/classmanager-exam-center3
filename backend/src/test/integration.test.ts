@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { config } from '../config';
+import { GameContentTokenCleanup } from '../modules/games/game-content-token-cleanup.service';
+import { GamePackagesService } from '../modules/games/game-packages.service';
 import { prepareDatabase, startApp, api, apiRaw, uniqueEmail, uniqueUsername, TestContext } from './helpers';
 
 // The ZIP writer is shared with the frontend tests (stored + deflated entries).
@@ -2179,6 +2182,73 @@ test('Xdars API — integration', async (t) => {
       { 'x-file-name': 'plain-game.zip' }
     );
     assert.equal(asStudent.status, 403);
+  });
+
+  await t.test('cors: the HTML5 upload preflight allows X-File-Name without widening origins', async () => {
+    const allowedOrigin = config.appOrigin.split(',')[0].trim();
+    const preflight = await fetch(`${ctx.base}/workspaces/${state.workspaceId}/game-packages?resultMode=none`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: allowedOrigin,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type,x-file-name,authorization,x-csrf-token'
+      }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+    const allowedHeaders = (preflight.headers.get('access-control-allow-headers') || '')
+      .toLowerCase()
+      .split(',')
+      .map((value) => value.trim());
+    for (const header of ['content-type', 'authorization', 'x-csrf-token', 'x-file-name']) {
+      assert.ok(allowedHeaders.includes(header), `preflight must allow ${header}`);
+    }
+
+    const foreign = await fetch(`${ctx.base}/workspaces/${state.workspaceId}/game-packages?resultMode=none`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://evil.example',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'x-file-name'
+      }
+    });
+    assert.equal(foreign.headers.get('access-control-allow-origin'), null, 'an unlisted origin gets no CORS grant');
+  });
+
+  await t.test('html5 games: expired content tokens are removed, active ones are kept', async () => {
+    const packages = ctx.app.get(GamePackagesService);
+    const cleanup = ctx.app.get(GameContentTokenCleanup);
+    const origin = ctx.base.replace(/\/api\/v1$/, '');
+
+    const expired = await packages.issueToken({ packageId: state.html5Package.id, minutes: -5 });
+    const active = await packages.issueToken({ packageId: state.html5Package.id, minutes: 30 });
+
+    const served = await fetch(origin + packages.contentUrl(active.token, 'index.html'));
+    assert.equal(served.status, 200);
+
+    const outcome = await cleanup.runOnce();
+    assert.equal(outcome.failed, false);
+    assert.equal(outcome.skipped, false);
+    assert.equal(outcome.deleted >= 1, true, 'the expired token is removed');
+
+    const rows = await ctx.dataSource.query(
+      'SELECT token FROM game_content_tokens WHERE token = ANY($1::varchar[])',
+      [[expired.token, active.token]]
+    );
+    assert.deepEqual(
+      rows.map((row: any) => row.token),
+      [active.token],
+      'only the expired token is deleted'
+    );
+
+    const stillServed = await fetch(origin + packages.contentUrl(active.token, 'index.html'));
+    assert.equal(stillServed.status, 200, 'the active token still serves its package');
+    const files = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM game_package_files WHERE package_id = $1',
+      [state.html5Package.id]
+    );
+    assert.equal(files[0].n, state.html5Package.fileCount, 'package files are never touched');
   });
 
   await t.test('health endpoint reports the database connection', async () => {
