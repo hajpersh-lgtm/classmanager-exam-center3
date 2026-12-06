@@ -184,10 +184,10 @@
     const panel = h('div', { class: 'nav-drawer' });
     panel.appendChild(h('div', { class: 'drawer-head' },
       h('div', { class: 'brand drawer-brand' },
-        h('div', { class: 'brand-mark' }, D.icon('student', 22)),
+        D.logo('brand-logo', 40),
         h('div', null,
           h('b', { text: 'Xdars' }),
-          h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION })
+          h('small', { text: 'سامانه آزمون · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
         )
       ),
       D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
@@ -295,8 +295,11 @@
     const pending = CM.Service.dashboardStats().pendingGrading;
     return h('aside', { class: 'sidebar', 'aria-label': 'نوار کناری' },
       h('div', { class: 'brand' },
-        h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + CM.schema.APP_VERSION }))
+        D.logo('brand-logo'),
+        h('div', null,
+          h('b', { text: 'Xdars' }),
+          h('small', { text: 'سامانه آزمون · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
+        )
       ),
       buildNav(),
       h('div', { class: 'side-foot' },
@@ -331,7 +334,10 @@
           'data-nav-collapse': 'true',
           onclick: toggleSidebar
         }, D.icon('panel', 19)),
-        h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: title }))
+        h('div', { class: 'topbar-heading' },
+          h('span', { class: 'crumb', text: 'فضای کاری' }),
+          h('b', { class: 'topbar-page', text: title })
+        )
       ),
       h('div', { class: 'topbar-actions' },
         h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),

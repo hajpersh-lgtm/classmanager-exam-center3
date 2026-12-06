@@ -91,7 +91,7 @@
       h(
         'div',
         { class: 'brand' },
-        h('div', { class: 'brand-mark', text: 'آ' }),
+        D.logo('brand-logo', 40),
         h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small', text: subtitle }) : null)
       ),
       h(
@@ -135,7 +135,7 @@
       h(
         'div',
         { class: 'boot-screen', role: 'status' },
-        h('div', { class: 'brand-mark', text: 'آ' }),
+        D.logo('brand-logo', 52),
         h('p', { text: 'در حال اتصال به سرور Xdars…' })
       )
     );
@@ -285,9 +285,12 @@
           { class: 'card auth-card' },
           h(
             'div',
-            { class: 'card-head' },
-            h('h1', { text: 'Xdars' }),
-            h('p', { class: 'muted', text: 'اکس‌درس — سامانه آزمون آنلاین · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) + ' — ورود امن با سرور' })
+            { class: 'auth-brand' },
+            D.logo('brand-logo', 54),
+            h('div', null,
+              h('b', { text: 'Xdars' }),
+              h('small', { text: 'اکس‌درس — سامانه آزمون آنلاین · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
+            )
           ),
           h(
             'div',
@@ -366,7 +369,7 @@
           h(
             'div',
             { class: 'student-auth-head' },
-            h('div', { class: 'brand-mark brand-mark-lg', text: 'آ' }),
+            D.logo('brand-logo brand-logo-lg', 64),
             h('h1', { text: 'ورود دانش‌آموز' }),
             h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
@@ -706,7 +709,7 @@
 
     setView(host, [
       h('header', { class: 'topbar' },
-        h('div', { class: 'brand' }, h('div', { class: 'brand-mark', text: 'آ' }), h('div', null, h('strong', { text: attempt.exam.title }), h('div', { class: 'muted small', text: 'زمان سرور ملاک است' }))),
+        h('div', { class: 'brand' }, D.logo('brand-logo', 40), h('div', null, h('strong', { text: attempt.exam.title }), h('div', { class: 'muted small', text: 'زمان سرور ملاک است' }))),
         h('div', { class: 'inline' }, timerLabel, D.button('ارسال نهایی', { onclick: () => submit(false) }))
       ),
       h('div', { class: 'page' }, navHost, questionHost)

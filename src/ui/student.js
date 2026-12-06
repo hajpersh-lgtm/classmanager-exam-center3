@@ -25,7 +25,7 @@
     const opts = options || {};
     return h('header', { class: 'student-top' },
       h('div', { class: 'student-brand' },
-        h('span', { class: 'student-mark' }, D.icon('student', 21)),
+        D.logo('student-logo', 38),
         h('div', null, h('div', { text: 'Xdars' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
       ),
       h('div', { class: 'student-top-actions' },

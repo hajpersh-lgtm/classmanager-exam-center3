@@ -35,7 +35,8 @@ test('an html5 attempt renders the player instead of throwing', () => {
         return node;
       },
       notice: (text) => fakeNode('div', { text }),
-      button: (text) => fakeNode('button', { text })
+      button: (text) => fakeNode('button', { text }),
+      logo: () => fakeNode('img')
     },
     util: { faNum: (value) => String(value) },
     gameEngine: { resultModeLabel: (mode) => mode || 'server_verified' }

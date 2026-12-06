@@ -500,6 +500,19 @@
     return wrap;
   }
 
+  /** The official Xdars mark (embedded by src/ui/brand.js). */
+  function logo(className, size) {
+    const px = size || 42;
+    return h('img', {
+      class: className || 'brand-logo',
+      src: (CM.brand && CM.brand.icon) || '',
+      alt: 'Xdars',
+      width: px,
+      height: px,
+      decoding: 'async'
+    });
+  }
+
   function notice(text, tone) {
     return h('div', { class: 'notice' + (tone ? ' notice-' + tone : '') },
       icon(tone === 'warn' ? 'warning' : tone === 'error' ? 'x' : tone === 'ok' ? 'check' : 'info', 17),
@@ -535,6 +548,7 @@
     readFileText: readFileText,
     readFileBuffer: readFileBuffer,
     assetGallery: assetGallery,
+    logo: logo,
     notice: notice
   };
 })(typeof window !== 'undefined' ? window : globalThis);
