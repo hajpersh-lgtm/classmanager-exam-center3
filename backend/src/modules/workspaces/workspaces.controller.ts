@@ -1,12 +1,14 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Not, Repository } from 'typeorm';
 import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import {
   ClassRoom,
   Exam,
   ExamAttempt,
   ExamAssignment,
+  ExamQuestion,
+  GradingRecord,
   Question,
   RefreshSession,
   Student,
@@ -104,6 +106,8 @@ export class WorkspacesController {
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamAssignment) private readonly assignments: Repository<ExamAssignment>,
     @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
+    @InjectRepository(ExamQuestion) private readonly examQuestions: Repository<ExamQuestion>,
+    @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
     @InjectRepository(User) private readonly users: Repository<User>
   ) {}
 
@@ -180,6 +184,76 @@ export class WorkspacesController {
       this.attempts.count({ where: { workspaceId: id } })
     ]);
     return { classes, students, questions, exams, assignments, attempts };
+  }
+
+  /**
+   * Read-only aggregate for the teacher dashboard. It reuses the same
+   * membership gate as every workspace route and returns only the counts and
+   * recent activity the signed-in teacher is already allowed to read.
+   */
+  @Get('workspaces/:id/dashboard')
+  async dashboard(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const userId = teacherOnly(principal);
+    await this.access.requireMember(userId, id);
+    const [classes, students, questions, exams, assignments, attempts, publishedExams, pendingGrading] = await Promise.all([
+      this.classes.count({ where: { workspaceId: id } }),
+      this.students.count({ where: { workspaceId: id } }),
+      this.questions.count({ where: { workspaceId: id } }),
+      this.exams.count({ where: { workspaceId: id } }),
+      this.assignments.count({ where: { workspaceId: id } }),
+      this.attempts.count({ where: { workspaceId: id } }),
+      this.exams.count({ where: { workspaceId: id, status: 'published' } }),
+      this.grading.count({ where: { workspaceId: id, status: 'pending_manual' } })
+    ]);
+
+    const examRows = await this.exams.find({ where: { workspaceId: id }, order: { updatedAt: 'DESC' }, take: 5 });
+    const recentExams = await Promise.all(
+      examRows.map(async (exam) => {
+        const [questionCount, attemptCount] = await Promise.all([
+          this.examQuestions.count({ where: { examId: exam.id } }),
+          this.attempts.count({ where: { examId: exam.id } })
+        ]);
+        return {
+          id: exam.id,
+          title: exam.title,
+          subject: exam.subject,
+          grade: exam.grade,
+          status: exam.status,
+          questionCount,
+          attemptCount,
+          updatedAt: exam.updatedAt
+        };
+      })
+    );
+
+    const submitted = await this.attempts.find({
+      where: { workspaceId: id, submittedAt: Not(IsNull()) },
+      order: { submittedAt: 'DESC' },
+      take: 5
+    });
+    const recentSubmissions: any[] = [];
+    for (const attempt of submitted) {
+      const [student, exam, record] = await Promise.all([
+        this.students.findOne({ where: { id: attempt.studentId } }),
+        this.exams.findOne({ where: { id: attempt.examId } }),
+        this.grading.findOne({ where: { attemptId: attempt.id } })
+      ]);
+      recentSubmissions.push({
+        attemptId: attempt.id,
+        studentName: student?.fullName || '',
+        examTitle: exam?.title || '',
+        submittedAt: attempt.submittedAt,
+        pendingManual: record?.status === 'pending_manual',
+        score: record ? Number(record.total) : null,
+        total: record ? Number(record.maxScore) : null
+      });
+    }
+
+    return {
+      counts: { classes, students, questions, exams, assignments, attempts, publishedExams, pendingGrading },
+      recentExams,
+      recentSubmissions
+    };
   }
 
   // ------------------------------------------------------------- memberships
