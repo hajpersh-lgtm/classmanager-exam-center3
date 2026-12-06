@@ -159,6 +159,10 @@ on the server.
 - **Five native game types** (multiple choice, true/false, matching, word/answer, timed quiz)
   with a teacher builder, publishing, assignments, student gameplay and analytics.
 - Expired capability tokens are pruned by a small in-process cleanup job.
+- **AI gateway.** Teacher-only, quota-controlled AI features behind a provider-independent
+  gateway with atomic reservation, idempotent refunds and an append-only usage ledger. The
+  Google Gemini adapter is implemented and tested but stays disabled until the deployment is
+  allowed to use it. See [`docs/AI-GATEWAY.md`](docs/AI-GATEWAY.md).
 
 See [`docs/HTML5-GAMES.md`](docs/HTML5-GAMES.md) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 

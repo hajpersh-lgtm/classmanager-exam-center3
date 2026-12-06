@@ -127,6 +127,15 @@ export class AiGatewayService {
     }
 
     const latencyMs = Date.now() - startedAt;
+    // Cost is only recorded when the adapter could report or estimate it; a
+    // missing price is left unset rather than invented. `costEstimated` marks
+    // a locally computed value, so the ledger never presents it as billed.
+    const metadata: Record<string, unknown> = { json: input.json === true, promptChars: input.prompt.length };
+    if (response.usage?.cost !== undefined) {
+      metadata.cost = response.usage.cost;
+      metadata.costCurrency = response.usage.currency || 'USD';
+      metadata.costEstimated = response.usage.costEstimated === true;
+    }
     await this.record({
       userId: user.userId,
       workspaceId: user.workspaceId,
@@ -136,7 +145,7 @@ export class AiGatewayService {
       status: 'succeeded',
       usage: response.usage,
       latencyMs,
-      metadata: { json: input.json === true, promptChars: input.prompt.length }
+      metadata
     });
 
     return {
