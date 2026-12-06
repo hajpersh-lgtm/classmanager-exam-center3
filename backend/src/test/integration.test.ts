@@ -829,6 +829,33 @@ test('Xdars API — integration', async (t) => {
     assert.equal(release.status, 403);
   });
 
+  await t.test('bulk student import creates valid rows and reports the rest', async () => {
+    const importedUsername = uniqueUsername('imported');
+    const res = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students/import`, {
+      students: [
+        { fullName: 'Imported One', username: importedUsername, password: 'Student123', classId: state.classA.id, code: 'IMP-1' },
+        { fullName: '', username: uniqueUsername('blank'), password: 'Student123' },
+        { fullName: 'Duplicate Username', username: state.student.username, password: 'Student123' }
+      ]
+    }, state.teacher.accessToken);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.created, 1);
+    assert.equal(res.body.skipped, 2);
+    assert.deepEqual(res.body.errors.map((entry: any) => entry.row), [2, 3]);
+    assert.equal(res.body.students[0].fullName, 'Imported One');
+    assert.equal(res.body.students[0].password, undefined, 'the import never echoes a password');
+
+    const listed = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, state.teacher.accessToken);
+    assert.ok(listed.body.some((row: any) => row.username === importedUsername), 'the imported student is in the workspace');
+
+    const empty = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students/import`, { students: [] }, state.teacher.accessToken);
+    assert.equal(empty.status, 422);
+    const foreign = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students/import`, {
+      students: [{ fullName: 'Intruder', username: uniqueUsername('intruder'), password: 'Student123' }]
+    }, state.other.accessToken);
+    assert.equal(foreign.status, 403, 'import is scoped to the workspace manager');
+  });
+
   await t.test('all eight question types validate and grade server-side', async () => {
     const make = async (body: any) => (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, body, state.teacher.accessToken)).body;
     const questions = [
@@ -910,6 +937,68 @@ test('Xdars API — integration', async (t) => {
     state.allTypes = { examId: exam.body.id, attemptId };
   });
 
+  await t.test('a finalized sheet can be reopened, corrected and finalized again', async () => {
+    const attemptId = state.allTypes.attemptId;
+    const before = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
+    assert.equal(before.body.gradingStatus, 'finalized');
+    const previousScore = before.body.score;
+
+    const foreign = await api(ctx, 'POST', `/submissions/${attemptId}/reopen`, {}, state.other.accessToken);
+    assert.equal(foreign.status, 403, 'another workspace can never reopen the sheet');
+
+    const reopened = await api(ctx, 'POST', `/submissions/${attemptId}/reopen`, {}, state.teacher.accessToken);
+    assert.equal(reopened.status, 201, JSON.stringify(reopened.body));
+    assert.equal(reopened.body.gradingStatus, 'graded');
+    assert.equal(reopened.body.released, false);
+
+    const twice = await api(ctx, 'POST', `/submissions/${attemptId}/reopen`, {}, state.teacher.accessToken);
+    assert.equal(twice.status, 409, 'an already-open sheet cannot be reopened again');
+
+    // Editing is allowed again after reopening.
+    const essayIndex = reopened.body.questions.findIndex((row: any) => row.type === 'essay');
+    const corrected = await api(ctx, 'PATCH', `/submissions/${attemptId}/grade`, { scores: { [essayIndex]: 4 } }, state.teacher.accessToken);
+    assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+    assert.equal(corrected.body.gradingStatus, 'graded');
+
+    const finalized = await api(ctx, 'POST', `/submissions/${attemptId}/finalize`, {}, state.teacher.accessToken);
+    assert.equal(finalized.body.gradingStatus, 'finalized');
+    assert.equal(finalized.body.score, before.body.score + 1, 'the corrected score is applied');
+
+    const released = await api(ctx, 'POST', `/submissions/${attemptId}/release`, {}, state.teacher.accessToken);
+    assert.equal(released.body.released, true);
+    const visible = await api(ctx, 'GET', `/student/attempts/${attemptId}/result`, undefined, state.studentToken);
+    assert.equal(released.body.result.score, finalized.body.score);
+  });
+
+  await t.test('reopening a released sheet withdraws the result until it is published again', async () => {
+    const before = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(before.body.released, true);
+
+    const reopened = await api(ctx, 'POST', `/submissions/${state.attempt.id}/reopen`, {}, state.teacher.accessToken);
+    assert.equal(reopened.status, 201);
+    assert.equal(reopened.body.released, false, 'the withdrawn snapshot is not active');
+
+    const hidden = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(hidden.body.released, false, 'the student stops seeing the old marks');
+    const listed = await api(ctx, 'GET', `/exams/${state.exam.id}/submissions`, undefined, state.teacher.accessToken);
+    assert.equal(listed.body[0].released, false);
+    assert.equal(listed.body[0].gradingStatus, 'graded');
+
+    const finalized = await api(ctx, 'POST', `/submissions/${state.attempt.id}/finalize`, {}, state.teacher.accessToken);
+    assert.equal(finalized.body.gradingStatus, 'finalized');
+    const republished = await api(ctx, 'POST', `/submissions/${state.attempt.id}/release`, {}, state.teacher.accessToken);
+    assert.equal(republished.body.released, true);
+
+    const visible = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
+    assert.equal(visible.body.released, true);
+    assert.equal(visible.body.result.score, 2);
+
+    // The published row is reused, not duplicated, and the release is active.
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS count, bool_or(withdrawn_at IS NOT NULL) AS withdrawn FROM published_results WHERE attempt_id = $1', [state.attempt.id]);
+    assert.equal(rows[0].count, 1, 'the release history stays on one row');
+    assert.equal(rows[0].withdrawn, false);
+  });
+
   await t.test('server timing: expiry is authoritative and late entry is rejected', async () => {
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Timing Exam',
@@ -976,7 +1065,7 @@ test('Xdars API — integration', async (t) => {
     const second = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body, confirm: true }, state.teacher.accessToken);
     assert.equal(second.status, 201);
     const students = await ctx.dataSource.query('SELECT count(*)::int AS n FROM students WHERE workspace_id = $1', [state.workspaceId]);
-    assert.equal(students[0].n, 2, 'importing twice must not duplicate students');
+    assert.equal(students[0].n, exported.body.students.length, 'importing twice must not duplicate students');
 
     const invalid = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: { format: 'nope' }, confirm: true }, state.teacher.accessToken);
     assert.equal(invalid.status, 422);

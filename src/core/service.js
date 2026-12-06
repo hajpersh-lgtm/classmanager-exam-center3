@@ -401,7 +401,13 @@
     const indexOf = (predicate) => header.findIndex(predicate);
     const codeIndex = indexOf((h) => h.indexOf('کد') >= 0);
     const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
-    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0));
+    // «نام کاربری» also contains «نام»; it must never be taken as the first name.
+    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
+    // The offline CSV carries only code and name. The server import also needs
+    // credentials, so those two optional columns are read when the file has
+    // them; the offline importer simply ignores the extra fields.
+    const usernameIndex = indexOf((h) => h.indexOf('کاربری') >= 0 || h.indexOf('username') >= 0);
+    const passwordIndex = indexOf((h) => h.indexOf('رمز') >= 0 || h.indexOf('گذرواژه') >= 0 || h.indexOf('password') >= 0);
     const rows = [];
     lines.slice(hasHeader ? 1 : 0).forEach((line) => {
       const cells = split(line);
@@ -411,6 +417,8 @@
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
           firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
           lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
+          username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
+          password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {

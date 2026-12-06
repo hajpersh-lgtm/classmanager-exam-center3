@@ -301,8 +301,11 @@ body.nav-open { overflow: hidden; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .card-head h3 { font-size: 14.5px; }
 .card-head .muted { font-size: 11px; }
-.grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; }
-.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+/* The minmax(0, …) floor is deliberate: a plain 1fr track takes its automatic
+   minimum from the widest child, so a table with min-width inside the track
+   widened the whole page at tablet widths instead of scrolling in .table-wrap. */
+.grid-2 { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .stat-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
@@ -748,8 +751,8 @@ input.runner-answer { min-height: 48px; }
 }
 
 @media (max-width: 900px) {
-  .grid-2 { grid-template-columns: 1fr; }
-  .grid-3 { grid-template-columns: 1fr; }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .page-head h1 { font-size: 19px; }
   .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
   .workspace-chip { display: none; }
