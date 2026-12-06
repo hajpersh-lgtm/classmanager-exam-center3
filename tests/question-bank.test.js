@@ -7,11 +7,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { CM, setup } = require('./support/harness');
 
-test('question bank — points are normalized and clamped', () => {
+test('question bank — points are kept exactly and the range is validated', () => {
   setup();
   assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay' }).points, 1);
   assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: 2.5 }).points, 2.5);
-  assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: 500 }).points, 100);
+  // A stated score is never rounded or clamped; an out-of-range one is rejected.
+  assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: 1.333 }).points, 1.333);
+  const tooHigh = CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: 500 });
+  assert.equal(tooHigh.points, 500);
+  assert.ok(CM.schema.validateQuestionDraft(tooHigh).length > 0);
   assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: -3 }).points, 1);
   assert.equal(CM.schema.normalizeQuestionDraft({ text: 'x', type: 'essay', points: 'abc' }).points, 1);
 });

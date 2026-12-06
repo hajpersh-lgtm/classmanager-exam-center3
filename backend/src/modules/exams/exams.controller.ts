@@ -242,7 +242,9 @@ export class ExamsController {
       // question from the exam total. The question bank enforces the same rule.
       if (!Number.isFinite(points) || points <= 0) throw errors.validation('بارم هر سؤال باید بیشتر از صفر باشد.');
       if (points > 100) throw errors.validation('بارم هر سؤال حداکثر ۱۰۰ است.');
-      return { questionId: row.questionId, points: shared.util.roundTo(points, 2) };
+      // The score is stored exactly as entered: a value stated by the source
+      // document must not be rounded on its way into the exam.
+      return { questionId: row.questionId, points: points };
     });
   }
 

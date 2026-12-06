@@ -45,6 +45,18 @@ test('an empty answer stays empty', () => {
   assert.equal(studentAnswerText({ type: 'essay' } as any, null), '');
 });
 
+test('a score stated with more than two decimals reaches the snapshot unchanged', () => {
+  const snapshot = buildSnapshot(
+    { id: 'exam-2', title: 'آزمون', description: '', type: 'graded', durationMinutes: 30, settings: {} } as any,
+    [{ questionId: 'q1', points: '1.333', position: 0 }] as any,
+    [{ id: 'q1', payload: { type: 'essay', text: 'توضیح دهید.' } }] as any
+  );
+  // The question keeps the exact value; only the aggregate shown as the total
+  // is rounded for display.
+  assert.equal(snapshot.questions[0].points, 1.333);
+  assert.equal(snapshot.totalScore, 1.33);
+});
+
 test('the snapshot total is exactly the sum of the question points', () => {
   const snapshot = buildSnapshot(
     { id: 'exam-1', title: 'آزمون', description: '', type: 'graded', durationMinutes: 30, settings: {} } as any,

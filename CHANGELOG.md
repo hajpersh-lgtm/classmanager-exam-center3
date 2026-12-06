@@ -14,8 +14,15 @@ versioning.
   result and results released before this change.
 - **True/false answer key in the teacher preview** showed `false`/`true`; it now shows
   درست/نادرست.
-- **CMQ import kept the PDF score.** A score stated in the package was dropped on transfer to
-  the server question bank and reset to 1; it is now preserved exactly.
+- **CMQ import keeps the PDF score exactly.** A score stated in the package is no longer
+  rounded to two decimals, clamped or reset to 1 anywhere on its way from the package to the
+  question bank and the exam; `exam_questions.points` was widened to `double precision` so the
+  database does not round it either. A missing score (`SCORE_MISSING`) and an unusable one
+  (`SCORE_INVALID`) are reported separately, and neither is replaced silently: the import
+  screen shows the value, its state and an editable field.
+- **The builder's live total follows every score edit.** Changing one question's points now
+  refreshes the total immediately, and the panel, the publish table and the stored values
+  agree.
 - **A rejected question no longer leaves a half-created exam.** The exam and its questions are
   validated first and written in one transaction, so an invalid score or a foreign question id
   cannot leave an empty draft behind.
@@ -31,6 +38,16 @@ versioning.
   listed with the total, and a mismatch with 20 is stated explicitly.
 - **Draft preview:** `GET /api/v1/exams/:id/preview` builds a preview from the current
   questions when the exam is not published yet, and the exam list offers پیش‌نمایش for drafts.
+- **AI score suggestion for questions without a score:** the CMQ import screen asks the
+  existing AI gateway for a suggested score from the question's type, difficulty and expected
+  answer. The suggestion only fills the field as «پیشنهادی — تأیید کنید»; it becomes a real
+  score only when the teacher transfers the question to the bank. With no AI service
+  configured the field stays editable by hand.
+- **Proportional rebalancing in the exam builder:** changing one question's score rebalances
+  the other adjustable questions so the total reaches the target. A score stated by the PDF is
+  locked and never moves, no question drops below 0.25 or above 100, and when the bounds make
+  the target unreachable nothing changes and the teacher is told why. The even split also
+  leaves PDF scores untouched, and the target total (default 20) stays editable.
 
 ## 2.2.1 (release maintenance) — 2026-12-05
 

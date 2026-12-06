@@ -253,7 +253,9 @@ export class ExamQuestion {
   @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
   @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
   @Column({ type: 'int', default: 0 }) position: number;
-  @Column({ type: 'numeric', precision: 8, scale: 2, default: 1 }) points: string;
+  // double precision keeps a score stated by the source document exactly as
+  // it was parsed; the former numeric(8,2) silently rounded every stored value.
+  @Column({ type: 'double precision', default: 1 }) points: number;
 }
 
 @Entity('exam_assignments')

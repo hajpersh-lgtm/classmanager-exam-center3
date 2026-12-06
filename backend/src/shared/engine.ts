@@ -26,6 +26,8 @@ const repoRoot = resolveRepoRoot();
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'util.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'scoring.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
@@ -47,6 +49,7 @@ export const shared = {
   html5Prompt,
   util: CM.util,
   schema: CM.schema,
+  scoring: CM.scoring,
   taxonomy: CM.taxonomy,
   repoRoot
 };

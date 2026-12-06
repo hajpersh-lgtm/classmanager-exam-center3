@@ -362,7 +362,26 @@
       Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
       q.type === 'unsupported' ? 'mcq' : q.type
     );
-    const points = D.input({ type: 'number', min: '0.25', step: '0.25', dir: 'ltr', value: String(q.points || 1) });
+    // A missing or unusable score stays empty so the teacher decides it; an
+    // exact score from the PDF is shown unchanged.
+    const points = D.input({
+      type: 'number',
+      min: '0.25',
+      max: '100',
+      step: 'any',
+      dir: 'ltr',
+      value: q.points == null ? '' : String(q.points),
+      placeholder: 'بارم'
+    });
+    const scoreHint = q.scoreState === 'pdf'
+      ? 'بارم اعلام‌شده در PDF (بدون تغییر)'
+      : q.scoreState === 'invalid'
+        ? 'بارم بسته معتبر نبود؛ مقدار درست را وارد کنید.'
+        : q.scoreState === 'missing'
+          ? 'بارم در بسته مشخص نشده است؛ آن را تعیین کنید.'
+          : q.scoreState === 'suggested'
+            ? 'پیشنهاد هوش مصنوعی؛ با ذخیره تأیید می‌شود.'
+            : '';
     const subject = D.input({ value: q.subject || '', placeholder: 'درس' });
     const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
     const difficulty = D.select(
@@ -472,7 +491,7 @@
       D.field('متن سؤال', text),
       h('div', { class: 'cmq-field-row' },
         D.field('نوع سؤال', typeSelect),
-        D.field('بارم', points),
+        D.field('بارم', points, scoreHint),
         D.field('سطح دشواری', difficulty)
       ),
       optionsBlock,
@@ -500,7 +519,7 @@
         const patch = {
           text: text.value,
           type: type,
-          points: Number(points.value),
+          points: points.value === '' ? null : Number(points.value),
           subject: subject.value,
           topic: topic.value,
           difficulty: difficulty.value,

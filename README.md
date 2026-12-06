@@ -70,8 +70,9 @@ node --test tests/*.test.js    # Node 22+, no dependencies
 2. Create a class in **کلاسها**, then add students in **دانشآموزان** (or import a CSV).
 3. Add reusable questions in **بانک سؤال**, or build questions directly in **آزمونساز**.
 4. In the builder, set the title, subject, grade, duration and question scores. The score
-   panel shows the running total against the default total of 20 and can suggest an even
-   split; a score the PDF states is kept exactly. **انتشار** first shows the score table for
+   panel shows the running total against the default total of 20 (editable), can suggest an
+   even split, and rebalances the adjustable questions when one score changes; a score the PDF
+   states is kept exactly and never moved. **انتشار** first shows the score table for
    confirmation, then validates that the exam has questions and a total above zero. Drafts
    can be previewed (student view plus answer key) before publishing.
 5. In **تخصیص آزمون**, assign the published exam to a class, set the window and deadline
@@ -98,8 +99,10 @@ node --test tests/*.test.js    # Node 22+, no dependencies
   questions into the bank. See `docs/CMQ_STANDARD_SPEC.md` and `docs/PDF_TO_EXAM_WORKFLOW.md`.
 - Exam builder: create, edit, duplicate, delete, archive, publish/unpublish, preview (drafts
   included), reorder, per-question scores with a live total against the default total of 20,
-  an explicit suggested split, and a score-table confirmation before publishing; draft
-  autosave in the browser session.
+  an explicit suggested split, proportional rebalancing that leaves PDF scores fixed, and a
+  score-table confirmation before publishing; draft autosave in the browser session. A
+  question the package gives no score for can ask the AI gateway for a suggestion, which only
+  becomes a real score when the teacher confirms it.
 - Assignments: exam + class + practice/graded type + start/deadline + active flag +
   deadline policy + instructions; edit, activate/deactivate, soft delete; participation,
   completion and pending-grading statistics.
