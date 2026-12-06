@@ -25,8 +25,7 @@
     const opts = options || {};
     return h('header', { class: 'student-top' },
       h('div', { class: 'student-brand' },
-        D.logo('student-logo', 38),
-        h('div', null, h('div', { text: 'Xdars' }), h('small', { class: 'tiny', style: { opacity: 0.8 }, text: 'فضای دانش‌آموز' }))
+        D.logo('student-logo on-dark', 32)
       ),
       h('div', { class: 'student-top-actions' },
         opts.name ? h('span', { class: 'tiny', style: { background: 'rgba(255,255,255,.16)', padding: '5px 10px', borderRadius: '20px' }, text: opts.name }) : null,

@@ -184,11 +184,7 @@
     const panel = h('div', { class: 'nav-drawer' });
     panel.appendChild(h('div', { class: 'drawer-head' },
       h('div', { class: 'brand drawer-brand' },
-        D.logo('brand-logo', 40),
-        h('div', null,
-          h('b', { text: 'Xdars' }),
-          h('small', { text: 'سامانه آزمون · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
-        )
+        D.logo('brand-logo on-dark', 36)
       ),
       D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
     ));
@@ -295,11 +291,8 @@
     const pending = CM.Service.dashboardStats().pendingGrading;
     return h('aside', { class: 'sidebar', 'aria-label': 'نوار کناری' },
       h('div', { class: 'brand' },
-        D.logo('brand-logo'),
-        h('div', null,
-          h('b', { text: 'Xdars' }),
-          h('small', { text: 'سامانه آزمون · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
-        )
+        D.logo('brand-logo on-dark', 36),
+        D.mark('brand-icon', 40)
       ),
       buildNav(),
       h('div', { class: 'side-foot' },

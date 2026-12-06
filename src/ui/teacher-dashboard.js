@@ -38,7 +38,7 @@
           D.button('تخصیص آزمون', { variant: 'secondary', icon: 'assignment', onclick: () => CM.shell.navigate('assignments') })
         )
       ),
-      h('div', { class: 'hero-art' }, D.logo('hero-logo', 94))
+      h('div', { class: 'hero-art' }, D.mark('hero-logo', 94))
     );
   }
 

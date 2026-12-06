@@ -197,11 +197,8 @@
       h(
         'div',
         { class: 'brand' },
-        D.logo('brand-logo'),
-        h('div', null,
-          h('b', { text: 'Xdars' }),
-          h('small', { text: 'سامانه آزمون · نسخه ' + U.toPersianDigits(S.APP_VERSION) })
-        )
+        D.logo('brand-logo on-dark', 36),
+        D.mark('brand-icon', 40)
       ),
       buildNav(),
       h(
@@ -322,11 +319,7 @@
         h(
           'div',
           { class: 'brand drawer-brand' },
-          D.logo('brand-logo', 40),
-          h('div', null,
-            h('b', { text: 'Xdars' }),
-            h('small', { text: 'سامانه آزمون · نسخه ' + U.toPersianDigits(S.APP_VERSION) })
-          )
+          D.logo('brand-logo on-dark', 36)
         ),
         D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
       )
@@ -433,7 +426,7 @@
           h('h1', { text: greeting }),
           h('p', { text: (workspace.name ? workspace.name + ' — ' : '') + counts })
         ),
-        h('div', { class: 'hero-art' }, D.logo('hero-logo', 94))
+        h('div', { class: 'hero-art' }, D.mark('hero-logo', 94))
       ),
       h('div', { class: 'stats-grid' },
         D.statCard('کلاس‌ها', U.faNum(overview.classes), '', 'school', 'blue'),

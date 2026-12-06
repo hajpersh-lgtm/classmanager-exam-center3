@@ -91,7 +91,7 @@
       h(
         'div',
         { class: 'brand' },
-        D.logo('brand-logo', 40),
+        D.logo('brand-logo', 32),
         h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small', text: subtitle }) : null)
       ),
       h(
@@ -135,7 +135,7 @@
       h(
         'div',
         { class: 'boot-screen', role: 'status' },
-        D.logo('brand-logo', 52),
+        D.logo('auth-logo', 48),
         h('p', { text: 'در حال اتصال به سرور Xdars…' })
       )
     );
@@ -286,11 +286,7 @@
           h(
             'div',
             { class: 'auth-brand' },
-            D.logo('brand-logo', 54),
-            h('div', null,
-              h('b', { text: 'Xdars' }),
-              h('small', { text: 'اکس‌درس — سامانه آزمون آنلاین · نسخه ' + CM.util.toPersianDigits(CM.schema.APP_VERSION) })
-            )
+            D.logo('auth-logo', 54)
           ),
           h(
             'div',
@@ -369,7 +365,7 @@
           h(
             'div',
             { class: 'student-auth-head' },
-            D.logo('brand-logo brand-logo-lg', 64),
+            D.logo('auth-logo auth-logo-lg', 56),
             h('h1', { text: 'ورود دانش‌آموز' }),
             h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
