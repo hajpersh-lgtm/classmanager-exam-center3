@@ -606,13 +606,18 @@
       if (w.severity === 'error') invalid.push(w);
     });
 
-    const score = toNumber(q.score != null ? q.score : q.points);
-    if (score == null) {
-      warnings.push(issue('SCORE_MISSING', 'بارم سؤال مشخص نشده است؛ ۱ نمره در نظر گرفته شد.', 'warn'));
-    } else if (score <= 0 || score > 100) {
-      warnings.push(issue('SCORE_INVALID', 'بارم سؤال معتبر نیست؛ ۱ نمره در نظر گرفته شد.', 'warn'));
+    // The package's score is kept exactly as stated: no rounding, no fallback.
+    // A missing score and an unusable one stay distinct, because the teacher
+    // must decide each of them and the two need different guidance.
+    const scoreRaw = q.score != null ? q.score : q.points;
+    const scored = CM.scoring.readScore(scoreRaw);
+    if (scored.state === 'missing') {
+      warnings.push(issue('SCORE_MISSING', 'بارم سؤال در بسته مشخص نشده است؛ بارم را تعیین کنید یا از پیشنهاد هوش مصنوعی استفاده کنید.', 'warn'));
+    } else if (scored.state === 'invalid') {
+      warnings.push(issue('SCORE_INVALID', 'بارم «' + U.safeText(String(scoreRaw), 40) + '» در بسته معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد)؛ آن را اصلاح کنید.', 'warn'));
     }
-    const points = score != null && score > 0 && score <= 100 ? U.roundTo(score, 2) : 1;
+    const points = scored.state === 'ok' ? scored.value : null;
+    const scoreState = scored.state === 'ok' ? 'pdf' : scored.state;
 
     const confidence = normalizeConfidence(q.confidence);
     if (confidence.overall == null) {
@@ -671,6 +676,8 @@
       caseSensitive: false,
       acceptedAnswers: normalized.acceptedAnswers || [],
       points: points,
+      scoreState: scoreState,
+      scoreRaw: scored.state === 'ok' ? null : scoreRaw,
       subject: U.safeText(q.subject || '', 60),
       topic: U.safeText(q.topic || '', 60),
       chapter: U.safeText(q.chapter || '', 120),
@@ -707,6 +714,10 @@
     if (!draft) return 'invalid';
     if (!draft.text) return 'invalid';
     if (draft.type === 'unsupported') return 'invalid';
+    // A question without a usable score is not ready to be approved: the
+    // teacher must set it or confirm a suggestion first.
+    if (draft.scoreState === 'invalid' || draft.scoreState === 'missing') return 'invalid';
+    if (!(Number(draft.points) > 0)) return 'invalid';
     if (draft.type === 'mcq') {
       if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
       if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) return 'invalid';
@@ -1078,6 +1089,10 @@
   function createDraftQuestion(input, order) {
     const data = input || {};
     const type = CM.schema.QUESTION_TYPES[data.type] ? data.type : 'mcq';
+    // A question the teacher writes by hand starts with the score they typed;
+    // an unusable value is flagged instead of being replaced silently. A form
+    // that sent no score at all gets the usual default of 1.
+    const scored = CM.scoring.readScore(data.points);
     const draft = {
       id: null,
       cmqId: U.safeText(data.cmqId || 'manual-' + U.uid('q').slice(-6), 80),
@@ -1097,7 +1112,9 @@
       tolerance: Number.isFinite(Number(data.tolerance)) && Number(data.tolerance) >= 0 ? Number(data.tolerance) : 0,
       caseSensitive: data.caseSensitive === true,
       acceptedAnswers: Array.isArray(data.acceptedAnswers) ? data.acceptedAnswers.map((a) => U.safeText(a, 300)).filter(Boolean) : [],
-      points: Number(data.points) > 0 ? U.roundTo(Number(data.points), 2) : 1,
+      points: scored.state === 'invalid' ? null : (scored.state === 'ok' ? scored.value : 1),
+      scoreState: scored.state === 'invalid' ? 'invalid' : 'teacher',
+      scoreRaw: scored.state === 'invalid' ? data.points : null,
       subject: U.safeText(data.subject || '', 60),
       topic: U.safeText(data.topic || '', 60),
       chapter: U.safeText(data.chapter || '', 120),
@@ -1169,9 +1186,21 @@
       const list = Array.isArray(p.acceptedAnswers) ? p.acceptedAnswers : String(p.acceptedAnswers).split(/\r?\n|\|/);
       next.acceptedAnswers = list.map((a) => U.safeText(a, 300)).filter(Boolean);
     }
-    if (p.points != null) {
-      const points = toNumber(p.points);
-      next.points = points != null && points > 0 && points <= 100 ? U.roundTo(points, 2) : 1;
+    if (Object.prototype.hasOwnProperty.call(p, 'points')) {
+      const scored = CM.scoring.readScore(p.points);
+      next.points = scored.state === 'ok' ? scored.value : null;
+      // `suggested` marks a value the teacher applied from the AI suggestion;
+      // any other edit is their own. A PDF score stops being locked once the
+      // teacher changes it themselves.
+      next.scoreState = scored.state === 'ok' ? (p.scoreState === 'suggested' ? 'suggested' : 'teacher') : scored.state;
+      next.scoreRaw = scored.state === 'ok' ? null : p.points;
+      // Score warnings must describe the current value, not a previous one.
+      next.warnings = (next.warnings || []).filter((w) => w.code !== 'SCORE_MISSING' && w.code !== 'SCORE_INVALID');
+      if (scored.state === 'missing') {
+        next.warnings.push(issue('SCORE_MISSING', 'بارم سؤال مشخص نشده است؛ بارم را تعیین کنید.', 'warn'));
+      } else if (scored.state === 'invalid') {
+        next.warnings.push(issue('SCORE_INVALID', 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).', 'warn'));
+      }
     }
     if (p.subject != null) next.subject = U.safeText(p.subject, 60);
     if (p.topic != null) next.topic = U.safeText(p.topic, 60);

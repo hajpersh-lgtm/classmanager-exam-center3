@@ -350,7 +350,7 @@ test('low extraction confidence lands in needs-review, not high', async () => {
   assert.equal(result.questions[0].status, 'review');
 });
 
-test('a missing score falls back to 1 with a warning, and an invalid score is clamped', async () => {
+test('a missing score and an invalid score stay distinct and are never replaced silently', async () => {
   setup();
   const result = await validate(buildPackage({
     questions: [
@@ -358,10 +358,37 @@ test('a missing score falls back to 1 with a warning, and an invalid score is cl
       choiceQuestion({ id: 'q-b', score: 0, assets: [] })
     ]
   }));
-  assert.equal(result.questions[0].points, 1);
+  // Neither value is turned into 1 behind the teacher's back.
+  assert.equal(result.questions[0].points, null);
+  assert.equal(result.questions[0].scoreState, 'missing');
   assert.ok(result.questions[0].warnings.some((w) => w.code === 'SCORE_MISSING'));
-  assert.equal(result.questions[1].points, 1);
+  assert.equal(result.questions[0].status, 'invalid');
+  assert.equal(result.questions[1].points, null);
+  assert.equal(result.questions[1].scoreState, 'invalid');
   assert.ok(result.questions[1].warnings.some((w) => w.code === 'SCORE_INVALID'));
+});
+
+test('a score stated by the PDF is kept exactly, without rounding', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ id: 'q-a', score: 1.333, assets: [] }),
+      tfQuestion({ id: 'q-b', score: 2.75 })
+    ]
+  }));
+  assert.equal(result.questions[0].points, 1.333);
+  assert.equal(result.questions[0].scoreState, 'pdf');
+  assert.equal(result.questions[0].status !== 'invalid', true);
+  assert.equal(result.questions[1].points, 2.75);
+  assert.equal(result.questions[1].scoreState, 'pdf');
+});
+
+test('a teacher-edited score is kept exactly and stops being a PDF value', async () => {
+  const { batch } = await importedBatch();
+  const edited = CM.ImportService.updateDraftQuestion(batch.id, batch.questions[0].id, { points: 1.333 });
+  assert.equal(edited.points, 1.333);
+  assert.equal(edited.scoreState, 'teacher');
+  assert.equal(edited.status !== 'invalid', true);
 });
 
 test('mathematical formulas and multiple assets per question are preserved', async () => {

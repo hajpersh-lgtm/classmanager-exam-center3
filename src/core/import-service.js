@@ -287,6 +287,10 @@
       chapter: draft.chapter || '',
       topic: draft.topic || '',
       difficulty: draft.difficulty || 'آسان',
+      // The score the package stated (or the teacher set) travels with the
+      // question exactly; `scoreState` keeps an explicit PDF score locked.
+      points: draft.points,
+      scoreState: draft.scoreState,
       explanation: draft.explanation || '',
       options: draft.options || [],
       correct: draft.correct,

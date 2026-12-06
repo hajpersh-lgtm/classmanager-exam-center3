@@ -122,6 +122,47 @@ export function findSnapshotQuestion(snapshot: ExamSnapshot, questionId: string)
   return (snapshot.questions || []).find((q) => q.id === questionId) || null;
 }
 
+/**
+ * Human-readable student answer. Stored answers keep their raw machine value
+ * (an option index, a boolean, a pair map), so every teacher/released payload
+ * renders the same wording the student actually saw on screen.
+ */
+export function studentAnswerText(question: SnapshotQuestion | null, answer: any): string {
+  if (answer === null || answer === undefined || answer === '') return '';
+  if (!question) return typeof answer === 'string' ? answer : JSON.stringify(answer);
+  const U = shared.util;
+  switch (question.type) {
+    case 'mcq': {
+      const index = Number(answer);
+      const option = (question.options || [])[index];
+      return option != null ? String(option) : String(answer);
+    }
+    case 'multi': {
+      const indexes = Array.isArray(answer) ? answer : [];
+      return indexes
+        .map((index: any) => (question.options || [])[Number(index)])
+        .filter((option: any) => option != null)
+        .join(' / ');
+    }
+    case 'tf':
+      return answer === true || answer === 'true' ? 'درست' : 'نادرست';
+    case 'numeric':
+      return U.faNum(answer);
+    case 'matching': {
+      const map = answer && typeof answer === 'object' ? answer : {};
+      return (question.pairs || [])
+        .map((pair) => {
+          const chosenId = map[pair.id];
+          const right = chosenId ? (question.pairs || []).find((row) => row.id === chosenId) : null;
+          return pair.left + ' ← ' + (right && right.right != null ? right.right : '—');
+        })
+        .join('؛ ');
+    }
+    default:
+      return typeof answer === 'string' ? answer : JSON.stringify(answer);
+  }
+}
+
 /** Human-readable correct answer, used only in teacher/released payloads. */
 export function correctAnswerText(question: SnapshotQuestion): string {
   const U = shared.util;

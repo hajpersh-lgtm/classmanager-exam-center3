@@ -142,10 +142,16 @@
   }
 
   /** A bank question's default mark; never negative, capped at 100. */
+  /**
+   * Keeps the score exactly as given. Only a value that cannot be a score at
+   * all falls back to 1 (a question written by hand always needs one); the
+   * allowed range is enforced by validateQuestionDraft, never by silently
+   * clamping a stated score.
+   */
   function normalizePoints(value) {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0) return 1;
-    return U.roundTo(Math.min(number, 100), 2);
+    return number;
   }
 
   function normalizeAcceptedAnswers(input) {
@@ -211,6 +217,9 @@
         // A legacy value outside the standard list is preserved, never rewritten.
         : (U.safeText(data.difficulty || '', 20) || 'آسان'),
       points: normalizePoints(data.points),
+      // How the score was decided: `pdf` (stated by the source document) is
+      // never rebalanced; a teacher value or an accepted suggestion may be.
+      scoreState: CM.scoring.SCORE_STATES.indexOf(data.scoreState) >= 0 ? data.scoreState : 'teacher',
       tags: Array.isArray(data.tags)
         ? U.uniqueBy(data.tags.map((t) => U.safeText(t, 40)).filter(Boolean), (t) => t)
         : String(data.tags || '').split(/[,،]/).map((t) => U.safeText(t, 40)).filter(Boolean),
@@ -352,7 +361,7 @@
       caseSensitive: base.caseSensitive,
       accepted: base.accepted,
       acceptedAnswers: base.acceptedAnswers,
-      points: Number.isFinite(points) && points > 0 ? U.roundTo(points, 2) : 1
+      points: Number.isFinite(points) && points > 0 ? points : 1
     });
   }
 

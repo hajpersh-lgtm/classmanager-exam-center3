@@ -409,7 +409,7 @@
     ];
     ctx().setView(body, [
       ctx().pageHead('نمای کلی', 'وضعیت فضای کاری از پایگاه داده سرور', [
-        D.button('آزمون جدید', { icon: 'plus', onclick: () => refresh('exams') }),
+        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, []) }),
         D.button('تخصیص آزمون', { variant: 'secondary', icon: 'assignment', onclick: () => refresh('assignments') })
       ]),
       h('div', { class: 'stats-grid' }, stats.map(([title, value, icon, tone]) => D.statCard(title, U.faNum(value), '', icon, tone))),
@@ -969,6 +969,12 @@
       chapter: draft.chapter || '',
       topic: draft.topic || '',
       difficulty: draft.difficulty || 'آسان',
+      // A score the PDF states is kept exactly; the caller never sends a draft
+      // without a usable score, so there is no silent fallback here.
+      points: CM.scoring.readScore(draft.points).value,
+      // `pdf` keeps the value locked in the exam builder; a teacher value or an
+      // accepted AI suggestion stays adjustable.
+      scoreState: draft.scoreState === 'pdf' ? 'pdf' : (draft.scoreState === 'suggested' ? 'suggested' : 'teacher'),
       explanation: draft.explanation || '',
       options: draft.options || [],
       correct: draft.correct,
@@ -1010,7 +1016,19 @@
     }
 
     async function addToBank(button) {
-      const drafts = (parsed.questions || []).filter((row) => row.status !== 'invalid');
+      const all = parsed.questions || [];
+      // Statuses are re-derived because the teacher may have just fixed a score.
+      all.forEach((row) => {
+        row.status = CM.CMQ.deriveStatus(row);
+      });
+      const scoreless = all.filter((row) => CM.scoring.readScore(row.points).state !== 'ok');
+      if (scoreless.length) {
+        D.toast(
+          U.faNum(scoreless.length) + ' سؤال بارم معتبر ندارد و منتقل نمی‌شود؛ بارم را تعیین یا پیشنهاد را تأیید کنید.',
+          'error'
+        );
+      }
+      const drafts = all.filter((row) => row.status !== 'invalid');
       if (!drafts.length) {
         D.toast('سؤال قابل انتقالی در این بسته نیست.', 'error');
         return;
@@ -1057,20 +1075,110 @@
       }
     }
 
+    const SCORE_BADGES = {
+      pdf: { text: 'از PDF', tone: 'green' },
+      teacher: { text: 'دستی', tone: 'gray' },
+      suggested: { text: 'پیشنهادی — تأیید کنید', tone: 'violet' },
+      missing: { text: 'نامشخص', tone: 'orange' },
+      invalid: { text: 'نامعتبر', tone: 'red' }
+    };
+
+    /**
+     * Asks the existing AI gateway for a score. The answer only fills the
+     * field as a suggestion; nothing is stored until the teacher transfers the
+     * question to the bank. Without a working AI service the field stays
+     * editable by hand.
+     */
+    async function suggestScore(row, button) {
+      button.disabled = true;
+      try {
+        const prompt = CM.scoring.suggestionPrompt(row);
+        const result = await client().post('/ai/generate', {
+          feature: 'exam.score_suggestion',
+          system: prompt.system,
+          prompt: prompt.prompt,
+          json: true,
+          maxTokens: 120
+        });
+        const reply = result && result.json != null ? JSON.stringify(result.json) : result && result.text;
+        const points = CM.scoring.readSuggestion(reply);
+        if (points == null) {
+          D.toast('پاسخ هوش مصنوعی خوانا نبود؛ بارم را دستی وارد کنید.', 'error');
+          return;
+        }
+        row.points = points;
+        row.scoreState = 'suggested';
+        row.scoreRaw = null;
+        row.status = CM.CMQ.deriveStatus(row);
+        D.toast('بارم پیشنهادی ' + U.faNum(points) + ' است؛ با انتقال به بانک آن را تأیید می‌کنید.', 'success');
+        drawReport();
+      } catch (error) {
+        D.toast('سرویس هوش مصنوعی در دسترس نیست؛ بارم را دستی وارد کنید.', 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    /** Editable score cell: the exact value, its source and an AI suggestion. */
+    function scoreCell(row) {
+      const input = D.input({
+        type: 'number',
+        min: '0.25',
+        max: '100',
+        step: 'any',
+        dir: 'ltr',
+        value: row.points == null ? '' : String(row.points),
+        placeholder: 'بارم'
+      });
+      input.addEventListener('change', () => {
+        const scored = CM.scoring.readScore(input.value);
+        row.points = scored.state === 'ok' ? scored.value : null;
+        row.scoreState = scored.state === 'ok' ? 'teacher' : scored.state;
+        row.scoreRaw = scored.state === 'ok' ? null : input.value;
+        row.status = CM.CMQ.deriveStatus(row);
+        drawReport();
+      });
+      const badge = SCORE_BADGES[row.scoreState] || SCORE_BADGES.missing;
+      const wrap = h(
+        'div',
+        { class: 'inline', style: { gap: '6px', flexWrap: 'nowrap' } },
+        input,
+        D.badge(badge.text, badge.tone)
+      );
+      if (row.scoreState === 'missing' || row.scoreState === 'invalid' || row.scoreState === 'suggested') {
+        wrap.appendChild(
+          D.button('پیشنهاد AI', {
+            variant: 'ghost',
+            small: true,
+            onclick: (event) => suggestScore(row, event.currentTarget)
+          })
+        );
+      }
+      return wrap;
+    }
+
     function drawReport() {
       reportHost.textContent = '';
       if (!parsed) return;
-      const stats = parsed.stats || { questionCount: 0, byStatus: {} };
+      const drafts = parsed.questions || [];
+      // Every status is re-derived so a score the teacher just fixed is
+      // reflected in the counts, the filter and the transfer button.
+      drafts.forEach((row) => {
+        row.status = CM.CMQ.deriveStatus(row);
+      });
+      const counts = { high: 0, review: 0, invalid: 0 };
+      drafts.forEach((row) => {
+        counts[row.status] = (counts[row.status] || 0) + 1;
+      });
       if (parsed.errors && parsed.errors.length) {
         reportHost.appendChild(ctx().errorBox('بسته پذیرفته نشد (' + U.faNum(parsed.errors.length) + ' خطا): ' + messages(parsed.errors)));
       }
-      const drafts = parsed.questions || [];
-      // Per-question warnings (an image that could not be carried, for example)
-      // belong in the report too — an image must never disappear silently.
+      // Per-question warnings (an image that could not be carried, a missing or
+      // invalid score) belong in the report too — nothing disappears silently.
       const questionWarnings = [];
       drafts.forEach((draft, index) => {
         (draft.warnings || []).forEach((row) => {
-          if (row && row.code && row.code.indexOf('ASSET_') === 0) {
+          if (row && row.code && (row.code.indexOf('ASSET_') === 0 || row.code.indexOf('SCORE_') === 0)) {
             questionWarnings.push({ message: 'سؤال ' + U.faNum(index + 1) + ': ' + row.message });
           }
         });
@@ -1083,10 +1191,10 @@
       const importable = drafts.filter((row) => row.status !== 'invalid');
       reportHost.appendChild(
         h('div', { class: 'chip-row', style: { marginTop: '10px' } },
-          D.badge(U.faNum(stats.questionCount) + ' سؤال', 'violet'),
-          D.badge(U.faNum(stats.byStatus.high || 0) + ' مطمئن', 'green'),
-          D.badge(U.faNum(stats.byStatus.review || 0) + ' نیازمند بازبینی', 'orange'),
-          D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red')
+          D.badge(U.faNum(drafts.length) + ' سؤال', 'violet'),
+          D.badge(U.faNum(counts.high || 0) + ' مطمئن', 'green'),
+          D.badge(U.faNum(counts.review || 0) + ' نیازمند بازبینی', 'orange'),
+          D.badge(U.faNum(counts.invalid || 0) + ' ناقص', 'red')
         )
       );
       if (drafts.length) {
@@ -1095,6 +1203,7 @@
             columns: [
               { title: 'متن', render: (row) => String(row.text || '').slice(0, 80) },
               { title: 'نوع', render: (row) => typeLabel(row.type) },
+              { title: 'بارم', render: (row) => scoreCell(row) },
               {
                 title: 'تصویر',
                 render: (row) => {
@@ -1183,7 +1292,9 @@
     const data = exam || {};
     // The chosen questions keep an explicit order; it is sent as the array
     // order, which the server stores as each question's position.
-    let chosen = (data.questions || []).map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }));
+    // `locked` marks a score the PDF stated: it is preserved exactly and kept
+    // out of every automatic split/rebalance.
+    let chosen = (data.questions || []).map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0, locked: false }));
     const bankById = new Map(questions.map((row) => [row.id, row]));
 
     const title = D.input({ value: data.title || '', placeholder: 'عنوان آزمون' });
@@ -1244,7 +1355,11 @@
                 skipped += 1;
                 return;
               }
-              chosen.push({ questionId: question.id, points: Number(question.points) || 1 });
+              chosen.push({
+                questionId: question.id,
+                points: Number(question.points) || 1,
+                locked: question.scoreState === 'pdf'
+              });
               added += 1;
             });
             drawChosen();
@@ -1267,17 +1382,155 @@
       drawChosen();
     }
 
+    // ------------------------------------------------------- scoring (بارم‌بندی)
+    // The exam total is the sum of the per-question points and is shown live.
+    // A score the PDF stated is locked: neither the even split nor the
+    // proportional rebalancing changes it. Both run only from a teacher action,
+    // and the score table is confirmed once more before publishing.
+    const DEFAULT_TOTAL = CM.scoring.DEFAULT_TOTAL;
+    const scoreTotal = h('span', { class: 'badge badge-violet', text: '' });
+    const scoreDiff = h('span', { class: 'badge', text: '' });
+    const targetInput = D.input({ type: 'number', min: '1', max: '100', step: '0.25', value: String(DEFAULT_TOTAL) });
+    const scoreHint = h('div', { class: 'muted small' });
+
+    function targetTotal() {
+      const target = Number(targetInput.value) || 0;
+      return target > 0 ? target : 0;
+    }
+
+    function lockedCount() {
+      return chosen.filter((row) => row.locked).length;
+    }
+
+    function chosenTotal() {
+      return CM.scoring.totalOf(chosen);
+    }
+
+    function updateScoreSummary() {
+      const total = chosenTotal();
+      const target = targetTotal();
+      scoreTotal.textContent = 'مجموع بارم: ' + U.faNum(total);
+      if (!chosen.length) {
+        scoreDiff.textContent = '';
+        scoreDiff.className = 'badge';
+        scoreHint.textContent = '';
+        return;
+      }
+      const diff = U.roundTo(total - target, 2);
+      if (Math.abs(diff) < 0.001) {
+        scoreDiff.textContent = 'برابر بارم کل هدف';
+        scoreDiff.className = 'badge badge-green';
+      } else if (diff > 0) {
+        scoreDiff.textContent = 'بیشتر از هدف: ' + U.faNum(diff);
+        scoreDiff.className = 'badge badge-orange';
+      } else {
+        scoreDiff.textContent = 'کمتر از هدف: ' + U.faNum(-diff);
+        scoreDiff.className = 'badge badge-orange';
+      }
+      const locked = lockedCount();
+      scoreHint.textContent =
+        'بارم کل آزمون همان مجموع بارم سؤال‌هاست و پیش از انتشار، جدول بارم‌ها را تأیید می‌کنید.' +
+        (locked ? ' ' + U.faNum(locked) + ' بارم اعلام‌شده در PDF ثابت می‌ماند.' : '');
+    }
+
+    function guidance(reason) {
+      switch (reason) {
+        case 'TARGET_TOO_LOW':
+          return 'با بارم‌های ثابت و حداقل ۰٫۲۵ برای هر سؤال، رسیدن به این مجموع ممکن نیست؛ بارم کل هدف یا بارم سؤال‌ها را اصلاح کنید.';
+        case 'TARGET_TOO_HIGH':
+          return 'با سقف ۱۰۰ برای هر سؤال، رسیدن به این مجموع ممکن نیست؛ بارم کل هدف را کم کنید.';
+        case 'TARGET_INVALID':
+          return 'بارم‌های ثابت PDF از بارم کل هدف بیشتر است؛ بارم کل هدف را افزایش دهید.';
+        case 'TARGET_NOT_QUARTER':
+          return 'برای تقسیم مساوی، بارم کل هدف را مضربی از ۰٫۲۵ وارد کنید.';
+        case 'NO_ADJUSTABLE':
+          return 'همه سؤال‌ها بارم ثابت PDF دارند؛ بارم‌ها را دستی تعیین کنید.';
+        default:
+          return 'بارم کل هدف یا بارم سؤال‌ها را اصلاح کنید.';
+      }
+    }
+
+    // Proportional rebalancing after the teacher edits one score: the other
+    // adjustable questions move so the total lands on the target. When the
+    // bounds make the target unreachable nothing changes and the teacher is
+    // told why instead of seeing a silent adjustment.
+    function rebalanceAfterEdit(index) {
+      const target = targetTotal();
+      if (!(target > 0)) {
+        D.toast('بارم کل هدف را وارد کنید.', 'error');
+        return;
+      }
+      const result = CM.scoring.rebalance(chosen, index, target);
+      if (result.ok) {
+        chosen = result.rows;
+        D.toast('بارم سایر سؤال‌ها متناسب با بارم کل هدف (' + U.faNum(target) + ') بازتنظیم شد.', 'success');
+        return;
+      }
+      if (result.reason !== 'NO_ADJUSTABLE') D.toast(guidance(result.reason), 'error');
+    }
+
+    // Suggests an even split of the target total in 0.25 steps. It runs only on
+    // the teacher's click, and a score the PDF stated stays untouched.
+    function suggestPoints() {
+      if (!chosen.length) {
+        D.toast('ابتدا سؤال اضافه کنید.', 'error');
+        return;
+      }
+      const target = targetTotal();
+      if (!(target > 0)) {
+        D.toast('بارم کل هدف را وارد کنید.', 'error');
+        return;
+      }
+      const adjustable = chosen.filter((row) => !row.locked);
+      if (!adjustable.length) {
+        D.toast(guidance('NO_ADJUSTABLE'), 'error');
+        return;
+      }
+      const lockedSum = chosen.filter((row) => row.locked).reduce((sum, row) => sum + (Number(row.points) || 0), 0);
+      const result = CM.scoring.evenSplit(target - lockedSum, adjustable.length);
+      if (!result.ok) {
+        D.toast(guidance(result.reason), 'error');
+        return;
+      }
+      let cursor = 0;
+      chosen.forEach((row) => {
+        if (row.locked) return;
+        row.points = result.points[cursor];
+        cursor += 1;
+      });
+      drawChosen();
+      D.toast('بارم‌ها به‌صورت پیشنهادی تقسیم شد؛ هر مقدار را می‌توانید ویرایش کنید.', 'success');
+    }
+
+    targetInput.addEventListener('change', updateScoreSummary);
+
     function drawChosen() {
       chosenHost.textContent = '';
       if (!chosen.length) {
         chosenHost.appendChild(h('p', { class: 'muted small', text: 'هنوز سؤالی انتخاب نشده است؛ از فهرست پایین اضافه کنید.' }));
+        updateScoreSummary();
         return;
       }
       chosen.forEach((entry, index) => {
         const question = bankById.get(entry.questionId) || { text: 'سؤال نامشخص', type: '' };
-        const points = D.input({ type: 'number', min: '0', step: '0.25', value: String(entry.points) });
+        const points = D.input({ type: 'number', min: '0.25', max: '100', step: 'any', value: String(entry.points) });
         points.addEventListener('change', () => {
-          entry.points = Number(points.value) || 0;
+          const scored = CM.scoring.readScore(points.value);
+          if (scored.state !== 'ok') {
+            // The invalid value stays visible; the save guard blocks it and the
+            // summary keeps telling the teacher what is wrong.
+            entry.points = 0;
+            updateScoreSummary();
+            D.toast('بارم هر سؤال باید بیشتر از صفر و حداکثر ۱۰۰ باشد.', 'error');
+            return;
+          }
+          entry.points = scored.value;
+          // A manual change is the teacher taking control of this score, so it
+          // is no longer locked to the PDF value.
+          entry.locked = false;
+          updateScoreSummary();
+          rebalanceAfterEdit(index);
+          drawChosen();
         });
         chosenHost.appendChild(
           h(
@@ -1292,6 +1545,7 @@
             h(
               'div',
               { class: 'inline' },
+              entry.locked ? D.badge('بارم PDF', 'green') : null,
               h('span', { class: 'muted small', text: 'بارم' }),
               points,
               D.iconButton('up', 'انتقال به بالا', () => moveChosen(index, -1)),
@@ -1309,17 +1563,30 @@
           )
         );
       });
+      updateScoreSummary();
     }
 
     drawChosen();
 
+    // The bank knows how each score was decided; a PDF score stays locked.
+    function syncLockedScores() {
+      chosen.forEach((entry) => {
+        const question = bankById.get(entry.questionId);
+        if (question) entry.locked = question.scoreState === 'pdf';
+      });
+    }
+
     // Fill in the text of already-chosen questions without loading the bank.
     async function hydrateChosen() {
       const missing = chosen.map((row) => row.questionId).filter((id) => id && !bankById.has(id));
-      if (!missing.length) return;
+      if (!missing.length) {
+        syncLockedScores();
+        return;
+      }
       try {
         const rows = await client().post(wsPath('/questions/lookup'), { ids: missing });
         rows.forEach((row) => bankById.set(row.id, row));
+        syncLockedScores();
         drawChosen();
       } catch (error) {
         /* a missing detail never blocks editing the exam */
@@ -1341,6 +1608,10 @@
             }
             if (!chosen.length) {
               D.toast('حداقل یک سؤال انتخاب کنید.', 'error');
+              return;
+            }
+            if (chosen.some((row) => !(Number(row.points) > 0))) {
+              D.toast('بارم هر سؤال باید بیشتر از صفر باشد.', 'error');
               return;
             }
             ctx().withBusy(null, async () => {
@@ -1373,6 +1644,18 @@
         { class: 'field' },
         h('div', { class: 'inline bank-add-row' }, h('span', { class: 'field-label', text: 'سؤال‌ها و بارم' }), addFromBankButton),
         chosenHost
+      ),
+      h(
+        'div',
+        { class: 'card', style: { marginTop: '12px' } },
+        h('div', { class: 'card-head' }, h('h3', { text: 'بارم‌بندی' }), scoreTotal, scoreDiff),
+        h(
+          'div',
+          { class: 'inline', style: { flexWrap: 'wrap', alignItems: 'flex-end', gap: '10px' } },
+          D.field('بارم کل هدف', targetInput),
+          D.button('پیشنهاد تقسیم بارم', { variant: 'secondary', small: true, onclick: suggestPoints })
+        ),
+        scoreHint
       )
     ]);
   }
@@ -1380,7 +1663,12 @@
   async function previewExam(examId) {
     const preview = await client().get('/exams/' + examId + '/preview');
     const keys = new Map((preview.keys || []).map((row) => [row.id, row]));
-    const m = D.modal({ title: 'پیش‌نمایش: ' + preview.exam.title, subtitle: 'نمای دانش‌آموز همراه با کلید پاسخ', wide: true, footer: [D.button('بستن', { onclick: () => m.close() })] });
+    const m = D.modal({
+      title: 'پیش‌نمایش: ' + preview.exam.title,
+      subtitle: preview.draft ? 'پیش‌نمایش پیش‌نویس (منتشر نشده) — نمای دانش‌آموز همراه با کلید پاسخ' : 'نمای دانش‌آموز همراه با کلید پاسخ',
+      wide: true,
+      footer: [D.button('بستن', { onclick: () => m.close() })]
+    });
     D.append(m.body, [
       h('p', { class: 'muted', text: 'مدت: ' + U.faNum(preview.exam.duration) + ' دقیقه — مجموع بارم: ' + U.faNum(preview.exam.totalScore) }),
       h(
@@ -1421,12 +1709,88 @@
 
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
-    if (key.type === 'mcq' || key.type === 'tf') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
+    if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'mcq') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');
     if (key.type === 'short' || key.type === 'fill') return (key.acceptedAnswers || []).join(' / ') || '—';
     if (key.type === 'matching') return (key.pairs || []).map((pair) => pair.left + ' = ' + pair.right).join(' / ');
     return 'تصحیح دستی';
+  }
+
+  const EXAM_DEFAULT_TOTAL = 20;
+
+  /**
+   * Publishing finalizes the score table. The teacher sees every question with
+   * its points and the total before confirming — the total can never change
+   * behind their back, and a mismatch with the default total of 20 is stated.
+   */
+  async function confirmPublish(row) {
+    const links = row.questions || [];
+    if (!links.length) {
+      D.toast('آزمون بدون سؤال قابل انتشار نیست.', 'error');
+      return;
+    }
+    let bank = [];
+    try {
+      bank = await client().post(wsPath('/questions/lookup'), { ids: links.map((link) => link.questionId) });
+    } catch (error) {
+      bank = [];
+    }
+    const byId = new Map((bank || []).map((question) => [question.id, question]));
+    const total = U.roundTo(links.reduce((sum, link) => sum + (Number(link.points) || 0), 0), 2);
+    const diff = U.roundTo(total - EXAM_DEFAULT_TOTAL, 2);
+    const m = D.modal({
+      title: 'تأیید جدول بارم‌ها',
+      subtitle: 'آزمون پس از انتشار قابل ویرایش نیست؛ مجموع بارم‌ها را بررسی و تأیید کنید.',
+      wide: true,
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('تأیید بارم‌ها و انتشار', {
+          onclick: () =>
+            ctx().withBusy(null, async () => {
+              await client().post('/exams/' + row.id + '/publish');
+              D.toast('آزمون منتشر شد.', 'success');
+              m.close();
+              refresh('exams');
+            })()
+        })
+      ]
+    });
+    D.append(m.body, [
+      h(
+        'div',
+        { class: 'inline', style: { gap: '8px', flexWrap: 'wrap' } },
+        D.badge('مجموع بارم: ' + U.faNum(total), 'violet'),
+        Math.abs(diff) < 0.001
+          ? D.badge('برابر بارم کل هدف (' + U.faNum(EXAM_DEFAULT_TOTAL) + ')', 'green')
+          : D.badge(
+              diff > 0
+                ? 'بیشتر از ' + U.faNum(EXAM_DEFAULT_TOTAL) + ': ' + U.faNum(diff)
+                : 'کمتر از ' + U.faNum(EXAM_DEFAULT_TOTAL) + ': ' + U.faNum(-diff),
+              'orange'
+            ),
+        D.badge(U.faNum(links.length) + ' سؤال', 'gray')
+      ),
+      D.dataTable({
+        columns: [
+          { title: 'سؤال', render: (item) => item.text },
+          { title: 'نوع', render: (item) => typeLabel(item.type) },
+          { title: 'بارم', render: (item) => U.faNum(item.points) }
+        ],
+        rows: links.map((link, index) => {
+          const question = byId.get(link.questionId) || {};
+          return {
+            text: U.faNum(index + 1) + '. ' + String(question.text || 'سؤال نامشخص').slice(0, 90),
+            type: question.type || '',
+            points: Number(link.points) || 0
+          };
+        })
+      }),
+      Math.abs(diff) < 0.001
+        ? null
+        : h('p', { class: 'muted small', text: 'مجموع بارم با بارم کل پیش‌فرض (۲۰) برابر نیست. اگر همین مقدار درست است، تأیید کنید.' })
+    ]);
   }
 
   async function renderExams(body) {
@@ -1438,17 +1802,8 @@
       const buttons = [];
       if (row.status === 'draft') {
         buttons.push(D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openExamForm(row, []) }));
-        buttons.push(
-          D.button('انتشار', {
-            small: true,
-            onclick: () =>
-              ctx().withBusy(null, async () => {
-                await client().post('/exams/' + row.id + '/publish');
-                D.toast('آزمون منتشر شد.', 'success');
-                refresh('exams');
-              })()
-          })
-        );
+        buttons.push(D.button('پیش‌نمایش', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => previewExam(row.id))() }));
+        buttons.push(D.button('انتشار', { small: true, onclick: () => confirmPublish(row) }));
       } else {
         buttons.push(D.button('پیش‌نمایش', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => previewExam(row.id))() }));
       }
@@ -1697,7 +2052,14 @@
       const scoreInputs = [];
       const m = D.modal({ title: 'تصحیح ' + submission.studentName, subtitle: submission.examTitle, wide: true });
       (submission.questions || []).forEach((question, index) => {
-        const answerText = typeof question.answer === 'string' ? question.answer : JSON.stringify(question.answer == null ? '' : question.answer);
+        // The server sends the wording the student saw (option text, درست/نادرست,
+        // pair matches); the raw stored value stays only as a last resort.
+        const answerText =
+          question.answerText != null
+            ? question.answerText
+            : typeof question.answer === 'string'
+              ? question.answer
+              : JSON.stringify(question.answer == null ? '' : question.answer);
         const score = question.requiresManual
           ? D.input({
               type: 'number',

@@ -8,6 +8,7 @@ import { EducationalGames1700000000600 } from './1700000000600-EducationalGames'
 import { Html5GamePackages1700000000700 } from './1700000000700-Html5GamePackages';
 import { AiInfrastructure1700000000800 } from './1700000000800-AiInfrastructure';
 import { AiQuotaRefunds1700000000900 } from './1700000000900-AiQuotaRefunds';
+import { ExactExamPoints1700000001000 } from './1700000001000-ExactExamPoints';
 
 /**
  * The one migration registry.
@@ -27,5 +28,6 @@ export const MIGRATIONS = [
   EducationalGames1700000000600,
   Html5GamePackages1700000000700,
   AiInfrastructure1700000000800,
-  AiQuotaRefunds1700000000900
+  AiQuotaRefunds1700000000900,
+  ExactExamPoints1700000001000
 ];

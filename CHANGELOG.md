@@ -3,6 +3,52 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## Unreleased
+
+### Fixed
+
+- **Readable answers for teachers and students.** A stored answer kept its machine value (an
+  option index, a boolean, a pair map), so the grading screen showed `2`/`true` and the
+  released result showed raw JSON. The API now projects the wording the student saw (option
+  text, درست/نادرست, matched pairs, Persian digits) for the grading screen, the released
+  result and results released before this change.
+- **True/false answer key in the teacher preview** showed `false`/`true`; it now shows
+  درست/نادرست.
+- **CMQ import keeps the PDF score exactly.** A score stated in the package is no longer
+  rounded to two decimals, clamped or reset to 1 anywhere on its way from the package to the
+  question bank and the exam; `exam_questions.points` is stored as an unconstrained `numeric`
+  so the database keeps every decimal digit and does not round it either. A missing score
+  (`SCORE_MISSING`) and an unusable one (`SCORE_INVALID`) are reported separately, and neither
+  is replaced silently: the import screen shows the value, its state and an editable field.
+- **The builder's live total follows every score edit.** Changing one question's points now
+  refreshes the total immediately, and the panel, the publish table and the stored values
+  agree.
+- **A rejected question no longer leaves a half-created exam.** The exam and its questions are
+  validated first and written in one transaction, so an invalid score or a foreign question id
+  cannot leave an empty draft behind.
+- **Zero-point questions are rejected** by the API (and by the builder), so a question can no
+  longer silently disappear from the exam total.
+- The dashboard's **آزمون جدید** button opens the builder instead of only changing pages.
+
+### Added
+
+- **Score panel in the exam builder:** the total is shown live against the default total of
+  20, and **پیشنهاد تقسیم بارم** applies an even split only when the teacher asks for it.
+- **Score-table confirmation before publishing:** every question, its type and its points are
+  listed with the total, and a mismatch with 20 is stated explicitly.
+- **Draft preview:** `GET /api/v1/exams/:id/preview` builds a preview from the current
+  questions when the exam is not published yet, and the exam list offers پیش‌نمایش for drafts.
+- **AI score suggestion for questions without a score:** the CMQ import screen asks the
+  existing AI gateway for a suggested score from the question's type, difficulty and expected
+  answer. The suggestion only fills the field as «پیشنهادی — تأیید کنید»; it becomes a real
+  score only when the teacher transfers the question to the bank. With no AI service
+  configured the field stays editable by hand.
+- **Proportional rebalancing in the exam builder:** changing one question's score rebalances
+  the other adjustable questions so the total reaches the target. A score stated by the PDF is
+  locked and never moves, no question drops below 0.25 or above 100, and when the bounds make
+  the target unreachable nothing changes and the teacher is told why. The even split also
+  leaves PDF scores untouched, and the target total (default 20) stays editable.
+
 ## 2.2.1 (release maintenance) — 2026-12-05
 
 ### Fixed
