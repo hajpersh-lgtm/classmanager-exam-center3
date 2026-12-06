@@ -5,6 +5,19 @@ versioning.
 
 ## Unreleased
 
+### Changed
+
+- **New brand identity and design system.** The interface follows the official Xdars
+  violet–magenta identity on a light, calm surface: shared colour, type, spacing, radius,
+  shadow and state tokens; restyled buttons, forms, tables, badges, notices, modals, toasts,
+  loading and empty states; a deep-violet sidebar with an active-item accent; and the official
+  logo in the sidebar, drawer, sign-in screens and student header. No workflow, route, API or
+  stored-data shape changed. See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md).
+- **New dashboard** in both the standalone and the server workspace: a welcome hero with the
+  workspace's real counters, recent exams, recent submissions, the focused pending-grading
+  action and the everyday shortcuts. Every figure comes from stored records — no sample data.
+- **Print styles** drop navigation and actions so reports and result sheets print cleanly.
+
 ### Fixed
 
 - **Readable answers for teachers and students.** A stored answer kept its machine value (an

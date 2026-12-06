@@ -197,8 +197,8 @@
       h(
         'div',
         { class: 'brand' },
-        h('div', { class: 'brand-mark' }, D.icon('student', 24)),
-        h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
+        D.logo('brand-logo on-dark', 36),
+        D.mark('brand-icon', 40)
       ),
       buildNav(),
       h(
@@ -248,7 +248,12 @@
           },
           D.icon('panel', 19)
         ),
-        h('span', { class: 'crumb' }, 'فضای کاری / ', h('b', { text: viewRow(view)[1] }))
+        h(
+          'div',
+          { class: 'topbar-heading' },
+          h('span', { class: 'crumb', text: 'فضای کاری' }),
+          h('b', { class: 'topbar-page', text: viewRow(view)[1] })
+        )
       ),
       h(
         'div',
@@ -314,8 +319,7 @@
         h(
           'div',
           { class: 'brand drawer-brand' },
-          h('div', { class: 'brand-mark' }, D.icon('student', 22)),
-          h('div', null, h('b', { text: 'Xdars' }), h('small', { text: 'سامانه آزمون · v' + S.APP_VERSION }))
+          D.logo('brand-logo on-dark', 36)
         ),
         D.iconButton('x', 'بستن منو', closeDrawer, 'drawer-close')
       )
@@ -399,52 +403,89 @@
 
   async function renderOverview(body) {
     const [overview, exams] = await Promise.all([client().get(wsPath('/overview')), client().get(wsPath('/exams'))]);
-    const stats = [
-      ['کلاس‌ها', overview.classes, 'school', 'blue'],
-      ['دانش‌آموزان', overview.students, 'users', 'green'],
-      ['سؤال‌ها', overview.questions, 'bank', 'violet'],
-      ['آزمون‌ها', overview.exams, 'exam', 'orange'],
-      ['تخصیص‌ها', overview.assignments, 'assignment', 'blue'],
-      ['شرکت در آزمون', overview.attempts, 'reports', 'green']
+    const workspace = state().workspace || {};
+    const session = state().session || {};
+    const teacherName = (session.user && session.user.name) || workspace.teacherName || '';
+    const greeting = teacherName ? teacherName + ' عزیز، خوش آمدید' : 'به فضای کاری خود خوش آمدید';
+    const counts = [
+      U.faNum(overview.classes) + ' کلاس',
+      U.faNum(overview.students) + ' دانش‌آموز',
+      U.faNum(overview.exams) + ' آزمون',
+      U.faNum(overview.attempts) + ' شرکت در آزمون'
+    ].join(' · ');
+    const quick = [
+      ['آزمون جدید', 'ساخت و انتشار آزمون', 'plus', () => openExamForm(null, [])],
+      ['تخصیص آزمون', 'ارسال آزمون به کلاس', 'assignment', () => refresh('assignments')],
+      ['بانک سؤال', 'افزودن و دسته‌بندی سؤال', 'bank', () => refresh('questions')],
+      ['نتایج و تصحیح', 'بررسی پاسخ‌برگ‌ها', 'reports', () => refresh('grading')]
     ];
     ctx().setView(body, [
-      ctx().pageHead('نمای کلی', 'وضعیت فضای کاری از پایگاه داده سرور', [
-        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, []) }),
-        D.button('تخصیص آزمون', { variant: 'secondary', icon: 'assignment', onclick: () => refresh('assignments') })
-      ]),
-      h('div', { class: 'stats-grid' }, stats.map(([title, value, icon, tone]) => D.statCard(title, U.faNum(value), '', icon, tone))),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'آزمون‌های اخیر' }), D.button('همه آزمون‌ها', { variant: 'ghost', small: true, onclick: () => refresh('exams') })),
-        exams.length
-          ? D.dataTable({
-              columns: [
-                {
-                  title: 'عنوان',
-                  render: (row) =>
-                    h(
-                      'div',
-                      null,
-                      h('span', { class: 'row-title', text: row.title }),
-                      h('span', { class: 'sub', text: [row.grade, row.subject].filter(Boolean).join(' · ') || 'بدون پایه/درس' })
-                    )
-                },
-                {
-                  title: 'وضعیت',
-                  render: (row) =>
-                    D.badge(
-                      row.status === 'published' ? 'منتشرشده' : row.status === 'draft' ? 'پیش‌نویس' : 'بایگانی',
-                      row.status === 'published' ? 'green' : 'gray'
-                    )
-                },
-                { title: 'سؤال', render: (row) => U.faNum(row.questions.length) },
-                { title: 'شرکت‌کننده', render: (row) => U.faNum(row.attemptCount) },
-                { title: 'مدت', render: (row) => U.faNum(row.durationMinutes) + ' دقیقه' }
-              ],
-              rows: exams.slice(0, 6)
-            })
-          : D.emptyState('هنوز آزمونی ساخته نشده است.', 'از بخش آزمون‌ها یک پیش‌نویس بسازید.')
+      h('section', { class: 'hero' },
+        h('div', { class: 'hero-main' },
+          h('span', { class: 'hero-eyebrow' }, D.icon('star', 13), 'نمای کلی فضای کاری'),
+          h('h1', { text: greeting }),
+          h('p', { text: (workspace.name ? workspace.name + ' — ' : '') + counts })
+        ),
+        h('div', { class: 'hero-art' }, D.mark('hero-logo', 94))
+      ),
+      h('div', { class: 'stats-grid' },
+        D.statCard('کلاس‌ها', U.faNum(overview.classes), '', 'school', 'blue'),
+        D.statCard('دانش‌آموزان', U.faNum(overview.students), '', 'users', 'green'),
+        D.statCard('سؤال‌ها', U.faNum(overview.questions), 'در بانک سؤال', 'bank', 'violet'),
+        D.statCard('آزمون‌ها', U.faNum(overview.exams), U.faNum(overview.assignments) + ' تخصیص', 'exam', 'orange')
+      ),
+      h('div', { class: 'dash-grid' },
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h3', { text: 'آزمون‌های اخیر' }), D.button('همه آزمون‌ها', { variant: 'ghost', small: true, onclick: () => refresh('exams') })),
+          exams.length
+            ? D.dataTable({
+                columns: [
+                  {
+                    title: 'عنوان',
+                    render: (row) =>
+                      h(
+                        'div',
+                        null,
+                        h('span', { class: 'row-title', text: row.title }),
+                        h('span', { class: 'sub', text: [row.grade, row.subject].filter(Boolean).join(' · ') || 'بدون پایه/درس' })
+                      )
+                  },
+                  {
+                    title: 'وضعیت',
+                    render: (row) =>
+                      D.badge(
+                        row.status === 'published' ? 'منتشرشده' : row.status === 'draft' ? 'پیش‌نویس' : 'بایگانی',
+                        row.status === 'published' ? 'green' : row.status === 'draft' ? 'orange' : 'gray'
+                      )
+                  },
+                  { title: 'سؤال', render: (row) => U.faNum(row.questions.length) },
+                  { title: 'شرکت‌کننده', render: (row) => U.faNum(row.attemptCount) },
+                  { title: 'مدت', render: (row) => U.faNum(row.durationMinutes) + ' دقیقه' }
+                ],
+                rows: exams.slice(0, 6)
+              })
+            : D.emptyState('هنوز آزمونی ساخته نشده است.', 'از بخش آزمون‌ها یک پیش‌نویس بسازید.')
+        ),
+        h('div', { class: 'dash-stack' },
+          h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h3', { text: 'دسترسی سریع' })),
+            h('div', { class: 'quick-grid' }, quick.map(([label, hint, icon, action]) =>
+              h('button', { type: 'button', class: 'quick-tile', onclick: action },
+                h('span', { class: 'quick-ico' }, D.icon(icon, 20)),
+                h('b', { text: label }),
+                h('small', { text: hint })
+              )
+            ))
+          ),
+          h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h3', { text: 'وضعیت فضای کاری' }), D.badge('متصل به سرور', 'green')),
+            h('div', { class: 'kv' },
+              h('dt', { text: 'فضای کاری' }), h('dd', { text: workspace.name || '—' }),
+              h('dt', { text: 'نقش' }), h('dd', { text: roleLabel(workspace.role) }),
+              h('dt', { text: 'شرکت در آزمون' }), h('dd', { text: U.faNum(overview.attempts) })
+            )
+          )
+        )
       )
     ]);
   }

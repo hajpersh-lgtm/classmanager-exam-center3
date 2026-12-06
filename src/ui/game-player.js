@@ -387,7 +387,7 @@
     host.textContent = '';
     host.appendChild(h('header', { class: 'topbar game-topbar' },
       h('div', { class: 'brand' },
-        h('div', { class: 'brand-mark', text: 'آ' }),
+        D.logo('brand-logo', 30),
         h('div', null,
           h('strong', { text: game.title || 'بازی آموزشی' }),
           h('div', { class: 'muted small', text: 'تلاش ' + U.faNum(attempt.attemptNumber || 1) + ' · ' + (game.grade || '') + (game.subject ? ' · ' + game.subject : '') })
@@ -598,7 +598,7 @@
 
     host.appendChild(h('header', { class: 'topbar game-topbar' },
       h('div', { class: 'brand' },
-        h('div', { class: 'brand-mark', text: 'آ' }),
+        D.logo('brand-logo', 30),
         h('div', null,
           h('strong', { text: game.title || 'بازی آموزشی' }),
           h('div', { class: 'muted small', text: 'تلاش ' + U.faNum(attempt.attemptNumber || 1) + ' · ' + G.resultModeLabel(info.resultMode) })

@@ -500,6 +500,31 @@
     return wrap;
   }
 
+  /** The official Xdars horizontal logo, scaled by height only (never stretched). */
+  function logo(className, height) {
+    const px = height || 36;
+    return h('img', {
+      class: className || 'brand-logo',
+      src: (CM.brand && CM.brand.logo) || '',
+      alt: 'Xdars',
+      style: { height: px + 'px' },
+      decoding: 'async'
+    });
+  }
+
+  /** The official Xdars app icon, for compact icon-only placements. */
+  function mark(className, size) {
+    const px = size || 40;
+    return h('img', {
+      class: className || 'brand-icon',
+      src: (CM.brand && CM.brand.icon) || '',
+      alt: 'Xdars',
+      width: px,
+      height: px,
+      decoding: 'async'
+    });
+  }
+
   function notice(text, tone) {
     return h('div', { class: 'notice' + (tone ? ' notice-' + tone : '') },
       icon(tone === 'warn' ? 'warning' : tone === 'error' ? 'x' : tone === 'ok' ? 'check' : 'info', 17),
@@ -535,6 +560,8 @@
     readFileText: readFileText,
     readFileBuffer: readFileBuffer,
     assetGallery: assetGallery,
+    logo: logo,
+    mark: mark,
     notice: notice
   };
 })(typeof window !== 'undefined' ? window : globalThis);
