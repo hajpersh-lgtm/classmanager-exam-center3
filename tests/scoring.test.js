@@ -81,6 +81,21 @@ test('scoring — rebalancing spreads proportionally over the adjustable questio
   assert.ok(result.rows[1].points > result.rows[2].points, 'the larger question keeps the larger share');
 });
 
+test('scoring — rebalancing keeps the exact total when a PDF score has three decimals', () => {
+  setup();
+  const rows = [
+    { points: 1.333, locked: true },
+    { points: 1.333, locked: true },
+    { points: 1.333, locked: true },
+    { points: 1, locked: false },
+    { points: 1, locked: false }
+  ];
+  const result = scoring().rebalance(rows, 3, 20);
+  assert.equal(result.ok, true);
+  assert.equal(result.rows[0].points, 1.333, 'the locked PDF score keeps every digit');
+  assert.equal(scoring().totalOf(result.rows), 20, 'the displayed total lands on the target');
+});
+
 test('scoring — rebalancing never drops a question below the minimum', () => {
   setup();
   const result = scoring().rebalance([{ points: 19.9 }, { points: 0.25 }], 0, 20);

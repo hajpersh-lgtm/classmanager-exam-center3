@@ -325,8 +325,10 @@ export class AttemptsService {
       if (value < 0 || value > Number(row.points)) {
         throw errors.validation(`نمره سؤال باید بین صفر و ${U.faNum(row.points)} باشد.`);
       }
-      row.teacherScore = U.roundTo(value, 2);
-      row.earned = row.teacherScore;
+      // The manual score is kept exact; only the aggregate below is rounded,
+      // so awarding the full points is never shaved by a cent.
+      row.teacherScore = value;
+      row.earned = value;
     }
     if (typeof feedback === 'string') {
       questions.forEach((row) => {
@@ -596,14 +598,19 @@ export class AttemptsService {
     const questions = (snapshot.questions || []).map((question, index) => {
       const raw = byQuestion.get(question.id);
       const result = shared.grading.gradeAnswer(question, raw, snapshot.gradingSettings);
+      // The per-question score stays exact and a fully correct answer earns it
+      // in full; only the aggregate is rounded below. Rounding each question
+      // first would let a perfect paper fall short of the exam total whenever a
+      // score has more than two decimals.
+      const points = Number(question.points) || 0;
       return {
         questionId: question.id,
         text: question.text,
         type: question.type,
-        points: U.roundTo(Number(question.points) || 0, 2),
+        points,
         answer: raw === undefined || raw === null ? '' : raw,
         isCorrect: result.isCorrect,
-        earned: U.roundTo(result.earned, 2),
+        earned: result.isCorrect === true ? points : U.roundTo(result.earned, 2),
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,

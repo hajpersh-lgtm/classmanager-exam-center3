@@ -124,16 +124,20 @@
     if (!list[index] || !(list[index].points > 0)) return { ok: false, reason: 'EDITED_INVALID' };
 
     const adjustable = [];
-    let fixedCents = 0;
+    let fixedPoints = 0;
     list.forEach((row, rowIndex) => {
-      if (rowIndex === index || row.locked) fixedCents += toCents(row.points);
+      if (rowIndex === index || row.locked) fixedPoints += Number(row.points) || 0;
       else adjustable.push(rowIndex);
     });
     if (!adjustable.length) return { ok: false, reason: 'NO_ADJUSTABLE' };
 
     const minCents = toCents(MIN_POINTS);
     const maxCents = toCents(MAX_POINTS);
-    const remaining = toCents(total) - fixedCents;
+    // Fixed rows keep their exact value, so the adjustable cents are measured
+    // against the exact remainder. Rounding each fixed score to cents first
+    // would let the final total drift from the target by up to half a cent per
+    // locked (PDF) score.
+    const remaining = Math.round((total - fixedPoints) * 100);
     if (remaining < minCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
     if (remaining > maxCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
 

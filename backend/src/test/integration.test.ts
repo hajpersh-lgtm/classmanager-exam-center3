@@ -1077,6 +1077,53 @@ test('Xdars API — integration', async (t) => {
     assert.equal(stored.points, '1.333', 'the database keeps every decimal digit');
   });
 
+  await t.test('a perfect paper with three-decimal scores earns the full exam total', async () => {
+    const makeQuestion = async (text: string) =>
+      (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+        type: 'mcq',
+        text,
+        options: ['a', 'b'],
+        correct: 0
+      }, state.teacher.accessToken)).body;
+    const first = await makeQuestion('اعشاری یک');
+    const second = await makeQuestion('اعشاری دو');
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Decimal Grading Exam',
+      durationMinutes: 20,
+      questions: [
+        { questionId: first.id, points: 1.333 },
+        { questionId: second.id, points: 1.333 }
+      ]
+    }, state.teacher.accessToken);
+    assert.equal(exam.status, 201);
+    const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    assert.equal(published.status, 201);
+    assert.equal(published.body.snapshot.totalScore, 2.67, 'the published total is the exact sum rounded once');
+
+    const assignment = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
+      examId: exam.body.id,
+      classId: state.classA.id
+    }, state.teacher.accessToken);
+    const start = await api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    const attemptId = start.body.attempt.id;
+    for (const question of start.body.attempt.exam.questions) {
+      const answer = await api(ctx, 'PUT', `/student/attempts/${attemptId}/answers/${question.id}`, { answer: 0 }, state.studentToken);
+      assert.equal(answer.status, 200);
+    }
+    const submit = await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, state.studentToken);
+    assert.equal(submit.status, 201, JSON.stringify(submit.body));
+
+    const submission = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
+    assert.equal(submission.body.total, 2.67, 'the grading total is the published exam total');
+    assert.equal(submission.body.score, 2.67, 'a perfect paper earns every decimal point');
+    assert.deepEqual(
+      submission.body.questions.map((question: any) => question.points),
+      [1.333, 1.333],
+      'the per-question score keeps its exact value'
+    );
+  });
+
   await t.test('the student assignment list only flags released results', async () => {
     const list = await api(ctx, 'GET', '/student/assignments', undefined, state.studentToken);
     const row = list.body.find((item: any) => item.assignmentId === state.assignment.id);
