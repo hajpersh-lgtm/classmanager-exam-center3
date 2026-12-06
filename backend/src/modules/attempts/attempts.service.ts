@@ -16,7 +16,7 @@ import { errors } from '../../common/errors';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
-import { ExamSnapshot, correctAnswerText, findSnapshotQuestion, toStudentSnapshot } from '../exams/snapshot';
+import { ExamSnapshot, correctAnswerText, findSnapshotQuestion, studentAnswerText, toStudentSnapshot } from '../exams/snapshot';
 
 const U = shared.util;
 
@@ -197,7 +197,18 @@ export class AttemptsService {
     await this.requireStudent(studentId);
     const attempt = await this.requireOwnedAttempt(studentId, attemptId);
     const released = await this.results.findOne({ where: { attemptId } });
-    if (released) return { released: true, result: released.payload };
+    if (released) {
+      // Results released before the readable-answer projection was added still
+      // carry raw values; render their wording at read time from the snapshot.
+      const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+      const payload: any = released.payload || {};
+      const answers = (payload.answers || []).map((row: any) => ({
+        ...row,
+        answerText:
+          row.answerText != null ? row.answerText : studentAnswerText(findSnapshotQuestion(snapshot, row.questionId) as any, row.answer)
+      }));
+      return { released: true, result: { ...payload, answers } };
+    }
 
     const record = await this.grading.findOne({ where: { attemptId } });
     const exam = await this.exams.findOne({ where: { id: attempt.examId } });
@@ -273,10 +284,16 @@ export class AttemptsService {
       gradingStatus: record?.status || null,
       released: !!released,
       releasedAt: released?.releasedAt || null,
-      questions: (details.questions || []).map((row: any) => ({
-        ...row,
-        correctAnswer: correctAnswerText(findSnapshotQuestion(snapshot, row.questionId) as any)
-      }))
+      questions: (details.questions || []).map((row: any) => {
+        const question = findSnapshotQuestion(snapshot, row.questionId);
+        return {
+          ...row,
+          // The raw stored answer (option index, boolean, pair map) means
+          // nothing to a teacher; send the wording the student saw.
+          answerText: studentAnswerText(question as any, row.answer),
+          correctAnswer: correctAnswerText(question as any)
+        };
+      })
     };
   }
 
@@ -390,6 +407,7 @@ export class AttemptsService {
         type: row.type,
         points: Number(row.points),
         answer: row.answer,
+        answerText: studentAnswerText(question as any, row.answer),
         earned: Number(row.earned),
         isCorrect: row.isCorrect,
         requiresManual: !!row.requiresManual,

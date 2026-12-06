@@ -42,19 +42,25 @@ export class ExamsController {
     await this.access.requireManager(userId, workspaceId);
     const title = String(body?.title || '').trim();
     if (!title) throw errors.validation('عنوان آزمون الزامی است.');
-    const exam = await this.exams.save({
-      workspaceId,
-      title: title.slice(0, 200),
-      description: String(body?.description || '').slice(0, 4000),
-      grade: String(body?.grade || '').trim().slice(0, 60),
-      subject: String(body?.subject || '').trim().slice(0, 120),
-      durationMinutes: Math.max(0, Math.floor(Number(body?.durationMinutes) || 0)),
-      type: body?.type === 'practice' ? 'practice' : 'graded',
-      settings: this.cleanSettings(body?.settings),
-      status: 'draft',
-      createdBy: userId
+    // Questions are validated first and written in the same transaction as the
+    // exam, so a rejected question never leaves an empty draft behind.
+    const list = await this.validateQuestionRows(workspaceId, body?.questions);
+    const exam = await this.dataSource.transaction(async (tx) => {
+      const saved = await tx.save(Exam, {
+        workspaceId,
+        title: title.slice(0, 200),
+        description: String(body?.description || '').slice(0, 4000),
+        grade: String(body?.grade || '').trim().slice(0, 60),
+        subject: String(body?.subject || '').trim().slice(0, 120),
+        durationMinutes: Math.max(0, Math.floor(Number(body?.durationMinutes) || 0)),
+        type: body?.type === 'practice' ? 'practice' : 'graded',
+        settings: this.cleanSettings(body?.settings),
+        status: 'draft',
+        createdBy: userId
+      });
+      await this.writeQuestions(tx, saved.id, list);
+      return saved;
     });
-    await this.replaceQuestions(workspaceId, exam.id, body?.questions);
     await this.audit.record({ workspaceId, actorUserId: userId, action: 'exam.created', entity: 'exam', entityId: exam.id });
     return this.view(exam);
   }
@@ -114,21 +120,25 @@ export class ExamsController {
     await this.access.requireManager(userId, exam.workspaceId);
     if (exam.status !== 'draft') throw errors.conflict('آزمون منتشرشده قابل ویرایش نیست. ابتدا نسخه جدید بسازید.');
 
-    await this.exams.update(
-      { id },
-      {
-        title: body?.title != null ? String(body.title).trim().slice(0, 200) : exam.title,
-        description: body?.description != null ? String(body.description).slice(0, 4000) : exam.description,
-        grade: body?.grade != null ? String(body.grade).trim().slice(0, 60) : exam.grade,
-        subject: body?.subject != null ? String(body.subject).trim().slice(0, 120) : exam.subject,
-        durationMinutes:
-          body?.durationMinutes != null ? Math.max(0, Math.floor(Number(body.durationMinutes) || 0)) : exam.durationMinutes,
-        type: body?.type === 'practice' || body?.type === 'graded' ? body.type : exam.type,
-        settings: body?.settings != null ? this.cleanSettings(body.settings) : exam.settings,
-        updatedAt: new Date()
-      }
-    );
-    if (body?.questions != null) await this.replaceQuestions(exam.workspaceId, id, body.questions);
+    const list = body?.questions != null ? await this.validateQuestionRows(exam.workspaceId, body.questions) : null;
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(
+        Exam,
+        { id },
+        {
+          title: body?.title != null ? String(body.title).trim().slice(0, 200) : exam.title,
+          description: body?.description != null ? String(body.description).slice(0, 4000) : exam.description,
+          grade: body?.grade != null ? String(body.grade).trim().slice(0, 60) : exam.grade,
+          subject: body?.subject != null ? String(body.subject).trim().slice(0, 120) : exam.subject,
+          durationMinutes:
+            body?.durationMinutes != null ? Math.max(0, Math.floor(Number(body.durationMinutes) || 0)) : exam.durationMinutes,
+          type: body?.type === 'practice' || body?.type === 'graded' ? body.type : exam.type,
+          settings: body?.settings != null ? this.cleanSettings(body.settings) : exam.settings,
+          updatedAt: new Date()
+        }
+      );
+      if (list) await this.writeQuestions(tx, id, list);
+    });
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.updated', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }));
   }
@@ -153,6 +163,7 @@ export class ExamsController {
     // that carries its own rules keeps them, otherwise the workspace wins.
     const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
     const snapshot = buildSnapshot(exam, links, bank, workspaceGrading);
+    if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
     await this.exams.update({ id }, { status: 'published', publishedSnapshot: snapshot as any, publishedAt: new Date(), updatedAt: new Date() });
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.published', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }), true);
@@ -185,18 +196,35 @@ export class ExamsController {
     return { ok: true };
   }
 
-  /** Teacher preview: the full snapshot, keys included (teacher-only route). */
+  /**
+   * Teacher preview: the full snapshot, keys included (teacher-only route).
+   * A draft is previewed from its current questions without publishing them —
+   * the teacher checks the wording, options and score table before finalizing.
+   */
   @Get('exams/:id/preview')
   async preview(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const exam = await this.exams.findOne({ where: { id } });
     if (!exam) throw errors.notFound('آزمون پیدا نشد.');
-    await this.access.requireMember(actor(principal), exam.workspaceId);
-    if (!exam.publishedSnapshot) throw errors.conflict('آزمون هنوز منتشر نشده است.');
-    const snapshot: any = exam.publishedSnapshot;
-    return { exam: toStudentSnapshot(snapshot), keys: snapshot.questions };
+    const ctx = await this.access.requireMember(actor(principal), exam.workspaceId);
+    if (exam.publishedSnapshot) {
+      const snapshot: any = exam.publishedSnapshot;
+      return { exam: toStudentSnapshot(snapshot), keys: snapshot.questions, draft: false };
+    }
+    if (exam.status !== 'draft') throw errors.conflict('آزمون هنوز منتشر نشده است.');
+    const links = await this.links.find({ where: { examId: id }, order: { position: 'ASC' } });
+    if (!links.length) throw errors.validation('آزمون بدون سؤال پیش‌نمایش ندارد.');
+    const bank = await this.questions.findByIds(links.map((link) => link.questionId));
+    if (bank.length !== links.length) throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
+    const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
+    const snapshot: any = buildSnapshot(exam, links, bank, workspaceGrading);
+    return { exam: toStudentSnapshot(snapshot), keys: snapshot.questions, draft: true };
   }
 
-  private async replaceQuestions(workspaceId: string, examId: string, rows: any) {
+  /**
+   * Validates the question rows before anything is written, so a rejected
+   * question never leaves a half-created (or half-updated) exam behind.
+   */
+  private async validateQuestionRows(workspaceId: string, rows: any): Promise<Array<{ questionId: string; points: number }>> {
     const list: any[] = Array.isArray(rows) ? rows : [];
     for (const row of list) {
       // A non-uuid id can never match a question, and letting it through only
@@ -204,24 +232,36 @@ export class ExamsController {
       if (!isUuid(row?.questionId)) throw errors.validation('سؤال انتخاب‌شده معتبر نیست.');
     }
     const bank = list.length ? await this.questions.findByIds(list.map((r) => r.questionId)) : [];
-    for (const row of list) {
+    return list.map((row) => {
       const question = bank.find((q) => q.id === row.questionId);
       if (!question || question.workspaceId !== workspaceId) {
         throw errors.validation('سؤال انتخاب‌شده متعلق به این فضای کاری نیست.');
       }
       const points = Number(row.points);
-      if (!Number.isFinite(points) || points < 0) throw errors.validation('بارم سؤال باید عددی نامنفی باشد.');
+      // A zero-point question is never intentional: it silently removes the
+      // question from the exam total. The question bank enforces the same rule.
+      if (!Number.isFinite(points) || points <= 0) throw errors.validation('بارم هر سؤال باید بیشتر از صفر باشد.');
+      if (points > 100) throw errors.validation('بارم هر سؤال حداکثر ۱۰۰ است.');
+      return { questionId: row.questionId, points: shared.util.roundTo(points, 2) };
+    });
+  }
+
+  private async writeQuestions(tx: any, examId: string, list: Array<{ questionId: string; points: number }>) {
+    await tx.delete(ExamQuestion, { examId });
+    for (let index = 0; index < list.length; index += 1) {
+      await tx.insert(ExamQuestion, {
+        examId,
+        questionId: list[index].questionId,
+        position: index,
+        points: String(list[index].points)
+      });
     }
+  }
+
+  private async replaceQuestions(workspaceId: string, examId: string, rows: any) {
+    const list = await this.validateQuestionRows(workspaceId, rows);
     await this.dataSource.transaction(async (tx) => {
-      await tx.delete(ExamQuestion, { examId });
-      for (let index = 0; index < list.length; index += 1) {
-        await tx.insert(ExamQuestion, {
-          examId,
-          questionId: list[index].questionId,
-          position: index,
-          points: String(shared.util.roundTo(Number(list[index].points) || 0, 2))
-        });
-      }
+      await this.writeQuestions(tx, examId, list);
     });
   }
 

@@ -69,8 +69,11 @@ node --test tests/*.test.js    # Node 22+, no dependencies
 1. Open **تنظیمات و پشتیبان** and enter the school / teacher / academic year.
 2. Create a class in **کلاسها**, then add students in **دانشآموزان** (or import a CSV).
 3. Add reusable questions in **بانک سؤال**, or build questions directly in **آزمونساز**.
-4. In the builder, set the title, subject, grade, duration and question scores, then
-   **انتشار آزمون**. Publishing validates that the exam has questions and a valid score.
+4. In the builder, set the title, subject, grade, duration and question scores. The score
+   panel shows the running total against the default total of 20 and can suggest an even
+   split; a score the PDF states is kept exactly. **انتشار** first shows the score table for
+   confirmation, then validates that the exam has questions and a total above zero. Drafts
+   can be previewed (student view plus answer key) before publishing.
 5. In **تخصیص آزمون**, assign the published exam to a class, set the window and deadline
    policy, and activate it.
 6. Open **پنل دانشآموز**, sign in with the student code (for example `S-0001`), start the
@@ -93,9 +96,10 @@ node --test tests/*.test.js    # Node 22+, no dependencies
   duplicate ids, archive hardening), confidence/provenance review states, per-question editing,
   reordering, deletion, manual additions, individual or bulk approval, and transfer of approved
   questions into the bank. See `docs/CMQ_STANDARD_SPEC.md` and `docs/PDF_TO_EXAM_WORKFLOW.md`.
-- Exam builder: create, edit, duplicate, delete, archive, publish/unpublish, preview,
-  reorder, per-question scores, total-score consistency validation, draft autosave in the
-  browser session.
+- Exam builder: create, edit, duplicate, delete, archive, publish/unpublish, preview (drafts
+  included), reorder, per-question scores with a live total against the default total of 20,
+  an explicit suggested split, and a score-table confirmation before publishing; draft
+  autosave in the browser session.
 - Assignments: exam + class + practice/graded type + start/deadline + active flag +
   deadline policy + instructions; edit, activate/deactivate, soft delete; participation,
   completion and pending-grading statistics.

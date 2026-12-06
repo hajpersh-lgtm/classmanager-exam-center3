@@ -532,7 +532,16 @@
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
-        h('p', { class: 'muted', text: 'پاسخ شما: ' + (typeof answer.answer === 'string' ? answer.answer : JSON.stringify(answer.answer)) }),
+        h('p', {
+          class: 'muted',
+          text:
+            'پاسخ شما: ' +
+            (answer.answerText != null && answer.answerText !== ''
+              ? answer.answerText
+              : typeof answer.answer === 'string'
+                ? answer.answer
+                : JSON.stringify(answer.answer == null ? '' : answer.answer))
+        }),
         answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
         answer.explanation ? h('p', { class: 'muted', text: 'توضیح: ' + answer.explanation }) : null
       ));
