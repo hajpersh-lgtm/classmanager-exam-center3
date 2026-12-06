@@ -726,6 +726,66 @@ test('Xdars API — integration', async (t) => {
     assert.equal(Number(record[0].max_score), 2);
   });
 
+  await t.test('teacher dashboard aggregates real workspace data and stays tenant-scoped', async () => {
+    // Anonymous, student and foreign-workspace callers never reach the aggregate.
+    assert.equal((await api(ctx, 'GET', `/workspaces/${state.workspaceId}/dashboard`)).status, 401);
+    assert.equal((await api(ctx, 'GET', `/workspaces/${state.workspaceId}/dashboard`, undefined, state.studentToken)).status, 403);
+    assert.equal((await api(ctx, 'GET', `/workspaces/${state.workspaceId}/dashboard`, undefined, state.other.accessToken)).status, 403);
+    // A malformed or unknown id is indistinguishable from a missing workspace.
+    assert.equal((await api(ctx, 'GET', '/workspaces/not-a-uuid/dashboard', undefined, state.teacher.accessToken)).status, 404);
+    assert.equal((await api(ctx, 'GET', '/workspaces/00000000-0000-0000-0000-000000000000/dashboard', undefined, state.teacher.accessToken)).status, 404);
+
+    const res = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/dashboard`, undefined, state.teacher.accessToken);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.counts, {
+      classes: 2,
+      students: 2,
+      questions: 1,
+      exams: 1,
+      assignments: 1,
+      attempts: 1,
+      publishedExams: 1,
+      pendingGrading: 0
+    });
+    assert.equal(res.body.recentExams.length, 1);
+    assert.equal(res.body.recentExams[0].title, 'Snapshot Exam');
+    assert.equal(res.body.recentExams[0].questionCount, 1);
+    assert.equal(res.body.recentExams[0].attemptCount, 1);
+    assert.equal(res.body.recentSubmissions.length, 1);
+    assert.equal(res.body.recentSubmissions[0].studentName, 'Student One');
+    assert.equal(res.body.recentSubmissions[0].examTitle, 'Snapshot Exam');
+    assert.equal(res.body.recentSubmissions[0].pendingManual, false);
+    assert.equal(res.body.recentSubmissions[0].score, 2);
+    assert.equal(res.body.recentSubmissions[0].total, 2);
+    assert.equal(res.body.recentSubmissions[0].answer, undefined, 'no answer payload leaves the aggregate');
+
+    // The aggregate is read-only: there is no write route behind it.
+    assert.equal((await api(ctx, 'POST', `/workspaces/${state.workspaceId}/dashboard`, {}, state.teacher.accessToken)).status, 404);
+
+    // A brand-new workspace gets truthful zeros, never sample data.
+    const fresh = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Teacher Three',
+      email: uniqueEmail('fresh'),
+      password: 'Secret12345',
+      workspaceName: 'Workspace Three'
+    });
+    assert.equal(fresh.status, 201);
+    const empty = await api(ctx, 'GET', `/workspaces/${fresh.body.workspace.id}/dashboard`, undefined, fresh.body.accessToken);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.body.counts, {
+      classes: 0,
+      students: 0,
+      questions: 0,
+      exams: 0,
+      assignments: 0,
+      attempts: 0,
+      publishedExams: 0,
+      pendingGrading: 0
+    });
+    assert.deepEqual(empty.body.recentExams, []);
+    assert.deepEqual(empty.body.recentSubmissions, []);
+  });
+
   await t.test('results stay hidden until a teacher releases them', async () => {
     const before = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
     assert.equal(before.body.released, false);

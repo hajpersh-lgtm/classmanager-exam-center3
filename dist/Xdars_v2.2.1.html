@@ -12491,7 +12491,7 @@ input.runner-answer { min-height: 48px; }
       h('div', { class: 'dash-stack' },
         model.pending && model.pending.count > 0 ? pendingCard(model.pending) : null,
         quickCard(model),
-        modeCard(model)
+        modeCard(model.mode)
       )
     ));
   }
