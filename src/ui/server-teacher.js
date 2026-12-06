@@ -402,92 +402,77 @@
   // --------------------------------------------------------------- overview
 
   async function renderOverview(body) {
-    const [overview, exams] = await Promise.all([client().get(wsPath('/overview')), client().get(wsPath('/exams'))]);
+    const dashboard = await client().get(wsPath('/dashboard'));
     const workspace = state().workspace || {};
     const session = state().session || {};
     const teacherName = (session.user && session.user.name) || workspace.teacherName || '';
-    const greeting = teacherName ? teacherName + ' عزیز، خوش آمدید' : 'به فضای کاری خود خوش آمدید';
-    const counts = [
-      U.faNum(overview.classes) + ' کلاس',
-      U.faNum(overview.students) + ' دانش‌آموز',
-      U.faNum(overview.exams) + ' آزمون',
-      U.faNum(overview.attempts) + ' شرکت در آزمون'
+    const counts = dashboard.counts;
+    const countsLine = [
+      U.faNum(counts.classes) + ' کلاس',
+      U.faNum(counts.students) + ' دانش‌آموز',
+      U.faNum(counts.exams) + ' آزمون',
+      U.faNum(counts.attempts) + ' شرکت در آزمون'
     ].join(' · ');
-    const quick = [
-      ['آزمون جدید', 'ساخت و انتشار آزمون', 'plus', () => openExamForm(null, [])],
-      ['تخصیص آزمون', 'ارسال آزمون به کلاس', 'assignment', () => refresh('assignments')],
-      ['بانک سؤال', 'افزودن و دسته‌بندی سؤال', 'bank', () => refresh('questions')],
-      ['نتایج و تصحیح', 'بررسی پاسخ‌برگ‌ها', 'reports', () => refresh('grading')]
-    ];
-    ctx().setView(body, [
-      h('section', { class: 'hero' },
-        h('div', { class: 'hero-main' },
-          h('span', { class: 'hero-eyebrow' }, D.icon('star', 13), 'نمای کلی فضای کاری'),
-          h('h1', { text: greeting }),
-          h('p', { text: (workspace.name ? workspace.name + ' — ' : '') + counts })
-        ),
-        h('div', { class: 'hero-art' }, D.mark('hero-logo', 94))
-      ),
-      h('div', { class: 'stats-grid' },
-        D.statCard('کلاس‌ها', U.faNum(overview.classes), '', 'school', 'blue'),
-        D.statCard('دانش‌آموزان', U.faNum(overview.students), '', 'users', 'green'),
-        D.statCard('سؤال‌ها', U.faNum(overview.questions), 'در بانک سؤال', 'bank', 'violet'),
-        D.statCard('آزمون‌ها', U.faNum(overview.exams), U.faNum(overview.assignments) + ' تخصیص', 'exam', 'orange')
-      ),
-      h('div', { class: 'dash-grid' },
-        h('div', { class: 'card' },
-          h('div', { class: 'card-head' }, h('h3', { text: 'آزمون‌های اخیر' }), D.button('همه آزمون‌ها', { variant: 'ghost', small: true, onclick: () => refresh('exams') })),
-          exams.length
-            ? D.dataTable({
-                columns: [
-                  {
-                    title: 'عنوان',
-                    render: (row) =>
-                      h(
-                        'div',
-                        null,
-                        h('span', { class: 'row-title', text: row.title }),
-                        h('span', { class: 'sub', text: [row.grade, row.subject].filter(Boolean).join(' · ') || 'بدون پایه/درس' })
-                      )
-                  },
-                  {
-                    title: 'وضعیت',
-                    render: (row) =>
-                      D.badge(
-                        row.status === 'published' ? 'منتشرشده' : row.status === 'draft' ? 'پیش‌نویس' : 'بایگانی',
-                        row.status === 'published' ? 'green' : row.status === 'draft' ? 'orange' : 'gray'
-                      )
-                  },
-                  { title: 'سؤال', render: (row) => U.faNum(row.questions.length) },
-                  { title: 'شرکت‌کننده', render: (row) => U.faNum(row.attemptCount) },
-                  { title: 'مدت', render: (row) => U.faNum(row.durationMinutes) + ' دقیقه' }
-                ],
-                rows: exams.slice(0, 6)
-              })
-            : D.emptyState('هنوز آزمونی ساخته نشده است.', 'از بخش آزمون‌ها یک پیش‌نویس بسازید.')
-        ),
-        h('div', { class: 'dash-stack' },
-          h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h3', { text: 'دسترسی سریع' })),
-            h('div', { class: 'quick-grid' }, quick.map(([label, hint, icon, action]) =>
-              h('button', { type: 'button', class: 'quick-tile', onclick: action },
-                h('span', { class: 'quick-ico' }, D.icon(icon, 20)),
-                h('b', { text: label }),
-                h('small', { text: hint })
-              )
-            ))
-          ),
-          h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h3', { text: 'وضعیت فضای کاری' }), D.badge('متصل به سرور', 'green')),
-            h('div', { class: 'kv' },
-              h('dt', { text: 'فضای کاری' }), h('dd', { text: workspace.name || '—' }),
-              h('dt', { text: 'نقش' }), h('dd', { text: roleLabel(workspace.role) }),
-              h('dt', { text: 'شرکت در آزمون' }), h('dd', { text: U.faNum(overview.attempts) })
-            )
-          )
-        )
-      )
-    ]);
+    const model = {
+      eyebrow: 'نمای کلی فضای کاری',
+      greeting: teacherName ? teacherName + ' عزیز، خوش آمدید' : 'به فضای کاری خود خوش آمدید',
+      meta: (workspace.name ? workspace.name + ' — ' : '') + countsLine,
+      primary: { label: 'آزمون جدید', icon: 'plus', onclick: () => openExamForm(null, []) },
+      secondary: { label: 'تخصیص آزمون', icon: 'assignment', onclick: () => refresh('assignments') },
+      stats: [
+        { label: 'کلاس‌ها', value: U.faNum(counts.classes), hint: '', icon: 'school', tone: 'blue' },
+        { label: 'دانش‌آموزان', value: U.faNum(counts.students), hint: '', icon: 'users', tone: 'green' },
+        { label: 'سؤال‌ها', value: U.faNum(counts.questions), hint: 'در بانک سؤال', icon: 'bank', tone: 'violet' },
+        { label: 'در انتظار تصحیح', value: U.faNum(counts.pendingGrading), hint: U.faNum(counts.attempts) + ' پاسخ‌برگ ثبت‌شده', icon: 'reports', tone: 'orange' }
+      ],
+      recentExams: dashboard.recentExams.map((exam) => ({
+        title: exam.title,
+        meta: [
+          [exam.grade, exam.subject].filter(Boolean).join(' · ') || 'بدون پایه/درس',
+          U.faNum(exam.questionCount) + ' سؤال',
+          U.formatDate(exam.updatedAt)
+        ].join(' · '),
+        status: exam.status
+      })),
+      examsAction: { label: 'همه آزمون‌ها', onclick: () => refresh('exams') },
+      emptyExams: { title: 'هنوز آزمونی ساخته نشده است.', text: 'از بخش آزمون‌ها یک پیش‌نویس بسازید.' },
+      recentSubmissions: dashboard.recentSubmissions.map((submission) => {
+        const graded = !submission.pendingManual && typeof submission.score === 'number' && typeof submission.total === 'number';
+        return {
+          title: submission.studentName + ' — ' + submission.examTitle,
+          meta: U.formatDateTime(submission.submittedAt) + (graded ? ' · نمره ' + U.faNum(submission.score) + ' از ' + U.faNum(submission.total) : ''),
+          badge: { text: submission.pendingManual ? 'در انتظار تصحیح' : 'تصحیح‌شده', tone: submission.pendingManual ? 'orange' : 'green' }
+        };
+      }),
+      submissionsAction: { label: 'همه نتایج', onclick: () => refresh('grading') },
+      emptySubmissions: { title: 'هنوز پاسخ‌برگی ثبت نشده است', text: 'پس از تخصیص یک آزمون منتشرشده به کلاس، پاسخ دانش‌آموزان اینجا نمایش داده می‌شود.' },
+      pending: counts.pendingGrading > 0
+        ? {
+            count: counts.pendingGrading,
+            title: 'پاسخ‌برگ در انتظار تصحیح',
+            text: 'پاسخ‌های تشریحی تا زمانی که تصحیح نشوند در نتیجه نهایی دانش‌آموز لحاظ نمی‌شوند.',
+            action: { label: 'شروع تصحیح', onclick: () => refresh('grading') }
+          }
+        : null,
+      quick: [
+        { label: 'آزمون جدید', hint: 'ساخت و انتشار آزمون', icon: 'plus', onclick: () => openExamForm(null, []) },
+        { label: 'تخصیص آزمون', hint: 'ارسال آزمون به کلاس', icon: 'assignment', onclick: () => refresh('assignments') },
+        { label: 'بانک سؤال', hint: 'افزودن و دسته‌بندی سؤال', icon: 'bank', onclick: () => refresh('questions') },
+        { label: 'نتایج و تصحیح', hint: 'بررسی پاسخ‌برگ‌ها', icon: 'reports', onclick: () => refresh('grading') }
+      ],
+      mode: {
+        title: 'وضعیت فضای کاری',
+        badge: { text: 'متصل به سرور', tone: 'green' },
+        rows: [
+          ['فضای کاری', workspace.name || '—'],
+          ['نقش', roleLabel(workspace.role)],
+          ['شرکت در آزمون', U.faNum(counts.attempts)]
+        ],
+        notice: null
+      }
+    };
+    ctx().setView(body, []);
+    CM.dashboardView.render(body, model);
   }
 
   // ---------------------------------------------------------------- classes

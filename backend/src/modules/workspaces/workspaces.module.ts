@@ -5,6 +5,8 @@ import {
   Exam,
   ExamAssignment,
   ExamAttempt,
+  ExamQuestion,
+  GradingRecord,
   Question,
   RefreshSession,
   Student,
@@ -30,6 +32,8 @@ import { WorkspacesController } from './workspaces.controller';
       Exam,
       ExamAssignment,
       ExamAttempt,
+      ExamQuestion,
+      GradingRecord,
       User
     ]),
     AuditModule
