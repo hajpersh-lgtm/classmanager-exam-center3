@@ -1046,6 +1046,37 @@ test('Xdars API — integration', async (t) => {
     assert.equal(copyFull.body.questions[0].points, 2);
   });
 
+  await t.test('exam points are stored as an unconstrained numeric without rounding', async () => {
+    const question = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
+      type: 'mcq',
+      text: 'بارم اعشاری',
+      options: ['a', 'b'],
+      correct: 0
+    }, state.teacher.accessToken);
+    const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+      title: 'Decimal Points Exam',
+      durationMinutes: 20,
+      questions: [{ questionId: question.body.id, points: 1.333 }]
+    }, state.teacher.accessToken);
+    assert.equal(exam.status, 201);
+    assert.equal(exam.body.questions[0].points, 1.333, 'the exact decimal score round-trips through the API');
+
+    const [column] = await ctx.dataSource.query(
+      `SELECT data_type, numeric_precision, numeric_scale
+         FROM information_schema.columns
+        WHERE table_name = 'exam_questions' AND column_name = 'points'`
+    );
+    assert.equal(column.data_type, 'numeric', 'points is a numeric column, not binary floating point');
+    assert.equal(column.numeric_precision, null, 'numeric has no precision limit');
+    assert.equal(column.numeric_scale, null, 'numeric has no scale limit');
+
+    const [stored] = await ctx.dataSource.query(
+      `SELECT points::text AS points FROM exam_questions WHERE exam_id = $1`,
+      [exam.body.id]
+    );
+    assert.equal(stored.points, '1.333', 'the database keeps every decimal digit');
+  });
+
   await t.test('the student assignment list only flags released results', async () => {
     const list = await api(ctx, 'GET', '/student/assignments', undefined, state.studentToken);
     const row = list.body.find((item: any) => item.assignmentId === state.assignment.id);

@@ -16,10 +16,10 @@ versioning.
   درست/نادرست.
 - **CMQ import keeps the PDF score exactly.** A score stated in the package is no longer
   rounded to two decimals, clamped or reset to 1 anywhere on its way from the package to the
-  question bank and the exam; `exam_questions.points` was widened to `double precision` so the
-  database does not round it either. A missing score (`SCORE_MISSING`) and an unusable one
-  (`SCORE_INVALID`) are reported separately, and neither is replaced silently: the import
-  screen shows the value, its state and an editable field.
+  question bank and the exam; `exam_questions.points` is stored as an unconstrained `numeric`
+  so the database keeps every decimal digit and does not round it either. A missing score
+  (`SCORE_MISSING`) and an unusable one (`SCORE_INVALID`) are reported separately, and neither
+  is replaced silently: the import screen shows the value, its state and an editable field.
 - **The builder's live total follows every score edit.** Changing one question's points now
   refreshes the total immediately, and the panel, the publish table and the stored values
   agree.
