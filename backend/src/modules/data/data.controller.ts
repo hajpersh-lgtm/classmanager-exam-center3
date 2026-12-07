@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import {
   ClassRoom,
   Exam,
@@ -12,6 +12,7 @@ import {
   PublishedResult,
   Question,
   Student,
+  StudentEnrollment,
   WorkspaceGame
 } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
@@ -21,11 +22,82 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { config } from '../../config';
 
-const EXPORT_VERSION = 1;
+/**
+ * Version 2 adds `enrollments` and drops the national-code secrets from the
+ * student rows. Version 1 files still import: they simply carry no memberships.
+ */
+const EXPORT_VERSION = 2;
+const IMPORT_VERSIONS = [1, 2];
+const ENROLLMENT_STATUSES = ['active', 'pending', 'rejected', 'removed'];
 
 function teacher(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+/**
+ * A workspace backup is not an identity store. The national-code HMAC is an
+ * environment-keyed lookup value and the ciphertext is only readable with the
+ * same encryption key, so neither is exported: restoring them elsewhere would
+ * be misleading, and they are never needed to restore a workspace. Only the
+ * masked last four digits travel, so restored lists still render the same.
+ */
+function exportStudent(student: Student) {
+  return {
+    id: student.id,
+    workspaceId: student.workspaceId,
+    classId: student.classId,
+    code: student.code,
+    username: student.username,
+    fullName: student.fullName,
+    status: student.status,
+    nationalCodeLast4: student.nationalCodeLast4,
+    lastLoginAt: student.lastLoginAt,
+    createdAt: student.createdAt,
+    updatedAt: student.updatedAt
+  };
+}
+
+/**
+ * Rows are rebuilt from a whitelist, never spread from the file: a backup is
+ * untrusted input and must not be able to set identity secrets, even when it
+ * comes from an old export that still contained them.
+ */
+function importStudent(row: any, workspaceId: string) {
+  return {
+    id: row.id,
+    workspaceId,
+    classId: row.classId ?? null,
+    code: row.code ?? null,
+    username: row.username ?? null,
+    fullName: String(row.fullName ?? '').trim(),
+    status: row.status ?? 'active',
+    nationalCodeLast4: row.nationalCodeLast4 ?? null,
+    lastLoginAt: row.lastLoginAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    nationalCodeHmac: null,
+    nationalCodeEnc: null
+  };
+}
+
+function importEnrollment(row: any, workspaceId: string) {
+  const status = String(row?.status ?? 'active');
+  if (!ENROLLMENT_STATUSES.includes(status)) {
+    throw errors.validation('وضعیت عضویت در فایل پشتیبان معتبر نیست.');
+  }
+  return {
+    id: row.id,
+    studentId: row.studentId,
+    workspaceId,
+    classId: row.classId ?? null,
+    localCode: row.localCode ?? null,
+    status,
+    requestedAt: row.requestedAt ?? null,
+    approvedAt: row.approvedAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  };
 }
 
 @Controller()
@@ -37,6 +109,7 @@ export class DataController {
     private readonly audit: AuditService,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
+    @InjectRepository(StudentEnrollment) private readonly enrollments: Repository<StudentEnrollment>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamAssignment) private readonly assignments: Repository<ExamAssignment>,
@@ -52,15 +125,28 @@ export class DataController {
   async export(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
     const userId = teacher(principal);
     const ctx = await this.access.requireMember(userId, workspaceId);
-    const [classes, students, questions, exams, assignments, attempts, games] = await Promise.all([
+    const [classes, legacyStudents, questions, exams, assignments, attempts, games, enrollments] = await Promise.all([
       this.classes.find({ where: { workspaceId } }),
       this.students.find({ where: { workspaceId } }),
       this.questions.find({ where: { workspaceId } }),
       this.exams.find({ where: { workspaceId } }),
       this.assignments.find({ where: { workspaceId } }),
       this.attempts.find({ where: { workspaceId } }),
-      this.games.find({ where: { workspaceId } })
+      this.games.find({ where: { workspaceId } }),
+      this.enrollments.find({ where: { workspaceId }, order: { createdAt: 'ASC' } })
     ]);
+
+    // A student may belong to this workspace only through `student_enrollments`
+    // (their legacy `workspace_id` still points at the teacher who created
+    // them). Both groups are part of the workspace and both must be restorable.
+    const byId = new Map(legacyStudents.map((student) => [student.id, student]));
+    const enrolledIds = Array.from(new Set(enrollments.map((row) => row.studentId)));
+    if (enrolledIds.length) {
+      const enrolled = await this.students.find({ where: { id: In(enrolledIds) } });
+      for (const student of enrolled) byId.set(student.id, student);
+    }
+    const students = Array.from(byId.values()).map(exportStudent);
+
     const attemptIds = attempts.map((a) => a.id);
     const [answers, grading, results] = await Promise.all([
       attemptIds.length ? this.answers.createQueryBuilder('a').where('a.attempt_id IN (:...ids)', { ids: attemptIds }).getMany() : [],
@@ -84,6 +170,7 @@ export class DataController {
       },
       classes,
       students,
+      enrollments,
       questions,
       exams,
       assignments,
@@ -105,11 +192,11 @@ export class DataController {
     await this.access.requireManager(userId, workspaceId);
     if (body?.confirm !== true) throw errors.validation('برای ورود داده، تأیید صریح لازم است.');
     const payload = body?.backup;
-    if (!payload || payload.format !== 'cmec-server-backup' || Number(payload.version) !== EXPORT_VERSION) {
+    if (!payload || payload.format !== 'cmec-server-backup' || !IMPORT_VERSIONS.includes(Number(payload.version))) {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
     }
 
-    const summary = { classes: 0, students: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0 };
+    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0 };
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
@@ -125,14 +212,30 @@ export class DataController {
         summary.classes += result.identifiers.length;
       }
       for (const row of rows(payload.students)) {
+        // An existing id is a global person who is already on this server:
+        // nothing about them is overwritten, only the membership below is added.
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Student)
-          .values({ ...row, workspaceId })
+          .values(importStudent(row, workspaceId))
           .orIgnore()
           .execute();
         summary.students += result.identifiers.length;
+      }
+      const enrollmentRepo = tx.getRepository(StudentEnrollment);
+      for (const row of rows(payload.enrollments)) {
+        // Memberships are scoped to this workspace by construction, so another
+        // workspace's rows are never touched or removed.
+        const values = importEnrollment(row, workspaceId);
+        const existing = await enrollmentRepo.findOne({ where: { studentId: values.studentId, workspaceId } });
+        if (existing) continue; // idempotent: this membership is already in place
+        // The exported id may still belong to the source workspace (a restore
+        // into another workspace of the same installation). Dropping the row
+        // would lose the membership, so let the database mint a new id then.
+        const idTaken = values.id ? await enrollmentRepo.findOne({ where: { id: values.id } }) : null;
+        await enrollmentRepo.insert({ ...values, id: idTaken ? undefined : values.id });
+        summary.enrollments += 1;
       }
       for (const row of rows(payload.questions)) {
         // A backup is untrusted input: it may restore question content, but it
