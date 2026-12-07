@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * Production frontend assembly. Source modules remain in the repository for
- * development, but production serves a single combined asset. This is friction,
+ * development, but production serves one combined asset. This is friction,
  * not DRM: browser code can always be inspected by a determined user.
  */
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import path from 'node:path';
 const root = process.cwd();
 const htmlPath = path.join(root, 'index.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
-const sources = [...html.matchAll(/<script src="([^"]+)"><\\/script>/g)].map((match) => match[1]);
+const sources = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
 if (!sources.length) throw new Error('No frontend scripts found in index.html');
 const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
@@ -20,12 +20,12 @@ const bundle = sources.map((source) => {
   if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);
   const code = fs.readFileSync(absolute, 'utf8');
   if (code.includes('</script>')) throw new Error('Unsafe closing script tag in ' + source);
-  return '\\n/* ' + source.replaceAll('*/', '') + ' */\\n' + code;
-}).join('\\n;\\n');
+  return '\n/* ' + source.replaceAll('*/', '') + ' */\n' + code;
+}).join('\n;\n');
 fs.writeFileSync(path.join(assetDir, 'app.js'), bundle, 'utf8');
 fs.copyFileSync(htmlPath, path.join(outputDir, 'index.html'));
 const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });
 fs.cpSync(path.join(root, 'src', 'styles'), path.join(publicSourceDir, 'styles'), { recursive: true });
 fs.cpSync(path.join(root, 'src', 'assets'), path.join(publicSourceDir, 'assets'), { recursive: true });
-process.stdout.write('Built public frontend: ' + sources.length + ' modules -> public/assets/app.js\\n');
+process.stdout.write('Built public frontend: ' + sources.length + ' modules -> public/assets/app.js\n');
