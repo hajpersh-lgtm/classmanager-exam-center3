@@ -1,5 +1,9 @@
 # syntax=docker/dockerfile:1
 FROM node:22-bookworm-slim AS build
+# Frontend build tooling (terser) is a root devDependency.
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 WORKDIR /app/backend
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
