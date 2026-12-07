@@ -10,6 +10,7 @@ import {
   PublishedResult,
   Question,
   Student,
+  StudentEnrollment,
   WorkspaceGame
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
@@ -21,6 +22,7 @@ import { DataController } from './data.controller';
     TypeOrmModule.forFeature([
       ClassRoom,
       Student,
+      StudentEnrollment,
       Question,
       Exam,
       ExamAssignment,

@@ -16,6 +16,7 @@ import { errors } from '../../common/errors';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
+import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
 import { ExamSnapshot, correctAnswerText, findSnapshotQuestion, studentAnswerText, toStudentSnapshot } from '../exams/snapshot';
 
 const U = shared.util;
@@ -40,8 +41,13 @@ export class AttemptsService {
 
   async listStudentAssignments(studentId: string) {
     const student = await this.requireStudent(studentId);
-    const rows = await this.assignments.find({ where: { workspaceId: student.workspaceId, active: true } });
-    const visible = rows.filter((row) => row.studentId === student.id || (row.classId && row.classId === student.classId));
+    // A global student may belong to several teachers; every active membership
+    // is a source of assignments, and each one is checked separately.
+    const contexts = await studentContexts(this.dataSource, student.id);
+    const workspaceIds = contexts.map((context) => context.workspaceId);
+    if (!workspaceIds.length) return [];
+    const rows = await this.assignments.find({ where: { workspaceId: In(workspaceIds), active: true } });
+    const visible = rows.filter((row) => eligibleFor(row, student.id, contexts));
     const now = new Date();
     const out: any[] = [];
     for (const row of visible) {
@@ -52,6 +58,7 @@ export class AttemptsService {
       const released = attempt ? await this.activeResult(attempt.id) : null;
       out.push({
         assignmentId: row.id,
+        workspaceId: row.workspaceId,
         examId: exam.id,
         examTitle: exam.title,
         type: exam.type,
@@ -73,11 +80,12 @@ export class AttemptsService {
 
   async start(studentId: string, assignmentId: string) {
     const student = await this.requireStudent(studentId);
+    const contexts = await studentContexts(this.dataSource, student.id);
     const assignment = await this.assignments.findOne({ where: { id: assignmentId } });
-    if (!assignment || assignment.workspaceId !== student.workspaceId || !assignment.active) {
+    if (!assignment || !contextFor(contexts, assignment.workspaceId) || !assignment.active) {
       throw errors.notFound('این آزمون برای شما تخصیص نیافته است.');
     }
-    const eligible = assignment.studentId === student.id || (assignment.classId && assignment.classId === student.classId);
+    const eligible = eligibleFor(assignment, student.id, contexts);
     if (!eligible) throw errors.forbidden('این آزمون برای شما تخصیص نیافته است.');
 
     const exam = await this.exams.findOne({ where: { id: assignment.examId } });
@@ -102,7 +110,7 @@ export class AttemptsService {
     const expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
 
     const attempt = await this.attempts.save({
-      workspaceId: student.workspaceId,
+      workspaceId: assignment.workspaceId,
       assignmentId,
       examId: exam.id,
       studentId: student.id,
@@ -114,7 +122,7 @@ export class AttemptsService {
       snapshot: snapshot as any
     });
     await this.audit.record({
-      workspaceId: student.workspaceId,
+      workspaceId: assignment.workspaceId,
       actorStudentId: student.id,
       action: 'attempt.started',
       entity: 'attempt',

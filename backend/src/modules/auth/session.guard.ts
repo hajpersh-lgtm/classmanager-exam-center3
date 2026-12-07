@@ -57,7 +57,7 @@ export class SessionGuard implements CanActivate {
       req.principal = {
         kind: 'student',
         studentId: student.id,
-        workspaceId: student.workspaceId,
+        workspaceId: student.workspaceId || undefined,
         sessionId: session.id,
         role: 'student'
       };

@@ -26,6 +26,7 @@
     busy: false,
     attempt: null,
     studentTab: 'exams',
+    studentWorkspaceId: '',
     timer: null,
     onDemo: null
   };
@@ -80,6 +81,7 @@
     state.lastKind = null;
     state.workspace = null;
     state.workspaceId = null;
+    state.studentWorkspaceId = '';
     state.data = {};
     renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
@@ -320,11 +322,13 @@
   function renderStudentLogin() {
     state.mode = 'auth';
     state.session = null;
-    const username = D.input({
-      placeholder: 'نام کاربری',
+    const nationalCode = D.input({
+      placeholder: 'کد ملی ۱۰ رقمی',
+      inputmode: 'numeric',
       autocomplete: 'username',
       autocapitalize: 'none',
       spellcheck: 'false',
+      maxlength: '14',
       dir: 'ltr'
     });
     const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
@@ -336,19 +340,20 @@
         class: 'form-grid student-auth-form',
         onsubmit: withBusy(button, async () => {
           errorHost.textContent = '';
-          if (!username.value.trim() || !password.value) {
-            errorHost.appendChild(errorBox('نام کاربری و رمز عبور را وارد کنید.'));
+          const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
+          if (code.length !== 10 || !password.value) {
+            errorHost.appendChild(errorBox('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.'));
             return;
           }
           try {
-            await state.client.post('/auth/student/login', { username: username.value.trim(), password: password.value });
+            await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
             await enterSession(await state.client.get('/auth/me'));
           } catch (error) {
             errorHost.appendChild(errorBox(error.message || 'ورود انجام نشد. دوباره تلاش کنید.'));
           }
         })
       },
-      label('نام کاربری', username),
+      label('کد ملی', nationalCode),
       label('رمز عبور', D.passwordToggle(password)),
       errorHost,
       h('div', { class: 'btn-row' }, button)
@@ -367,10 +372,10 @@
             { class: 'student-auth-head' },
             D.logo('auth-logo auth-logo-lg', 56),
             h('h1', { text: 'ورود دانش‌آموز' }),
-            h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+            h('p', { class: 'muted', text: 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
           form,
-          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
+          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
           h(
             'div',
             { class: 'auth-switch' },
@@ -423,6 +428,118 @@
 
   // --------------------------------------------------------------- student
 
+  function studentEnrollments(me) {
+    return me && Array.isArray(me.enrollments) ? me.enrollments : [];
+  }
+
+  /**
+   * The workspaces this student may act in. One global account can belong to
+   * several teachers; choosing a workspace narrows the two student tabs to it
+   * without creating a second account or a third tab.
+   */
+  const ENROLLMENT_STATUS = {
+    active: { label: 'پذیرفته‌شده', tone: 'green' },
+    pending: { label: 'در انتظار تأیید', tone: 'orange' },
+    rejected: { label: 'ردشده', tone: 'red' }
+  };
+
+  function studentWorkspaceBar(me) {
+    const enrollments = studentEnrollments(me);
+    // Only an accepted membership grants access; pending and rejected requests
+    // are listed with their real state so the student never wonders.
+    const active = enrollments.filter((row) => !row.status || row.status === 'active');
+    const waiting = enrollments.filter((row) => row.status === 'pending' || row.status === 'rejected');
+    const bar = h('div', { class: 'card student-workspaces' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'فضای کاری معلمان' }),
+        D.button('افزودن با کد دعوت', { variant: 'secondary', small: true, icon: 'plus', onclick: () => openRedeemInvite() })
+      )
+    );
+    if (!enrollments.length) {
+      bar.appendChild(h('p', {
+        class: 'muted small',
+        text: 'هنوز به فضای کاری هیچ معلمی وصل نیستید. با کد دعوتی که معلم به شما می‌دهد، درخواست عضویت بفرستید.'
+      }));
+      return bar;
+    }
+    if (active.length) {
+      const chips = h('div', { class: 'chip-row' });
+      chips.appendChild(h('button', {
+        type: 'button',
+        class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
+        onclick: () => {
+          state.studentWorkspaceId = '';
+          renderStudent();
+        }
+      }, h('span', { text: 'همه فضاها' })));
+      active.forEach((enrollment) => {
+        chips.appendChild(h('button', {
+          type: 'button',
+          class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+          onclick: () => {
+            state.studentWorkspaceId = enrollment.workspaceId;
+            renderStudent();
+          }
+        }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
+      });
+      bar.appendChild(chips);
+      bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+    } else {
+      bar.appendChild(h('p', { class: 'muted small', text: 'هنوز عضویت فعالی ندارید؛ تا تأیید معلم، آزمون و بازی این فضاها نمایش داده نمی‌شود.' }));
+    }
+    if (waiting.length) {
+      const list = h('div', { class: 'chip-row' });
+      waiting.forEach((enrollment) => {
+        const meta = ENROLLMENT_STATUS[enrollment.status] || { label: enrollment.status, tone: 'gray' };
+        list.appendChild(h('span', { class: 'chip' },
+          h('span', { text: enrollment.workspaceName || 'فضای کاری' }),
+          D.badge(meta.label, meta.tone)));
+      });
+      bar.appendChild(h('p', { class: 'muted small', text: 'وضعیت درخواست‌های عضویت شما:' }));
+      bar.appendChild(list);
+      if (waiting.some((row) => row.status === 'pending')) {
+        bar.appendChild(h('p', { class: 'muted small', text: 'درخواست در انتظار تأیید معلم است؛ ارسال درخواست تکراری برای همان فضای کاری ثبت نمی‌شود.' }));
+      }
+    }
+    return bar;
+  }
+
+  /** Redeems a one-time invitation code with the student's own account. */
+  function openRedeemInvite() {
+    const code = D.input({ placeholder: 'XD-XXXX', dir: 'ltr', autocapitalize: 'characters', spellcheck: 'false' });
+    const errorHost = h('div');
+    const m = D.modal({
+      title: 'افزودن فضای کاری با کد دعوت',
+      subtitle: 'کد دعوت را معلم به شما داده است.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('ثبت درخواست', {
+          onclick: withBusy(null, async () => {
+            errorHost.textContent = '';
+            const value = String(code.value || '').trim().toUpperCase();
+            if (!value) {
+              errorHost.appendChild(errorBox('کد دعوت را وارد کنید.'));
+              return;
+            }
+            try {
+              const result = await state.client.post('/student/enrollments/redeem', { code: value });
+              m.close();
+              D.toast((result && result.message) || 'درخواست عضویت ثبت شد.', 'success');
+              await enterSession(await state.client.get('/auth/me'));
+            } catch (error) {
+              errorHost.appendChild(errorBox((error && error.message) || 'کد دعوت پذیرفته نشد.'));
+            }
+          })
+        })
+      ]
+    });
+    D.append(m.body, [
+      infoBox('کد منقضی، استفاده‌شده یا تکمیل‌شده پذیرفته نمی‌شود. پس از ثبت، عضویت شما تا تأیید معلم در حالت «در انتظار» می‌ماند.'),
+      label('کد دعوت', code),
+      errorHost
+    ]);
+  }
+
   async function renderStudent(tab) {
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
@@ -450,19 +567,22 @@
       }, h('span', { text: 'بازی‌های من' }))
     );
     body.appendChild(tabs);
+    body.appendChild(studentWorkspaceBar(me));
     const pane = h('div', { class: 'student-pane' });
     body.appendChild(pane);
     if (state.studentTab === 'games') {
       CM.gamePlayer.renderStudentGames({
         host: pane,
         client: state.client,
+        workspaceId: state.studentWorkspaceId,
         onPlay: openGameAttempt,
         onResult: showGameResult
       });
       return;
     }
     try {
-      const assignments = await state.client.get('/student/assignments');
+      const all = await state.client.get('/student/assignments');
+      const assignments = all.filter((row) => !state.studentWorkspaceId || row.workspaceId === state.studentWorkspaceId);
       setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
         assignments.length ? h('div', { class: 'assignment-grid' }, assignments.map((row) => h('div', { class: 'card' },

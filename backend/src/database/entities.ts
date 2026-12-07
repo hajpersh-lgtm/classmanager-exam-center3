@@ -18,10 +18,16 @@ export class User {
   @Column({ type: 'varchar', length: 160 }) name: string;
   @Column({ type: 'varchar', length: 255 }) email: string;
   @Column({ name: 'password_hash', type: 'text' }) passwordHash: string;
+  /** pending | active | rejected | suspended | deleted */
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'is_platform_admin', type: 'boolean', default: false }) isPlatformAdmin: boolean;
   /** Forces the one-time super-admin password to be replaced on first sign-in. */
   @Column({ name: 'must_change_password', type: 'boolean', default: false }) mustChangePassword: boolean;
+  /** Shown to a rejected teacher; never contains internal notes. */
+  @Column({ name: 'rejection_reason', type: 'text', default: '' }) rejectionReason: string;
+  @Column({ name: 'approved_at', ...ts, nullable: true }) approvedAt: Date | null;
+  @Column({ name: 'approved_by', type: 'uuid', nullable: true }) approvedBy: string | null;
+  @Column({ name: 'deleted_at', ...ts, nullable: true }) deletedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -80,20 +86,72 @@ export class ClassRoom {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * The global identity of one person across Xdars.
+ *
+ * `workspaceId`, `classId`, `code` and `username` are the legacy single-teacher
+ * columns kept during the migration: old accounts and their data still resolve
+ * through them. New memberships live in `student_enrollments`, and the national
+ * code is stored only as an HMAC (lookup/uniqueness) plus AES-GCM ciphertext.
+ */
 @Entity('students')
 @Unique('students_workspace_code_uq', ['workspaceId', 'code'])
 export class Student {
   @PrimaryGeneratedColumn('uuid') id: string;
-  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
   @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
-  @Column({ type: 'varchar', length: 40 }) code: string;
-  /** Teacher-chosen, globally unique (case-insensitive) sign-in name. */
+  @Column({ type: 'varchar', length: 40, nullable: true }) code: string | null;
+  /** Legacy teacher-chosen sign-in name; retired once national-code login lands. */
   @Column({ type: 'varchar', length: 60, nullable: true }) username: string | null;
   @Column({ name: 'full_name', type: 'varchar', length: 160 }) fullName: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  /** HMAC-SHA256 of the normalized national code — unique across the platform. */
+  @Column({ name: 'national_code_hmac', type: 'varchar', length: 64, nullable: true }) nationalCodeHmac: string | null;
+  /** AES-256-GCM ciphertext of the national code, for authorized display only. */
+  @Column({ name: 'national_code_enc', type: 'text', nullable: true }) nationalCodeEnc: string | null;
+  /** Last four digits, the only part any list or export may show. */
+  @Column({ name: 'national_code_last4', type: 'varchar', length: 4, nullable: true }) nationalCodeLast4: string | null;
   @Column({ name: 'last_login_at', ...ts, nullable: true }) lastLoginAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One student's membership in a teacher's workspace. A person may hold several
+ * of these; removing one never deletes the global student or their history.
+ */
+@Entity('student_enrollments')
+@Unique('student_enrollments_student_workspace_uq', ['studentId', 'workspaceId'])
+export class StudentEnrollment {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
+  /** The student's code inside this workspace (unique there, not globally). */
+  @Column({ name: 'local_code', type: 'varchar', length: 40, nullable: true }) localCode: string | null;
+  /** active | pending | rejected | removed */
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @Column({ name: 'requested_at', ...ts, nullable: true }) requestedAt: Date | null;
+  @Column({ name: 'approved_at', ...ts, nullable: true }) approvedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** A teacher-issued, expiring, single-purpose class invitation code. */
+@Entity('student_invites')
+@Index('student_invites_code_uq', ['code'], { unique: true })
+export class StudentInvite {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
+  @Column({ type: 'varchar', length: 24 }) code: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @Column({ name: 'max_uses', type: 'int', default: 1 }) maxUses: number;
+  @Column({ name: 'used_count', type: 'int', default: 0 }) usedCount: number;
+  /** active | revoked */
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 @Entity('student_credentials')
@@ -565,6 +623,8 @@ export const ENTITIES = [
   ClassRoom,
   Student,
   StudentCredential,
+  StudentEnrollment,
+  StudentInvite,
   RefreshSession,
   TaxonomyGrade,
   TaxonomySubject,

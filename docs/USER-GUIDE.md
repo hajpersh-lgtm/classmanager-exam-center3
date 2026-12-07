@@ -23,6 +23,12 @@ identifier.
 
 - **ورود از CSV**: choose a class, pick a CSV with columns `کد دانشآموزی, نام, نام خانوادگی`
   (header optional), review the preview, then import. Duplicate codes or names are skipped.
+  In server mode the required columns are `کد دانش‌آموزی, نام, نام خانوادگی, کد ملی` plus an
+  optional `رمز عبور`: the national code is validated (ten digits + check digit) and must be
+  unique across the whole platform, the default password typed in the dialog (minimum 6
+  characters) fills rows without one, and no username account is created — students sign in
+  with their national code and password. The dialog's «دانلود قالب CSV» button downloads a
+  ready-made sample file.
 - **خروجی CSV**: downloads the filtered student list.
 - The eye icon shows that student’s exam history.
 - A student with exam history cannot be deleted; set the status to inactive instead.

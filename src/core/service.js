@@ -365,11 +365,42 @@
   }
 
   function studentsCsv(filters) {
-    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کلاس‌ها', 'وضعیت']];
+    // The national code column is part of the template even offline: the online
+    // import needs it, and the offline workspace simply leaves it empty.
+    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'کلاس‌ها', 'وضعیت']];
     listStudents(filters).forEach((s) => {
-      rows.push([s.studentCode, s.firstName, s.lastName, s.classNames.join('، '), S.STUDENT_STATUS[s.status] || s.status]);
+      rows.push([
+        s.studentCode,
+        s.firstName,
+        s.lastName,
+        s.nationalCode || '',
+        s.classNames.join('، '),
+        S.STUDENT_STATUS[s.status] || s.status
+      ]);
     });
     return U.toCsv(rows);
+  }
+
+  /**
+   * Iranian national code, shared by the online import screen and the CSV
+   * parser: Persian/Arabic digits and separators are normalized first, then the
+   * ten-digit check-digit rule decides.
+   */
+  function normalizeNationalCode(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[\s\u200c\u200e\u200f-]/g, '');
+  }
+
+  function isValidNationalCode(value) {
+    const code = normalizeNationalCode(value);
+    if (!/^\d{10}$/.test(code)) return false;
+    if (/^(\d)\1{9}$/.test(code)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) sum += Number(code[i]) * (10 - i);
+    const remainder = sum % 11;
+    return Number(code[9]) === (remainder < 2 ? remainder : 11 - remainder);
   }
 
   function parseStudentsCsv(text) {
@@ -399,7 +430,9 @@
     const header = split(lines[0]).map((h) => U.normalizeSearch(h));
     const hasHeader = header.some((h) => h.indexOf('نام') >= 0 || h.indexOf('کد') >= 0);
     const indexOf = (predicate) => header.findIndex(predicate);
-    const codeIndex = indexOf((h) => h.indexOf('کد') >= 0);
+    // «کد ملی» also contains «کد»; it must never be read as the student code.
+    const nationalIndex = indexOf((h) => h.indexOf('ملی') >= 0 || h.indexOf('national') >= 0);
+    const codeIndex = indexOf((h) => h.indexOf('کد') >= 0 && h.indexOf('ملی') < 0);
     const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
     // «نام کاربری» also contains «نام»; it must never be taken as the first name.
     const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
@@ -417,12 +450,13 @@
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
           firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
           lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
+          nationalCode: nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '',
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {
-        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', raw: cells });
+        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', nationalCode: '', raw: cells });
       }
     });
     return rows;
@@ -1880,6 +1914,8 @@
     importStudents,
     studentsCsv,
     parseStudentsCsv,
+    normalizeNationalCode,
+    isValidNationalCode,
     listQuestions,
     findDuplicateQuestion,
     saveQuestion,

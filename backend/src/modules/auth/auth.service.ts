@@ -10,6 +10,13 @@ import { hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
 import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
+import { assertNationalCode } from './national-code';
+import {
+  assignNationalCode,
+  findStudentByNationalCode,
+  listEnrollments,
+  publicStudentShape
+} from './student-identity';
 
 interface Meta {
   ip?: string;
@@ -38,15 +45,21 @@ export class AuthService {
 
   // ---------------------------------------------------------------- teachers
 
+  /**
+   * Public teacher registration. The account and its workspace are created in
+   * `pending`: no session is issued and no workspace API is reachable until the
+   * platform administrator approves the account. Approval is independent of
+   * email ownership.
+   */
   async registerTeacher(input: { name: string; email: string; password: string; workspaceName?: string }, meta: Meta) {
     const email = String(input.email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw errors.validation('ایمیل معتبر نیست.');
     if (!input.password || input.password.length < 8) throw errors.validation('گذرواژه باید حداقل ۸ نویسه باشد.');
 
-    const existing = await this.users
-      .createQueryBuilder('u')
-      .where('lower(u.email) = :email', { email })
-      .getOne();
+    // Any existing account blocks re-registration, including a rejected or
+    // suspended one, so the approval decision cannot be bypassed by signing up
+    // again with the same address.
+    const existing = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
     if (existing) throw errors.conflict('این ایمیل قبلاً ثبت شده است.');
 
     const slug = await this.uniqueSlug(input.workspaceName || input.name || 'workspace');
@@ -57,7 +70,7 @@ export class AuthService {
         name: String(input.name || '').trim() || 'معلم',
         email,
         passwordHash,
-        status: 'active',
+        status: 'pending',
         // Public registration can never create a platform admin.
         isPlatformAdmin: false,
         mustChangePassword: false
@@ -67,7 +80,7 @@ export class AuthService {
         slug,
         type: 'teacher',
         ownerUserId: user.id,
-        status: 'active'
+        status: 'pending'
       });
       await tx.save(WorkspaceMembership, { workspaceId: workspace.id, userId: user.id, role: 'owner', status: 'active' });
       return { user, workspace };
@@ -82,8 +95,12 @@ export class AuthService {
       ip: meta.ip
     });
 
-    const session = await this.issue(created.user.id, null, null, meta);
-    return { user: publicUser(created.user), workspace: created.workspace, ...session };
+    return {
+      pending: true,
+      message: 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.',
+      user: publicUser(created.user),
+      workspace: { id: created.workspace.id, name: created.workspace.name, slug: created.workspace.slug }
+    };
   }
 
   async loginTeacher(input: { email: string; password: string }, meta: Meta) {
@@ -91,31 +108,85 @@ export class AuthService {
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
     const ok = user ? verifySecret(input.password || '', user.passwordHash) : false;
     if (!ok || !user) throw errors.unauthorized('ایمیل یا گذرواژه نادرست است.');
+
+    // The account state is revealed only after the password proves ownership.
+    if (user.status === 'pending') {
+      throw errors.forbidden('حساب شما هنوز تأیید نشده است. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.');
+    }
+    if (user.status === 'rejected') {
+      throw errors.forbidden(
+        user.rejectionReason
+          ? `درخواست حساب شما رد شده است. دلیل: ${user.rejectionReason}`
+          : 'درخواست حساب شما رد شده است.'
+      );
+    }
+    if (user.status === 'suspended') throw errors.forbidden('حساب شما به‌طور موقت تعلیق شده است.');
     if (user.status !== 'active') throw errors.forbidden('این حساب غیرفعال است.');
 
     const session = await this.issue(user.id, null, null, meta);
     await this.audit.record({ actorUserId: user.id, action: 'auth.teacher.login', entity: 'user', entityId: user.id, ip: meta.ip });
-    const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id } });
+    const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id, status: 'active' } });
     return { user: publicUser(user), workspace: workspace || null, ...session };
   }
 
   // ---------------------------------------------------------------- students
 
   async loginStudent(
-    input: { username?: string; password?: string; workspace?: string; code?: string; pin?: string },
+    input: { nationalCode?: string; password?: string; username?: string; workspace?: string; code?: string; pin?: string },
     meta: Meta
   ) {
+    // The product contract is national code + password. The two older shapes
+    // stay available only while the migration flag is on.
+    if (input.nationalCode != null) {
+      return this.loginStudentByNationalCode(input.nationalCode, input.password, meta);
+    }
     if (input.username != null || input.password != null) {
+      if (!config.studentLegacyLogin) {
+        throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
+      }
       return this.loginStudentByUsername(input.username, input.password, meta);
     }
+    if (!config.studentLegacyLogin) throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
     return this.loginStudentLegacy(input.workspace || '', input.code || '', input.pin || '', meta);
   }
 
+  /** The final sign-in: one global identity, keyed by the national code. */
+  private async loginStudentByNationalCode(nationalCodeInput: unknown, passwordInput: unknown, meta: Meta) {
+    const generic = errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
+    const password = String(passwordInput == null ? '' : passwordInput);
+    if (!password) throw generic;
+    let code: string;
+    try {
+      code = assertNationalCode(nationalCodeInput);
+    } catch (error) {
+      // An invalid code and a wrong password answer identically.
+      throw generic;
+    }
+
+    const student = await findStudentByNationalCode(this.dataSource, code);
+    if (!student) throw generic;
+    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
+    if (!credential || !verifySecret(password, credential.passwordHash)) throw generic;
+
+    if (student.status !== 'active') {
+      throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
+    }
+
+    const session = await this.issue(null, student.id, null, meta);
+    await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
+    await this.audit.record({
+      actorStudentId: student.id,
+      action: 'auth.student.login',
+      entity: 'student',
+      entityId: student.id,
+      ip: meta.ip
+    });
+    return this.studentSession(student, session);
+  }
+
   /**
-   * Current sign-in: the username and password the teacher chose when the
-   * account was created. The username lookup is case-insensitive on the
-   * normalized value; the password is compared only against the stored scrypt
-   * hash, so creation and login share one contract.
+   * Transitional sign-in with the teacher-chosen username. Disabled by setting
+   * STUDENT_LEGACY_LOGIN=0 once every account has a national code.
    */
   private async loginStudentByUsername(usernameInput: unknown, passwordInput: unknown, meta: Meta) {
     const generic = errors.unauthorized('نام کاربری یا رمز عبور نادرست است.');
@@ -132,26 +203,22 @@ export class AuthService {
     const credential = await this.credentials.findOne({ where: { studentId: student.id } });
     if (!credential || !verifySecret(password, credential.passwordHash)) throw generic;
 
-    // The account state is revealed only after the password proves ownership,
-    // so a stranger cannot probe which usernames exist.
     if (student.status !== 'active') {
       throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
     }
 
-    const workspace = await this.workspaces.findOne({ where: { id: student.workspaceId } });
-    if (!workspace || workspace.status !== 'active') throw generic;
-
     const session = await this.issue(null, student.id, null, meta);
     await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
     await this.audit.record({
-      workspaceId: workspace.id,
+      workspaceId: student.workspaceId || undefined,
       actorStudentId: student.id,
       action: 'auth.student.login',
       entity: 'student',
       entityId: student.id,
+      metadata: { method: 'username' },
       ip: meta.ip
     });
-    return this.studentSession(student, workspace, session);
+    return this.studentSession(student, session);
   }
 
   /** Legacy sign-in (workspace slug + code + PIN) for accounts created before usernames. */
@@ -175,28 +242,58 @@ export class AuthService {
     await this.audit.record({
       workspaceId: workspace.id,
       actorStudentId: student.id,
-      action: 'auth.student.login',
+      action: 'auth.student.login.legacy',
       entity: 'student',
       entityId: student.id,
       ip: meta.ip
     });
-    return this.studentSession(student, workspace, session);
+    return this.studentSession(student, session);
   }
 
-  /** One public shape for a student session, shared by both sign-in paths. */
-  private studentSession(student: Student, workspace: Workspace, session: IssuedSession) {
+  /** One public shape for a student session, shared by every sign-in path. */
+  private async studentSession(student: Student, session: IssuedSession) {
+    const enrollments = await listEnrollments(this.dataSource, student.id);
+    // Only an accepted membership defines the default workspace; a pending
+    // request never grants access or becomes the session's workspace.
+    const primary = enrollments.find((row) => row.status === 'active') || null;
     return {
       student: {
-        id: student.id,
+        ...publicStudentShape(student),
         code: student.code,
         username: student.username,
-        fullName: student.fullName,
         classId: student.classId,
-        workspaceId: student.workspaceId
+        workspaceId: primary ? primary.workspaceId : student.workspaceId
       },
-      workspace: { id: workspace.id, name: workspace.name, slug: workspace.slug },
+      workspace: primary
+        ? { id: primary.workspaceId, name: primary.workspaceName, slug: primary.workspaceSlug }
+        : null,
+      enrollments,
       ...session
     };
+  }
+
+  /**
+   * A legacy student adds (or replaces) their national code while signed in.
+   * The current password is required, so an open session alone cannot hijack
+   * the identity by attaching a different code.
+   */
+  async setStudentNationalCode(studentId: string, nationalCode: unknown, password: unknown, meta: Meta) {
+    const student = await this.students.findOne({ where: { id: studentId } });
+    if (!student) throw errors.unauthorized();
+    const credential = await this.credentials.findOne({ where: { studentId } });
+    if (!credential || !verifySecret(String(password == null ? '' : password), credential.passwordHash)) {
+      throw errors.validation('رمز عبور نادرست است.');
+    }
+    const code = assertNationalCode(nationalCode);
+    await assignNationalCode(this.dataSource, studentId, code);
+    await this.audit.record({
+      actorStudentId: studentId,
+      action: 'auth.student.national_code.set',
+      entity: 'student',
+      entityId: studentId,
+      ip: meta.ip
+    });
+    return { ok: true, student: publicStudentShape(await this.students.findOneOrFail({ where: { id: studentId } })) };
   }
 
   // ---------------------------------------------------------------- sessions
@@ -277,19 +374,20 @@ export class AuthService {
     }
     const student = await this.students.findOne({ where: { id: principal.studentId! } });
     if (!student) throw errors.unauthorized();
+    const enrollments = await listEnrollments(this.dataSource, student.id);
+    const active = enrollments.find((row) => row.status === 'active') || null;
     return {
       kind: 'student',
       role: STUDENT_ROLE,
       permissions: [],
       student: {
-        id: student.id,
+        ...publicStudentShape(student),
         code: student.code,
         username: student.username,
-        fullName: student.fullName,
         classId: student.classId,
-        workspaceId: student.workspaceId,
-        lastLoginAt: student.lastLoginAt
-      }
+        workspaceId: active ? active.workspaceId : student.workspaceId
+      },
+      enrollments
     };
   }
 

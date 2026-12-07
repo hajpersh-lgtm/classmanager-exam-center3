@@ -1,13 +1,23 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { User } from '../../database/entities';
+import {
+  ClassRoom,
+  RefreshSession,
+  Student,
+  StudentEnrollment,
+  User,
+  Workspace
+} from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { AdminController } from './admin.controller';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User]), AuditModule],
+  imports: [
+    TypeOrmModule.forFeature([User, Workspace, ClassRoom, Student, StudentEnrollment, RefreshSession]),
+    AuditModule
+  ],
   controllers: [AdminController],
   providers: [PlatformAdminService, PermissionsGuard],
   exports: [PlatformAdminService, PermissionsGuard]
