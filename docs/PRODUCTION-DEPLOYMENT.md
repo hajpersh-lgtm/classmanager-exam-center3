@@ -49,9 +49,27 @@ docker run -d --name xdars \
   xdars:3.0.0
 ```
 
-`deploy/start.sh` applies pending migrations (`node dist/database/run-migrations.js`) and only
-then starts the API and nginx. If a migration fails the container stops instead of serving a
-half-migrated database — read the log, fix, and restart.
+Migrations are **not** applied by the container. Run them once, as a separate operation, before
+starting the new image (after the backup and pre-flight checks above):
+
+```sh
+docker run --rm --env-file /path/to/production.env xdars:3.0.0 \
+  node backend/dist/database/run-migrations.js
+```
+
+Then start the image:
+
+```sh
+docker run -d --name xdars \
+  -p 3000:3000 \
+  --env-file /path/to/production.env \
+  xdars:3.0.0
+```
+
+`deploy/start.sh` starts only the API and nginx; a restart or recreation never changes the
+schema. Each migration has its own transaction, so a failed sequence can leave the earlier
+migrations applied — verify with `docs/MIGRATION.md` §1.3 before retrying. Migration execution
+and application rollout are separately approved steps.
 
 Health checks, in order:
 
@@ -99,6 +117,9 @@ in front:
 
 ## 7. Rollback
 
-See `docs/ROLLBACK.md`. The short version: redeploy the previous image first; only run a
-migration `down` when its preconditions are met, and never after new rows depend on the new
-schema.
+See `docs/ROLLBACK.md`. The short version: redeploy the previous image first, with its own
+backup and approval. The reverse migration path is not shipped and is not test-covered, and a
+`1200` down is destructive (it drops memberships and the national-code columns). Treat a
+verified `pg_dump` restore as the supported recovery path, and design and test a rollback
+project separately before a Production release. Do not claim rollback readiness from this
+release.

@@ -44,6 +44,10 @@ RUN chmod +x /usr/local/bin/cmec-start
 
 EXPOSE 3000
 
+# The entrypoint starts the API and nginx only. Database migrations are never
+# applied at container start, restart or recreation; they are a separate,
+# explicit one-shot operation documented in docs/DEPLOYMENT.md.
+
 # Readiness through the public origin: nginx -> API -> PostgreSQL.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

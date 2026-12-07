@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Starts the API and the same-origin nginx front end in one container.
 # If either process exits, the container stops instead of serving a half-dead app.
+#
+# Database migrations are deliberately NOT applied here. This script runs on
+# every container start, restart and recreation, so applying pending migrations
+# from it would change the schema without an explicit operator decision.
+# Migrations are a separate, one-shot operation; see docs/DEPLOYMENT.md and
+# docs/MIGRATION.md for the operator workflow.
+#
+# Startup still fails safely when required configuration is missing: the API
+# process validates DATABASE_URL and the production secrets before listening
+# (backend/src/config.ts assertConfig), and if it exits this script stops the
+# container instead of serving without an API.
 set -euo pipefail
-
-# Apply pending migrations before the API and nginx start serving. The runner
-# reads DATABASE_URL from the container environment, records applied migrations
-# in the "migrations" table and skips them on the next run, so a restart is a
-# no-op. If it fails, set -e stops the container here and the error stays in the
-# log instead of serving a half-migrated database.
-echo "Applying database migrations…"
-node /app/backend/dist/database/run-migrations.js
 
 # The hosting platform injects PORT for the public entry point (3000, where
 # nginx listens). The API must always use the internal port nginx proxies to
