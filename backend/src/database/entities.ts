@@ -330,6 +330,12 @@ export class PublishedResult {
   @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
   @Column({ name: 'released_by', type: 'uuid', nullable: true }) releasedBy: string | null;
   @Column({ name: 'released_at', ...ts }) releasedAt: Date;
+  /**
+   * A reopened answer sheet withdraws its published snapshot from the student
+   * without deleting it: the row keeps the previous release for history, and a
+   * later release refreshes the same row.
+   */
+  @Column({ name: 'withdrawn_at', ...ts, nullable: true }) withdrawnAt: Date | null;
   @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
 }
 

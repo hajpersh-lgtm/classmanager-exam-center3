@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Repository } from 'typeorm';
 import {
   Exam,
   ExamAnswer,
@@ -49,7 +49,7 @@ export class AttemptsService {
       if (!exam || exam.status !== 'published') continue;
       const attempt = await this.attempts.findOne({ where: { assignmentId: row.id, studentId: student.id } });
       const submission = attempt ? await this.grading.findOne({ where: { attemptId: attempt.id } }) : null;
-      const released = attempt ? await this.results.findOne({ where: { attemptId: attempt.id } }) : null;
+      const released = attempt ? await this.activeResult(attempt.id) : null;
       out.push({
         assignmentId: row.id,
         examId: exam.id,
@@ -196,7 +196,7 @@ export class AttemptsService {
   async getResult(studentId: string, attemptId: string) {
     await this.requireStudent(studentId);
     const attempt = await this.requireOwnedAttempt(studentId, attemptId);
-    const released = await this.results.findOne({ where: { attemptId } });
+    const released = await this.activeResult(attemptId);
     if (released) {
       // Results released before the readable-answer projection was added still
       // carry raw values; render their wording at read time from the snapshot.
@@ -236,7 +236,7 @@ export class AttemptsService {
     for (const attempt of attempts) {
       const student = await this.students.findOne({ where: { id: attempt.studentId } });
       const record = await this.grading.findOne({ where: { attemptId: attempt.id } });
-      const released = await this.results.findOne({ where: { attemptId: attempt.id } });
+      const released = await this.activeResult(attempt.id);
       out.push({
         attemptId: attempt.id,
         studentId: attempt.studentId,
@@ -263,7 +263,7 @@ export class AttemptsService {
     const record = await this.grading.findOne({ where: { attemptId } });
     const student = await this.students.findOne({ where: { id: attempt.studentId } });
     const exam = await this.exams.findOne({ where: { id: attempt.examId } });
-    const released = await this.results.findOne({ where: { attemptId } });
+    const released = await this.activeResult(attemptId);
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
     const details: any = record?.details || {};
     return {
@@ -394,8 +394,10 @@ export class AttemptsService {
     if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
     if (record.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
+    // A withdrawn snapshot (the sheet was reopened) is refreshed in place when
+    // it is released again, so the row and its release history are kept.
     const existing = await this.results.findOne({ where: { attemptId } });
-    if (existing) return { released: true, result: existing.payload };
+    if (existing && !existing.withdrawnAt) return { released: true, result: existing.payload };
 
     const exam = await this.exams.findOne({ where: { id: attempt.examId } });
     const settings: any = exam?.settings || {};
@@ -434,17 +436,71 @@ export class AttemptsService {
       answers: questions
     };
 
-    await this.results.insert({
-      attemptId,
-      workspaceId: attempt.workspaceId,
-      examId: attempt.examId,
-      studentId: attempt.studentId,
-      releasedBy: userId,
-      releasedAt: new Date(),
-      payload: payload as any
-    });
+    if (existing) {
+      await this.results.update(
+        { id: existing.id },
+        { releasedBy: userId, releasedAt: new Date(), withdrawnAt: null, payload: payload as any }
+      );
+    } else {
+      await this.results.insert({
+        attemptId,
+        workspaceId: attempt.workspaceId,
+        examId: attempt.examId,
+        studentId: attempt.studentId,
+        releasedBy: userId,
+        releasedAt: new Date(),
+        payload: payload as any
+      });
+    }
     await this.audit.record({ workspaceId: attempt.workspaceId, actorUserId: userId, action: 'result.released', entity: 'attempt', entityId: attemptId });
     return { released: true, result: payload };
+  }
+
+  /**
+   * Reopens a finalized answer sheet for editing, matching the offline
+   * workspace. A published result is withdrawn (not deleted) so the student
+   * stops seeing the old marks while the teacher edits; finalizing and
+   * releasing again publishes the corrected marks. Only a manager of the
+   * attempt's own workspace may reopen it.
+   */
+  async reopen(userId: string, attemptId: string) {
+    const attempt = await this.attempts.findOne({ where: { id: attemptId } });
+    if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
+    await this.access.requireManager(userId, attempt.workspaceId);
+    const record = await this.grading.findOne({ where: { attemptId } });
+    if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
+    if (record.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
+
+    const details: any = record.details || {};
+    const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
+    const published = await this.activeResult(attemptId);
+    const withdrawnAt = published ? new Date() : null;
+
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(
+        GradingRecord,
+        { id: record.id },
+        {
+          status: pending > 0 ? 'pending_manual' : 'graded',
+          finalizedAt: null,
+          gradedBy: userId,
+          updatedAt: new Date()
+        }
+      );
+      await tx.update(ExamAttempt, { id: attemptId }, { status: 'submitted', updatedAt: new Date() });
+      if (published) {
+        await tx.update(PublishedResult, { id: published.id }, { withdrawnAt });
+      }
+    });
+    await this.audit.record({
+      workspaceId: attempt.workspaceId,
+      actorUserId: userId,
+      action: 'grading.reopened',
+      entity: 'attempt',
+      entityId: attemptId,
+      metadata: { wasReleased: !!published, releasedAt: published ? published.releasedAt : null, withdrawnAt: published ? withdrawnAt : null }
+    });
+    return this.getSubmission(userId, attemptId);
   }
 
   async report(userId: string, examId: string) {
@@ -532,6 +588,11 @@ export class AttemptsService {
   }
 
   // ---------------------------------------------------------------- internals
+
+  /** The published snapshot the student may currently see, if any. */
+  private activeResult(attemptId: string) {
+    return this.results.findOne({ where: { attemptId, withdrawnAt: IsNull() } });
+  }
 
   private async requireStudent(studentId: string) {
     const student = await this.students.findOne({ where: { id: studentId } });

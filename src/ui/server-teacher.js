@@ -712,6 +712,145 @@
     })();
   }
 
+  /**
+   * Bulk student import from the same CSV the offline workspace reads. The
+   * server import endpoint needs a username and password per row, so the file
+   * may carry them; when it does not, the username is derived from the student
+   * code and the teacher-supplied default password is used. Every row is still
+   * validated by the server, which reports per-row errors and creates the rest.
+   */
+  function deriveImportUsername(code) {
+    const candidate = String(code || '').trim().toLowerCase();
+    return USERNAME_PATTERN.test(candidate) ? candidate : '';
+  }
+
+  function openImportCsv(classes) {
+    if (!classes.length) {
+      D.toast('ابتدا یک کلاس بسازید.', 'error');
+      return;
+    }
+    const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0].id);
+    const file = D.input({ type: 'file', accept: '.csv,text/csv' });
+    const defaultPassword = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
+    const preview = h('div', { class: 'notice', text: 'ستون‌ها: «کد دانش‌آموزی، نام، نام خانوادگی» و به‌صورت اختیاری «نام کاربری، رمز عبور». ردیف عنوان اختیاری است.' });
+    const resultHost = h('div');
+    const importBtn = D.button('بررسی و افزودن', { variant: 'secondary', icon: 'upload', disabled: true });
+    let parsedRows = [];
+
+    function usernameFor(row) {
+      return String(row.username || '').trim().toLowerCase() || deriveImportUsername(row.studentCode);
+    }
+
+    function passwordFor(row) {
+      return String(row.password || '') || defaultPassword.value;
+    }
+
+    function fullNameOf(row) {
+      return (String(row.firstName || '') + ' ' + String(row.lastName || '')).trim();
+    }
+
+    function issuesOf() {
+      const issues = [];
+      parsedRows.forEach((row, index) => {
+        if (!fullNameOf(row)) issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
+        else if (!usernameFor(row)) issues.push({ row: index + 1, message: 'نام کاربری ندارد؛ ستون نام کاربری را پر کنید یا کد دانش‌آموزی معتبر بگذارید.' });
+        else if (!passwordFor(row)) issues.push({ row: index + 1, message: 'رمز عبور ندارد؛ ستون رمز یا رمز پیش‌فرض را وارد کنید.' });
+        else if (passwordFor(row).length < PASSWORD_MIN) issues.push({ row: index + 1, message: 'رمز عبور باید حداقل ۶ نویسه باشد.' });
+      });
+      return issues;
+    }
+
+    function refreshPreview() {
+      resultHost.textContent = '';
+      if (!parsedRows.length) {
+        importBtn.disabled = true;
+        return;
+      }
+      const issues = issuesOf();
+      importBtn.disabled = false;
+      const sample = parsedRows.slice(0, 4).map((row) => h('li', { text: (row.studentCode || '—') + ' · ' + (fullNameOf(row) || '—') + ' · ' + (usernameFor(row) || 'بدون نام کاربری') }));
+      D.append(preview, [
+        D.notice(U.faNum(parsedRows.length) + ' ردیف خوانده شد' + (issues.length ? ' · ' + U.faNum(issues.length) + ' ردیف نیازمند اصلاح' : '') + '.', issues.length ? 'warn' : 'ok'),
+        h('ul', { class: 'small muted', style: { paddingRight: '18px' } }, sample)
+      ]);
+      if (issues.length) {
+        resultHost.appendChild(h('div', { class: 'small muted', text: issues.slice(0, 5).map((entry) => 'ردیف ' + U.faNum(entry.row) + ': ' + entry.message).join(' | ') }));
+      }
+    }
+
+    file.addEventListener('change', async () => {
+      preview.textContent = '';
+      resultHost.textContent = '';
+      parsedRows = [];
+      importBtn.disabled = true;
+      const chosen = file.files && file.files[0];
+      if (!chosen) return;
+      if (chosen.size > 2 * 1024 * 1024) {
+        preview.appendChild(D.notice('حجم فایل بیش از ۲ مگابایت است.', 'error'));
+        return;
+      }
+      try {
+        parsedRows = CM.Service.parseStudentsCsv(await D.readFileText(chosen));
+        if (!parsedRows.length) {
+          preview.appendChild(D.notice('هیچ ردیف معتبری در فایل پیدا نشد.', 'error'));
+          return;
+        }
+        refreshPreview();
+      } catch (error) {
+        preview.appendChild(D.notice('خواندن فایل ممکن نشد: ' + error.message, 'error'));
+      }
+    });
+    defaultPassword.addEventListener('input', refreshPreview);
+
+    importBtn.addEventListener('click', () => {
+      if (!parsedRows.length) return;
+      if (!defaultPassword.value && parsedRows.some((row) => !String(row.password || ''))) {
+        D.toast('برای ردیف‌های بدون رمز، رمز پیش‌فرض را وارد کنید.', 'error');
+        defaultPassword.focus();
+        return;
+      }
+      const students = parsedRows.map((row) => ({
+        fullName: fullNameOf(row),
+        code: String(row.studentCode || '').trim(),
+        username: usernameFor(row),
+        password: passwordFor(row),
+        classId: classSelect.value
+      }));
+      ctx().withBusy(importBtn, async () => {
+        resultHost.textContent = '';
+        try {
+          const result = await client().post(wsPath('/students/import'), { students: students });
+          const issues = Array.isArray(result.errors) ? result.errors : [];
+          resultHost.appendChild(D.notice(
+            U.faNum(result.created) + ' دانش‌آموز افزوده شد' + (issues.length ? ' · ' + U.faNum(issues.length) + ' ردیف افزوده نشد' : '') + '.',
+            result.created ? 'ok' : 'warn'
+          ));
+          if (issues.length) {
+            resultHost.appendChild(h('div', { class: 'small muted', text: issues.slice(0, 5).map((entry) => 'ردیف ' + U.faNum(entry.row) + ': ' + entry.message).join(' | ') }));
+          }
+          D.toast(result.created ? 'ورود فهرست دانش‌آموزان انجام شد.' : 'هیچ ردیفی افزوده نشد.', result.created ? 'success' : 'error');
+          if (result.created) refresh('students');
+        } catch (error) {
+          resultHost.appendChild(D.notice(error.message || 'ورود فهرست انجام نشد.', 'error'));
+        }
+      })();
+    });
+
+    const m = D.modal({
+      title: 'ورود فهرست دانش‌آموزان از CSV',
+      subtitle: 'هر ردیف یک حساب دانش‌آموز می‌سازد؛ ردیف‌های نامعتبر یا تکراری گزارش می‌شوند و بقیه افزوده می‌شوند.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() }), importBtn]
+    });
+    D.append(m.body, [
+      D.field('کلاس مقصد', classSelect),
+      D.field('فایل CSV', file),
+      D.field('رمز عبور پیش‌فرض', D.passwordToggle(defaultPassword), 'برای ردیف‌هایی که ستون رمز عبور ندارند؛ حداقل ۶ نویسه.'),
+      preview,
+      resultHost
+    ]);
+  }
+
   async function renderStudents(body) {
     const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
@@ -763,6 +902,7 @@
     ctx().setView(body, [
       ctx().pageHead('دانش‌آموزان', 'نام کاربری و رمز ورود هر دانش‌آموز را شما تعیین می‌کنید؛ رمز فقط هش‌شده روی سرور نگهداری می‌شود.', [
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
+        D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
       ]),
       h(
@@ -2152,6 +2292,32 @@
             })()
         })
       );
+      // A finalized sheet is locked on the server. The teacher can reopen it
+      // for editing, exactly like the offline workspace; a released result is
+      // withdrawn until the sheet is finalized and released again.
+      if (submission.gradingStatus === 'finalized') {
+        m.footer.appendChild(
+          D.button('بازگشایی برای ویرایش', {
+            variant: 'ghost',
+            onclick: () =>
+              ctx().withBusy(null, async () => {
+                const ok = await D.confirmDialog({
+                  title: 'بازگشایی پاسخ‌برگ',
+                  message: 'این پاسخ‌برگ برای ویرایش بازگشایی شود؟',
+                  detail: submission.released
+                    ? 'نتیجه منتشرشده موقتاً از دید دانش‌آموز برداشته می‌شود تا پس از ویرایش دوباره نهایی و منتشر شود.'
+                    : 'تا نهایی‌سازی دوباره، پاسخ‌برگ در وضعیت در انتظار تصحیح می‌ماند.',
+                  confirmText: 'بازگشایی کن'
+                });
+                if (!ok) return;
+                await client().post('/submissions/' + attemptId + '/reopen');
+                D.toast('پاسخ‌برگ برای ویرایش بازگشایی شد.', 'success');
+                m.close();
+                load();
+              })()
+          })
+        );
+      }
     }
 
     function questionAnalyticsCard(report) {
@@ -2257,8 +2423,16 @@
                 title: 'وضعیت',
                 render: (row) =>
                   D.badge(
-                    row.gradingStatus === 'finalized' ? 'نهایی' : row.pendingManual ? 'در انتظار تصحیح' : row.status === 'in_progress' ? 'در حال اجرا' : row.gradingStatus || row.status,
-                    row.gradingStatus === 'finalized' ? 'green' : row.pendingManual ? 'orange' : 'gray'
+                    row.gradingStatus === 'finalized'
+                      ? 'نهایی'
+                      : row.pendingManual
+                        ? 'در انتظار تصحیح'
+                        : row.gradingStatus === 'graded'
+                          ? 'تصحیح‌شده'
+                          : row.status === 'in_progress'
+                            ? 'در حال اجرا'
+                            : row.gradingStatus || row.status,
+                    row.gradingStatus === 'finalized' ? 'green' : row.pendingManual ? 'orange' : row.gradingStatus === 'graded' ? 'violet' : 'gray'
                   )
               },
               { title: 'نمره', render: (row) => (row.score == null ? '—' : U.faNum(row.score) + ' از ' + U.faNum(row.total)) },

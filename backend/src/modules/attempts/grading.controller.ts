@@ -39,6 +39,11 @@ export class GradingController {
     return this.service.release(teacherId(principal), attemptId);
   }
 
+  @Post('submissions/:attemptId/reopen')
+  reopen(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string) {
+    return this.service.reopen(teacherId(principal), attemptId);
+  }
+
   @Get('exams/:examId/report')
   report(@CurrentPrincipal() principal: Principal, @Param('examId') examId: string) {
     return this.service.report(teacherId(principal), examId);
