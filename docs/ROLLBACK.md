@@ -26,23 +26,29 @@ of running an older image on the new schema.
 
 ## 2. Database rollback (only with the preconditions below)
 
-Run migrations down in reverse order, one at a time, with the application stopped:
+**Image rollback and schema rollback are independent, and neither replaces the other.**
+Section 1 restores the application image and leaves the database schema untouched; this section
+changes the database schema and does not restore a previous release. Never run both in one
+step: a failure in the middle leaves no known-good state.
 
-```sh
-cd backend
-node -e "require('./dist/database/run-migrations.js')"   # not used for down; see below
-```
+**No down-migration command ships in Xdars 3.0.0.** The only migration command in this
+repository is the forward runner: `npm run migrate` executes
+`node dist/database/run-migrations.js`, which applies every pending migration **up**. It has no
+reverse mode, and invoking or requiring that module — directly or through `deploy/start.sh` — is
+always an up-migration. Never run it as part of a rollback: against a rolled-back schema it
+would re-apply the migrations you just removed.
 
-The shipped runner (`npm run migrate`) only applies migrations. A `down` is a manual,
-deliberate operation through TypeORM's CLI or a small script using `buildDataSource()`:
+A schema rollback is therefore an operator procedure, not a supported command:
 
-```js
-const { buildDataSource } = require('./dist/database/data-source');
-const ds = buildDataSource();
-await ds.initialize();
-await ds.undoLastMigration({ transaction: 'each' });   // 1300 first, then 1200
-await ds.destroy();
-```
+1. Take and verify the dump described under **Before any down**; it is the only recoverable
+   rollback.
+2. Stop the application. Do not start the 3.0.0 image against a schema that has been rolled
+   back.
+3. Reverse the migrations in order, one at a time, starting with 1300. This needs a reviewed
+   script written by the operator against TypeORM's own `DataSource.undoLastMigration()`: no
+   such script is shipped in this repository and none is covered by the test suite, so rehearse
+   it on a restored copy of the database before touching production.
+4. Apply the preconditions below (1300 first, then 1200) and verify with section 3.
 
 ### 1300 — EnrollmentDecision (safe)
 
