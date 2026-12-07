@@ -1,4 +1,4 @@
-# Xdars — v2.2.1
+# Xdars — v3.0.0
 
 **Xdars** (ایکس درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
 examination platform for teachers and students:
@@ -10,15 +10,20 @@ approval before anything reaches the question bank). Every date is entered and s
 Persian (Jalali) calendar — Persian month names, weekdays and digits — while timestamps stay
 ISO-8601 instants so historical data never shifts.
 
-Built with plain HTML, CSS and classic JavaScript modules. No React, no Next.js, no
-TypeScript, no bundler, no runtime dependency, no CDN, no backend and no paid service.
-It opens and works offline from a single HTML file.
+The **standalone build** is plain HTML, CSS and classic JavaScript modules: no React, no
+Next.js, no bundler, no runtime dependency, no CDN and no paid service. It opens and works
+offline from a single HTML file.
+
+The **server deployment** adds a NestJS API and PostgreSQL behind the same interface: real
+teacher and student accounts (national code + password), multi-teacher student memberships,
+a single super admin, and versioned workspace backups. It ships as one Docker image. See
+[`docs/PRODUCTION-DEPLOYMENT.md`](docs/PRODUCTION-DEPLOYMENT.md).
 
 ## Quick start
 
 ### Use the standalone file
 
-Open `dist/Xdars_v2.2.1.html` in a modern browser. Everything is
+Open `dist/Xdars_v3.0.0.html` in a modern browser. Everything is
 inlined; no server is required.
 
 ### Run the modular source locally
@@ -32,12 +37,15 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 ### Run the production server (Docker)
 
 ```sh
-docker build -t xdars:2.2.1 .
-docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.1
+docker build -t xdars:3.0.0 .
+docker run --rm -p 3000:3000 --env-file .env.production xdars:3.0.0
 ```
 
-Run the one-shot migration before the first start and see
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for Neon, environment variables and health checks.
+The image applies pending migrations before it starts serving. Set the two national-code keys
+first — a production instance refuses to boot without them. See
+[`docs/PRODUCTION-DEPLOYMENT.md`](docs/PRODUCTION-DEPLOYMENT.md) for the full runbook,
+[`docs/ENVIRONMENT-VARIABLES.md`](docs/ENVIRONMENT-VARIABLES.md) for every variable and
+[`docs/MIGRATION.md`](docs/MIGRATION.md) for the migration and rollback procedure.
 
 ### Build the standalone file
 

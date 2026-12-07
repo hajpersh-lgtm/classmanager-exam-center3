@@ -2,7 +2,8 @@
 
 > **Historical report.** This documents the verification run of version 1.1.0 on 2026-12-02.
 > It is not a report on the current code and must not be read as current verification.
-> Current state: `CHANGELOG.md` (2.2.1), `README.md` and `docs/KNOWN-LIMITATIONS.md`.
+> Current state: `CHANGELOG.md` (3.0.0), `docs/RELEASE-3.0.0.md`,
+> `docs/KNOWN-LIMITATIONS.md` and `README.md`.
 
 Date: 2026-12-02. Environment: Node 22 inside the `node:22-alpine` test container;
 Chromium preview against the sandbox compose service on port 3000.

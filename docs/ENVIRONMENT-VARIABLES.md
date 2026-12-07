@@ -1,0 +1,79 @@
+# Environment variables — Xdars 3.0.0
+
+Every deployment-specific value comes from the environment. Nothing secret is read from the
+repository, the browser bundle or the standalone HTML build. This page describes each variable
+as the code actually reads it (`backend/src/config.ts`), what happens when it is missing, and
+how to produce a safe value.
+
+Legend: **Required** — the API refuses to serve without it. **Production** — required only
+when `NODE_ENV=production`. **Optional** — the feature degrades in a stated way.
+
+## Core
+
+| Variable | Required | Format | Purpose / behaviour when missing |
+| --- | --- | --- | --- |
+| `NODE_ENV` | no (default `development`) | `production` \| `development` | Enables production behaviour: `Secure` session cookies and the startup key guard. Any other value keeps development behaviour. |
+| `DATABASE_URL` | **yes** | `postgres://user:pass@host:5432/db` (add `?sslmode=require` for a managed database) | The only database connection. Missing → the process exits with `DATABASE_URL is not configured`. |
+| `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | alternative to `DATABASE_URL` | — | Used to build a connection string when `DATABASE_URL` is absent, so a password can stay out of a URL. `PGHOST`, `PGUSER` and `PGDATABASE` are all needed. |
+| `PORT` | no (default `4000`) | integer | Port the API listens on. The production image forces `4000` internally (nginx proxies to it); do not set it to the public port. |
+| `APP_ORIGIN` | **yes in practice** | comma-separated origins, e.g. `https://Xdars.ir` | CORS and origin checks for browser requests. Wrong or missing → the browser's requests are refused; the API itself still starts. |
+| `ACCESS_TOKEN_MINUTES` | no (default `30`) | integer | Access-token lifetime. |
+| `REFRESH_TOKEN_DAYS` | no (default `30`) | integer | Refresh-token lifetime. |
+| `TRUST_PROXY` | no (default off) | `1` \| anything else | Set to `1` only behind a reverse proxy/load balancer that sets `X-Forwarded-For`. Otherwise rate limiting would key every request to the proxy's IP. |
+| `CMEC_REPO_ROOT` | no (default: process cwd) | absolute path | Where `src/core/*.js` (the shared grading engine) is read from. The image sets `/app`; only change it if the working directory changes. |
+| `GAME_CONTENT_TOKEN_CLEANUP_MINUTES` | no (default `15`) | integer, `0` disables | Interval of the expired game-content-token sweep. |
+
+## Student identity (required for sign-in)
+
+| Variable | Required | Format | Purpose / behaviour when missing |
+| --- | --- | --- | --- |
+| `NATIONAL_CODE_HMAC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | Keyed HMAC-SHA256 of the normalized national code. It is the lookup key, the uniqueness key and the rate-limit bucket key. Missing in production → the API refuses to start. Missing outside production → the first national-code call fails with `NATIONAL_CODE_HMAC_KEY is not configured`. |
+| `NATIONAL_CODE_ENC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | AES-256-GCM key (derived to 32 bytes with SHA-256) for the displayable ciphertext of the national code. Missing → same behaviour as above. |
+| `STUDENT_LEGACY_LOGIN` | no (default `1`) | `1` \| `0` | `1` keeps the previous username+password and workspace-code+PIN student sign-in during migration. `0` retires both; national-code sign-in is always enabled either way. |
+| `SUPER_ADMIN_BOOTSTRAP_SECRET` | no | high-entropy secret | Enables the one-time super-admin bootstrap route (`X-Super-Admin-Bootstrap-Secret` header). Empty → the route answers 403 and no super admin can be created this way. Remove/rotate it once the first super admin exists. |
+
+### Generating the national-code keys
+
+```sh
+openssl rand -base64 48    # 64 characters, well above the 32-character minimum
+```
+
+Generate one value per key, per environment. **Preview and production must use different
+keys**; a key must never be shared between environments or committed anywhere.
+
+### Rotating a national-code key
+
+- **`NATIONAL_CODE_HMAC_KEY` cannot be rotated in place.** It is the only way an existing
+  account is found by its national code: after a rotation every student's HMAC no longer
+  matches and nobody can sign in by national code until the column is recomputed. Rotate it
+  only together with a one-off re-keying procedure (read each row's ciphertext with the old
+  `ENC` key, recompute the HMAC with the new key).
+- **`NATIONAL_CODE_ENC_KEY`** can be replaced only if every `students.national_code_enc` row is
+  decrypted with the old key and re-encrypted with the new one. Without that step the
+  ciphertext is unreadable; the masked last four digits keep rendering, so the breakage is
+  silent until an authorized display is requested.
+
+Both procedures are operator work, not a restart: there is no built-in re-key tool in 3.0.0
+(see `docs/KNOWN-LIMITATIONS.md`).
+
+## AI gateway (optional)
+
+| Variable | Default | Behaviour when empty |
+| --- | --- | --- |
+| `AI_PROVIDER` | empty | Empty disables AI: requests answer `AI_NOT_CONFIGURED`. The implemented adapter is `gemini`. |
+| `AI_MODEL` | empty | Required by the adapter when `AI_PROVIDER` is set. |
+| `AI_API_KEY` | empty | Provider credential, server-side only. |
+| `AI_TIMEOUT_MS` | `20000` | Request timeout. |
+| `AI_PROVIDER_SETTINGS` | `{}` | JSON object of adapter settings. |
+| `AI_DAILY_REQUEST_LIMIT` | `50` | Default daily per-teacher quota; per-teacher overrides live in the database. |
+
+Read `docs/AI-GATEWAY.md` before enabling a provider: the Gemini API is not available in Iran
+and its terms restrict apps directed at minors.
+
+## Where the values live
+
+- **Production:** the hosting platform's secret store / environment, injected into the
+  container. Never in the image, the repository or a committed `.env`.
+- **Base44 preview:** the platform secret store, delivered to the container as
+  `/run/base44/app.env` and wired into the API service as its last `env_file` entry.
+- `.env.production.example` lists every name with placeholders only; it contains no real value.

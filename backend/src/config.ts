@@ -28,7 +28,11 @@ function resolveTokenCleanupMinutes(): number {
 
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
-  isProd: process.env.NODE_ENV === 'production',
+  // Read on access so a test can exercise the production guard without a
+  // separate process, and so the value always matches the running process.
+  get isProd(): boolean {
+    return process.env.NODE_ENV === 'production';
+  },
   port: Number(process.env.PORT || 4000),
   // Resolved on read: the integration tests point DATABASE_URL at their own
   // database after this module is loaded, so the value must not be frozen here.
@@ -66,8 +70,36 @@ export const config = {
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes()
 };
 
+/**
+ * Shortest accepted national-code key. Both keys are high-entropy secrets from
+ * the deployment's secret store, never values chosen by hand.
+ */
+export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
+
+/**
+ * Refuses to start a production instance that cannot serve student sign-in.
+ *
+ * Without the two national-code keys the API used to boot normally and then
+ * answer every national-code sign-in with a 500, so the failure surfaced to
+ * students instead of the operator. Outside production the keys stay optional:
+ * the local suite and a fresh checkout still run, and the first national-code
+ * call reports the missing key.
+ */
 export function assertConfig() {
   if (!config.databaseUrl) {
     throw new Error('DATABASE_URL is not configured. See backend/.env.example.');
+  }
+  if (!config.isProd) return;
+  const keys: Array<[string, string]> = [
+    ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],
+    ['NATIONAL_CODE_ENC_KEY', config.nationalCodeEncKey]
+  ];
+  for (const [name, value] of keys) {
+    if (value.trim().length < MIN_NATIONAL_CODE_KEY_LENGTH) {
+      throw new Error(
+        `${name} must be set to at least ${MIN_NATIONAL_CODE_KEY_LENGTH} characters in production. ` +
+          'See docs/ENVIRONMENT-VARIABLES.md.'
+      );
+    }
   }
 }

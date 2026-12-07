@@ -1,6 +1,6 @@
 # HTML5 game packages
 
-Xdars 2.2.1 lets a teacher upload a finished HTML5 game (a ZIP bundle or a
+Xdars 3.0.0 lets a teacher upload a finished HTML5 game (a ZIP bundle or a
 single `.html` file), validate it, publish it as a game, assign it to classes or
 students, and collect results. This document describes the package format, the
 validation rules, the storage model, the sandbox, and the bridge a game uses to
