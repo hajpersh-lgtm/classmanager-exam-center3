@@ -16,6 +16,8 @@ import {
   resetAuthLimits,
   TestContext
 } from './helpers';
+import { studentLoginRateLimitKey } from '../modules/auth/auth.controller';
+import { nationalCodeHmac } from '../modules/auth/national-code';
 import { AiQuotaService } from '../modules/ai/ai-quota.service';
 import { AiUsageService } from '../modules/ai/ai-usage.service';
 import { AiProviderRegistry } from '../modules/ai/providers/registry';
@@ -3261,6 +3263,81 @@ test('Xdars API — integration', async (t) => {
     const invalid = await api(ctx, 'POST', '/auth/student/login', { nationalCode: '1111111111', password: 'Student123' });
     assert.equal(invalid.status, 401);
     assert.equal(invalid.body.error.message, wrong.body.error.message, 'an invalid code answers exactly like a wrong password');
+  });
+
+  // -------------------------------------------- student sign-in rate limiting
+
+  /** A failed sign-in: the limiter counts the attempt before the code is checked. */
+  const studentAttempt = (nationalCode: string) =>
+    api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'wrong-password' });
+  const limiterRows = async () => ctx.dataSource.query('SELECT key, count AS hits FROM auth_rate_limits');
+
+  await t.test('the sign-in limiter never stores a raw national code', async () => {
+    await resetAuthLimits(ctx);
+    const code = state.ncStudent.nationalCode;
+    assert.equal((await studentAttempt(code)).status, 401);
+
+    const rows = await limiterRows();
+    assert.equal(rows.length, 1);
+    assert.equal(String(rows[0].key).includes(code), false, 'the raw code is not part of the key');
+    assert.equal(JSON.stringify(rows).includes(code), false, 'no limiter record carries the raw code');
+    assert.ok(String(rows[0].key).endsWith(`:nc:${nationalCodeHmac(code)}`), 'the bucket is keyed by the HMAC');
+  });
+
+  await t.test('Persian, Arabic and ASCII digits share one limiter bucket', async () => {
+    await resetAuthLimits(ctx);
+    for (const form of ['0012345679', '۰۰۱۲۳۴۵۶۷۹', '٠٠١٢٣٤٥٦٧٩']) {
+      assert.equal((await studentAttempt(form)).status, 401);
+    }
+    const rows = await limiterRows();
+    assert.equal(rows.length, 1, 'all three written forms land in the same bucket');
+    assert.equal(Number(rows[0].hits), 3);
+  });
+
+  await t.test('spaces and separators share the same limiter bucket', async () => {
+    await resetAuthLimits(ctx);
+    for (const form of ['0012345679', ' 001 234 5679 ', '001-234-5679', '۰۰۱-۲۳۴-۵۶۷۹']) {
+      assert.equal((await studentAttempt(form)).status, 401);
+    }
+    const rows = await limiterRows();
+    assert.equal(rows.length, 1, 'separators do not create extra buckets');
+    assert.equal(Number(rows[0].hits), 4);
+  });
+
+  await t.test('different client IPs keep independent limiter buckets', async () => {
+    const code = state.ncStudent.nationalCode;
+    const first = studentLoginRateLimitKey('203.0.113.7', { nationalCode: code });
+    const second = studentLoginRateLimitKey('203.0.113.8', { nationalCode: '۰۰۱-۲۳۴-۵۶۷۹' });
+    assert.notEqual(first, second, 'one IP cannot spend another IP budget');
+    assert.ok(first.startsWith('student:203.0.113.7:'));
+    assert.ok(second.startsWith('student:203.0.113.8:'));
+    const identity = `:nc:${nationalCodeHmac(code)}`;
+    assert.ok(first.endsWith(identity) && second.endsWith(identity), 'the identity part is the same HMAC');
+    assert.equal(first.includes(code), false);
+  });
+
+  await t.test('changing the written form cannot extend the failed-attempt limit', async () => {
+    await resetAuthLimits(ctx);
+    const forms = [
+      '0012345679',
+      '۰۰۱۲۳۴۵۶۷۹',
+      '٠٠١٢٣٤٥٦٧٩',
+      ' 001 234 5679 ',
+      '001-234-5679',
+      '۰۰۱-۲۳۴-۵۶۷۹',
+      '001 234 5679',
+      '٠٠١ ٢٣٤ ٥٦٧٩',
+      '0012345679',
+      '۰۰۱۲۳۴۵۶۷۹'
+    ];
+    for (const form of forms) {
+      assert.equal((await studentAttempt(form)).status, 401, `attempt with "${form}" is counted`);
+    }
+    assert.equal((await studentAttempt('001-234-5679')).status, 429, 'the eleventh attempt is blocked');
+    const rows = await limiterRows();
+    assert.equal(rows.length, 1);
+    assert.equal(Number(rows[0].hits), 11);
+    await resetAuthLimits(ctx);
   });
 
   await t.test('a national code belongs to exactly one student across the platform', async () => {

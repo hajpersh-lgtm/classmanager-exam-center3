@@ -8,6 +8,7 @@ import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
 import { createAuthLimiter, DbRateLimiter } from './rate-limit';
+import { nationalCodeHmac } from './national-code';
 import { randomToken } from './password';
 
 class RegisterTeacherDto {
@@ -52,6 +53,21 @@ function meta(req: any) {
   return { ip: req.ip || req.socket?.remoteAddress || '', userAgent: req.headers['user-agent'] || '' };
 }
 
+/**
+ * The student sign-in limiter key. A national code is keyed by its HMAC (never
+ * the raw value), so Persian/Arabic digits, spaces and separators that
+ * normalize to the same code land in one bucket and cannot multiply attempts.
+ */
+export function studentLoginRateLimitKey(ip: string, dto: StudentLoginDto): string {
+  const identity =
+    dto.nationalCode != null
+      ? `nc:${nationalCodeHmac(dto.nationalCode)}`
+      : dto.username != null
+        ? String(dto.username).trim().toLowerCase()
+        : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+  return `student:${ip}:${identity}`;
+}
+
 @Controller('auth')
 export class AuthController {
   private readonly limiter: DbRateLimiter;
@@ -81,13 +97,7 @@ export class AuthController {
 
   @Post('student/login')
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const identity =
-      dto.nationalCode != null
-        ? `nc:${String(dto.nationalCode).trim()}`
-        : dto.username != null
-          ? String(dto.username).trim().toLowerCase()
-          : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
-    const key = `student:${meta(req).ip}:${identity}`;
+    const key = studentLoginRateLimitKey(meta(req).ip, dto);
     await this.limiter.hit(key);
     const result = await this.auth.loginStudent(dto, meta(req));
     await this.limiter.reset(key);
