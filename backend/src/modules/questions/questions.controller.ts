@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Question, QuestionReport } from '../../database/entities';
+import { Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -27,6 +27,8 @@ export class QuestionsController {
     private readonly taxonomy: TaxonomyService,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
+    @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
+    @InjectRepository(User) private readonly users: Repository<User>,
     private readonly admin: PlatformAdminService
   ) {}
 
@@ -78,7 +80,8 @@ export class QuestionsController {
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const actor = userId(principal);
-    await this.access.requireManager(actor, row.workspaceId);
+    const admin = await this.admin.superAdminOrNull(actor);
+    if (!admin) await this.access.requireManager(actor, row.workspaceId);
     const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), actor);
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
@@ -96,7 +99,13 @@ export class QuestionsController {
         updatedAt: new Date()
       }
     );
-    await this.audit.record({ workspaceId: row.workspaceId, actorUserId: actor, action: 'question.updated', entity: 'question', entityId: id });
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: actor,
+      action: admin ? 'question.updated_by_admin' : 'question.updated',
+      entity: 'question',
+      entityId: id
+    });
     return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
   }
 
@@ -106,7 +115,8 @@ export class QuestionsController {
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const actor = userId(principal);
-    await this.access.requireManager(actor, row.workspaceId);
+    const admin = await this.admin.superAdminOrNull(actor);
+    if (!admin) await this.access.requireManager(actor, row.workspaceId);
     const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
     delete payload.clientId;
     Object.assign(payload, shared.taxonomy.classification(payload));
@@ -138,14 +148,21 @@ export class QuestionsController {
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const actor = userId(principal);
-    await this.access.requireManager(actor, row.workspaceId);
+    const admin = await this.admin.superAdminOrNull(actor);
+    if (!admin) await this.access.requireManager(actor, row.workspaceId);
     // Archiving also withdraws the question from the shared bank. Published
     // exam snapshots are independent rows, so they are never affected.
     await this.questions.update(
       { id },
       { status: 'archived', visibility: 'private', publishStatus: 'private', sharedAt: null, updatedAt: new Date() }
     );
-    await this.audit.record({ workspaceId: row.workspaceId, actorUserId: actor, action: 'question.archived', entity: 'question', entityId: id });
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: actor,
+      action: admin ? 'question.archived_by_admin' : 'question.archived',
+      entity: 'question',
+      entityId: id
+    });
     return { ok: true };
   }
 
@@ -372,7 +389,10 @@ export class QuestionsController {
   async detail(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const row = await this.questions.findOne({ where: { id } });
     if (!row || row.status !== 'active') throw errors.notFound('سؤال پیدا نشد.');
-    await this.access.requireMember(userId(principal), row.workspaceId);
+    const actor = userId(principal);
+    if (!(await this.admin.superAdminOrNull(actor))) {
+      await this.access.requireMember(actor, row.workspaceId);
+    }
     return this.view(row, true);
   }
 
@@ -409,6 +429,172 @@ export class QuestionsController {
       entityId: id
     });
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
+  }
+
+  // ------------------------------------------------- super-admin question bank
+
+  /** Every teacher's questions, with the owning workspace and teacher. */
+  @Get('admin/questions')
+  async adminList(@CurrentPrincipal() principal: Principal, @Query() query: Record<string, string>) {
+    await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const qb = this.questions.createQueryBuilder('q');
+    const status = String(query?.status || 'active');
+    if (status !== 'all') qb.andWhere('q.status = :status', { status });
+    const workspaceId = String(query?.workspaceId || '').trim();
+    if (workspaceId) qb.andWhere('q.workspace_id = :workspaceId', { workspaceId });
+    const visibility = String(query?.visibility || '').trim();
+    if (['private', 'shared'].includes(visibility)) qb.andWhere('q.visibility = :visibility', { visibility });
+    const text = shared.taxonomy.normalizeTopic(query?.q || '');
+    if (text) qb.andWhere('q.search_text LIKE :search', { search: `%${text}%` });
+    qb.orderBy('q.updated_at', 'DESC').take(200);
+    const rows = await qb.getMany();
+    const owners = await this.ownerInfo(rows.map((row) => row.workspaceId));
+    return rows.map((row) => ({ ...this.view(row, false), owner: owners.get(row.workspaceId) || null }));
+  }
+
+  @Get('admin/questions/:id')
+  async adminDetail(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    const owners = await this.ownerInfo([row.workspaceId]);
+    return { ...this.view(row, true), owner: owners.get(row.workspaceId) || null };
+  }
+
+  /** Edit any teacher's question. Published exam snapshots stay untouched. */
+  @Patch('admin/questions/:id')
+  async adminUpdate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), admin.id);
+    await this.questions.update(
+      { id },
+      { payload, searchText, type: payload.type, bankVersion: (row.bankVersion || 1) + 1, updatedAt: new Date() }
+    );
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: admin.id,
+      action: 'question.updated_by_admin',
+      entity: 'question',
+      entityId: id
+    });
+    return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
+  }
+
+  /** Archive any teacher's question (soft delete; snapshots are independent). */
+  @Delete('admin/questions/:id')
+  async adminArchive(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    await this.questions.update(
+      { id },
+      { status: 'archived', visibility: 'private', publishStatus: 'private', sharedAt: null, updatedAt: new Date() }
+    );
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: admin.id,
+      action: 'question.archived_by_admin',
+      entity: 'question',
+      entityId: id
+    });
+    return { ok: true };
+  }
+
+  @Post('admin/questions/:id/share')
+  async adminShare(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
+    const normalized = shared.schema.normalizeQuestionDraft(row.payload);
+    const problems = shared.schema.validateQuestionDraft(normalized);
+    if (problems.length) throw errors.validation(problems[0], problems);
+    await this.questions.update(
+      { id },
+      {
+        visibility: 'shared',
+        publishStatus: 'published',
+        sharedAt: new Date(),
+        sharedBy: admin.id,
+        moderationNote: '',
+        updatedAt: new Date()
+      }
+    );
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: admin.id,
+      action: 'question.published_by_admin',
+      entity: 'question',
+      entityId: id
+    });
+    return this.view(await this.questions.findOneOrFail({ where: { id } }));
+  }
+
+  @Post('admin/questions/:id/unshare')
+  async adminUnshare(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    await this.questions.update(
+      { id },
+      { visibility: 'private', publishStatus: 'private', sharedAt: null, sharedBy: null, updatedAt: new Date() }
+    );
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: admin.id,
+      action: 'question.unpublished_by_admin',
+      entity: 'question',
+      entityId: id
+    });
+    return this.view(await this.questions.findOneOrFail({ where: { id } }));
+  }
+
+  /** Move a question to another teacher's bank; always audited. */
+  @Post('admin/questions/:id/owner')
+  async adminChangeOwner(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+    const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    const workspaceId = String(body?.workspaceId || '').trim();
+    if (!workspaceId) throw errors.validation('فضای کاری مقصد را انتخاب کنید.');
+    const workspace = await this.workspaces.findOne({ where: { id: workspaceId } });
+    if (!workspace) throw errors.notFound('فضای کاری مقصد پیدا نشد.');
+    const previous = row.workspaceId;
+    await this.questions.update({ id }, { workspaceId, updatedAt: new Date() });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: admin.id,
+      action: 'question.owner_changed_by_admin',
+      entity: 'question',
+      entityId: id,
+      metadata: { from: previous, to: workspaceId }
+    });
+    const owners = await this.ownerInfo([workspaceId]);
+    return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), owner: owners.get(workspaceId) || null };
+  }
+
+  /** Workspace/teacher identity for a set of question owners. */
+  private async ownerInfo(workspaceIds: string[]) {
+    const ids = Array.from(new Set(workspaceIds.filter(Boolean)));
+    if (!ids.length) return new Map<string, any>();
+    const workspaces = await this.workspaces.findByIds(ids);
+    const ownerIds = workspaces.map((row) => row.ownerUserId).filter((id): id is string => !!id);
+    const users = ownerIds.length ? await this.users.findByIds(ownerIds) : [];
+    const userById = new Map(users.map((row) => [row.id, row]));
+    return new Map(
+      workspaces.map((workspace) => [
+        workspace.id,
+        {
+          workspaceId: workspace.id,
+          workspaceName: workspace.name,
+          workspaceStatus: workspace.status,
+          teacherEmail: workspace.ownerUserId ? userById.get(workspace.ownerUserId)?.email || '' : '',
+          teacherName: workspace.ownerUserId ? userById.get(workspace.ownerUserId)?.name || '' : ''
+        }
+      ])
+    );
   }
 
   // ------------------------------------------------------------------ helpers

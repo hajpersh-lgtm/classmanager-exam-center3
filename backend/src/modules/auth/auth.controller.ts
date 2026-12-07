@@ -1,12 +1,13 @@
 import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
+import { DataSource } from 'typeorm';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
-import { loginLimiter } from './rate-limit';
+import { createAuthLimiter, DbRateLimiter } from './rate-limit';
 import { randomToken } from './password';
 
 class RegisterTeacherDto {
@@ -22,13 +23,20 @@ class TeacherLoginDto {
 }
 
 class StudentLoginDto {
-  /** Current contract: the teacher-chosen username and password. */
-  @IsOptional() @IsString() username?: string;
+  /** Final contract: the global national code and the account password. */
+  @IsOptional() @IsString() nationalCode?: string;
   @IsOptional() @IsString() password?: string;
+  /** Transitional contract (STUDENT_LEGACY_LOGIN): teacher-chosen username. */
+  @IsOptional() @IsString() username?: string;
   /** Legacy contract (accounts created before usernames existed). */
   @IsOptional() @IsString() workspace?: string;
   @IsOptional() @IsString() code?: string;
   @IsOptional() @IsString() pin?: string;
+}
+
+class StudentNationalCodeDto {
+  @IsString() nationalCode: string;
+  @IsString() password: string;
 }
 
 class RefreshDto {
@@ -46,11 +54,18 @@ function meta(req: any) {
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  private readonly limiter: DbRateLimiter;
+
+  constructor(
+    private readonly auth: AuthService,
+    dataSource: DataSource
+  ) {
+    this.limiter = createAuthLimiter(dataSource);
+  }
 
   @Post('teacher/register')
   async register(@Body() dto: RegisterTeacherDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    loginLimiter.hit(`register:${meta(req).ip}`);
+    await this.limiter.hit(`register:${meta(req).ip}`);
     const result = await this.auth.registerTeacher(dto, meta(req));
     return this.finish(res, result);
   }
@@ -58,20 +73,33 @@ export class AuthController {
   @Post('teacher/login')
   async teacherLogin(@Body() dto: TeacherLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
     const key = `teacher:${meta(req).ip}:${String(dto.email || '').toLowerCase()}`;
-    loginLimiter.hit(key);
+    await this.limiter.hit(key);
     const result = await this.auth.loginTeacher(dto, meta(req));
-    loginLimiter.reset(key);
+    await this.limiter.reset(key);
     return this.finish(res, result);
   }
 
   @Post('student/login')
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const identity = dto.username != null ? String(dto.username).trim().toLowerCase() : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+    const identity =
+      dto.nationalCode != null
+        ? `nc:${String(dto.nationalCode).trim()}`
+        : dto.username != null
+          ? String(dto.username).trim().toLowerCase()
+          : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
     const key = `student:${meta(req).ip}:${identity}`;
-    loginLimiter.hit(key);
+    await this.limiter.hit(key);
     const result = await this.auth.loginStudent(dto, meta(req));
-    loginLimiter.reset(key);
+    await this.limiter.reset(key);
     return this.finish(res, result);
+  }
+
+  /** A signed-in legacy student attaches their national code to the identity. */
+  @UseGuards(SessionGuard)
+  @Post('student/national-code')
+  async setNationalCode(@CurrentPrincipal() principal: Principal, @Body() dto: StudentNationalCodeDto, @Req() req: any) {
+    if (principal.kind !== 'student') throw errors.forbidden('این عملیات فقط برای حساب دانش‌آموزی است.');
+    return this.auth.setStudentNationalCode(principal.studentId, dto.nationalCode, dto.password, meta(req));
   }
 
   @Post('refresh')
@@ -116,6 +144,8 @@ export class AuthController {
   }
 
   private finish(res: Response, result: any) {
+    // A pending teacher registration has no session: never set empty cookies.
+    if (!result || !result.accessToken) return result;
     const secure = config.isProd;
     res.cookie('cmec_at', result.accessToken, {
       httpOnly: true,
@@ -144,6 +174,7 @@ export class AuthController {
       expiresAt: result.expiresAt,
       ...(result.user ? { user: result.user } : {}),
       ...(result.student ? { student: result.student } : {}),
+      ...(result.enrollments ? { enrollments: result.enrollments } : {}),
       ...(result.workspace !== undefined ? { workspace: result.workspace } : {})
     };
   }

@@ -11,6 +11,7 @@ import {
   RefreshSession,
   Student,
   StudentCredential,
+  StudentEnrollment,
   User,
   Workspace,
   WorkspaceMembership
@@ -27,6 +28,7 @@ import { WorkspacesController } from './workspaces.controller';
       ClassRoom,
       Student,
       StudentCredential,
+      StudentEnrollment,
       RefreshSession,
       Question,
       Exam,

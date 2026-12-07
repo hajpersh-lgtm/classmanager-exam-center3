@@ -13,6 +13,7 @@ import {
   RefreshSession,
   Student,
   StudentCredential,
+  StudentEnrollment,
   User,
   Workspace,
   WorkspaceMembership
@@ -24,6 +25,13 @@ import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from './access.service';
 import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
+import {
+  assertNationalCode,
+  encryptNationalCode,
+  lastFour,
+  maskNationalCode,
+  nationalCodeHmac
+} from '../auth/national-code';
 import { shared } from '../../shared/engine';
 import { randomUUID } from 'node:crypto';
 
@@ -72,7 +80,9 @@ class StudentDto {
   @IsString() @Length(1, 160) fullName: string;
   @IsOptional() @IsString() code?: string;
   @IsOptional() @IsUUID() classId?: string | null;
-  /** Teacher-chosen sign-in name; required when the account is created. */
+  /** The global sign-in identity; when present, no username is needed. */
+  @IsOptional() @IsString() nationalCode?: string;
+  /** Legacy teacher-chosen sign-in name; required only without a national code. */
   @IsOptional() @IsString() username?: string;
   /** Teacher-chosen initial password; required when the account is created. */
   @IsOptional() @IsString() password?: string;
@@ -101,6 +111,7 @@ export class WorkspacesController {
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
+    @InjectRepository(StudentEnrollment) private readonly enrollments: Repository<StudentEnrollment>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
@@ -177,7 +188,7 @@ export class WorkspacesController {
     await this.access.requireMember(userId, id);
     const [classes, students, questions, exams, assignments, attempts] = await Promise.all([
       this.classes.count({ where: { workspaceId: id } }),
-      this.students.count({ where: { workspaceId: id } }),
+      this.enrollments.count({ where: { workspaceId: id, status: 'active' } }),
       this.questions.count({ where: { workspaceId: id } }),
       this.exams.count({ where: { workspaceId: id } }),
       this.assignments.count({ where: { workspaceId: id } }),
@@ -197,7 +208,7 @@ export class WorkspacesController {
     await this.access.requireMember(userId, id);
     const [classes, students, questions, exams, assignments, attempts, publishedExams, pendingGrading] = await Promise.all([
       this.classes.count({ where: { workspaceId: id } }),
-      this.students.count({ where: { workspaceId: id } }),
+      this.enrollments.count({ where: { workspaceId: id, status: 'active' } }),
       this.questions.count({ where: { workspaceId: id } }),
       this.exams.count({ where: { workspaceId: id } }),
       this.assignments.count({ where: { workspaceId: id } }),
@@ -358,10 +369,19 @@ export class WorkspacesController {
   @Get('workspaces/:id/students')
   async listStudents(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query('classId') classId?: string) {
     await this.access.requireMember(teacherOnly(principal), id);
-    const where: any = { workspaceId: id };
+    const where: any = { workspaceId: id, status: 'active' };
     if (classId) where.classId = classId;
-    const rows = await this.students.find({ where, order: { fullName: 'ASC' } });
-    return rows.map((row) => this.publicStudent(row));
+    const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
+    if (!enrollments.length) return [];
+    const students = await this.students.findByIds(Array.from(new Set(enrollments.map((row) => row.studentId))));
+    const byId = new Map(students.map((row) => [row.id, row]));
+    return enrollments
+      .map((enrollment) => {
+        const student = byId.get(enrollment.studentId);
+        return student ? this.publicStudent(student, enrollment) : null;
+      })
+      .filter(Boolean)
+      .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
   }
 
   @Post('workspaces/:id/students')
@@ -370,15 +390,31 @@ export class WorkspacesController {
     await this.access.requireManager(userId, id);
     if (dto.classId) await this.assertClass(id, dto.classId);
 
-    // The teacher decides both credentials. The server never invents them and
-    // never returns a password, so what was typed here is what signs in later.
-    const username = assertUsername(dto.username);
+    // A national code makes the account global; otherwise the legacy
+    // teacher-chosen username identifies it. The password is always required
+    // and is never returned.
+    const nationalCode = dto.nationalCode ? assertNationalCode(dto.nationalCode) : '';
     const password = assertPassword(dto.password);
-    await this.assertUsernameFree(username);
+    let username: string | null = null;
+    if (!nationalCode) {
+      username = assertUsername(dto.username);
+      await this.assertUsernameFree(username);
+    } else if (dto.username) {
+      username = assertUsername(dto.username);
+      await this.assertUsernameFree(username);
+    }
+
+    const hmac = nationalCode ? nationalCodeHmac(nationalCode) : null;
+    if (hmac) {
+      const existing = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
+      // Never auto-attach an existing person to a teacher who merely typed
+      // their national code; that requires the student's own invite flow.
+      if (existing) throw errors.conflict('ثبت این دانش‌آموز ممکن نیست.');
+    }
 
     const code = (dto.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
-    const existing = await this.students.findOne({ where: { workspaceId: id, code } });
-    if (existing) throw errors.conflict('این کد دانش‌آموزی قبلاً در این فضای کاری ثبت شده است.');
+    const existingCode = await this.enrollments.findOne({ where: { workspaceId: id, localCode: code } });
+    if (existingCode) throw errors.conflict('این کد دانش‌آموزی قبلاً در این فضای کاری ثبت شده است.');
 
     const student = await this.dataSource.transaction(async (tx) => {
       const saved = await tx.save(Student, {
@@ -387,13 +423,24 @@ export class WorkspacesController {
         code,
         username,
         fullName: dto.fullName.trim(),
-        status: 'active'
+        status: 'active',
+        nationalCodeHmac: hmac,
+        nationalCodeEnc: nationalCode ? encryptNationalCode(nationalCode) : null,
+        nationalCodeLast4: nationalCode ? lastFour(nationalCode) : null
       });
       await tx.save(StudentCredential, {
         studentId: saved.id,
         passwordHash: hashSecret(password),
         passwordSalt: 'scrypt',
         mustChange: false
+      });
+      await tx.save(StudentEnrollment, {
+        studentId: saved.id,
+        workspaceId: id,
+        classId: dto.classId || null,
+        localCode: code,
+        status: 'active',
+        approvedAt: new Date()
       });
       return saved;
     });
@@ -403,10 +450,10 @@ export class WorkspacesController {
 
   @Patch('students/:studentId')
   async updateStudent(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string, @Body() dto: StudentDto) {
-    const row = await this.students.findOne({ where: { id: studentId } });
-    if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
-    await this.access.requireManager(teacherOnly(principal), row.workspaceId);
-    if (dto.classId) await this.assertClass(row.workspaceId, dto.classId);
+    const userId = teacherOnly(principal);
+    const { student: row, enrollment } = await this.studentMembership(userId, studentId);
+    const workspaceId = enrollment ? enrollment.workspaceId : row.workspaceId!;
+    if (dto.classId) await this.assertClass(workspaceId, dto.classId);
 
     const patch: any = {
       fullName: dto.fullName.trim(),
@@ -420,30 +467,48 @@ export class WorkspacesController {
     }
     if (dto.status !== undefined) {
       if (!['active', 'inactive'].includes(dto.status)) throw errors.validation('وضعیت حساب معتبر نیست.');
-      patch.status = dto.status;
+      if (dto.status === 'inactive') {
+        await this.deactivateMembership(row, enrollment);
+        return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), enrollment || undefined);
+      }
+      patch.status = 'active';
+      if (enrollment) {
+        await this.enrollments.update({ id: enrollment.id }, { status: 'active', updatedAt: new Date() });
+      }
     }
     await this.students.update({ id: studentId }, patch);
-    // Deactivation must also end the sessions that are already open.
-    if (patch.status === 'inactive') await this.revokeStudentSessions(studentId);
-    return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }));
+    if (enrollment && dto.classId !== undefined) {
+      await this.enrollments.update(
+        { id: enrollment.id },
+        { classId: dto.classId || null, updatedAt: new Date() }
+      );
+    }
+    return this.publicStudent(
+      await this.students.findOneOrFail({ where: { id: studentId } }),
+      enrollment ? await this.enrollments.findOne({ where: { id: enrollment.id } }) || undefined : undefined
+    );
   }
 
   @Delete('students/:studentId')
   async deleteStudent(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string) {
-    const row = await this.students.findOne({ where: { id: studentId } });
-    if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
-    await this.access.requireManager(teacherOnly(principal), row.workspaceId);
-    await this.students.update({ id: studentId }, { status: 'inactive', updatedAt: new Date() });
-    await this.revokeStudentSessions(studentId);
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentMembership(userId, studentId);
+    // Removing a membership never deletes the global identity or its history.
+    await this.deactivateMembership(student, enrollment);
+    await this.audit.record({
+      workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId || undefined,
+      actorUserId: userId,
+      action: 'student.membership.removed',
+      entity: 'student',
+      entityId: studentId
+    });
     return { ok: true };
   }
 
   @Post('students/:studentId/credentials/reset')
   async resetCredential(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string, @Body() body: any) {
-    const row = await this.students.findOne({ where: { id: studentId } });
-    if (!row) throw errors.notFound('دانش‌آموز پیدا نشد.');
     const userId = teacherOnly(principal);
-    await this.access.requireManager(userId, row.workspaceId);
+    const { student: row, enrollment } = await this.studentMembership(userId, studentId);
     const password = assertPassword(body?.password);
     await this.credentials.save({
       studentId,
@@ -455,7 +520,7 @@ export class WorkspacesController {
     // A new password invalidates every session that was opened with the old one.
     await this.revokeStudentSessions(studentId);
     await this.audit.record({
-      workspaceId: row.workspaceId,
+      workspaceId: enrollment ? enrollment.workspaceId : row.workspaceId || undefined,
       actorUserId: userId,
       action: 'student.credential.reset',
       entity: 'student',
@@ -480,16 +545,28 @@ export class WorkspacesController {
         issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
         continue;
       }
-      let username: string;
+      let username: string | null = null;
       let password: string;
+      let nationalCode = '';
+      let hmac: string | null = null;
       try {
-        username = assertUsername(row.username);
         password = assertPassword(row.password);
+        if (row.nationalCode) {
+          nationalCode = assertNationalCode(row.nationalCode);
+          hmac = nationalCodeHmac(nationalCode);
+          if (await this.students.findOne({ where: { nationalCodeHmac: hmac } })) {
+            issues.push({ row: index + 1, message: 'ثبت این کد ملی ممکن نیست.' });
+            continue;
+          }
+          if (row.username) username = assertUsername(row.username);
+        } else {
+          username = assertUsername(row.username);
+        }
       } catch (err: any) {
-        issues.push({ row: index + 1, message: err?.message || 'نام کاربری یا رمز عبور معتبر نیست.' });
+        issues.push({ row: index + 1, message: err?.message || 'نام کاربری، رمز عبور یا کد ملی معتبر نیست.' });
         continue;
       }
-      if (await this.usernameTaken(username)) {
+      if (username && (await this.usernameTaken(username))) {
         issues.push({ row: index + 1, message: 'این نام کاربری قبلاً استفاده شده است.' });
         continue;
       }
@@ -497,12 +574,12 @@ export class WorkspacesController {
         try {
           await this.assertClass(id, row.classId);
         } catch (err: any) {
-          issues.push({ row: index + 1, message: err?.message || 'کلاس معتبر نیست.' });
+          issues.push({ row: index + 1, message: 'کلاس معتبر نیست.' });
           continue;
         }
       }
       const code = String(row.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
-      const exists = await this.students.findOne({ where: { workspaceId: id, code } });
+      const exists = await this.enrollments.findOne({ where: { workspaceId: id, localCode: code } });
       if (exists) {
         issues.push({ row: index + 1, message: 'کد دانش‌آموزی تکراری است.' });
         continue;
@@ -514,13 +591,24 @@ export class WorkspacesController {
           code,
           username,
           fullName,
-          status: 'active'
+          status: 'active',
+          nationalCodeHmac: hmac,
+          nationalCodeEnc: nationalCode ? encryptNationalCode(nationalCode) : null,
+          nationalCodeLast4: nationalCode ? lastFour(nationalCode) : null
         });
         await tx.save(StudentCredential, {
           studentId: saved.id,
           passwordHash: hashSecret(password),
           passwordSalt: 'scrypt',
           mustChange: false
+        });
+        await tx.save(StudentEnrollment, {
+          studentId: saved.id,
+          workspaceId: id,
+          classId: row.classId || null,
+          localCode: code,
+          status: 'active',
+          approvedAt: new Date()
         });
         return saved;
       });
@@ -559,16 +647,61 @@ export class WorkspacesController {
     await this.sessions.update({ studentId }, { revokedAt: new Date() });
   }
 
+  /**
+   * Resolves the membership a teacher is allowed to manage. A global student
+   * may belong to several teachers, so access is proven per enrollment rather
+   * than from a single workspace id on the student row.
+   */
+  private async studentMembership(
+    userId: string,
+    studentId: string
+  ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
+    const student = await this.students.findOne({ where: { id: studentId } });
+    if (!student) throw errors.notFound('دانش‌آموز پیدا نشد.');
+    const enrollments = await this.enrollments.find({ where: { studentId } });
+    for (const enrollment of enrollments) {
+      try {
+        await this.access.requireManager(userId, enrollment.workspaceId);
+        return { student, enrollment };
+      } catch (error) {
+        /* not this teacher's workspace; try the next membership */
+      }
+    }
+    if (student.workspaceId) {
+      await this.access.requireManager(userId, student.workspaceId);
+      return { student, enrollment: null };
+    }
+    throw errors.forbidden('این دانش‌آموز عضو فضای کاری شما نیست.');
+  }
+
+  /**
+   * Removes one membership. The global account and every exam, answer, grade
+   * and game stay intact; the account is deactivated only when it has no other
+   * active membership left.
+   */
+  private async deactivateMembership(student: Student, enrollment: StudentEnrollment | null) {
+    if (enrollment) {
+      await this.enrollments.update({ id: enrollment.id }, { status: 'removed', updatedAt: new Date() });
+      const remaining = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
+      if (remaining > 0) return;
+    }
+    await this.students.update({ id: student.id }, { status: 'inactive', updatedAt: new Date() });
+    await this.revokeStudentSessions(student.id);
+  }
+
   /** The only student shape the API returns: no hash, no salt, no plaintext. */
-  private publicStudent(student: Student) {
+  private publicStudent(student: Student, enrollment?: StudentEnrollment) {
     return {
       id: student.id,
-      workspaceId: student.workspaceId,
-      classId: student.classId,
-      code: student.code,
+      workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId,
+      classId: enrollment ? enrollment.classId : student.classId,
+      code: enrollment ? enrollment.localCode : student.code,
       username: student.username,
       fullName: student.fullName,
       status: student.status,
+      nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
+      hasNationalCode: !!student.nationalCodeHmac,
+      enrollmentId: enrollment ? enrollment.id : null,
       lastLoginAt: student.lastLoginAt,
       createdAt: student.createdAt,
       updatedAt: student.updatedAt

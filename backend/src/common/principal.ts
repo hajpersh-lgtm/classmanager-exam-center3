@@ -10,7 +10,7 @@ export type Principal =
       role?: string;
       isPlatformAdmin?: boolean;
     }
-  | { kind: 'student'; studentId: string; workspaceId: string; sessionId: string; role?: string };
+  | { kind: 'student'; studentId: string; workspaceId?: string; sessionId: string; role?: string };
 
 export const CurrentPrincipal = createParamDecorator((_data: unknown, ctx: ExecutionContext): Principal => {
   return ctx.switchToHttp().getRequest().principal;

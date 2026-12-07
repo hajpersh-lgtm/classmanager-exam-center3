@@ -1,12 +1,22 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
-import { Question, QuestionReport, Student, User, Workspace } from '../../database/entities';
+import { DataSource, In, Repository } from 'typeorm';
+import {
+  ClassRoom,
+  Question,
+  QuestionReport,
+  RefreshSession,
+  Student,
+  StudentEnrollment,
+  User,
+  Workspace
+} from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { hashSecret } from '../auth/password';
 import { publicUser } from '../auth/public-user';
+import { maskNationalCode, nationalCodeHmac, normalizeNationalCode } from '../auth/national-code';
 import {
   PERMISSION_LABELS,
   Permission,
@@ -38,8 +48,17 @@ export class PlatformAdminService {
   constructor(
     private readonly dataSource: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     private readonly audit: AuditService
   ) {}
+
+  /** The role without throwing; used where an admin may optionally override. */
+  async superAdminOrNull(userId: string): Promise<User | null> {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user || user.status !== 'active' || user.isPlatformAdmin !== true) return null;
+    if (user.mustChangePassword === true) return null;
+    return user;
+  }
 
   /** The role check used by every admin route. */
   async requireSuperAdmin(userId: string): Promise<User> {
@@ -118,11 +137,195 @@ export class PlatformAdminService {
     return { ok: true, user: publicUser(created) };
   }
 
+  // ------------------------------------------------------------- teachers
+
+  private teacherStatusFilter(query: { status?: string }) {
+    const status = String(query?.status || '').trim();
+    return ['pending', 'active', 'rejected', 'suspended', 'deleted'].includes(status) ? status : '';
+  }
+
+  /**
+   * Every teacher account with the state the administrator needs to decide.
+   * Password hashes and session material never leave the database.
+   */
+  async listTeachers(userId: string, query: { status?: string; q?: string }) {
+    await this.requireSuperAdmin(userId);
+    const qb = this.users.createQueryBuilder('u').where('u.is_platform_admin = false');
+    const status = this.teacherStatusFilter(query);
+    if (status) qb.andWhere('u.status = :status', { status });
+    const search = String(query?.q || '').trim();
+    if (search) {
+      qb.andWhere('(lower(u.name) LIKE :search OR lower(u.email) LIKE :search)', {
+        search: `%${search.toLowerCase()}%`
+      });
+    }
+    const users = await qb.orderBy('u.created_at', 'DESC').take(500).getMany();
+    const workspaces = users.length
+      ? await this.dataSource.getRepository(Workspace).find({ where: { ownerUserId: In(users.map((row) => row.id)) } })
+      : [];
+    const workspaceByOwner = new Map(workspaces.map((row) => [row.ownerUserId || '', row]));
+    const workspaceIds = workspaces.map((row) => row.id);
+    const [classRows, enrollmentRows] = workspaceIds.length
+      ? await Promise.all([
+          this.dataSource.getRepository(ClassRoom).find({ where: { workspaceId: In(workspaceIds) } }),
+          this.dataSource.getRepository(StudentEnrollment).find({ where: { workspaceId: In(workspaceIds), status: 'active' } })
+        ])
+      : [[], []];
+    const classCount = new Map<string, number>();
+    for (const row of classRows) classCount.set(row.workspaceId, (classCount.get(row.workspaceId) || 0) + 1);
+    const studentCount = new Map<string, number>();
+    for (const row of enrollmentRows) studentCount.set(row.workspaceId, (studentCount.get(row.workspaceId) || 0) + 1);
+
+    return users.map((user) => {
+      const workspace = workspaceByOwner.get(user.id) || null;
+      return {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        status: user.status,
+        rejectionReason: user.rejectionReason || '',
+        createdAt: user.createdAt,
+        approvedAt: user.approvedAt,
+        workspace: workspace
+          ? { id: workspace.id, name: workspace.name, slug: workspace.slug, status: workspace.status }
+          : null,
+        counts: {
+          classes: workspace ? classCount.get(workspace.id) || 0 : 0,
+          students: workspace ? studentCount.get(workspace.id) || 0 : 0
+        }
+      };
+    });
+  }
+
+  private async requireTeacher(userId: string, teacherId: string): Promise<{ user: User; workspace: Workspace | null }> {
+    await this.requireSuperAdmin(userId);
+    const user = await this.users.findOne({ where: { id: teacherId } });
+    if (!user || user.isPlatformAdmin) throw errors.notFound('حساب معلم پیدا نشد.');
+    const workspace = await this.workspacesFor(user.id);
+    return { user, workspace };
+  }
+
+  private workspacesFor(userId: string) {
+    return this.dataSource.getRepository(Workspace).findOne({ where: { ownerUserId: userId } });
+  }
+
+  async approveTeacher(actorId: string, teacherId: string, meta: Meta) {
+    const { user, workspace } = await this.requireTeacher(actorId, teacherId);
+    if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل تأیید نیست.');
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(User, { id: user.id }, {
+        status: 'active',
+        rejectionReason: '',
+        approvedAt: new Date(),
+        approvedBy: actorId,
+        updatedAt: new Date()
+      });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: new Date() });
+    });
+    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.approved', entity: 'user', entityId: user.id, ip: meta.ip });
+    return { ok: true, status: 'active' };
+  }
+
+  async rejectTeacher(actorId: string, teacherId: string, reason: string, meta: Meta) {
+    const { user } = await this.requireTeacher(actorId, teacherId);
+    if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل رد نیست.');
+    const note = String(reason || '').trim().slice(0, 500);
+    await this.users.update({ id: user.id }, { status: 'rejected', rejectionReason: note, updatedAt: new Date() });
+    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    await this.audit.record({
+      actorUserId: actorId,
+      action: 'admin.teacher.rejected',
+      entity: 'user',
+      entityId: user.id,
+      metadata: { reason: note },
+      ip: meta.ip
+    });
+    return { ok: true, status: 'rejected' };
+  }
+
+  async suspendTeacher(actorId: string, teacherId: string, meta: Meta) {
+    const { user, workspace } = await this.requireTeacher(actorId, teacherId);
+    if (user.isPlatformAdmin) throw errors.forbidden();
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(User, { id: user.id }, { status: 'suspended', updatedAt: new Date() });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'suspended', updatedAt: new Date() });
+    });
+    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.suspended', entity: 'user', entityId: user.id, ip: meta.ip });
+    return { ok: true, status: 'suspended' };
+  }
+
+  async reactivateTeacher(actorId: string, teacherId: string, meta: Meta) {
+    const { user, workspace } = await this.requireTeacher(actorId, teacherId);
+    if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل فعال‌سازی نیست.');
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(User, { id: user.id }, { status: 'active', updatedAt: new Date() });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: new Date() });
+    });
+    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.reactivated', entity: 'user', entityId: user.id, ip: meta.ip });
+    return { ok: true, status: 'active' };
+  }
+
+  /**
+   * Soft delete by default: access ends, but classes, students, exams,
+   * answer sheets, grades, games and reports stay exactly where they are.
+   */
+  async deleteTeacher(actorId: string, teacherId: string, meta: Meta) {
+    const { user, workspace } = await this.requireTeacher(actorId, teacherId);
+    await this.dataSource.transaction(async (tx) => {
+      await tx.update(User, { id: user.id }, { status: 'deleted', deletedAt: new Date(), updatedAt: new Date() });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'archived', updatedAt: new Date() });
+    });
+    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.deleted', entity: 'user', entityId: user.id, ip: meta.ip });
+    return { ok: true, status: 'deleted', dataPreserved: true };
+  }
+
+  // ------------------------------------------------------------- students
+
+  /**
+   * Global student directory with a masked national code. A search by a full
+   * national code is answered by its HMAC, so the raw value is never compared
+   * or returned.
+   */
+  async listStudents(userId: string, query: { q?: string; status?: string }) {
+    await this.requireSuperAdmin(userId);
+    const qb = this.dataSource.getRepository(Student).createQueryBuilder('s');
+    const status = String(query?.status || '').trim();
+    if (['active', 'inactive'].includes(status)) qb.andWhere('s.status = :status', { status });
+    const search = normalizeNationalCode(query?.q || '');
+    if (/^\d{10}$/.test(search)) {
+      qb.andWhere('s.national_code_hmac = :hmac', { hmac: nationalCodeHmac(search) });
+    } else {
+      const text = String(query?.q || '').trim();
+      if (text) qb.andWhere('s.full_name LIKE :text', { text: `%${text}%` });
+    }
+    const students = await qb.orderBy('s.created_at', 'DESC').take(500).getMany();
+    const enrollments = students.length
+      ? await this.dataSource
+          .getRepository(StudentEnrollment)
+          .find({ where: { studentId: In(students.map((row) => row.id)), status: 'active' } })
+      : [];
+    const byStudent = new Map<string, number>();
+    for (const row of enrollments) byStudent.set(row.studentId, (byStudent.get(row.studentId) || 0) + 1);
+    return students.map((student) => ({
+      id: student.id,
+      fullName: student.fullName,
+      status: student.status,
+      nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
+      hasNationalCode: !!student.nationalCodeHmac,
+      enrollmentCount: byStudent.get(student.id) || 0,
+      lastLoginAt: student.lastLoginAt,
+      createdAt: student.createdAt
+    }));
+  }
+
   /** Read-only status for the controlled admin landing page. */
   async overview(userId: string) {
     const user = await this.requireSuperAdmin(userId);
-    const [teachers, students, workspaces, sharedQuestions, pendingReports] = await Promise.all([
+    const [teachers, pendingTeachers, students, workspaces, sharedQuestions, pendingReports] = await Promise.all([
       this.users.createQueryBuilder('u').where('u.is_platform_admin = false').getCount(),
+      this.users.createQueryBuilder('u').where('u.is_platform_admin = false').andWhere("u.status = 'pending'").getCount(),
       this.dataSource.getRepository(Student).count(),
       this.dataSource.getRepository(Workspace).count(),
       this.dataSource
@@ -140,7 +343,7 @@ export class PlatformAdminService {
       user: publicUser(user),
       permissions: permissionsForRole(SUPER_ADMIN_ROLE),
       permissionLabels: PERMISSION_LABELS,
-      stats: { teachers, students, workspaces, sharedQuestions, pendingReports },
+      stats: { teachers, pendingTeachers, students, workspaces, sharedQuestions, pendingReports },
       serverTime: new Date().toISOString(),
       version: config.version
     };

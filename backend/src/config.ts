@@ -44,6 +44,23 @@ export const config = {
   get superAdminBootstrapSecret(): string {
     return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '';
   },
+  // Keyed lookup for national codes. Read on access so a deployment can rotate
+  // the key without a code change; both stay in the server secret store.
+  get nationalCodeHmacKey(): string {
+    return process.env.NATIONAL_CODE_HMAC_KEY || '';
+  },
+  get nationalCodeEncKey(): string {
+    return process.env.NATIONAL_CODE_ENC_KEY || '';
+  },
+  /**
+   * Temporary migration switch. While "1" (the default during the transition),
+   * the previous username + password sign-in keeps working for students who
+   * have not registered a national code yet. Set to "0" once every account is
+   * migrated; the national-code flow is always enabled.
+   */
+  get studentLegacyLogin(): boolean {
+    return (process.env.STUDENT_LEGACY_LOGIN || '1') !== '0';
+  },
   version: APP_VERSION,
   apiVersion: 'v1',
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes()

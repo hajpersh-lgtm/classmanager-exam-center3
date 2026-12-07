@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { ClassRoom, Game, GameAssignment, GameAttempt, GamePackage, Student, WorkspaceGame } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
+import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
 import { randomToken } from '../auth/password';
 import { GamePackagesService } from './game-packages.service';
 
@@ -867,12 +868,15 @@ export class GamesService {
 
   async listStudentGames(studentId: string) {
     const student = await this.requireStudent(studentId);
-    const rows = await this.assignments.find({ where: { workspaceId: student.workspaceId }, order: { createdAt: 'DESC' } });
+    const contexts = await studentContexts(this.dataSource, student.id);
+    const workspaceIds = contexts.map((context) => context.workspaceId);
+    if (!workspaceIds.length) return [];
+    const rows = await this.assignments.find({ where: { workspaceId: In(workspaceIds) }, order: { createdAt: 'DESC' } });
     const attempts = await this.attempts.find({ where: { studentId }, order: { attemptNumber: 'ASC' } });
     const now = new Date();
     const out: any[] = [];
     for (const assignment of rows) {
-      if (!this.isEligible(assignment, student)) continue;
+      if (!this.isEligible(assignment, student.id, contexts)) continue;
       if (assignment.status === 'archived') continue;
       const list = attempts.filter((row) => row.assignmentId === assignment.id);
       const inProgress = list.find((row) => row.status === 'in_progress') || null;
@@ -923,9 +927,10 @@ export class GamesService {
 
   async getStudentGame(studentId: string, assignmentId: string) {
     const student = await this.requireStudent(studentId);
+    const contexts = await studentContexts(this.dataSource, student.id);
     const assignment = await this.assignments.findOne({ where: { id: assignmentId } });
-    if (!assignment || assignment.workspaceId !== student.workspaceId) throw errors.notFound('این بازی برای شما تخصیص نیافته است.');
-    if (!this.isEligible(assignment, student)) throw errors.forbidden('این بازی برای شما تخصیص نیافته است.');
+    if (!assignment || !contextFor(contexts, assignment.workspaceId)) throw errors.notFound('این بازی برای شما تخصیص نیافته است.');
+    if (!this.isEligible(assignment, student.id, contexts)) throw errors.forbidden('این بازی برای شما تخصیص نیافته است.');
     const snapshot = assignment.snapshot as Snapshot;
     return {
       assignmentId: assignment.id,
@@ -951,11 +956,12 @@ export class GamesService {
 
   async startGame(studentId: string, assignmentId: string) {
     const student = await this.requireStudent(studentId);
+    const contexts = await studentContexts(this.dataSource, student.id);
     const assignment = await this.assignments.findOne({ where: { id: assignmentId } });
-    if (!assignment || assignment.workspaceId !== student.workspaceId || assignment.status === 'archived') {
+    if (!assignment || !contextFor(contexts, assignment.workspaceId) || assignment.status === 'archived') {
       throw errors.notFound('این بازی برای شما تخصیص نیافته است.');
     }
-    if (!this.isEligible(assignment, student)) throw errors.forbidden('این بازی برای شما تخصیص نیافته است.');
+    if (!this.isEligible(assignment, student.id, contexts)) throw errors.forbidden('این بازی برای شما تخصیص نیافته است.');
     const now = new Date();
     if (assignment.startAt && assignment.startAt.getTime() > now.getTime()) {
       throw errors.conflict('زمان شروع این بازی هنوز فرا نرسیده است.');
@@ -1325,10 +1331,12 @@ export class GamesService {
     return attempt;
   }
 
-  private isEligible(assignment: GameAssignment, student: Student): boolean {
-    const studentIds = Array.isArray(assignment.studentIds) ? assignment.studentIds : [];
-    const classIds = Array.isArray(assignment.classIds) ? assignment.classIds : [];
-    return studentIds.includes(student.id) || (!!student.classId && classIds.includes(student.classId));
+  private isEligible(assignment: GameAssignment, studentId: string, contexts: Array<{ workspaceId: string; classId: string | null }>): boolean {
+    return eligibleFor(
+      { workspaceId: assignment.workspaceId, studentIds: assignment.studentIds, classIds: assignment.classIds },
+      studentId,
+      contexts
+    );
   }
 
   private rosterIds(assignment: GameAssignment, students: Student[]): string[] {
