@@ -136,7 +136,7 @@
         'div',
         { class: 'boot-screen', role: 'status' },
         D.logo('auth-logo', 48),
-        h('p', { text: 'در حال اتصال به سرور Xdars…' })
+        h('p', { text: 'در حال اتصال به سرور ایکس درس…' })
       )
     );
   }
@@ -329,7 +329,7 @@
     });
     const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
     const errorHost = h('div');
-    const button = D.button('ورود به Xdars', { type: 'submit' });
+    const button = D.button('ورود به ایکس درس', { type: 'submit' });
     const form = h(
       'form',
       {
@@ -428,7 +428,7 @@
     state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
     setView(host, [
-      shellHeader('Xdars', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('ایکس درس', 'دانش‌آموز: ' + me.student.fullName),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');

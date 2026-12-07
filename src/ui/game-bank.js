@@ -273,7 +273,7 @@
     typeSelect.addEventListener('change', () => { filters.type = typeSelect.value; render(body); });
     const formatSelect = D.select([
       { value: '', label: 'همهٔ فرمت‌ها' },
-      { value: 'native', label: 'بازی بومی اکسدارس' },
+      { value: 'native', label: 'بازی بومی ایکس درس' },
       { value: 'html5', label: 'بازی HTML5 (بارگذاری‌شده)' }
     ], filters.format);
     formatSelect.addEventListener('change', () => { filters.format = formatSelect.value; render(body); });

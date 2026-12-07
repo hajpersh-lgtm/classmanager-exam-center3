@@ -89,7 +89,7 @@
     const minutes = Math.max(1, Math.min(60, Number(f.durationMinutes) || 5));
     const lines = [];
 
-    lines.push('یک بازی آموزشی کامل با فناوری HTML5 برای پلتفرم «اکسدارس» بساز.');
+    lines.push('یک بازی آموزشی کامل با فناوری HTML5 برای پلتفرم «ایکس درس» بساز.');
     lines.push('');
     lines.push('## مشخصات آموزشی');
     lines.push('- درس: ' + (clean(f.subject, 80) || '[درس را وارد کنید]'));
@@ -100,7 +100,7 @@
     lines.push('- سطح دشواری: ' + (clean(f.difficulty, 40) || 'متوسط'));
     lines.push('- زبان رابط بازی: ' + language);
     lines.push('- مدت تقریبی بازی: حدود ' + minutes + ' دقیقه');
-    lines.push('- مدل نتیجه: ' + (scoring === 'none' ? 'بدون امتیاز (فقط شرکت و تکمیل ثبت می‌شود)' : 'امتیاز خودگزارش‌شده از طریق پل اکسدارس'));
+    lines.push('- مدل نتیجه: ' + (scoring === 'none' ? 'بدون امتیاز (فقط شرکت و تکمیل ثبت می‌شود)' : 'امتیاز خودگزارش‌شده از طریق پل ایکس درس'));
     lines.push('');
 
     lines.push('## خروجی مورد انتظار');
@@ -127,7 +127,7 @@
     lines.push('10. کد را خوانا و بدون کد مرده بنویس.');
     lines.push('');
 
-    lines.push('## پل ارتباطی اکسدارس (الزامی)');
+    lines.push('## پل ارتباطی ایکس درس (الزامی)');
     lines.push('این قطعه را در index.html (یا فایل JS محلی که در index.html بارگذاری می‌شود) قرار بده. پروتکل دقیقاً همین است و نباید تغییر کند:');
     lines.push('```html');
     lines.push(BRIDGE_SNIPPET);
@@ -141,7 +141,7 @@
     if (scoring === 'none') {
       lines.push('- این بازی امتیاز ندارد؛ در پایان فقط Xdars.completed({ durationSeconds, summary }) را بدون score بفرست.');
     } else {
-      lines.push('- امتیاز را در پایان با Xdars.completed({ score: عدد, maxScore: عدد, durationSeconds: ثانیه }) بفرست. این امتیاز «خودگزارش‌شده» است و اکسدارس آن را تأییدشده اعلام نمی‌کند.');
+      lines.push('- امتیاز را در پایان با Xdars.completed({ score: عدد, maxScore: عدد, durationSeconds: ثانیه }) بفرست. این امتیاز «خودگزارش‌شده» است و ایکس درس آن را تأییدشده اعلام نمی‌کند.');
       lines.push('- اگر امتیاز در طول بازی تغییر می‌کند، می‌توانی Xdars.score(score, maxScore) را هم بفرستی؛ مقدار نهایی همان مقدار ارسالی در completed است.');
     }
     lines.push('- در صورت خطای جدی: Xdars.error("پیام خطا")');

@@ -1,6 +1,6 @@
 # Xdars — v2.2.1
 
-**Xdars** (اکس‌درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
+**Xdars** (ایکس درس, [Xdars.ir](https://Xdars.ir)) is a complete, standalone Persian (RTL)
 examination platform for teachers and students:
 classes, students, question bank, exam builder, persistent assignments, a timed student
 runner with autosave/resume, automatic and manual grading, reports, full JSON

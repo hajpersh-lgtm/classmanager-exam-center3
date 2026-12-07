@@ -62,7 +62,7 @@
   };
 
   const GAME_TYPE_ORDER = ['mcq', 'truefalse', 'matching', 'word', 'timed'];
-  const FORMAT_LABELS = { native: 'بازی بومی اکسدارس', html5: 'بازی HTML5 (بارگذاری‌شده)' };
+  const FORMAT_LABELS = { native: 'بازی بومی ایکس درس', html5: 'بازی HTML5 (بارگذاری‌شده)' };
   const RESULT_MODE_LABELS = {
     server_verified: 'امتیاز تأییدشده توسط سرور',
     self_reported: 'امتیاز خودگزارش‌شده',

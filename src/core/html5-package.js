@@ -485,7 +485,7 @@
       .join('\n');
     const bridge = detectBridge(allText);
     if (bridge.present) {
-      checks.push(check('bridge', 'پل ارتباطی Xdars', 'passed', 'ارسال پیام به Xdars در بازی دیده شد.'));
+      checks.push(check('bridge', 'پل ارتباطی ایکس درس', 'passed', 'ارسال پیام به ایکس درس در بازی دیده شد.'));
       checks.push(
         check(
           'bridge_events',
@@ -502,10 +502,10 @@
           : check('bridge_score', 'گزارش امتیاز', 'not_verifiable', 'ارسال امتیاز در بازی دیده نشد؛ اگر بازی امتیاز دارد، آن را از طریق پل بفرستید.')
       );
     } else if (resultMode === 'self_reported') {
-      checks.push(check('bridge', 'پل ارتباطی Xdars', 'failed', 'برای بازی با امتیاز خودگزارش‌شده، استفاده از پل Xdars الزامی است.'));
+      checks.push(check('bridge', 'پل ارتباطی ایکس درس', 'failed', 'برای بازی با امتیاز خودگزارش‌شده، استفاده از پل ایکس درس الزامی است.'));
       checks.push(check('bridge_events', 'رویدادهای شروع و پایان', 'failed', 'رویدادهای پل پیدا نشد.'));
     } else {
-      checks.push(check('bridge', 'پل ارتباطی Xdars', 'warning', 'پل Xdars در بازی پیدا نشد؛ پایان بازی به‌صورت دستی ثبت می‌شود.'));
+      checks.push(check('bridge', 'پل ارتباطی ایکس درس', 'warning', 'پل ایکس درس در بازی پیدا نشد؛ پایان بازی به‌صورت دستی ثبت می‌شود.'));
       checks.push(check('bridge_events', 'رویدادهای شروع و پایان', 'warning', 'پیشرفت و پایان بازی به‌طور خودکار گزارش نمی‌شود.'));
     }
 
