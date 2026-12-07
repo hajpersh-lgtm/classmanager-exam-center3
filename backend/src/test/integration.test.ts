@@ -60,6 +60,15 @@ class FailingProvider implements AiProvider {
   }
 }
 
+/** A deterministic valid Iranian national code built from a numeric seed. */
+function validNationalCode(seed: number): string {
+  const digits = String(seed).padStart(9, '0').slice(-9);
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) sum += Number(digits[i]) * (10 - i);
+  const remainder = sum % 11;
+  return digits + String(remainder < 2 ? remainder : 11 - remainder);
+}
+
 /**
  * Integration suite against a real PostgreSQL database (DATABASE_URL_TEST).
  * Nothing here is mocked: every request goes through the HTTP API and the
@@ -897,24 +906,49 @@ test('Xdars API — integration', async (t) => {
     assert.equal(release.status, 403);
   });
 
-  await t.test('bulk student import creates valid rows and reports the rest', async () => {
-    const importedUsername = uniqueUsername('imported');
+  await t.test('bulk student import creates national-code accounts and reports the rest', async () => {
+    const codeA = validNationalCode(200000001);
+    const codeB = validNationalCode(200000002);
     const res = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students/import`, {
       students: [
-        { fullName: 'Imported One', username: importedUsername, password: 'Student123', classId: state.classA.id, code: 'IMP-1' },
-        { fullName: '', username: uniqueUsername('blank'), password: 'Student123' },
-        { fullName: 'Duplicate Username', username: state.student.username, password: 'Student123' }
+        { fullName: 'Imported One', nationalCode: codeA, password: 'Student123', classId: state.classA.id, code: 'IMP-1' },
+        { fullName: '', nationalCode: codeB, password: 'Student123' },
+        { fullName: 'Duplicate National Code', nationalCode: codeA, password: 'Student123' },
+        { fullName: 'Invalid National Code', nationalCode: '0012345678', password: 'Student123' },
+        { fullName: 'Missing National Code', username: uniqueUsername('legacy'), password: 'Student123' },
+        { fullName: 'Short Password', nationalCode: validNationalCode(200000003), password: '123' }
       ]
     }, state.teacher.accessToken);
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(res.body.created, 1);
-    assert.equal(res.body.skipped, 2);
-    assert.deepEqual(res.body.errors.map((entry: any) => entry.row), [2, 3]);
+    assert.equal(res.body.skipped, 5);
+    assert.deepEqual(res.body.errors.map((entry: any) => entry.row), [2, 3, 4, 5, 6]);
     assert.equal(res.body.students[0].fullName, 'Imported One');
+    assert.equal(res.body.students[0].username, null, 'no legacy username account is created for a new student');
+    assert.equal(res.body.students[0].hasNationalCode, true);
     assert.equal(res.body.students[0].password, undefined, 'the import never echoes a password');
+    assert.equal(JSON.stringify(res.body).includes(codeA), false, 'the raw national code never comes back');
 
     const listed = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, state.teacher.accessToken);
-    assert.ok(listed.body.some((row: any) => row.username === importedUsername), 'the imported student is in the workspace');
+    assert.ok(listed.body.some((row: any) => row.fullName === 'Imported One' && row.hasNationalCode === true), 'the imported student is in the workspace');
+
+    // The created account signs in exactly like any other global student.
+    const login = await api(ctx, 'POST', '/auth/student/login', { nationalCode: codeA, password: 'Student123' });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    assert.equal(login.body.student.id, res.body.students[0].id);
+
+    // A second workspace cannot import a national code that already exists.
+    const rival = await registerApprovedTeacher({
+      name: 'Import Rival',
+      email: uniqueEmail('import-rival'),
+      password: 'Secret12345',
+      workspaceName: 'Import Rival Workspace'
+    });
+    const duplicate = await api(ctx, 'POST', `/workspaces/${rival.workspace.id}/students/import`, {
+      students: [{ fullName: 'Copy', nationalCode: codeA, password: 'Student123' }]
+    }, rival.accessToken);
+    assert.equal(duplicate.body.created, 0);
+    assert.match(duplicate.body.errors[0].message, /کد ملی/);
 
     const empty = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/students/import`, { students: [] }, state.teacher.accessToken);
     assert.equal(empty.status, 422);
@@ -3287,7 +3321,15 @@ test('Xdars API — integration', async (t) => {
     assert.equal(redeem.body.status, 'pending');
 
     let me = await api(ctx, 'GET', '/auth/me', undefined, state.ncStudent.token);
-    assert.equal(me.body.enrollments.length, 1, 'a pending request grants no access');
+    const waiting = me.body.enrollments.find((row: any) => row.workspaceId === workspaceB);
+    assert.ok(waiting, 'the pending request is visible to the student panel');
+    assert.equal(waiting.status, 'pending');
+    assert.ok(waiting.workspaceName, 'the request carries the workspace name for the panel');
+    assert.deepEqual(
+      me.body.enrollments.filter((row: any) => row.status === 'active').map((row: any) => row.workspaceId),
+      [state.workspaceId],
+      'a pending request grants no access'
+    );
 
     const pending = await api(ctx, 'GET', `/workspaces/${workspaceB}/enrollments?status=pending`, undefined, teacherB.accessToken);
     assert.equal(pending.status, 200);
@@ -3314,6 +3356,57 @@ test('Xdars API — integration', async (t) => {
     // The single-use code cannot be redeemed by anyone else.
     const reuse = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.studentToken);
     assert.equal(reuse.status, 422);
+  });
+
+  await t.test('a declined join request is visible as rejected and can be retried', async () => {
+    const teacherB = state.secondTeacher;
+    const workspaceB = teacherB.workspace.id;
+    const invite = await api(ctx, 'POST', `/workspaces/${workspaceB}/invites`, { maxUses: 3 }, teacherB.accessToken);
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+
+    // state.student is a global student already active in workspace A.
+    const first = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.studentToken);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.status, 'pending');
+
+    const pending = await api(ctx, 'GET', `/workspaces/${workspaceB}/enrollments?status=pending`, undefined, teacherB.accessToken);
+    const request = pending.body.find((row: any) => row.studentId === state.student.id);
+    assert.ok(request, 'the request reaches the teacher');
+    const rejected = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/enrollments/${request.id}/reject`,
+      {},
+      teacherB.accessToken
+    );
+    assert.equal(rejected.status, 201, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.status, 'rejected');
+
+    let me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
+    const declined = me.body.enrollments.find((row: any) => row.workspaceId === workspaceB);
+    assert.equal(declined.status, 'rejected', 'the student sees the real decision');
+
+    // A new request reuses the same row; it never creates a duplicate.
+    const again = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.studentToken);
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(again.body.status, 'pending');
+    const rows = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 AND workspace_id = $2',
+      [state.student.id, workspaceB]
+    );
+    assert.equal(rows.length, 1, 'one membership row per student and workspace');
+    assert.equal(rows[0].status, 'pending');
+
+    const pendingAgain = await api(ctx, 'GET', `/workspaces/${workspaceB}/enrollments?status=pending`, undefined, teacherB.accessToken);
+    const second = pendingAgain.body.find((row: any) => row.studentId === state.student.id);
+    assert.ok(second);
+    const approved = await api(ctx, 'POST', `/workspaces/${workspaceB}/enrollments/${second.id}/approve`, {}, teacherB.accessToken);
+    assert.equal(approved.status, 201);
+    me = await api(ctx, 'GET', '/auth/me', undefined, state.studentToken);
+    assert.ok(
+      me.body.enrollments.some((row: any) => row.workspaceId === workspaceB && row.status === 'active'),
+      'the approved workspace becomes active for the student'
+    );
   });
 
   await t.test('an expired invitation cannot be redeemed', async () => {

@@ -1,4 +1,4 @@
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { ClassRoom, Student, StudentEnrollment, Workspace } from '../../database/entities';
 import { errors } from '../../common/errors';
 import {
@@ -124,11 +124,19 @@ export interface EnrollmentView {
   status: string;
 }
 
-/** Active memberships with the names the student needs to choose one. */
+/**
+ * Every membership the student can see: active ones they may act in, plus the
+ * requests still waiting for a teacher and the ones a teacher declined. Only an
+ * `active` row grants access; the others exist so the student panel can show
+ * their real state.
+ */
 export async function listEnrollments(dataSource: DataSource, studentId: string): Promise<EnrollmentView[]> {
-  const rows = await dataSource
-    .getRepository(StudentEnrollment)
-    .find({ where: { studentId, status: 'active' }, order: { createdAt: 'ASC' } });
+  const rank: Record<string, number> = { active: 0, pending: 1, rejected: 2 };
+  const rows = (
+    await dataSource
+      .getRepository(StudentEnrollment)
+      .find({ where: { studentId, status: In(['active', 'pending', 'rejected']) }, order: { createdAt: 'ASC' } })
+  ).sort((a, b) => (rank[a.status] || 0) - (rank[b.status] || 0));
   if (!rows.length) return [];
   const workspaces = await dataSource.getRepository(Workspace).findByIds(rows.map((row) => row.workspaceId));
   const classIds = rows.map((row) => row.classId).filter((id): id is string => !!id);

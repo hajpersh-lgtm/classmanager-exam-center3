@@ -75,7 +75,7 @@
       D.field('کد دانش‌آموزی *', code),
       D.field('رمز (اختیاری)', pin, 'اگر معلم برایت رمز تعیین کرده است، آن را وارد کن.'),
       h('div', { class: 'form-actions' }, submit),
-      h('p', { class: 'tiny muted', style: { marginTop: '14px', lineHeight: '1.9' }, text: 'این پنل روی همین دستگاه کار می‌کند و جایگزین سامانه امن مدرسه نیست.' })
+      h('p', { class: 'tiny muted', style: { marginTop: '14px', lineHeight: '1.9' }, text: 'این پنل آفلاین روی همین دستگاه کار می‌کند. ورود با کد ملی و رمز، دعوت معلمان و فضای کاری چندمعلمی فقط در نسخه متصل به سرور فعال است.' })
     );
     shell.appendChild(h('div', { class: 'signin-wrap' }, card));
     container.appendChild(shell);
@@ -158,6 +158,7 @@
       } })
     }));
     const wrap = h('div', { class: 'student-wrap' });
+    wrap.appendChild(D.notice('این پنل در حالت آفلاین است؛ ورود با کد ملی و رمز، دعوت معلمان و فضای کاری چندمعلمی فقط با اتصال به سرور در دسترس‌اند.', 'info'));
 
     // An admitted attempt counts as open even after the admission deadline.
     const openCount = assignments.filter((a) => a.availability === 'available' || a.attempt).length;

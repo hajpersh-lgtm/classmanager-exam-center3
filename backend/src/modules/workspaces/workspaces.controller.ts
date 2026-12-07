@@ -545,29 +545,21 @@ export class WorkspacesController {
         issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
         continue;
       }
-      let username: string | null = null;
+      // Every imported student gets a global identity keyed by national code;
+      // the legacy teacher-chosen username path is never used for new rows.
       let password: string;
-      let nationalCode = '';
-      let hmac: string | null = null;
+      let nationalCode: string;
+      let hmac: string;
       try {
         password = assertPassword(row.password);
-        if (row.nationalCode) {
-          nationalCode = assertNationalCode(row.nationalCode);
-          hmac = nationalCodeHmac(nationalCode);
-          if (await this.students.findOne({ where: { nationalCodeHmac: hmac } })) {
-            issues.push({ row: index + 1, message: 'ثبت این کد ملی ممکن نیست.' });
-            continue;
-          }
-          if (row.username) username = assertUsername(row.username);
-        } else {
-          username = assertUsername(row.username);
+        nationalCode = assertNationalCode(row.nationalCode);
+        hmac = nationalCodeHmac(nationalCode);
+        if (await this.students.findOne({ where: { nationalCodeHmac: hmac } })) {
+          issues.push({ row: index + 1, message: 'این کد ملی قبلاً برای دانش‌آموزی ثبت شده است.' });
+          continue;
         }
       } catch (err: any) {
-        issues.push({ row: index + 1, message: err?.message || 'نام کاربری، رمز عبور یا کد ملی معتبر نیست.' });
-        continue;
-      }
-      if (username && (await this.usernameTaken(username))) {
-        issues.push({ row: index + 1, message: 'این نام کاربری قبلاً استفاده شده است.' });
+        issues.push({ row: index + 1, message: err?.message || 'کد ملی یا رمز عبور معتبر نیست.' });
         continue;
       }
       if (row.classId) {
@@ -589,12 +581,12 @@ export class WorkspacesController {
           workspaceId: id,
           classId: row.classId || null,
           code,
-          username,
+          username: null,
           fullName,
           status: 'active',
           nationalCodeHmac: hmac,
-          nationalCodeEnc: nationalCode ? encryptNationalCode(nationalCode) : null,
-          nationalCodeLast4: nationalCode ? lastFour(nationalCode) : null
+          nationalCodeEnc: encryptNationalCode(nationalCode),
+          nationalCodeLast4: lastFour(nationalCode)
         });
         await tx.save(StudentCredential, {
           studentId: saved.id,

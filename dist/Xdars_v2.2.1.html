@@ -8241,11 +8241,42 @@ input.runner-answer { min-height: 48px; }
   }
 
   function studentsCsv(filters) {
-    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کلاس‌ها', 'وضعیت']];
+    // The national code column is part of the template even offline: the online
+    // import needs it, and the offline workspace simply leaves it empty.
+    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'کلاس‌ها', 'وضعیت']];
     listStudents(filters).forEach((s) => {
-      rows.push([s.studentCode, s.firstName, s.lastName, s.classNames.join('، '), S.STUDENT_STATUS[s.status] || s.status]);
+      rows.push([
+        s.studentCode,
+        s.firstName,
+        s.lastName,
+        s.nationalCode || '',
+        s.classNames.join('، '),
+        S.STUDENT_STATUS[s.status] || s.status
+      ]);
     });
     return U.toCsv(rows);
+  }
+
+  /**
+   * Iranian national code, shared by the online import screen and the CSV
+   * parser: Persian/Arabic digits and separators are normalized first, then the
+   * ten-digit check-digit rule decides.
+   */
+  function normalizeNationalCode(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[\s\u200c\u200e\u200f-]/g, '');
+  }
+
+  function isValidNationalCode(value) {
+    const code = normalizeNationalCode(value);
+    if (!/^\d{10}$/.test(code)) return false;
+    if (/^(\d)\1{9}$/.test(code)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) sum += Number(code[i]) * (10 - i);
+    const remainder = sum % 11;
+    return Number(code[9]) === (remainder < 2 ? remainder : 11 - remainder);
   }
 
   function parseStudentsCsv(text) {
@@ -8275,7 +8306,9 @@ input.runner-answer { min-height: 48px; }
     const header = split(lines[0]).map((h) => U.normalizeSearch(h));
     const hasHeader = header.some((h) => h.indexOf('نام') >= 0 || h.indexOf('کد') >= 0);
     const indexOf = (predicate) => header.findIndex(predicate);
-    const codeIndex = indexOf((h) => h.indexOf('کد') >= 0);
+    // «کد ملی» also contains «کد»; it must never be read as the student code.
+    const nationalIndex = indexOf((h) => h.indexOf('ملی') >= 0 || h.indexOf('national') >= 0);
+    const codeIndex = indexOf((h) => h.indexOf('کد') >= 0 && h.indexOf('ملی') < 0);
     const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
     // «نام کاربری» also contains «نام»; it must never be taken as the first name.
     const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
@@ -8293,12 +8326,13 @@ input.runner-answer { min-height: 48px; }
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
           firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
           lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
+          nationalCode: nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '',
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {
-        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', raw: cells });
+        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', nationalCode: '', raw: cells });
       }
     });
     return rows;
@@ -9756,6 +9790,8 @@ input.runner-answer { min-height: 48px; }
     importStudents,
     studentsCsv,
     parseStudentsCsv,
+    normalizeNationalCode,
+    isValidNationalCode,
     listQuestions,
     findDuplicateQuestion,
     saveQuestion,
@@ -12179,6 +12215,7 @@ input.runner-answer { min-height: 48px; }
       ),
       h('div', { class: 'topbar-actions' },
         h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),
+        D.badge('حالت آفلاین', 'gray'),
         D.button('پنل دانش‌آموز', { variant: 'secondary', small: true, icon: 'student', onclick: () => navigate('student') }),
         h('div', { class: 'avatar', title: workspace.teacherName || 'معلم', text: (workspace.teacherName || 'م').trim().charAt(0) })
       )
@@ -17510,7 +17547,7 @@ input.runner-answer { min-height: 48px; }
       D.field('کد دانش‌آموزی *', code),
       D.field('رمز (اختیاری)', pin, 'اگر معلم برایت رمز تعیین کرده است، آن را وارد کن.'),
       h('div', { class: 'form-actions' }, submit),
-      h('p', { class: 'tiny muted', style: { marginTop: '14px', lineHeight: '1.9' }, text: 'این پنل روی همین دستگاه کار می‌کند و جایگزین سامانه امن مدرسه نیست.' })
+      h('p', { class: 'tiny muted', style: { marginTop: '14px', lineHeight: '1.9' }, text: 'این پنل آفلاین روی همین دستگاه کار می‌کند. ورود با کد ملی و رمز، دعوت معلمان و فضای کاری چندمعلمی فقط در نسخه متصل به سرور فعال است.' })
     );
     shell.appendChild(h('div', { class: 'signin-wrap' }, card));
     container.appendChild(shell);
@@ -17593,6 +17630,7 @@ input.runner-answer { min-height: 48px; }
       } })
     }));
     const wrap = h('div', { class: 'student-wrap' });
+    wrap.appendChild(D.notice('این پنل در حالت آفلاین است؛ ورود با کد ملی و رمز، دعوت معلمان و فضای کاری چندمعلمی فقط با اتصال به سرور در دسترس‌اند.', 'info'));
 
     // An admitted attempt counts as open even after the admission deadline.
     const openCount = assignments.filter((a) => a.availability === 'available' || a.attempt).length;
@@ -21358,15 +21396,22 @@ input.runner-answer { min-height: 48px; }
   }
 
   /**
-   * Bulk student import from the same CSV the offline workspace reads. The
-   * server import endpoint needs a username and password per row, so the file
-   * may carry them; when it does not, the username is derived from the student
-   * code and the teacher-supplied default password is used. Every row is still
-   * validated by the server, which reports per-row errors and creates the rest.
+   * Bulk student import from the same CSV the offline workspace reads. Every
+   * row becomes a global student account identified by its national code; the
+   * legacy teacher-chosen username path is never used for new students. A row
+   * may carry its own password, otherwise the teacher-supplied default is used.
+   * The server validates every row again, reports per-row errors and creates
+   * the rest.
    */
-  function deriveImportUsername(code) {
-    const candidate = String(code || '').trim().toLowerCase();
-    return USERNAME_PATTERN.test(candidate) ? candidate : '';
+  const IMPORT_CSV_COLUMNS = ['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'رمز عبور'];
+  const IMPORT_CSV_SAMPLE = [
+    ['ST100001', 'زهرا', 'محمدی', '0012345679', 'Student123'],
+    ['ST100002', 'رضا', 'کریمی', '0071234561', '']
+  ];
+
+  /** The downloadable template: header plus two example rows. */
+  function importCsvTemplate() {
+    return toCsv([IMPORT_CSV_COLUMNS].concat(IMPORT_CSV_SAMPLE));
   }
 
   function openImportCsv(classes) {
@@ -21377,14 +21422,10 @@ input.runner-answer { min-height: 48px; }
     const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0].id);
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
     const defaultPassword = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
-    const preview = h('div', { class: 'notice', text: 'ستون‌ها: «کد دانش‌آموزی، نام، نام خانوادگی» و به‌صورت اختیاری «نام کاربری، رمز عبور». ردیف عنوان اختیاری است.' });
+    const preview = h('div', { class: 'notice', text: 'ستون‌های لازم: «کد دانش‌آموزی، نام، نام خانوادگی، کد ملی»؛ «رمز عبور» اختیاری است و در نبود آن رمز پیش‌فرض اعمال می‌شود. ردیف عنوان اختیاری است.' });
     const resultHost = h('div');
     const importBtn = D.button('بررسی و افزودن', { variant: 'secondary', icon: 'upload', disabled: true });
     let parsedRows = [];
-
-    function usernameFor(row) {
-      return String(row.username || '').trim().toLowerCase() || deriveImportUsername(row.studentCode);
-    }
 
     function passwordFor(row) {
       return String(row.password || '') || defaultPassword.value;
@@ -21394,13 +21435,22 @@ input.runner-answer { min-height: 48px; }
       return (String(row.firstName || '') + ' ' + String(row.lastName || '')).trim();
     }
 
+    function nationalCodeFor(row) {
+      return CM.Service.normalizeNationalCode(row.nationalCode || '');
+    }
+
     function issuesOf() {
       const issues = [];
+      const seen = new Set();
       parsedRows.forEach((row, index) => {
+        const nationalCode = nationalCodeFor(row);
         if (!fullNameOf(row)) issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
-        else if (!usernameFor(row)) issues.push({ row: index + 1, message: 'نام کاربری ندارد؛ ستون نام کاربری را پر کنید یا کد دانش‌آموزی معتبر بگذارید.' });
+        else if (!nationalCode) issues.push({ row: index + 1, message: 'کد ملی ندارد؛ ستون «کد ملی» را پر کنید.' });
+        else if (!CM.Service.isValidNationalCode(nationalCode)) issues.push({ row: index + 1, message: 'کد ملی معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.' });
+        else if (seen.has(nationalCode)) issues.push({ row: index + 1, message: 'این کد ملی در همین فایل تکرار شده است.' });
         else if (!passwordFor(row)) issues.push({ row: index + 1, message: 'رمز عبور ندارد؛ ستون رمز یا رمز پیش‌فرض را وارد کنید.' });
         else if (passwordFor(row).length < PASSWORD_MIN) issues.push({ row: index + 1, message: 'رمز عبور باید حداقل ۶ نویسه باشد.' });
+        seen.add(nationalCode);
       });
       return issues;
     }
@@ -21413,7 +21463,10 @@ input.runner-answer { min-height: 48px; }
       }
       const issues = issuesOf();
       importBtn.disabled = false;
-      const sample = parsedRows.slice(0, 4).map((row) => h('li', { text: (row.studentCode || '—') + ' · ' + (fullNameOf(row) || '—') + ' · ' + (usernameFor(row) || 'بدون نام کاربری') }));
+      const sample = parsedRows.slice(0, 4).map((row) => {
+        const nationalCode = nationalCodeFor(row);
+        return h('li', { text: (row.studentCode || '—') + ' · ' + (fullNameOf(row) || '—') + ' · ' + (nationalCode ? 'کد ملی ***' + nationalCode.slice(-4) : 'بدون کد ملی') });
+      });
       D.append(preview, [
         D.notice(U.faNum(parsedRows.length) + ' ردیف خوانده شد' + (issues.length ? ' · ' + U.faNum(issues.length) + ' ردیف نیازمند اصلاح' : '') + '.', issues.length ? 'warn' : 'ok'),
         h('ul', { class: 'small muted', style: { paddingRight: '18px' } }, sample)
@@ -21457,7 +21510,7 @@ input.runner-answer { min-height: 48px; }
       const students = parsedRows.map((row) => ({
         fullName: fullNameOf(row),
         code: String(row.studentCode || '').trim(),
-        username: usernameFor(row),
+        nationalCode: nationalCodeFor(row),
         password: passwordFor(row),
         classId: classSelect.value
       }));
@@ -21490,6 +21543,13 @@ input.runner-answer { min-height: 48px; }
     D.append(m.body, [
       D.field('کلاس مقصد', classSelect),
       D.field('فایل CSV', file),
+      h('div', { class: 'btn-row' },
+        D.button('دانلود قالب CSV', {
+          variant: 'ghost',
+          small: true,
+          icon: 'download',
+          onclick: () => D.downloadFile('xdars-students-template.csv', importCsvTemplate(), 'text/csv')
+        })),
       D.field('رمز عبور پیش‌فرض', D.passwordToggle(defaultPassword), 'برای ردیف‌هایی که ستون رمز عبور ندارند؛ حداقل ۶ نویسه.'),
       preview,
       resultHost
@@ -21696,8 +21756,8 @@ input.runner-answer { min-height: 48px; }
                     small: true,
                     onclick: ctx().withBusy(null, async () => {
                       try {
-                        await client().post(wsPath('/enrollments/' + row.id + '/remove'));
-                        D.toast('درخواست عضویت رد شد.', 'success');
+                        await client().post(wsPath('/enrollments/' + row.id + '/reject'));
+                        D.toast('درخواست عضویت رد شد؛ دانش‌آموز وضعیت «ردشده» را می‌بیند.', 'success');
                         await loadPending(host);
                       } catch (error) {
                         D.toast(error.message || 'رد درخواست ممکن نشد.', 'error');
@@ -24580,7 +24640,7 @@ input.runner-answer { min-height: 48px; }
             { class: 'student-auth-head' },
             D.logo('auth-logo auth-logo-lg', 56),
             h('h1', { text: 'ورود دانش‌آموز' }),
-            h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+            h('p', { class: 'muted', text: 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
           form,
           h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
@@ -24645,8 +24705,18 @@ input.runner-answer { min-height: 48px; }
    * several teachers; choosing a workspace narrows the two student tabs to it
    * without creating a second account or a third tab.
    */
+  const ENROLLMENT_STATUS = {
+    active: { label: 'پذیرفته‌شده', tone: 'green' },
+    pending: { label: 'در انتظار تأیید', tone: 'orange' },
+    rejected: { label: 'ردشده', tone: 'red' }
+  };
+
   function studentWorkspaceBar(me) {
     const enrollments = studentEnrollments(me);
+    // Only an accepted membership grants access; pending and rejected requests
+    // are listed with their real state so the student never wonders.
+    const active = enrollments.filter((row) => !row.status || row.status === 'active');
+    const waiting = enrollments.filter((row) => row.status === 'pending' || row.status === 'rejected');
     const bar = h('div', { class: 'card student-workspaces' },
       h('div', { class: 'card-head' },
         h('h3', { text: 'فضای کاری معلمان' }),
@@ -24660,27 +24730,45 @@ input.runner-answer { min-height: 48px; }
       }));
       return bar;
     }
-    const chips = h('div', { class: 'chip-row' });
-    chips.appendChild(h('button', {
-      type: 'button',
-      class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
-      onclick: () => {
-        state.studentWorkspaceId = '';
-        renderStudent();
-      }
-    }, h('span', { text: 'همه فضاها' })));
-    enrollments.forEach((enrollment) => {
+    if (active.length) {
+      const chips = h('div', { class: 'chip-row' });
       chips.appendChild(h('button', {
         type: 'button',
-        class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+        class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
         onclick: () => {
-          state.studentWorkspaceId = enrollment.workspaceId;
+          state.studentWorkspaceId = '';
           renderStudent();
         }
-      }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
-    });
-    bar.appendChild(chips);
-    bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+      }, h('span', { text: 'همه فضاها' })));
+      active.forEach((enrollment) => {
+        chips.appendChild(h('button', {
+          type: 'button',
+          class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+          onclick: () => {
+            state.studentWorkspaceId = enrollment.workspaceId;
+            renderStudent();
+          }
+        }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
+      });
+      bar.appendChild(chips);
+      bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+    } else {
+      bar.appendChild(h('p', { class: 'muted small', text: 'هنوز عضویت فعالی ندارید؛ تا تأیید معلم، آزمون و بازی این فضاها نمایش داده نمی‌شود.' }));
+    }
+    if (waiting.length) {
+      const list = h('div', { class: 'chip-row' });
+      waiting.forEach((enrollment) => {
+        const meta = ENROLLMENT_STATUS[enrollment.status] || { label: enrollment.status, tone: 'gray' };
+        list.appendChild(h('span', { class: 'chip' },
+          h('span', { text: enrollment.workspaceName || 'فضای کاری' }),
+          D.badge(meta.label, meta.tone)));
+      });
+      bar.appendChild(h('p', { class: 'muted small', text: 'وضعیت درخواست‌های عضویت شما:' }));
+      bar.appendChild(list);
+      if (waiting.some((row) => row.status === 'pending')) {
+        bar.appendChild(h('p', { class: 'muted small', text: 'درخواست در انتظار تأیید معلم است؛ ارسال درخواست تکراری برای همان فضای کاری ثبت نمی‌شود.' }));
+      }
+    }
     return bar;
   }
 
@@ -25053,6 +25141,12 @@ input.runner-answer { min-height: 48px; }
   function startLocal() {
     const diagnostics = CM.store.getDiagnostics();
     CM.shell.init();
+    // The standalone file has no API: say which capabilities therefore do not
+    // exist here, instead of showing server controls that cannot work.
+    CM.shell.addNotice(
+      'این نسخه آفلاین است و همه داده‌ها فقط در همین مرورگر ذخیره می‌شوند. ورود دانش‌آموز با کد ملی و رمز، دعوت به فضای کاری، تأیید معلم توسط مدیر کل، پنل سوپرادمین و بانک سؤال مشترک فقط با اتصال به سرور در دسترس‌اند.',
+      'info'
+    );
     if (!diagnostics.available) {
       CM.shell.addNotice('ذخیره‌سازی محلی مرورگر در دسترس نیست. می‌توانید صفحات را ببینید، اما هیچ تغییری ذخیره نمی‌شود.', 'error');
     }

@@ -131,7 +131,7 @@ export class EnrollmentsController {
   ) {
     await this.access.requireManager(teacherId(principal), workspaceId);
     const where: any = { workspaceId };
-    if (status && ['active', 'pending', 'removed'].includes(status)) where.status = status;
+    if (status && ['active', 'pending', 'rejected', 'removed'].includes(status)) where.status = status;
     const rows = await this.enrollments.find({ where, order: { createdAt: 'DESC' }, take: 500 });
     if (!rows.length) return [];
     const students = await this.students.findByIds(Array.from(new Set(rows.map((row) => row.studentId))));
@@ -177,6 +177,32 @@ export class EnrollmentsController {
       entityId: enrollmentId
     });
     return { ok: true, status: 'active' };
+  }
+
+  /**
+   * Declines a pending join request. Unlike `remove`, the student sees a
+   * «ردشده» answer and may send a new request with a fresh invitation code.
+   */
+  @Post('workspaces/:workspaceId/enrollments/:enrollmentId/reject')
+  async rejectEnrollment(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('enrollmentId') enrollmentId: string
+  ) {
+    const userId = teacherId(principal);
+    await this.access.requireManager(userId, workspaceId);
+    const enrollment = await this.enrollments.findOne({ where: { id: enrollmentId, workspaceId } });
+    if (!enrollment) throw errors.notFound('درخواست عضویت پیدا نشد.');
+    if (enrollment.status === 'active') throw errors.conflict('عضویت فعال را نمی‌توان رد کرد؛ از حذف عضو استفاده کنید.');
+    await this.enrollments.update({ id: enrollmentId }, { status: 'rejected', updatedAt: new Date() });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: 'enrollment.rejected',
+      entity: 'student_enrollment',
+      entityId: enrollmentId
+    });
+    return { ok: true, status: 'rejected' };
   }
 
   @Post('workspaces/:workspaceId/enrollments/:enrollmentId/remove')

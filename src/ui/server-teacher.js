@@ -736,15 +736,22 @@
   }
 
   /**
-   * Bulk student import from the same CSV the offline workspace reads. The
-   * server import endpoint needs a username and password per row, so the file
-   * may carry them; when it does not, the username is derived from the student
-   * code and the teacher-supplied default password is used. Every row is still
-   * validated by the server, which reports per-row errors and creates the rest.
+   * Bulk student import from the same CSV the offline workspace reads. Every
+   * row becomes a global student account identified by its national code; the
+   * legacy teacher-chosen username path is never used for new students. A row
+   * may carry its own password, otherwise the teacher-supplied default is used.
+   * The server validates every row again, reports per-row errors and creates
+   * the rest.
    */
-  function deriveImportUsername(code) {
-    const candidate = String(code || '').trim().toLowerCase();
-    return USERNAME_PATTERN.test(candidate) ? candidate : '';
+  const IMPORT_CSV_COLUMNS = ['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'رمز عبور'];
+  const IMPORT_CSV_SAMPLE = [
+    ['ST100001', 'زهرا', 'محمدی', '0012345679', 'Student123'],
+    ['ST100002', 'رضا', 'کریمی', '0071234561', '']
+  ];
+
+  /** The downloadable template: header plus two example rows. */
+  function importCsvTemplate() {
+    return toCsv([IMPORT_CSV_COLUMNS].concat(IMPORT_CSV_SAMPLE));
   }
 
   function openImportCsv(classes) {
@@ -755,14 +762,10 @@
     const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0].id);
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
     const defaultPassword = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
-    const preview = h('div', { class: 'notice', text: 'ستون‌ها: «کد دانش‌آموزی، نام، نام خانوادگی» و به‌صورت اختیاری «نام کاربری، رمز عبور». ردیف عنوان اختیاری است.' });
+    const preview = h('div', { class: 'notice', text: 'ستون‌های لازم: «کد دانش‌آموزی، نام، نام خانوادگی، کد ملی»؛ «رمز عبور» اختیاری است و در نبود آن رمز پیش‌فرض اعمال می‌شود. ردیف عنوان اختیاری است.' });
     const resultHost = h('div');
     const importBtn = D.button('بررسی و افزودن', { variant: 'secondary', icon: 'upload', disabled: true });
     let parsedRows = [];
-
-    function usernameFor(row) {
-      return String(row.username || '').trim().toLowerCase() || deriveImportUsername(row.studentCode);
-    }
 
     function passwordFor(row) {
       return String(row.password || '') || defaultPassword.value;
@@ -772,13 +775,22 @@
       return (String(row.firstName || '') + ' ' + String(row.lastName || '')).trim();
     }
 
+    function nationalCodeFor(row) {
+      return CM.Service.normalizeNationalCode(row.nationalCode || '');
+    }
+
     function issuesOf() {
       const issues = [];
+      const seen = new Set();
       parsedRows.forEach((row, index) => {
+        const nationalCode = nationalCodeFor(row);
         if (!fullNameOf(row)) issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
-        else if (!usernameFor(row)) issues.push({ row: index + 1, message: 'نام کاربری ندارد؛ ستون نام کاربری را پر کنید یا کد دانش‌آموزی معتبر بگذارید.' });
+        else if (!nationalCode) issues.push({ row: index + 1, message: 'کد ملی ندارد؛ ستون «کد ملی» را پر کنید.' });
+        else if (!CM.Service.isValidNationalCode(nationalCode)) issues.push({ row: index + 1, message: 'کد ملی معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.' });
+        else if (seen.has(nationalCode)) issues.push({ row: index + 1, message: 'این کد ملی در همین فایل تکرار شده است.' });
         else if (!passwordFor(row)) issues.push({ row: index + 1, message: 'رمز عبور ندارد؛ ستون رمز یا رمز پیش‌فرض را وارد کنید.' });
         else if (passwordFor(row).length < PASSWORD_MIN) issues.push({ row: index + 1, message: 'رمز عبور باید حداقل ۶ نویسه باشد.' });
+        seen.add(nationalCode);
       });
       return issues;
     }
@@ -791,7 +803,10 @@
       }
       const issues = issuesOf();
       importBtn.disabled = false;
-      const sample = parsedRows.slice(0, 4).map((row) => h('li', { text: (row.studentCode || '—') + ' · ' + (fullNameOf(row) || '—') + ' · ' + (usernameFor(row) || 'بدون نام کاربری') }));
+      const sample = parsedRows.slice(0, 4).map((row) => {
+        const nationalCode = nationalCodeFor(row);
+        return h('li', { text: (row.studentCode || '—') + ' · ' + (fullNameOf(row) || '—') + ' · ' + (nationalCode ? 'کد ملی ***' + nationalCode.slice(-4) : 'بدون کد ملی') });
+      });
       D.append(preview, [
         D.notice(U.faNum(parsedRows.length) + ' ردیف خوانده شد' + (issues.length ? ' · ' + U.faNum(issues.length) + ' ردیف نیازمند اصلاح' : '') + '.', issues.length ? 'warn' : 'ok'),
         h('ul', { class: 'small muted', style: { paddingRight: '18px' } }, sample)
@@ -835,7 +850,7 @@
       const students = parsedRows.map((row) => ({
         fullName: fullNameOf(row),
         code: String(row.studentCode || '').trim(),
-        username: usernameFor(row),
+        nationalCode: nationalCodeFor(row),
         password: passwordFor(row),
         classId: classSelect.value
       }));
@@ -868,6 +883,13 @@
     D.append(m.body, [
       D.field('کلاس مقصد', classSelect),
       D.field('فایل CSV', file),
+      h('div', { class: 'btn-row' },
+        D.button('دانلود قالب CSV', {
+          variant: 'ghost',
+          small: true,
+          icon: 'download',
+          onclick: () => D.downloadFile('xdars-students-template.csv', importCsvTemplate(), 'text/csv')
+        })),
       D.field('رمز عبور پیش‌فرض', D.passwordToggle(defaultPassword), 'برای ردیف‌هایی که ستون رمز عبور ندارند؛ حداقل ۶ نویسه.'),
       preview,
       resultHost
@@ -1074,8 +1096,8 @@
                     small: true,
                     onclick: ctx().withBusy(null, async () => {
                       try {
-                        await client().post(wsPath('/enrollments/' + row.id + '/remove'));
-                        D.toast('درخواست عضویت رد شد.', 'success');
+                        await client().post(wsPath('/enrollments/' + row.id + '/reject'));
+                        D.toast('درخواست عضویت رد شد؛ دانش‌آموز وضعیت «ردشده» را می‌بیند.', 'success');
                         await loadPending(host);
                       } catch (error) {
                         D.toast(error.message || 'رد درخواست ممکن نشد.', 'error');

@@ -372,7 +372,7 @@
             { class: 'student-auth-head' },
             D.logo('auth-logo auth-logo-lg', 56),
             h('h1', { text: 'ورود دانش‌آموز' }),
-            h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+            h('p', { class: 'muted', text: 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
           form,
           h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
@@ -437,8 +437,18 @@
    * several teachers; choosing a workspace narrows the two student tabs to it
    * without creating a second account or a third tab.
    */
+  const ENROLLMENT_STATUS = {
+    active: { label: 'پذیرفته‌شده', tone: 'green' },
+    pending: { label: 'در انتظار تأیید', tone: 'orange' },
+    rejected: { label: 'ردشده', tone: 'red' }
+  };
+
   function studentWorkspaceBar(me) {
     const enrollments = studentEnrollments(me);
+    // Only an accepted membership grants access; pending and rejected requests
+    // are listed with their real state so the student never wonders.
+    const active = enrollments.filter((row) => !row.status || row.status === 'active');
+    const waiting = enrollments.filter((row) => row.status === 'pending' || row.status === 'rejected');
     const bar = h('div', { class: 'card student-workspaces' },
       h('div', { class: 'card-head' },
         h('h3', { text: 'فضای کاری معلمان' }),
@@ -452,27 +462,45 @@
       }));
       return bar;
     }
-    const chips = h('div', { class: 'chip-row' });
-    chips.appendChild(h('button', {
-      type: 'button',
-      class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
-      onclick: () => {
-        state.studentWorkspaceId = '';
-        renderStudent();
-      }
-    }, h('span', { text: 'همه فضاها' })));
-    enrollments.forEach((enrollment) => {
+    if (active.length) {
+      const chips = h('div', { class: 'chip-row' });
       chips.appendChild(h('button', {
         type: 'button',
-        class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+        class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
         onclick: () => {
-          state.studentWorkspaceId = enrollment.workspaceId;
+          state.studentWorkspaceId = '';
           renderStudent();
         }
-      }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
-    });
-    bar.appendChild(chips);
-    bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+      }, h('span', { text: 'همه فضاها' })));
+      active.forEach((enrollment) => {
+        chips.appendChild(h('button', {
+          type: 'button',
+          class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+          onclick: () => {
+            state.studentWorkspaceId = enrollment.workspaceId;
+            renderStudent();
+          }
+        }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
+      });
+      bar.appendChild(chips);
+      bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+    } else {
+      bar.appendChild(h('p', { class: 'muted small', text: 'هنوز عضویت فعالی ندارید؛ تا تأیید معلم، آزمون و بازی این فضاها نمایش داده نمی‌شود.' }));
+    }
+    if (waiting.length) {
+      const list = h('div', { class: 'chip-row' });
+      waiting.forEach((enrollment) => {
+        const meta = ENROLLMENT_STATUS[enrollment.status] || { label: enrollment.status, tone: 'gray' };
+        list.appendChild(h('span', { class: 'chip' },
+          h('span', { text: enrollment.workspaceName || 'فضای کاری' }),
+          D.badge(meta.label, meta.tone)));
+      });
+      bar.appendChild(h('p', { class: 'muted small', text: 'وضعیت درخواست‌های عضویت شما:' }));
+      bar.appendChild(list);
+      if (waiting.some((row) => row.status === 'pending')) {
+        bar.appendChild(h('p', { class: 'muted small', text: 'درخواست در انتظار تأیید معلم است؛ ارسال درخواست تکراری برای همان فضای کاری ثبت نمی‌شود.' }));
+      }
+    }
     return bar;
   }
 

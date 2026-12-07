@@ -12,6 +12,12 @@
   function startLocal() {
     const diagnostics = CM.store.getDiagnostics();
     CM.shell.init();
+    // The standalone file has no API: say which capabilities therefore do not
+    // exist here, instead of showing server controls that cannot work.
+    CM.shell.addNotice(
+      'این نسخه آفلاین است و همه داده‌ها فقط در همین مرورگر ذخیره می‌شوند. ورود دانش‌آموز با کد ملی و رمز، دعوت به فضای کاری، تأیید معلم توسط مدیر کل، پنل سوپرادمین و بانک سؤال مشترک فقط با اتصال به سرور در دسترس‌اند.',
+      'info'
+    );
     if (!diagnostics.available) {
       CM.shell.addNotice('ذخیره‌سازی محلی مرورگر در دسترس نیست. می‌توانید صفحات را ببینید، اما هیچ تغییری ذخیره نمی‌شود.', 'error');
     }

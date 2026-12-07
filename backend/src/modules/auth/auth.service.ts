@@ -253,7 +253,9 @@ export class AuthService {
   /** One public shape for a student session, shared by every sign-in path. */
   private async studentSession(student: Student, session: IssuedSession) {
     const enrollments = await listEnrollments(this.dataSource, student.id);
-    const primary = enrollments[0] || null;
+    // Only an accepted membership defines the default workspace; a pending
+    // request never grants access or becomes the session's workspace.
+    const primary = enrollments.find((row) => row.status === 'active') || null;
     return {
       student: {
         ...publicStudentShape(student),
@@ -373,6 +375,7 @@ export class AuthService {
     const student = await this.students.findOne({ where: { id: principal.studentId! } });
     if (!student) throw errors.unauthorized();
     const enrollments = await listEnrollments(this.dataSource, student.id);
+    const active = enrollments.find((row) => row.status === 'active') || null;
     return {
       kind: 'student',
       role: STUDENT_ROLE,
@@ -382,7 +385,7 @@ export class AuthService {
         code: student.code,
         username: student.username,
         classId: student.classId,
-        workspaceId: enrollments[0] ? enrollments[0].workspaceId : student.workspaceId
+        workspaceId: active ? active.workspaceId : student.workspaceId
       },
       enrollments
     };

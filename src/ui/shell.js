@@ -334,6 +334,7 @@
       ),
       h('div', { class: 'topbar-actions' },
         h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),
+        D.badge('حالت آفلاین', 'gray'),
         D.button('پنل دانش‌آموز', { variant: 'secondary', small: true, icon: 'student', onclick: () => navigate('student') }),
         h('div', { class: 'avatar', title: workspace.teacherName || 'معلم', text: (workspace.teacherName || 'م').trim().charAt(0) })
       )
