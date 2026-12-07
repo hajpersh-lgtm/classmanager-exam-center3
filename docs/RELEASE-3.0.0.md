@@ -31,7 +31,7 @@ drop-in restart:
 | Artifact | Size | Built from |
 | --- | --- | --- |
 | `dist/Xdars_v3.0.0.html` | 1429 KB, 45 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.0.zip` | 224 files | `node tools/package-release.mjs` on this commit |
+| `dist/xdars-3.0.0.zip` | 225 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout. `build.mjs` and `package-release.mjs` refuse to run
 when `package.json`, `src/core/version.js` and `backend/src/version.ts` disagree, and the ZIP
