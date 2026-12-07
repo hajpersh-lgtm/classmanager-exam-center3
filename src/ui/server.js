@@ -320,11 +320,13 @@
   function renderStudentLogin() {
     state.mode = 'auth';
     state.session = null;
-    const username = D.input({
-      placeholder: 'نام کاربری',
+    const nationalCode = D.input({
+      placeholder: 'کد ملی ۱۰ رقمی',
+      inputmode: 'numeric',
       autocomplete: 'username',
       autocapitalize: 'none',
       spellcheck: 'false',
+      maxlength: '14',
       dir: 'ltr'
     });
     const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
@@ -336,19 +338,20 @@
         class: 'form-grid student-auth-form',
         onsubmit: withBusy(button, async () => {
           errorHost.textContent = '';
-          if (!username.value.trim() || !password.value) {
-            errorHost.appendChild(errorBox('نام کاربری و رمز عبور را وارد کنید.'));
+          const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
+          if (code.length !== 10 || !password.value) {
+            errorHost.appendChild(errorBox('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.'));
             return;
           }
           try {
-            await state.client.post('/auth/student/login', { username: username.value.trim(), password: password.value });
+            await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
             await enterSession(await state.client.get('/auth/me'));
           } catch (error) {
             errorHost.appendChild(errorBox(error.message || 'ورود انجام نشد. دوباره تلاش کنید.'));
           }
         })
       },
-      label('نام کاربری', username),
+      label('کد ملی', nationalCode),
       label('رمز عبور', D.passwordToggle(password)),
       errorHost,
       h('div', { class: 'btn-row' }, button)
@@ -370,7 +373,7 @@
             h('p', { class: 'muted', text: 'نام کاربری و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
           ),
           form,
-          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
+          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
           h(
             'div',
             { class: 'auth-switch' },

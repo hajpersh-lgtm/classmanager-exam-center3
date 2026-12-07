@@ -891,6 +891,7 @@ export class GamesService {
         : (snapshot.settings || {}).showScore !== false;
       out.push({
         assignmentId: assignment.id,
+        workspaceId: assignment.workspaceId,
         gameId: assignment.gameId,
         title: snapshot.title,
         type: snapshot.type,

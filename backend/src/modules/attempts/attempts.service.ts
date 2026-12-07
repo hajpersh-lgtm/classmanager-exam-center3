@@ -58,6 +58,7 @@ export class AttemptsService {
       const released = attempt ? await this.activeResult(attempt.id) : null;
       out.push({
         assignmentId: row.id,
+        workspaceId: row.workspaceId,
         examId: exam.id,
         examTitle: exam.title,
         type: exam.type,
