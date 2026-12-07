@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { config } from '../config';
 import { GameContentTokenCleanup } from '../modules/games/game-content-token-cleanup.service';
 import { GamePackagesService } from '../modules/games/game-packages.service';
@@ -1173,6 +1174,185 @@ test('Xdars API — integration', async (t) => {
 
     const invalid = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: { format: 'nope' }, confirm: true }, state.teacher.accessToken);
     assert.equal(invalid.status, 422);
+  });
+
+  await t.test('workspace backup includes membership-only students and no national-code secrets', async () => {
+    // A student created by another teacher joins this workspace only through an
+    // invitation: their legacy `students.workspace_id` still points elsewhere,
+    // so the previous export missed them and their membership entirely.
+    const nationalCode = validNationalCode(314159);
+    const created = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
+      fullName: 'Enrollment Only',
+      nationalCode,
+      password: 'Student123'
+    }, state.other.accessToken);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const studentId = created.body.id;
+
+    const invite = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/invites`, { classId: state.classA.id }, state.teacher.accessToken);
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    const login = await api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'Student123' });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    const redeemed = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, login.body.accessToken);
+    assert.equal(redeemed.status, 201, JSON.stringify(redeemed.body));
+    const pending = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/enrollments?status=pending`, undefined, state.teacher.accessToken);
+    const request = pending.body.find((row: any) => row.studentId === studentId);
+    assert.ok(request, 'the join request is visible to the teacher');
+    const approved = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/enrollments/${request.id}/approve`, {}, state.teacher.accessToken);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    assert.equal(exported.status, 200);
+    assert.equal(exported.body.version, 2);
+    const row = exported.body.students.find((item: any) => item.id === studentId);
+    assert.ok(row, 'a membership-only student is part of the backup');
+    assert.equal(row.workspaceId, state.other.workspace.id, 'the global identity keeps its original owner');
+    const membership = exported.body.enrollments.find((item: any) => item.studentId === studentId);
+    assert.ok(membership, 'the membership is part of the backup');
+    assert.equal(membership.status, 'active');
+    assert.equal(membership.classId, state.classA.id);
+
+    const raw = JSON.stringify(exported.body);
+    assert.equal(raw.includes(nationalCode), false, 'the raw national code never appears in a backup');
+    assert.equal(raw.includes('nationalCodeHmac'), false, 'the identity lookup value is not exported');
+    assert.equal(raw.includes('nationalCodeEnc'), false, 'the national-code ciphertext is not exported');
+    assert.equal(raw.includes('integration-national-code-encryption-key-2026'), false, 'no key material is exported');
+    assert.equal(row.nationalCodeLast4, nationalCode.slice(-4), 'only the masked digits are kept');
+  });
+
+  await t.test('restoring a backup rebuilds memberships without duplicating global students', async () => {
+    const target = await registerApprovedTeacher({
+      name: 'Restore Target',
+      email: uniqueEmail('restore'),
+      password: 'Secret12345',
+      workspaceName: 'Restore WS'
+    });
+    state.restoreTarget = target;
+
+    // Fixture: the source workspace holds memberships in every supported state.
+    const fixtures: any[] = [];
+    for (const status of ['pending', 'rejected', 'removed']) {
+      const student = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
+        fullName: `Member ${status}`,
+        username: uniqueUsername(status),
+        password: 'Student123'
+      }, state.other.accessToken);
+      assert.equal(student.status, 201, JSON.stringify(student.body));
+      await ctx.dataSource.query(
+        'INSERT INTO student_enrollments (student_id, workspace_id, status, requested_at) VALUES ($1, $2, $3, now())',
+        [student.body.id, state.workspaceId, status]
+      );
+      fixtures.push({ id: student.body.id, status });
+    }
+
+    const snapshot = `SELECT (SELECT count(*)::int FROM students) AS students,
+            (SELECT count(*)::int FROM student_enrollments WHERE workspace_id = $1) AS source,
+            (SELECT count(*)::int FROM student_enrollments WHERE workspace_id = $2) AS other,
+            (SELECT count(*)::int FROM exam_attempts WHERE workspace_id = $1) AS attempts,
+            (SELECT count(*)::int FROM exam_answers a JOIN exam_attempts t ON t.id = a.attempt_id WHERE t.workspace_id = $1) AS answers,
+            (SELECT count(*)::int FROM grading_records g JOIN exam_attempts t ON t.id = g.attempt_id WHERE t.workspace_id = $1) AS grading,
+            (SELECT count(*)::int FROM published_results r JOIN exam_attempts t ON t.id = r.attempt_id WHERE t.workspace_id = $1) AS results,
+            (SELECT count(*)::int FROM workspace_games WHERE workspace_id = $1) AS games`;
+    const params = [state.workspaceId, state.other.workspace.id];
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    const before = (await ctx.dataSource.query(snapshot, params))[0];
+
+    const imported = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: exported.body, confirm: true }, target.accessToken);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.imported.enrollments, exported.body.enrollments.length, 'every membership is restored');
+
+    const restored = await ctx.dataSource.query('SELECT student_id, status, class_id FROM student_enrollments WHERE workspace_id = $1', [target.workspace.id]);
+    assert.equal(restored.length, exported.body.enrollments.length);
+    const byStudent = new Map<string, any>(restored.map((row: any) => [row.student_id, row] as [string, any]));
+    for (const source of exported.body.enrollments) {
+      const row: any = byStudent.get(source.studentId);
+      assert.ok(row, 'the membership of every exported student is restored');
+      assert.equal(row.status, source.status, 'membership status is preserved');
+      assert.equal(row.class_id, source.classId, 'the class link is preserved');
+    }
+    for (const fixture of fixtures) assert.equal(byStudent.get(fixture.id).status, fixture.status);
+
+    const after = (await ctx.dataSource.query(snapshot, params))[0];
+    assert.equal(after.students, before.students, 'a shared student is never duplicated');
+    assert.equal(after.source, before.source, 'the source workspace keeps its memberships');
+    assert.equal(after.other, before.other, 'another workspace keeps its memberships');
+    for (const key of ['attempts', 'answers', 'grading', 'results', 'games']) {
+      assert.equal(after[key], before[key], `${key} history is untouched by a restore`);
+    }
+
+    const again = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: exported.body, confirm: true }, target.accessToken);
+    assert.equal(again.status, 201);
+    assert.equal(again.body.imported.enrollments, 0, 'a second import adds no duplicate membership');
+    const counts = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n, count(DISTINCT student_id)::int AS people FROM student_enrollments WHERE workspace_id = $1',
+      [target.workspace.id]
+    );
+    assert.equal(counts[0].n, exported.body.enrollments.length);
+    assert.equal(counts[0].people, exported.body.enrollments.length, 'one membership per student');
+  });
+
+  await t.test('old backups import without identity secrets and a failed import rolls back', async () => {
+    const target = state.restoreTarget;
+    const legacyStudentId = randomUUID();
+    const legacy = {
+      format: 'cmec-server-backup',
+      version: 1,
+      applicationVersion: '2.1.0',
+      exportedAt: new Date().toISOString(),
+      workspace: { id: target.workspace.id, name: 'Legacy' },
+      classes: [],
+      students: [{
+        id: legacyStudentId,
+        workspaceId: 'another-workspace',
+        fullName: 'Legacy Student',
+        status: 'active',
+        nationalCodeHmac: 'a'.repeat(64),
+        nationalCodeEnc: 'v1-legacy-ciphertext',
+        nationalCodeLast4: '4321'
+      }],
+      questions: [],
+      exams: [],
+      assignments: [],
+      attempts: [],
+      games: [],
+      answers: [],
+      grading: [],
+      results: []
+    };
+    const imported = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: legacy, confirm: true }, target.accessToken);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const [row] = await ctx.dataSource.query(
+      'SELECT workspace_id, national_code_hmac, national_code_enc, national_code_last4 FROM students WHERE id = $1',
+      [legacyStudentId]
+    );
+    assert.equal(row.workspace_id, target.workspace.id);
+    assert.equal(row.national_code_hmac, null, 'an old backup cannot restore an identity lookup value');
+    assert.equal(row.national_code_enc, null, 'an old backup cannot restore ciphertext');
+    assert.equal(row.national_code_last4, '4321');
+
+    // A file that fails halfway leaves nothing behind: the class inserted
+    // before the broken membership must be rolled back with it.
+    const classId = randomUUID();
+    const broken = {
+      ...legacy,
+      version: 2,
+      classes: [{ id: classId, name: 'Should Roll Back', status: 'active' }],
+      students: [],
+      enrollments: [{ id: randomUUID(), studentId: randomUUID(), status: 'active' }]
+    };
+    const failed = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: broken, confirm: true }, target.accessToken);
+    assert.ok(failed.status >= 400, 'an inconsistent file is rejected');
+    const [rolledBack] = await ctx.dataSource.query('SELECT count(*)::int AS n FROM classes WHERE id = $1', [classId]);
+    assert.equal(rolledBack.n, 0, 'the transaction leaves no partial rows behind');
+
+    // Import and export are manager-only: neither a student nor an outsider works.
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    const asStudent = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body, confirm: true }, state.studentToken);
+    assert.equal(asStudent.status, 403);
+    const asOutsider = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup: exported.body, confirm: true }, state.other.accessToken);
+    assert.equal(asOutsider.status, 403);
+    const exportAsStudent = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.studentToken);
+    assert.equal(exportAsStudent.status, 403);
   });
 
   await t.test('audit log records sensitive operations', async () => {

@@ -1,5 +1,48 @@
 # Backup and migration compatibility
 
+## Server workspace backup (`cmec-server-backup`)
+
+The teacher-facing **دریافت پشتیبان JSON / بازیابی از فایل** buttons use the server
+endpoints `GET /workspaces/:id/export` and `POST /workspaces/:id/import`.
+
+Version 2 (current) contains the workspace profile, classes, questions, exams, assignments,
+attempts, games, answers, grading records, published results, and:
+
+- `students` — every person in the workspace, whether their legacy `students.workspace_id`
+  points here or they belong here only through `student_enrollments`;
+- `enrollments` — the `student_enrollments` rows of this workspace with their status
+  (`active`, `pending`, `rejected`, `removed`), class and local code.
+
+Version 1 files (no `enrollments`) still import; they simply restore no memberships.
+
+### Identity data never travels in a backup
+
+- `nationalCodeEnc` and `nationalCodeHmac` are never exported. The HMAC is keyed to the
+  environment and the ciphertext is only readable with the same encryption key, so neither is
+  meaningful on another installation — and neither is needed to restore a workspace.
+- The raw national code and the encryption key are never written to a backup or a log.
+- Only `nationalCodeLast4` (the masked digits) is exported, so restored lists render the same.
+- Import rebuilds student rows from a whitelist and always writes both secret columns as
+  `NULL`, so an old backup that still contains them cannot reintroduce them.
+- `student_credentials` (password hashes) are never exported.
+
+### Restore semantics
+
+- Rows are matched by their server UUID; an existing global student is never duplicated or
+  overwritten — only the membership is added.
+- Memberships are always written for the target workspace, so another workspace's memberships
+  and data are never modified or removed.
+- An enrollment whose exported UUID already exists (restoring into another workspace of the
+  same installation) is inserted with a fresh id instead of being dropped.
+- Import is idempotent (a second run adds no rows) and runs in a single transaction: a failure
+  leaves nothing behind.
+- Import requires manager access to the target workspace; export requires membership.
+- The supported restore target is a fresh installation or the same workspace. Importing into a
+  different existing workspace reuses rows by id, so class/exam references keep pointing at
+  the rows that already exist.
+
+## Offline format (1.0.0)
+
 ## Current format
 
 ```json
