@@ -23,7 +23,11 @@ const bundle = sources.map((source) => {
   return '\n/* ' + source.replaceAll('*/', '') + ' */\n' + code;
 }).join('\n;\n');
 fs.writeFileSync(path.join(assetDir, 'app.js'), bundle, 'utf8');
-fs.copyFileSync(htmlPath, path.join(outputDir, 'index.html'));
+// The public page references only the combined asset, never the source modules.
+const publicHtml = html
+  .replace(/<script src="[^"]+"><\/script>\s*/g, '')
+  .replace('</body>', '<script src="assets/app.js"></script>\n</body>');
+fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
 const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });
 fs.cpSync(path.join(root, 'src', 'styles'), path.join(publicSourceDir, 'styles'), { recursive: true });

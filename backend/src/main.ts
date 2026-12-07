@@ -25,9 +25,11 @@ async function bootstrap() {
   app.setGlobalPrefix('api/v1');
   app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cookieParser());
-  // Strip undeclared input fields. Keep forbidNonWhitelisted disabled for
-  // compatibility; unknown fields are discarded before reaching handlers.
-  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  // Reject bodies that carry fields the DTO does not declare. Handlers that take
+  // `body: any` have no DTO, so the pipe leaves them untouched.
+  app.useGlobalPipes(
+    new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })
+  );
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
   app.enableCors(corsOptions());

@@ -29,7 +29,7 @@ when `NODE_ENV=production`. **Optional** — the feature degrades in a stated wa
 | --- | --- | --- | --- |
 | `NATIONAL_CODE_HMAC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | Keyed HMAC-SHA256 of the normalized national code. It is the lookup key, the uniqueness key and the rate-limit bucket key. Missing in production → the API refuses to start. Missing outside production → the first national-code call fails with `NATIONAL_CODE_HMAC_KEY is not configured`. |
 | `NATIONAL_CODE_ENC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | AES-256-GCM key (derived to 32 bytes with SHA-256) for the displayable ciphertext of the national code. Missing → same behaviour as above. |
-| `STUDENT_LEGACY_LOGIN` | no (default `1`) | `1` \| `0` | `1` keeps the previous username+password and workspace-code+PIN student sign-in during migration. `0` retires both; national-code sign-in is always enabled either way. |
+| `STUDENT_LEGACY_LOGIN` | no (default `0`) | `1` \| `0` | `0` (default) retires the previous username+password and workspace-code+PIN student sign-in; national-code sign-in is always enabled. Set `1` only for a controlled migration window while existing accounts are moved to national codes. |
 | `SUPER_ADMIN_BOOTSTRAP_SECRET` | no | high-entropy secret | Enables the one-time super-admin bootstrap route (`X-Super-Admin-Bootstrap-Secret` header). Empty → the route answers 403 and no super admin can be created this way. Remove/rotate it once the first super admin exists. |
 
 ### Generating the national-code keys

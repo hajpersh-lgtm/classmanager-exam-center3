@@ -52,7 +52,9 @@ export async function startApp(): Promise<TestContext> {
   // Same CORS policy as main.ts, so the upload preflight is exercised for real.
   app.enableCors(corsOptions());
   app.use(cookieParser());
-  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: false }));
+  // Mirrors the production pipe in main.ts so the suite exercises the same
+  // whitelist/forbidNonWhitelisted contract.
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
   // Same global pipeline as main.ts, so tests exercise the real request path.
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
