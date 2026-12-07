@@ -34,8 +34,8 @@ step: a failure in the middle leaves no known-good state.
 **No down-migration command ships in Xdars 3.0.0.** The only migration command in this
 repository is the forward runner: `npm run migrate` executes
 `node dist/database/run-migrations.js`, which applies every pending migration **up**. It has no
-reverse mode, and invoking or requiring that module — directly or through `deploy/start.sh` — is
-always an up-migration. Never run it as part of a rollback: against a rolled-back schema it
+reverse mode, and invoking or requiring that module — directly or through any startup script —
+is always an up-migration. Never run it as part of a rollback: against a rolled-back schema it
 would re-apply the migrations you just removed.
 
 A schema rollback is therefore an operator procedure, not a supported command:
@@ -49,6 +49,11 @@ A schema rollback is therefore an operator procedure, not a supported command:
    such script is shipped in this repository and none is covered by the test suite, so rehearse
    it on a restored copy of the database before touching production.
 4. Apply the preconditions below (1300 first, then 1200) and verify with section 3.
+
+Because no reverse interface is shipped or covered by the test suite, this release does not
+provide Production rollback readiness. Treat a verified `pg_dump` restore as the supported
+recovery path, and plan a separately designed and tested rollback project before a Production
+release.
 
 ### 1300 — EnrollmentDecision (safe)
 

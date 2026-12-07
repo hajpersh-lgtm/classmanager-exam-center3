@@ -38,11 +38,17 @@ Any static file server works. The app is a hash-routed SPA (`#/dashboard`, `#/st
 
 ```sh
 docker build -t xdars:3.0.0 .
+
+# One-shot migration, run and verified before the rollout (never at container start):
+docker run --rm --env-file .env.production xdars:3.0.0 \
+  node backend/dist/database/run-migrations.js
+
 docker run --rm -p 3000:3000 --env-file .env.production xdars:3.0.0
 ```
 
-The image applies pending migrations before it starts serving. Set the two national-code keys
-first — a production instance refuses to boot without them. See
+The container starts the API and nginx only; it never applies migrations. Set the two
+national-code keys before the migration step — a production instance refuses to boot without
+them. See
 [`docs/PRODUCTION-DEPLOYMENT.md`](docs/PRODUCTION-DEPLOYMENT.md) for the full runbook,
 [`docs/ENVIRONMENT-VARIABLES.md`](docs/ENVIRONMENT-VARIABLES.md) for every variable and
 [`docs/MIGRATION.md`](docs/MIGRATION.md) for the migration and rollback procedure.

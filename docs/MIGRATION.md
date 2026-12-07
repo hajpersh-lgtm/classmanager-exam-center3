@@ -22,8 +22,10 @@ back and stops the run, leaving earlier ones applied.
 | 12 | `1700000001200-AccountsAndIdentity` | Global student identity and account approval — see below. |
 | 13 | `1700000001300-EnrollmentDecision` | Adds `rejected` to the enrollment status domain. |
 
-The production image applies pending migrations in `deploy/start.sh` **before** the API and
-nginx start; a failed migration stops the container instead of serving a half-migrated schema.
+The production image does **not** apply migrations on startup: `deploy/start.sh` starts only
+the API and nginx. Run the runner as a separate, explicitly approved one-shot operation
+(§1.4) before rolling out a new image. Each migration runs in its own transaction
+(`transaction: 'each'`), so a failed sequence can leave the earlier migrations applied.
 
 ### 1.1 `1700000001200-AccountsAndIdentity`
 
@@ -56,33 +58,95 @@ Drops the `student_enrollments_status_check` constraint created inline by 1200 a
 with `rejected`. Existing rows are untouched. It must run after 1200; the runner's filename
 order guarantees that.
 
-### 1.3 Pre-flight checks (run before deploying)
+### 1.3 Pre-flight and post-migration checks
+
+The schema changes in two steps, so the checks are split by the objects that actually exist at
+each stage. Running a later stage's query early fails with "relation/column does not exist";
+running an earlier stage's query late can hide a regression. Run each stage at its own gate.
+
+**A. Before migration 1200** (schema at 11; `student_enrollments` and the
+`students.national_code_*` columns do not exist yet):
 
 ```sql
--- 1. Exactly one platform admin (1200 aborts otherwise)
+-- A1. Exactly one platform admin (1200 aborts otherwise)
 SELECT count(*) FROM users WHERE is_platform_admin = true;
 
--- 2. Accounts that the new status domain must accept
+-- A2. Accounts the new status domain must accept
 SELECT status, count(*) FROM users GROUP BY status;
 SELECT status, count(*) FROM workspaces GROUP BY status;
 
--- 3. Students that will receive a membership
+-- A3. Students that will receive a membership
 SELECT count(*) FROM students WHERE workspace_id IS NOT NULL;
 
--- 4. Duplicate (student, workspace) pairs — the backfill keeps the first only
+-- A4. A legacy student with a NULL workspace_id or code cannot be backfilled
+SELECT count(*) FROM students WHERE workspace_id IS NULL OR code IS NULL;
+
+-- A5. The schema is at migration 11 before 1200 runs
+SELECT name FROM migrations ORDER BY id DESC LIMIT 1;
+```
+
+A1 must return `0` or `1`; A4 must return `0` (both columns are `NOT NULL` until 1200 runs);
+A5 must return `ResultWithdrawal1700000001100`. The `migrations` table is created by TypeORM on
+the first run, so A5 applies to an upgrade of an existing database, not a brand-new one.
+
+**B. Only after 1200, before 1300** (the membership table and national-code columns exist):
+
+```sql
+-- B1. 1200 is recorded
+SELECT name FROM migrations WHERE name = 'AccountsAndIdentity1700000001200';
+
+-- B2. Every legacy student got a membership
+SELECT count(*) FROM students s
+ WHERE s.workspace_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM student_enrollments e WHERE e.student_id = s.id);
+
+-- B3. Duplicate (student, workspace) pairs — the backfill keeps the first only
 SELECT student_id, workspace_id, count(*) FROM student_enrollments
  GROUP BY 1, 2 HAVING count(*) > 1;
 
--- 5. A national-code HMAC must be unique; an empty table passes trivially
+-- B4. A national-code HMAC must be unique (all NULL until students register)
 SELECT national_code_hmac, count(*) FROM students
  WHERE national_code_hmac IS NOT NULL GROUP BY 1 HAVING count(*) > 1;
 
--- 6. A legacy student with a NULL workspace_id or code cannot be backfilled
-SELECT count(*) FROM students WHERE workspace_id IS NULL OR code IS NULL;
+-- B5. One local code per workspace
+SELECT workspace_id, local_code, count(*) FROM student_enrollments
+ WHERE local_code IS NOT NULL GROUP BY 1, 2 HAVING count(*) > 1;
+
+-- B6. The single-admin index exists
+SELECT indexname FROM pg_indexes
+ WHERE schemaname = 'public' AND tablename = 'users'
+   AND indexname = 'users_single_platform_admin_uq';
+
+-- B7. Enrollment status domain before 1300
+SELECT status, count(*) FROM student_enrollments GROUP BY status;
 ```
 
-Check 6 is expected to return `0` before the upgrade (both columns are `NOT NULL` until 1200
-runs). After the upgrade the same query returns the global students, which is normal.
+B1 and B6 must each return one row; B2–B5 must return no rows; B7 may only show `active`,
+`pending` or `removed`.
+
+**C. After 1300** (the final schema):
+
+```sql
+-- C1. Both migrations are recorded
+SELECT name FROM migrations
+ WHERE name IN ('AccountsAndIdentity1700000001200','EnrollmentDecision1700000001300')
+ ORDER BY name;
+
+-- C2. The enrollment status domain now accepts 'rejected'
+SELECT pg_get_constraintdef(oid) FROM pg_constraint
+ WHERE conname = 'student_enrollments_status_check';
+
+-- C3. Membership counts still match the legacy students
+SELECT (SELECT count(*) FROM student_enrollments) AS enrollments,
+       (SELECT count(*) FROM students WHERE workspace_id IS NOT NULL) AS legacy_students;
+
+-- C4. Legacy students keep a NULL HMAC until they register one
+SELECT count(*) FROM students
+ WHERE workspace_id IS NOT NULL AND national_code_hmac IS NULL;
+```
+
+C1 returns both names, C2 contains `rejected`, C3's two counts are equal, and C4 equals the
+number of legacy students (they register a national code after the upgrade).
 
 ### 1.4 Production runbook
 
@@ -92,16 +156,25 @@ runs). After the upgrade the same query returns the global students, which is no
    (`pg_restore --list`).
 3. **Set the two keys first**: `NATIONAL_CODE_HMAC_KEY` and `NATIONAL_CODE_ENC_KEY` must be in
    the environment before the new image starts, otherwise it refuses to boot (by design).
-4. **Run the migrations** with the direct (non-pooled) database host:
-   `cd backend && DATABASE_URL=… npm run migrate`. Expected output:
-   `Applied 2 migration(s).`
+4. **Run the migrations** as a separate one-shot operation, with the direct (non-pooled)
+   database host, before starting the new image:
+
+   ```sh
+   docker run --rm --env-file /path/to/production.env xdars:3.0.0 \
+     node backend/dist/database/run-migrations.js
+   ```
+
+   Expected output: `Applied 2 migration(s).` The normal container start never runs
+   migrations. Each migration has its own transaction, so if 1300 fails after 1200 succeeded,
+   1200 stays applied — inspect the schema and the log before retrying.
 5. **Verify**:
    ```sql
    SELECT name FROM migrations ORDER BY id DESC LIMIT 2;      -- 1300, 1200
    SELECT count(*) FROM student_enrollments;                  -- == students with a workspace
    SELECT count(*) FROM students WHERE national_code_hmac IS NULL;  -- every legacy student
    ```
-6. **Start the new image** and check `/api/v1/health/ready`.
+6. **Start the new image** and check `/api/v1/health/ready`. Starting, restarting or
+   recreating the container does not apply migrations.
 7. **Smoke test**: a pre-upgrade teacher signs in; a pre-upgrade student still signs in with
    their existing method (`STUDENT_LEGACY_LOGIN=1`); one exam and one result open correctly.
 8. Only then re-open the deployment to students.
@@ -111,7 +184,9 @@ runs). After the upgrade the same query returns the global students, which is no
 `1300` down is safe (it only converts `rejected` to `removed`). `1200` down is destructive: it
 drops the memberships, the invitations, the rate-limit table and the national-code columns, and
 it fails while any `pending`/`rejected`/`deleted` user exists. Read
-[`ROLLBACK.md`](ROLLBACK.md) before running either.
+[`ROLLBACK.md`](ROLLBACK.md) before running either. No down-migration command ships in the
+repository and the reverse path is not test-covered; the verified pre-upgrade dump is the
+supported recovery path.
 
 ### 1.6 Tested on an isolated database
 

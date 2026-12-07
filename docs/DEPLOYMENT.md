@@ -58,22 +58,29 @@ Any standard PostgreSQL provider works. For Neon:
 
 ## Run the migration (one shot)
 
-The image's entrypoint (`deploy/start.sh`) applies pending migrations **before** the API and
-nginx start, and stops the container if a migration fails — so a restart never serves a
-half-migrated database. TypeORM's own `migrationsRun` stays `false`: the runner is an explicit
-step inside the entrypoint, not something the application does on its own.
-
-A platform that prefers a release/pre-deploy step can run the same runner separately:
+The image never applies migrations on startup: `deploy/start.sh` starts only the API and nginx,
+so a container start, restart or recreation cannot change the schema. TypeORM's own
+`migrationsRun` also stays `false`. Migrations are a separate, explicitly approved one-shot
+operation run before rolling out a new image:
 
 ```sh
 docker run --rm --env-file .env.production xdars:3.0.0 \
   node backend/dist/database/run-migrations.js
 ```
 
-The command applies every pending migration in order, exits `0` on success, and prints
-`Database is up to date.` when there is nothing to do. It uses `DATABASE_URL` and fails with a
-non-zero exit code if the database is unreachable. Re-running it is safe: applied migrations
-are recorded in the `migrations` table.
+This is the only migration command in the repository (`npm run migrate` in `backend/` runs the
+same file). The command applies every pending migration in order, exits `0` on success, and
+prints `Database is up to date.` when there is nothing to do. It uses `DATABASE_URL` and fails
+with a non-zero exit code if the database is unreachable. Re-running it is safe: applied
+migrations are recorded in the `migrations` table.
+
+Each migration runs in its own transaction (`transaction: 'each'`). A failed run therefore
+leaves the migrations that already succeeded applied — it is not an atomic rollback of the whole
+sequence. Inspect the log and the schema before retrying.
+
+There is no shipped command to preview pending migrations; use the stage-appropriate SQL in
+[`MIGRATION.md`](MIGRATION.md) §1.3. A dry-run/status command is a future enhancement, not part
+of 3.0.0.
 
 Before the first 3.0.0 start, set `NATIONAL_CODE_HMAC_KEY` and `NATIONAL_CODE_ENC_KEY`: a
 production instance refuses to boot without them. The full runbook, including the pre-flight
@@ -88,10 +95,14 @@ docker run --rm -p 3000:3000 --env-file .env.production xdars:3.0.0
 
 Deployment platforms should:
 
-1. run the migration command as a release/pre-deploy step,
-2. start the image and route traffic to container port **3000**,
+1. run the migration command once as a separate release/pre-deploy step (never from the
+   container entrypoint), after the backup and pre-flight checks,
+2. start the image and route traffic to container port **3000** — starting it does not migrate,
 3. terminate TLS at the platform edge and forward to port 3000,
 4. keep `TRUST_PROXY=1` so client IPs (rate limiting) are read from `X-Forwarded-For`.
+
+The migration step and the application rollout are independently controlled and separately
+approved.
 
 The container stops if either nginx or the API exits, rather than serving a half-dead app.
 

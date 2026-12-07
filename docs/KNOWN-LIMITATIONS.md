@@ -70,8 +70,10 @@ Xdars ships in two forms with different boundaries. Read the section that matche
 
 ### Operations
 
-- **Migrations are forward-only in the deployed image.** `deploy/start.sh` applies pending
-  migrations; a `down` is a manual operation with the preconditions in `docs/ROLLBACK.md`.
+- **Migrations are forward-only and never applied at startup.** The image starts the API and
+  nginx only; run `node backend/dist/database/run-migrations.js` as a separate one-shot
+  operation. A `down` is a manual operation with the preconditions in `docs/ROLLBACK.md`; the
+  reverse path is not shipped or test-covered, so a verified dump restore is the recovery path.
 - **A 1200 rollback is destructive** (memberships and national-code columns are dropped) and
   fails while any `pending`/`rejected`/`deleted` user exists.
 - **Backups are per workspace and exclude identity secrets.** A workspace backup contains no

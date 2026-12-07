@@ -54,6 +54,18 @@ Checks on the package:
   `data.controller.ts`, `version.js`, `package.json`, `MIGRATION.md`) extracted from the ZIP
   equals the file in the source tree.
 
+### Verifying the published artifacts
+
+`docs/RELEASE-3.0.0-SHA256SUMS` is the committed manifest for the two 3.0.0 artifacts. From the
+repository root:
+
+```sh
+sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
+```
+
+Both lines must report `OK`. Rebuilding an artifact changes its hash; a mismatch means the file
+is not the reviewed release candidate.
+
 ## Verification actually executed
 
 | Check | Command | Result |
@@ -104,8 +116,9 @@ Checks on the package:
    (`openssl rand -base64 48` each, different from every other environment). Without them the
    new image will not start.
 2. **Take a verified `pg_dump`** of the production database before the upgrade.
-3. **Run the two migrations** on production (they are applied automatically by
-   `deploy/start.sh`, or manually with `npm run migrate`) — see `docs/MIGRATION.md` §1.4.
+3. **Run the two migrations** on production as a separate one-shot operation
+   (`node backend/dist/database/run-migrations.js`; the image no longer applies them at
+   startup) — see `docs/MIGRATION.md` §1.4.
    This release does not run them.
 4. **Run the pre-flight SQL** in `docs/MIGRATION.md` §1.3, above all the platform-admin count.
 5. **Create the first super admin** through the bootstrap route and remove
