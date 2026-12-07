@@ -643,6 +643,7 @@
     let rows;
     try {
       rows = await opts.client.get('/student/games');
+      if (opts.workspaceId) rows = rows.filter((row) => row.workspaceId === opts.workspaceId);
     } catch (error) {
       host.textContent = '';
       host.appendChild(h('div', { class: 'notice notice-error', role: 'alert' }, h('span', { text: error.message })));

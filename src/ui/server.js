@@ -26,6 +26,7 @@
     busy: false,
     attempt: null,
     studentTab: 'exams',
+    studentWorkspaceId: '',
     timer: null,
     onDemo: null
   };
@@ -80,6 +81,7 @@
     state.lastKind = null;
     state.workspace = null;
     state.workspaceId = null;
+    state.studentWorkspaceId = '';
     state.data = {};
     renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
@@ -426,6 +428,90 @@
 
   // --------------------------------------------------------------- student
 
+  function studentEnrollments(me) {
+    return me && Array.isArray(me.enrollments) ? me.enrollments : [];
+  }
+
+  /**
+   * The workspaces this student may act in. One global account can belong to
+   * several teachers; choosing a workspace narrows the two student tabs to it
+   * without creating a second account or a third tab.
+   */
+  function studentWorkspaceBar(me) {
+    const enrollments = studentEnrollments(me);
+    const bar = h('div', { class: 'card student-workspaces' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'فضای کاری معلمان' }),
+        D.button('افزودن با کد دعوت', { variant: 'secondary', small: true, icon: 'plus', onclick: () => openRedeemInvite() })
+      )
+    );
+    if (!enrollments.length) {
+      bar.appendChild(h('p', {
+        class: 'muted small',
+        text: 'هنوز به فضای کاری هیچ معلمی وصل نیستید. با کد دعوتی که معلم به شما می‌دهد، درخواست عضویت بفرستید.'
+      }));
+      return bar;
+    }
+    const chips = h('div', { class: 'chip-row' });
+    chips.appendChild(h('button', {
+      type: 'button',
+      class: 'chip chip-btn' + (state.studentWorkspaceId ? '' : ' active'),
+      onclick: () => {
+        state.studentWorkspaceId = '';
+        renderStudent();
+      }
+    }, h('span', { text: 'همه فضاها' })));
+    enrollments.forEach((enrollment) => {
+      chips.appendChild(h('button', {
+        type: 'button',
+        class: 'chip chip-btn' + (state.studentWorkspaceId === enrollment.workspaceId ? ' active' : ''),
+        onclick: () => {
+          state.studentWorkspaceId = enrollment.workspaceId;
+          renderStudent();
+        }
+      }, h('span', { text: (enrollment.workspaceName || 'فضای کاری') + (enrollment.className ? ' · ' + enrollment.className : '') })));
+    });
+    bar.appendChild(chips);
+    bar.appendChild(h('p', { class: 'muted small', text: 'برای دیدن آزمون‌ها و بازی‌های یک معلم، فضای کاری او را انتخاب کنید.' }));
+    return bar;
+  }
+
+  /** Redeems a one-time invitation code with the student's own account. */
+  function openRedeemInvite() {
+    const code = D.input({ placeholder: 'XD-XXXX', dir: 'ltr', autocapitalize: 'characters', spellcheck: 'false' });
+    const errorHost = h('div');
+    const m = D.modal({
+      title: 'افزودن فضای کاری با کد دعوت',
+      subtitle: 'کد دعوت را معلم به شما داده است.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('ثبت درخواست', {
+          onclick: withBusy(null, async () => {
+            errorHost.textContent = '';
+            const value = String(code.value || '').trim().toUpperCase();
+            if (!value) {
+              errorHost.appendChild(errorBox('کد دعوت را وارد کنید.'));
+              return;
+            }
+            try {
+              const result = await state.client.post('/student/enrollments/redeem', { code: value });
+              m.close();
+              D.toast((result && result.message) || 'درخواست عضویت ثبت شد.', 'success');
+              await enterSession(await state.client.get('/auth/me'));
+            } catch (error) {
+              errorHost.appendChild(errorBox((error && error.message) || 'کد دعوت پذیرفته نشد.'));
+            }
+          })
+        })
+      ]
+    });
+    D.append(m.body, [
+      infoBox('کد منقضی، استفاده‌شده یا تکمیل‌شده پذیرفته نمی‌شود. پس از ثبت، عضویت شما تا تأیید معلم در حالت «در انتظار» می‌ماند.'),
+      label('کد دعوت', code),
+      errorHost
+    ]);
+  }
+
   async function renderStudent(tab) {
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
@@ -453,19 +539,22 @@
       }, h('span', { text: 'بازی‌های من' }))
     );
     body.appendChild(tabs);
+    body.appendChild(studentWorkspaceBar(me));
     const pane = h('div', { class: 'student-pane' });
     body.appendChild(pane);
     if (state.studentTab === 'games') {
       CM.gamePlayer.renderStudentGames({
         host: pane,
         client: state.client,
+        workspaceId: state.studentWorkspaceId,
         onPlay: openGameAttempt,
         onResult: showGameResult
       });
       return;
     }
     try {
-      const assignments = await state.client.get('/student/assignments');
+      const all = await state.client.get('/student/assignments');
+      const assignments = all.filter((row) => !state.studentWorkspaceId || row.workspaceId === state.studentWorkspaceId);
       setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
         assignments.length ? h('div', { class: 'assignment-grid' }, assignments.map((row) => h('div', { class: 'card' },

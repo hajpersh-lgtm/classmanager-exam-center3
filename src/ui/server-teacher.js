@@ -583,12 +583,21 @@
     return '';
   }
 
+  /** Digits only, Persian/Arabic digits normalized — the same rule the server applies. */
+  function normalizeNationalCode(value) {
+    return String(value || '')
+      .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/\D/g, '');
+  }
+
   function openStudentForm(student, classes) {
     const name = D.input({ value: student ? student.fullName : '', placeholder: 'نام و نام خانوادگی' });
-    const username = D.input({
-      value: student && student.username ? student.username : '',
-      placeholder: 'مثلاً ali.ahmadi',
+    const nationalCode = D.input({
+      placeholder: 'کد ملی ۱۰ رقمی',
       dir: 'ltr',
+      inputmode: 'numeric',
+      maxlength: '14',
       autocomplete: 'off',
       spellcheck: 'false'
     });
@@ -601,8 +610,8 @@
     const m = D.modal({
       title: student ? 'ویرایش دانش‌آموز' : 'دانش‌آموز جدید',
       subtitle: student
-        ? 'نام کاربری قابل تغییر است؛ رمز فعلی قابل مشاهده نیست و فقط بازنشانی می‌شود.'
-        : 'نام کاربری و رمز عبور را خودتان تعیین می‌کنید؛ دانش‌آموز با همین‌ها وارد می‌شود.',
+        ? 'کد ملی، هویت سراسری دانش‌آموز است و فقط ماسک‌شده نمایش داده می‌شود؛ رمز قابل مشاهده نیست و فقط بازنشانی می‌شود.'
+        : 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ یک حساب سراسری برای همه معلمان.',
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         student ? D.button('بازنشانی رمز', { variant: 'ghost', onclick: () => { m.close(); openResetPassword(student); } }) : null,
@@ -613,13 +622,21 @@
               name.focus();
               return;
             }
-            const problem = accountProblem(username.value, password.value, !student);
-            if (problem) {
-              D.toast(problem, 'error');
-              return;
+            if (!student) {
+              const code = normalizeNationalCode(nationalCode.value);
+              if (code.length !== 10) {
+                D.toast('کد ملی باید ۱۰ رقم باشد.', 'error');
+                nationalCode.focus();
+                return;
+              }
+              if (String(password.value || '').length < PASSWORD_MIN) {
+                D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
+                password.focus();
+                return;
+              }
             }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value || null, username: username.value.trim() };
+              const payload = { fullName: name.value.trim(), classId: classSelect.value || null };
               if (student) {
                 payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
@@ -628,15 +645,16 @@
                 refresh('students');
                 return;
               }
+              payload.nationalCode = normalizeNationalCode(nationalCode.value);
               payload.password = password.value;
               const created = await client().post(wsPath('/students'), payload);
               m.close();
               const done = D.modal({ title: 'حساب دانش‌آموز ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done.close() })] });
               D.append(done.body, [
-                ctx().infoBox('نام کاربری: ' + created.username + ' — رمز عبور همان است که وارد کردید.'),
+                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
                 h('p', {
                   class: 'muted',
-                  text: 'رمز فقط به‌صورت هش ذخیره می‌شود و دوباره نمایش داده نمی‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
+                  text: 'کد ملی فقط به‌صورت ماسک‌شده نمایش داده می‌شود و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
                 })
               ]);
               refresh('students');
@@ -647,14 +665,19 @@
     });
     D.append(m.body, [
       D.field('نام دانش‌آموز *', name),
-      h(
-        'div',
-        { class: 'form-grid' },
-        D.field('نام کاربری *', username, 'دانش‌آموز با این نام وارد می‌شود؛ بین همه دانش‌آموزان یکتاست.'),
-        student
-          ? D.field('وضعیت حساب', status)
-          : D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
-      ),
+      student
+        ? h(
+            'div',
+            { class: 'form-grid' },
+            D.field('کد ملی ثبت‌شده', h('span', { class: 'mono', text: student.nationalCodeMasked || 'ثبت‌نشده' })),
+            D.field('وضعیت حساب', status)
+          )
+        : h(
+            'div',
+            { class: 'form-grid' },
+            D.field('کد ملی *', nationalCode, '۱۰ رقم؛ هویت سراسری دانش‌آموز و یکتا در کل سامانه.'),
+            D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
+          ),
       D.field('کلاس', classSelect)
     ].filter(Boolean));
   }
@@ -663,14 +686,14 @@
     const password = D.input({ type: 'password', placeholder: 'رمز عبور جدید', dir: 'ltr', autocomplete: 'new-password' });
     const m = D.modal({
       title: 'بازنشانی رمز عبور',
-      subtitle: 'دانش‌آموز: ' + student.fullName + ' — نام کاربری: ' + (student.username || '—'),
+      subtitle: 'دانش‌آموز: ' + student.fullName + ' — کد ملی: ' + (student.nationalCodeMasked || 'ثبت‌نشده'),
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ثبت رمز جدید', {
           onclick: () => {
-            const problem = accountProblem(student.username || 'x', password.value, true);
-            if (problem && problem !== 'نام کاربری را وارد کنید.') {
-              D.toast(problem, 'error');
+            if (String(password.value || '').length < PASSWORD_MIN) {
+              D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
+              password.focus();
               return;
             }
             ctx().withBusy(null, async () => {
@@ -869,7 +892,7 @@
                   render: (row) =>
                     h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
                 },
-                { title: 'نام کاربری', render: (row) => h('span', { class: 'mono', text: row.username || '—' }) },
+                { title: 'کد ملی', render: (row) => h('span', { class: 'mono', text: row.nationalCodeMasked || 'ثبت‌نشده' }) },
                 { title: 'کلاس', render: (row) => classMap.get(row.classId) || '—' },
                 {
                   title: 'وضعیت',
@@ -899,12 +922,17 @@
     }
 
     filter.addEventListener('change', drawTable);
+    const pendingHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری درخواست‌های عضویت…' }));
+    const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
-      ctx().pageHead('دانش‌آموزان', 'نام کاربری و رمز ورود هر دانش‌آموز را شما تعیین می‌کنید؛ رمز فقط هش‌شده روی سرور نگهداری می‌شود.', [
+      ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی فقط ماسک‌شده نمایش داده می‌شود.', [
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
+        D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
         D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
       ]),
+      pendingHost,
+      invitesHost,
       h(
         'div',
         { class: 'card' },
@@ -913,6 +941,153 @@
       )
     ]);
     drawTable();
+    loadPending(pendingHost).catch((error) => ctx().setView(pendingHost, [ctx().errorBox(error.message || 'بارگذاری درخواست‌ها ممکن نشد.')]));
+    loadInvites(invitesHost, classes).catch((error) => ctx().setView(invitesHost, [ctx().errorBox(error.message || 'بارگذاری دعوت‌نامه‌ها ممکن نشد.')]));
+  }
+
+  /** Expiring, single-purpose invitation codes for this workspace. */
+  async function loadInvites(host, classes) {
+    const classMap = new Map(classes.map((row) => [row.id, row.name]));
+    const rows = await client().get(wsPath('/invites'));
+    const stateOf = (row) => {
+      if (row.expired) return { label: 'منقضی', tone: 'gray' };
+      if (row.usedCount >= row.maxUses) return { label: 'استفاده‌شده', tone: 'orange' };
+      return { label: 'معتبر', tone: 'green' };
+    };
+    ctx().setView(host, [
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'دعوت‌نامه‌های دانش‌آموز' }),
+        D.badge(U.faNum(rows.length) + ' کد', 'violet'),
+        D.button('کد دعوت جدید', { variant: 'secondary', small: true, icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(host, classes)) })
+      ),
+      rows.length
+        ? D.dataTable({
+            columns: [
+              { title: 'کد', render: (row) => h('span', { class: 'mono', text: row.code }) },
+              { title: 'کلاس', render: (row) => (row.classId ? classMap.get(row.classId) || '—' : 'همه کلاس‌ها') },
+              { title: 'انقضا', render: (row) => U.formatDateTime(row.expiresAt) },
+              { title: 'استفاده', render: (row) => U.faNum(row.usedCount) + ' از ' + U.faNum(row.maxUses) },
+              { title: 'وضعیت', render: (row) => { const meta = stateOf(row); return D.badge(meta.label, meta.tone); } },
+              {
+                title: 'عملیات',
+                render: (row) => D.button('لغو', {
+                  variant: 'ghost',
+                  small: true,
+                  onclick: ctx().withBusy(null, async () => {
+                    try {
+                      await client().post(wsPath('/invites/' + row.id + '/revoke'));
+                      D.toast('کد دعوت لغو شد.', 'success');
+                      await loadInvites(host, classes);
+                    } catch (error) {
+                      D.toast(error.message || 'لغو کد ممکن نشد.', 'error');
+                    }
+                  })
+                })
+              }
+            ],
+            rows
+          })
+        : D.emptyState('کد دعوتی ساخته نشده است.', 'با «کد دعوت جدید» یک کد زمان‌دار بسازید و به دانش‌آموز بدهید.')
+    ]);
+  }
+
+  function openInviteForm(classes, done) {
+    const classSelect = D.select(
+      [{ value: '', label: 'همه کلاس‌های فضای کاری' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+      ''
+    );
+    const hours = D.input({ type: 'number', min: '1', max: '720', value: '72', dir: 'ltr' });
+    const maxUses = D.input({ type: 'number', min: '1', max: '500', value: '1', dir: 'ltr' });
+    const m = D.modal({
+      title: 'کد دعوت جدید',
+      subtitle: 'کد زمان‌دار؛ دانش‌آموز آن را با حساب خودش وارد می‌کند و پس از تأیید شما عضو می‌شود.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('ساخت کد', {
+          onclick: ctx().withBusy(null, async () => {
+            try {
+              const created = await client().post(wsPath('/invites'), {
+                classId: classSelect.value || null,
+                expiresInHours: Number(hours.value) || 72,
+                maxUses: Number(maxUses.value) || 1
+              });
+              m.close();
+              const done2 = D.modal({ title: 'کد دعوت ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done2.close() })] });
+              D.append(done2.body, [
+                ctx().infoBox('کد دعوت: ' + created.code),
+                h('p', { class: 'muted small', text: 'این کد را به دانش‌آموز بدهید. او با حساب خودش وارد می‌شود و درخواست عضویتش برای تأیید شما نمایش داده می‌شود.' })
+              ]);
+              await done();
+            } catch (error) {
+              D.toast(error.message || 'ساخت کد دعوت ممکن نشد.', 'error');
+            }
+          })
+        })
+      ]
+    });
+    D.append(m.body, [
+      D.field('کلاس', classSelect),
+      h('div', { class: 'form-grid' },
+        D.field('اعتبار (ساعت)', hours, 'پیش‌فرض ۷۲ ساعت؛ حداکثر ۷۲۰ ساعت.'),
+        D.field('حداکثر استفاده', maxUses, 'پیش‌فرض یک‌بار.')),
+      ctx().infoBox('دانستن کد ملی به‌تنهایی هیچ حسابی را به فضای کاری شما وصل نمی‌کند.')
+    ]);
+  }
+
+  /** Pending join requests created by a redeemed invitation. */
+  async function loadPending(host) {
+    const rows = await client().get(wsPath('/enrollments') + '?status=pending');
+    ctx().setView(host, [
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'درخواست‌های عضویت' }),
+        D.badge(U.faNum(rows.length) + ' درخواست', rows.length ? 'orange' : 'gray')
+      ),
+      rows.length
+        ? D.dataTable({
+            columns: [
+              {
+                title: 'دانش‌آموز',
+                render: (row) => h('div', null,
+                  h('span', { class: 'row-title', text: row.fullName || '—' }),
+                  h('span', { class: 'sub', text: row.nationalCodeMasked || '' }))
+              },
+              { title: 'زمان درخواست', render: (row) => (row.requestedAt ? U.formatDateTime(row.requestedAt) : '—') },
+              {
+                title: 'عملیات',
+                render: (row) => h('div', { class: 'inline' },
+                  D.button('تأیید', {
+                    variant: 'secondary',
+                    small: true,
+                    icon: 'check',
+                    onclick: ctx().withBusy(null, async () => {
+                      try {
+                        await client().post(wsPath('/enrollments/' + row.id + '/approve'));
+                        D.toast('عضویت دانش‌آموز تأیید شد.', 'success');
+                        await loadPending(host);
+                      } catch (error) {
+                        D.toast(error.message || 'تأیید ممکن نشد.', 'error');
+                      }
+                    })
+                  }),
+                  D.button('رد', {
+                    variant: 'ghost',
+                    small: true,
+                    onclick: ctx().withBusy(null, async () => {
+                      try {
+                        await client().post(wsPath('/enrollments/' + row.id + '/remove'));
+                        D.toast('درخواست عضویت رد شد.', 'success');
+                        await loadPending(host);
+                      } catch (error) {
+                        D.toast(error.message || 'رد درخواست ممکن نشد.', 'error');
+                      }
+                    })
+                  }))
+              }
+            ],
+            rows
+          })
+        : D.emptyState('درخواست عضویت در انتظاری وجود ندارد.', 'وقتی دانش‌آموزی کد دعوت شما را وارد کند، اینجا برای تأیید نمایش داده می‌شود.')
+    ]);
   }
 
   // -------------------------------------------------------------- questions
