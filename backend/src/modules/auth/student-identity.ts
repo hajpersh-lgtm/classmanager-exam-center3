@@ -60,6 +60,21 @@ export function eligibleFor(
   });
 }
 
+/**
+ * Every student who belongs to a workspace: active memberships plus the legacy
+ * single-workspace rows. Used wherever a teacher targets students by id.
+ */
+export async function workspaceStudentIds(dataSource: DataSource, workspaceId: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const enrollments = await dataSource
+    .getRepository(StudentEnrollment)
+    .find({ where: { workspaceId, status: 'active' } });
+  for (const row of enrollments) ids.add(row.studentId);
+  const legacy = await dataSource.getRepository(Student).find({ where: { workspaceId } });
+  for (const row of legacy) ids.add(row.id);
+  return ids;
+}
+
 export async function findStudentByNationalCode(dataSource: DataSource, nationalCode: string): Promise<Student | null> {
   const hmac = nationalCodeHmac(normalizeNationalCode(nationalCode));
   return dataSource.getRepository(Student).findOne({ where: { nationalCodeHmac: hmac } });

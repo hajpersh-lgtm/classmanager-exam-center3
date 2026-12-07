@@ -4,7 +4,18 @@ import path from 'node:path';
 import { config } from '../config';
 import { GameContentTokenCleanup } from '../modules/games/game-content-token-cleanup.service';
 import { GamePackagesService } from '../modules/games/game-packages.service';
-import { prepareDatabase, startApp, api, apiRaw, apiChunked, uniqueEmail, uniqueUsername, TestContext } from './helpers';
+import {
+  prepareDatabase,
+  startApp,
+  api,
+  apiRaw,
+  apiChunked,
+  uniqueEmail,
+  uniqueUsername,
+  activateTeacherFixture,
+  resetAuthLimits,
+  TestContext
+} from './helpers';
 import { AiQuotaService } from '../modules/ai/ai-quota.service';
 import { AiUsageService } from '../modules/ai/ai-usage.service';
 import { AiProviderRegistry } from '../modules/ai/providers/registry';
@@ -18,6 +29,10 @@ const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/supp
 // enough even though the config module was imported above.
 const BOOTSTRAP_SECRET = 'integration-bootstrap-secret-2026-very-long';
 process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
+
+// National-code keys are read on access, so the suite only needs them present.
+process.env.NATIONAL_CODE_HMAC_KEY = 'integration-national-code-hmac-key-2026';
+process.env.NATIONAL_CODE_ENC_KEY = 'integration-national-code-encryption-key-2026';
 
 // AI gateway configuration for the suite. The mock adapter is registered only
 // because NODE_ENV is "test"; no external provider is contacted anywhere.
@@ -59,18 +74,53 @@ test('Xdars API — integration', async (t) => {
 
   const state: any = {};
 
-  await t.test('teacher registration creates a workspace and a session', async () => {
+  /**
+   * Registers a teacher through the public route, then activates the account as
+   * a fixture and signs in. The real approval workflow is asserted separately;
+   * tests that are about other features use this to get a working teacher.
+   */
+  async function registerApprovedTeacher(options: { name: string; email: string; password: string; workspaceName: string }) {
+    await resetAuthLimits(ctx);
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', options);
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    await activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    const login = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: options.email,
+      password: options.password
+    });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    return { ...login.body, registration: registered.body, workspace: registered.body.workspace };
+  }
+
+  await t.test('teacher registration is pending until a platform admin approves it', async () => {
+    await resetAuthLimits(ctx);
+    const email = uniqueEmail('owner');
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Teacher One',
-      email: uniqueEmail('owner'),
+      email,
       password: 'Secret12345',
       workspaceName: 'Workspace One'
     });
     assert.equal(res.status, 201);
-    assert.ok(res.body.accessToken);
-    assert.ok(res.body.refreshToken);
+    assert.equal(res.body.pending, true, 'public registration never activates the account');
+    assert.equal(res.body.accessToken, undefined, 'no session is issued before approval');
+    assert.equal(res.body.refreshToken, undefined);
+    assert.match(res.body.message, /تأیید/);
     assert.ok(res.body.workspace.id);
-    state.teacher = res.body;
+
+    const rows = await ctx.dataSource.query('SELECT status FROM users WHERE id = $1', [res.body.user.id]);
+    assert.equal(rows[0].status, 'pending');
+    const blocked = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body.error.message, /تأیید/);
+
+    // The approval workflow itself is covered by the identity suite below;
+    // this fixture gives the rest of the API one working teacher.
+    await activateTeacherFixture(ctx, res.body.user.id, res.body.workspace.id);
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    state.teacher = login.body;
+    state.pendingTeacher = { email, password: 'Secret12345', user: res.body.user, workspace: res.body.workspace };
     state.workspaceId = res.body.workspace.id;
     state.slug = res.body.workspace.slug;
   });
@@ -320,6 +370,7 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('public registration cannot create or claim a super admin role', async () => {
+    await resetAuthLimits(ctx);
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Sneaky Teacher',
       email: uniqueEmail('sneaky'),
@@ -329,12 +380,22 @@ test('Xdars API — integration', async (t) => {
       isPlatformAdmin: true
     });
     assert.equal(res.status, 201);
+    assert.equal(res.body.pending, true, 'a public registration is always pending');
+    assert.equal(res.body.accessToken, undefined);
     assert.equal(res.body.user.role, 'teacher');
     assert.equal(res.body.user.isPlatformAdmin, false);
-    const me = await api(ctx, 'GET', '/auth/me', undefined, res.body.accessToken);
+    const stored = await ctx.dataSource.query('SELECT is_platform_admin, status FROM users WHERE id = $1', [res.body.user.id]);
+    assert.equal(stored[0].is_platform_admin, false, 'a client field can never set the platform role');
+    assert.equal(stored[0].status, 'pending');
+
+    // Even after approval the account stays an ordinary teacher.
+    await activateTeacherFixture(ctx, res.body.user.id, res.body.workspace.id);
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email: res.body.user.email, password: 'Secret12345' });
+    assert.equal(login.status, 201);
+    const me = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
     assert.equal(me.body.role, 'teacher');
     assert.deepEqual(me.body.permissions, []);
-    state.sneaky = res.body;
+    state.sneaky = { ...res.body, accessToken: login.body.accessToken };
   });
 
   await t.test('super admin signs in and reads the platform overview without a workspace', async () => {
@@ -517,6 +578,7 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('ordinary accounts keep the eight-character password policy', async () => {
+    await resetAuthLimits(ctx);
     const registered = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Password Policy Teacher',
       email: uniqueEmail('password-policy'),
@@ -524,7 +586,13 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Password Policy Workspace'
     });
     assert.equal(registered.status, 201);
-    const token = registered.body.accessToken;
+    await activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    const signIn = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: registered.body.user.email,
+      password: 'Secret12345'
+    });
+    assert.equal(signIn.status, 201);
+    const token = signIn.body.accessToken;
 
     const seven = await api(ctx, 'POST', '/auth/password', { currentPassword: 'Secret12345', newPassword: 'Short7!' }, token);
     assert.equal(seven.status, 400, 'seven characters stays invalid');
@@ -605,6 +673,7 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('teacher accounts cannot be created without a strong password', async () => {
+    await resetAuthLimits(ctx);
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Weak',
       email: uniqueEmail('weak'),
@@ -615,18 +684,18 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('cross-workspace access is refused even with valid ids', async () => {
-    const other = await api(ctx, 'POST', '/auth/teacher/register', {
+    const other = await registerApprovedTeacher({
       name: 'Teacher Two',
       email: uniqueEmail('other'),
       password: 'Secret12345',
       workspaceName: 'Workspace Two'
     });
-    state.other = other.body;
-    const peek = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/classes`, undefined, other.body.accessToken);
+    state.other = other;
+    const peek = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/classes`, undefined, other.accessToken);
     assert.equal(peek.status, 403);
-    const peekStudents = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, other.body.accessToken);
+    const peekStudents = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, other.accessToken);
     assert.equal(peekStudents.status, 403);
-    const own = await api(ctx, 'GET', '/workspaces', undefined, other.body.accessToken);
+    const own = await api(ctx, 'GET', '/workspaces', undefined, other.accessToken);
     assert.equal(own.body.length, 1);
     assert.notEqual(own.body[0].id, state.workspaceId);
   });
@@ -763,14 +832,13 @@ test('Xdars API — integration', async (t) => {
     assert.equal((await api(ctx, 'POST', `/workspaces/${state.workspaceId}/dashboard`, {}, state.teacher.accessToken)).status, 404);
 
     // A brand-new workspace gets truthful zeros, never sample data.
-    const fresh = await api(ctx, 'POST', '/auth/teacher/register', {
+    const fresh = await registerApprovedTeacher({
       name: 'Teacher Three',
       email: uniqueEmail('fresh'),
       password: 'Secret12345',
       workspaceName: 'Workspace Three'
     });
-    assert.equal(fresh.status, 201);
-    const empty = await api(ctx, 'GET', `/workspaces/${fresh.body.workspace.id}/dashboard`, undefined, fresh.body.accessToken);
+    const empty = await api(ctx, 'GET', `/workspaces/${fresh.workspace.id}/dashboard`, undefined, fresh.accessToken);
     assert.equal(empty.status, 200);
     assert.deepEqual(empty.body.counts, {
       classes: 0,
@@ -1375,28 +1443,27 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('a removed member loses access and the owner cannot be removed', async () => {
-    const invitee = await api(ctx, 'POST', '/auth/teacher/register', {
+    const invitee = await registerApprovedTeacher({
       name: 'Invited Teacher',
       email: uniqueEmail('invitee'),
       password: 'Secret12345',
       workspaceName: 'Invitee Workspace'
     });
-    assert.equal(invitee.status, 201);
     const invite = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/members`, {
-      email: invitee.body.user.email,
+      email: invitee.user.email,
       role: 'teacher'
     }, state.teacher.accessToken);
     assert.equal(invite.status, 201, JSON.stringify(invite.body));
 
-    const before = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    const before = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.accessToken);
     assert.equal(before.status, 200, 'the invited member can read the workspace');
 
     const removed = await api(ctx, 'DELETE', `/workspaces/${state.workspaceId}/members/${invite.body.id}`, undefined, state.teacher.accessToken);
     assert.equal(removed.status, 200);
 
-    const after = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    const after = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.accessToken);
     assert.equal(after.status, 403, 'the removed member loses access immediately');
-    const ownList = await api(ctx, 'GET', '/workspaces', undefined, invitee.body.accessToken);
+    const ownList = await api(ctx, 'GET', '/workspaces', undefined, invitee.accessToken);
     assert.equal(ownList.body.some((row: any) => row.id === state.workspaceId), false, 'the workspace disappears from their list');
 
     const members = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/members`, undefined, state.teacher.accessToken);
@@ -1409,11 +1476,11 @@ test('Xdars API — integration', async (t) => {
     assert.equal(foreign.status, 403, 'a teacher from another workspace cannot remove members');
 
     const reinvite = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/members`, {
-      email: invitee.body.user.email,
+      email: invitee.user.email,
       role: 'teacher'
     }, state.teacher.accessToken);
     assert.equal(reinvite.status, 201, 'a removed member can be invited again');
-    const restored = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.body.accessToken);
+    const restored = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.accessToken);
     assert.equal(restored.status, 200, 're-inviting restores access');
   });
 
@@ -1577,9 +1644,8 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('question bank: a platform admin can reject and restore shared content', async () => {
-    await ctx.dataSource.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [state.other.user.id]);
-    try {
-      const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.other.accessToken);
+    {
+      const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.superToken);
       assert.equal(queue.status, 200, JSON.stringify(queue.body));
       assert.ok(queue.body.some((row: any) => row.questionId === state.bankQuestion.id));
 
@@ -1588,7 +1654,7 @@ test('Xdars API — integration', async (t) => {
         'POST',
         `/questions/${state.bankQuestion.id}/moderate`,
         { action: 'reject', note: 'نامناسب' },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(rejected.status, 201);
       assert.equal(rejected.body.publishStatus, 'rejected');
@@ -1606,7 +1672,7 @@ test('Xdars API — integration', async (t) => {
         'POST',
         `/questions/${state.bankQuestion.id}/moderate`,
         { action: 'restore' },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(restored.body.publishStatus, 'published');
       const visible = await api(
@@ -1617,8 +1683,6 @@ test('Xdars API — integration', async (t) => {
         state.teacher.accessToken
       );
       assert.ok(visible.body.some((item: any) => item.id === state.bankQuestion.id));
-    } finally {
-      await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [state.other.user.id]);
     }
   });
 
@@ -1783,14 +1847,13 @@ test('Xdars API — integration', async (t) => {
     const gradeName = 'پیش‌دانشگاهی ' + suffix;
     const subjectName = 'زمین‌شناسی ' + suffix;
     const chapterName = 'ساختار زمین ' + suffix;
-    await ctx.dataSource.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [state.other.user.id]);
-    try {
+    {
       const grade = await api(
         ctx,
         'POST',
         '/taxonomy/grades',
         { name: gradeName, level: 'متوسطه دوم' },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(grade.status, 201, JSON.stringify(grade.body));
       const subject = await api(
@@ -1798,7 +1861,7 @@ test('Xdars API — integration', async (t) => {
         'POST',
         '/taxonomy/subjects',
         { name: subjectName, gradeIds: [grade.body.id] },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(subject.status, 201, JSON.stringify(subject.body));
       const chapter = await api(
@@ -1806,7 +1869,7 @@ test('Xdars API — integration', async (t) => {
         'POST',
         '/taxonomy/chapters',
         { subjectId: subject.body.id, gradeId: grade.body.id, name: chapterName },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(chapter.status, 201, JSON.stringify(chapter.body));
       const duplicate = await api(
@@ -1814,19 +1877,19 @@ test('Xdars API — integration', async (t) => {
         'POST',
         '/taxonomy/chapters',
         { subjectId: subject.body.id, gradeId: grade.body.id, name: ' ' + chapterName + ' ' },
-        state.other.accessToken
+        state.superToken
       );
       assert.equal(duplicate.status, 409, 'a spacing variant is not a new chapter');
 
-      const catalog = await api(ctx, 'GET', '/taxonomy', undefined, state.other.accessToken);
+      const catalog = await api(ctx, 'GET', '/taxonomy', undefined, state.superToken);
       assert.ok(catalog.body.grades.some((row: any) => row.name === gradeName));
       assert.ok(catalog.body.gradeSubjects.some((row: any) => row.grade === gradeName && row.subject === subjectName));
       assert.ok(catalog.body.chapters.some((row: any) => row.subject === subjectName && row.name === chapterName));
-    } finally {
+    }
+    {
       await ctx.dataSource.query('DELETE FROM taxonomy_chapters WHERE name = $1', [chapterName]);
       await ctx.dataSource.query('DELETE FROM taxonomy_subjects WHERE name = $1', [subjectName]);
       await ctx.dataSource.query('DELETE FROM taxonomy_grades WHERE name = $1', [gradeName]);
-      await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [state.other.user.id]);
     }
   });
 
@@ -2656,15 +2719,14 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('concurrent requests cannot bypass the daily quota', async () => {
-    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+    const registered = await registerApprovedTeacher({
       name: 'AI Concurrency',
       email: uniqueEmail('ai-concurrent'),
       password: 'Secret12345',
       workspaceName: 'AI Concurrency Workspace'
     });
-    assert.equal(registered.status, 201, JSON.stringify(registered.body));
-    const token = registered.body.accessToken;
-    const userId = registered.body.user.id;
+    const token = registered.accessToken;
+    const userId = registered.user.id;
     await ctx.dataSource.query('INSERT INTO ai_teacher_limits (user_id, daily_limit) VALUES ($1, 1)', [userId]);
 
     const [first, second] = await Promise.all([
@@ -2708,14 +2770,13 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('AI requests are rate limited per teacher', async () => {
-    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+    const registered = await registerApprovedTeacher({
       name: 'AI Burst',
       email: uniqueEmail('ai-burst'),
       password: 'Secret12345',
       workspaceName: 'AI Burst Workspace'
     });
-    assert.equal(registered.status, 201);
-    const token = registered.body.accessToken;
+    const token = registered.accessToken;
     const counts: Record<string, number> = {};
     for (let i = 0; i < 31; i += 1) {
       const res = await api(ctx, 'POST', '/ai/generate', { feature: 'test.burst', prompt: 'x' }, token);
@@ -2733,15 +2794,14 @@ test('Xdars API — integration', async (t) => {
 
   // One teacher serves every refund and payload check below: registration is
   // rate limited per IP and these assertions do not need separate accounts.
-  const refundTeacher = await api(ctx, 'POST', '/auth/teacher/register', {
+  const refundTeacher = await registerApprovedTeacher({
     name: 'AI Refund',
     email: uniqueEmail('ai-refund'),
     password: 'Secret12345',
     workspaceName: 'AI Refund Workspace'
   });
-  assert.equal(refundTeacher.status, 201, JSON.stringify(refundTeacher.body));
-  const refundToken = refundTeacher.body.accessToken;
-  const refundUserId = refundTeacher.body.user.id;
+  const refundToken = refundTeacher.accessToken;
+  const refundUserId = refundTeacher.user.id;
 
   await t.test('a provider failure keeps the ledger row and refunds the reserved quota', async () => {
     const registry = ctx.app.get(AiProviderRegistry);
@@ -2946,6 +3006,449 @@ test('Xdars API — integration', async (t) => {
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.match(res.body.text, /^\[mock-ai\]/);
     assert.equal(res.body.quota.used, 1);
+  });
+
+  // ------------------------------------------------- teacher approval workflow
+
+  await t.test('a platform admin approves a pending teacher request', async () => {
+    await resetAuthLimits(ctx);
+    const email = uniqueEmail('approve');
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Approval Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Approval Workspace'
+    });
+    assert.equal(registered.status, 201);
+    const teacherId = registered.body.user.id;
+
+    const pendingList = await api(ctx, 'GET', '/admin/teachers?status=pending', undefined, state.superToken);
+    assert.equal(pendingList.status, 200, JSON.stringify(pendingList.body));
+    assert.ok(
+      pendingList.body.some((row: any) => row.id === teacherId),
+      'the request is in the administrator queue'
+    );
+
+    const approved = await api(ctx, 'POST', `/admin/teachers/${teacherId}/approve`, {}, state.superToken);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    assert.equal(approved.body.status, 'active');
+
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    const workspace = await api(
+      ctx,
+      'GET',
+      `/workspaces/${registered.body.workspace.id}`,
+      undefined,
+      login.body.accessToken
+    );
+    assert.equal(workspace.status, 200, 'an approved teacher reaches their workspace');
+
+    const audit = await ctx.dataSource.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.teacher.approved' AND entity_id = $1",
+      [teacherId]
+    );
+    assert.equal(audit[0].n, 1, 'the approval is recorded in the audit log');
+  });
+
+  await t.test('a rejected teacher keeps the reason and cannot re-register', async () => {
+    await resetAuthLimits(ctx);
+    const email = uniqueEmail('reject');
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Reject Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Reject Workspace'
+    });
+    assert.equal(registered.status, 201);
+
+    const rejected = await api(
+      ctx,
+      'POST',
+      `/admin/teachers/${registered.body.user.id}/reject`,
+      { reason: 'مدارک ناقص است' },
+      state.superToken
+    );
+    assert.equal(rejected.status, 201, JSON.stringify(rejected.body));
+
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(login.status, 403);
+    assert.match(login.body.error.message, /مدارک ناقص است/);
+
+    const again = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Reject Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Reject Workspace'
+    });
+    assert.equal(again.status, 409, 'signing up again cannot bypass the decision');
+  });
+
+  await t.test('suspending a teacher cuts access immediately', async () => {
+    const email = uniqueEmail('suspend');
+    const teacher = await registerApprovedTeacher({
+      name: 'Suspend Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Suspend Workspace'
+    });
+    assert.equal((await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status, 200);
+
+    const suspended = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/suspend`, {}, state.superToken);
+    assert.equal(suspended.status, 201, JSON.stringify(suspended.body));
+    assert.equal(
+      (await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status,
+      401,
+      'the open session stops working at once'
+    );
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' })).status,
+      403,
+      'and a new sign-in is refused'
+    );
+
+    const reactivated = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/reactivate`, {}, state.superToken);
+    assert.equal(reactivated.status, 201);
+    assert.equal((await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' })).status, 201);
+  });
+
+  await t.test('deleting a teacher is a soft delete that keeps educational data', async () => {
+    const email = uniqueEmail('delete');
+    const teacher = await registerApprovedTeacher({
+      name: 'Delete Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Delete Workspace'
+    });
+    const workspaceId = teacher.workspace.id;
+    const cls = await api(ctx, 'POST', `/workspaces/${workspaceId}/classes`, { name: 'Kept Class' }, teacher.accessToken);
+    assert.equal(cls.status, 201);
+    const student = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceId}/students`,
+      { fullName: 'Kept Student', classId: cls.body.id, username: uniqueUsername('kept'), password: 'Student123' },
+      teacher.accessToken
+    );
+    assert.equal(student.status, 201);
+
+    const removed = await api(ctx, 'DELETE', `/admin/teachers/${teacher.user.id}`, undefined, state.superToken);
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.status, 'deleted');
+    assert.equal(removed.body.dataPreserved, true);
+
+    assert.equal((await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' })).status, 403);
+    const classes = await ctx.dataSource.query('SELECT count(*)::int AS n FROM classes WHERE workspace_id = $1', [workspaceId]);
+    assert.equal(classes[0].n, 1, 'classes are not deleted');
+    const students = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM student_enrollments WHERE workspace_id = $1',
+      [workspaceId]
+    );
+    assert.equal(students[0].n, 1, 'student memberships are not deleted');
+  });
+
+  await t.test('a second super admin is impossible, even with direct SQL', async () => {
+    let refused = false;
+    try {
+      await ctx.dataSource.query(
+        `INSERT INTO users (name, email, password_hash, status, is_platform_admin)
+         VALUES ('Second Admin', 'second.admin@example.com', 'x', 'active', true)`
+      );
+    } catch (error) {
+      refused = true;
+    }
+    assert.equal(refused, true, 'the partial unique index refuses a second platform admin');
+
+    const admins = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users WHERE is_platform_admin = true');
+    assert.equal(admins[0].n, 1);
+
+    const promote = await api(
+      ctx,
+      'POST',
+      `/admin/teachers/${state.teacher.user.id}/approve`,
+      { isPlatformAdmin: true, role: 'super_admin' },
+      state.superToken
+    );
+    assert.equal(promote.status, 201);
+    const row = await ctx.dataSource.query('SELECT is_platform_admin FROM users WHERE id = $1', [state.teacher.user.id]);
+    assert.equal(row[0].is_platform_admin, false, 'the admin API never promotes another account');
+  });
+
+  // ---------------------------------------------------- student national code
+
+  await t.test('students sign in with a national code that is never stored in plain text', async () => {
+    const nationalCode = '0012345679';
+    const created = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'National Code Student', nationalCode, password: 'Student123' },
+      state.teacher.accessToken
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.hasNationalCode, true);
+    assert.equal(created.body.nationalCodeMasked, '***5679');
+    assert.equal(created.body.username, null, 'a username is no longer required');
+
+    const stored = await ctx.dataSource.query(
+      'SELECT national_code_hmac, national_code_enc, national_code_last4 FROM students WHERE id = $1',
+      [created.body.id]
+    );
+    assert.match(stored[0].national_code_hmac, /^[a-f0-9]{64}$/);
+    assert.notEqual(stored[0].national_code_hmac, nationalCode);
+    assert.match(stored[0].national_code_enc, /^v1:/);
+    assert.equal(JSON.stringify(stored[0]).includes(nationalCode), false, 'the raw code is nowhere in the row');
+
+    const ok = await api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'Student123' });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(ok.body.student.id, created.body.id);
+    assert.equal(ok.body.student.nationalCodeMasked, '***5679');
+    assert.equal(JSON.stringify(ok.body).includes(nationalCode), false, 'the response never echoes the code');
+    state.ncStudent = {
+      id: created.body.id,
+      nationalCode,
+      password: 'Student123',
+      token: ok.body.accessToken
+    };
+
+    const persianDigits = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: '۰۰۱۲۳۴۵۶۷۹',
+      password: 'Student123'
+    });
+    assert.equal(persianDigits.status, 201, 'Persian digits are accepted');
+
+    const wrong = await api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'not-the-password' });
+    const unknown = await api(ctx, 'POST', '/auth/student/login', { nationalCode: '1234567891', password: 'not-the-password' });
+    assert.equal(wrong.status, 401);
+    assert.equal(unknown.status, 401);
+    assert.equal(wrong.body.error.message, unknown.body.error.message, 'failures never reveal whether a code exists');
+    assert.equal(JSON.stringify(unknown.body).includes('1234567891'), false);
+
+    const invalid = await api(ctx, 'POST', '/auth/student/login', { nationalCode: '1111111111', password: 'Student123' });
+    assert.equal(invalid.status, 401);
+    assert.equal(invalid.body.error.message, wrong.body.error.message, 'an invalid code answers exactly like a wrong password');
+  });
+
+  await t.test('a national code belongs to exactly one student across the platform', async () => {
+    const other = await registerApprovedTeacher({
+      name: 'Second Teacher',
+      email: uniqueEmail('second-teacher'),
+      password: 'Secret12345',
+      workspaceName: 'Second Workspace'
+    });
+    state.secondTeacher = other;
+
+    const duplicate = await api(
+      ctx,
+      'POST',
+      `/workspaces/${other.workspace.id}/students`,
+      { fullName: 'Impostor', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      other.accessToken
+    );
+    assert.equal(duplicate.status, 409);
+    assert.equal(JSON.stringify(duplicate.body).includes(state.ncStudent.nationalCode), false);
+
+    const rows = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM students WHERE national_code_hmac IS NOT NULL AND national_code_last4 = $1',
+      ['5679']
+    );
+    assert.equal(rows[0].n, 1);
+  });
+
+  await t.test('a student joins a second teacher only through a one-time invitation', async () => {
+    const teacherB = state.secondTeacher;
+    const workspaceB = teacherB.workspace.id;
+    const cls = await api(ctx, 'POST', `/workspaces/${workspaceB}/classes`, { name: 'Class B' }, teacherB.accessToken);
+    assert.equal(cls.status, 201);
+
+    const invite = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/invites`,
+      { classId: cls.body.id, expiresInHours: 2, maxUses: 1 },
+      teacherB.accessToken
+    );
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    assert.match(invite.body.code, /^XD-/);
+
+    // Knowing a national code is not enough: the teacher cannot attach the
+    // student by typing it.
+    const direct = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/students`,
+      { fullName: 'National Code Student', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      teacherB.accessToken
+    );
+    assert.equal(direct.status, 409, 'a national code alone never attaches an account');
+
+    const redeem = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.ncStudent.token);
+    assert.equal(redeem.status, 201, JSON.stringify(redeem.body));
+    assert.equal(redeem.body.status, 'pending');
+
+    let me = await api(ctx, 'GET', '/auth/me', undefined, state.ncStudent.token);
+    assert.equal(me.body.enrollments.length, 1, 'a pending request grants no access');
+
+    const pending = await api(ctx, 'GET', `/workspaces/${workspaceB}/enrollments?status=pending`, undefined, teacherB.accessToken);
+    assert.equal(pending.status, 200);
+    const enrollment = pending.body.find((row: any) => row.studentId === state.ncStudent.id);
+    assert.ok(enrollment, 'the request is visible to the teacher');
+    assert.equal(enrollment.nationalCodeMasked, '***5679');
+
+    const approved = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/enrollments/${enrollment.id}/approve`,
+      {},
+      teacherB.accessToken
+    );
+    assert.equal(approved.status, 201);
+
+    me = await api(ctx, 'GET', '/auth/me', undefined, state.ncStudent.token);
+    assert.equal(me.body.enrollments.length, 2, 'one identity, two teachers');
+    assert.deepEqual(
+      me.body.enrollments.map((row: any) => row.workspaceId).sort(),
+      [state.workspaceId, workspaceB].sort()
+    );
+
+    // The single-use code cannot be redeemed by anyone else.
+    const reuse = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.studentToken);
+    assert.equal(reuse.status, 422);
+  });
+
+  await t.test('an expired invitation cannot be redeemed', async () => {
+    const invite = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/invites`,
+      { maxUses: 5 },
+      state.teacher.accessToken
+    );
+    assert.equal(invite.status, 201);
+    await ctx.dataSource.query(`UPDATE student_invites SET expires_at = now() - interval '1 hour' WHERE id = $1`, [
+      invite.body.id
+    ]);
+    const redeem = await api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, state.studentToken);
+    assert.equal(redeem.status, 422);
+    assert.match(redeem.body.error.message, /منقضی/);
+  });
+
+  await t.test('a student only sees assignments of workspaces they belong to', async () => {
+    const teacherB = state.secondTeacher;
+    const question = await api(
+      ctx,
+      'POST',
+      `/workspaces/${teacherB.workspace.id}/questions`,
+      { type: 'short', text: 'سؤال آزمون دوم', acceptedAnswers: ['پاسخ'], points: 1 },
+      teacherB.accessToken
+    );
+    assert.equal(question.status, 201, JSON.stringify(question.body));
+    const exam = await api(
+      ctx,
+      'POST',
+      `/workspaces/${teacherB.workspace.id}/exams`,
+      {
+        title: 'Hidden From Others',
+        durationMinutes: 10,
+        questions: [{ questionId: question.body.id, points: 1 }]
+      },
+      teacherB.accessToken
+    );
+    assert.equal(exam.status, 201);
+    const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, teacherB.accessToken);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const assignment = await api(
+      ctx,
+      'POST',
+      `/workspaces/${teacherB.workspace.id}/assignments`,
+      { examId: exam.body.id, classId: null, studentId: state.ncStudent.id },
+      teacherB.accessToken
+    );
+    assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
+
+    const own = await api(ctx, 'GET', '/student/assignments', undefined, state.ncStudent.token);
+    assert.equal(own.status, 200);
+    assert.ok(own.body.some((row: any) => row.examTitle === 'Hidden From Others'));
+
+    // A different student in another workspace cannot see it.
+    const stranger = await api(ctx, 'GET', '/student/assignments', undefined, state.studentToken);
+    assert.equal(stranger.status, 200);
+    assert.equal(stranger.body.some((row: any) => row.examTitle === 'Hidden From Others'), false);
+  });
+
+  // ------------------------------------------------ admin question management
+
+  await t.test('the platform admin manages every question without altering published snapshots', async () => {
+    const created = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/questions`,
+      { type: 'mcq', text: 'سؤال مالکیت شخصی', options: ['الف', 'ب'], correct: 0, points: 1 },
+      state.teacher.accessToken
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const exam = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/exams`,
+      { title: 'Frozen Snapshot Exam', durationMinutes: 20, questions: [{ questionId: created.body.id, points: 1 }] },
+      state.teacher.accessToken
+    );
+    assert.equal(exam.status, 201);
+    assert.equal((await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken)).status, 201);
+    const snapshotBefore = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
+    const frozenText = JSON.stringify(snapshotBefore[0].published_snapshot);
+    assert.ok(frozenText.includes('سؤال مالکیت شخصی'));
+
+    const listed = await api(ctx, 'GET', '/admin/questions?status=active', undefined, state.superToken);
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    const row = listed.body.find((item: any) => item.id === created.body.id);
+    assert.ok(row, 'every teacher question is visible to the administrator');
+    assert.equal(row.owner.workspaceId, state.workspaceId);
+
+    const edited = await api(
+      ctx,
+      'PATCH',
+      `/admin/questions/${created.body.id}`,
+      { text: 'متن ویرایش‌شده توسط مدیر' },
+      state.superToken
+    );
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.text, 'متن ویرایش‌شده توسط مدیر');
+
+    const snapshotAfter = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
+    assert.equal(
+      JSON.stringify(snapshotAfter[0].published_snapshot),
+      frozenText,
+      'the published exam snapshot is independent of the bank question'
+    );
+
+    const shared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/share`, {}, state.superToken);
+    assert.equal(shared.status, 201, JSON.stringify(shared.body));
+    assert.equal(shared.body.visibility, 'shared');
+    const unshared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/unshare`, {}, state.superToken);
+    assert.equal(unshared.status, 201);
+    assert.equal(unshared.body.visibility, 'private');
+
+    const archived = await api(ctx, 'DELETE', `/admin/questions/${created.body.id}`, undefined, state.superToken);
+    assert.equal(archived.status, 200);
+    const snapshotArchived = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
+    assert.equal(JSON.stringify(snapshotArchived[0].published_snapshot), frozenText, 'archiving never touches history');
+
+    const audit = await ctx.dataSource.query(
+      "SELECT count(*)::int AS n FROM audit_events WHERE action IN ('question.updated_by_admin','question.published_by_admin','question.archived_by_admin')"
+    );
+    assert.ok(audit[0].n >= 3, 'administrative edits are audited');
+  });
+
+  await t.test('a teacher cannot use the admin question routes', async () => {
+    const denied = await api(ctx, 'GET', '/admin/questions', undefined, state.teacher.accessToken);
+    assert.equal(denied.status, 403);
+    const deniedStudents = await api(ctx, 'GET', '/admin/students', undefined, state.teacher.accessToken);
+    assert.equal(deniedStudents.status, 403);
+    const deniedTeachers = await api(ctx, 'GET', '/admin/teachers', undefined, state.studentToken);
+    assert.equal(deniedTeachers.status, 403);
   });
 
   await t.test('health endpoint reports the database connection', async () => {

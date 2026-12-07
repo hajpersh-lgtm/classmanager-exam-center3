@@ -210,10 +210,12 @@ export class AuthService {
     const session = await this.issue(null, student.id, null, meta);
     await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
     await this.audit.record({
+      workspaceId: student.workspaceId || undefined,
       actorStudentId: student.id,
-      action: 'auth.student.login.legacy',
+      action: 'auth.student.login',
       entity: 'student',
       entityId: student.id,
+      metadata: { method: 'username' },
       ip: meta.ip
     });
     return this.studentSession(student, session);

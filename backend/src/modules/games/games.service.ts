@@ -7,7 +7,7 @@ import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
-import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
+import { contextFor, eligibleFor, studentContexts, workspaceStudentIds } from '../auth/student-identity';
 import { randomToken } from '../auth/password';
 import { GamePackagesService } from './game-packages.service';
 
@@ -493,8 +493,7 @@ export class GamesService {
       if (classIds.some((id) => !known.has(id))) throw errors.validation('یکی از کلاس‌های انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
     if (studentIds.length) {
-      const found = await this.students.find({ where: { workspaceId } });
-      const known = new Set(found.map((row) => row.id));
+      const known = await workspaceStudentIds(this.dataSource, workspaceId);
       if (studentIds.some((id) => !known.has(id))) throw errors.validation('یکی از دانش‌آموزان انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
 

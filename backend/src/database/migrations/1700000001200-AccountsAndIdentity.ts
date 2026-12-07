@@ -22,6 +22,21 @@ export class AccountsAndIdentity1700000001200 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     // ------------------------------------------------------------ teachers
+    // The original schema only knew `active`/`suspended` for a user and
+    // `active`/`archived` for a workspace. The approval workflow stores
+    // `pending`, `rejected` and `deleted`, so the old checks must be widened
+    // before any account is written in one of those states.
+    await q.query(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check`);
+    await q.query(
+      `ALTER TABLE users ADD CONSTRAINT users_status_check
+         CHECK (status IN ('pending','active','rejected','suspended','deleted'))`
+    );
+    await q.query(`ALTER TABLE workspaces DROP CONSTRAINT IF EXISTS workspaces_status_check`);
+    await q.query(
+      `ALTER TABLE workspaces ADD CONSTRAINT workspaces_status_check
+         CHECK (status IN ('pending','active','suspended','archived'))`
+    );
+
     await q.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS rejection_reason text NOT NULL DEFAULT ''`);
     await q.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_at timestamptz`);
     await q.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_by uuid REFERENCES users(id) ON DELETE SET NULL`);
@@ -120,5 +135,14 @@ export class AccountsAndIdentity1700000001200 implements MigrationInterface {
     await q.query(`ALTER TABLE users DROP COLUMN IF EXISTS approved_by`);
     await q.query(`ALTER TABLE users DROP COLUMN IF EXISTS approved_at`);
     await q.query(`ALTER TABLE users DROP COLUMN IF EXISTS rejection_reason`);
+
+    // Restore the original status domains. Any row still in a state the old
+    // check does not allow must be resolved before rolling back.
+    await q.query(`ALTER TABLE workspaces DROP CONSTRAINT IF EXISTS workspaces_status_check`);
+    await q.query(
+      `ALTER TABLE workspaces ADD CONSTRAINT workspaces_status_check CHECK (status IN ('active','archived'))`
+    );
+    await q.query(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check`);
+    await q.query(`ALTER TABLE users ADD CONSTRAINT users_status_check CHECK (status IN ('active','suspended'))`);
   }
 }

@@ -186,6 +186,25 @@ export async function apiChunked(
   });
 }
 
+/**
+ * The shared sign-in limiter lives in PostgreSQL, so its window survives across
+ * tests. Cases that create several accounts reset it first.
+ */
+export async function resetAuthLimits(ctx: TestContext) {
+  await ctx.dataSource.query('DELETE FROM auth_rate_limits');
+}
+
+/**
+ * Fixture: activates a teacher account that was created through the real
+ * public registration route. The approval workflow itself is exercised through
+ * the admin API in the identity suite; this helper only spares every unrelated
+ * test from repeating that setup.
+ */
+export async function activateTeacherFixture(ctx: TestContext, userId: string, workspaceId: string) {
+  await ctx.dataSource.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [userId]);
+  await ctx.dataSource.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
+}
+
 export function uniqueEmail(prefix = 'teacher') {
   return `${prefix}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@example.com`;
 }

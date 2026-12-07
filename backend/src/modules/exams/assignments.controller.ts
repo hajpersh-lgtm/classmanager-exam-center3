@@ -6,6 +6,7 @@ import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
+import { workspaceStudentIds } from '../auth/student-identity';
 import { AuditService } from '../audit/audit.service';
 
 function actor(principal: Principal): string {
@@ -51,8 +52,10 @@ export class AssignmentsController {
       if (!classroom) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
     if (studentId) {
-      const student = await this.students.findOne({ where: { id: studentId, workspaceId } });
-      if (!student) throw errors.validation('دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.');
+      // A student may belong through an enrollment rather than the legacy
+      // single-workspace column, so membership is resolved from both.
+      const members = await workspaceStudentIds(this.assignments.manager.connection, workspaceId);
+      if (!members.has(studentId)) throw errors.validation('دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
 
     let dueAt: Date | null = null;
