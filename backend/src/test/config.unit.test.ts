@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { assertConfig, config, MIN_NATIONAL_CODE_KEY_LENGTH } from '../config';
+import { nationalCodeHmac } from '../modules/auth/national-code';
+
+/*
+ * A production instance without the national-code keys used to boot and then
+ * fail every student sign-in with a 500. The boot guard is the only thing that
+ * turns that into an operator error, so it is covered here.
+ */
+
+const HMAC_KEY = 'a'.repeat(MIN_NATIONAL_CODE_KEY_LENGTH);
+const ENC_KEY = 'b'.repeat(MIN_NATIONAL_CODE_KEY_LENGTH);
+
+function withEnv(overrides: Record<string, string | undefined>, run: () => void) {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(overrides)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const DATABASE_URL = 'postgres://user:pass@localhost:5432/cmec';
+
+test('config: production refuses to start without the national-code keys', () => {
+  withEnv(
+    {
+      NODE_ENV: 'production',
+      DATABASE_URL,
+      NATIONAL_CODE_HMAC_KEY: undefined,
+      NATIONAL_CODE_ENC_KEY: undefined
+    },
+    () => {
+      assert.throws(() => assertConfig(), /NATIONAL_CODE_HMAC_KEY/);
+    }
+  );
+  withEnv(
+    { NODE_ENV: 'production', DATABASE_URL, NATIONAL_CODE_HMAC_KEY: HMAC_KEY, NATIONAL_CODE_ENC_KEY: undefined },
+    () => {
+      assert.throws(() => assertConfig(), /NATIONAL_CODE_ENC_KEY/);
+    }
+  );
+});
+
+test('config: production refuses a key shorter than the required length', () => {
+  withEnv(
+    {
+      NODE_ENV: 'production',
+      DATABASE_URL,
+      NATIONAL_CODE_HMAC_KEY: 'too-short',
+      NATIONAL_CODE_ENC_KEY: ENC_KEY
+    },
+    () => {
+      assert.throws(() => assertConfig(), /at least 32 characters/);
+    }
+  );
+});
+
+test('config: a production instance with both keys and a database passes', () => {
+  withEnv(
+    { NODE_ENV: 'production', DATABASE_URL, NATIONAL_CODE_HMAC_KEY: HMAC_KEY, NATIONAL_CODE_ENC_KEY: ENC_KEY },
+    () => {
+      assert.equal(config.isProd, true);
+      assert.doesNotThrow(() => assertConfig());
+    }
+  );
+});
+
+test('config: outside production the keys stay optional but sign-in still refuses to run unkeyed', () => {
+  withEnv(
+    { NODE_ENV: 'development', DATABASE_URL, NATIONAL_CODE_HMAC_KEY: undefined, NATIONAL_CODE_ENC_KEY: undefined },
+    () => {
+      assert.equal(config.isProd, false);
+      assert.doesNotThrow(() => assertConfig());
+      // The runtime guard, not a silent unkeyed hash, is what protects the code.
+      assert.throws(() => nationalCodeHmac('0012345679'), /NATIONAL_CODE_HMAC_KEY/);
+    }
+  );
+});
+
+test('config: a missing database URL is always refused', () => {
+  withEnv({ NODE_ENV: 'development', DATABASE_URL: undefined }, () => {
+    // PG* variables must not accidentally supply one in this sandbox.
+    withEnv({ PGHOST: undefined, PGUSER: undefined, PGDATABASE: undefined }, () => {
+      assert.throws(() => assertConfig(), /DATABASE_URL/);
+    });
+  });
+});

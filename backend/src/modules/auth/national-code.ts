@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { config } from '../../config';
+import { config, MIN_NATIONAL_CODE_KEY_LENGTH } from '../../config';
 import { errors } from '../../common/errors';
 
 /**
@@ -49,16 +49,20 @@ export function assertNationalCode(input: unknown): string {
 
 function hmacKey(): string {
   const key = config.nationalCodeHmacKey;
-  if (!key || key.length < 16) {
-    throw new Error('NATIONAL_CODE_HMAC_KEY is not configured (minimum 16 characters).');
+  if (!key || key.length < MIN_NATIONAL_CODE_KEY_LENGTH) {
+    throw new Error(
+      `NATIONAL_CODE_HMAC_KEY is not configured (minimum ${MIN_NATIONAL_CODE_KEY_LENGTH} characters).`
+    );
   }
   return key;
 }
 
 function encryptionKey(): Buffer {
   const key = config.nationalCodeEncKey;
-  if (!key || key.length < 16) {
-    throw new Error('NATIONAL_CODE_ENC_KEY is not configured (minimum 16 characters).');
+  if (!key || key.length < MIN_NATIONAL_CODE_KEY_LENGTH) {
+    throw new Error(
+      `NATIONAL_CODE_ENC_KEY is not configured (minimum ${MIN_NATIONAL_CODE_KEY_LENGTH} characters).`
+    );
   }
   // Any sufficiently long secret derives the required 32-byte AES key.
   return crypto.createHash('sha256').update(key).digest();

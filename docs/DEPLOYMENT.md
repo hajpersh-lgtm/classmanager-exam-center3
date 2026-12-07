@@ -1,6 +1,6 @@
 # Production deployment
 
-Xdars 2.2.1 ships as one container that serves the frontend and the API
+Xdars 3.0.0 ships as one container that serves the frontend and the API
 from a **single origin**. nginx listens on port 3000, serves the static app and proxies
 `/api/` to the NestJS process on the internal port 4000. Because the browser only talks to
 one origin, the API's `HttpOnly` session cookies stay first-party.
@@ -13,7 +13,7 @@ browser ──> :3000 nginx ──┬── /            static frontend (index.
 ## Build the image
 
 ```sh
-docker build -t xdars:2.2.1 .
+docker build -t xdars:3.0.0 .
 ```
 
 The build stage runs `npm ci` and `npm run build` in `backend/`, so the image always contains
@@ -58,11 +58,15 @@ Any standard PostgreSQL provider works. For Neon:
 
 ## Run the migration (one shot)
 
-Migrations are **never** run automatically on application startup
-(`migrationsRun: false`). Apply them as a separate step before starting the app:
+The image's entrypoint (`deploy/start.sh`) applies pending migrations **before** the API and
+nginx start, and stops the container if a migration fails — so a restart never serves a
+half-migrated database. TypeORM's own `migrationsRun` stays `false`: the runner is an explicit
+step inside the entrypoint, not something the application does on its own.
+
+A platform that prefers a release/pre-deploy step can run the same runner separately:
 
 ```sh
-docker run --rm --env-file .env.production xdars:2.2.1 \
+docker run --rm --env-file .env.production xdars:3.0.0 \
   node backend/dist/database/run-migrations.js
 ```
 
@@ -71,10 +75,15 @@ The command applies every pending migration in order, exits `0` on success, and 
 non-zero exit code if the database is unreachable. Re-running it is safe: applied migrations
 are recorded in the `migrations` table.
 
+Before the first 3.0.0 start, set `NATIONAL_CODE_HMAC_KEY` and `NATIONAL_CODE_ENC_KEY`: a
+production instance refuses to boot without them. The full runbook, including the pre-flight
+SQL and the rollback preconditions, is in
+[`PRODUCTION-DEPLOYMENT.md`](PRODUCTION-DEPLOYMENT.md) and [`MIGRATION.md`](MIGRATION.md).
+
 ## Start the app
 
 ```sh
-docker run --rm -p 3000:3000 --env-file .env.production xdars:2.2.1
+docker run --rm -p 3000:3000 --env-file .env.production xdars:3.0.0
 ```
 
 Deployment platforms should:

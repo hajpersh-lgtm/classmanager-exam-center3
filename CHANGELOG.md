@@ -3,9 +3,69 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
-## Unreleased
+## 3.0.0 (global student identity and production release) — 2026-12-07
+
+### Added
+
+- **Global student identity.** A student is one person across Xdars, not one row per teacher:
+  sign-in is national code + password, the national code is stored only as an HMAC-SHA256
+  lookup value plus AES-256-GCM ciphertext and its last four digits, and one account can hold
+  memberships in several teachers' workspaces. Existing accounts keep working: the legacy
+  workspace/class/code columns stay and are backfilled into `student_enrollments`.
+- **Multi-workspace memberships** (`student_enrollments`) with an explicit decision per
+  request: `active`, `pending`, `rejected` or `removed`. A pending request never grants access.
+- **Invitations** (`student_invites`): an expiring, single-purpose code a teacher issues.
+- **Teacher approval workflow:** a new teacher registers as `pending` and cannot sign in until
+  the super admin approves; a rejection carries a reason the teacher can read.
+- **Super admin panel** for the platform overview, teacher approval/rejection/suspension/
+  reactivation, and student search by masked national code.
+- **Server workspace backup version 2:** memberships are exported and restored, including
+  students who belong to a workspace only through `student_enrollments`.
+- **Shared sign-in throttling** in PostgreSQL (`auth_rate_limits`), so two API instances see the
+  same window instead of each allowing a full set of attempts.
 
 ### Changed
+
+- **One super admin, enforced by the database.** A partial unique index refuses a second
+  platform admin; the migration aborts instead of silently demoting an account when a database
+  already contains more than one.
+- **Workspace access is scoped to the principal** in every controller: a teacher cannot read
+  another teacher's exams, answers, grades, question bank or students.
+- Version 3.0.0 in `package.json`, `backend/package.json`, the lockfile, `src/core/version.js`
+  and the API's `APP_VERSION`.
+- Release artifacts rebuilt from this source: `dist/Xdars_v3.0.0.html` and
+  `dist/xdars-3.0.0.zip`. The 2.2.1 artifacts were removed because they did not contain the
+  version 2 backup logic and would have been shipped by mistake; 3.0.0 supersedes them.
+  The older 2.0.0/2.2.0 files in `dist/` are untouched history and are not release candidates.
+
+### Security
+
+- The national code is never written in clear text to the database, a log or a backup; only its
+  HMAC, its ciphertext and the last four digits are stored.
+- **Persian, Arabic and ASCII digits, spaces and separators normalize to one identity**, so a
+  rate limit cannot be multiplied by re-typing the same code in another digit script.
+- The sign-in limiter is keyed by the HMAC of the national code, never by the code itself.
+- An invalid code and a wrong password answer identically, so sign-in never reveals whether a
+  national code exists.
+- A production instance **refuses to start without `NATIONAL_CODE_HMAC_KEY` and
+  `NATIONAL_CODE_ENC_KEY`** (at least 32 characters each) instead of booting and then failing
+  every student sign-in with a 500.
+- A backup can never reintroduce identity secrets: import rebuilds student rows from a
+  whitelist and always writes both secret columns as `NULL`.
+- A backup cannot restore a shared or published question state; restored questions are private.
+
+### Operations
+
+- Added `docs/PRODUCTION-DEPLOYMENT.md`, `docs/ENVIRONMENT-VARIABLES.md`,
+  `docs/BACKUP-RECOVERY.md`, `docs/ROLLBACK.md` and `docs/RELEASE-3.0.0.md`; rewrote
+  `docs/MIGRATION.md` around the real server migrations and corrected
+  `docs/KNOWN-LIMITATIONS.md`, which still described a build without a backend.
+- Migrations `1700000001200-AccountsAndIdentity` and `1700000001300-EnrollmentDecision` were
+  cycled up → down → up on an isolated database holding sample workspaces, students, exams,
+  attempts and results: every row survived, the backfill matched the legacy columns, and the
+  documented rollback preconditions behaved as stated.
+
+### Changed (interface and dashboard)
 
 - **New brand identity and design system.** The interface follows the official Xdars
   violet–magenta identity on a light, calm surface: shared colour, type, spacing, radius,
@@ -18,7 +78,7 @@ versioning.
   action and the everyday shortcuts. Every figure comes from stored records — no sample data.
 - **Print styles** drop navigation and actions so reports and result sheets print cleanly.
 
-### Fixed
+### Fixed (interface and dashboard)
 
 - **Readable answers for teachers and students.** A stored answer kept its machine value (an
   option index, a boolean, a pair map), so the grading screen showed `2`/`true` and the
@@ -43,7 +103,7 @@ versioning.
   longer silently disappear from the exam total.
 - The dashboard's **آزمون جدید** button opens the builder instead of only changing pages.
 
-### Added
+### Added (interface and dashboard)
 
 - **Score panel in the exam builder:** the total is shown live against the default total of
   20, and **پیشنهاد تقسیم بارم** applies an even split only when the teacher asks for it.
