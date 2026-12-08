@@ -360,7 +360,7 @@ test('production publishing is manual, CI-gated, and never runs migrations', () 
   assert.equal(syntax.status, 0, syntax.stderr);
   assert.match(deploy, /current\.next/);
   assert.match(deploy, /mv -Tf/);
-  assert.match(deploy, /health\.ready/);
+  assert.match(deploy, /health\/ready/);
   assert.match(deploy, /health check failed; restoring previous release/);
   assert.match(deploy, /nodevenv\/xdars\/24\/bin\/node/);
   assert.equal(/run-migrations\.js|migrate\.sh/.test(deploy), false, 'the release switch must never run migrations');
