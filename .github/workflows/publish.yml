@@ -89,6 +89,7 @@ jobs:
           SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || '22' }}
           APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
           MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
+          RISK_FILE: ${{ runner.temp }}/risk.json
         run: |
           set -eu
           mkdir -p "$HOME/.ssh"
@@ -100,6 +101,7 @@ jobs:
             echo "::error::Could not identify the currently deployed commit safely."
             exit 1
           }
+          echo "previous_sha=$previous" >> "$GITHUB_OUTPUT"
           git cat-file -e "$previous^{commit}" 2>/dev/null || git fetch --no-tags origin "$previous"
           git diff --no-color --no-ext-diff --find-renames "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
           git diff --name-only "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release-files.txt"
@@ -128,8 +130,6 @@ jobs:
             ].join("\n");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + "\n");
           ' 
-        env:
-          RISK_FILE: ${{ runner.temp }}/risk.json
           PREVIOUS_SHA: ${{ steps.release.outputs.previous_sha }}
 
       - name: Package the exact approved commit
