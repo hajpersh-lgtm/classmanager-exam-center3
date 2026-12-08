@@ -367,7 +367,7 @@ test('production publishing is manual, CI-gated, and never runs migrations', () 
 
   const doc = read('docs/APPROVED-PUBLISHING.md');
   assert.match(doc, /CMEC_REPO_ROOT=\/home\/xdars\/xdars\/current/);
-  assert.match(doc, /current\/deploy\/cpanel\/server\\.js/);
+  assert.match(doc, /current\/deploy\/cpanel\/server\.js/);
   assert.match(doc, /CPANEL_SSH_KNOWN_HOSTS/);
   assert.match(doc, /never deploys by itself/);
 });
