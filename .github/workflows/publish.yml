@@ -82,14 +82,12 @@ jobs:
           ssh-private-key: ${{ secrets.CPANEL_SSH_PRIVATE_KEY }}
 
       - name: Read current production release and classify changes
-        id: release
         env:
           SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
           SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
           SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || '22' }}
           APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
           MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
-          RISK_FILE: ${{ runner.temp }}/risk.json
         run: |
           set -eu
           mkdir -p "$HOME/.ssh"
@@ -101,7 +99,6 @@ jobs:
             echo "::error::Could not identify the currently deployed commit safely."
             exit 1
           }
-          echo "previous_sha=$previous" >> "$GITHUB_OUTPUT"
           git cat-file -e "$previous^{commit}" 2>/dev/null || git fetch --no-tags origin "$previous"
           git diff --no-color --no-ext-diff --find-renames "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
           git diff --name-only "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release-files.txt"
@@ -113,7 +110,7 @@ jobs:
             echo "Migration files changed. The workflow will NOT execute them; operator attestation is required."
           fi
           node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/release.diff" --json > "$RUNNER_TEMP/risk.json" || true
-          node -e '
+          PREVIOUS_SHA="$previous" RISK_FILE="$RUNNER_TEMP/risk.json" node -e '
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync(process.env.RISK_FILE, "utf8"));
             const text = [
@@ -129,8 +126,7 @@ jobs:
               "This workflow only runs after the explicit production-publish confirmation."
             ].join("\n");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + "\n");
-          ' 
-          PREVIOUS_SHA: ${{ steps.release.outputs.previous_sha }}
+          '
 
       - name: Package the exact approved commit
         run: |
