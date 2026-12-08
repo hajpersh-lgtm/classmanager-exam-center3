@@ -151,6 +151,8 @@ test('the cPanel build runs from a foreign cwd with a nodevenv environment expor
     env: {
       ...process.env,
       PATH: sandbox.bin + ':/usr/bin:/bin',
+      // Resolve the disposable Node stub directly; do not depend on host PATH semantics.
+      CMEC_NODE_BIN: path.join(sandbox.bin, 'node'),
       FAKE_LOG: sandbox.log,
       FAKE_NPM_CLI: sandbox.npmCli,
       // What cPanel's Node.js Selector leaves in the environment.
@@ -206,6 +208,8 @@ test('the cPanel build refuses a Node.js older than 22 before doing any work', (
     env: {
       ...process.env,
       PATH: sandbox.bin + ':/usr/bin:/bin',
+      // Resolve the disposable Node stub directly; do not depend on host PATH semantics.
+      CMEC_NODE_BIN: path.join(sandbox.bin, 'node'),
       FAKE_LOG: sandbox.log,
       FAKE_NPM_CLI: sandbox.npmCli,
       FAKE_NODE_VERSION: 'v20.11.1',
@@ -227,6 +231,8 @@ test('the cPanel build fails loudly when the API was not compiled', () => {
     env: {
       ...process.env,
       PATH: sandbox.bin + ':/usr/bin:/bin',
+      // Resolve the disposable Node stub directly; do not depend on host PATH semantics.
+      CMEC_NODE_BIN: path.join(sandbox.bin, 'node'),
       FAKE_LOG: sandbox.log,
       FAKE_NPM_CLI: sandbox.npmCli,
       FAKE_SKIP_DIST: '1',
