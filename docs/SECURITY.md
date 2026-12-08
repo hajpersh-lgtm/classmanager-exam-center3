@@ -127,6 +127,9 @@ enforced today:
   HSTS), `Cache-Control: no-store`.
 - Page: strict CSP (`script-src 'self'`, no eval, no inline script), `frame-ancestors 'self'`,
   nosniff, no-referrer, Permissions-Policy, and HSTS only over HTTPS — see `deploy/nginx.conf`.
+  `connect-src` is `'self'` by default and gains only the validated API origin (`CMEC_API_ORIGIN`)
+  in a two-subdomain deployment; no other directive is widened — see
+  `docs/ENVIRONMENT-VARIABLES.md`.
 - Uploaded game content is served from its own capability token with a `sandbox` CSP and
   `connect-src 'none'`, inside an iframe without `allow-same-origin`.
 

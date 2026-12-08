@@ -49,6 +49,11 @@ docker run -d --name xdars \
   xdars:3.0.0
 ```
 
+The image is single-origin by default. If the page and the API are on different hosts, build and
+run with the same pair — `--build-arg CMEC_API_ORIGIN=… --build-arg CMEC_API_BASE=…` plus the
+matching `-e` values — so the page's `connect-src` CSP and its `data-api-base` agree; the
+container refuses to start when they do not. See `docs/DEPLOYMENT.md`.
+
 Migrations are **not** applied by the container. Run them once, as a separate operation, before
 starting the new image (after the backup and pre-flight checks above):
 
