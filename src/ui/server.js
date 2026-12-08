@@ -132,40 +132,25 @@
   }
 
   function renderChecking() {
-    setView(
-      app(),
-      h(
-        'div',
-        { class: 'boot-screen', role: 'status' },
-        D.logo('auth-logo', 48),
-        h('p', { text: 'در حال اتصال به سرور ایکس درس…' })
-      )
-    );
+    setView(app(), CM.authScreen.boot('در حال اتصال به سرور ایکس درس…'));
   }
 
   function renderOffline() {
     state.mode = 'offline';
+    const A = CM.authScreen;
     setView(
       app(),
-      h(
-        'div',
-        { class: 'auth-screen' },
-        h(
-          'div',
-          { class: 'card auth-card' },
-          h('div', { class: 'card-head' }, h('h2', { text: 'سرور در دسترس نیست' })),
-          h(
-            'p',
-            { class: 'muted' },
-            h('span', {
-              text:
-                'اتصال به API برقرار نشد. آدرس سرور را در تنظیمات (CMEC_API_BASE) بررسی کنید و مطمئن شوید سرویس API و پایگاه داده اجرا شده‌اند.'
-            })
+      A.shell({
+        content: [
+          A.head(
+            'سرور در دسترس نیست',
+            'اتصال به API برقرار نشد. آدرس سرور را در تنظیمات (CMEC_API_BASE) بررسی کنید و مطمئن شوید سرویس API و پایگاه داده اجرا شده‌اند.',
+            'وضعیت اتصال'
           ),
           infoBox('این پیام یعنی برنامه در حالت سرور اجرا نشده است؛ ورود امن بدون سرور ممکن نیست.'),
           h(
             'div',
-            { class: 'btn-row' },
+            { class: 'auth-actions' },
             D.button('تلاش دوباره', {
               onclick: withBusy(null, async () => {
                 state.busy = true;
@@ -189,9 +174,9 @@
               onclick: () => confirmDemo()
             })
           ),
-          h('p', { class: 'muted small', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
-        )
-      )
+          h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
+        ]
+      })
     );
   }
 
@@ -216,173 +201,194 @@
 
   // ------------------------------------------------------------------ auth
 
+  /**
+   * One sign-in screen for both roles. The role switch at the top of the form
+   * only re-renders this function: teacher sign-in, teacher registration and
+   * student sign-in keep the exact same requests, payloads, digit normalisation
+   * and enterSession hand-off as before — only their presentation changed.
+   */
   function renderAuth(tab) {
     state.mode = 'auth';
     state.session = null;
-    const active = tab || 'teacher-login';
-    // The student portal is its own screen: simple, standalone and never mixed
-    // with teacher sign-in.
-    if (active === 'student-login') return renderStudentLogin();
-    const errorHost = h('div');
-    const panel = h('div');
+    const A = CM.authScreen;
+    const active = tab === 'student-login' || tab === 'teacher-register' ? tab : 'teacher-login';
+    const isStudent = active === 'student-login';
+    const isRegister = active === 'teacher-register';
+    const errorHost = A.errorSlot();
+    const fields = [];
 
-    function show(name) {
-      renderAuth(name);
+    function go(next) {
+      renderAuth(next);
     }
 
-    function submit(button, fn) {
+    function clearState() {
+      errorHost.clear();
+      fields.forEach((field) => field.removeAttribute('aria-invalid'));
+    }
+
+    /** Shows the server's own message and marks the fields it refers to. */
+    function fail(message, invalid) {
+      errorHost.show(message);
+      (invalid || fields).forEach((field) => field.setAttribute('aria-invalid', 'true'));
+    }
+
+    function guarded(button, fn) {
       return withBusy(button, async () => {
-        errorHost.textContent = '';
+        clearState();
         try {
           await fn();
         } catch (error) {
-          errorHost.appendChild(errorBox(error.message));
-          throw error;
+          fail((error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.');
         }
       });
     }
 
-    if (active === 'teacher-login' || active === 'teacher-register') {
-      const isRegister = active === 'teacher-register';
-      const name = D.input({ placeholder: 'نام و نام خانوادگی' });
-      const email = D.input({ type: 'email', placeholder: 'you@example.com', autocomplete: 'username' });
-      const password = D.input({ type: 'password', placeholder: 'حداقل ۸ نویسه', autocomplete: isRegister ? 'new-password' : 'current-password' });
+    /**
+     * The form's own checks, in Persian. The API re-validates everything; these
+     * only stop an obviously incomplete form from being sent, so the person
+     * reads a Persian message instead of the validator's English text.
+     */
+    const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    function teacherForm() {
+      const name = D.input({ placeholder: 'نام و نام خانوادگی', autocomplete: 'name' });
+      const email = D.input({ type: 'email', placeholder: 'you@example.com', autocomplete: 'username', dir: 'ltr', spellcheck: 'false' });
+      const password = D.input({ type: 'password', placeholder: 'حداقل ۸ نویسه', autocomplete: isRegister ? 'new-password' : 'current-password', dir: 'ltr' });
       const workspaceName = D.input({ placeholder: 'نام آموزشگاه یا فضای کاری' });
-      const button = D.button(isRegister ? 'ساخت حساب معلم' : 'ورود معلم', { type: 'submit' });
-      const form = h(
+      const button = A.submitButton(isRegister ? 'ساخت حساب معلم' : 'ورود معلم');
+      fields.push.apply(fields, isRegister ? [name, email, password, workspaceName] : [email, password]);
+      return h(
         'form',
         {
-          class: 'form-grid',
-          onsubmit: submit(button, async () => {
+          class: 'auth-form',
+          onsubmit: guarded(button, async () => {
+            const emailValue = email.value.trim();
+            const passwordValue = password.value;
+            if (isRegister && name.value.trim().length < 2) return fail('نام معلم را کامل وارد کنید.', [name]);
+            if (!EMAIL.test(emailValue)) return fail('ایمیل معتبر وارد کنید.', [email]);
+            if (isRegister && passwordValue.length < 8) return fail('گذرواژه باید حداقل ۸ نویسه باشد.', [password]);
+            if (!passwordValue) return fail('گذرواژه را وارد کنید.', [password]);
             const result = isRegister
               ? await state.client.post('/auth/teacher/register', {
                   name: name.value.trim(),
-                  email: email.value.trim(),
-                  password: password.value,
+                  email: emailValue,
+                  password: passwordValue,
                   workspaceName: workspaceName.value.trim() || name.value.trim()
                 })
-              : await state.client.post('/auth/teacher/login', { email: email.value.trim(), password: password.value });
+              : await state.client.post('/auth/teacher/login', { email: emailValue, password: passwordValue });
             state.workspace = result.workspace || null;
             state.workspaceId = result.workspace ? result.workspace.id : null;
             enterSession(await state.client.get('/auth/me'));
           })
         },
-        isRegister ? label('نام معلم', name) : null,
-        label('ایمیل', email),
-        label('گذرواژه', password),
-        isRegister ? label('نام فضای کاری', workspaceName) : null,
+        isRegister ? A.field('نام معلم', name, { icon: 'users' }) : null,
+        A.field('ایمیل', email, { icon: 'mail' }),
+        A.field('گذرواژه', A.passwordReveal(password), {
+          icon: 'lock',
+          hint: isRegister ? 'حداقل ۸ نویسه؛ ترکیبی از حرف و رقم.' : null
+        }),
+        isRegister ? A.field('نام فضای کاری', workspaceName, { icon: 'school', hint: 'اگر خالی بماند، نام شما ثبت می‌شود.' }) : null,
         errorHost,
-        h('div', { class: 'btn-row' }, button)
+        button
       );
-      panel.appendChild(form);
     }
 
-    setView(
-      app(),
-      h(
-        'div',
-        { class: 'auth-screen' },
-        h(
-          'div',
-          { class: 'card auth-card' },
-          h(
-            'div',
-            { class: 'auth-brand' },
-            D.logo('auth-logo', 54)
-          ),
-          h(
-            'div',
-            { class: 'tabs', role: 'tablist' },
-            h('button', { class: 'tab' + (active === 'teacher-login' ? ' active' : ''), type: 'button', onclick: () => show('teacher-login') }, h('span', { text: 'ورود معلم' })),
-            h('button', { class: 'tab' + (active === 'teacher-register' ? ' active' : ''), type: 'button', onclick: () => show('teacher-register') }, h('span', { text: 'ثبت‌نام معلم' }))
-          ),
-          panel,
-          h(
-            'div',
-            { class: 'auth-switch' },
-            h('span', { class: 'muted small', text: 'دانش‌آموز هستید؟' }),
-            D.button('ورود دانش‌آموز', { variant: 'secondary', small: true, onclick: () => renderAuth('student-login') })
-          ),
-          h(
-            'p',
-            { class: 'muted small' },
-            'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند. ',
-            h('a', { href: '#', text: 'نسخه نمایشی محلی', onclick: (event) => { event.preventDefault(); confirmDemo(); } })
-          )
-        )
-      )
-    );
-  }
+    function studentForm() {
+      const nationalCode = D.input({
+        placeholder: 'کد ملی ۱۰ رقمی',
+        inputmode: 'numeric',
+        autocomplete: 'username',
+        autocapitalize: 'none',
+        spellcheck: 'false',
+        maxlength: '14',
+        dir: 'ltr'
+      });
+      const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
+      const button = A.submitButton('ورود به ایکس درس');
+      fields.push(nationalCode, password);
+      return h(
+        'form',
+        {
+          class: 'auth-form',
+          onsubmit: withBusy(button, async () => {
+            clearState();
+            const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
+            if (code.length !== 10 || !password.value) {
+              fail('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.', [nationalCode].concat(password.value ? [] : [password]));
+              return;
+            }
+            try {
+              await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
+              await enterSession(await state.client.get('/auth/me'));
+            } catch (error) {
+              fail((error && error.message) || 'ورود انجام نشد. دوباره تلاش کنید.');
+            }
+          })
+        },
+        A.field('کد ملی', nationalCode, { icon: 'users', hint: '۱۰ رقم، بدون خط تیره.' }),
+        A.field('رمز عبور', A.passwordReveal(password), { icon: 'lock' }),
+        errorHost,
+        button
+      );
+    }
 
-  /**
-   * The student sign-in screen. It is deliberately separate from the teacher
-   * card: one purpose, two fields, Persian and RTL, and it always lands the
-   * student in the student environment (the role comes from the server).
-   */
-  function renderStudentLogin() {
-    state.mode = 'auth';
-    state.session = null;
-    const nationalCode = D.input({
-      placeholder: 'کد ملی ۱۰ رقمی',
-      inputmode: 'numeric',
-      autocomplete: 'username',
-      autocapitalize: 'none',
-      spellcheck: 'false',
-      maxlength: '14',
-      dir: 'ltr'
-    });
-    const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
-    const errorHost = h('div');
-    const button = D.button('ورود به ایکس درس', { type: 'submit' });
-    const form = h(
-      'form',
-      {
-        class: 'form-grid student-auth-form',
-        onsubmit: withBusy(button, async () => {
-          errorHost.textContent = '';
-          const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
-          if (code.length !== 10 || !password.value) {
-            errorHost.appendChild(errorBox('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.'));
-            return;
-          }
-          try {
-            await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
-            await enterSession(await state.client.get('/auth/me'));
-          } catch (error) {
-            errorHost.appendChild(errorBox(error.message || 'ورود انجام نشد. دوباره تلاش کنید.'));
-          }
-        })
-      },
-      label('کد ملی', nationalCode),
-      label('رمز عبور', D.passwordToggle(password)),
-      errorHost,
-      h('div', { class: 'btn-row' }, button)
+    const roleSwitch = A.segmented(
+      [
+        { id: 'teacher-login', label: 'معلم', icon: 'school' },
+        { id: 'student-login', label: 'دانش‌آموز', icon: 'student' }
+      ],
+      isStudent ? 'student-login' : 'teacher-login',
+      go,
+      'auth-role-switch',
+      'نقش کاربر'
     );
+
+    const modeSwitch = isStudent
+      ? null
+      : A.segmented(
+          [
+            { id: 'teacher-login', label: 'ورود' },
+            { id: 'teacher-register', label: 'ثبت‌نام' }
+          ],
+          active,
+          go,
+          'auth-seg',
+          'ورود یا ثبت‌نام'
+        );
+
+    const foot = isStudent
+      ? h(
+          'div',
+          { class: 'auth-form-foot' },
+          h('p', { text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
+          h('p', { text: 'اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
+        )
+      : h(
+          'div',
+          { class: 'auth-form-foot' },
+          h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
+          h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
+        );
 
     setView(
       app(),
-      h(
-        'div',
-        { class: 'auth-screen auth-screen-student' },
-        h(
-          'div',
-          { class: 'card auth-card student-auth-card' },
-          h(
-            'div',
-            { class: 'student-auth-head' },
-            D.logo('auth-logo auth-logo-lg', 56),
-            h('h1', { text: 'ورود دانش‌آموز' }),
-            h('p', { class: 'muted', text: 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+      A.shell({
+        content: [
+          A.head(
+            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'ساخت حساب معلم' : 'ورود به حساب',
+            isStudent
+              ? 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.'
+              : isRegister
+                ? 'حساب معلم بسازید و فضای کاری آموزشگاه را راه بیندازید.'
+                : 'برای ادامه، وارد حساب معلم خود شوید.',
+            isStudent ? 'پنل دانش‌آموز' : 'پنل معلم'
           ),
-          form,
-          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
-          h(
-            'div',
-            { class: 'auth-switch' },
-            D.button('بازگشت به ورود معلم', { variant: 'ghost', small: true, onclick: () => renderAuth('teacher-login') })
-          )
-        )
-      )
+          roleSwitch,
+          modeSwitch,
+          isStudent ? studentForm() : teacherForm(),
+          foot
+        ]
+      })
     );
   }
 
