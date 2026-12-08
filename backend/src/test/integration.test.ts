@@ -3991,6 +3991,53 @@ test('Xdars API — integration', async (t) => {
     await api(ctx, 'DELETE', `/classes/${allowed.body.id}`, undefined, state.teacher.accessToken);
   });
 
+  await t.test('session cookies are host-only Lax by default and Secure when SameSite=None is requested', async () => {
+    const previous = process.env.COOKIE_SAMESITE;
+    const signIn = () =>
+      fetch(`${ctx.base}/auth/teacher/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: state.teacher.user.email, password: 'Secret12345' })
+      });
+    try {
+      await resetAuthLimits(ctx);
+      delete process.env.COOKIE_SAMESITE;
+      const login = await signIn();
+      assert.equal(login.status, 201);
+      const cookies = login.headers.getSetCookie();
+      const access = cookies.find((cookie) => cookie.startsWith('cmec_at='));
+      const csrfCookie = cookies.find((cookie) => cookie.startsWith('cmec_csrf='));
+      assert.ok(access, 'the access cookie is set');
+      assert.ok(csrfCookie, 'the readable CSRF cookie is set');
+      assert.match(access as string, /HttpOnly/);
+      assert.match(access as string, /SameSite=Lax/, 'two subdomains of one domain are the same site');
+      assert.match(csrfCookie as string, /SameSite=Lax/);
+      assert.equal(/Domain=/i.test(access as string), false, 'host-only: no Domain attribute');
+      assert.equal(/Secure/i.test(access as string), false, 'plain-HTTP development must not mark the cookie Secure');
+
+      // The Lax cookie is sent back on the API request and the session resolves.
+      const cookieHeader = [String(access).split(';')[0], String(csrfCookie).split(';')[0]].join('; ');
+      const me = await fetch(`${ctx.base}/auth/me`, { headers: { cookie: cookieHeader } });
+      assert.equal(me.status, 200, 'a credentialed cookie request works');
+      const meBody: any = await me.json();
+      assert.ok(meBody.csrfToken, 'the session read refreshes the CSRF token');
+
+      // A genuinely cross-site deployment can opt in, but never without Secure.
+      await resetAuthLimits(ctx);
+      process.env.COOKIE_SAMESITE = 'none';
+      const crossSite = await signIn();
+      assert.equal(crossSite.status, 201);
+      const crossAccess = crossSite.headers.getSetCookie().find((cookie) => cookie.startsWith('cmec_at='));
+      assert.ok(crossAccess, 'the cross-site access cookie is set');
+      assert.match(crossAccess as string, /SameSite=None/);
+      assert.match(crossAccess as string, /Secure/, 'SameSite=None is never emitted without Secure');
+    } finally {
+      if (previous === undefined) delete process.env.COOKIE_SAMESITE;
+      else process.env.COOKIE_SAMESITE = previous;
+      await resetAuthLimits(ctx);
+    }
+  });
+
   await t.test('the refresh endpoint is rate limited per client', async () => {
     await resetAuthLimits(ctx);
     let last: any = null;

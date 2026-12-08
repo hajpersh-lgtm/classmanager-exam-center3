@@ -75,9 +75,18 @@ enforced today:
   cookies; the browser never holds a token in `localStorage`.
 - Refresh rotation with family revocation: a reused/revoked refresh token revokes the whole
   family (theft detection).
-- CSRF: double-submit token (`X-CSRF-Token` vs the readable cookie) plus `SameSite` cookies,
-  and in production a request whose browser `Origin` is not in `APP_ORIGIN` is refused for
-  every `POST`/`PUT`/`PATCH`/`DELETE`.
+- CSRF: double-submit token (`X-CSRF-Token` vs the readable cookie) plus `SameSite` cookies.
+  In production every `POST`/`PUT`/`PATCH`/`DELETE` whose browser `Origin` (or, when the
+  browser omits it, the `Referer` origin) is not in `APP_ORIGIN` is refused, and a
+  cookie-authenticated write that carries neither header is refused too. A `Bearer` token is
+  an API client, not a browser session, and is left to the token check.
+- CORS: `Access-Control-Allow-Credentials: true` is answered only for an origin listed
+  explicitly in `APP_ORIGIN`; a wildcard is dropped and never combined with credentials.
+- Cookie scope: session cookies are `HttpOnly` (the CSRF token is readable by design),
+  `Secure` in production, host-only (no `Domain` attribute), and `SameSite=Lax` by default.
+  The page and API may live on two subdomains of one domain (`exam.xdars.ir` /
+  `api.exam.xdars.ir`): they are the same site, so `Lax` is correct and `SameSite=None` is
+  reserved for genuinely cross-site deployments (it then always ships with `Secure`).
 - Sign-in limits are counted in PostgreSQL (shared by every API instance): one window per
   client address + identity, and a second per account alone, so credential stuffing from many
   addresses cannot multiply the budget. `refresh` has its own window.

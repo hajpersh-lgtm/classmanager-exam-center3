@@ -17,7 +17,7 @@ when `NODE_ENV=production`. **Optional** — the feature degrades in a stated wa
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | alternative to `DATABASE_URL` | — | Used to build a connection string when `DATABASE_URL` is absent, so a password can stay out of a URL. `PGHOST`, `PGUSER` and `PGDATABASE` are all needed. |
 | `PORT` | no (default `4000`) | integer | Port the API listens on. The production image forces `4000` internally (nginx proxies to it); do not set it to the public port. |
 | `APP_ORIGIN` | **Production** | comma-separated HTTPS origins, e.g. `https://exam.xdars.ir` | CORS allowlist and the Origin check on state-changing requests. In production the API refuses to start when it is missing, contains `*`, is not `https`, or carries a path/trailing slash. Outside production it defaults to `http://localhost:3000`. |
-| `COOKIE_SAMESITE` | no (default `lax`) | `lax` \| `strict` \| `none` | Session-cookie SameSite policy. Keep `lax` for the shipped same-origin deployment (page and API behind one nginx). An installation that serves the page and the API from two different subdomains sets `none`, which forces `Secure`; otherwise the browser does not send the session on the cross-site request and sign-in appears to fail. |
+| `COOKIE_SAMESITE` | no (default `lax`) | `lax` \| `strict` \| `none` | Session-cookie SameSite policy. Keep `lax` for the shipped same-origin deployment (page and API behind one nginx) **and** for the two-subdomain layout (`https://exam.xdars.ir` for the page, `https://api.exam.xdars.ir` for the API): two subdomains of one registrable domain are the *same site*, so a `Lax` cookie is still sent on the API request. `none` is only for a genuinely cross-site page/API pair; it always ships with `Secure` (the API forces it) and weakens the CSRF posture, so never set it merely because the two hosts are different subdomains. Cookies are host-only (no `Domain` attribute), `HttpOnly` on the tokens, and `Secure` in production. |
 | `ACCESS_TOKEN_MINUTES` | no (default `30`) | integer | Access-token lifetime. |
 | `REFRESH_TOKEN_DAYS` | no (default `30`) | integer | Refresh-token lifetime. |
 | `TRUST_PROXY` | no (default off) | `1` \| anything else | Set to `1` only behind a reverse proxy/load balancer that sets `X-Forwarded-For`. Otherwise rate limiting would key every request to the proxy's IP. |
@@ -32,6 +32,21 @@ when `NODE_ENV=production`. **Optional** — the feature degrades in a stated wa
 | `NATIONAL_CODE_ENC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | AES-256-GCM key (derived to 32 bytes with SHA-256) for the displayable ciphertext of the national code. Missing → same behaviour as above. |
 | `STUDENT_LEGACY_LOGIN` | no (default `0`) | `1` \| `0` | `0` (default) retires the previous username+password and workspace-code+PIN student sign-in; national-code sign-in is always enabled. Set `1` only for a controlled migration window while existing accounts are moved to national codes. |
 | `SUPER_ADMIN_BOOTSTRAP_SECRET` | no | high-entropy secret | Enables the one-time super-admin bootstrap route (`X-Super-Admin-Bootstrap-Secret` header). Empty → the route answers 403 and no super admin can be created this way. Remove/rotate it once the first super admin exists. |
+
+### Two-subdomain deployment (page and API on separate hosts)
+
+`https://exam.xdars.ir` for the page and `https://api.exam.xdars.ir` for the API is
+**same-site**: both are subdomains of `xdars.ir`, so the session cookie needs no weakening.
+
+- `APP_ORIGIN=https://exam.xdars.ir` — the origin the browser sends is the page's, not the API's.
+- Leave `COOKIE_SAMESITE` unset (or `lax`); `none` is for genuinely cross-site domains only.
+- Point the page at the API with `<html data-api-base="https://api.exam.xdars.ir/api/v1">` (or
+  `window.CMEC_API_BASE`). The client already sends `credentials: 'include'` and the
+  `X-CSRF-Token` header.
+- Extend the page's `connect-src` CSP with the API origin: the shipped `deploy/nginx.conf`
+  serves the page and the API from one origin (it proxies `/api`), so its policy is
+  `connect-src 'self'` and would block a cross-subdomain API call until the API origin is
+  listed.
 
 ### Generating the national-code keys
 

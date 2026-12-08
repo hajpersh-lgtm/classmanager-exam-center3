@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common
 import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
-import { config } from '../../config';
+import { config, cookiePolicy } from '../../config';
 import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
@@ -181,21 +181,24 @@ export class AuthController {
     // always has a usable double-submit token even if the readable cookie was
     // dropped by a proxy.
     const csrfToken = randomToken(24);
-    res.cookie('cmec_csrf', csrfToken, { httpOnly: false, path: '/', ...this.cookiePolicy() });
+    res.cookie('cmec_csrf', csrfToken, { httpOnly: false, path: '/', ...this.sessionCookiePolicy() });
     return { ...(await this.auth.me(principal)), csrfToken };
   }
 
-  /** Cookie attributes shared by every session cookie. */
-  private cookiePolicy(): { sameSite: 'lax' | 'strict' | 'none'; secure: boolean } {
-    const sameSite = config.cookieSameSite;
-    // A `none` cookie is only accepted by browsers over HTTPS.
-    return { sameSite, secure: config.isProd || sameSite === 'none' };
+  /**
+   * Attributes shared by every session cookie: host-only (no `domain`),
+   * `HttpOnly` on the tokens, `Secure` in production, and `SameSite=Lax` unless
+   * an operator explicitly opts into a cross-site deployment. `none` forces
+   * `Secure` inside `cookiePolicy`, so it can never be emitted without it.
+   */
+  private sessionCookiePolicy() {
+    return cookiePolicy(config.cookieSameSite, config.isProd);
   }
 
   private finish(res: Response, result: any) {
     // A pending teacher registration has no session: never set empty cookies.
     if (!result || !result.accessToken) return result;
-    const policy = this.cookiePolicy();
+    const policy = this.sessionCookiePolicy();
     res.cookie('cmec_at', result.accessToken, {
       httpOnly: true,
       ...policy,
