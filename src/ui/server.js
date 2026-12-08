@@ -339,7 +339,8 @@
       ],
       isStudent ? 'student-login' : 'teacher-login',
       go,
-      'auth-role-switch'
+      'auth-role-switch',
+      'نقش کاربر'
     );
 
     const modeSwitch = isStudent
@@ -351,7 +352,8 @@
           ],
           active,
           go,
-          'auth-seg'
+          'auth-seg',
+          'ورود یا ثبت‌نام'
         );
 
     const foot = isStudent

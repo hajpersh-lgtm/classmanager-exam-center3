@@ -173,10 +173,11 @@
    * mode. It re-renders the whole screen, so it is a group of toggle buttons
    * (`aria-pressed`), never an ARIA tablist: tabs would promise a tabpanel and
    * arrow-key navigation that do not exist, and every control here is already a
-   * real, tabbable button.
+   * real, tabbable button. The group carries a name, because a bare "group" in a
+   * screen reader says nothing about what the two buttons choose between.
    */
-  function segmented(items, activeId, onChange, className) {
-    const wrap = h('div', { class: className || 'auth-seg', role: 'group' });
+  function segmented(items, activeId, onChange, className, label) {
+    const wrap = h('div', { class: className || 'auth-seg', role: 'group', 'aria-label': label || null });
     (items || []).forEach((item) => {
       const on = item.id === activeId;
       wrap.appendChild(

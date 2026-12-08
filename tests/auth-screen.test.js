@@ -158,8 +158,9 @@ test('the error slot stays hidden until it carries the server message', () => {
 test('the segmented switch is a group of pressed toggles, not a tablist', () => {
   const seen = [];
   const items = [{ id: 'teacher-login', label: 'معلم' }, { id: 'student-login', label: 'دانش‌آموز' }];
-  const group = A.segmented(items, 'teacher-login', (id) => seen.push(id), 'auth-role-switch');
+  const group = A.segmented(items, 'teacher-login', (id) => seen.push(id), 'auth-role-switch', 'نقش کاربر');
   assert.equal(group.getAttribute('role'), 'group');
+  assert.equal(group.getAttribute('aria-label'), 'نقش کاربر', 'a group without a name says nothing in a screen reader');
   const buttons = byClass(group, 'auth-seg-btn');
   assert.equal(buttons.length, 2);
   buttons.forEach((button) => {
@@ -223,6 +224,13 @@ test('every sign-in path hands the session to the server, never to a local flag'
   const entries = serverSource.match(/enterSession\(await state\.client\.get\('\/auth\/me'\)\)/g) || [];
   assert.ok(entries.length >= 2, 'teacher and student sign-in both read /auth/me');
   assert.doesNotMatch(serverSource, /localStorage\.setItem\('cmec_(at|rt|csrf)'/);
+});
+
+test('both sign-in switches are named groups', () => {
+  // The role switch and the login/register switch are two mutually exclusive
+  // choices each; a screen reader must hear what they choose between.
+  assert.match(serverSource, /'auth-role-switch',\s*'نقش کاربر'/);
+  assert.match(serverSource, /'auth-seg',\s*'ورود یا ثبت‌نام'/);
 });
 
 test('the sign-in module builds no markup from strings and sets no inline handlers', () => {
