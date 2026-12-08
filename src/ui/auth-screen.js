@@ -168,9 +168,15 @@
     return button;
   }
 
-  /** Segmented switch used for the teacher/student role and the login/register mode. */
+  /**
+   * Segmented switch used for the teacher/student role and the login/register
+   * mode. It re-renders the whole screen, so it is a group of toggle buttons
+   * (`aria-pressed`), never an ARIA tablist: tabs would promise a tabpanel and
+   * arrow-key navigation that do not exist, and every control here is already a
+   * real, tabbable button.
+   */
   function segmented(items, activeId, onChange, className) {
-    const wrap = h('div', { class: className || 'auth-seg', role: 'tablist' });
+    const wrap = h('div', { class: className || 'auth-seg', role: 'group' });
     (items || []).forEach((item) => {
       const on = item.id === activeId;
       wrap.appendChild(
@@ -178,9 +184,8 @@
           'button',
           {
             type: 'button',
-            role: 'tab',
             class: 'auth-seg-btn' + (on ? ' is-active' : ''),
-            'aria-selected': on ? 'true' : 'false',
+            'aria-pressed': on ? 'true' : 'false',
             onclick: () => {
               if (!on && onChange) onChange(item.id);
             }
@@ -193,9 +198,11 @@
     return wrap;
   }
 
-  /** Form-level message slot: the server's own text, announced politely. */
+  /** Form-level message slot: the server's own text, announced immediately. */
   function errorSlot() {
-    const el = h('div', { class: 'auth-error', role: 'alert', 'aria-live': 'polite' });
+    // `role="alert"` is already assertive; an extra `aria-live="polite"` here
+    // would contradict it and can make the same message announced twice.
+    const el = h('div', { class: 'auth-error', role: 'alert' });
     el.show = function (message) {
       el.textContent = '';
       el.appendChild(D.icon('warning', 16));

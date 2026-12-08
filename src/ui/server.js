@@ -243,6 +243,13 @@
       });
     }
 
+    /**
+     * The form's own checks, in Persian. The API re-validates everything; these
+     * only stop an obviously incomplete form from being sent, so the person
+     * reads a Persian message instead of the validator's English text.
+     */
+    const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
     function teacherForm() {
       const name = D.input({ placeholder: 'نام و نام خانوادگی', autocomplete: 'name' });
       const email = D.input({ type: 'email', placeholder: 'you@example.com', autocomplete: 'username', dir: 'ltr', spellcheck: 'false' });
@@ -255,14 +262,20 @@
         {
           class: 'auth-form',
           onsubmit: guarded(button, async () => {
+            const emailValue = email.value.trim();
+            const passwordValue = password.value;
+            if (isRegister && name.value.trim().length < 2) return fail('نام معلم را کامل وارد کنید.', [name]);
+            if (!EMAIL.test(emailValue)) return fail('ایمیل معتبر وارد کنید.', [email]);
+            if (isRegister && passwordValue.length < 8) return fail('گذرواژه باید حداقل ۸ نویسه باشد.', [password]);
+            if (!passwordValue) return fail('گذرواژه را وارد کنید.', [password]);
             const result = isRegister
               ? await state.client.post('/auth/teacher/register', {
                   name: name.value.trim(),
-                  email: email.value.trim(),
-                  password: password.value,
+                  email: emailValue,
+                  password: passwordValue,
                   workspaceName: workspaceName.value.trim() || name.value.trim()
                 })
-              : await state.client.post('/auth/teacher/login', { email: email.value.trim(), password: password.value });
+              : await state.client.post('/auth/teacher/login', { email: emailValue, password: passwordValue });
             state.workspace = result.workspace || null;
             state.workspaceId = result.workspace ? result.workspace.id : null;
             enterSession(await state.client.get('/auth/me'));
