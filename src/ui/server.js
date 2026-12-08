@@ -202,6 +202,24 @@
   // ------------------------------------------------------------------ auth
 
   /**
+   * The outcome of a successful teacher registration. The API creates the
+   * account as `pending` and issues no session, so there is nothing to enter
+   * yet: reading /auth/me here would answer 401 and read as a failed sign-up.
+   */
+  function renderPending(result, email) {
+    state.mode = 'auth';
+    state.session = null;
+    setView(
+      app(),
+      CM.authScreen.pending({
+        email: (result && result.user && result.user.email) || email || '',
+        message: (result && result.message) || '',
+        onBack: () => renderAuth('teacher-login')
+      })
+    );
+  }
+
+  /**
    * One sign-in screen for both roles. The role switch at the top of the form
    * only re-renders this function: teacher sign-in, teacher registration and
    * student sign-in keep the exact same requests, payloads, digit normalisation
@@ -276,6 +294,9 @@
                   workspaceName: workspaceName.value.trim() || name.value.trim()
                 })
               : await state.client.post('/auth/teacher/login', { email: emailValue, password: passwordValue });
+            // Registration creates a pending account and no session: /auth/me
+            // would answer 401 and turn a successful sign-up into an error.
+            if (isRegister && result && result.pending) return renderPending(result, emailValue);
             state.workspace = result.workspace || null;
             state.workspaceId = result.workspace ? result.workspace.id : null;
             enterSession(await state.client.get('/auth/me'));
@@ -367,6 +388,9 @@
           'div',
           { class: 'auth-form-foot' },
           h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
+          isRegister
+            ? null
+            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
           h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
         );
 
