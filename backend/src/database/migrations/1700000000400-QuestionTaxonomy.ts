@@ -1,5 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 import { shared } from '../../shared/engine';
+import { ensureOptionalExtension } from './optional-extension';
 
 /**
  * Database schema version 4 — the standardized question taxonomy.
@@ -218,16 +219,11 @@ export class QuestionTaxonomy1700000000400 implements MigrationInterface {
     }
 
     await q.query(`CREATE INDEX IF NOT EXISTS questions_search_idx ON questions (search_text text_pattern_ops)`);
-    // Substring search at scale: trigram GIN when the extension is available
-    // (the bundled PostgreSQL image has it); otherwise the btree still helps.
-    let hasTrgm = false;
-    try {
-      await q.query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
-      const rows = await q.query(`SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'`);
-      hasTrgm = rows.length > 0;
-    } catch {
-      hasTrgm = false;
-    }
+    // Substring search at scale: a trigram GIN index when the server provides
+    // `pg_trgm`. The extension is optional — a shared host may not ship it, and
+    // the btree above still serves the search — so it is installed through the
+    // savepoint-safe helper instead of a bare `CREATE EXTENSION`.
+    const hasTrgm = await ensureOptionalExtension(q, 'pg_trgm');
     if (hasTrgm) {
       await q.query(`CREATE INDEX IF NOT EXISTS questions_search_trgm_idx ON questions USING gin (search_text gin_trgm_ops)`);
     }

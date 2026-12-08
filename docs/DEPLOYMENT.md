@@ -93,7 +93,9 @@ Any standard PostgreSQL provider works. For Neon:
   driver refuses); no extra code or `ssl` option is needed.
 - Run migrations against the **direct (non-pooled)** host. The application can use either the
   direct or the pooled host; the default pool size (10) is well within Neon's limits.
-- `pgcrypto` is created by the initial migration; Neon supports it.
+- No extension and no superuser is required: `gen_random_uuid()` is a core function since
+  PostgreSQL 13, and the optional `pg_trgm` index is skipped when the server does not offer
+  it.
 
 ## Run the migration (one shot)
 

@@ -47,6 +47,32 @@ test('every migration file is registered exactly once, in timestamp order', () =
   assert.equal(registered.length, files.length, 'MIGRATIONS contains no migration without a file');
 });
 
+test('no migration requires a contrib extension or superuser rights', () => {
+  // A shared cPanel host ships PostgreSQL without every contrib package and
+  // never grants superuser. `gen_random_uuid()` is core since PostgreSQL 13, so
+  // no migration may ask for `pgcrypto`; an optional extension goes through
+  // `ensureOptionalExtension()`, which survives a missing extension or a missing
+  // privilege instead of aborting the migration.
+  for (const file of migrationFiles()) {
+    // Statements only: the comments explain this very rule and name the extensions.
+    const source = fs
+      .readFileSync(path.join(compiledDir, file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    assert.equal(/CREATE EXTENSION/i.test(source), false, `${file} must not run CREATE EXTENSION directly; use ensureOptionalExtension()`);
+    assert.equal(
+      /pgcrypto|uuid-ossp|uuid_generate/i.test(source),
+      false,
+      `${file} must not depend on a contrib extension for UUIDs`
+    );
+    assert.equal(
+      /\bSUPERUSER\b|ALTER SYSTEM|CREATE ROLE|CREATE USER\b/i.test(source),
+      false,
+      `${file} must not need superuser rights`
+    );
+  }
+});
+
 test('the application and the migration runner share one registry', () => {
   for (const relative of ['backend/src/app.module.ts', 'backend/src/database/data-source.ts']) {
     const source = fs.readFileSync(path.join(repoRoot, relative), 'utf8');

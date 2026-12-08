@@ -193,7 +193,7 @@ repository. Set them in cPanel's environment for the application.
 | Variable | Required | Value for this deployment |
 | --- | --- | --- |
 | `NODE_ENV` | yes | `production` (the startup file defaults it to this; Secure cookies and the key guard depend on it) |
-| `DATABASE_URL` | yes | `postgres://USER:PASSWORD@127.0.0.1:5432/DBNAME` — the dedicated Exam Center database `xdars_exam`, owned by the least-privilege role `xdars_exam_app` (§7.2). Only a `postgres://` or `postgresql://` string is accepted; anything else stops the boot |
+| `DATABASE_URL` | yes | `postgresql://USER:URL_ENCODED_PASSWORD@/DBNAME?host=%2Fvar%2Frun%2Fpostgresql&port=5432` — the dedicated Exam Center database `xdars_exam`, owned by the least-privilege role `xdars_exam_app` (§7.2). Only a `postgres://` or `postgresql://` string is accepted; anything else stops the boot. TNTcloud reaches PostgreSQL over the Unix socket only — TCP loopback is not usable for this role (§7.3) |
 | `APP_ORIGIN` | yes | `https://exam.xdars.ir` (exact origin: scheme + host, no path, no trailing slash, **no `:443`** — a browser never sends the default port, so such an entry could never match) |
 | `CMEC_STATIC_ROOT` | yes | `/home/<CPANEL_USER>/xdars/public` (the startup file sets it when unset) |
 | `CMEC_REPO_ROOT` | yes | `/home/<CPANEL_USER>/xdars` (the startup file sets it when unset) |
@@ -221,11 +221,11 @@ The schema and the runtime queries were measured against real servers, not assum
 
 | Version | Migrations (14) | Full backend suite | Least-privilege owner (non-superuser) |
 | --- | --- | --- | --- |
-| 12 | applied (as superuser) | — | **fails**: `permission denied to create extension "pgcrypto"` |
+| 12 | — | — | **not supported**: `gen_random_uuid()` is a core function only from 13 |
 | 13 | applied | 203/203 | **passes** |
 | 14 | applied | — | — |
-| 16 | applied | 211/211 | — |
-| 18 | applied | 211/211 (18.7) | — |
+| 16 | applied | 215/215 | **passes** |
+| 18 | applied | 215/215 (18.7) | **passes** |
 
 **16 and 18 are the tested targets.** CI runs the whole backend suite — including
 `migrations.postgres.test.ts`, which builds a schema from an empty database, re-runs the
@@ -234,13 +234,20 @@ chain to prove idempotency and drops the database again — twice, once per majo
 **18.7**; that is the operator's report from `SHOW server_version` (§8 step 3), not
 something this repository can confirm from here.
 
-The only version-sensitive dependency is the extension setup in migrations
-`1700000000000` (`pgcrypto`) and `1700000000400` (`pg_trgm`). Both extensions became
-**trusted** in PostgreSQL 13, which lets a database *owner* create them without
-superuser rights — the situation on a cPanel host, where the panel user owns the
-database but is not a PostgreSQL superuser. On 12 the same migration fails unless a
-superuser creates the extensions first, so **12 is not a supported minimum for this
-runbook**. No other statement needs a newer server: there are no generated columns,
+No migration requires a contrib extension, and none needs a superuser.
+`1700000000000` used to run `CREATE EXTENSION IF NOT EXISTS pgcrypto` only to obtain
+`gen_random_uuid()`, which has been a core function since PostgreSQL 13; that statement is
+gone, so a server whose PostgreSQL ships without the `pgcrypto` package migrates normally.
+The TNTcloud host is exactly that case: it answered
+`extension "pgcrypto" is not available`, which stopped the 3.0.0 deployment on the first
+migration.
+
+The one remaining extension, `pg_trgm` in `1700000000400`, is **optional**. It only adds a
+trigram index for the question search, so the migration asks `pg_available_extensions`
+first and installs it inside a `SAVEPOINT`: a missing package *or* a role without
+extension rights skips the index instead of aborting the migration, and the plain btree
+`questions_search_idx` always exists. **13 is the floor** (core `gen_random_uuid()`). No
+other statement needs a newer server: there are no generated columns,
 `NULLS NOT DISTINCT` indexes, `MERGE` or other 14/15+ syntax.
 
 No statement in the migrations needs a server newer than 13. **The host's actual version
@@ -255,8 +262,8 @@ CREATE DATABASE xdars_exam ENCODING 'UTF8' TEMPLATE template0;
 CREATE ROLE xdars_exam_app LOGIN PASSWORD '<STRONG_PASSWORD>';
 
 \connect xdars_exam
--- The initial migration creates pgcrypto; on a managed PostgreSQL it is already
--- available. The owner needs schema rights for the migrations.
+-- No migration creates an extension the server may not have, so the owner only
+-- needs the schema rights below; no superuser step is required.
 GRANT CONNECT ON DATABASE xdars_exam TO xdars_exam_app;
 GRANT USAGE, CREATE ON SCHEMA public TO xdars_exam_app;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO xdars_exam_app;
@@ -270,12 +277,13 @@ The application is the only client of this database. Do not point it at the Blit
 database, and do not run migrations against any database that is not the dedicated
 Exam Center one.
 
-The two extensions are created by the migrations themselves. On PostgreSQL 13+ they are
-trusted, so the database owner above can create them; that is the path this runbook was
-tested on. If the host's PostgreSQL refuses with `permission denied to create extension`,
-a superuser must run `CREATE EXTENSION IF NOT EXISTS pgcrypto; CREATE EXTENSION IF NOT
-EXISTS pg_trgm;` in `xdars_exam` once, before the first migration — do not work around it
-by granting superuser to the application role.
+**No superuser step is required for the migrations.** They create no extension the server
+has to provide: `gen_random_uuid()` is core, and `pg_trgm` is optional — installed when the
+server ships it *and* the role may create it, skipped otherwise. If a host does ship
+`pg_trgm` and you want the trigram index, the database owner creates it; if PostgreSQL
+answers `extension "pg_trgm" is not available` or `permission denied to create extension`,
+the migration logs nothing and completes without the index. Never grant superuser to the
+application role to change that.
 
 On PostgreSQL 15+ the `public` schema grants no `CREATE` to ordinary roles by default;
 the `GRANT USAGE, CREATE ON SCHEMA public` above is what keeps the migrations working
@@ -283,7 +291,28 @@ there. A database created by the same role that runs the migrations (the common 
 case) already owns its schema and needs no extra step.
 
 `DATABASE_URL` may carry `?sslmode=require` when the database is reached over a network;
-for a local socket/TCP database on the same host TLS is optional.
+for a local socket database on the same host TLS does not apply.
+
+### 7.3 Connecting over the Unix socket (TNTcloud)
+
+Only the Unix socket works for the application role on this host; TCP loopback is not
+available to it. The verified connection string puts the database name after an empty host
+and passes the socket directory and port as query parameters:
+
+```
+postgresql://xdars_exam_app:URL_ENCODED_PASSWORD@/xdars_exam?host=%2Fvar%2Frun%2Fpostgresql&port=5432
+```
+
+- `@/xdars_exam` — no host before the `/`; the socket directory comes from `host`;
+- `host=%2Fvar%2Frun%2Fpostgresql` — `/var/run/postgresql`, percent-encoded;
+- `URL_ENCODED_PASSWORD` — the password percent-encoded (`@`, `:`, `/`, `#`, `%`, `&`
+  must be encoded);
+- quote the whole value in the shell, because the URL contains `&`.
+
+`psql "$DATABASE_URL" -c 'select current_user, current_database()'`,
+`deploy/cpanel/migrate.sh --yes` and the API all read the same value: the API only requires
+the string to start with `postgres://` or `postgresql://`, so no code change is involved.
+A socket connection never leaves the host, so no `sslmode` is needed.
 
 ## 8. Migration runbook
 
@@ -300,7 +329,7 @@ API. Migrations are one explicit operation per release, from `docs/MIGRATION.md`
    database there is no `migrations` table yet, so stage A5 does not apply.
 5. **Run the official runner once:**
    ```sh
-   export DATABASE_URL='postgres://xdars_exam_app:PASSWORD@127.0.0.1:5432/xdars_exam'
+   export DATABASE_URL='postgresql://xdars_exam_app:URL_ENCODED_PASSWORD@/xdars_exam?host=%2Fvar%2Frun%2Fpostgresql&port=5432'
    deploy/cpanel/migrate.sh --yes
    ```
    It refuses to run without `--yes`, refuses an unset `DATABASE_URL`, and prints
@@ -314,8 +343,11 @@ API. Migrations are one explicit operation per release, from `docs/MIGRATION.md`
    (migration count).
 
 Each migration runs in its own transaction (`transaction: 'each'`): a failed run stops at
-the failing migration and leaves the earlier ones applied. That is not an atomic rollback —
-inspect the log and the schema before retrying.
+the failing migration and rolls **that** migration back completely — no half-built tables
+and no `migrations` row for it — while the earlier, already committed migrations stay
+applied. The chain is resumable: fix the cause and run `deploy/cpanel/migrate.sh --yes`
+again, and it continues from the last recorded migration. The run is not atomic as a
+whole, so still read the log before retrying.
 
 **Recovery after a failed migration:** stop the application, keep the dump, inspect the
 error. Re-running the runner is safe for migrations that are already recorded. If the
@@ -420,9 +452,10 @@ missing variable, never a value.
 pg_dump -Fc "$DATABASE_URL" > xdars-$(date +%F-%H%M).dump
 pg_restore --list xdars-*.dump | head          # verify the archive opens
 
-# restore into an empty database
-createdb -h 127.0.0.1 -U postgres xdars_exam_restore
-pg_restore -d postgres://postgres@127.0.0.1:5432/xdars_exam_restore --clean --if-exists xdars-*.dump
+# restore into an empty database, over the Unix socket (TCP loopback is not available)
+createdb -h /var/run/postgresql -U postgres xdars_exam_restore
+pg_restore -d 'postgresql://postgres@/xdars_exam_restore?host=%2Fvar%2Frun%2Fpostgresql&port=5432' \
+  --clean --if-exists xdars-*.dump
 ```
 
 Game packages live in PostgreSQL (`bytea`), so a database dump is a complete backup of the
@@ -521,7 +554,8 @@ The following were **not** executed in this environment and are not claimed as w
 | Sign-in succeeds but the next request is 401 | cookies not `Secure`, or `NODE_ENV` is not `production` | set `NODE_ENV=production` |
 | All clients rate-limited at once | `TRUST_PROXY` unset | set `TRUST_PROXY=1` |
 | `/api/v1/health/ready` or `/api/v1/health/db` returns 503 | PostgreSQL unreachable (both probes report `503` while `SELECT 1` fails) | check `DATABASE_URL`, the database service, and `pg_hba.conf` |
-| Migration: `permission denied to create extension "pgcrypto"` | PostgreSQL 12, or a restricted owner | use PostgreSQL 13+, or have a superuser create `pgcrypto` and `pg_trgm` once (§7.2) |
+| Migration: `extension "pgcrypto" is not available` | release 3.0.0 ran `CREATE EXTENSION pgcrypto` on a server without that package | update to a release with the fixed `1700000000000` (§7.1) and re-run; the failed migration left nothing behind, so the run resumes (§8) |
+| Migration: `extension "pg_trgm" is not available`, or `permission denied to create extension` | the server ships no contrib package, or the role may not create extensions | nothing to do — the optional trigram index is skipped and the migration completes (§7.1) |
 | Bootstrap answers `409` | an administrator already exists | sign in; there is exactly one platform admin by design (§9.5) |
 
 ## 17. Release checklist

@@ -14,8 +14,12 @@ export class InitialSchema1700000000000 implements MigrationInterface {
   name = 'InitialSchema1700000000000';
 
   public async up(q: QueryRunner): Promise<void> {
-    await q.query(`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
-
+    // No extension is required here. `gen_random_uuid()` is a core function since
+    // PostgreSQL 13, so the `pgcrypto` extension is never needed for the UUID
+    // defaults below. A shared cPanel host ships PostgreSQL without every contrib
+    // package: asking for `pgcrypto` there fails with
+    // `extension "pgcrypto" is not available` and aborts the whole migration,
+    // which is exactly what happened on the TNTcloud deployment.
     await q.query(`
       CREATE TABLE users (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

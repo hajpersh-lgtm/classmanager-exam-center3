@@ -116,10 +116,26 @@ test('migrations: a fresh database migrates completely and a second run applies 
     for (const table of ['users', 'workspaces', 'students', 'questions', 'migrations']) {
       assert.ok(tableNames.includes(table), `the migrated schema must contain ${table}`);
     }
+    // pgcrypto must never be required: `gen_random_uuid()` is core since
+    // PostgreSQL 13, and a shared host without the contrib package answers
+    // `extension "pgcrypto" is not available` (the 3.0.0 TNTcloud failure).
     assert.deepEqual(
-      firstSnapshot.extensions.map((row: any) => row.extname).sort(),
-      ['pg_trgm', 'pgcrypto'],
-      'the migrations create both extensions (trusted since PostgreSQL 13)'
+      firstSnapshot.extensions.map((row: any) => row.extname).filter((name: string) => name === 'pgcrypto'),
+      [],
+      'no migration may install pgcrypto'
+    );
+    // pg_trgm is optional; the plain btree that carries the search always exists.
+    assert.ok(
+      firstSnapshot.indexes.some((row: any) => row.indexname === 'questions_search_idx'),
+      'the search btree index is created with or without pg_trgm'
+    );
+    // The UUID defaults work on a server that never had pgcrypto.
+    await dataSource.query(`INSERT INTO users (name, email, password_hash) VALUES ('Probe', 'probe@example.test', 'x')`);
+    const generated = await dataSource.query(`SELECT id FROM users WHERE email = 'probe@example.test'`);
+    assert.match(
+      generated[0].id,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      'gen_random_uuid() must produce a UUID without pgcrypto'
     );
 
     // 4. Re-running the same chain is a no-op: nothing applied, nothing changed.
