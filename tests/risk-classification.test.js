@@ -70,6 +70,14 @@ const rename = (from, to) =>
     `rename to ${to}`,
   ].join('\n') + '\n';
 
+const copy = (from, to) =>
+  [
+    `diff --git a/${from} b/${to}`,
+    'similarity index 100%',
+    `copy from ${from}`,
+    `copy to ${to}`,
+  ].join('\n') + '\n';
+
 const binary = (filePath) =>
   [
     `diff --git a/${filePath} b/${filePath}`,
@@ -110,11 +118,18 @@ test('a stylesheet-only change is Low Risk', async () => {
   assert.deepEqual(result.reasons, []);
 });
 
-test('a text fix in an allowlisted text path is Low Risk', async () => {
+test('a translation catalogue is High Risk: there is no text allowlist', async () => {
   const { classifyDiff } = await load();
   const result = classifyDiff(TEXT_DIFF());
-  assert.equal(result.classification, 'low');
-  assert.equal(result.files[0].rule, 'text');
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'unknown-path');
+});
+
+test('a translation JSON catalogue is not allowlisted either, until it is validated structurally', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(modify('src/i18n/fa.json', { removed: ['"a": "ب"'], added: ['"a": "پ"'] }));
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'unknown-path');
 });
 
 test('the same text change outside the allowlist is High Risk', async () => {
@@ -126,13 +141,13 @@ test('the same text change outside the allowlist is High Risk', async () => {
   assert.equal(result.files[0].rule, 'ui');
 });
 
-test('an allowlisted text path that gains code is High Risk', async () => {
+test('a translation catalogue that gains code is High Risk too', async () => {
   const { classifyDiff } = await load();
   const result = classifyDiff(
     modify('src/i18n/fa.js', { added: ["  redirect: () => window.location.assign('/x'),"] }),
   );
   assert.equal(result.classification, 'high');
-  assert.equal(result.files[0].rule, 'allowlist-guard');
+  assert.equal(result.files[0].rule, 'unknown-path');
 });
 
 test('a stylesheet that gains behaviour is High Risk', async () => {
@@ -320,6 +335,79 @@ test('a diff that points outside the repository is High Risk', async () => {
   assert.equal(result.files[0].rule, 'untrusted-diff');
 });
 
+test('an absolute path is High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(modify('/etc/passwd'));
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'untrusted-diff');
+});
+
+test('a backslash traversal is High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(modify('..\\..\\src\\styles\\app.css'));
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'untrusted-diff');
+});
+
+test('a path with spaces is parsed and classified by its real path', async () => {
+  const { classifyDiff } = await load();
+  const allowed = classifyDiff(modify('src/styles/dark theme.css'));
+  assert.equal(allowed.classification, 'low');
+  assert.equal(allowed.files[0].path, 'src/styles/dark theme.css');
+
+  const ui = classifyDiff(modify('src/ui/new screen.js'));
+  assert.equal(ui.classification, 'high');
+  assert.equal(ui.files[0].path, 'src/ui/new screen.js');
+  assert.equal(ui.files[0].rule, 'ui');
+});
+
+test('a git-quoted path with escaped characters is High Risk, never guessed', async () => {
+  const { classifyDiff } = await load();
+  const quoted = [
+    'diff --git "a/src/styles/caf\\303\\251.css" "b/src/styles/caf\\303\\251.css"',
+    '--- "a/src/styles/caf\\303\\251.css"',
+    '+++ "b/src/styles/caf\\303\\251.css"',
+    '@@ -1,1 +1,1 @@',
+    '-a { color: red; }',
+    '+a { color: blue; }',
+  ].join('\n') + '\n';
+  const result = classifyDiff(quoted);
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'unknown-path');
+});
+
+test('a copy is High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(copy('src/styles/app.css', 'src/styles/app-copy.css'));
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].status, 'C');
+  assert.equal(result.files[0].rule, 'copied');
+});
+
+test('a header with no hunk and no mode change is High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(`diff --git a/src/styles/app.css b/src/styles/app.css\n`);
+  assert.equal(result.classification, 'high');
+  assert.equal(result.files[0].rule, 'no-content-change');
+});
+
+test('a diff made of control characters only is High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff('\u0000\u0001not a diff\u0002');
+  assert.equal(result.classification, 'high');
+  assert.deepEqual(result.reasons, ['untrusted-diff']);
+});
+
+test('three files mixing two Low Risk kinds with one High Risk file are High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(
+    diff(CSS_DIFF(), modify('docs/DEPLOYMENT-CPANEL.md'), modify('src/core/grading.js')),
+  );
+  assert.equal(result.classification, 'high');
+  assert.deepEqual(result.counts, { files: 3, low: 2, high: 1 });
+  assert.deepEqual(result.reasons, ['exam-engine']);
+});
+
 test('the result states that a GitHub label is not an input', async () => {
   const { classifyDiff, LABEL_NOTE } = await load();
   assert.deepEqual(classifyDiff(CSS_DIFF()).notes, [LABEL_NOTE]);
@@ -470,9 +558,16 @@ test('the pull request workflow classifies the real diff and never deploys', () 
   assert.match(text, /on:\s*\n\s*pull_request:/, 'it must run on pull requests');
   assert.match(
     text,
-    /permissions:\s*\n\s*contents:\s*read\s*\n\s*pull-requests:\s*write/,
-    'it needs to read the repository and comment on the pull request only',
+    /permissions:\s*\n\s*contents:\s*read\s*\n\s*concurrency:/,
+    'the only permission must be contents: read',
   );
+  assert.equal(/pull-requests/.test(text), false, 'this phase holds no pull-request write permission');
+  assert.equal(
+    /GH_TOKEN|github\.token|api\.github\.com|gh api|issues\//.test(text),
+    false,
+    'no token may reach a script a pull request can change',
+  );
+  assert.match(text, /GITHUB_STEP_SUMMARY/, 'the verdict must reach the job summary');
   assert.match(text, /git diff[^\n]*BASE_SHA/, 'the class must come from the real diff');
   assert.match(text, /tools\/classify-risk\.mjs/, 'the workflow must use the shared classifier');
   assert.match(text, /label is not an input|cannot lower this class/i, 'the label rule must be stated');

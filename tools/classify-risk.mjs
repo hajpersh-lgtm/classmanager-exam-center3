@@ -9,15 +9,20 @@
  * a deploy gate must never trust a class computed earlier.
  *
  * Default Deny: a path is Low Risk only when it matches an explicit allowlist
- * entry AND the change is the kind that entry describes (style-only,
- * text-only or documentation-only). Everything else is High Risk, including
- * backend, API, authentication, authorization, database, migrations, the shared
- * exam engine, any unknown path, any deletion, any rename, any binary change
- * and any diff that cannot be parsed.
+ * entry AND the change is the kind that entry describes (style-only or
+ * documentation-only). Everything else is High Risk, including backend, API,
+ * authentication, authorization, database, migrations, the shared exam engine,
+ * UI code, any unknown path, any deletion, any copy, any rename, any binary
+ * change and any diff that cannot be parsed.
  *
  * Documentation (Markdown under docs/ and the root README/CHANGELOG) is inert
  * at runtime and is therefore allowlisted before the keyword rules, so a page
  * *about* authentication, the API or a migration stays documentation.
+ *
+ * Translation files are NOT allowlisted. A catalogue written in JavaScript can
+ * execute anything and a token denylist cannot promise otherwise, so a
+ * translation change stays High Risk until the catalogue is a validated JSON
+ * structure that a structural check of its own can accept.
  *
  * Exit codes: 0 = low, 2 = high, 1 = the input could not be read. 1 is not a
  * classification and a caller must treat it as "not low".
@@ -122,14 +127,17 @@ export const HIGH_RISK_RULES = [
 
 const DOCUMENTATION = (p) => /^docs\/.+\.md$/i.test(p) || /^(README|CHANGELOG)\.md$/i.test(p);
 const STYLESHEET = (p) => /^src\/styles\/.+\.css$/i.test(p);
-const TEXT_CATALOG = (p) => /^src\/i18n\/.+\.(js|json)$/i.test(p);
 
-/* A stylesheet may not smuggle behaviour or a remote fetch into the page. */
+/*
+ * A stylesheet may not smuggle behaviour or a remote fetch into the page.
+ *
+ * There is deliberately no text/translation allowlist: a translation file is
+ * JavaScript (or an unvalidated JSON blob) today, and a token denylist cannot
+ * promise that no executable code passes it. `src/i18n/**` becomes eligible only
+ * once the catalogue is a validated JSON structure with a structural check of its
+ * own — until then a translation change is High Risk like any other code change.
+ */
 const CSS_FORBIDDEN = /javascript\s*:|<script|expression\s*\(|@import|behavior\s*:|-moz-binding/i;
-
-/* A text catalogue may not gain executable code; only its strings may change. */
-const CODE_TOKENS =
-  /(^|[^A-Za-z0-9_$])(import|export|require|function|class|const|let|var|return|await|async|new|this|process|globalThis|window|document|fetch|XMLHttpRequest|localStorage|sessionStorage|innerHTML|outerHTML|insertAdjacentHTML)([^A-Za-z0-9_$]|$)|=>|\$\{|eval\s*\(/;
 
 export function parseDiff(diffText) {
   const files = [];
@@ -207,7 +215,8 @@ export function parseDiff(diffText) {
 
   return files.map((file) => {
     let status = 'M';
-    if (file.renameFrom || file.renameTo || file.copyFrom) status = 'R';
+    if (file.copyFrom) status = 'C';
+    else if (file.renameFrom || file.renameTo) status = 'R';
     else if (file.deletedFile || file.newNull) status = 'D';
     else if (file.newFile || file.oldNull) status = 'A';
     return {
@@ -234,11 +243,14 @@ function classifyFile(file) {
   if (!repoPath) {
     return verdict(base, 'high', 'untrusted-diff', 'the diff entry carries no usable path');
   }
-  if (repoPath.startsWith('/') || repoPath.split('/').includes('..')) {
+  if (repoPath.startsWith('/') || repoPath.split(/[\\/]+/).includes('..')) {
     return verdict(base, 'high', 'untrusted-diff', 'the diff carries a path outside the repository');
   }
   if (file.status === 'R') {
     return verdict(base, 'high', 'renamed', 'a rename cannot be reviewed as a content change');
+  }
+  if (file.status === 'C') {
+    return verdict(base, 'high', 'copied', 'a copy cannot be reviewed as a content change');
   }
   if (file.status === 'D') {
     return verdict(base, 'high', 'deleted', 'a deletion is never a low-risk change');
@@ -267,13 +279,6 @@ function classifyFile(file) {
       return verdict(base, 'high', 'allowlist-guard', 'the stylesheet gains behaviour, not only style');
     }
     return verdict(base, 'low', 'styles', 'style-only change');
-  }
-  if (TEXT_CATALOG(repoPath)) {
-    const offending = changed.find((line) => CODE_TOKENS.test(line));
-    if (offending) {
-      return verdict(base, 'high', 'allowlist-guard', 'the text catalogue gains code, not only text');
-    }
-    return verdict(base, 'low', 'text', 'text-only change in an allowlisted text path');
   }
 
   return verdict(base, 'high', 'unknown-path', 'the path is not on the low-risk allowlist (Default Deny)');

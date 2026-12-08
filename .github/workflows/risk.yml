@@ -1,17 +1,20 @@
 name: PR risk
 
-# Classifies a pull request from its real diff and nothing else. A GitHub label
-# is never an input, so it cannot lower the class: this job recomputes it from
-# the diff, and the deploy gate is meant to recompute it again from the diff it
-# is about to ship. Nothing is deployed here, no secret is read and no
-# deployment environment is used.
+# Classifies a pull request from its real diff and nothing else, and reports the
+# result in the job summary. A GitHub label is never an input, so it cannot lower
+# the class: this job recomputes it from the diff, and the deploy gate is meant
+# to recompute it again from the diff it is about to ship.
+#
+# Read-only by construction: the only permission is `contents: read`, the job
+# never receives the token in a script, it writes no comment or label and it
+# deploys nothing. The verdict reaches a human through the job summary and the
+# job's exit status.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: risk-${{ github.event.pull_request.number }}
@@ -39,8 +42,8 @@ jobs:
           git diff --no-color --no-ext-diff --find-renames --unified=3 "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
           echo "diff lines: $(wc -l < "$RUNNER_TEMP/pr.diff")"
 
-      # `continue-on-error` so the report step always runs: a High Risk verdict
-      # must be explained on the pull request, not only fail the job.
+      # `continue-on-error` so the summary is always written: a High Risk verdict
+      # must be explained in the run, not only fail the job.
       - name: Classify the diff
         id: classify
         continue-on-error: true
@@ -48,12 +51,6 @@ jobs:
 
       - name: Report the classification and gate
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          CLASSIFIER_OUTCOME: ${{ steps.classify.outcome }}
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -eu
           cat > "$RUNNER_TEMP/report.cjs" <<'NODE'
@@ -61,7 +58,6 @@ jobs:
           const fs = require('node:fs');
           const path = require('node:path');
 
-          const MARKER = '<!-- xdars-risk-classification -->';
           const tmp = process.env.RUNNER_TEMP || '/tmp';
 
           let result = null;
@@ -87,7 +83,6 @@ jobs:
           const more = result.files.length > 60 ? `\n_… and ${result.files.length - 60} more files._` : '';
 
           const markdown = [
-            MARKER,
             `### Release risk: **${high ? 'HIGH' : 'LOW'}**`,
             '',
             "Computed from this pull request's real diff. **A GitHub label is not an input and cannot lower this class.**",
@@ -103,46 +98,14 @@ jobs:
             high ? 'This check fails on purpose while the class is High Risk.' : 'Nothing here approves a release: it only reports the class.',
           ].join('\n');
 
+          console.log(markdown);
           if (process.env.GITHUB_STEP_SUMMARY) {
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n\n`);
           }
 
-          async function upsertComment(body) {
-            if (process.env.SAME_REPOSITORY !== 'true') {
-              console.log('::warning::skipping the pull request comment: a fork pull request gets a read-only token');
-              return;
-            }
-            const headers = {
-              authorization: `Bearer ${process.env.GH_TOKEN}`,
-              accept: 'application/vnd.github+json',
-              'user-agent': 'xdars-risk-classification',
-            };
-            const repo = process.env.REPO;
-            const issue = process.env.PR_NUMBER;
-            const listing = await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/comments?per_page=100`, { headers });
-            if (!listing.ok) throw new Error(`listing the pull request comments failed with ${listing.status}`);
-            const existing = (await listing.json()).find((comment) => typeof comment.body === 'string' && comment.body.includes(MARKER));
-            const url = existing
-              ? `https://api.github.com/repos/${process.env.REPO}/issues/comments/${existing.id}`
-              : `https://api.github.com/repos/${process.env.REPO}/issues/${process.env.PR_NUMBER}/comments`;
-            const response = await fetch(url, {
-              method: existing ? 'PATCH' : 'POST',
-              headers: { ...headers, 'content-type': 'application/json' },
-              body: JSON.stringify({ body }),
-            });
-            if (!response.ok) throw new Error(`writing the classification comment failed with ${response.status}`);
+          if (high) {
+            console.log('::error::High Risk — this pull request must not be released without a human decision.');
+            process.exit(2);
           }
-
-          (async () => {
-            try {
-              await upsertComment(markdown);
-            } catch (error) {
-              console.log(`::warning::could not comment on the pull request: ${error.message}`);
-            }
-            if (high) {
-              console.log('::error::High Risk — this pull request must not be released without a human decision.');
-              process.exit(2);
-            }
-          })();
           NODE
           node "$RUNNER_TEMP/report.cjs"
