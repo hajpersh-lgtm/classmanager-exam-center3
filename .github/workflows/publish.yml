@@ -1,0 +1,169 @@
+name: Approved production publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production_deploy:
+        description: "I approve publishing this tested commit to exam.xdars.ir"
+        type: boolean
+        required: true
+        default: false
+      migration_preapproved:
+        description: "I have separately backed up production and manually applied any migrations in this release"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: xdars-production-publish
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify the tested main-branch release
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Require a successful CI run for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          runs="$(gh run list --repo "$GH_REPO" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status)"
+          printf '%s\n' "$runs" | jq -e 'any(.[]; .status == "completed" and .conclusion == "success")' >/dev/null || {
+            echo "::error::This exact commit has no successful completed CI run. Publish is blocked."
+            exit 1
+          }
+          echo "Successful CI run found for $GITHUB_SHA."
+
+  publish:
+    name: Build, switch release, and verify production
+    needs: preflight
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Validate deployment credentials
+        env:
+          SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
+          SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
+          SSH_KEY: ${{ secrets.CPANEL_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.CPANEL_SSH_KNOWN_HOSTS }}
+          APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
+        run: |
+          set -eu
+          for name in SSH_HOST SSH_USER SSH_KEY SSH_KNOWN_HOSTS APP_HOME; do
+            eval "value=\$$name"
+            [ -n "$value" ] || {
+              echo "::error::Missing GitHub Actions secret for $name. See docs/APPROVED-PUBLISHING.md."
+              exit 1
+            }
+          done
+
+      - name: Configure pinned SSH host verification
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.CPANEL_SSH_PRIVATE_KEY }}
+
+      - name: Read current production release and classify changes
+        id: release
+        env:
+          SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
+          SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
+          SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || '22' }}
+          APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
+          MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
+        run: |
+          set -eu
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "${{ secrets.CPANEL_SSH_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          SSH_OPTS="-p $SSH_PORT -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+          previous="$(ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" "if [ -s '$APP_HOME/.deployed-sha' ]; then cat '$APP_HOME/.deployed-sha'; else git -C '$APP_HOME' rev-parse HEAD; fi")"
+          printf '%s\n' "$previous" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "::error::Could not identify the currently deployed commit safely."
+            exit 1
+          }
+          git cat-file -e "$previous^{commit}" 2>/dev/null || git fetch --no-tags origin "$previous"
+          git diff --no-color --no-ext-diff --find-renames "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
+          git diff --name-only "$previous...$GITHUB_SHA" > "$RUNNER_TEMP/release-files.txt"
+          if grep -q '^backend/src/database/migrations/' "$RUNNER_TEMP/release-files.txt"; then
+            if [ "$MIGRATION_PREAPPROVED" != "true" ]; then
+              echo "::error::This release changes database migrations. Back up production and apply them manually first, then rerun with migration_preapproved checked."
+              exit 1
+            fi
+            echo "Migration files changed. The workflow will NOT execute them; operator attestation is required."
+          fi
+          node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/release.diff" --json > "$RUNNER_TEMP/risk.json" || true
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.env.RISK_FILE, "utf8"));
+            const text = [
+              "### Release risk: " + String(r.classification || "HIGH").toUpperCase(),
+              "",
+              "Compared with deployed commit " + process.env.PREVIOUS_SHA + ".",
+              "",
+              "- Files: " + (r.counts?.files ?? "unknown"),
+              "- Low risk: " + (r.counts?.low ?? "unknown"),
+              "- High risk: " + (r.counts?.high ?? "unknown"),
+              "- Reasons: " + ((r.reasons || []).join(", ") || "none"),
+              "",
+              "This workflow only runs after the explicit production-publish confirmation."
+            ].join("\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + "\n");
+          ' 
+        env:
+          RISK_FILE: ${{ runner.temp }}/risk.json
+          PREVIOUS_SHA: ${{ steps.release.outputs.previous_sha }}
+
+      - name: Package the exact approved commit
+        run: |
+          set -eu
+          git archive --format=tar.gz --output "$RUNNER_TEMP/xdars-$GITHUB_SHA.tar.gz" "$GITHUB_SHA"
+
+      - name: Upload release and run atomic deployment with rollback
+        env:
+          SSH_HOST: ${{ secrets.CPANEL_SSH_HOST }}
+          SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
+          SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || '22' }}
+          APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
+          SSH_KNOWN_HOSTS: ${{ secrets.CPANEL_SSH_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          SSH_OPTS="-p $SSH_PORT -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+          ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" "mkdir -p '$APP_HOME/incoming' '$APP_HOME/releases' '$APP_HOME/tmp'"
+          scp -P "$SSH_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$RUNNER_TEMP/xdars-$GITHUB_SHA.tar.gz" "$SSH_USER@$SSH_HOST:$APP_HOME/incoming/$GITHUB_SHA.tar.gz"
+          ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" \
+            "CMEC_DEPLOY_HOME='$APP_HOME' sh -s -- '$GITHUB_SHA' '$APP_HOME/incoming/$GITHUB_SHA.tar.gz'" \
+            < deploy/cpanel/deploy-release.sh
+
+      - name: Record published commit
+        if: success()
+        run: |
+          {
+            echo "### Production publish complete"
+            echo ""
+            echo "- Host: `exam.xdars.ir`"
+            echo "- Commit: `$GITHUB_SHA`"
+            echo "- Database migrations: never run by this workflow"
+            echo "- Health check: `/api/v1/health/ready` passed on the host"
+          } >> "$GITHUB_STEP_SUMMARY"
