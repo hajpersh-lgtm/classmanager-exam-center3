@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertConfig, config, cookiePolicy, MIN_NATIONAL_CODE_KEY_LENGTH } from '../config';
+import { assertConfig, config, cookiePolicy, databaseUrlProblem, MIN_NATIONAL_CODE_KEY_LENGTH } from '../config';
 import { nationalCodeHmac } from '../modules/auth/national-code';
 
 /*
@@ -275,4 +275,14 @@ test('config: legacy student username login is disabled unless explicitly enable
   withEnv({ STUDENT_LEGACY_LOGIN: '1' }, () => {
     assert.equal(config.studentLegacyLogin, true);
   });
+});
+
+test('config: the Unix socket DATABASE_URL of the cPanel host is accepted', () => {
+  // Only the Unix socket is reachable for the application role on TNTcloud:
+  // empty host, socket directory in `host`, password percent-encoded.
+  assert.equal(
+    databaseUrlProblem('postgresql://xdars_exam_app:pa%40ss%3Aword@/xdars_exam?host=%2Fvar%2Frun%2Fpostgresql&port=5432'),
+    null
+  );
+  assert.match(databaseUrlProblem('mysql://user:pass@host/db') || '', /must be a postgres:\/\/ or postgresql:\/\//);
 });

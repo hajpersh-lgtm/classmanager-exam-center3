@@ -27,6 +27,17 @@ the API and nginx. Run the runner as a separate, explicitly approved one-shot op
 (§1.4) before rolling out a new image. Each migration runs in its own transaction
 (`transaction: 'each'`), so a failed sequence can leave the earlier migrations applied.
 
+**No contrib extension and no superuser is required.** `gen_random_uuid()` is a core
+function from PostgreSQL 13, so the schema never installs `pgcrypto`; the only other
+extension, `pg_trgm`, is optional and only adds a trigram index to the question search — the
+migration checks `pg_available_extensions` and installs it inside a `SAVEPOINT`, so a
+server without the package (or a role without extension rights) skips the index and the
+migration completes. A migration that fails is rolled back **with its own transaction** and
+is not recorded in the `migrations` table, so a run that stopped — for example on
+`extension "pgcrypto" is not available` in 3.0.0 — leaves nothing half-built: fix the cause
+and re-run, and the runner resumes at the migration that failed. The chain as a whole is not
+atomic, so the earlier migrations stay applied.
+
 ### 1.1 `1700000001200-AccountsAndIdentity`
 
 Order of work inside the migration (all `IF NOT EXISTS`, so a re-run after a partial manual
