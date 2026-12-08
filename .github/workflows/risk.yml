@@ -1,0 +1,111 @@
+name: PR risk
+
+# Classifies a pull request from its real diff and nothing else, and reports the
+# result in the job summary. A GitHub label is never an input, so it cannot lower
+# the class: this job recomputes it from the diff, and the deploy gate is meant
+# to recompute it again from the diff it is about to ship.
+#
+# Read-only by construction: the only permission is `contents: read`, the job
+# never receives the token in a script, it writes no comment or label and it
+# deploys nothing. The verdict reaches a human through the job summary and the
+# job's exit status.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: risk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Classify release risk from the diff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Compute the real PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          git diff --no-color --no-ext-diff --find-renames --unified=3 "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
+          echo "diff lines: $(wc -l < "$RUNNER_TEMP/pr.diff")"
+
+      # `continue-on-error` so the summary is always written: a High Risk verdict
+      # must be explained in the run, not only fail the job.
+      - name: Classify the diff
+        id: classify
+        continue-on-error: true
+        run: node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/pr.diff" --json > "$RUNNER_TEMP/risk.json"
+
+      - name: Report the classification and gate
+        if: always()
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/report.cjs" <<'NODE'
+          'use strict';
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const tmp = process.env.RUNNER_TEMP || '/tmp';
+
+          let result = null;
+          try {
+            result = JSON.parse(fs.readFileSync(path.join(tmp, 'risk.json'), 'utf8'));
+          } catch (error) {
+            result = null;
+          }
+
+          if (!result || !Array.isArray(result.files)) {
+            // An unreadable result is not a Low Risk verdict.
+            result = { classification: 'high', counts: { files: 0, low: 0, high: 0 }, reasons: ['untrusted-diff'], files: [] };
+            console.log('::error::the classifier produced no readable result; treated as High Risk');
+          }
+
+          const high = result.classification !== 'low';
+          const rows = result.files
+            .slice(0, 60)
+            .map((file) => `| \`${file.path || '(no path)'}\` | ${file.status} | ${String(file.classification).toUpperCase()} | ${file.rule} |`);
+          const table = rows.length
+            ? ['| File | Status | Class | Rule |', '| --- | --- | --- | --- |', ...rows].join('\n')
+            : '_(no file could be parsed from the diff)_';
+          const more = result.files.length > 60 ? `\n_… and ${result.files.length - 60} more files._` : '';
+
+          const markdown = [
+            `### Release risk: **${high ? 'HIGH' : 'LOW'}**`,
+            '',
+            "Computed from this pull request's real diff. **A GitHub label is not an input and cannot lower this class.**",
+            'This check is a gate, not an approval: a High Risk change needs a human decision, and the deploy step recomputes the class from the diff it is about to ship.',
+            '',
+            `_${result.counts.files} file(s): ${result.counts.low} low, ${result.counts.high} high._`,
+            '',
+            table,
+            more,
+            '',
+            `Reasons: ${result.reasons.length ? result.reasons.map((reason) => `\`${reason}\``).join(', ') : 'none'}`,
+            '',
+            high ? 'This check fails on purpose while the class is High Risk.' : 'Nothing here approves a release: it only reports the class.',
+          ].join('\n');
+
+          console.log(markdown);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n\n`);
+          }
+
+          if (high) {
+            console.log('::error::High Risk — this pull request must not be released without a human decision.');
+            process.exit(2);
+          }
+          NODE
+          node "$RUNNER_TEMP/report.cjs"
