@@ -17,6 +17,37 @@ jobs:
       - name: Run frontend tests
         run: node --test tests/*.test.js
 
+  cpanel:
+    name: cPanel build (Node.js 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+      - name: Deployment tests
+        run: node --test tests/cpanel-deployment.test.js
+      - name: Build the cPanel release
+        run: deploy/cpanel/build.sh
+      - name: Assert the release tree
+        run: |
+          set -eu
+          test -f public/index.html
+          test -f public/assets/app.js
+          grep -q 'assets/app.js' public/index.html
+          test -f backend/dist/main.js
+          test -f backend/dist/database/run-migrations.js
+          test -f deploy/csp.js
+          for module in util scoring schema taxonomy grading game-engine html5-package html5-prompt; do
+            test -f "src/core/$module.js"
+          done
+          test ! -d backend/node_modules/typescript
+          test ! -d node_modules
+
   backend:
     name: Backend tests
     runs-on: ubuntu-latest

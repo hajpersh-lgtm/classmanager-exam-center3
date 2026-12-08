@@ -2,12 +2,17 @@
 /*
  * cPanel/LiteSpeed deployment assets.
  *
- * Static checks only: they read the shipped files and run the shell scripts'
- * syntax check. Nothing here connects to a host, a database or Passenger.
+ * Static checks read the shipped files and run the shell scripts' syntax check.
+ * The build test runs deploy/cpanel/build.sh against a stub node/npm in a
+ * throwaway tree, from a foreign working directory with the npm settings a
+ * cPanel nodevenv exports — the situation that produced
+ * "ENOENT .../nodevenv/<app>/<version>/lib/package.json" on the host.
+ * Nothing here connects to a host, a database or Passenger.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -27,12 +32,181 @@ test('the cPanel entrypoint starts the API and never migrates', () => {
 
 test('the cPanel build produces both artifacts and keeps production dependencies only', () => {
   const build = read('deploy/cpanel/build.sh');
-  assert.match(build, /node tools\/build-frontend\.mjs/);
-  assert.match(build, /npm run build/);
-  assert.match(build, /npm prune --omit=dev/);
-  assert.equal(/run-migrations/.test(build), false, 'a build must not migrate');
+  assert.match(build, /tools\/build-frontend\.mjs/);
+  assert.match(build, /npm ci/i, 'installs must stay lockfile-pinned: never swap npm ci for npm install');
+  assert.equal(/run_npm [^\n]*\binstall\b/.test(build), false, 'npm install must never replace npm ci');
+  assert.match(build, /--include=dev/, 'the build needs tsc/terser even when NODE_ENV=production is exported');
+  assert.match(build, /prune --omit=dev/);
+  assert.equal(/(exec|\$NODE_BIN)[^\n]*run-migrations/.test(build), false, 'a build must not run migrations');
   const syntax = spawnSync('sh', ['-n', path.join(root, 'deploy/cpanel/build.sh')], { encoding: 'utf8' });
   assert.equal(syntax.status, 0, syntax.stderr);
+});
+
+test('the cPanel build never depends on the caller\'s directory or npm environment', () => {
+  const build = read('deploy/cpanel/build.sh');
+  // Project root from the script's own location, not $PWD.
+  assert.match(build, /APP_ROOT=\$\(CDPATH= cd -- "\$\(dirname -- "\$0"\)\/\.\.\/\.\." && pwd\)/);
+  // npm that ships next to the running node, called directly.
+  assert.match(build, /lib",\s*"node_modules",\s*"npm",\s*"bin",\s*"npm-cli\.js"/);
+  assert.match(build, /CMEC_NODE_BIN/);
+  assert.match(build, /CMEC_NPM_CLI/);
+  // The nodevenv settings that redirect npm to the virtualenv are dropped.
+  for (const name of ['npm_config_prefix', 'npm_config_global', 'npm_config_local_prefix']) {
+    assert.ok(build.includes('-u ' + name), 'the build must unset ' + name);
+  }
+  // ... and every command names the project explicitly.
+  assert.match(build, /--prefix "\$project"/);
+  assert.match(build, /--location=project/);
+});
+
+test('the cPanel build keeps the runtime files src/core and deploy/csp.js in the release', () => {
+  const build = read('deploy/cpanel/build.sh');
+  for (const module of ['util', 'scoring', 'schema', 'taxonomy', 'grading', 'game-engine', 'html5-package', 'html5-prompt']) {
+    assert.ok(
+      build.includes('src/core/$module.js') || build.includes(module + '.js'),
+      'the build must check src/core/' + module + '.js'
+    );
+  }
+  assert.ok(build.includes('deploy/csp.js'), 'the build must check deploy/csp.js');
+  assert.match(build, /backend\/dist\/database\/run-migrations\.js/);
+  assert.match(build, /require_file public\/index\.html/);
+  assert.match(build, /require_file public\/assets\/app\.js/);
+  assert.match(build, /require_file backend\/dist\/main\.js/);
+});
+
+/*
+ * Builds a throwaway project tree whose deploy/cpanel/build.sh is the real one
+ * and whose node/npm are stubs that record what they were asked to do.
+ */
+function makeBuildSandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-cpanel-build-'));
+  const project = path.join(dir, 'xdars');
+  const bin = path.join(dir, 'bin');
+  const npmCli = path.join(dir, 'npm-cli.js');
+  const log = path.join(dir, 'calls.log');
+  const frontendBuild = path.join(dir, 'frontend.build');
+
+  fs.mkdirSync(path.join(project, 'deploy', 'cpanel'), { recursive: true });
+  fs.mkdirSync(path.join(project, 'src', 'core'), { recursive: true });
+  fs.mkdirSync(path.join(project, 'backend'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'backend', 'package.json'), '{"name":"stub-backend"}\n');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(frontendBuild, { recursive: true });
+  fs.writeFileSync(path.join(project, 'deploy', 'cpanel', 'build.sh'), read('deploy/cpanel/build.sh'));
+  fs.chmodSync(path.join(project, 'deploy', 'cpanel', 'build.sh'), 0o755);
+  fs.writeFileSync(path.join(project, 'deploy', 'csp.js'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(project, 'deploy', 'cpanel', 'server.js'), '// stub\n');
+  for (const module of ['util', 'scoring', 'schema', 'taxonomy', 'grading', 'game-engine', 'html5-package', 'html5-prompt']) {
+    fs.writeFileSync(path.join(project, 'src', 'core', module + '.js'), '// stub\n');
+  }
+  fs.writeFileSync(npmCli, '// stub npm cli\n');
+  fs.writeFileSync(log, '');
+
+  // A node stub: answers the version and npm-cli probes, runs the frontend
+  // build, and records every npm call with the directory and project it got.
+  fs.writeFileSync(
+    path.join(bin, 'node'),
+    [
+      '#!/bin/sh',
+      'log=${FAKE_LOG:?}',
+      'if [ "$1" = "-e" ] || [ "$1" = "-p" ]; then printf "%s" "$FAKE_NPM_CLI"; exit 0; fi',
+      'if [ "$1" = "--version" ]; then printf "v24.0.0-stub\\n"; exit 0; fi',
+      'if [ "$1" = "tools/build-frontend.mjs" ]; then',
+      '  printf "frontend\\t%s\\n" "$PWD" >> "$log"',
+      '  mkdir -p public/assets public/src/styles public/src/assets',
+      '  printf "<html></html>" > public/index.html',
+      '  printf "/* app */" > public/assets/app.js',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "$FAKE_NPM_CLI" ]; then',
+      '  shift',
+      '  project=""',
+      '  prev=""',
+      '  for arg in "$@"; do',
+      '    if [ "$prev" = "--prefix" ]; then project=$arg; fi',
+      '    prev=$arg',
+      '  done',
+      '  printf "npm\\t%s\\t%s\\t%s\\n" "$PWD" "$project" "$*" >> "$log"',
+      '  case "$1" in',
+      '    ci) mkdir -p "$project/node_modules/@nestjs/core" "$project/node_modules/typeorm" "$project/node_modules/typescript" ;;',
+      '    run) if [ "${FAKE_SKIP_DIST:-}" != "1" ]; then mkdir -p "$project/dist/database"; printf "// main\\n" > "$project/dist/main.js"; printf "// migrate\\n" > "$project/dist/database/run-migrations.js"; fi ;;',
+      '    prune) rm -rf "$project/node_modules/typescript" ;;',
+      '  esac',
+      '  exit 0',
+      'fi',
+      'exit 0',
+      ''
+    ].join('\n')
+  );
+  fs.chmodSync(path.join(bin, 'node'), 0o755);
+
+  return { dir, project, bin, npmCli, log };
+}
+
+test('the cPanel build runs from a foreign cwd with a nodevenv environment exported', () => {
+  const sandbox = makeBuildSandbox();
+  const result = spawnSync('sh', [path.join(sandbox.project, 'deploy', 'cpanel', 'build.sh')], {
+    cwd: os.tmpdir(),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: sandbox.bin + ':/usr/bin:/bin',
+      FAKE_LOG: sandbox.log,
+      FAKE_NPM_CLI: sandbox.npmCli,
+      // What cPanel's Node.js Selector leaves in the environment.
+      npm_config_prefix: '/home/xdars/nodevenv/xdars-node-test/24',
+      npm_config_global: 'true',
+      NODE_ENV: 'production'
+    }
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+
+  const calls = fs.readFileSync(sandbox.log, 'utf8').trim().split('\n');
+  // The `npm --version` probe is not a build step.
+  const npmCalls = calls.filter((line) => line.startsWith('npm\t') && !line.includes('\t--version'));
+  assert.equal(npmCalls.length, 4, 'expected ci, ci, build and prune:\n' + calls.join('\n'));
+
+  for (const line of npmCalls) {
+    const [, cwd, project, args] = line.split('\t');
+    assert.equal(cwd, project, 'npm must run inside the project it installs: ' + line);
+    assert.ok(project === sandbox.project || project === path.join(sandbox.project, 'backend'), 'unexpected project: ' + project);
+    assert.ok(args.includes('--location=project'), 'a global npm setting must not win: ' + line);
+  }
+  const [rootCi, backendCi, backendBuild, backendPrune] = npmCalls.map((line) => line.split('\t'));
+  assert.equal(rootCi[2], sandbox.project);
+  assert.ok(rootCi[3].startsWith('ci '), rootCi[3]);
+  assert.ok(rootCi[3].includes('--include=dev'), rootCi[3]);
+  assert.equal(backendCi[2], path.join(sandbox.project, 'backend'));
+  assert.ok(backendBuild[3].includes('run build'), backendBuild[3]);
+  assert.ok(backendPrune[3].includes('prune --omit=dev'), backendPrune[3]);
+
+  const frontend = calls.find((line) => line.startsWith('frontend\t'));
+  assert.ok(frontend, 'the frontend build must run');
+  assert.equal(frontend.split('\t')[1], sandbox.project, 'the frontend build must run in the project root');
+
+  // The stub created them; the real script checks them, so a release that
+  // loses src/core or deploy/csp.js cannot pass the build.
+  assert.ok(fs.existsSync(path.join(sandbox.project, 'public', 'index.html')));
+  assert.ok(fs.existsSync(path.join(sandbox.project, 'backend', 'dist', 'main.js')));
+  assert.equal(fs.existsSync(path.join(sandbox.project, 'node_modules')), false, 'build-only dependencies must not stay');
+});
+
+test('the cPanel build fails loudly when the API was not compiled', () => {
+  const sandbox = makeBuildSandbox();
+  const result = spawnSync('sh', [path.join(sandbox.project, 'deploy', 'cpanel', 'build.sh')], {
+    cwd: os.tmpdir(),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: sandbox.bin + ':/usr/bin:/bin',
+      FAKE_LOG: sandbox.log,
+      FAKE_NPM_CLI: sandbox.npmCli,
+      FAKE_SKIP_DIST: '1',
+      npm_config_prefix: '/home/xdars/nodevenv/xdars-node-test/24'
+    }
+  });
+  assert.notEqual(result.status, 0, 'a build without backend/dist/main.js must fail');
+  assert.match(result.stderr, /backend\/dist\/main\.js/);
 });
 
 test('the migration script refuses to run without an explicit confirmation', () => {
@@ -77,6 +251,8 @@ test('the cPanel runbook documents the required decisions', () => {
     'APP_ORIGIN',
     'TRUST_PROXY',
     'pg_dump',
+    'nodevenv',
+    'npm ci',
     'What must still be verified on the host'
   ]) {
     assert.ok(doc.includes(needle), 'the runbook must cover ' + needle);

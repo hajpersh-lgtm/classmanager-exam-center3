@@ -5,7 +5,7 @@ cPanel, Node.js 24, PostgreSQL and a LiteSpeed web server. It changes no product
 behaviour and weakens no security control: the page and the API are served from
 **one origin**, exactly like the shipped image.
 
-This runbook was written against commit `e4fb806` (main, after PRs #26 and #27). It
+This runbook was written against main after PR #28 (`250e26c`). It
 describes what the code in this repository actually does. Everything that can only be
 confirmed on the host itself is listed in [§15](#15-what-must-still-be-verified-on-the-host)
 and is **not** claimed as verified.
@@ -96,23 +96,60 @@ from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot wi
 
 ## 4. Build
 
-On the host (Terminal) or locally before upload:
+Run the build script — never the npm steps by hand — from any directory:
 
 ```sh
-cd /home/<CPANEL_USER>/xdars
-deploy/cpanel/build.sh
+/home/<CPANEL_USER>/xdars/deploy/cpanel/build.sh
 ```
 
-The script runs, in order:
+### Why not run npm yourself
 
-1. `npm ci` at the root — installs `terser`, the only frontend build dependency;
+A cPanel Terminal has a CloudLinux *nodevenv* activated
+(`~/nodevenv/<app>/<version>`): `PATH` points into it and the environment exports npm
+settings such as `npm_config_prefix`. npm resolves "the project" from the current
+directory plus those settings, so a command started in the wrong place builds the
+virtualenv instead of the repository. The three failures seen on the host:
+
+| Command | Started in | Error |
+| --- | --- | --- |
+| `npm ci` | a directory without a lockfile (e.g. `$HOME`) | `EUSAGE: npm ci can only install with an existing package-lock.json` |
+| `npm install` | `~/nodevenv/<app>/<version>/lib` | `ENOENT: … /nodevenv/<app>/<version>/lib/package.json` |
+| `npm ci` | anywhere, with `npm_config_global=true` exported | `ECIGLOBAL: npm ci does not work for global packages` |
+
+`deploy/cpanel/build.sh` removes both sources of ambiguity:
+
+- the project root comes from the script's own path (`deploy/cpanel/../..`), never `$PWD`;
+- npm is the CLI that belongs to the running `node`
+  (`<node dir>/../lib/node_modules/npm/bin/npm-cli.js`), executed directly rather than
+  through a `PATH` shim (`CMEC_NODE_BIN` / `CMEC_NPM_CLI` override both);
+- inherited `npm_config_prefix`, `npm_config_global`, `npm_config_globalconfig`,
+  `npm_config_local_prefix`, `npm_config_production` (and their uppercase forms) are
+  dropped for every command, and `NODE_ENV` is pinned to `development` while building;
+- every command names its project explicitly: `--prefix <dir> --location=project`.
+
+### Steps
+
+1. `npm ci --include=dev` at the root — installs `terser`, the only frontend build
+   dependency. `--include=dev` is explicit because cPanel's *Production* application mode
+   exports `NODE_ENV=production`, which would otherwise skip it.
 2. `node tools/build-frontend.mjs` — writes `public/index.html` + the single minified
    `public/assets/app.js`, copies `src/styles` and `src/assets`, and publishes **no**
-   source maps and **no** source modules;
-3. `npm ci` in `backend/`, `npm run build` (TypeScript → `backend/dist`), then
-   `npm prune --omit=dev` so the running application has production dependencies only.
+   source maps and **no** source modules.
+3. `rm -rf node_modules` at the root: the root package exists only to build the page, and
+   the served tree must not carry it.
+4. `npm ci --include=dev` in `backend/`, `npm run build` (TypeScript → `backend/dist`),
+   then `npm prune --omit=dev` so the running application has production dependencies only.
+5. A runtime-tree check, before the script reports success: `public/index.html`,
+   `public/assets/app.js`, `public/src/{styles,assets}`, `backend/dist/main.js`,
+   `backend/dist/database/run-migrations.js`, `deploy/csp.js`, `deploy/cpanel/server.js`,
+   the eight `src/core/*` modules the API loads at run time, `backend/node_modules/@nestjs/core`
+   and `backend/node_modules/typeorm` must exist — and `backend/node_modules/typescript`
+   and the root `node_modules` must be gone. A release that ships only `backend/dist`
+   fails this check instead of failing at boot.
 
-It fails loudly if `public/index.html` or `backend/dist/main.js` is missing.
+`npm ci` is never replaced by `npm install`: a failing `ci` means `package.json` and the
+lockfile disagree **in the repository**, which is fixed in the repository, not worked
+around on the host.
 
 Leave `CMEC_API_ORIGIN` and `CMEC_API_BASE` **empty** for this deployment. They exist for a
 two-host layout; with them empty the page calls `/api/v1` on its own origin, which is what
@@ -437,8 +474,9 @@ The following were **not** executed in this environment and are not claimed as w
    `curl -sI https://exam.xdars.ir/` carries `Strict-Transport-Security`. If it does not,
    LiteSpeed is not sending the header and the application is correctly refusing to send
    HSTS over a connection it cannot prove is TLS.
-6. **Node.js 24 on the host.** The build and the API are exercised on Node 24 in the test
-   run recorded for this branch; the host's own Node 24 build is cPanel's.
+6. **Node.js 24 on the host.** CI runs `deploy/cpanel/build.sh` itself on Node.js 24 (job
+   *cPanel build (Node.js 24)*) and asserts the release tree, but the host's own Node 24
+   build is cPanel's, with its nodevenv and its npm.
 7. **`class.xdars.ir` and the Blitz deployment.** Untouched by this change; the Blitz
    container path (`Dockerfile`, `deploy/start.sh`, `deploy/nginx.conf`) is unchanged.
 
@@ -446,6 +484,10 @@ The following were **not** executed in this environment and are not claimed as w
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `ENOENT … /nodevenv/<app>/<version>/lib/package.json` | npm was run by hand inside the cPanel nodevenv | run `deploy/cpanel/build.sh`; never run `npm install` in a cPanel Terminal (§4) |
+| `EUSAGE: npm ci can only install with an existing package-lock.json` | npm ran outside the project directory | run `deploy/cpanel/build.sh` (§4) |
+| `ECIGLOBAL: npm ci does not work for global packages` | `npm_config_global` exported by the nodevenv | run `deploy/cpanel/build.sh`; it drops the setting (§4) |
+| `build failed: … the build did not produce: …` | a step did not run or `src/core`/`deploy/` is missing | read the line above; rebuild from a complete checkout |
 | `Shared exam engine not found (src/core/grading.js)` | `CMEC_REPO_ROOT` wrong, or `src/` not uploaded | point it at the application root |
 | `CMEC_STATIC_ROOT does not contain index.html` | the page was not built | run `deploy/cpanel/build.sh` |
 | `DATABASE_URL is not configured` | environment not set for the application | add it in cPanel and restart |
@@ -463,7 +505,8 @@ The following were **not** executed in this environment and are not claimed as w
 In order, on the host:
 
 1. Application root outside `public_html`, tree uploaded (§3).
-2. `deploy/cpanel/build.sh` finishes; `public/index.html` and `backend/dist/main.js` exist (§4).
+2. `deploy/cpanel/build.sh` finishes; its runtime-tree check passes, so `public/index.html`,
+   `backend/dist/main.js` and the `src/core/*` modules the API loads are in place (§4).
 3. cPanel Node.js application created with Node 24, startup file `deploy/cpanel/server.js` (§5).
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
