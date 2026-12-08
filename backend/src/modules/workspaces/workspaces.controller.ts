@@ -509,6 +509,21 @@ export class WorkspacesController {
   async resetCredential(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string, @Body() body: any) {
     const userId = teacherOnly(principal);
     const { student: row, enrollment } = await this.studentMembership(userId, studentId);
+    // A global student can belong to several teachers. The reset hands the new
+    // password to the caller, so only the workspace that owns the identity may
+    // perform it; any other teacher must let the student change their own
+    // password (POST /auth/student/password) instead of taking over the account.
+    const ownsIdentity = row.workspaceId
+      ? await this.access
+          .requireManager(userId, row.workspaceId)
+          .then(() => true)
+          .catch(() => false)
+      : false;
+    if (!ownsIdentity) {
+      throw errors.forbidden(
+        'این دانش‌آموز به چند معلم متصل است؛ تغییر رمز فقط توسط معلم سازندهٔ حساب یا خود دانش‌آموز انجام می‌شود.'
+      );
+    }
     const password = assertPassword(body?.password);
     await this.credentials.save({
       studentId,

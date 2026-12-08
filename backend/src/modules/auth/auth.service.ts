@@ -6,7 +6,7 @@ import { RefreshSession, Student, StudentCredential, User, Workspace, WorkspaceM
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { hashSecret, randomToken, sha256, verifySecret } from './password';
+import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
 import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
@@ -106,7 +106,9 @@ export class AuthService {
   async loginTeacher(input: { email: string; password: string }, meta: Meta) {
     const email = String(input.email || '').trim().toLowerCase();
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
-    const ok = user ? verifySecret(input.password || '', user.passwordHash) : false;
+    // An unknown address is verified against a dummy hash, so the response time
+    // never reveals whether the email is registered.
+    const ok = verifySecret(input.password || '', user ? user.passwordHash : DUMMY_PASSWORD_HASH);
     if (!ok || !user) throw errors.unauthorized('ایمیل یا گذرواژه نادرست است.');
 
     // The account state is revealed only after the password proves ownership.
@@ -355,6 +357,39 @@ export class AuthService {
       await this.sessions.update({ userId }, { revokedAt: new Date() });
     }
     await this.audit.record({ actorUserId: userId, action: 'auth.password.changed', entity: 'user', entityId: userId, ip: meta.ip });
+    return { ok: true };
+  }
+
+  /**
+   * A student changes their own password. The current password is required, so
+   * an open session on a shared device cannot silently lock the owner out.
+   */
+  async changeStudentPassword(studentId: string, currentPassword: string, newPassword: string, meta: Meta, sessionId?: string) {
+    const student = await this.students.findOne({ where: { id: studentId } });
+    if (!student) throw errors.unauthorized();
+    const credential = await this.credentials.findOne({ where: { studentId } });
+    if (!credential || !verifySecret(currentPassword || '', credential.passwordHash)) {
+      throw errors.validation('گذرواژه فعلی نادرست است.');
+    }
+    if (!newPassword || newPassword.length < 8) throw errors.validation('گذرواژه جدید باید حداقل ۸ نویسه باشد.');
+    if (newPassword === currentPassword) throw errors.validation('گذرواژه جدید باید با گذرواژه فعلی متفاوت باشد.');
+    await this.credentials.update(
+      { studentId },
+      { passwordHash: hashSecret(newPassword), mustChange: false, updatedAt: new Date() }
+    );
+    // Keep the session that made the change, revoke every other one.
+    if (sessionId) {
+      await this.sessions.update({ studentId, id: Not(sessionId) }, { revokedAt: new Date() });
+    } else {
+      await this.sessions.update({ studentId }, { revokedAt: new Date() });
+    }
+    await this.audit.record({
+      actorStudentId: studentId,
+      action: 'auth.student.password.changed',
+      entity: 'student',
+      entityId: studentId,
+      ip: meta.ip
+    });
     return { ok: true };
   }
 

@@ -14,6 +14,17 @@
 # container instead of serving without an API.
 set -euo pipefail
 
+# Render the page CSP before anything listens. The template carries one
+# placeholder for the connect-src directive; deploy/csp.js validates
+# CMEC_API_ORIGIN (https origin only, no wildcard, no path) and CMEC_API_BASE,
+# refuses to start when the API base the page carries is not covered by that
+# allowlist, and writes the final nginx config. A configuration error therefore
+# stops the container instead of serving a page whose CSP blocks its own API.
+NGINX_TEMPLATE="${CMEC_NGINX_TEMPLATE:-/etc/nginx/conf.d/default.conf.template}"
+NGINX_CONF="${CMEC_NGINX_CONF:-/etc/nginx/conf.d/default.conf}"
+node /app/deploy/csp.js render-nginx "$NGINX_TEMPLATE" "$NGINX_CONF" /app/public/index.html
+nginx -t -q
+
 # The hosting platform injects PORT for the public entry point (3000, where
 # nginx listens). The API must always use the internal port nginx proxies to
 # (deploy/nginx.conf: proxy_pass http://127.0.0.1:4000), otherwise a

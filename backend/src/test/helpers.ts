@@ -2,8 +2,8 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import http from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
-import express from 'express';
 import { DataSource } from 'typeorm';
+import { installBodyParsers } from '../common/body-parsers';
 import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
@@ -40,14 +40,9 @@ export async function startApp(): Promise<TestContext> {
   const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
   app.use('/api/v1/ai', aiPayloadGuard);
-  app.use(
-    express.raw({
-      type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
-      limit: '26mb'
-    })
-  );
-  app.use(express.json({ limit: '8mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+  // The same parser pipeline and limits as main.ts, so the suite proves the
+  // production limits rather than a looser copy of them.
+  installBodyParsers(app);
   app.setGlobalPrefix('api/v1');
   // Same CORS policy as main.ts, so the upload preflight is exercised for real.
   app.enableCors(corsOptions());

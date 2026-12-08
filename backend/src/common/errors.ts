@@ -58,6 +58,22 @@ export class ApiExceptionFilter implements ExceptionFilter {
       return res.status(status).json({ error: { code, message } });
     }
 
+    // Body-parser and routing failures carry an HTTP status but are not
+    // Nest HttpExceptions. Without this they reached the 500 branch: a request
+    // that was too large or carried malformed JSON looked like a server fault
+    // and was logged as one.
+    const httpStatus = Number((exception as any)?.status || (exception as any)?.statusCode);
+    if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus < 500) {
+      if (httpStatus === HttpStatus.PAYLOAD_TOO_LARGE) {
+        return res.status(httpStatus).json({
+          error: { code: 'PAYLOAD_TOO_LARGE', message: 'حجم درخواست بیش از حد مجاز است.' }
+        });
+      }
+      return res.status(httpStatus).json({
+        error: { code: 'REQUEST_FAILED', message: 'بدنه درخواست معتبر نیست.' }
+      });
+    }
+
     const dbCode = (exception as any)?.code;
     // A malformed identifier (for example a non-UUID path segment) reaches the
     // database as an invalid text representation. That is a missing resource,

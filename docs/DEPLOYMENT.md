@@ -34,6 +34,8 @@ cp .env.production.example .env.production
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string; see Neon below |
 | `APP_ORIGIN` | Public origin of the app, e.g. `https://exam.example.com` (CORS/origin checks) |
+| `CMEC_API_ORIGIN` | API origin allowed in the page CSP `connect-src`, e.g. `https://api.example.com` (empty → `'self'`) |
+| `CMEC_API_BASE` | API base the page calls, e.g. `https://api.example.com/api/v1` (baked at build; must match `CMEC_API_ORIGIN`) |
 | `NODE_ENV` | Must be `production` for `Secure` session cookies |
 | `PORT` | Internal API port (default `4000`; nginx proxies to it) |
 | `ACCESS_TOKEN_MINUTES` / `REFRESH_TOKEN_DAYS` | Session lifetimes (defaults `30` / `30`) |
@@ -43,6 +45,39 @@ cp .env.production.example .env.production
 
 `APP_ORIGIN` must match the browser's origin exactly (scheme and host). For multiple origins,
 separate them with commas.
+
+### Two-subdomain deployment (page and API on separate hosts)
+
+The image is single-origin by default: the page calls `/api/v1` and nginx proxies it to the API,
+so the page policy is `connect-src 'self'`. When the page and the API are on different hosts —
+for example the page on `https://exam.xdars.ir` and the API on `https://api.exam.xdars.ir` — the
+page CSP has to name that API origin, otherwise the browser blocks every request. The same pair
+of values drives the page and the policy:
+
+```sh
+docker build \
+  --build-arg CMEC_API_ORIGIN=https://api.exam.xdars.ir \
+  --build-arg CMEC_API_BASE=https://api.exam.xdars.ir/api/v1 \
+  -t xdars:3.0.0 .
+
+docker run -d --name xdars -p 3000:3000 \
+  -e CMEC_API_ORIGIN=https://api.exam.xdars.ir \
+  -e CMEC_API_BASE=https://api.exam.xdars.ir/api/v1 \
+  --env-file /path/to/production.env xdars:3.0.0
+```
+
+- The build writes `data-api-base="<CMEC_API_BASE>"` into the page and fails when that base's
+  origin is not listed in `CMEC_API_ORIGIN`.
+- At every start `deploy/start.sh` runs `node deploy/csp.js render-nginx`, which validates both
+  values, replaces the `__CMEC_CONNECT_SRC__` placeholder in `deploy/nginx.conf` with
+  `connect-src 'self' <origins>`, checks the baked `data-api-base` against the allowlist, and
+  then runs `nginx -t`. A wildcard, a non-https origin, a path, or a base the policy does not
+  cover stops the container instead of serving a page that cannot reach its API.
+- Only `connect-src` changes: `script-src 'self'`, `object-src 'none'`, `base-uri`,
+  `form-action` and `frame-ancestors` stay exactly as in the single-origin policy.
+
+Leave both variables empty for the single-origin image. `APP_ORIGIN` still lists the **page**
+origin (the browser's), never the API origin.
 
 ## Neon PostgreSQL
 

@@ -3499,10 +3499,18 @@ test('Xdars API — integration', async (t) => {
     assert.equal((await studentAttempt(code)).status, 401);
 
     const rows = await limiterRows();
-    assert.equal(rows.length, 1);
-    assert.equal(String(rows[0].key).includes(code), false, 'the raw code is not part of the key');
+    // Two buckets: the client address and the account itself, so a distributed
+    // attempt cannot multiply its budget by changing address.
+    assert.equal(rows.length, 2);
+    const address = rows.find(
+      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
+    );
+    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
+    assert.ok(address && account, 'both limiter buckets exist');
     assert.equal(JSON.stringify(rows).includes(code), false, 'no limiter record carries the raw code');
-    assert.ok(String(rows[0].key).endsWith(`:nc:${nationalCodeHmac(code)}`), 'the bucket is keyed by the HMAC');
+    const identity = `nc:${nationalCodeHmac(code)}`;
+    assert.ok(String(address.key).endsWith(`:${identity}`), 'the address bucket is keyed by the HMAC');
+    assert.equal(account.key, `student:acct:${identity}`);
   });
 
   await t.test('Persian, Arabic and ASCII digits share one limiter bucket', async () => {
@@ -3511,8 +3519,8 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 1, 'all three written forms land in the same bucket');
-    assert.equal(Number(rows[0].hits), 3);
+    assert.equal(rows.length, 2, 'all three written forms land in the same buckets');
+    rows.forEach((row: any) => assert.equal(Number(row.hits), 3));
   });
 
   await t.test('spaces and separators share the same limiter bucket', async () => {
@@ -3521,8 +3529,8 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 1, 'separators do not create extra buckets');
-    assert.equal(Number(rows[0].hits), 4);
+    assert.equal(rows.length, 2, 'separators do not create extra buckets');
+    rows.forEach((row: any) => assert.equal(Number(row.hits), 4));
   });
 
   await t.test('different client IPs keep independent limiter buckets', async () => {
@@ -3556,8 +3564,15 @@ test('Xdars API — integration', async (t) => {
     }
     assert.equal((await studentAttempt('001-234-5679')).status, 429, 'the eleventh attempt is blocked');
     const rows = await limiterRows();
-    assert.equal(rows.length, 1);
-    assert.equal(Number(rows[0].hits), 11);
+    assert.equal(rows.length, 2);
+    const address = rows.find(
+      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
+    );
+    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
+    // The address window is checked first, so the blocked request is counted
+    // there but never reaches the account window.
+    assert.equal(Number(address.hits), 11);
+    assert.equal(Number(account.hits), 10);
     await resetAuthLimits(ctx);
   });
 
@@ -3850,5 +3865,186 @@ test('Xdars API — integration', async (t) => {
     const ready = await api(ctx, 'GET', '/health/ready');
     assert.equal(ready.status, 200);
     assert.equal(ready.body.status, 'ok');
+  });
+
+  await t.test('a teacher who does not own a shared student cannot reset the global password', async () => {
+    const teacherB = state.secondTeacher;
+    const studentId = state.ncStudent.id;
+    await resetAuthLimits(ctx);
+    // The identity belongs to the first workspace; the second teacher only has
+    // an enrollment. A reset would hand them the account, so it is refused.
+    const denied = await api(
+      ctx,
+      'POST',
+      `/students/${studentId}/credentials/reset`,
+      { password: 'Hijacked12345' },
+      teacherB.accessToken
+    );
+    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+
+    const stillWorks = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.ncStudent.nationalCode,
+      password: state.ncStudent.password
+    });
+    assert.equal(stillWorks.status, 201, 'the refused reset changed nothing');
+  });
+
+  await t.test('the owning teacher can reset, and the student can change their own password', async () => {
+    const studentId = state.ncStudent.id;
+    await resetAuthLimits(ctx);
+    const reset = await api(
+      ctx,
+      'POST',
+      `/students/${studentId}/credentials/reset`,
+      { password: 'OwnerReset123' },
+      state.teacher.accessToken
+    );
+    assert.equal(reset.status, 201, JSON.stringify(reset.body));
+
+    const withReset = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.ncStudent.nationalCode,
+      password: 'OwnerReset123'
+    });
+    assert.equal(withReset.status, 201, 'the reset password signs in');
+
+    const self = await api(
+      ctx,
+      'POST',
+      '/auth/student/password',
+      { currentPassword: 'OwnerReset123', newPassword: state.ncStudent.password },
+      withReset.body.accessToken
+    );
+    assert.equal(self.status, 201, JSON.stringify(self.body));
+
+    const oldPassword = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.ncStudent.nationalCode,
+      password: 'OwnerReset123'
+    });
+    assert.equal(oldPassword.status, 401, 'the replaced password no longer works');
+    const restored = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.ncStudent.nationalCode,
+      password: state.ncStudent.password
+    });
+    assert.equal(restored.status, 201, 'the original password works again');
+    state.ncStudent.token = restored.body.accessToken;
+
+    // The student route is not reachable with a teacher session.
+    const wrongKind = await api(
+      ctx,
+      'POST',
+      '/auth/student/password',
+      { currentPassword: 'Secret12345', newPassword: 'Another12345' },
+      state.teacher.accessToken
+    );
+    assert.equal(wrongKind.status, 403);
+    await resetAuthLimits(ctx);
+  });
+
+  await t.test('auth bodies are size-capped and malformed JSON is a client error', async () => {
+    const oversized = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: 'someone@example.com',
+      password: 'x'.repeat(70 * 1024)
+    });
+    assert.equal(oversized.status, 413, JSON.stringify(oversized.body));
+    assert.equal(oversized.body.error.code, 'PAYLOAD_TOO_LARGE');
+
+    const malformed = await apiRaw(ctx, 'POST', '/auth/teacher/login', Buffer.from('{"email":'), 'application/json');
+    assert.equal(malformed.status, 400, JSON.stringify(malformed.body));
+  });
+
+  await t.test('query filters treat SQL metacharacters as data', async () => {
+    const injection = "' OR 1=1 --";
+    const res = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.workspaceId}/questions?subject=${encodeURIComponent(injection)}&q=${encodeURIComponent("%' OR '1'='1")}`,
+      undefined,
+      state.teacher.accessToken
+    );
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body, [], 'the payload matches no row instead of changing the query');
+    // The table is still readable afterwards: nothing was executed or dropped.
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions');
+    assert.ok(rows[0].n >= 0);
+  });
+
+  await t.test('cookie sessions require the CSRF token for writes', async () => {
+    const token = state.teacher.accessToken;
+    const path = `/workspaces/${state.workspaceId}/classes`;
+    const noToken = await api(ctx, 'POST', path, { name: 'CSRF Probe' }, undefined, {
+      cookie: `cmec_at=${token}`
+    });
+    assert.equal(noToken.status, 403, 'a cookie session without the header token is refused');
+
+    const mismatch = await api(ctx, 'POST', path, { name: 'CSRF Probe' }, undefined, {
+      cookie: `cmec_at=${token}; cmec_csrf=token-a`,
+      'x-csrf-token': 'token-b'
+    });
+    assert.equal(mismatch.status, 403, 'a token that does not match the cookie is refused');
+
+    const allowed = await api(ctx, 'POST', path, { name: 'CSRF Probe' }, undefined, {
+      cookie: `cmec_at=${token}; cmec_csrf=token-a`,
+      'x-csrf-token': 'token-a'
+    });
+    assert.equal(allowed.status, 201, JSON.stringify(allowed.body));
+    // The probe class is removed again; no test record is left behind.
+    await api(ctx, 'DELETE', `/classes/${allowed.body.id}`, undefined, state.teacher.accessToken);
+  });
+
+  await t.test('session cookies are host-only Lax by default and Secure when SameSite=None is requested', async () => {
+    const previous = process.env.COOKIE_SAMESITE;
+    const signIn = () =>
+      fetch(`${ctx.base}/auth/teacher/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: state.teacher.user.email, password: 'Secret12345' })
+      });
+    try {
+      await resetAuthLimits(ctx);
+      delete process.env.COOKIE_SAMESITE;
+      const login = await signIn();
+      assert.equal(login.status, 201);
+      const cookies = login.headers.getSetCookie();
+      const access = cookies.find((cookie) => cookie.startsWith('cmec_at='));
+      const csrfCookie = cookies.find((cookie) => cookie.startsWith('cmec_csrf='));
+      assert.ok(access, 'the access cookie is set');
+      assert.ok(csrfCookie, 'the readable CSRF cookie is set');
+      assert.match(access as string, /HttpOnly/);
+      assert.match(access as string, /SameSite=Lax/, 'two subdomains of one domain are the same site');
+      assert.match(csrfCookie as string, /SameSite=Lax/);
+      assert.equal(/Domain=/i.test(access as string), false, 'host-only: no Domain attribute');
+      assert.equal(/Secure/i.test(access as string), false, 'plain-HTTP development must not mark the cookie Secure');
+
+      // The Lax cookie is sent back on the API request and the session resolves.
+      const cookieHeader = [String(access).split(';')[0], String(csrfCookie).split(';')[0]].join('; ');
+      const me = await fetch(`${ctx.base}/auth/me`, { headers: { cookie: cookieHeader } });
+      assert.equal(me.status, 200, 'a credentialed cookie request works');
+      const meBody: any = await me.json();
+      assert.ok(meBody.csrfToken, 'the session read refreshes the CSRF token');
+
+      // A genuinely cross-site deployment can opt in, but never without Secure.
+      await resetAuthLimits(ctx);
+      process.env.COOKIE_SAMESITE = 'none';
+      const crossSite = await signIn();
+      assert.equal(crossSite.status, 201);
+      const crossAccess = crossSite.headers.getSetCookie().find((cookie) => cookie.startsWith('cmec_at='));
+      assert.ok(crossAccess, 'the cross-site access cookie is set');
+      assert.match(crossAccess as string, /SameSite=None/);
+      assert.match(crossAccess as string, /Secure/, 'SameSite=None is never emitted without Secure');
+    } finally {
+      if (previous === undefined) delete process.env.COOKIE_SAMESITE;
+      else process.env.COOKIE_SAMESITE = previous;
+      await resetAuthLimits(ctx);
+    }
+  });
+
+  await t.test('the refresh endpoint is rate limited per client', async () => {
+    await resetAuthLimits(ctx);
+    let last: any = null;
+    for (let i = 0; i < 61; i += 1) {
+      last = await api(ctx, 'POST', '/auth/refresh', { refreshToken: 'not-a-real-refresh-token' });
+    }
+    assert.equal(last.status, 429, JSON.stringify(last.body));
+    await resetAuthLimits(ctx);
   });
 });

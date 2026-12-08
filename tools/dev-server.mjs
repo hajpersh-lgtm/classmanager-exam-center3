@@ -7,7 +7,21 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+// Same resolver the production entrypoint and the frontend build use, so the
+// preview policy and the shipped policy cannot drift apart.
+const require = createRequire(import.meta.url);
+const csp = require('../deploy/csp.js');
+
+let deployment;
+try {
+  deployment = csp.resolveDeployment(process.env);
+} catch (err) {
+  process.stderr.write('CSP configuration error: ' + (err && err.message ? err.message : String(err)) + '\n');
+  process.exit(1);
+}
 
 const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const port = Number(process.env.PORT || process.argv[3] || 3000);
@@ -36,6 +50,29 @@ function safePath(urlPath) {
   if (!target.startsWith(root)) return null;
   return target;
 }
+
+/**
+ * The same page-level policy the production nginx config sends, minus
+ * `frame-ancestors`: the sandbox preview embeds this page in a cross-origin
+ * iframe, so framing is left to the preview proxy here.
+ *
+ * `connect-src` comes from deploy/csp.js: `'self'` only unless a validated
+ * CMEC_API_ORIGIN is configured, so a preview with the same-origin /api proxy
+ * sends exactly the same policy as the production image.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  deployment.connectSrc,
+  "frame-src 'self'",
+  "media-src 'self' data: blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
 
 const apiTarget = process.env.CMEC_API_TARGET ? new URL(process.env.CMEC_API_TARGET) : null;
 
@@ -86,7 +123,8 @@ const server = http.createServer((req, res) => {
       'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-store, no-cache, must-revalidate',
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer'
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': CONTENT_SECURITY_POLICY
     });
     res.end(body);
   } catch (err) {

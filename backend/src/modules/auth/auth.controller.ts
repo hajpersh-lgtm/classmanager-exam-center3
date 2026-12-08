@@ -2,12 +2,12 @@ import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common
 import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
-import { config } from '../../config';
+import { config, cookiePolicy } from '../../config';
 import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
-import { createAuthLimiter, DbRateLimiter } from './rate-limit';
+import { createAccountLimiter, createAuthLimiter, createRefreshLimiter, DbRateLimiter } from './rate-limit';
 import { nationalCodeHmac } from './national-code';
 import { randomToken } from './password';
 
@@ -54,29 +54,41 @@ function meta(req: any) {
 }
 
 /**
- * The student sign-in limiter key. A national code is keyed by its HMAC (never
- * the raw value), so Persian/Arabic digits, spaces and separators that
- * normalize to the same code land in one bucket and cannot multiply attempts.
+ * The sign-in identity of a student request. A national code is keyed by its
+ * HMAC (never the raw value), so Persian/Arabic digits, spaces and separators
+ * that normalize to the same code land in one bucket.
  */
+function studentIdentity(dto: StudentLoginDto): string {
+  return dto.nationalCode != null
+    ? `nc:${nationalCodeHmac(dto.nationalCode)}`
+    : dto.username != null
+      ? String(dto.username).trim().toLowerCase()
+      : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+}
+
+/** The per-address sign-in limiter key for a student attempt. */
 export function studentLoginRateLimitKey(ip: string, dto: StudentLoginDto): string {
-  const identity =
-    dto.nationalCode != null
-      ? `nc:${nationalCodeHmac(dto.nationalCode)}`
-      : dto.username != null
-        ? String(dto.username).trim().toLowerCase()
-        : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
-  return `student:${ip}:${identity}`;
+  return `student:${ip}:${studentIdentity(dto)}`;
+}
+
+/** The same identity without the address, for the distributed-attempt window. */
+export function studentAccountRateLimitKey(dto: StudentLoginDto): string {
+  return `student:acct:${studentIdentity(dto)}`;
 }
 
 @Controller('auth')
 export class AuthController {
   private readonly limiter: DbRateLimiter;
+  private readonly refreshLimiter: DbRateLimiter;
+  private readonly accountLimiter: DbRateLimiter;
 
   constructor(
     private readonly auth: AuthService,
     dataSource: DataSource
   ) {
     this.limiter = createAuthLimiter(dataSource);
+    this.refreshLimiter = createRefreshLimiter(dataSource);
+    this.accountLimiter = createAccountLimiter(dataSource);
   }
 
   @Post('teacher/register')
@@ -88,19 +100,26 @@ export class AuthController {
 
   @Post('teacher/login')
   async teacherLogin(@Body() dto: TeacherLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const key = `teacher:${meta(req).ip}:${String(dto.email || '').toLowerCase()}`;
+    const email = String(dto.email || '').trim().toLowerCase();
+    const key = `teacher:${meta(req).ip}:${email}`;
+    const accountKey = `teacher:acct:${email}`;
     await this.limiter.hit(key);
+    await this.accountLimiter.hit(accountKey);
     const result = await this.auth.loginTeacher(dto, meta(req));
     await this.limiter.reset(key);
+    await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);
   }
 
   @Post('student/login')
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
     const key = studentLoginRateLimitKey(meta(req).ip, dto);
+    const accountKey = studentAccountRateLimitKey(dto);
     await this.limiter.hit(key);
+    await this.accountLimiter.hit(accountKey);
     const result = await this.auth.loginStudent(dto, meta(req));
     await this.limiter.reset(key);
+    await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);
   }
 
@@ -114,6 +133,7 @@ export class AuthController {
 
   @Post('refresh')
   async refresh(@Body() dto: RefreshDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    await this.refreshLimiter.hit(`refresh:${meta(req).ip}`);
     const token = dto.refreshToken || (req.cookies ? req.cookies.cmec_rt : '');
     const result = await this.auth.refresh(token, meta(req));
     return this.finish(res, result);
@@ -142,6 +162,18 @@ export class AuthController {
     return this.auth.changePassword(principal.userId, dto.currentPassword, dto.newPassword, meta(req), principal.sessionId);
   }
 
+  /**
+   * A student changes their own password. Teacher-initiated resets stay
+   * available to the workspace that owns the identity, but a shared student is
+   * never locked into a password only another teacher knows.
+   */
+  @UseGuards(SessionGuard)
+  @Post('student/password')
+  async changeStudentPassword(@CurrentPrincipal() principal: Principal, @Body() dto: ChangePasswordDto, @Req() req: any) {
+    if (principal.kind !== 'student') throw errors.forbidden('این عملیات فقط برای حساب دانش‌آموزی است.');
+    return this.auth.changeStudentPassword(principal.studentId, dto.currentPassword, dto.newPassword, meta(req), principal.sessionId);
+  }
+
   @UseGuards(SessionGuard)
   @Get('me')
   async me(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
@@ -149,32 +181,39 @@ export class AuthController {
     // always has a usable double-submit token even if the readable cookie was
     // dropped by a proxy.
     const csrfToken = randomToken(24);
-    res.cookie('cmec_csrf', csrfToken, { httpOnly: false, sameSite: 'lax', secure: config.isProd, path: '/' });
+    res.cookie('cmec_csrf', csrfToken, { httpOnly: false, path: '/', ...this.sessionCookiePolicy() });
     return { ...(await this.auth.me(principal)), csrfToken };
+  }
+
+  /**
+   * Attributes shared by every session cookie: host-only (no `domain`),
+   * `HttpOnly` on the tokens, `Secure` in production, and `SameSite=Lax` unless
+   * an operator explicitly opts into a cross-site deployment. `none` forces
+   * `Secure` inside `cookiePolicy`, so it can never be emitted without it.
+   */
+  private sessionCookiePolicy() {
+    return cookiePolicy(config.cookieSameSite, config.isProd);
   }
 
   private finish(res: Response, result: any) {
     // A pending teacher registration has no session: never set empty cookies.
     if (!result || !result.accessToken) return result;
-    const secure = config.isProd;
+    const policy = this.sessionCookiePolicy();
     res.cookie('cmec_at', result.accessToken, {
       httpOnly: true,
-      sameSite: 'lax',
-      secure,
+      ...policy,
       path: '/',
       expires: result.expiresAt
     });
     res.cookie('cmec_rt', result.refreshToken, {
       httpOnly: true,
-      sameSite: 'lax',
-      secure,
+      ...policy,
       path: '/api/v1/auth',
       maxAge: config.refreshTokenDays * 24 * 60 * 60 * 1000
     });
     res.cookie('cmec_csrf', result.csrfToken, {
       httpOnly: false,
-      sameSite: 'lax',
-      secure,
+      ...policy,
       path: '/'
     });
     return {
