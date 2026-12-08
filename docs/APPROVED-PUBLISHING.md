@@ -18,7 +18,7 @@ The workflow never runs database migrations, changes DNS, touches ClassManager, 
 The current cPanel application must keep its application root and startup file unchanged:
 
 - Application root: `/home/xdars/xdars`
-- Startup file: `deploy/cpanel/server.js`
+- Startup file after the one-time switch: `current/deploy/cpanel/server.js`
 - Node.js: 24
 
 Create the release pointer once from cPanel Terminal, after confirming the path:
@@ -28,7 +28,7 @@ cd /home/xdars/xdars
 ln -s /home/xdars/xdars /home/xdars/xdars/current
 ```
 
-Then, in **Setup Node.js App → exam.xdars.ir → Environment variables**, change only these two values:
+Then, in **Setup Node.js App → exam.xdars.ir**, change the startup file to `current/deploy/cpanel/server.js` and change only these two environment variables:
 
 - `CMEC_REPO_ROOT=/home/xdars/xdars/current`
 - `CMEC_STATIC_ROOT=/home/xdars/xdars/current/public`
