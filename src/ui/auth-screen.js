@@ -199,6 +199,45 @@
     return wrap;
   }
 
+  /**
+   * The screen a teacher sees right after registering. Public registration
+   * creates a `pending` account and issues no session, so there is nothing to
+   * enter: this confirms the request, names the address it was made with and
+   * offers the only useful next step — back to sign-in. It is pure markup and
+   * starts no request, so nothing is retried or polled while the person waits.
+   */
+  function pending(options) {
+    const o = options || {};
+    return shell({
+      brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+      content: [
+        head('حساب شما در انتظار تأیید است', 'حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است.', 'پنل معلم'),
+        h(
+          'div',
+          { class: 'auth-pending', role: 'status' },
+          h('span', { class: 'auth-pending-ico', 'aria-hidden': 'true' }, D.icon('clock', 20)),
+          h('p', {
+            class: 'auth-pending-msg',
+            text: o.message || 'حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است.'
+          }),
+          o.email
+            ? h(
+                'p',
+                { class: 'auth-pending-email' },
+                h('span', { class: 'auth-pending-label', text: 'ایمیل ثبت‌شده: ' }),
+                h('span', { dir: 'ltr', text: o.email })
+              )
+            : null,
+          h('p', {
+            class: 'auth-pending-hint',
+            text: 'پس از تأیید، با همین ایمیل و گذرواژه وارد شوید؛ نیازی به ثبت‌نام دوباره نیست.'
+          })
+        ),
+        h('div', { class: 'auth-actions' }, D.button('بازگشت به صفحه ورود', { variant: 'primary', onclick: o.onBack }))
+      ]
+    });
+  }
+
   /** Form-level message slot: the server's own text, announced immediately. */
   function errorSlot() {
     // `role="alert"` is already assertive; an extra `aria-live="polite"` here
@@ -221,6 +260,7 @@
     shell: shell,
     boot: boot,
     head: head,
+    pending: pending,
     field: field,
     passwordReveal: passwordReveal,
     submitButton: submitButton,

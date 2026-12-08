@@ -54,6 +54,7 @@ class FakeNode {
     this._text = String(value);
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; }
   appendChild(child) {
     child.parentNode = this;
@@ -72,8 +73,12 @@ class FakeNode {
 }
 
 globalThis.Node = FakeNode;
+// The element server.js renders into; the flow tests below replace its content.
+const appHost = new FakeNode('div');
 globalThis.document = {
   activeElement: null,
+  body: new FakeNode('body'),
+  getElementById: (id) => (id === 'app' ? appHost : null),
   createElement: (tag) => new FakeNode(tag),
   createTextNode: (text) => { const node = new FakeNode('#text'); node.textContent = text; return node; },
   // icon() builds its glyphs through SVG factories and a parser; the shape is
@@ -239,6 +244,138 @@ test('the sign-in module builds no markup from strings and sets no inline handle
   // h() turns an on* key into addEventListener, so no attribute can appear in
   // markup that a strict Content-Security-Policy would refuse.
   assert.doesNotMatch(authSource, /'on[a-z]+':/);
+});
+
+// ------------------------------------- registration and sign-in flow
+/*
+ * server.js owns every request, so it is loaded here as well and driven against
+ * a fake API client. The contract these tests pin is which request is made and
+ * which screen follows it: a public teacher registration creates a `pending`
+ * account and issues no session, so reading /auth/me after it would answer 401
+ * and turn a successful sign-up into "you must be signed in".
+ */
+require(path.join(__dirname, '..', 'src', 'ui', 'server.js'));
+
+let api = null;
+
+function fakeClient(handlers) {
+  const calls = [];
+  return {
+    calls,
+    on() {},
+    setCsrf() {},
+    health: async () => true,
+    get: async (path) => {
+      calls.push(['GET', path]);
+      const handler = handlers.get && handlers.get(path);
+      if (handler) return handler();
+      throw Object.assign(new Error('برای انجام این عملیات باید وارد شوید.'), { status: 401, code: 'UNAUTHORIZED' });
+    },
+    post: async (path, body) => {
+      calls.push(['POST', path, body]);
+      const handler = handlers.post && handlers.post(path);
+      if (handler) return handler(body);
+      throw new Error('unexpected POST ' + path);
+    }
+  };
+}
+
+/** Boots the server-mode screen against a fresh fake API client. */
+async function openSignIn(handlers) {
+  appHost.textContent = '';
+  api = fakeClient(handlers || {});
+  CM.api = { createClient: () => api };
+  await CM.server.start({});
+  return api;
+}
+
+const buttons = (label) => findAll(appHost, (node) => node.tagName === 'BUTTON' && node.textContent.trim() === label);
+const field = (placeholder) => findAll(appHost, (node) => node.tagName === 'INPUT' && node.getAttribute('placeholder') === placeholder)[0];
+const currentForm = () => findAll(appHost, (node) => node.tagName === 'FORM')[0];
+const requestLog = () => api.calls.map((call) => call[0] + ' ' + call[1]);
+
+/** Submits the rendered form through its own submit handler and waits for it. */
+async function submitForm() {
+  await currentForm().listeners.submit[0]({ preventDefault() {} });
+}
+
+test('the pending screen confirms the request, names the address and offers one way back', () => {
+  const seen = [];
+  const screen = A.pending({ email: 'teacher@example.com', message: 'پیام سرور', onBack: () => seen.push('back') });
+  const card = byClass(screen, 'auth-pending')[0];
+  assert.ok(card, 'the confirmation card is rendered');
+  assert.equal(card.getAttribute('role'), 'status', 'the confirmation is announced');
+  assert.match(screen.textContent, /حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است\./);
+  assert.match(screen.textContent, /پیام سرور/);
+  assert.match(screen.textContent, /teacher@example\.com/, 'the registered address is shown');
+  assert.match(screen.textContent, /نیازی به ثبت‌نام دوباره نیست/);
+
+  const back = byClass(screen, 'auth-actions')[0].children[0];
+  assert.equal(back.textContent.trim(), 'بازگشت به صفحه ورود');
+  back.click();
+  assert.deepEqual(seen, ['back']);
+});
+
+test('a pending registration never reads a session and lands on the approval screen', async () => {
+  const client = await openSignIn({
+    post: (path) =>
+      path === '/auth/teacher/register'
+        ? () => ({
+            pending: true,
+            message: 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.',
+            user: { id: 'u1', email: 'teacher@example.com', status: 'pending' },
+            workspace: { id: 'w1', name: 'آموزشگاه', slug: 'school' }
+          })
+        : undefined
+  });
+
+  buttons('ثبت‌نام')[0].click();
+  field('نام و نام خانوادگی').value = 'معلم نمونه';
+  field('you@example.com').value = 'teacher@example.com';
+  field('حداقل ۸ نویسه').value = 'Secret12345';
+  field('نام آموزشگاه یا فضای کاری').value = 'آموزشگاه';
+  await submitForm();
+
+  assert.deepEqual(
+    requestLog(),
+    ['GET /auth/me', 'POST /auth/teacher/register'],
+    'the only /auth/me is the boot check; registration itself reads no session'
+  );
+  assert.equal(client.calls[1][2].email, 'teacher@example.com');
+  assert.match(appHost.textContent, /در انتظار تأیید/);
+  assert.match(appHost.textContent, /teacher@example\.com/);
+  assert.equal(findAll(appHost, (node) => node.tagName === 'FORM').length, 0, 'there is no form to submit again');
+
+  buttons('بازگشت به صفحه ورود')[0].click();
+  assert.equal(api.calls.length, 2, 'the way back makes no request');
+  assert.equal(buttons('ورود معلم').length, 1, 'the sign-in form is back');
+});
+
+test('teacher sign-in still reads the session after a successful login', async () => {
+  const client = await openSignIn({
+    post: (path) => (path === '/auth/teacher/login' ? () => ({ user: { id: 'u1' }, workspace: { id: 'w1' } }) : undefined)
+  });
+
+  field('you@example.com').value = 'teacher@example.com';
+  field('حداقل ۸ نویسه').value = 'Secret12345';
+  await submitForm();
+
+  assert.deepEqual(requestLog(), ['GET /auth/me', 'POST /auth/teacher/login', 'GET /auth/me']);
+  assert.equal(client.calls[1][2].email, 'teacher@example.com');
+});
+
+test('student sign-in keeps its endpoint, its normalised code and its session read', async () => {
+  const client = await openSignIn({
+    post: (path) => (path === '/auth/student/login' ? () => ({ student: { id: 's1' } }) : undefined)
+  });
+
+  buttons('دانش‌آموز')[0].click();
+  field('کد ملی ۱۰ رقمی').value = '۰۰۱۲۳۴۵۶۷۸';
+  field('رمز عبور').value = 'Secret12345';
+  await submitForm();
+
+  assert.deepEqual(requestLog(), ['GET /auth/me', 'POST /auth/student/login', 'GET /auth/me']);
+  assert.equal(client.calls[1][2].nationalCode, '0012345678', 'Persian digits reach the API as ASCII');
 });
 
 test('the sign-in module loads before the screen that uses it', () => {
