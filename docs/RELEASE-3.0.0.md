@@ -123,8 +123,9 @@ is not the reviewed release candidate.
 4. **Run the pre-flight SQL** in `docs/MIGRATION.md` §1.3, above all the platform-admin count.
 5. **Create the first super admin** through the bootstrap route and remove
    `SUPER_ADMIN_BOOTSTRAP_SECRET` afterwards.
-6. **Decide when to set `STUDENT_LEGACY_LOGIN=0`.** Keep `1` until every student account has a
-   national code; turning it off first locks those students out.
+6. **Confirm the legacy sign-in window.** `STUDENT_LEGACY_LOGIN` defaults to `0`, so production
+   accepts national-code sign-in only. If any student account has not registered a national code
+   yet, set `1` for the migration window and return it to `0` once every account is migrated.
 7. **Publish the release** — no deployment was performed.
 
 ## Not automatically verified in this release

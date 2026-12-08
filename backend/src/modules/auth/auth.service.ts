@@ -185,8 +185,9 @@ export class AuthService {
   }
 
   /**
-   * Transitional sign-in with the teacher-chosen username. Disabled by setting
-   * STUDENT_LEGACY_LOGIN=0 once every account has a national code.
+   * Transitional sign-in with the teacher-chosen username. Off by default; the
+   * operator enables it with STUDENT_LEGACY_LOGIN=1 only for a controlled
+   * migration window while existing accounts are moved to national codes.
    */
   private async loginStudentByUsername(usernameInput: unknown, passwordInput: unknown, meta: Meta) {
     const generic = errors.unauthorized('نام کاربری یا رمز عبور نادرست است.');

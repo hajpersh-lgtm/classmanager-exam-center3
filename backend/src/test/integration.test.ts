@@ -41,6 +41,10 @@ process.env.NATIONAL_CODE_ENC_KEY = 'integration-national-code-encryption-key-20
 // because NODE_ENV is "test"; no external provider is contacted anywhere.
 const AI_TEST_KEY = 'sk-test-ai-credential-sentinel';
 process.env.NODE_ENV = 'test';
+// The suite covers the controlled migration window: production defaults the
+// legacy username sign-in off, but it must keep working while existing accounts
+// are moved to national codes, so the tests enable it explicitly.
+process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.AI_PROVIDER = 'mock';
 process.env.AI_MODEL = 'mock-model-1';
 process.env.AI_API_KEY = AI_TEST_KEY;
@@ -239,6 +243,22 @@ test('Xdars API — integration', async (t) => {
     assert.equal(missingCredentials.status, 422, 'the teacher must choose the credentials');
   });
 
+  await t.test('validation rejects fields the DTO does not declare', async () => {
+    const name = uniqueUsername('rejected-class');
+    const rejected = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/classes`,
+      { name, injectedField: 'must be rejected' },
+      state.teacher.accessToken
+    );
+    assert.equal(rejected.status, 400, 'an undeclared field is refused, not silently dropped');
+    assert.equal(rejected.body.error.code, 'REQUEST_FAILED');
+    const classes = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/classes`, undefined, state.teacher.accessToken);
+    assert.equal(classes.status, 200);
+    assert.equal(classes.body.some((row: any) => row.name === name), false, 'the rejected class was never created');
+  });
+
   await t.test('student login uses the teacher-chosen username and password', async () => {
     const bad = await api(ctx, 'POST', '/auth/student/login', { username: state.student.username, password: 'wrong-password' });
     assert.equal(bad.status, 401);
@@ -383,13 +403,24 @@ test('Xdars API — integration', async (t) => {
 
   await t.test('public registration cannot create or claim a super admin role', async () => {
     await resetAuthLimits(ctx);
-    const res = await api(ctx, 'POST', '/auth/teacher/register', {
+    // A client-supplied platform role is an undeclared field: the request is
+    // refused outright instead of being silently stripped.
+    const refused = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Sneaky Teacher',
       email: uniqueEmail('sneaky'),
       password: 'Secret12345',
       workspaceName: 'Sneaky Workspace',
       role: 'super_admin',
       isPlatformAdmin: true
+    });
+    assert.equal(refused.status, 400, 'undeclared role fields never reach the handler');
+    assert.equal(refused.body.error.code, 'REQUEST_FAILED');
+
+    const res = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Sneaky Teacher',
+      email: uniqueEmail('sneaky'),
+      password: 'Secret12345',
+      workspaceName: 'Sneaky Workspace'
     });
     assert.equal(res.status, 201);
     assert.equal(res.body.pending, true, 'a public registration is always pending');
@@ -2813,19 +2844,29 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('AI generation passes through the gateway and records teacher usage', async () => {
-    const res = await api(
+    // Identity and quota come from the session only: a body that tries to set
+    // them is refused before the handler runs.
+    const refused = await api(
       ctx,
       'POST',
       '/ai/generate',
       {
         feature: 'test.generate',
         prompt: 'سلام',
-        // Identity and quota are taken from the session; these must be ignored.
         userId: state.sneaky.user.id,
         teacherId: state.sneaky.user.id,
         quota: 999999,
         dailyLimit: 999999
       },
+      state.teacher.accessToken
+    );
+    assert.equal(refused.status, 400, 'client-supplied identity fields are rejected');
+
+    const res = await api(
+      ctx,
+      'POST',
+      '/ai/generate',
+      { feature: 'test.generate', prompt: 'سلام' },
       state.teacher.accessToken
     );
     assert.equal(res.status, 201, JSON.stringify(res.body));

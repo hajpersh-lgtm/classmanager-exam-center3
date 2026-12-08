@@ -95,3 +95,15 @@ test('config: a missing database URL is always refused', () => {
     });
   });
 });
+
+test('config: legacy student username login is disabled unless explicitly enabled', () => {
+  withEnv({ STUDENT_LEGACY_LOGIN: undefined }, () => {
+    assert.equal(config.studentLegacyLogin, false);
+  });
+  withEnv({ STUDENT_LEGACY_LOGIN: '0' }, () => {
+    assert.equal(config.studentLegacyLogin, false);
+  });
+  withEnv({ STUDENT_LEGACY_LOGIN: '1' }, () => {
+    assert.equal(config.studentLegacyLogin, true);
+  });
+});

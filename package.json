@@ -8,5 +8,8 @@
     "build": "node build.mjs",
     "package": "node tools/package-release.mjs",
     "serve": "node tools/dev-server.mjs"
+  },
+  "devDependencies": {
+    "terser": "^5.51.4"
   }
 }
