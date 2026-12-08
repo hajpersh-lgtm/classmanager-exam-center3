@@ -87,6 +87,7 @@ jobs:
           SSH_USER: ${{ secrets.CPANEL_SSH_USER }}
           SSH_PORT: ${{ secrets.CPANEL_SSH_PORT || '22' }}
           APP_HOME: ${{ secrets.CPANEL_APP_HOME }}
+          SSH_KNOWN_HOSTS: ${{ secrets.CPANEL_SSH_KNOWN_HOSTS }}
           MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
         run: |
           set -eu
