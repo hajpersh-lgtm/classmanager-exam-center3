@@ -2,6 +2,7 @@
  * Environment configuration. Every deployment-specific value comes from the
  * environment; nothing secret is ever read from the repository.
  */
+import path from 'node:path';
 import { APP_VERSION } from './version';
 function resolveDatabaseUrl(): string {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -45,6 +46,20 @@ export const config = {
     return value === 'none' || value === 'strict' ? value : 'lax';
   },
   trustProxy: process.env.TRUST_PROXY === '1',
+  /**
+   * Repository root the process reads `src/core/*` and `deploy/csp.js` from.
+   * The image sets `/app`; a Passenger application runs from its own root.
+   */
+  get repoRoot(): string { return process.env.CMEC_REPO_ROOT || process.cwd(); },
+  /**
+   * Built page directory served by this same process.
+   *
+   * Empty (the default) keeps the API process API-only: nginx serves the page
+   * in the shipped image. A host without a reverse proxy (cPanel/LiteSpeed with
+   * a Passenger application) sets this to its built `public/` directory so the
+   * page and the API stay on one origin.
+   */
+  get staticRoot(): string { return process.env.CMEC_STATIC_ROOT ? path.resolve(process.env.CMEC_STATIC_ROOT) : ''; },
   get superAdminBootstrapSecret(): string { return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || ''; },
   get nationalCodeHmacKey(): string { return process.env.NATIONAL_CODE_HMAC_KEY || ''; },
   get nationalCodeEncKey(): string { return process.env.NATIONAL_CODE_ENC_KEY || ''; },

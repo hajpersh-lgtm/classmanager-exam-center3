@@ -10,6 +10,10 @@ browser ──> :3000 nginx ──┬── /            static frontend (index.
                           └── /api/        reverse proxy -> 127.0.0.1:4000 NestJS -> PostgreSQL
 ```
 
+A host without Docker or a reverse proxy (cPanel/LiteSpeed with a Passenger Node.js
+application) is covered by [`DEPLOYMENT-CPANEL.md`](DEPLOYMENT-CPANEL.md): one process serves
+the built page and the API on one origin, using the same page policy.
+
 ## Build the image
 
 ```sh

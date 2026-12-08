@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { installBodyParsers } from './common/body-parsers';
+import { installStaticFrontend } from './common/static-frontend';
 import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
 import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
@@ -14,6 +15,13 @@ import { assertConfig, config } from './config';
 async function bootstrap() {
   assertConfig();
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  // Single-process deployment (cPanel/LiteSpeed): the same process serves the
+  // built page, so page requests are answered before helmet and the body
+  // parsers — otherwise the API's own CSP would be added to every page response.
+  // Unset CMEC_STATIC_ROOT keeps this process API-only, exactly as in the image.
+  if (config.staticRoot) {
+    installStaticFrontend(app, { root: config.staticRoot, repoRoot: config.repoRoot });
+  }
   app.use('/api/v1/ai', aiPayloadGuard);
   // Raw uploads and the smaller auth-body cap live in one shared module, so the
   // test server enforces exactly the same limits as this one.
@@ -60,9 +68,18 @@ async function bootstrap() {
   server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));
   if (config.trustProxy) server.set('trust proxy', 1);
 
-  await app.listen(config.port, '0.0.0.0');
-  // eslint-disable-next-line no-console
-  console.log(`Xdars API ${config.version} on :${config.port} (${config.nodeEnv})`);
+  // A Passenger application receives a Unix socket path in PORT and must listen
+  // on it; a normal process gets a numeric port and binds every interface.
+  const portValue = String(process.env.PORT || '').trim();
+  if (portValue && !/^\d+$/.test(portValue)) {
+    await app.listen(portValue);
+    // eslint-disable-next-line no-console
+    console.log(`Xdars API ${config.version} on ${portValue} (${config.nodeEnv})`);
+  } else {
+    await app.listen(config.port, '0.0.0.0');
+    // eslint-disable-next-line no-console
+    console.log(`Xdars API ${config.version} on :${config.port} (${config.nodeEnv})`);
+  }
 }
 
 bootstrap();

@@ -59,7 +59,8 @@ test('the explicit migration runner is still available', () => {
 test('no application startup path invokes the migration runner', () => {
   const allowed = new Set([
     'backend/package.json', // the documented explicit command, never a startup hook
-    'backend/src/database/run-migrations.ts' // the runner itself calls dataSource.runMigrations
+    'backend/src/database/run-migrations.ts', // the runner itself calls dataSource.runMigrations
+    'deploy/cpanel/migrate.sh' // the cPanel one-shot operator command; refuses to run without --yes and is never a startup path
   ]);
   const skipDirs = new Set(['node_modules', '.git', 'dist', 'docs', 'tests', 'backend/dist', 'test']);
   const offenders = [];
