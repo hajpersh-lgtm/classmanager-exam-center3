@@ -342,3 +342,32 @@ test('the cPanel runbook documents the required decisions', () => {
     assert.match(url, /:(PASSWORD|<[^>]+>)@/, 'the runbook may only show placeholder credentials: ' + url);
   }
 });
+
+
+test('production publishing is manual, CI-gated, and never runs migrations', () => {
+  const workflow = read('.github/workflows/publish.yml');
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /confirm_production_deploy/);
+  assert.match(workflow, /migration_preapproved/);
+  assert.match(workflow, /gh run list .*--workflow ci\.yml/);
+  assert.match(workflow, /StrictHostKeyChecking=yes/);
+  assert.match(workflow, /backend\/src\/database\/migrations/);
+  assert.equal(/^\s+(push|pull_request):/m.test(workflow), false, 'production must never deploy on push or pull request');
+  assert.equal(/run-migrations\.js|migrate\.sh/.test(workflow), false, 'the publish workflow must never execute migrations');
+
+  const deploy = read('deploy/cpanel/deploy-release.sh');
+  const syntax = spawnSync('sh', ['-n', path.join(root, 'deploy/cpanel/deploy-release.sh')], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  assert.match(deploy, /current\.next/);
+  assert.match(deploy, /mv -Tf/);
+  assert.match(deploy, /health\/ready/);
+  assert.match(deploy, /health check failed; restoring previous release/);
+  assert.match(deploy, /nodevenv\/xdars\/24\/bin\/node/);
+  assert.equal(/run-migrations\.js|migrate\.sh/.test(deploy), false, 'the release switch must never run migrations');
+
+  const doc = read('docs/APPROVED-PUBLISHING.md');
+  assert.match(doc, /CMEC_REPO_ROOT=\/home\/xdars\/xdars\/current/);
+  assert.match(doc, /current\/deploy\/cpanel\/server\.js/);
+  assert.match(doc, /CPANEL_SSH_KNOWN_HOSTS/);
+  assert.match(doc, /never deploys by itself/);
+});
