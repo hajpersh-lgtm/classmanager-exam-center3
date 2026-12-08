@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Headers, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { IsEmail, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Length, MaxLength, MinLength } from 'class-validator';
 import { DataSource } from 'typeorm';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -19,6 +19,17 @@ class BootstrapSuperAdminDto {
 
 class RejectTeacherDto {
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+class ApproveTeacherDto {
+  /** Optional only for a legacy `pending` user; the request flow requires it. */
+  @IsOptional() @IsString() @MaxLength(200) password?: string;
+}
+
+class SetTeacherPasswordDto {
+  // The 8-character floor is enforced in the service so every rejection keeps
+  // the API's consistent { error: { code, message } } shape.
+  @IsString() @MinLength(8) @MaxLength(200) password: string;
 }
 
 @Controller('admin')
@@ -63,6 +74,42 @@ export class AdminController {
     return this.admin.overview(principal.userId);
   }
 
+  // --------------------------------------------- teacher registration requests
+
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.USERS_VIEW)
+  @Get('teacher-requests')
+  async teacherRequests(@CurrentPrincipal() principal: Principal, @Query() query: Record<string, string>) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.admin.listTeacherRequests(principal.userId, query);
+  }
+
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Post('teacher-requests/:id/approve')
+  async approveRequest(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: SetTeacherPasswordDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.admin.approveTeacherRequest(principal.userId, id, dto?.password, meta(req));
+  }
+
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Post('teacher-requests/:id/reject')
+  async rejectRequest(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: RejectTeacherDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.admin.rejectTeacherRequest(principal.userId, id, dto.reason || '', meta(req));
+  }
+
   // ------------------------------------------------------------- teachers
 
   @UseGuards(SessionGuard, PermissionsGuard)
@@ -76,9 +123,27 @@ export class AdminController {
   @UseGuards(SessionGuard, PermissionsGuard)
   @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
   @Post('teachers/:id/approve')
-  async approve(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
+  async approve(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: ApproveTeacherDto,
+    @Req() req: any
+  ) {
     if (principal.kind !== 'user') throw errors.forbidden();
-    return this.admin.approveTeacher(principal.userId, id, meta(req));
+    return this.admin.approveTeacher(principal.userId, id, dto.password, meta(req));
+  }
+
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Post('teachers/:id/reset-password')
+  async resetPassword(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: SetTeacherPasswordDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.admin.resetTeacherPassword(principal.userId, id, dto?.password, meta(req));
   }
 
   @UseGuards(SessionGuard, PermissionsGuard)

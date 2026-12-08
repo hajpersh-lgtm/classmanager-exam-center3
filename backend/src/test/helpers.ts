@@ -192,14 +192,43 @@ export async function resetAuthLimits(ctx: TestContext) {
 }
 
 /**
- * Fixture: activates a teacher account that was created through the real
- * public registration route. The approval workflow itself is exercised through
- * the admin API in the identity suite; this helper only spares every unrelated
- * test from repeating that setup.
+ * Fixture: provisions a working teacher account directly in the database.
+ *
+ * Public registration creates a request, and the real approval path (admin API
+ * → account with an administrator-set password) needs a super admin, which does
+ * not exist yet when the first fixtures are built. Tests that are about other
+ * features use this; the approval workflow itself is exercised end to end
+ * through the admin API in the teacher identity suite.
  */
-export async function activateTeacherFixture(ctx: TestContext, userId: string, workspaceId: string) {
-  await ctx.dataSource.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [userId]);
-  await ctx.dataSource.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
+export async function provisionTeacherFixture(
+  ctx: TestContext,
+  options: { name: string; email: string; password: string; workspaceName: string }
+) {
+  const { hashSecret } = await import('../modules/auth/password');
+  const email = options.email.trim().toLowerCase();
+  const slug = `${options.workspaceName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30) || 'ws'}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const [user] = await ctx.dataSource.query(
+    `INSERT INTO users (name, email, password_hash, status, is_platform_admin, must_change_password, approved_at)
+     VALUES ($1, $2, $3, 'active', false, false, now())
+     RETURNING id, name, email, status`,
+    [options.name, email, hashSecret(options.password)]
+  );
+  const [workspace] = await ctx.dataSource.query(
+    `INSERT INTO workspaces (name, slug, type, owner_user_id, status)
+     VALUES ($1, $2, 'teacher', $3, 'active')
+     RETURNING id, name, slug, status`,
+    [options.workspaceName, slug, user.id]
+  );
+  await ctx.dataSource.query(
+    `INSERT INTO workspace_memberships (workspace_id, user_id, role, status) VALUES ($1, $2, 'owner', 'active')`,
+    [workspace.id, user.id]
+  );
+  return { user, workspace };
 }
 
 export function uniqueEmail(prefix = 'teacher') {

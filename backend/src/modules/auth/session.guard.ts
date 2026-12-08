@@ -1,4 +1,5 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, SetMetadata } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { RefreshSession, Student, User } from '../../database/entities';
 import { sha256 } from './password';
@@ -7,6 +8,15 @@ import { roleForUser } from '../admin/permissions';
 
 const ACCESS_COOKIE = 'cmec_at';
 const CSRF_COOKIE = 'cmec_csrf';
+
+export const ALLOW_PENDING_PASSWORD_CHANGE_KEY = 'allow_pending_password_change';
+
+/**
+ * Opens a route to an account that still has to replace its initial password.
+ * Only the routes needed to do that (and to end the session) may carry it; every
+ * other teacher or admin route stays closed until the flag is cleared.
+ */
+export const AllowPendingPasswordChange = () => SetMetadata(ALLOW_PENDING_PASSWORD_CHANGE_KEY, true);
 
 /**
  * Resolves the caller from a bearer token or the httpOnly access cookie, then
@@ -17,7 +27,10 @@ const CSRF_COOKIE = 'cmec_csrf';
  */
 @Injectable()
 export class SessionGuard implements CanActivate {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly reflector: Reflector
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
@@ -44,6 +57,21 @@ export class SessionGuard implements CanActivate {
     if (session.userId) {
       const user = await this.dataSource.getRepository(User).findOne({ where: { id: session.userId } });
       if (!user || user.status !== 'active') throw errors.unauthorized('حساب کاربری فعال نیست.');
+      // A provisioned teacher signs in once with the password the platform
+      // administrator set and may do nothing else until it replaces it. The
+      // check lives here, at the single session choke point, so no teacher
+      // section can be reached by a client that ignores the UI. The platform
+      // administrator keeps its own gate (PermissionsGuard), which already
+      // refuses every admin route while the bootstrap password is unchanged.
+      if (user.mustChangePassword === true && user.isPlatformAdmin !== true) {
+        const allowed = this.reflector.getAllAndOverride<boolean>(ALLOW_PENDING_PASSWORD_CHANGE_KEY, [
+          context.getHandler(),
+          context.getClass()
+        ]);
+        if (!allowed) {
+          throw errors.passwordChangeRequired('پیش از استفاده از سامانه، گذرواژه اولیه خود را تغییر دهید.');
+        }
+      }
       req.principal = {
         kind: 'user',
         userId: user.id,

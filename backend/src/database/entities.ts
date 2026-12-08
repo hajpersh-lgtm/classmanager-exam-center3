@@ -32,6 +32,28 @@ export class User {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * A public teacher sign-up. This is a request, not an account: it carries no
+ * password and no session, and only a platform administrator can turn it into a
+ * `User` (with the initial password the administrator sets).
+ */
+@Entity('teacher_registration_requests')
+export class TeacherRegistrationRequest {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 160 }) name: string;
+  @Column({ type: 'varchar', length: 255 }) email: string;
+  @Column({ name: 'workspace_name', type: 'varchar', length: 160, default: '' }) workspaceName: string;
+  /** pending | approved | rejected */
+  @Column({ type: 'varchar', length: 20, default: 'pending' }) status: string;
+  @Column({ name: 'rejection_reason', type: 'text', default: '' }) rejectionReason: string;
+  @Column({ name: 'reviewed_by', type: 'uuid', nullable: true }) reviewedBy: string | null;
+  @Column({ name: 'reviewed_at', ...ts, nullable: true }) reviewedAt: Date | null;
+  /** The account created when the request was approved. */
+  @Column({ name: 'created_user_id', type: 'uuid', nullable: true }) createdUserId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 @Entity('workspaces')
 @Unique('workspaces_slug_uq', ['slug'])
 export class Workspace {
@@ -617,6 +639,7 @@ export const ENTITIES = [
   GamePackage,
   GamePackageFile,
   GameContentToken,
+  TeacherRegistrationRequest,
   Workspace,
   WorkspaceGame,
   WorkspaceMembership,

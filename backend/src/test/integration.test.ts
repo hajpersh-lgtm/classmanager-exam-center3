@@ -13,12 +13,13 @@ import {
   apiChunked,
   uniqueEmail,
   uniqueUsername,
-  activateTeacherFixture,
+  provisionTeacherFixture,
   resetAuthLimits,
   TestContext
 } from './helpers';
 import { studentLoginRateLimitKey } from '../modules/auth/auth.controller';
 import { nationalCodeHmac } from '../modules/auth/national-code';
+import { TeacherRegistrationRequests1700000001400 } from '../database/migrations/1700000001400-TeacherRegistrationRequests';
 import { AiQuotaService } from '../modules/ai/ai-quota.service';
 import { AiUsageService } from '../modules/ai/ai-usage.service';
 import { AiProviderRegistry } from '../modules/ai/providers/registry';
@@ -91,24 +92,41 @@ test('Xdars API — integration', async (t) => {
   const state: any = {};
 
   /**
-   * Registers a teacher through the public route, then activates the account as
-   * a fixture and signs in. The real approval workflow is asserted separately;
-   * tests that are about other features use this to get a working teacher.
+   * Creates a working teacher through the real sign-up and approval flow: the
+   * public route records a request, the platform administrator approves it with
+   * an initial password, and the teacher replaces that password at the first
+   * sign-in. The returned session's password is exactly `options.password`.
    */
   async function registerApprovedTeacher(options: { name: string; email: string; password: string; workspaceName: string }) {
     await resetAuthLimits(ctx);
     const registered = await api(ctx, 'POST', '/auth/teacher/register', options);
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
-    await activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
-    const login = await api(ctx, 'POST', '/auth/teacher/login', {
-      email: options.email,
-      password: options.password
-    });
+    assert.ok(registered.body.requestId, 'registration returns a request, not an account');
+    const initial = `${options.password}-initial`;
+    const approved = await api(
+      ctx,
+      'POST',
+      `/admin/teacher-requests/${registered.body.requestId}/approve`,
+      { password: initial },
+      state.superToken
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email: options.email, password: initial });
     assert.equal(login.status, 201, JSON.stringify(login.body));
-    return { ...login.body, registration: registered.body, workspace: registered.body.workspace };
+    const changed = await api(
+      ctx,
+      'POST',
+      '/auth/initial-password',
+      { currentPassword: initial, newPassword: options.password },
+      login.body.accessToken
+    );
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+    const me = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
+    assert.equal(me.status, 200, JSON.stringify(me.body));
+    return { ...login.body, user: me.body.user, workspace: approved.body.workspace, registration: registered.body };
   }
 
-  await t.test('teacher registration is pending until a platform admin approves it', async () => {
+  await t.test('public teacher registration records a request and creates no account', async () => {
     await resetAuthLimits(ctx);
     const email = uniqueEmail('owner');
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
@@ -118,27 +136,72 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Workspace One'
     });
     assert.equal(res.status, 201);
-    assert.equal(res.body.pending, true, 'public registration never activates the account');
-    assert.equal(res.body.accessToken, undefined, 'no session is issued before approval');
+    assert.equal(res.body.pending, true, 'public registration never creates a session');
+    assert.equal(res.body.accessToken, undefined, 'no session is issued');
     assert.equal(res.body.refreshToken, undefined);
+    assert.equal(res.body.user, undefined, 'no account is created');
+    assert.equal(res.body.workspace, undefined, 'no workspace is created');
     assert.match(res.body.message, /تأیید/);
-    assert.ok(res.body.workspace.id);
+    assert.ok(res.body.requestId, 'the request is recorded');
 
-    const rows = await ctx.dataSource.query('SELECT status FROM users WHERE id = $1', [res.body.user.id]);
-    assert.equal(rows[0].status, 'pending');
+    const requests = await ctx.dataSource.query(
+      'SELECT status, workspace_name FROM teacher_registration_requests WHERE id = $1',
+      [res.body.requestId]
+    );
+    assert.equal(requests[0].status, 'pending');
+    assert.equal(requests[0].workspace_name, 'Workspace One');
+    const users = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [email]);
+    assert.equal(users[0].n, 0, 'registration never creates a login account');
+    const credentialColumns = await ctx.dataSource.query(
+      `SELECT count(*)::int AS n FROM information_schema.columns
+        WHERE table_name = 'teacher_registration_requests' AND column_name ILIKE '%password%'`
+    );
+    assert.equal(credentialColumns[0].n, 0, 'a request has nowhere to store a credential');
+
     const blocked = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
-    assert.equal(blocked.status, 403);
-    assert.match(blocked.body.error.message, /تأیید/);
+    assert.equal(blocked.status, 401, 'a pending request has no password to sign in with');
 
-    // The approval workflow itself is covered by the identity suite below;
-    // this fixture gives the rest of the API one working teacher.
-    await activateTeacherFixture(ctx, res.body.user.id, res.body.workspace.id);
-    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    // The approval workflow needs a super admin, which the identity suite below
+    // creates; this fixture gives the rest of the API one working teacher.
+    const fixture = await provisionTeacherFixture(ctx, {
+      name: 'Teacher One',
+      email: uniqueEmail('owner-fixture'),
+      password: 'Secret12345',
+      workspaceName: 'Workspace One'
+    });
+    const login = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: fixture.user.email,
+      password: 'Secret12345'
+    });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     state.teacher = login.body;
-    state.pendingTeacher = { email, password: 'Secret12345', user: res.body.user, workspace: res.body.workspace };
-    state.workspaceId = res.body.workspace.id;
-    state.slug = res.body.workspace.slug;
+    state.workspaceId = fixture.workspace.id;
+    state.slug = fixture.workspace.slug;
+  });
+
+  await t.test('the registration-request migration is additive and keeps existing accounts active', async () => {
+    const before = await ctx.dataSource.query('SELECT id, status, must_change_password FROM users WHERE id = $1', [
+      state.teacher.user.id
+    ]);
+    assert.equal(before[0].status, 'active');
+    const requestsBefore = await ctx.dataSource.query('SELECT count(*)::int AS n FROM teacher_registration_requests');
+
+    // Re-running the migration must be a no-op: it only creates the new table.
+    const runner = ctx.dataSource.createQueryRunner();
+    await runner.connect();
+    try {
+      await new TeacherRegistrationRequests1700000001400().up(runner);
+    } finally {
+      await runner.release();
+    }
+
+    const after = await ctx.dataSource.query('SELECT status, must_change_password FROM users WHERE id = $1', [
+      state.teacher.user.id
+    ]);
+    assert.equal(after[0].status, 'active', 'an existing teacher account is never re-statused');
+    assert.equal(after[0].must_change_password, false, 'existing accounts are not forced into a password change');
+    const requestsAfter = await ctx.dataSource.query('SELECT count(*)::int AS n FROM teacher_registration_requests');
+    assert.equal(requestsAfter[0].n, requestsBefore[0].n, 'no request row is rewritten or dropped');
   });
 
   await t.test('login failures are generic and never enumerate accounts', async () => {
@@ -416,29 +479,38 @@ test('Xdars API — integration', async (t) => {
     assert.equal(refused.status, 400, 'undeclared role fields never reach the handler');
     assert.equal(refused.body.error.code, 'REQUEST_FAILED');
 
+    const email = uniqueEmail('sneaky');
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Sneaky Teacher',
-      email: uniqueEmail('sneaky'),
+      email,
       password: 'Secret12345',
       workspaceName: 'Sneaky Workspace'
     });
     assert.equal(res.status, 201);
-    assert.equal(res.body.pending, true, 'a public registration is always pending');
+    assert.equal(res.body.pending, true, 'a public registration is always a pending request');
     assert.equal(res.body.accessToken, undefined);
-    assert.equal(res.body.user.role, 'teacher');
-    assert.equal(res.body.user.isPlatformAdmin, false);
-    const stored = await ctx.dataSource.query('SELECT is_platform_admin, status FROM users WHERE id = $1', [res.body.user.id]);
-    assert.equal(stored[0].is_platform_admin, false, 'a client field can never set the platform role');
-    assert.equal(stored[0].status, 'pending');
+    assert.equal(res.body.user, undefined, 'no account is created at all');
+    const beforeApproval = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [email]);
+    assert.equal(beforeApproval[0].n, 0);
 
-    // Even after approval the account stays an ordinary teacher.
-    await activateTeacherFixture(ctx, res.body.user.id, res.body.workspace.id);
-    const login = await api(ctx, 'POST', '/auth/teacher/login', { email: res.body.user.email, password: 'Secret12345' });
+    // Approval of a request never grants the platform role; the identity suite
+    // below asserts that end to end. A provisioned account stands in for the
+    // membership-escalation checks that run before the super admin is usable.
+    const fixture = await provisionTeacherFixture(ctx, {
+      name: 'Sneaky Teacher',
+      email: uniqueEmail('sneaky-fixture'),
+      password: 'Secret12345',
+      workspaceName: 'Sneaky Workspace'
+    });
+    const login = await api(ctx, 'POST', '/auth/teacher/login', {
+      email: fixture.user.email,
+      password: 'Secret12345'
+    });
     assert.equal(login.status, 201);
     const me = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
     assert.equal(me.body.role, 'teacher');
     assert.deepEqual(me.body.permissions, []);
-    state.sneaky = { ...res.body, accessToken: login.body.accessToken };
+    state.sneaky = { ...fixture, accessToken: login.body.accessToken, user: me.body.user };
   });
 
   await t.test('super admin signs in and reads the platform overview without a workspace', async () => {
@@ -629,9 +701,16 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Password Policy Workspace'
     });
     assert.equal(registered.status, 201);
-    await activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    const approved = await api(
+      ctx,
+      'POST',
+      `/admin/teacher-requests/${registered.body.requestId}/approve`,
+      { password: 'Secret12345' },
+      state.superToken
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
     const signIn = await api(ctx, 'POST', '/auth/teacher/login', {
-      email: registered.body.user.email,
+      email: approved.body.user.email,
       password: 'Secret12345'
     });
     assert.equal(signIn.status, 201);
@@ -643,7 +722,7 @@ test('Xdars API — integration', async (t) => {
     const eight = await api(ctx, 'POST', '/auth/password', { currentPassword: 'Secret12345', newPassword: 'Teacher8' }, token);
     assert.equal(eight.status, 201, JSON.stringify(eight.body));
     assert.equal(
-      (await api(ctx, 'POST', '/auth/teacher/login', { email: registered.body.user.email, password: 'Teacher8' })).status,
+      (await api(ctx, 'POST', '/auth/teacher/login', { email: approved.body.user.email, password: 'Teacher8' })).status,
       201
     );
   });
@@ -715,15 +794,26 @@ test('Xdars API — integration', async (t) => {
     assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
   });
 
-  await t.test('teacher accounts cannot be created without a strong password', async () => {
+  await t.test('the sign-up password field is ignored and never stored', async () => {
     await resetAuthLimits(ctx);
+    const email = uniqueEmail('weak');
     const res = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Weak',
-      email: uniqueEmail('weak'),
+      email,
       password: 'short',
       workspaceName: 'Weak WS'
     });
-    assert.equal(res.status, 400);
+    // The current screen still submits a password; the request must accept the
+    // call without ever using or storing that value.
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.ok(res.body.requestId);
+    const stored = await ctx.dataSource.query(
+      'SELECT row_to_json(r) AS row FROM teacher_registration_requests r WHERE id = $1',
+      [res.body.requestId]
+    );
+    assert.equal(JSON.stringify(stored[0].row).includes('short'), false, 'no submitted credential is kept');
+    const users = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [email]);
+    assert.equal(users[0].n, 0);
   });
 
   await t.test('cross-workspace access is refused even with valid ids', async () => {
@@ -3267,48 +3357,85 @@ test('Xdars API — integration', async (t) => {
 
   // ------------------------------------------------- teacher approval workflow
 
-  await t.test('a platform admin approves a pending teacher request', async () => {
+  await t.test('a platform admin approves a request and sets the initial password', async () => {
     await resetAuthLimits(ctx);
     const email = uniqueEmail('approve');
     const registered = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Approval Candidate',
       email,
-      password: 'Secret12345',
+      password: 'ApplicantChosen1',
       workspaceName: 'Approval Workspace'
     });
     assert.equal(registered.status, 201);
-    const teacherId = registered.body.user.id;
+    const requestId = registered.body.requestId;
 
-    const pendingList = await api(ctx, 'GET', '/admin/teachers?status=pending', undefined, state.superToken);
+    const pendingList = await api(ctx, 'GET', '/admin/teacher-requests?status=pending', undefined, state.superToken);
     assert.equal(pendingList.status, 200, JSON.stringify(pendingList.body));
-    assert.ok(
-      pendingList.body.some((row: any) => row.id === teacherId),
-      'the request is in the administrator queue'
+    const queued = pendingList.body.find((row: any) => row.id === requestId);
+    assert.ok(queued, 'the request is in the administrator queue');
+    assert.equal(queued.email, email);
+    assert.equal(queued.workspaceName, 'Approval Workspace');
+
+    // The password typed into the old sign-up form is never stored.
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'ApplicantChosen1' })).status,
+      401,
+      'a request cannot be signed into'
     );
 
-    const approved = await api(ctx, 'POST', `/admin/teachers/${teacherId}/approve`, {}, state.superToken);
+    const approved = await api(
+      ctx,
+      'POST',
+      `/admin/teacher-requests/${requestId}/approve`,
+      { password: 'AdminSetPass123' },
+      state.superToken
+    );
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
     assert.equal(approved.body.status, 'active');
+    assert.equal(approved.body.mustChangePassword, true, 'the teacher must replace the initial password');
+    assert.equal(approved.body.user.role, 'teacher', 'approval never grants the platform role');
+    assert.equal(approved.body.user.isPlatformAdmin, false);
+    const roleRow = await ctx.dataSource.query('SELECT is_platform_admin FROM users WHERE id = $1', [
+      approved.body.user.id
+    ]);
+    assert.equal(roleRow[0].is_platform_admin, false);
+    const workspaceId = approved.body.workspace.id;
 
-    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'AdminSetPass123' });
     assert.equal(login.status, 201, JSON.stringify(login.body));
-    const workspace = await api(
+    assert.equal(login.body.user.mustChangePassword, true);
+
+    // Until the initial password is replaced, every teacher section is closed.
+    const blocked = await api(ctx, 'GET', `/workspaces/${workspaceId}`, undefined, login.body.accessToken);
+    assert.equal(blocked.status, 403, JSON.stringify(blocked.body));
+    assert.equal(blocked.body.error.code, 'PASSWORD_CHANGE_REQUIRED');
+
+    const changed = await api(
       ctx,
-      'GET',
-      `/workspaces/${registered.body.workspace.id}`,
-      undefined,
+      'POST',
+      '/auth/initial-password',
+      { currentPassword: 'AdminSetPass123', newPassword: 'TeacherOwnPass123' },
       login.body.accessToken
     );
-    assert.equal(workspace.status, 200, 'an approved teacher reaches their workspace');
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+
+    const workspace = await api(ctx, 'GET', `/workspaces/${workspaceId}`, undefined, login.body.accessToken);
+    assert.equal(workspace.status, 200, 'an approved teacher reaches their workspace after the forced change');
 
     const audit = await ctx.dataSource.query(
-      "SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.teacher.approved' AND entity_id = $1",
-      [teacherId]
+      "SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.teacher_request.approved' AND entity_id = $1",
+      [requestId]
     );
     assert.equal(audit[0].n, 1, 'the approval is recorded in the audit log');
+    const stored = await ctx.dataSource.query(
+      'SELECT status, created_user_id FROM teacher_registration_requests WHERE id = $1',
+      [requestId]
+    );
+    assert.equal(stored[0].status, 'approved');
+    assert.equal(stored[0].created_user_id, approved.body.user.id);
   });
 
-  await t.test('a rejected teacher keeps the reason and cannot re-register', async () => {
+  await t.test('a rejected request keeps the reason and cannot be reopened by signing up again', async () => {
     await resetAuthLimits(ctx);
     const email = uniqueEmail('reject');
     const registered = await api(ctx, 'POST', '/auth/teacher/register', {
@@ -3318,19 +3445,28 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Reject Workspace'
     });
     assert.equal(registered.status, 201);
+    const requestId = registered.body.requestId;
 
     const rejected = await api(
       ctx,
       'POST',
-      `/admin/teachers/${registered.body.user.id}/reject`,
+      `/admin/teacher-requests/${requestId}/reject`,
       { reason: 'مدارک ناقص است' },
       state.superToken
     );
     assert.equal(rejected.status, 201, JSON.stringify(rejected.body));
 
-    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
-    assert.equal(login.status, 403);
-    assert.match(login.body.error.message, /مدارک ناقص است/);
+    const list = await api(ctx, 'GET', '/admin/teacher-requests?status=rejected', undefined, state.superToken);
+    const row = list.body.find((entry: any) => entry.id === requestId);
+    assert.equal(row.rejectionReason, 'مدارک ناقص است');
+
+    // A reviewed request cannot be approved afterwards, and no account exists.
+    assert.equal(
+      (await api(ctx, 'POST', `/admin/teacher-requests/${requestId}/approve`, { password: 'Whatever12345' }, state.superToken))
+        .status,
+      409
+    );
+    assert.equal((await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' })).status, 401);
 
     const again = await api(ctx, 'POST', '/auth/teacher/register', {
       name: 'Reject Candidate',
@@ -3338,7 +3474,143 @@ test('Xdars API — integration', async (t) => {
       password: 'Secret12345',
       workspaceName: 'Reject Workspace'
     });
-    assert.equal(again.status, 409, 'signing up again cannot bypass the decision');
+    assert.equal(again.status, 201);
+    assert.equal(again.body.pending, true);
+    assert.equal(again.body.requestId, undefined, 'a reviewed request is not reopened');
+    const count = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM teacher_registration_requests WHERE lower(email) = lower($1)',
+      [email]
+    );
+    assert.equal(count[0].n, 1, 'signing up again cannot bypass the decision');
+  });
+
+  await t.test('a repeated sign-up with the same address is handled safely', async () => {
+    await resetAuthLimits(ctx);
+    const email = uniqueEmail('duplicate');
+    const first = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Duplicate Candidate',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Duplicate Workspace'
+    });
+    assert.equal(first.status, 201);
+    assert.ok(first.body.requestId);
+
+    const second = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Duplicate Candidate',
+      email,
+      password: 'AnotherSecret1',
+      workspaceName: 'Duplicate Workspace'
+    });
+    assert.equal(second.status, 201);
+    assert.equal(second.body.pending, true);
+    assert.equal(second.body.requestId, undefined, 'no second request row is created');
+    const count = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM teacher_registration_requests WHERE lower(email) = lower($1)',
+      [email]
+    );
+    assert.equal(count[0].n, 1);
+
+    // An address that already owns an account answers exactly like a new one,
+    // so the route cannot be used to discover registered emails.
+    const existing = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Existing Account',
+      email: state.teacher.user.email,
+      password: 'Secret12345',
+      workspaceName: 'Existing Workspace'
+    });
+    assert.equal(existing.status, 201);
+    assert.equal(existing.body.pending, true);
+    assert.equal(existing.body.requestId, undefined);
+  });
+
+  await t.test('teacher request management and password reset are super-admin only', async () => {
+    assert.equal((await api(ctx, 'GET', '/admin/teacher-requests')).status, 401);
+    assert.equal((await api(ctx, 'GET', '/admin/teacher-requests', undefined, state.teacher.accessToken)).status, 403);
+    assert.equal(
+      (
+        await api(
+          ctx,
+          'POST',
+          `/admin/teacher-requests/${randomUUID()}/approve`,
+          { password: 'Whatever12345' },
+          state.teacher.accessToken
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await api(
+          ctx,
+          'POST',
+          `/admin/teachers/${state.teacher.user.id}/reset-password`,
+          { password: 'Whatever12345' },
+          state.teacher.accessToken
+        )
+      ).status,
+      403,
+      'a teacher cannot reset their own or anyone else’s password'
+    );
+  });
+
+  await t.test('resetting a teacher password revokes sessions and forces a change', async () => {
+    const email = uniqueEmail('reset');
+    const teacher = await registerApprovedTeacher({
+      name: 'Reset Candidate',
+      email,
+      password: 'OriginalPass123',
+      workspaceName: 'Reset Workspace'
+    });
+    assert.equal((await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status, 200);
+
+    const reset = await api(
+      ctx,
+      'POST',
+      `/admin/teachers/${teacher.user.id}/reset-password`,
+      { password: 'ResetPass12345' },
+      state.superToken
+    );
+    assert.equal(reset.status, 201, JSON.stringify(reset.body));
+    assert.equal(reset.body.mustChangePassword, true);
+
+    assert.equal(
+      (await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status,
+      401,
+      'the previous session is revoked by the reset'
+    );
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'OriginalPass123' })).status,
+      401,
+      'the old password stops working'
+    );
+
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'ResetPass12345' });
+    assert.equal(login.status, 201);
+    const blocked = await api(ctx, 'GET', '/workspaces', undefined, login.body.accessToken);
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.body.error.code, 'PASSWORD_CHANGE_REQUIRED');
+
+    const changed = await api(
+      ctx,
+      'POST',
+      '/auth/initial-password',
+      { currentPassword: 'ResetPass12345', newPassword: 'MyOwnPass12345' },
+      login.body.accessToken
+    );
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+    assert.equal((await api(ctx, 'GET', '/workspaces', undefined, login.body.accessToken)).status, 200);
+
+    // The forced-change route is not a general reset for an account that no
+    // longer carries the flag.
+    const notRequired = await api(
+      ctx,
+      'POST',
+      '/auth/initial-password',
+      { currentPassword: 'MyOwnPass12345', newPassword: 'AnotherPass123' },
+      login.body.accessToken
+    );
+    assert.equal(notRequired.status, 409);
   });
 
   await t.test('suspending a teacher cuts access immediately', async () => {
@@ -3419,6 +3691,7 @@ test('Xdars API — integration', async (t) => {
     const admins = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users WHERE is_platform_admin = true');
     assert.equal(admins[0].n, 1);
 
+    // An undeclared role field is refused outright by the approval route.
     const promote = await api(
       ctx,
       'POST',
@@ -3426,7 +3699,7 @@ test('Xdars API — integration', async (t) => {
       { isPlatformAdmin: true, role: 'super_admin' },
       state.superToken
     );
-    assert.equal(promote.status, 201);
+    assert.equal(promote.status, 400, JSON.stringify(promote.body));
     const row = await ctx.dataSource.query('SELECT is_platform_admin FROM users WHERE id = $1', [state.teacher.user.id]);
     assert.equal(row[0].is_platform_admin, false, 'the admin API never promotes another account');
   });

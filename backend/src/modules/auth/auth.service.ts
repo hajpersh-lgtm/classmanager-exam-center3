@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Not, Repository } from 'typeorm';
-import { RefreshSession, Student, StudentCredential, User, Workspace, WorkspaceMembership } from '../../database/entities';
+import {
+  RefreshSession,
+  Student,
+  StudentCredential,
+  TeacherRegistrationRequest,
+  User,
+  Workspace,
+  WorkspaceMembership
+} from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
@@ -35,6 +43,7 @@ export class AuthService {
   constructor(
     private readonly dataSource: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(TeacherRegistrationRequest) private readonly registrationRequests: Repository<TeacherRegistrationRequest>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(WorkspaceMembership) private readonly memberships: Repository<WorkspaceMembership>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
@@ -46,61 +55,59 @@ export class AuthService {
   // ---------------------------------------------------------------- teachers
 
   /**
-   * Public teacher registration. The account and its workspace are created in
-   * `pending`: no session is issued and no workspace API is reachable until the
-   * platform administrator approves the account. Approval is independent of
-   * email ownership.
+   * Public teacher registration is a *request*, never an account.
+   *
+   * It stores no password and no session, and it never creates a `User`, a
+   * workspace or any other login material. A platform administrator reviews the
+   * request and, on approval, creates the account with the initial password they
+   * set (see PlatformAdminService.approveTeacherRequest).
+   *
+   * A duplicate is answered with the same accepted message, whether the email
+   * belongs to an existing account or to a pending request: the route must not
+   * become a way to discover which addresses are registered.
    */
-  async registerTeacher(input: { name: string; email: string; password: string; workspaceName?: string }, meta: Meta) {
+  async requestTeacherRegistration(input: { name: string; email: string; workspaceName?: string }, meta: Meta) {
     const email = String(input.email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw errors.validation('ایمیل معتبر نیست.');
-    if (!input.password || input.password.length < 8) throw errors.validation('گذرواژه باید حداقل ۸ نویسه باشد.');
+    const name = String(input.name || '').trim().slice(0, 160);
+    if (name.length < 2) throw errors.validation('نام معلم را کامل وارد کنید.');
+    const workspaceName = String(input.workspaceName || '').trim().slice(0, 160);
 
-    // Any existing account blocks re-registration, including a rejected or
-    // suspended one, so the approval decision cannot be bypassed by signing up
-    // again with the same address.
-    const existing = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
-    if (existing) throw errors.conflict('این ایمیل قبلاً ثبت شده است.');
+    const accepted = {
+      pending: true,
+      message: 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.'
+    };
 
-    const slug = await this.uniqueSlug(input.workspaceName || input.name || 'workspace');
-    const passwordHash = hashSecret(input.password);
+    const existingUser = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
+    if (existingUser) return accepted;
 
-    const created = await this.dataSource.transaction(async (tx) => {
-      const user = await tx.save(User, {
-        name: String(input.name || '').trim() || 'معلم',
-        email,
-        passwordHash,
-        status: 'pending',
-        // Public registration can never create a platform admin.
-        isPlatformAdmin: false,
-        mustChangePassword: false
-      });
-      const workspace = await tx.save(Workspace, {
-        name: String(input.workspaceName || '').trim() || 'فضای کاری من',
-        slug,
-        type: 'teacher',
-        ownerUserId: user.id,
-        status: 'pending'
-      });
-      await tx.save(WorkspaceMembership, { workspaceId: workspace.id, userId: user.id, role: 'owner', status: 'active' });
-      return { user, workspace };
-    });
+    // A reviewed request (approved or rejected) also answers with the same
+    // message: re-submitting must never reopen a decision, and the route must
+    // not reveal which of these states an address is in.
+    const existingRequest = await this.registrationRequests
+      .createQueryBuilder('r')
+      .where('lower(r.email) = :email', { email })
+      .getOne();
+    if (existingRequest) return accepted;
+
+    let created: TeacherRegistrationRequest;
+    try {
+      created = await this.registrationRequests.save({ name, email, workspaceName, status: 'pending' });
+    } catch (error: any) {
+      // Two submissions racing on the same address: the partial unique index
+      // rejects the second one, which is exactly the accepted outcome.
+      if (error?.code === '23505') return accepted;
+      throw error;
+    }
 
     await this.audit.record({
-      workspaceId: created.workspace.id,
-      actorUserId: created.user.id,
-      action: 'auth.teacher.registered',
-      entity: 'user',
-      entityId: created.user.id,
+      action: 'auth.teacher.registration_requested',
+      entity: 'teacher_registration_request',
+      entityId: created.id,
       ip: meta.ip
     });
 
-    return {
-      pending: true,
-      message: 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.',
-      user: publicUser(created.user),
-      workspace: { id: created.workspace.id, name: created.workspace.name, slug: created.workspace.slug }
-    };
+    return { ...accepted, requestId: created.id };
   }
 
   async loginTeacher(input: { email: string; password: string }, meta: Meta) {
@@ -361,6 +368,21 @@ export class AuthService {
   }
 
   /**
+   * The forced first sign-in change for a provisioned teacher account. It is
+   * only reachable for the signed-in account that still carries
+   * `must_change_password`, so it can never be used as a generic password
+   * reset for someone else.
+   */
+  async changeInitialPassword(userId: string, currentPassword: string, newPassword: string, meta: Meta, sessionId?: string) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw errors.unauthorized();
+    if (user.mustChangePassword !== true) {
+      throw errors.conflict('تغییر گذرواژه اولیه برای این حساب لازم نیست.');
+    }
+    return this.changePassword(userId, currentPassword, newPassword, meta, sessionId);
+  }
+
+  /**
    * A student changes their own password. The current password is required, so
    * an open session on a shared device cannot silently lock the owner out.
    */
@@ -459,20 +481,4 @@ export class AuthService {
     return { accessToken, refreshToken, csrfToken, expiresAt };
   }
 
-  private async uniqueSlug(name: string): Promise<string> {
-    const base =
-      String(name)
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || `ws-${randomToken(4).toLowerCase()}`;
-    let candidate = base;
-    for (let i = 0; i < 5; i += 1) {
-      const taken = await this.workspaces.findOne({ where: { slug: candidate } });
-      if (!taken) return candidate;
-      candidate = `${base}-${randomToken(2).toLowerCase()}`;
-    }
-    return `${base}-${Date.now().toString(36)}`;
-  }
 }

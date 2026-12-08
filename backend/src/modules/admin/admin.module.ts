@@ -5,6 +5,7 @@ import {
   RefreshSession,
   Student,
   StudentEnrollment,
+  TeacherRegistrationRequest,
   User,
   Workspace
 } from '../../database/entities';
@@ -15,7 +16,15 @@ import { PlatformAdminService } from './admin.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Workspace, ClassRoom, Student, StudentEnrollment, RefreshSession]),
+    TypeOrmModule.forFeature([
+      User,
+      TeacherRegistrationRequest,
+      Workspace,
+      ClassRoom,
+      Student,
+      StudentEnrollment,
+      RefreshSession
+    ]),
     AuditModule
   ],
   controllers: [AdminController],

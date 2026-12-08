@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Length, MaxLength, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config, cookiePolicy } from '../../config';
 import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
-import { SessionGuard } from './session.guard';
+import { AllowPendingPasswordChange, SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
 import { createAccountLimiter, createAuthLimiter, createRefreshLimiter, DbRateLimiter } from './rate-limit';
 import { nationalCodeHmac } from './national-code';
@@ -14,7 +14,12 @@ import { randomToken } from './password';
 class RegisterTeacherDto {
   @IsString() @Length(2, 160) name: string;
   @IsEmail() email: string;
-  @IsString() @MinLength(8) password: string;
+  /**
+   * Accepted only so the current sign-up screen keeps working; it is discarded
+   * before the handler runs and never stored. Public registration creates a
+   * request, and the platform administrator sets the password on approval.
+   */
+  @IsOptional() @IsString() @MaxLength(200) password?: string;
   @IsOptional() @IsString() @Length(2, 160) workspaceName?: string;
 }
 
@@ -94,7 +99,12 @@ export class AuthController {
   @Post('teacher/register')
   async register(@Body() dto: RegisterTeacherDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
     await this.limiter.hit(`register:${meta(req).ip}`);
-    const result = await this.auth.registerTeacher(dto, meta(req));
+    // The DTO may carry a password for wire compatibility; only the fields a
+    // request needs are passed on, so nothing credential-like is stored.
+    const result = await this.auth.requestTeacherRegistration(
+      { name: dto.name, email: dto.email, workspaceName: dto.workspaceName },
+      meta(req)
+    );
     return this.finish(res, result);
   }
 
@@ -140,6 +150,7 @@ export class AuthController {
   }
 
   @UseGuards(SessionGuard)
+  @AllowPendingPasswordChange()
   @Post('logout')
   async logout(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
     await this.auth.logout(principal.sessionId);
@@ -148,6 +159,7 @@ export class AuthController {
   }
 
   @UseGuards(SessionGuard)
+  @AllowPendingPasswordChange()
   @Post('logout-all')
   async logoutAll(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
     await this.auth.logoutEverywhere({ userId: principal.kind === 'user' ? principal.userId : undefined, studentId: principal.kind === 'student' ? principal.studentId : undefined });
@@ -156,10 +168,24 @@ export class AuthController {
   }
 
   @UseGuards(SessionGuard)
+  @AllowPendingPasswordChange()
   @Post('password')
   async changePassword(@CurrentPrincipal() principal: Principal, @Body() dto: ChangePasswordDto, @Req() req: any) {
     if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب‌های کاربری معلم و مدیر کل است.');
     return this.auth.changePassword(principal.userId, dto.currentPassword, dto.newPassword, meta(req), principal.sessionId);
+  }
+
+  /**
+   * The forced first sign-in change. A provisioned teacher signs in with the
+   * password the platform administrator set and must replace it before any
+   * teacher route opens; this is the only route that accepts the change.
+   */
+  @UseGuards(SessionGuard)
+  @AllowPendingPasswordChange()
+  @Post('initial-password')
+  async changeInitialPassword(@CurrentPrincipal() principal: Principal, @Body() dto: ChangePasswordDto, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب‌های کاربری معلم و مدیر کل است.');
+    return this.auth.changeInitialPassword(principal.userId, dto.currentPassword, dto.newPassword, meta(req), principal.sessionId);
   }
 
   /**
@@ -175,6 +201,7 @@ export class AuthController {
   }
 
   @UseGuards(SessionGuard)
+  @AllowPendingPasswordChange()
   @Get('me')
   async me(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
     // A fresh CSRF token is issued on every session read, so a page reload
