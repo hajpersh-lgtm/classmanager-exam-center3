@@ -49,11 +49,18 @@ jobs:
           test ! -d node_modules
 
   backend:
-    name: Backend tests
+    # One job per supported PostgreSQL major, on the Node.js version the
+    # cPanel host runs. The migration test creates its own database, so the
+    # CI role needs CREATEDB (the postgres superuser has it).
+    name: Backend tests (PostgreSQL ${{ matrix.postgres }}, Node.js 24)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '18']
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -67,16 +74,35 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/cmec_test
+      POSTGRES_MAJOR: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci
+      - name: Print toolchain versions
+        working-directory: backend
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const version = (name) => {
+              try {
+                return JSON.parse(fs.readFileSync(path.join("node_modules", name, "package.json"), "utf8")).version;
+              } catch {
+                return "unknown";
+              }
+            };
+            console.log(`node ${process.version}`);
+            console.log(`typeorm ${version("typeorm")}`);
+            console.log(`pg ${version("pg")}`);
+            console.log(`postgres image ${process.env.POSTGRES_MAJOR}`);
+          '
       - name: Audit production dependencies
         working-directory: backend
         run: npm audit --omit=dev --audit-level=high

@@ -57,6 +57,23 @@ fi
 [ -n "$NODE_BIN" ] || die "node is not on PATH. Activate the cPanel application's Node.js environment first, or set CMEC_NODE_BIN."
 NODE_BIN=$(CDPATH= cd -- "$(dirname -- "$NODE_BIN")" && pwd)/$(basename -- "$NODE_BIN")
 
+# The project targets Node.js 22 or newer (24 on the cPanel host). An older
+# node fails later with a confusing tsc/terser error, so it is refused here
+# with the version that was actually found.
+NODE_VERSION=$("$NODE_BIN" --version 2>/dev/null || true)
+case "$NODE_VERSION" in
+  v*) ;;
+  *) die "cannot read the Node.js version from $NODE_BIN (got '${NODE_VERSION:-no output}'). The build needs Node.js 22 or newer; activate the application's Node.js version and retry." ;;
+esac
+NODE_MAJOR=${NODE_VERSION#v}
+NODE_MAJOR=${NODE_MAJOR%%.*}
+case "$NODE_MAJOR" in
+  ''|*[!0-9]*) die "cannot parse the Node.js major version from '$NODE_VERSION'. The build needs Node.js 22 or newer." ;;
+esac
+if [ "$NODE_MAJOR" -lt 22 ]; then
+  die "Node.js $NODE_VERSION is too old: the build needs Node.js 22 or newer (Node.js 24 on the cPanel host). Activate a newer Node.js version in cPanel's Node.js Selector, or point CMEC_NODE_BIN at one."
+fi
+
 # The npm CLI that belongs to that node: <node dir>/../lib/node_modules/npm.
 NPM_CLI=${CMEC_NPM_CLI:-}
 if [ -z "$NPM_CLI" ]; then

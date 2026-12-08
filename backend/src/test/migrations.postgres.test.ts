@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { DataSource } from 'typeorm';
+import { buildDataSource } from '../database/data-source';
+import { MIGRATIONS } from '../database/migrations';
+
+/**
+ * Migration proof against a real PostgreSQL server.
+ *
+ * A release is only safe to apply if the whole migration chain builds a schema
+ * from nothing and then refuses to apply anything twice. That is what this test
+ * does, on its own throwaway database, so it never touches the suite's database
+ * and never touches a deployment database:
+ *
+ *   1. CREATE DATABASE cmec_migrations_<pid>_<random>
+ *   2. run every migration, in order, in that empty database
+ *   3. assert the `migrations` table and a schema snapshot
+ *   4. run the whole chain again: 0 applied, byte-identical snapshot
+ *   5. DROP DATABASE ... WITH (FORCE)
+ *
+ * It runs in CI against PostgreSQL 16 and 18 (see .github/workflows/ci.yml);
+ * the CI role has CREATEDB. A role without CREATEDB skips the test instead of
+ * failing, because creating a database is the only privilege it needs.
+ */
+const TEST_DB = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
+
+const DATABASE_NAME = `cmec_migrations_${process.pid}_${randomBytes(4).toString('hex')}`;
+
+/** Replaces the database in DATABASE_URL_TEST, keeping credentials and options. */
+function connectionString(database: string): string {
+  const match = /^(postgres(?:ql)?:\/\/[^/]+\/)[^?]*(\?.*)?$/i.exec(TEST_DB);
+  if (!match) {
+    throw new Error(`DATABASE_URL_TEST must look like postgres://user:pass@host:5432/database, got "${TEST_DB.replace(/:[^:@/]+@/, ':***@')}"`);
+  }
+  return `${match[1]}${database}${match[2] || ''}`;
+}
+
+/** A stable, ordered description of everything the migrations created. */
+async function schemaSnapshot(dataSource: DataSource) {
+  const tables = await dataSource.query(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      ORDER BY table_name`
+  );
+  const columns = await dataSource.query(
+    `SELECT table_name, column_name, data_type, is_nullable,
+            coalesce(column_default, '') AS column_default
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+      ORDER BY table_name, ordinal_position`
+  );
+  const indexes = await dataSource.query(
+    `SELECT tablename, indexname, indexdef FROM pg_indexes
+      WHERE schemaname = 'public'
+      ORDER BY tablename, indexname`
+  );
+  const enums = await dataSource.query(
+    `SELECT t.typname AS enum_name, e.enumlabel AS label
+       FROM pg_type t
+       JOIN pg_enum e ON e.enumtypid = t.oid
+       JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'public'
+      ORDER BY t.typname, e.enumsortorder`
+  );
+  const extensions = await dataSource.query(
+    `SELECT extname FROM pg_extension WHERE extname IN ('pgcrypto', 'pg_trgm') ORDER BY extname`
+  );
+  return { tables, columns, indexes, enums, extensions };
+}
+
+const migrationNames = MIGRATIONS.map((migration: any) => migration.name);
+
+test('migrations: a fresh database migrates completely and a second run applies nothing', async (t) => {
+  const admin = buildDataSource(connectionString('postgres'));
+  try {
+    await admin.initialize();
+  } catch (error: any) {
+    await admin.destroy().catch(() => undefined);
+    assert.fail(`cannot reach the test PostgreSQL server to create a database: ${error.message}`);
+  }
+
+  let created = false;
+  let dataSource: DataSource | null = null;
+  try {
+    try {
+      await admin.query(`CREATE DATABASE "${DATABASE_NAME}"`);
+      created = true;
+    } catch (error: any) {
+      if (error?.code === '42501') {
+        t.skip('the test role cannot CREATE DATABASE; this test needs a role with CREATEDB (CI uses postgres)');
+        return;
+      }
+      throw error;
+    }
+
+    dataSource = buildDataSource(connectionString(DATABASE_NAME));
+    await dataSource.initialize();
+
+    // 1. The whole chain applies to an empty database, in registry order.
+    const firstRun = await dataSource.runMigrations({ transaction: 'each' });
+    assert.deepEqual(
+      firstRun.map((migration) => migration.name),
+      migrationNames,
+      'a fresh database must apply every registered migration, in order'
+    );
+
+    // 2. The migrations table records exactly that chain.
+    const recorded = await dataSource.query('SELECT name FROM migrations ORDER BY id');
+    assert.deepEqual(recorded.map((row: any) => row.name), migrationNames);
+
+    // 3. The schema the chain built, recorded for the idempotency comparison.
+    const firstSnapshot = await schemaSnapshot(dataSource);
+    assert.ok(firstSnapshot.tables.length >= 10, `expected a full schema, got ${firstSnapshot.tables.length} tables`);
+    const tableNames = firstSnapshot.tables.map((row: any) => row.table_name);
+    for (const table of ['users', 'workspaces', 'students', 'questions', 'migrations']) {
+      assert.ok(tableNames.includes(table), `the migrated schema must contain ${table}`);
+    }
+    assert.deepEqual(
+      firstSnapshot.extensions.map((row: any) => row.extname).sort(),
+      ['pg_trgm', 'pgcrypto'],
+      'the migrations create both extensions (trusted since PostgreSQL 13)'
+    );
+
+    // 4. Re-running the same chain is a no-op: nothing applied, nothing changed.
+    const secondRun = await dataSource.runMigrations({ transaction: 'each' });
+    assert.equal(secondRun.length, 0, 'a second run on a migrated database must apply 0 migrations');
+    const secondSnapshot = await schemaSnapshot(dataSource);
+    assert.deepEqual(secondSnapshot, firstSnapshot, 'a second run must leave the schema byte-identical');
+    const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
+    assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
+  } finally {
+    if (dataSource && dataSource.isInitialized) await dataSource.destroy();
+    if (created) {
+      // WITH (FORCE) closes any connection a crashed run left behind (PG13+).
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS "${DATABASE_NAME}" WITH (FORCE)`);
+      } catch (error: any) {
+        console.error(`cleanup: could not drop the throwaway database ${DATABASE_NAME}: ${error.message}`);
+      }
+    }
+    if (admin.isInitialized) await admin.destroy();
+  }
+});
