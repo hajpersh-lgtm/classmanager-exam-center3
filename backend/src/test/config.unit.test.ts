@@ -72,7 +72,8 @@ test('config: a production instance with both keys, an origin and a database pas
       DATABASE_URL,
       NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
       NATIONAL_CODE_ENC_KEY: ENC_KEY,
-      APP_ORIGIN: 'https://exam.xdars.ir'
+      APP_ORIGIN: 'https://exam.xdars.ir',
+      TRUST_PROXY: '1'
     },
     () => {
       assert.equal(config.isProd, true);
@@ -103,7 +104,7 @@ test('config: production refuses a missing, wildcard or non-https APP_ORIGIN', (
   withEnv({ ...base, APP_ORIGIN: 'https://exam.xdars.ir/' }, () => {
     assert.throws(() => assertConfig(), /https/);
   });
-  withEnv({ ...base, APP_ORIGIN: 'https://exam.xdars.ir, https://api.exam.xdars.ir' }, () => {
+  withEnv({ ...base, APP_ORIGIN: 'https://exam.xdars.ir, https://api.exam.xdars.ir', TRUST_PROXY: '1' }, () => {
     assert.doesNotThrow(() => assertConfig());
   });
 });
@@ -127,6 +128,101 @@ test('config: a missing database URL is always refused', () => {
       assert.throws(() => assertConfig(), /DATABASE_URL/);
     });
   });
+});
+
+test('config: DATABASE_URL must be a postgres connection string', () => {
+  // A copy/pasted MySQL/Mongo URL used to fail later inside the driver with an
+  // opaque error; the boot guard names the variable instead.
+  withEnv({ NODE_ENV: 'development', DATABASE_URL: 'mysql://user:pass@localhost:3306/cmec' }, () => {
+    assert.throws(() => assertConfig(), /postgres:\/\/ or postgresql:\/\//);
+  });
+  withEnv({ NODE_ENV: 'development', DATABASE_URL: 'localhost:5432' }, () => {
+    assert.throws(() => assertConfig(), /postgres:\/\/ or postgresql:\/\//);
+  });
+  for (const url of ['postgres://user:pass@localhost:5432/cmec', 'postgresql://user:pass@localhost:5432/cmec']) {
+    withEnv({ NODE_ENV: 'development', DATABASE_URL: url }, () => {
+      assert.doesNotThrow(() => assertConfig());
+    });
+  }
+});
+
+test('config: PORT must be a valid TCP port or an absolute Unix socket path', () => {
+  for (const bad of ['0', '65536', '4000x', 'tmp/app.sock', './tmp/app.sock', '-1']) {
+    withEnv({ NODE_ENV: 'development', DATABASE_URL, PORT: bad }, () => {
+      assert.throws(() => assertConfig(), /PORT/, `PORT=${bad} must be refused`);
+    });
+  }
+  for (const good of [undefined, '', '4000', '1', '65535', '/tmp/passenger.sock']) {
+    withEnv({ NODE_ENV: 'development', DATABASE_URL, PORT: good }, () => {
+      assert.doesNotThrow(() => assertConfig(), `PORT=${String(good)} must be accepted`);
+    });
+  }
+  // The socket path Passenger supplies is not a number; the port getter keeps
+  // the default instead of handing NaN to the TCP listener.
+  withEnv({ PORT: '/tmp/passenger.sock' }, () => {
+    assert.equal(config.port, 4000);
+  });
+});
+
+test('config: production refuses the same value for both national-code keys', () => {
+  withEnv(
+    {
+      NODE_ENV: 'production',
+      DATABASE_URL,
+      NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
+      NATIONAL_CODE_ENC_KEY: HMAC_KEY,
+      APP_ORIGIN: 'https://exam.xdars.ir'
+    },
+    () => {
+      assert.throws(() => assertConfig(), /must be different values/);
+    }
+  );
+});
+
+test('config: production refuses APP_ORIGIN with the default https port', () => {
+  // A browser never sends :443 in an Origin header, so this value could never
+  // match a real request and would break every state-changing call.
+  withEnv(
+    {
+      NODE_ENV: 'production',
+      DATABASE_URL,
+      NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
+      NATIONAL_CODE_ENC_KEY: ENC_KEY,
+      APP_ORIGIN: 'https://exam.xdars.ir:443'
+    },
+    () => {
+      assert.throws(() => assertConfig(), /:443/);
+    }
+  );
+});
+
+test('config: production warns when TRUST_PROXY is not 1', () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: any[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  const base = {
+    NODE_ENV: 'production',
+    DATABASE_URL,
+    NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
+    NATIONAL_CODE_ENC_KEY: ENC_KEY,
+    APP_ORIGIN: 'https://exam.xdars.ir'
+  };
+  try {
+    withEnv({ ...base, TRUST_PROXY: undefined }, () => {
+      assert.doesNotThrow(() => assertConfig());
+    });
+    assert.ok(warnings.some((line) => /TRUST_PROXY/.test(line)), 'a proxy-less production boot must warn');
+
+    warnings.length = 0;
+    withEnv({ ...base, TRUST_PROXY: '1' }, () => {
+      assert.doesNotThrow(() => assertConfig());
+    });
+    assert.equal(warnings.some((line) => /TRUST_PROXY/.test(line)), false, 'TRUST_PROXY=1 is the correct setting');
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 test('config: SameSite defaults to lax and None can never be emitted without Secure', () => {
@@ -159,7 +255,8 @@ test('config: an explicit cross-site SameSite=None still boots in production', (
       NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
       NATIONAL_CODE_ENC_KEY: ENC_KEY,
       APP_ORIGIN: 'https://exam.xdars.ir',
-      COOKIE_SAMESITE: 'none'
+      COOKIE_SAMESITE: 'none',
+      TRUST_PROXY: '1'
     },
     () => {
       assert.doesNotThrow(() => assertConfig());

@@ -19,10 +19,19 @@ function resolveTokenCleanupMinutes(): number {
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : 15;
 }
+/**
+ * A Passenger/cPanel application receives a Unix socket path in `PORT`; a normal
+ * process receives a TCP port. Anything else is a configuration error, not a
+ * value to guess around, so `assertConfig()` refuses it (see `portProblem`).
+ */
+function resolvePort(): number {
+  const raw = String(process.env.PORT ?? '').trim();
+  return /^\d+$/.test(raw) ? Number(raw) : 4000;
+}
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   get isProd(): boolean { return process.env.NODE_ENV === 'production'; },
-  port: Number(process.env.PORT || 4000),
+  get port(): number { return resolvePort(); },
   get databaseUrl(): string { return resolveDatabaseUrl(); },
   // Read at access time, like every other deployment value, so a boot check
   // sees the value the process actually runs with.
@@ -103,12 +112,45 @@ export function productionOriginProblem(appOrigin: string): string | null {
     if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(origin)) {
       return `APP_ORIGIN entry "${origin}" must be an https origin with no path or trailing slash.`;
     }
+    // A browser never sends the default https port in an Origin header, so
+    // `https://exam.xdars.ir:443` would never match a real request.
+    if (/:443$/.test(origin)) {
+      return `APP_ORIGIN entry "${origin}" must not carry the default https port (:443); write the origin without a port.`;
+    }
   }
   return null;
 }
 
+/** The only connection strings this process knows how to speak. */
+export function databaseUrlProblem(databaseUrl: string): string | null {
+  if (!databaseUrl) return 'DATABASE_URL is not configured. See backend/.env.example.';
+  if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+    return 'DATABASE_URL must be a postgres:// or postgresql:// connection string. See docs/ENVIRONMENT-VARIABLES.md.';
+  }
+  return null;
+}
+
+/**
+ * `PORT` is either a TCP port or the absolute Unix socket path a Passenger
+ * application supplies. An empty value means the default 4000.
+ */
+export function portProblem(rawPort: string | undefined): string | null {
+  const value = String(rawPort ?? '').trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) {
+    const port = Number(value);
+    if (port >= 1 && port <= 65535) return null;
+    return `PORT "${value}" must be between 1 and 65535, or an absolute Unix socket path.`;
+  }
+  if (value.startsWith('/')) return null;
+  return `PORT "${value}" must be a number between 1 and 65535, or an absolute Unix socket path (starting with /).`;
+}
+
 export function assertConfig() {
-  if (!config.databaseUrl) throw new Error('DATABASE_URL is not configured. See backend/.env.example.');
+  const databaseProblem = databaseUrlProblem(config.databaseUrl);
+  if (databaseProblem) throw new Error(databaseProblem);
+  const badPort = portProblem(process.env.PORT);
+  if (badPort) throw new Error(`${badPort} See docs/ENVIRONMENT-VARIABLES.md.`);
   if (!config.isProd) return;
   const keys: Array<[string, string]> = [
     ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],
@@ -119,8 +161,20 @@ export function assertConfig() {
       throw new Error(`${name} must be set to at least ${MIN_NATIONAL_CODE_KEY_LENGTH} characters in production. See docs/ENVIRONMENT-VARIABLES.md.`);
     }
   }
+  if (config.nationalCodeHmacKey === config.nationalCodeEncKey) {
+    // One leaked key must not be both the lookup key and the decryption key.
+    throw new Error('NATIONAL_CODE_HMAC_KEY and NATIONAL_CODE_ENC_KEY must be different values. See docs/ENVIRONMENT-VARIABLES.md.');
+  }
   const originProblem = productionOriginProblem(config.appOrigin);
   if (originProblem) throw new Error(`${originProblem} See docs/ENVIRONMENT-VARIABLES.md.`);
+  // Behind LiteSpeed/cPanel (and any reverse proxy) the client address only
+  // arrives in X-Forwarded-For, and `req.secure` only via X-Forwarded-Proto.
+  // Without TRUST_PROXY=1 every rate-limit bucket collapses onto the proxy IP
+  // and HSTS is never sent, so the mistake is recorded loudly at boot.
+  if (process.env.TRUST_PROXY !== '1') {
+    // eslint-disable-next-line no-console
+    console.warn('[security] TRUST_PROXY is not 1: behind a reverse proxy, rate limiting keys every request to the proxy IP and HSTS is not sent. Set TRUST_PROXY=1 on the cPanel/LiteSpeed host.');
+  }
   // Two subdomains of one domain (exam.xdars.ir / api.exam.xdars.ir) are the
   // same site and keep `lax`. `none` is only right for a genuinely cross-site
   // page/API pair, so it is recorded loudly: it is a deliberate weakening.

@@ -110,7 +110,7 @@ function makeBuildSandbox() {
       '#!/bin/sh',
       'log=${FAKE_LOG:?}',
       'if [ "$1" = "-e" ] || [ "$1" = "-p" ]; then printf "%s" "$FAKE_NPM_CLI"; exit 0; fi',
-      'if [ "$1" = "--version" ]; then printf "v24.0.0-stub\\n"; exit 0; fi',
+      'if [ "$1" = "--version" ]; then printf "%s\\n" "${FAKE_NODE_VERSION:-v24.0.0-stub}"; exit 0; fi',
       'if [ "$1" = "tools/build-frontend.mjs" ]; then',
       '  printf "frontend\\t%s\\n" "$PWD" >> "$log"',
       '  mkdir -p public/assets public/src/styles public/src/assets',
@@ -191,6 +191,34 @@ test('the cPanel build runs from a foreign cwd with a nodevenv environment expor
   assert.equal(fs.existsSync(path.join(sandbox.project, 'node_modules')), false, 'build-only dependencies must not stay');
 });
 
+test('the cPanel build refuses a Node.js older than 22 before doing any work', () => {
+  const build = read('deploy/cpanel/build.sh');
+  // The guard reads the version the resolved binary actually reports, so a
+  // stale nodevenv is caught instead of producing a confusing tsc error later.
+  assert.match(build, /NODE_VERSION=\$\("\$NODE_BIN" --version/);
+  assert.match(build, /-lt 22/);
+  assert.match(build, /Node\.js 22 or newer/);
+
+  const sandbox = makeBuildSandbox();
+  const result = spawnSync('sh', [path.join(sandbox.project, 'deploy', 'cpanel', 'build.sh')], {
+    cwd: os.tmpdir(),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: sandbox.bin + ':/usr/bin:/bin',
+      FAKE_LOG: sandbox.log,
+      FAKE_NPM_CLI: sandbox.npmCli,
+      FAKE_NODE_VERSION: 'v20.11.1',
+      npm_config_prefix: '/home/xdars/nodevenv/xdars-node-test/20'
+    }
+  });
+  assert.notEqual(result.status, 0, 'Node.js 20 must be refused');
+  assert.match(result.stderr, /Node\.js v20\.11\.1 is too old/);
+  assert.match(result.stderr, /22 or newer/);
+  assert.equal(fs.readFileSync(sandbox.log, 'utf8').trim(), '', 'nothing may be installed or built before the version guard');
+  assert.equal(fs.existsSync(path.join(sandbox.project, 'node_modules')), false);
+});
+
 test('the cPanel build fails loudly when the API was not compiled', () => {
   const sandbox = makeBuildSandbox();
   const result = spawnSync('sh', [path.join(sandbox.project, 'deploy', 'cpanel', 'build.sh')], {
@@ -236,6 +264,51 @@ test('serving the page in-process stays opt-in, so the image is unchanged', () =
   // A Passenger application hands over a socket path; a normal process a number.
   assert.match(main, /!\//);
   assert.match(main, /\^\\d\+\$/);
+});
+
+test('the production environment example lists every required variable', () => {
+  const example = read('.env.production.example');
+  for (const name of [
+    'NODE_ENV',
+    'PORT',
+    'DATABASE_URL',
+    'APP_ORIGIN',
+    'ACCESS_TOKEN_MINUTES',
+    'REFRESH_TOKEN_DAYS',
+    'TRUST_PROXY',
+    'COOKIE_SAMESITE',
+    'SUPER_ADMIN_BOOTSTRAP_SECRET',
+    'NATIONAL_CODE_HMAC_KEY',
+    'NATIONAL_CODE_ENC_KEY',
+    'STUDENT_LEGACY_LOGIN',
+    'GAME_CONTENT_TOKEN_CLEANUP_MINUTES',
+    'CMEC_REPO_ROOT',
+    'CMEC_STATIC_ROOT',
+    'AI_PROVIDER',
+    'AI_MODEL',
+    'AI_API_KEY',
+    'AI_TIMEOUT_MS',
+    'AI_PROVIDER_SETTINGS',
+    'AI_DAILY_REQUEST_LIMIT'
+  ]) {
+    assert.match(example, new RegExp('^#?\\s*' + name + '=', 'm'), '.env.production.example must list ' + name);
+  }
+  // CMEC_STATIC_ROOT is set by the Passenger startup file; the example says so.
+  assert.match(example, /deploy\/cpanel\/server\.js sets both CMEC_REPO_ROOT and CMEC_STATIC_ROOT/);
+  assert.match(example, /CMEC_STATIC_ROOT=\/home\/<CPANEL_USER>\/xdars\/public/);
+  // Only placeholder credentials: never a real database password.
+  for (const line of example.match(/^\s*[A-Z0-9_]+=(.+)$/gm) || []) {
+    const value = line.split('=')[1];
+    if (/postgres(ql)?:\/\//.test(value)) {
+      const credentials = (/^postgres(ql)?:\/\/([^@/]+)@/.exec(value) || [])[2] || '';
+      const placeholder =
+        credentials === 'USER:PASSWORD' ||
+        credentials === 'user:pass' ||
+        /\*{3,}/.test(credentials) ||
+        /^<[^>]+>$/.test(credentials);
+      assert.ok(placeholder, 'the example may only show placeholder credentials: ' + line);
+    }
+  }
 });
 
 test('the cPanel runbook documents the required decisions', () => {

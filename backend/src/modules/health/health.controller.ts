@@ -30,13 +30,15 @@ export class HealthController {
     }
   }
 
+  /** Detail probe: a database it cannot reach is a 503, never a 200. */
   @Get('db')
-  async database() {
+  async database(@Res({ passthrough: true }) res: Response) {
     try {
       await this.dataSource.query('SELECT 1');
       const rows = await this.dataSource.query('SELECT count(*)::int AS migrations FROM migrations');
       return { status: 'ok', database: 'connected', migrations: rows[0]?.migrations ?? 0 };
     } catch {
+      res.status(503);
       return { status: 'error', database: 'unavailable' };
     }
   }

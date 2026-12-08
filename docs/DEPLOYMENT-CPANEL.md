@@ -56,9 +56,9 @@ single-application layout above does not depend on that behaviour at all.
 
 | Requirement | Value |
 | --- | --- |
-| Node.js | 24.x (the project targets Node 22+; 24 is what TNTcloud provides) |
+| Node.js | 24.x (the project targets Node 22+; 24 is what TNTcloud provides). `deploy/cpanel/build.sh` refuses anything older than 22 with an explicit message |
 | Package manager | `npm` (the repository ships `package-lock.json` for root and backend) |
-| PostgreSQL | **13 or newer**, reachable over TCP from the application (see §7 for the evidence; 16 is the version the project is developed against) |
+| PostgreSQL | **16 or 18** are the tested targets (CI runs the full backend suite on both); 13+ still works (see §7 for the evidence). TNTcloud reports **18.7**, which the operator confirms with `SHOW server_version` (§8 step 3) |
 | Web server | LiteSpeed with Passenger (cPanel "Setup Node.js App") |
 | PHP/other | not used |
 | OS binaries | none: the API reads `src/core/*.js` from disk and stores game packages in PostgreSQL (`bytea`), so there is no upload directory to make writable |
@@ -127,6 +127,18 @@ virtualenv instead of the repository. The three failures seen on the host:
   dropped for every command, and `NODE_ENV` is pinned to `development` while building;
 - every command names its project explicitly: `--prefix <dir> --location=project`.
 
+Before any of that, the script reads the version the resolved binary reports and refuses
+**Node.js older than 22** with the version it found:
+
+```
+build failed: Node.js v20.11.1 is too old: the build needs Node.js 22 or newer
+(Node.js 24 on the cPanel host). Activate a newer Node.js version in cPanel's
+Node.js Selector, or point CMEC_NODE_BIN at one.
+```
+
+That is the failure a stale nodevenv produces; without the guard it surfaces much later
+as an unrelated `tsc`/`terser` error. Nothing is installed or built before the guard runs.
+
 ### Steps
 
 1. `npm ci --include=dev` at the root — installs `terser`, the only frontend build
@@ -181,14 +193,14 @@ repository. Set them in cPanel's environment for the application.
 | Variable | Required | Value for this deployment |
 | --- | --- | --- |
 | `NODE_ENV` | yes | `production` (the startup file defaults it to this; Secure cookies and the key guard depend on it) |
-| `DATABASE_URL` | yes | `postgres://USER:PASSWORD@127.0.0.1:5432/DBNAME` — the dedicated Exam Center database |
-| `APP_ORIGIN` | yes | `https://exam.xdars.ir` (exact origin: scheme + host, no path, no trailing slash) |
+| `DATABASE_URL` | yes | `postgres://USER:PASSWORD@127.0.0.1:5432/DBNAME` — the dedicated Exam Center database `xdars_exam`, owned by the least-privilege role `xdars_exam_app` (§7.2). Only a `postgres://` or `postgresql://` string is accepted; anything else stops the boot |
+| `APP_ORIGIN` | yes | `https://exam.xdars.ir` (exact origin: scheme + host, no path, no trailing slash, **no `:443`** — a browser never sends the default port, so such an entry could never match) |
 | `CMEC_STATIC_ROOT` | yes | `/home/<CPANEL_USER>/xdars/public` (the startup file sets it when unset) |
 | `CMEC_REPO_ROOT` | yes | `/home/<CPANEL_USER>/xdars` (the startup file sets it when unset) |
 | `NATIONAL_CODE_HMAC_KEY` | yes | at least 32 characters, `openssl rand -base64 48`. Boot fails without it. Never rotate after students register unless you plan the re-keying in `docs/STUDENT-IDENTITY.md` |
 | `NATIONAL_CODE_ENC_KEY` | yes | at least 32 characters, `openssl rand -base64 48`, different from the HMAC key. Boot fails without it |
-| `TRUST_PROXY` | yes | `1` — LiteSpeed is in front of the application; without it rate limiting keys every request to the proxy IP and HSTS is not sent |
-| `PORT` | no | leave empty. Passenger supplies the socket in `PORT`; the API listens on it |
+| `TRUST_PROXY` | yes | `1` — LiteSpeed is in front of the application; without it rate limiting keys every request to the proxy IP and HSTS is not sent. A production boot without it logs `[security] TRUST_PROXY is not 1` |
+| `PORT` | no | leave empty. Passenger supplies the socket in `PORT`; the API listens on it. A value that is neither a port 1–65535 nor an absolute socket path (starting with `/`) stops the boot |
 | `CMEC_API_ORIGIN` | no | leave **empty** (single origin) |
 | `CMEC_API_BASE` | no | leave **empty** (single origin) |
 | `COOKIE_SAMESITE` | no | leave unset (`lax`) |
@@ -203,16 +215,24 @@ stops the process with an explanatory message instead of serving with a weakened
 
 ## 7. PostgreSQL: database and least-privilege user
 
-### 7.1 Minimum version: 13
+### 7.1 Supported versions: 16 and 18 tested, 13 is the floor
 
 The schema and the runtime queries were measured against real servers, not assumed:
 
-| Version | Migrations (14) | Full backend suite (203 tests) | Least-privilege owner (non-superuser) |
+| Version | Migrations (14) | Full backend suite | Least-privilege owner (non-superuser) |
 | --- | --- | --- | --- |
 | 12 | applied (as superuser) | — | **fails**: `permission denied to create extension "pgcrypto"` |
 | 13 | applied | 203/203 | **passes** |
 | 14 | applied | — | — |
-| 16 | applied | 203/203 | — |
+| 16 | applied | 211/211 | — |
+| 18 | applied | 211/211 (18.7) | — |
+
+**16 and 18 are the tested targets.** CI runs the whole backend suite — including
+`migrations.postgres.test.ts`, which builds a schema from an empty database, re-runs the
+chain to prove idempotency and drops the database again — twice, once per major
+(`Backend tests (PostgreSQL 16, Node.js 24)` and `… 18 …`). The TNTcloud host reports
+**18.7**; that is the operator's report from `SHOW server_version` (§8 step 3), not
+something this repository can confirm from here.
 
 The only version-sensitive dependency is the extension setup in migrations
 `1700000000000` (`pgcrypto`) and `1700000000400` (`pg_trgm`). Both extensions became
@@ -223,27 +243,27 @@ superuser creates the extensions first, so **12 is not a supported minimum for t
 runbook**. No other statement needs a newer server: there are no generated columns,
 `NULLS NOT DISTINCT` indexes, `MERGE` or other 14/15+ syntax.
 
-16 is what the project's Docker development environment and CI use, so 16 is the
-best-tested target; anything from 13 up is supported. **The host's actual version is a
-prerequisite to check, not something this repository can confirm** (§8 step 3).
+No statement in the migrations needs a server newer than 13. **The host's actual version
+is still a prerequisite to check, not something this repository can confirm** (§8 step 3):
+if `SHOW server_version` answers below 13, the deployment is not supported.
 
 ### 7.2 Database and least-privilege user
 
 ```sql
 -- as the PostgreSQL superuser (cPanel → PostgreSQL Databases, or psql)
 CREATE DATABASE xdars_exam ENCODING 'UTF8' TEMPLATE template0;
-CREATE ROLE xdars_app LOGIN PASSWORD '<STRONG_PASSWORD>';
+CREATE ROLE xdars_exam_app LOGIN PASSWORD '<STRONG_PASSWORD>';
 
 \connect xdars_exam
 -- The initial migration creates pgcrypto; on a managed PostgreSQL it is already
 -- available. The owner needs schema rights for the migrations.
-GRANT CONNECT ON DATABASE xdars_exam TO xdars_app;
-GRANT USAGE, CREATE ON SCHEMA public TO xdars_app;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO xdars_app;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO xdars_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO xdars_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO xdars_app;
-ALTER DATABASE xdars_exam OWNER TO xdars_app;   -- simplest and sufficient for a dedicated DB
+GRANT CONNECT ON DATABASE xdars_exam TO xdars_exam_app;
+GRANT USAGE, CREATE ON SCHEMA public TO xdars_exam_app;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO xdars_exam_app;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO xdars_exam_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO xdars_exam_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO xdars_exam_app;
+ALTER DATABASE xdars_exam OWNER TO xdars_exam_app;   -- simplest and sufficient for a dedicated DB
 ```
 
 The application is the only client of this database. Do not point it at the Blitz
@@ -274,13 +294,13 @@ API. Migrations are one explicit operation per release, from `docs/MIGRATION.md`
 2. **Backup.** `pg_dump -Fc "$DATABASE_URL" > pre-release-$(date +%F).dump` and verify it
    with `pg_restore --list pre-release-*.dump`.
 3. **Check the PostgreSQL version.** `psql "$DATABASE_URL" -c 'SHOW server_version;'` —
-   13 or newer (§7 explains why 13 and not 12).
+   16 or 18 (13 is the floor; §7 explains why).
 4. **Pre-flight SQL.** `docs/MIGRATION.md` §1.3 stage **A** (before 1200), stage **B**
    (only between 1200 and 1300) and stage **C** (after 1300). On a brand-new empty
    database there is no `migrations` table yet, so stage A5 does not apply.
 5. **Run the official runner once:**
    ```sh
-   export DATABASE_URL='postgres://xdars_app:PASSWORD@127.0.0.1:5432/xdars_exam'
+   export DATABASE_URL='postgres://xdars_exam_app:PASSWORD@127.0.0.1:5432/xdars_exam'
    deploy/cpanel/migrate.sh --yes
    ```
    It refuses to run without `--yes`, refuses an unset `DATABASE_URL`, and prints
@@ -378,10 +398,12 @@ unaffected. Keep the secret out of Git, the document root, logs and screenshots.
 | --- | --- |
 | `/api/v1/health` | liveness — the API process answers |
 | `/api/v1/health/ready` | readiness — `200` only while PostgreSQL answers `SELECT 1` |
-| `/api/v1/health/db` | detail — database status and the number of applied migrations |
+| `/api/v1/health/db` | detail — database status and the number of applied migrations; **`503`** with `{"status":"error","database":"unavailable"}` while PostgreSQL is unreachable, `200` only when it answers |
 | `/health` | unversioned liveness |
 
-Point an uptime monitor at `/api/v1/health/ready`. Crash handling is cPanel's: the
+Both probes are honest: `/ready` and `/db` answer `503` while `SELECT 1` fails, so a
+monitor cannot read a dead database as healthy. Point an uptime monitor at
+`/api/v1/health/ready` and alert on a non-`200`. Crash handling is cPanel's: the
 application mode is Production and Passenger restarts the process; a crash loop is visible
 in `~/logs` and in the application's stderr log. Set `NODE_ENV=production` so an
 unexpected exit is a startup configuration error (missing key, bad `APP_ORIGIN`) rather
@@ -456,9 +478,11 @@ password are set in cPanel's environment only.
 
 The following were **not** executed in this environment and are not claimed as working:
 
-1. **The host's PostgreSQL version.** 13 and 16 were verified here (§7.1); the version
-   TNTcloud installs is unknown until `psql "$DATABASE_URL" -c 'SHOW server_version;'`
-   answers on the host. Below 13 the deployment is not supported.
+1. **The host's PostgreSQL version.** 16 and 18 were verified with the full suite here
+   (§7.1), and CI repeats it for both majors; the host is reported as 18.7, but that is
+   confirmed only by
+   `psql "$DATABASE_URL" -c 'SHOW server_version;'` on the host. Below 13 the deployment
+   is not supported.
 2. **The first bootstrap on the host.** The bootstrap flow was exercised end to end in a
    production-mode run (§9), but never against the TNTcloud database. Treat §9 as the
    checklist: `403` without the secret, one `200`, `409` on the second call, then a forced
@@ -496,7 +520,7 @@ The following were **not** executed in this environment and are not claimed as w
 | Page loads, every API call 403 | a reverse proxy added an `Origin` that is not `APP_ORIGIN` | fix `APP_ORIGIN`; never disable the guard |
 | Sign-in succeeds but the next request is 401 | cookies not `Secure`, or `NODE_ENV` is not `production` | set `NODE_ENV=production` |
 | All clients rate-limited at once | `TRUST_PROXY` unset | set `TRUST_PROXY=1` |
-| `/api/v1/health/ready` returns 503 | PostgreSQL unreachable | check `DATABASE_URL`, the database service, and `pg_hba.conf` |
+| `/api/v1/health/ready` or `/api/v1/health/db` returns 503 | PostgreSQL unreachable (both probes report `503` while `SELECT 1` fails) | check `DATABASE_URL`, the database service, and `pg_hba.conf` |
 | Migration: `permission denied to create extension "pgcrypto"` | PostgreSQL 12, or a restricted owner | use PostgreSQL 13+, or have a superuser create `pgcrypto` and `pg_trgm` once (§7.2) |
 | Bootstrap answers `409` | an administrator already exists | sign in; there is exactly one platform admin by design (§9.5) |
 
@@ -510,7 +534,7 @@ In order, on the host:
 3. cPanel Node.js application created with Node 24, startup file `deploy/cpanel/server.js` (§5).
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
-5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 13 or newer (§7.1).
+5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
 6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — fourteen migrations (§8).
 7. Application started; `/api/v1/health/ready` is `200` and `/health/db` reports 14 migrations (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
