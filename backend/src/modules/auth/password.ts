@@ -33,6 +33,13 @@ export function verifySecret(secret: string, stored: string | null | undefined):
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
+/**
+ * A real scrypt hash of a random secret. Sign-in paths verify against it when
+ * the account does not exist, so an unknown email costs the same work as a
+ * wrong password and response timing cannot be used to enumerate accounts.
+ */
+export const DUMMY_PASSWORD_HASH = hashSecret(crypto.randomBytes(24).toString('base64url'));
+
 export function randomToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }

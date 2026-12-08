@@ -64,7 +64,72 @@ document and tells the user. No silent data loss.
 - Replace-restore writes a pre-restore snapshot and offers undo.
 - Quota errors are detected and reported without losing data.
 
-## 3. Required before production (backend)
+## 3. Server deployment (3.0.0) — enforced by the API
+
+The API deployment replaces every client-side boundary above with a server check. What is
+enforced today:
+
+### 3.1 Sessions and sign-in
+
+- Session tokens are random, stored only as SHA-256 hashes, and delivered in `HttpOnly`
+  cookies; the browser never holds a token in `localStorage`.
+- Refresh rotation with family revocation: a reused/revoked refresh token revokes the whole
+  family (theft detection).
+- CSRF: double-submit token (`X-CSRF-Token` vs the readable cookie) plus `SameSite` cookies,
+  and in production a request whose browser `Origin` is not in `APP_ORIGIN` is refused for
+  every `POST`/`PUT`/`PATCH`/`DELETE`.
+- Sign-in limits are counted in PostgreSQL (shared by every API instance): one window per
+  client address + identity, and a second per account alone, so credential stuffing from many
+  addresses cannot multiply the budget. `refresh` has its own window.
+- An unknown teacher email is verified against a dummy scrypt hash, so response timing does
+  not reveal whether an account exists.
+- Only a stored platform admin is a super admin; a role is never read from a client.
+
+### 3.2 Authorization
+
+- Every workspace route goes through `WorkspaceAccess` (membership or ownership).
+- Attempts, answers, grading and released results are checked against the caller's own
+  student id or workspace; a cross-tenant read answers `403`, never the data.
+- A shared student's global password can only be reset by the workspace that owns the
+  identity; any other teacher must let the student use `POST /auth/student/password`.
+
+### 3.3 Exam integrity
+
+- Publication freezes a snapshot; editing a bank question never changes a published exam.
+- Answer keys are stripped by `toStudentSnapshot`; results are visible only after release.
+- Server-authoritative expiry, single submission, and no answer edit after submit.
+- Manual scores are bounded by the question points and finalised before release.
+
+### 3.4 Input and output
+
+- `ValidationPipe` with `whitelist` + `forbidNonWhitelisted` on every DTO route; handlers
+  without a DTO validate field by field in their service.
+- Request bodies: 64 KB on `/api/v1/auth`, 8 MB JSON elsewhere, raw 26 MB only on the game
+  package upload route.
+- No `innerHTML` for user data in the frontend; question images are signature-checked.
+- SQL is parameterized (raw SQL uses `$1` placeholders; query-builder filters use a fixed
+  column allowlist).
+- Errors return `{ error: { code, message } }`; stack traces and database detail never reach
+  the client, and a malformed body is a `400`/`413`, not a `500`.
+
+### 3.5 Response headers
+
+- API: helmet (`default-src 'none'`, `frame-ancestors 'none'`, nosniff, no-referrer,
+  HSTS), `Cache-Control: no-store`.
+- Page: strict CSP (`script-src 'self'`, no eval, no inline script), `frame-ancestors 'self'`,
+  nosniff, no-referrer, Permissions-Policy, and HSTS only over HTTPS — see `deploy/nginx.conf`.
+- Uploaded game content is served from its own capability token with a `sandbox` CSP and
+  `connect-src 'none'`, inside an iframe without `allow-same-origin`.
+
+### 3.6 What still needs a real server
+
+- Copy protection: the production bundle is minified and `src/` is not served, but browser
+  code can always be read. Licensing is a design, not an active lock — see `docs/LICENSING.md`.
+- Dependency advisories in the NestJS family (moderate) require a NestJS major upgrade;
+  the affected `file-type` path is not used by this API (uploads are validated by
+  `src/core/html5-package.js`).
+
+## 4. Required before production (backend)
 
 Not implemented here; prepared as boundaries (`docs/API-CONTRACTS.md`).
 
@@ -86,7 +151,7 @@ Not implemented here; prepared as boundaries (`docs/API-CONTRACTS.md`).
 7. **Audit log** — who changed/read what and when, append-only.
 8. **Rate limiting** — per IP and per account on auth, attempt save and submission.
 
-## 4. Operational rules for this repository
+## 5. Operational rules for this repository
 
 - Never commit `.env`, credentials, tokens or production keys. There are none today; keep it
   that way.
@@ -95,7 +160,7 @@ Not implemented here; prepared as boundaries (`docs/API-CONTRACTS.md`).
 - Before shipping a change that touches grading, projections or backup, run
   `node --test tests/*.test.js` (includes the security suite).
 
-## 5. Reporting
+## 6. Reporting
 
 Security issues: open a private issue with the maintainers rather than a public report that
 includes student data.

@@ -1,0 +1,58 @@
+import { INestApplication } from '@nestjs/common';
+import express from 'express';
+
+/**
+ * Request body limits.
+ *
+ * The API only ever needs a small JSON document, except for two routes:
+ *  - an HTML5 game package upload, which carries the raw file (ZIP or HTML);
+ *  - a workspace restore, which carries a full backup document.
+ *
+ * Accepting a 26 MB raw body on every route would let an unauthenticated client
+ * make the server buffer that much memory per request, so the raw parser is
+ * mounted only on the upload route and sign-in bodies are capped far lower than
+ * the general JSON limit.
+ */
+export const JSON_BODY_LIMIT = '8mb';
+export const AUTH_BODY_LIMIT = '64kb';
+export const RAW_UPLOAD_LIMIT = '26mb';
+
+/** POST /api/v1/workspaces/:workspaceId/game-packages — the only raw-body route. */
+const GAME_PACKAGE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/game-packages\/?$/;
+
+export function isGamePackageUpload(path: string | undefined): boolean {
+  return GAME_PACKAGE_UPLOAD.test(String(path || '').split('?')[0]);
+}
+
+/**
+ * Installs the body parsers in the order the API expects. Shared by the real
+ * server and the integration test server so both exercise the same limits.
+ */
+export function installBodyParsers(app: INestApplication): void {
+  const rawUpload = express.raw({
+    type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
+    limit: RAW_UPLOAD_LIMIT
+  });
+  app.use((req: any, res: any, next: any) => {
+    if (isGamePackageUpload(req.path)) return rawUpload(req, res, next);
+    return next();
+  });
+  // Credentials are tiny; a large sign-in body is only a memory/DoS vector.
+  app.use('/api/v1/auth', express.json({ limit: AUTH_BODY_LIMIT }));
+  app.use(express.json({ limit: JSON_BODY_LIMIT }));
+  app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT }));
+  // A body the parser rejected is the client's error, and its raw parser text
+  // must not reach the client. Handling it here keeps the response in the API's
+  // own error shape before the Nest router is involved.
+  app.use((err: any, _req: any, res: any, next: any) => {
+    if (err?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: { code: 'REQUEST_FAILED', message: 'بدنه درخواست معتبر نیست.' } });
+      return;
+    }
+    if (err?.type === 'entity.too.large' || err?.status === 413 || err?.statusCode === 413) {
+      res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'حجم درخواست بیش از حد مجاز است.' } });
+      return;
+    }
+    next(err);
+  });
+}

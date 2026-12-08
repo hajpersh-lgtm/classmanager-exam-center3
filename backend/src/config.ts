@@ -23,9 +23,21 @@ export const config = {
   get isProd(): boolean { return process.env.NODE_ENV === 'production'; },
   port: Number(process.env.PORT || 4000),
   get databaseUrl(): string { return resolveDatabaseUrl(); },
-  appOrigin: process.env.APP_ORIGIN || 'http://localhost:3000',
+  // Read at access time, like every other deployment value, so a boot check
+  // sees the value the process actually runs with.
+  get appOrigin(): string { return process.env.APP_ORIGIN || 'http://localhost:3000'; },
   accessTokenMinutes: Number(process.env.ACCESS_TOKEN_MINUTES || 30),
   refreshTokenDays: Number(process.env.REFRESH_TOKEN_DAYS || 30),
+  /**
+   * Session cookie policy. The shipped deployment serves the page and the API
+   * from one origin, where `lax` is right. An installation that splits them
+   * across two subdomains sets COOKIE_SAMESITE=none (which forces Secure), so
+   * the browser still sends the session on a cross-site request.
+   */
+  get cookieSameSite(): 'lax' | 'strict' | 'none' {
+    const value = String(process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
+    return value === 'none' || value === 'strict' ? value : 'lax';
+  },
   trustProxy: process.env.TRUST_PROXY === '1',
   get superAdminBootstrapSecret(): string { return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || ''; },
   get nationalCodeHmacKey(): string { return process.env.NATIONAL_CODE_HMAC_KEY || ''; },
@@ -37,6 +49,28 @@ export const config = {
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes()
 };
 export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
+
+/**
+ * The browser origins the API accepts credentials from. In production the list
+ * must be explicit HTTPS origins: the fallback (`http://localhost:3000`) is a
+ * development default, and a wildcard combined with credentials would let any
+ * site read a signed-in user's data.
+ */
+export function productionOriginProblem(appOrigin: string): string | null {
+  const origins = String(appOrigin || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (!origins.length) return 'APP_ORIGIN must list the application origin in production.';
+  for (const origin of origins) {
+    if (origin.includes('*')) return 'APP_ORIGIN must not contain a wildcard in production.';
+    if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(origin)) {
+      return `APP_ORIGIN entry "${origin}" must be an https origin with no path or trailing slash.`;
+    }
+  }
+  return null;
+}
+
 export function assertConfig() {
   if (!config.databaseUrl) throw new Error('DATABASE_URL is not configured. See backend/.env.example.');
   if (!config.isProd) return;
@@ -48,5 +82,14 @@ export function assertConfig() {
     if (value.trim().length < MIN_NATIONAL_CODE_KEY_LENGTH) {
       throw new Error(`${name} must be set to at least ${MIN_NATIONAL_CODE_KEY_LENGTH} characters in production. See docs/ENVIRONMENT-VARIABLES.md.`);
     }
+  }
+  const originProblem = productionOriginProblem(config.appOrigin);
+  if (originProblem) throw new Error(`${originProblem} See docs/ENVIRONMENT-VARIABLES.md.`);
+  // The legacy username sign-in is a migration switch, never a production
+  // default. It keeps working when an operator opts in explicitly, but the
+  // decision is recorded loudly so it cannot be forgotten.
+  if (config.studentLegacyLogin) {
+    // eslint-disable-next-line no-console
+    console.warn('[security] STUDENT_LEGACY_LOGIN=1: the legacy student sign-in is enabled. Turn it off once every account has a national code.');
   }
 }

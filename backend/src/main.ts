@@ -2,10 +2,10 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
-import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
-import { corsOptions } from './common/cors';
+import { installBodyParsers } from './common/body-parsers';
+import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
 import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
 import { aiPayloadGuard } from './modules/ai/ai-payload';
@@ -15,15 +15,34 @@ async function bootstrap() {
   assertConfig();
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   app.use('/api/v1/ai', aiPayloadGuard);
-  app.use(express.raw({
-    type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
-    limit: '26mb'
-  }));
-  app.use(express.json({ limit: '8mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+  // Raw uploads and the smaller auth-body cap live in one shared module, so the
+  // test server enforces exactly the same limits as this one.
+  installBodyParsers(app);
 
   app.setGlobalPrefix('api/v1');
-  app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(
+    helmet({
+      // The API answers JSON only; the page-level CSP is set by nginx (and by
+      // the dev server). A response can never be framed or used as a document.
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          'default-src': ["'none'"],
+          'frame-ancestors': ["'none'"],
+          'base-uri': ["'none'"],
+          'form-action': ["'none'"]
+        }
+      },
+      // The sandboxed game iframe has an opaque origin, so game assets must stay
+      // readable cross-origin; no session data is ever served as an asset.
+      crossOriginResourcePolicy: { policy: 'cross-origin' }
+    })
+  );
+  // Authenticated JSON must never sit in a shared cache.
+  app.use('/api/v1', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use(cookieParser());
   // Reject bodies that carry fields the DTO does not declare. Handlers that take
   // `body: any` have no DTO, so the pipe leaves them untouched.
@@ -33,6 +52,9 @@ async function bootstrap() {
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
   app.enableCors(corsOptions());
+  // In production a browser write must come from the application origin. The
+  // local preview and tooling stay free to call the API from other ports.
+  if (config.isProd) app.use(originGuard());
 
   const server = app.getHttpAdapter().getInstance();
   server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));

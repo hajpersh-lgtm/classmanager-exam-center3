@@ -37,6 +37,25 @@ function safePath(urlPath) {
   return target;
 }
 
+/**
+ * The same page-level policy the production nginx config sends, minus
+ * `frame-ancestors`: the sandbox preview embeds this page in a cross-origin
+ * iframe, so framing is left to the preview proxy here.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src 'self'",
+  "media-src 'self' data: blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
 const apiTarget = process.env.CMEC_API_TARGET ? new URL(process.env.CMEC_API_TARGET) : null;
 
 /**
@@ -86,7 +105,8 @@ const server = http.createServer((req, res) => {
       'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-store, no-cache, must-revalidate',
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer'
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': CONTENT_SECURITY_POLICY
     });
     res.end(body);
   } catch (err) {

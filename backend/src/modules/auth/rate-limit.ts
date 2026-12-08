@@ -84,5 +84,27 @@ export function createAuthLimiter(dataSource: DataSource): DbRateLimiter {
   return new DbRateLimiter(dataSource, AUTH_ATTEMPT_LIMIT, AUTH_WINDOW_MS);
 }
 
+/**
+ * Refresh is called by every open tab, so its window is generous. It exists to
+ * stop an unauthenticated client from using the token endpoint as a database
+ * hammer, not to limit a real user.
+ */
+export const REFRESH_ATTEMPT_LIMIT = 60;
+
+export function createRefreshLimiter(dataSource: DataSource): DbRateLimiter {
+  return new DbRateLimiter(dataSource, REFRESH_ATTEMPT_LIMIT, AUTH_WINDOW_MS);
+}
+
+/**
+ * Per-identity sign-in budget, independent of the client address. The IP+account
+ * window above stops one host; this one stops a distributed attempt against a
+ * single account, which is the shape of credential stuffing.
+ */
+export const ACCOUNT_ATTEMPT_LIMIT = 30;
+
+export function createAccountLimiter(dataSource: DataSource): DbRateLimiter {
+  return new DbRateLimiter(dataSource, ACCOUNT_ATTEMPT_LIMIT, AUTH_WINDOW_MS);
+}
+
 /** Per-teacher AI request burst guard, in addition to the daily quota. */
 export const aiLimiter = new RateLimiter(30, 60 * 1000);

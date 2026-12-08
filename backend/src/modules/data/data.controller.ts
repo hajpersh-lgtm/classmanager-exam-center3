@@ -196,10 +196,26 @@ export class DataController {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
     }
 
-    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0 };
+    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0, rejected: 0 };
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
+      // A backup is untrusted input. Rows may only reference an exam/attempt
+      // that already belongs to this workspace or that arrives in this same
+      // file; otherwise a crafted file could publish a result against another
+      // workspace's attempt and show it to that student.
+      const idSet = (list: any[]) =>
+        new Set(list.map((row) => String(row?.id || '')).filter((id) => !!id));
+      const payloadExamIds = idSet(rows(payload.exams));
+      const payloadAttemptIds = idSet(rows(payload.attempts));
+      const existingExamIds = new Set(
+        (await tx.find(Exam, { where: { workspaceId }, select: ['id'] })).map((row) => row.id)
+      );
+      const existingAttemptIds = new Set(
+        (await tx.find(ExamAttempt, { where: { workspaceId }, select: ['id'] })).map((row) => row.id)
+      );
+      const examAllowed = (id: unknown) => existingExamIds.has(String(id)) || payloadExamIds.has(String(id));
+      const attemptAllowed = (id: unknown) => existingAttemptIds.has(String(id)) || payloadAttemptIds.has(String(id));
 
       for (const row of rows(payload.classes)) {
         const result = await tx
@@ -291,6 +307,10 @@ export class DataController {
         summary.assignments += result.identifiers.length;
       }
       for (const row of rows(payload.attempts)) {
+        if (!examAllowed(row?.examId)) {
+          summary.rejected += 1;
+          continue;
+        }
         const result = await tx
           .createQueryBuilder()
           .insert()
@@ -301,6 +321,10 @@ export class DataController {
         summary.attempts += result.identifiers.length;
       }
       for (const row of rows(payload.grading)) {
+        if (!attemptAllowed(row?.attemptId)) {
+          summary.rejected += 1;
+          continue;
+        }
         const result = await tx
           .createQueryBuilder()
           .insert()
@@ -311,6 +335,16 @@ export class DataController {
         summary.grading += result.identifiers.length;
       }
       for (const row of rows(payload.results)) {
+        if (!attemptAllowed(row?.attemptId)) {
+          summary.rejected += 1;
+          continue;
+        }
+        // A published result must belong to the same student as its attempt.
+        const attempt = await tx.findOne(ExamAttempt, { where: { id: String(row?.attemptId) } });
+        if (attempt && row?.studentId && String(row.studentId) !== String(attempt.studentId)) {
+          summary.rejected += 1;
+          continue;
+        }
         const result = await tx
           .createQueryBuilder()
           .insert()

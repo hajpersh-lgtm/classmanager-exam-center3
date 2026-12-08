@@ -65,14 +65,47 @@ test('config: production refuses a key shorter than the required length', () => 
   );
 });
 
-test('config: a production instance with both keys and a database passes', () => {
+test('config: a production instance with both keys, an origin and a database passes', () => {
   withEnv(
-    { NODE_ENV: 'production', DATABASE_URL, NATIONAL_CODE_HMAC_KEY: HMAC_KEY, NATIONAL_CODE_ENC_KEY: ENC_KEY },
+    {
+      NODE_ENV: 'production',
+      DATABASE_URL,
+      NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
+      NATIONAL_CODE_ENC_KEY: ENC_KEY,
+      APP_ORIGIN: 'https://exam.xdars.ir'
+    },
     () => {
       assert.equal(config.isProd, true);
       assert.doesNotThrow(() => assertConfig());
     }
   );
+});
+
+test('config: production refuses a missing, wildcard or non-https APP_ORIGIN', () => {
+  const base = {
+    NODE_ENV: 'production',
+    DATABASE_URL,
+    NATIONAL_CODE_HMAC_KEY: HMAC_KEY,
+    NATIONAL_CODE_ENC_KEY: ENC_KEY
+  };
+  withEnv({ ...base, APP_ORIGIN: undefined }, () => {
+    assert.throws(() => assertConfig(), /APP_ORIGIN/);
+  });
+  withEnv({ ...base, APP_ORIGIN: '*' }, () => {
+    assert.throws(() => assertConfig(), /wildcard/);
+  });
+  withEnv({ ...base, APP_ORIGIN: 'https://*.example.com' }, () => {
+    assert.throws(() => assertConfig(), /wildcard/);
+  });
+  withEnv({ ...base, APP_ORIGIN: 'http://exam.xdars.ir' }, () => {
+    assert.throws(() => assertConfig(), /https/);
+  });
+  withEnv({ ...base, APP_ORIGIN: 'https://exam.xdars.ir/' }, () => {
+    assert.throws(() => assertConfig(), /https/);
+  });
+  withEnv({ ...base, APP_ORIGIN: 'https://exam.xdars.ir, https://api.exam.xdars.ir' }, () => {
+    assert.doesNotThrow(() => assertConfig());
+  });
 });
 
 test('config: outside production the keys stay optional but sign-in still refuses to run unkeyed', () => {

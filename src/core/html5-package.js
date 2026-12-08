@@ -307,6 +307,14 @@
     return scripts;
   }
 
+  /**
+   * Static syntax check. Returns true (valid), false (syntax error) or null
+   * (cannot be checked here). A page Content-Security-Policy without
+   * 'unsafe-eval' blocks `new Function`, and that is not a syntax error in the
+   * game: the check is simply unverifiable in this browser. The API runs the
+   * same module in Node, where the parse always happens, so the server verdict
+   * remains authoritative.
+   */
   function parseScript(code) {
     const source = String(code || '');
     if (!source.trim() || source.length > LIMITS.maxJsCheckBytes) return true;
@@ -316,6 +324,7 @@
       new Function(source);
       return true;
     } catch (err) {
+      if (err && err.name === 'EvalError') return null;
       return false;
     }
   }
@@ -332,8 +341,13 @@
           unverifiable += 1;
           return;
         }
+        const parsedOk = parseScript(text);
+        if (parsedOk === null) {
+          unverifiable += 1;
+          return;
+        }
         parsed += 1;
-        if (!parseScript(text)) failed.push(file.path);
+        if (parsedOk === false) failed.push(file.path);
       }
       if (ext === 'html' || ext === 'htm') {
         inlineScripts(text).forEach((script) => {
@@ -341,8 +355,13 @@
             unverifiable += 1;
             return;
           }
+          const parsedOk = parseScript(script.code);
+          if (parsedOk === null) {
+            unverifiable += 1;
+            return;
+          }
           parsed += 1;
-          if (!parseScript(script.code)) failed.push(file.path);
+          if (parsedOk === false) failed.push(file.path);
         });
       }
     });
