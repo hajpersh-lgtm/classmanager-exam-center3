@@ -16,7 +16,8 @@
  * The agent is installed OUTSIDE the FTP chroot, in its own directory:
  *
  *   /home/xdars/xdars-deploy-agent/apply-release.mjs   the program
- *   /home/xdars/xdars-deploy-agent/state.json          deployed commit (authoritative)
+ *   /home/xdars/xdars-deploy-agent/state-signing.key   Ed25519 key that signs the state (mode 600)
+ *   /home/xdars/xdars-deploy-agent/state.json          signed deployment state (authoritative)
  *   /home/xdars/xdars-deploy-agent/reports/            one report per run
  *   /home/xdars/xdars-deploy-agent/work/               extraction and backup scratch
  *   /home/xdars/xdars-deploy-agent/lock                present only while a run is active
@@ -32,7 +33,12 @@
  *   <staging>/incoming/<commit>/release.tar.gz   uploaded by the workflow
  *   <staging>/incoming/<commit>/manifest.json    uploaded LAST, by the workflow
  *   <staging>/incoming/<commit>/report.json      written here, read back over FTP
- *   <staging>/deployed.json                      read-only mirror of state.json for the workflow
+ *   <staging>/deployed.json                      signed copy of state.json for the workflow
+ *
+ * The FTP account can write everything under the staging root, `deployed.json`
+ * included, so that file is never authoritative: the workflow only accepts a
+ * baseline from it when its Ed25519 signature verifies with a public key it
+ * already trusts. The private key lives in the agent root, outside the chroot.
  *
  * A release is applied only when its manifest is well formed, its commit is a
  * full 40-character SHA that matches its directory name, the archive checksum
@@ -45,6 +51,8 @@
  *   - it never touches .env (a release containing one is refused),
  *   - it never deletes anything it did not itself deploy (it removes only paths
  *     recorded in the previous release manifest),
+ *   - it never writes the signing key, or any private key material, into the
+ *     staging root: only the public keyId and the signature are mirrored there,
  *   - it never follows a symbolic link: every path component from the
  *     application root down is checked before a backup, a write, a rename or a
  *     delete, and a link anywhere on the way stops the operation,
@@ -103,6 +111,21 @@ const PUBLISHED_RESULTS = new Set(['applied', 'noop']);
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DIGEST_RE = /^[0-9a-f]{64}$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@+/-]+$/;
+
+/**
+ * Signed deployment state: format, key file and the results it may record.
+ * Format 2 is the signed envelope; the old plain `{ format: 1, deployedSha }`
+ * mirror is a different document and is refused.
+ */
+export const STATE_FORMAT = 2;
+export const STATE_ALGORITHM = 'ed25519';
+export const STATE_FILE = 'state.json';
+export const STATE_KEY_FILE = 'state-signing.key';
+
+const STATE_RESULTS = new Set([...TERMINAL_RESULTS, 'dry_run']);
+const STATE_ID_RE = /^[0-9a-f]{32}$/;
+const RUN_PAIR_RE = /^\d+\/\d+$/;
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -173,6 +196,166 @@ export function pathProblem(rel) {
   }
   if (!isAllowedReleasePath(rel)) return 'path is outside the release paths';
   return null;
+}
+
+/* ------------------------------------------------ signed deployment state */
+
+/*
+ * The workflow learns the deployed commit from <staging>/deployed.json, which
+ * lives inside the FTP chroot and can therefore be rewritten by the FTP
+ * account. A JSON-parse or SHA-format check proves nothing about who wrote it,
+ * so the agent signs the state with an Ed25519 key kept in the agent root and
+ * the workflow accepts a baseline only when that signature verifies with the
+ * public key it already trusts.
+ *
+ * The signed document is
+ *
+ *   { format, algorithm, keyId, payload, signature }
+ *
+ * where `signature` is the Ed25519 signature (base64) over the canonical JSON
+ * of `payload`, and `keyId` is the sha256 of the signing key's public half, so
+ * a state signed by any other key is refused even if it is well formed. The
+ * payload carries the monotonic `sequence`, a random `stateId`, the issuing
+ * `issuedAt`, the commit and the publish run that deployed it, and the previous
+ * deployed commit — enough to spot a replayed or ambiguous state.
+ */
+
+/** Deterministic JSON: keys sorted at every level, no whitespace. */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+}
+
+/** Stable id for a signing key: sha256 over its DER (SPKI) encoding. */
+export function keyIdOf(publicKey) {
+  return crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+}
+
+/** Signs one state payload into the document written to disk. */
+export function signDeployedState(payload, privateKey) {
+  const signature = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), privateKey);
+  return {
+    format: STATE_FORMAT,
+    algorithm: STATE_ALGORITHM,
+    keyId: keyIdOf(crypto.createPublicKey(privateKey)),
+    payload,
+    signature: signature.toString('base64'),
+  };
+}
+
+const isSha = (value) => typeof value === 'string' && SHA_RE.test(value);
+const isTime = (value) => typeof value === 'string' && !Number.isNaN(Date.parse(value));
+const isCount = (value) => Number.isInteger(value) && value >= 0;
+
+/**
+ * Schema and chain checks on a payload whose signature already verified. A
+ * valid signature over an incomplete or self-contradicting payload is still
+ * refused: a state that cannot be read the same way twice is not a baseline.
+ */
+export function statePayloadProblems(payload, now = Date.now()) {
+  const problems = [];
+  if (!isCount(payload.sequence) || payload.sequence < 1) problems.push('sequence is not a positive integer');
+  if (!isTime(payload.issuedAt)) problems.push('issuedAt is not a timestamp');
+  else if (Date.parse(payload.issuedAt) - now > FUTURE_SKEW_MS) problems.push('issuedAt is in the future');
+  if (typeof payload.stateId !== 'string' || !STATE_ID_RE.test(payload.stateId)) problems.push('stateId is not a 128-bit hex id');
+  if (typeof payload.lastResult !== 'string' || !STATE_RESULTS.has(payload.lastResult)) problems.push('lastResult is not a known result');
+  if (payload.lastCommit !== null && !isSha(payload.lastCommit)) problems.push('lastCommit is not a full 40-character SHA');
+  if (payload.lastWorkflowRun !== null && typeof payload.lastWorkflowRun !== 'string') problems.push('lastWorkflowRun is not a run pair');
+  if (payload.deployedSha === null) {
+    if (payload.deployedSequence !== 0) problems.push('deployedSequence must be 0 when no commit is deployed');
+    if (payload.deployedRun !== null) problems.push('deployedRun must be null when no commit is deployed');
+  } else if (!isSha(payload.deployedSha)) {
+    problems.push('deployedSha is not a full 40-character SHA');
+  } else {
+    if (!isCount(payload.deployedSequence) || payload.deployedSequence < 1) problems.push('deployedSequence is not a sequence number');
+    else if (isCount(payload.sequence) && payload.deployedSequence > payload.sequence) problems.push('deployedSequence is newer than sequence');
+    if (!isTime(payload.deployedAt)) problems.push('deployedAt is not a timestamp');
+    if (payload.deployedRun !== null && (typeof payload.deployedRun !== 'string' || !RUN_PAIR_RE.test(payload.deployedRun))) {
+      problems.push('deployedRun is not a <run id>/<attempt> pair');
+    }
+  }
+  if (payload.previousDeployedSha !== null && !isSha(payload.previousDeployedSha)) {
+    problems.push('previousDeployedSha is not a full 40-character SHA');
+  }
+  if (!isCount(payload.previousDeployedSequence)) {
+    problems.push('previousDeployedSequence is not a sequence number');
+  } else {
+    if (isCount(payload.deployedSequence) && payload.previousDeployedSequence > payload.deployedSequence) {
+      problems.push('previousDeployedSequence is newer than deployedSequence');
+    }
+    if ((payload.previousDeployedSequence === 0) !== (payload.previousDeployedSha === null)) {
+      problems.push('previousDeployedSha and previousDeployedSequence disagree');
+    }
+  }
+  return problems;
+}
+
+/**
+ * Verifies a signed state document with a trusted public key.
+ * Returns { ok, baseline, reason, payload } and never throws on bad input:
+ * `ok: false` means "not a baseline", which the workflow treats as High Risk.
+ */
+export function verifySignedState(document, publicKey, { now = Date.now() } = {}) {
+  const fail = (reason) => ({ ok: false, baseline: null, reason, payload: null });
+  if (!document || typeof document !== 'object' || Array.isArray(document)) return fail('the signed state is not an object');
+  if (document.format !== STATE_FORMAT) return fail(`unsupported state format ${JSON.stringify(document.format)}`);
+  if (document.algorithm !== STATE_ALGORITHM) return fail(`unsupported state algorithm ${JSON.stringify(document.algorithm)}`);
+  if (document.keyId !== keyIdOf(publicKey)) return fail('the state was signed by a different key');
+  if (typeof document.signature !== 'string' || document.signature === '') return fail('the signature is missing');
+  const payload = document.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('the payload is missing');
+  let verified = false;
+  try {
+    verified = crypto.verify(
+      null,
+      Buffer.from(canonicalJson(payload), 'utf8'),
+      publicKey,
+      Buffer.from(document.signature, 'base64'),
+    );
+  } catch {
+    verified = false;
+  }
+  if (!verified) return fail('the signature does not match the payload');
+  const problems = statePayloadProblems(payload, now);
+  if (problems.length > 0) return fail(`the signed state is inconsistent: ${problems.join('; ')}`);
+  if (payload.deployedSha === null) {
+    return { ok: true, baseline: null, reason: 'the signed state records no deployed commit yet', payload };
+  }
+  return { ok: true, baseline: payload.deployedSha, reason: null, payload };
+}
+
+/**
+ * Loads the agent's Ed25519 signing key. It must be a regular file outside the
+ * FTP chroot, readable only by its owner, so the FTP account can neither read
+ * the key nor write the state that is signed with it.
+ */
+export function loadStateKey(keyFile, stagingRoot) {
+  let real;
+  try {
+    real = fs.realpathSync(keyFile);
+  } catch {
+    throw new Error(`the state signing key ${keyFile} is missing; generate one as described in docs/FTPS-CRON-RELEASE.md`);
+  }
+  if (isInside(canonical(stagingRoot), real)) {
+    throw new Error(`the state signing key ${real} is inside the FTP staging root; keep it outside the FTP chroot`);
+  }
+  const stat = fs.statSync(real);
+  if (!stat.isFile()) throw new Error(`the state signing key ${real} is not a regular file`);
+  if ((stat.mode & 0o077) !== 0) {
+    throw new Error(`the state signing key ${real} is accessible by group or other (mode ${(stat.mode & 0o777).toString(8)}); chmod 600 it`);
+  }
+  let key;
+  try {
+    key = crypto.createPrivateKey(fs.readFileSync(real));
+  } catch (error) {
+    throw new Error(`the state signing key ${real} could not be read: ${error.message}`);
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`the state signing key ${real} is ${key.asymmetricKeyType}; an Ed25519 key is required`);
+  }
+  return { keyFile: real, key, publicKey: crypto.createPublicKey(key) };
 }
 
 /* --------------------------------------------------- agent / FTP separation */
@@ -703,6 +886,7 @@ function config() {
     agentRoot,
     incomingDir: path.join(stagingRoot, 'incoming'),
     deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
+    stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
     restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
     healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1',
     healthTimeoutMs: Number(process.env.CMEC_HEALTH_TIMEOUT_MS || 90000),
@@ -795,6 +979,27 @@ function pendingReleases(incomingDir) {
   return pending;
 }
 
+/**
+ * The agent's own previous state, re-verified with the derived public key. A
+ * state.json that does not verify (tampered, truncated, written by an older
+ * format) is not signed forward: the chain restarts and the workflow sees an
+ * unknown baseline instead of a trusted wrong one.
+ */
+function previousStatePayload(ctx) {
+  let document;
+  try {
+    document = readJson(path.join(ctx.agentRoot, STATE_FILE));
+  } catch {
+    return {};
+  }
+  const verified = verifySignedState(document, ctx.stateKey.publicKey);
+  if (!verified.ok) {
+    process.stderr.write(`release agent: the previous ${STATE_FILE} is not trusted (${verified.reason}); the state chain restarts\n`);
+    return {};
+  }
+  return verified.payload;
+}
+
 function writeReport(ctx, release, report) {
   const payload = {
     format: 1,
@@ -810,27 +1015,49 @@ function writeReport(ctx, release, report) {
   fs.mkdirSync(reportsDir, { recursive: true });
   writeJsonAtomic(path.join(reportsDir, `${payload.at.replace(/[:.]/g, '-')}-${release.name}.json`), payload);
 
-  let previousState = {};
-  try {
-    previousState = readJson(path.join(ctx.agentRoot, 'state.json'));
-  } catch {
-    previousState = {};
-  }
-  const published = PUBLISHED_RESULTS.has(payload.result);
+  const previous = previousStatePayload(ctx);
+  const sequence = Number.isInteger(previous.sequence) ? previous.sequence + 1 : 1;
   const state = {
-    deployedSha: published ? payload.commit : previousState.deployedSha ?? null,
-    deployedAt: published ? payload.at : previousState.deployedAt ?? null,
+    sequence,
+    stateId: crypto.randomBytes(16).toString('hex'),
+    issuedAt: payload.at,
+    agent: ctx.agentRoot,
+    deployedSha: previous.deployedSha ?? null,
+    deployedAt: previous.deployedAt ?? null,
+    deployedSequence: previous.deployedSequence ?? 0,
+    deployedRun: previous.deployedRun ?? null,
+    previousDeployedSha: previous.previousDeployedSha ?? null,
+    previousDeployedSequence: previous.previousDeployedSequence ?? 0,
     lastResult: payload.result,
-    lastCommit: payload.commit ?? null,
+    lastCommit: typeof payload.commit === 'string' ? payload.commit : null,
     lastRunId: ctx.runId,
-    lastWorkflowRun: payload.workflowRun ?? null,
+    lastWorkflowRun: typeof payload.workflowRun === 'string' ? payload.workflowRun : null,
   };
-  // Authoritative state lives outside the FTP chroot.
-  writeJsonAtomic(path.join(ctx.agentRoot, 'state.json'), state);
-  // Read-only mirror the workflow reads back over FTP to learn the baseline it
-  // should diff against. It is never read by the agent itself, so tampering with
-  // it cannot change what gets applied.
-  writeJsonAtomic(ctx.deployedMirrorPath, { format: 1, ...state, at: payload.at });
+  if (PUBLISHED_RESULTS.has(payload.result)) {
+    if (state.deployedSha === payload.commit) {
+      // The same commit published again (noop): the chain stays, the run that
+      // confirmed it is recorded so the workflow can match it.
+      state.deployedRun = state.lastWorkflowRun ?? state.deployedRun;
+    } else {
+      state.previousDeployedSha = state.deployedSha;
+      state.previousDeployedSequence = state.deployedSequence;
+      state.deployedSha = payload.commit;
+      state.deployedAt = payload.at;
+      state.deployedSequence = sequence;
+      state.deployedRun = state.lastWorkflowRun;
+    }
+  }
+  // The signed state is authoritative in the agent root (outside the FTP
+  // chroot) and is mirrored, signature and all, into the staging root so the
+  // workflow can verify it. Only the public keyId and the signature travel; the
+  // private key never leaves the agent root.
+  try {
+    const document = signDeployedState(state, ctx.stateKey.key);
+    writeJsonAtomic(path.join(ctx.agentRoot, STATE_FILE), document);
+    writeJsonAtomic(ctx.deployedMirrorPath, document);
+  } catch (error) {
+    process.stderr.write(`release agent: the signed deployment state could not be written: ${error.message}\n`);
+  }
   return payload;
 }
 
@@ -931,6 +1158,15 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (!fs.existsSync(path.join(ctx.appRoot, 'deploy', 'cpanel', 'server.js'))) {
     process.stderr.write(`release agent: ${ctx.appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)\n`);
+    return 2;
+  }
+
+  // Without the signing key the agent cannot publish a state the workflow is
+  // allowed to trust, so it refuses to run rather than publish an unsigned one.
+  try {
+    ctx.stateKey = loadStateKey(ctx.stateKeyFile, ctx.stagingRoot);
+  } catch (error) {
+    process.stderr.write(`release agent: ${error.message}\n`);
     return 2;
   }
   const lockPath = acquireLock(ctx.agentRoot, ctx.lockStaleMs);

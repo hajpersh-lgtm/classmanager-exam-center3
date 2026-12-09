@@ -76,11 +76,28 @@ function makeWorkspace() {
   fs.mkdirSync(staging, { recursive: true });
   fs.mkdirSync(agentRoot, { recursive: true });
   seedApp(appRoot);
-  return { base, appRoot, staging, agentRoot };
+  const key = makeSigningKey(agentRoot);
+  return { base, appRoot, staging, agentRoot, key };
 }
 
 /** The agent directory that belongs to a staging root made by makeWorkspace(). */
 const agentDirOf = (staging) => path.join(path.dirname(staging), 'agent');
+
+/** Where the agent's signing key lives for a workspace made by makeWorkspace(). */
+const keyFileOf = (staging) => path.join(agentDirOf(staging), 'state-signing.key');
+
+/**
+ * The agent's Ed25519 signing key, as the host has it: a mode-600 file in the
+ * agent root, outside the FTP chroot. The tests keep the public half so they can
+ * verify the state the agent publishes, exactly as the workflow does.
+ */
+function makeSigningKey(agentRoot) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const keyFile = path.join(agentRoot, 'state-signing.key');
+  fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  fs.chmodSync(keyFile, 0o600);
+  return { keyFile, privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
 
 const DEFAULT_FILES = {
   'public/index.html': 'released page\n',
@@ -216,6 +233,7 @@ function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
       CMEC_APP_ROOT: appRoot,
       CMEC_STAGING_ROOT: staging,
       CMEC_AGENT_ROOT: agentDirOf(staging),
+      CMEC_STATE_KEY_FILE: keyFileOf(staging),
       CMEC_HEALTH_BASE_URL: healthBase,
       CMEC_HEALTH_TIMEOUT_MS: '2000',
       CMEC_HEALTH_INTERVAL_MS: '100',
@@ -381,8 +399,10 @@ test('a valid release is applied, and host files outside the release survive', t
     assert.equal(exists(staging, `incoming/${COMMIT}/release.tar.gz`), false, 'the archive is removed after a successful apply');
 
     const state = JSON.parse(fs.readFileSync(path.join(agentDirOf(staging), 'state.json'), 'utf8'));
-    assert.equal(state.deployedSha, COMMIT);
-    assert.equal(state.lastResult, 'applied');
+    assert.equal(state.payload.deployedSha, COMMIT);
+    assert.equal(state.payload.lastResult, 'applied');
+    assert.equal(state.payload.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
+    assert.equal(state.payload.sequence, 1, 'the first state is sequence 1');
   } finally {
     await health.close();
   }
@@ -566,7 +586,7 @@ test('the agent refuses to run when its directory is inside the FTP staging root
 });
 
 test('agent state, reports and the lock live outside the FTP staging root', tarTest, async () => {
-  const { appRoot, staging } = makeWorkspace();
+  const { appRoot, staging, key } = makeWorkspace();
   const health = await startHealth({ appRoot });
   try {
     buildRelease({ staging });
@@ -576,10 +596,17 @@ test('agent state, reports and the lock live outside the FTP staging root', tarT
     assert.equal(exists(agentDir, 'reports'), true, 'run reports are kept outside the FTP chroot');
     assert.equal(exists(agentDir, 'lock'), false, 'the lock is released after the run');
     assert.equal(exists(staging, 'agent'), false, 'nothing of the agent is reachable over FTP');
+    assert.equal(exists(staging, 'state-signing.key'), false, 'the signing key is never inside the FTP root');
 
     const mirror = JSON.parse(readFile(staging, 'deployed.json'));
-    assert.equal(mirror.deployedSha, COMMIT, 'the workflow can still read the deployed baseline');
-    assert.equal(mirror.lastWorkflowRun, WORKFLOW_RUN_A);
+    assert.equal(mirror.payload.deployedSha, COMMIT, 'the workflow can still read the deployed baseline');
+    assert.equal(mirror.payload.lastWorkflowRun, WORKFLOW_RUN_A);
+    // The mirror is only a mirror: it is worth something because the agent
+    // signed it with the key that lives outside the chroot.
+    const { verifySignedState } = await loadAgent();
+    const verified = verifySignedState(mirror, key.publicKey);
+    assert.equal(verified.ok, true, verified.reason);
+    assert.equal(verified.baseline, COMMIT);
   } finally {
     await health.close();
   }
@@ -874,4 +901,306 @@ test('the packager records which migration files the release ships', tarTest, as
   assert.deepEqual(result.manifest.migrationFiles, ['backend/dist/database/migrations/1-init.js']);
   assert.equal(result.manifest.migrations, 1);
   assert.equal(result.manifest.workflowRun, '');
+});
+
+/* --------------------------------------- signed deployed baseline */
+
+/*
+ * `deployed.json` lives inside the FTP chroot, so whoever holds the FTP account
+ * can rewrite it. These cases pin the rule that makes that harmless: a baseline
+ * is used only when the agent's Ed25519 signature verifies with the trusted
+ * public key AND the state matches the newest successful publish run. Anything
+ * else — edited, forged, truncated, replayed or unsigned — must leave the
+ * migration gate closed.
+ */
+const VERIFY_TOOL = path.join(root, 'tools/verify-deployed-state.mjs');
+const loadVerify = () => import(pathToFileURL(VERIFY_TOOL).href);
+
+const newKeyPair = () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+};
+
+const PUBLISH_RUN_A = { databaseId: 1000, headSha: COMMIT, conclusion: 'success', status: 'completed', createdAt: '2026-01-01T00:00:00Z' };
+const PUBLISH_RUN_B = { databaseId: 2000, headSha: OTHER_COMMIT, conclusion: 'success', status: 'completed', createdAt: '2026-02-01T00:00:00Z' };
+
+/** A well-formed signed payload; `overrides` build the broken variants. */
+function statePayload(overrides = {}) {
+  return {
+    sequence: 1,
+    stateId: 'a'.repeat(32),
+    issuedAt: '2026-01-01T00:00:00.000Z',
+    agent: '/home/xdars/xdars-deploy-agent',
+    deployedSha: COMMIT,
+    deployedAt: '2026-01-01T00:00:00.000Z',
+    deployedSequence: 1,
+    deployedRun: WORKFLOW_RUN_A,
+    previousDeployedSha: null,
+    previousDeployedSequence: 0,
+    lastResult: 'applied',
+    lastCommit: COMMIT,
+    lastRunId: '1-1',
+    lastWorkflowRun: WORKFLOW_RUN_A,
+    ...overrides,
+  };
+}
+
+test('the agent publishes a signed state the workflow can authenticate', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    const { verifyBaseline } = await loadVerify();
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+
+    const verdict = verifyBaseline({ document: mirror, publicKeyPem: key.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+    assert.equal(verdict.problem, null, verdict.problem);
+    assert.equal(verdict.baseline, COMMIT);
+    assert.equal(verdict.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
+    assert.equal(verdict.sequence, 1);
+
+    // The same file without its signature proves nothing at all.
+    const stripped = { ...mirror };
+    delete stripped.signature;
+    const unsigned = verifyBaseline({ document: stripped, publicKeyPem: key.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+    assert.equal(unsigned.baseline, null);
+    assert.match(unsigned.problem, /not authentic/);
+  } finally {
+    await health.close();
+  }
+});
+
+test('an edited deployedSha is refused: the signature no longer matches', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = JSON.parse(JSON.stringify(signDeployedState(statePayload(), privateKey)));
+  document.payload.deployedSha = OTHER_COMMIT;
+
+  const verdict = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /not authentic/);
+  assert.match(verdict.problem, /signature does not match the payload/);
+});
+
+test('a state signed by a different key is refused even when it is well formed', async () => {
+  const trusted = newKeyPair();
+  const attacker = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), attacker.privateKey);
+
+  const verdict = verifyBaseline({ document, publicKeyPem: trusted.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /different key/);
+});
+
+test('a state whose signature was altered is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const signature = Buffer.from(document.signature, 'base64');
+  signature[0] ^= 0xff;
+
+  const verdict = verifyBaseline({ document: { ...document, signature: signature.toString('base64') }, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /signature does not match the payload/);
+});
+
+test('a correctly signed but incomplete state is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+
+  const noSequence = statePayload();
+  delete noSequence.sequence;
+  const missing = verifyBaseline({ document: signDeployedState(noSequence, privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(missing.baseline, null);
+  assert.match(missing.problem, /inconsistent/);
+  assert.match(missing.problem, /sequence is not a positive integer/);
+
+  const noPayload = signDeployedState(statePayload(), privateKey);
+  delete noPayload.payload;
+  const empty = verifyBaseline({ document: noPayload, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(empty.baseline, null);
+  assert.match(empty.problem, /payload is missing/);
+
+  const contradictory = verifyBaseline({
+    document: signDeployedState(statePayload({ previousDeployedSha: OTHER_COMMIT, previousDeployedSequence: 0 }), privateKey),
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+  });
+  assert.equal(contradictory.baseline, null);
+  assert.match(contradictory.problem, /previousDeployedSha and previousDeployedSequence disagree/);
+});
+
+test('a state dated in the future is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const issuedAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+  const verdict = verifyBaseline({ document: signDeployedState(statePayload({ issuedAt }), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /issuedAt is in the future/);
+});
+
+test('an old signed state replayed after a newer publish is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const runs = [PUBLISH_RUN_A, PUBLISH_RUN_B];
+
+  // The host really published COMMIT in run 1000 and OTHER_COMMIT in run 2000;
+  // the attacker puts the older signed file back.
+  const replayed = signDeployedState(statePayload(), privateKey);
+  const verdict = verifyBaseline({ document: replayed, publicKeyPem, runs, currentRunId: '3000' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /newest successful publish run deployed/);
+
+  // The right commit, but issued by an older run than the newest one.
+  const staleRun = signDeployedState(statePayload({ deployedSha: OTHER_COMMIT, lastCommit: OTHER_COMMIT }), privateKey);
+  const staleVerdict = verifyBaseline({ document: staleRun, publicKeyPem, runs, currentRunId: '3000' });
+  assert.equal(staleVerdict.baseline, null);
+  assert.match(staleVerdict.problem, /issued by publish run 1000, but the newest successful publish run is 2000/);
+
+  // A run in progress cannot vouch for the state it is about to produce.
+  const selfVouched = verifyBaseline({ document: replayed, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '1000' });
+  assert.equal(selfVouched.baseline, null);
+  assert.match(selfVouched.problem, /no earlier successful publish run/);
+
+  // No history at all is not a baseline either.
+  const noHistory = verifyBaseline({ document: replayed, publicKeyPem, runs: null, currentRunId: '3000' });
+  assert.equal(noHistory.baseline, null);
+  assert.match(noHistory.problem, /run history could not be read/);
+});
+
+test('a forged or legacy mirror cannot open the migration gate', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline, evaluateGate } = await loadVerify();
+
+  // The genuine state, no migration change: this is the only path that opens
+  // the gate without the operator's attestation.
+  const genuine = verifyBaseline({ document: signDeployedState(statePayload(), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(genuine.baseline, COMMIT);
+  assert.deepEqual(
+    evaluateGate({ baseline: genuine.baseline, problem: genuine.problem, migrationsChanged: false, migrationPreapproved: false }),
+    { allowed: true, highRisk: false, reason: `no migration file changed since the authenticated deployed commit ${COMMIT}` },
+  );
+
+  // The classic bypass: point the baseline at the commit being released, so the
+  // migration diff looks empty. The signature fails, so the gate stays shut.
+  const forged = JSON.parse(JSON.stringify(signDeployedState(statePayload(), privateKey)));
+  forged.payload.deployedSha = OTHER_COMMIT;
+  const forgedVerdict = verifyBaseline({ document: forged, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(forgedVerdict.baseline, null);
+  for (const migrationsChanged of [true, false]) {
+    const gate = evaluateGate({ baseline: forgedVerdict.baseline, problem: forgedVerdict.problem, migrationsChanged, migrationPreapproved: false });
+    assert.equal(gate.allowed, false, 'a forged baseline must never open the gate');
+    assert.equal(gate.highRisk, true);
+  }
+
+  // The pre-signature mirror shape (plain JSON, no signature) is refused too.
+  const legacy = { format: 1, deployedSha: COMMIT, lastResult: 'applied', lastWorkflowRun: WORKFLOW_RUN_A };
+  const legacyVerdict = verifyBaseline({ document: legacy, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(legacyVerdict.baseline, null);
+  assert.equal(evaluateGate({ baseline: legacyVerdict.baseline, problem: legacyVerdict.problem, migrationsChanged: false, migrationPreapproved: false }).allowed, false);
+
+  // A replayed old state cannot open it either.
+  const replayed = verifyBaseline({ document: signDeployedState(statePayload(), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A, PUBLISH_RUN_B], currentRunId: '3000' });
+  assert.equal(evaluateGate({ baseline: replayed.baseline, problem: replayed.problem, migrationsChanged: true, migrationPreapproved: false }).allowed, false);
+
+  // Only the operator's own attestation still lets a High Risk release through,
+  // and it never turns it into a low risk one.
+  const attested = evaluateGate({ baseline: forgedVerdict.baseline, problem: forgedVerdict.problem, migrationsChanged: true, migrationPreapproved: true });
+  assert.equal(attested.allowed, true);
+  assert.equal(attested.highRisk, true);
+});
+
+test('the signed state chains each publish to the one before it', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    buildRelease({ staging, commit: OTHER_COMMIT, builtAt: '2026-02-01T00:00:00.000Z' });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+    const { verifySignedState } = await loadAgent();
+    const verified = verifySignedState(mirror, key.publicKey);
+    assert.equal(verified.ok, true, verified.reason);
+    assert.equal(verified.baseline, OTHER_COMMIT);
+    assert.equal(mirror.payload.sequence, 2);
+    assert.equal(mirror.payload.deployedSequence, 2);
+    assert.equal(mirror.payload.previousDeployedSha, COMMIT, 'the previous deployment is recorded in the signed chain');
+    assert.equal(mirror.payload.previousDeployedSequence, 1);
+    assert.notEqual(mirror.payload.stateId, 'a'.repeat(32), 'each write carries its own random state id');
+  } finally {
+    await health.close();
+  }
+});
+
+test('the FTP mirror carries the signature, never the private key', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    const mirror = readFile(staging, 'deployed.json');
+    assert.equal(mirror.includes('PRIVATE KEY'), false, 'no private key material may be written into the FTP root');
+    const body = fs
+      .readFileSync(key.keyFile, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '' && !line.startsWith('-----'))
+      .join('');
+    assert.ok(body.length >= 64, 'the test key has a body to look for');
+    assert.equal(mirror.includes(body.slice(0, 64)), false, 'the mirror holds no part of the private key');
+    assert.match(JSON.parse(mirror).keyId, /^[0-9a-f]{64}$/, 'only the public key id travels');
+
+    // Nothing anywhere in the staging tree is the key.
+    const found = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const absolute = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(absolute);
+        else if (fs.readFileSync(absolute, 'utf8').includes(body.slice(0, 64))) found.push(absolute);
+      }
+    };
+    walk(staging);
+    assert.deepEqual(found, []);
+  } finally {
+    await health.close();
+  }
+});
+
+test('the agent refuses to run without a usable signing key', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  buildRelease({ staging });
+  const base = { appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' };
+
+  const missing = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: path.join(agentDirOf(staging), 'nope.key') } });
+  assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /signing key .* is missing/);
+
+  const inside = path.join(staging, 'leaked.key');
+  fs.copyFileSync(key.keyFile, inside);
+  const contained = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: inside } });
+  assert.equal(contained.status, 2, contained.stdout + contained.stderr);
+  assert.match(contained.stderr, /inside the FTP staging root/);
+
+  const loose = path.join(agentDirOf(staging), 'loose.key');
+  fs.copyFileSync(key.keyFile, loose);
+  fs.chmodSync(loose, 0o644);
+  const readable = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: loose } });
+  assert.equal(readable.status, 2, readable.stdout + readable.stderr);
+  assert.match(readable.stderr, /chmod 600/);
+
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'no usable key, no release');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'nothing is reported either');
 });

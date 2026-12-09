@@ -12,6 +12,14 @@ name: Approved production publish
 # reads the agent's report back over the same FTP account, and accepts only a
 # report for this exact commit and this exact workflow run.
 #
+# The deployed baseline the migration gate diffs against is read from the same
+# FTP account, so it is never believed as-is: the agent signs its state with an
+# Ed25519 key kept outside the chroot, this workflow verifies that signature with
+# the trusted public key in the STATE_SIGNING_PUBLIC_KEY repository variable, and
+# it also requires the state to name the newest successful publish run recorded
+# by GitHub. A forged, incomplete, replayed or inconsistent state is "no
+# baseline", and the gate then treats the release as High Risk.
+#
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
 on:
@@ -107,30 +115,50 @@ jobs:
           } > "$RUNNER_TEMP/ftps-head.txt"
           echo "FTPS client configured for $connect_host:$FTP_PORT with certificate verification."
 
-      - name: Read the currently deployed commit from the host agent
+      - name: Read and verify the deployed baseline
         env:
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          STATE_SIGNING_PUBLIC_KEY: ${{ vars.STATE_SIGNING_PUBLIC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           set -eu
-          # `deployed.json` is the agent's read-only mirror of its state; the
-          # authoritative state lives outside the FTP chroot and is not readable
-          # here. A missing or malformed mirror means "no baseline", which the
-          # gate below treats as High Risk.
+          # `deployed.json` sits inside the FTP chroot, so the FTP account can
+          # rewrite it: parsing it and checking the shape of a SHA proves
+          # nothing. The agent signs its state with an Ed25519 key kept outside
+          # the chroot, and a baseline is used only when
+          #   - the signature verifies with the trusted public key this workflow
+          #     holds in the STATE_SIGNING_PUBLIC_KEY repository variable,
+          #   - the payload is complete and self-consistent, and
+          #   - it names the newest successful publish run, which GitHub records
+          #     and the FTP account cannot write (that is the replay anchor).
+          # Anything else is "no baseline", which the gate treats as High Risk.
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
+          : > "$RUNNER_TEMP/deployed.json"
           LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
-          previous="$(node -e '
-            const fs = require("node:fs");
-            try {
-              const state = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              const sha = String(state.deployedSha || "");
-              process.stdout.write(/^[0-9a-f]{40}$/.test(sha) ? sha : "");
-            } catch { process.stdout.write(""); }
-          ' "$RUNNER_TEMP/deployed.json")"
-          if [ -n "$previous" ]; then
-            echo "PREVIOUS_SHA=$previous" >> "$GITHUB_ENV"
-            echo "The host reports deployed commit $previous."
+
+          # This run has not succeeded yet, so it cannot vouch for itself.
+          : > "$RUNNER_TEMP/publish-runs.json"
+          gh run list --repo "$GH_REPO" --workflow publish.yml --limit 50 \
+            --json databaseId,headSha,conclusion,status,createdAt > "$RUNNER_TEMP/publish-runs.json" 2>/dev/null || true
+
+          printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+          node tools/verify-deployed-state.mjs \
+            --state "$RUNNER_TEMP/deployed.json" \
+            --public-key "$RUNNER_TEMP/state-public-key.pem" \
+            --runs "$RUNNER_TEMP/publish-runs.json" \
+            --current-run "$CURRENT_RUN_ID" > "$RUNNER_TEMP/baseline.json" || true
+
+          baseline="$(node -p 'const v = require(process.argv[1]); v.baseline || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
+          # One line only: the reason ends up in $GITHUB_ENV.
+          problem="$( { node -p 'const v = require(process.argv[1]); v.problem || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo ""; } | tr '\n' ' ')"
+          echo "BASELINE_PROBLEM=$problem" >> "$GITHUB_ENV"
+          if [ -n "$baseline" ]; then
+            echo "PREVIOUS_SHA=$baseline" >> "$GITHUB_ENV"
+            echo "The host signed state authenticates deployed commit $baseline."
           else
-            echo "The host agent has not recorded a deployed commit yet; the release is treated as High Risk."
+            echo "No authenticated deployed baseline (${problem:-unknown reason}); the release is treated as High Risk."
           fi
 
       - name: Build the cPanel release
@@ -156,6 +184,7 @@ jobs:
           set -eu
           manifest="$RUNNER_TEMP/release/manifest.json"
           baseline="${PREVIOUS_SHA:-}"
+          baseline_problem="${BASELINE_PROBLEM:-}"
           baseline_unknown=0
           migrations_changed=0
           migration_diff=""
@@ -165,21 +194,27 @@ jobs:
           # the commit that is actually deployed.
           if [ -z "$baseline" ]; then
             baseline_unknown=1
+            baseline_problem="${baseline_problem:-no authenticated deployed baseline is known}"
           else
             if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$baseline" >/dev/null 2>&1 || true
             fi
             if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
               baseline_unknown=1
+              baseline_problem="the signed baseline $baseline is not present in this checkout"
             elif ! git merge-base --is-ancestor "$baseline" "$GITHUB_SHA" 2>/dev/null; then
               echo "::warning::The recorded baseline $baseline is not an ancestor of $GITHUB_SHA; treating the release as High Risk."
               baseline_unknown=1
+              baseline_problem="the signed baseline $baseline is not an ancestor of $GITHUB_SHA"
             else
               migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations || true)"
               if [ -n "$migration_diff" ]; then
                 migrations_changed=1
               fi
             fi
+          fi
+          if [ "$baseline_unknown" = "1" ]; then
+            baseline=""
           fi
 
           {
@@ -189,15 +224,27 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "BASELINE_UNKNOWN=$baseline_unknown" >> "$GITHUB_ENV"
           echo "MIGRATIONS_CHANGED=$migrations_changed" >> "$GITHUB_ENV"
+          echo "BASELINE_PROBLEM=$baseline_problem" >> "$GITHUB_ENV"
 
-          if { [ "$migrations_changed" = "1" ] || [ "$baseline_unknown" = "1" ]; } && [ "$MIGRATION_PREAPPROVED" != "true" ]; then
+          # One decision, in one tested place: the gate may pass without the
+          # migration attestation only when the baseline is authenticated and no
+          # migration file changed since it.
+          node tools/verify-deployed-state.mjs --gate \
+            --baseline "$baseline" \
+            --problem "$baseline_problem" \
+            --migrations-changed "$migrations_changed" \
+            --migration-preapproved "$MIGRATION_PREAPPROVED" > "$RUNNER_TEMP/gate.json" || true
+          allowed="$(node -p 'const g = require(process.argv[1]); String(g.allowed)' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
+          gate_reason="$(node -p 'const g = require(process.argv[1]); g.reason || ""' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
+          if [ "$allowed" != "true" ]; then
+            echo "::error::${gate_reason:-the migration gate could not be evaluated, so the release is refused}"
             if [ "$migrations_changed" = "1" ]; then
-              echo "::error::This release changes database migration files since deployed commit $baseline. This workflow never runs migrations: back up production, apply them by hand, then rerun with migration_preapproved checked."
               printf '%s\n' "$migration_diff"
-            else
-              echo "::error::No deployed baseline is known, so this release cannot be shown to be migration-free and is treated as High Risk. Verify migrations by hand, then rerun with migration_preapproved checked."
             fi
             exit 1
+          fi
+          if [ "$baseline_unknown" = "1" ]; then
+            echo "::warning::$gate_reason"
           fi
 
           if [ "$baseline_unknown" = "0" ]; then
@@ -205,6 +252,7 @@ jobs:
             node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/release.diff" --json > "$RUNNER_TEMP/risk.json" || true
           fi
           PREVIOUS_SHA="${baseline}" BASELINE_UNKNOWN="$baseline_unknown" MIGRATIONS_CHANGED="$migrations_changed" \
+          BASELINE_PROBLEM="$baseline_problem" GATE_REASON="$gate_reason" \
           MIGRATION_DIFF="$migration_diff" MIGRATION_PREAPPROVED="$MIGRATION_PREAPPROVED" \
           RISK_FILE="$RUNNER_TEMP/risk.json" MANIFEST="$manifest" node -e '
             const fs = require("node:fs");
@@ -217,7 +265,10 @@ jobs:
             const lines = ["### Release risk", ""];
             if (baselineUnknown) {
               lines.push(
-                "**HIGH** — no deployed baseline is recorded on the host, so this release cannot be shown to be migration-free or low risk.",
+                "**HIGH** — no authenticated deployed baseline is available, so this release cannot be shown to be migration-free or low risk.",
+                "",
+                "- Why: " + (process.env.BASELINE_PROBLEM || "no authenticated baseline"),
+                "- Gate: " + (process.env.GATE_REASON || "high risk"),
                 "",
                 "Treat it as High Risk: read the file list in the release manifest before approving.",
               );

@@ -7,8 +7,8 @@ This is the one-time setup that lets the approved publish workflow reach product
 
 | Path | Who can write it | What happens there |
 | --- | --- | --- |
-| `/home/xdars/xdars-deploy` | the FTP account (chrooted) and the cPanel user | GitHub Actions uploads a release here; the agent writes its read-only `deployed.json` mirror here |
-| `/home/xdars/xdars-deploy-agent` | the cPanel user only — **outside the FTP chroot** | the agent program, its state, reports, work area and lock |
+| `/home/xdars/xdars-deploy` | the FTP account (chrooted) and the cPanel user | GitHub Actions uploads a release here; the agent writes its signed `deployed.json` mirror here |
+| `/home/xdars/xdars-deploy-agent` | the cPanel user only — **outside the FTP chroot** | the agent program, its **signing key**, its state, reports, work area and lock |
 | `/home/xdars/xdars` | the cPanel user only (the application root) | the agent applies the release here |
 
 FTP is chrooted to the staging directory, so it can never reach the application root **or the agent
@@ -26,17 +26,64 @@ Everything the agent owns lives in one directory, separated by purpose:
 ```
 /home/xdars/xdars-deploy-agent/
 ├── apply-release.mjs     the program (installed by hand, chmod 700)
-├── state.json            the deployed commit — authoritative, never read over FTP
+├── state-signing.key     the Ed25519 key that signs the state (chmod 600, never leaves this directory)
+├── state.json            the signed deployment state — authoritative, never read over FTP
 ├── reports/              one JSON report per run, kept for audit
 ├── work/                 extraction and backup scratch, removed after every run
 ├── lock                  present only while a run is in progress
 └── agent.log             the cron redirect
 ```
 
+### The signed baseline
+
 `/home/xdars/xdars-deploy/deployed.json` is a **mirror** the agent writes for the workflow to read
-back over FTP (the workflow cannot read `state.json`, which is outside the chroot). The agent never
-reads the mirror, so nothing written there can change what gets applied; a missing or wrong mirror
-only makes the next release look High Risk.
+back over FTP (the workflow cannot read `state.json`, which is outside the chroot). That mirror sits
+inside the FTP chroot, so **the FTP account can rewrite it**. It is therefore never trusted because
+it parses: the agent signs it, and the workflow only uses a baseline when the signature verifies
+with a public key it already holds.
+
+The signed document is:
+
+```json
+{
+  "format": 2,
+  "algorithm": "ed25519",
+  "keyId": "<sha256 of the public key, 64 hex>",
+  "payload": {
+    "sequence": 7,
+    "stateId": "<128-bit random hex>",
+    "issuedAt": "2026-…Z",
+    "agent": "/home/xdars/xdars-deploy-agent",
+    "deployedSha": "<40 hex>",
+    "deployedAt": "2026-…Z",
+    "deployedSequence": 6,
+    "deployedRun": "<run id>/<attempt>",
+    "previousDeployedSha": "<40 hex>",
+    "previousDeployedSequence": 5,
+    "lastResult": "applied",
+    "lastCommit": "<40 hex>",
+    "lastWorkflowRun": "<run id>/<attempt>"
+  },
+  "signature": "<base64 Ed25519 signature over the canonical JSON of payload>"
+}
+```
+
+The signature covers the canonical JSON of `payload` (keys sorted at every level), so the signer and
+every verifier agree on the exact bytes. `keyId` is the sha256 of the signing key's public half: a
+state signed by any other key is refused even when it is otherwise well formed. `sequence` (a
+monotonic counter), `stateId` (random per write), `issuedAt`, `deployedRun` and the
+`previousDeployedSha`/`previousDeployedSequence` pair are what make a replayed, ambiguous or
+truncated state detectable.
+
+The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted public key,
+and additionally requires the state to name the **newest successful publish run** recorded by GitHub
+— a record the FTP account cannot write. Only then does `deployedSha` become the baseline the
+migration gate diffs against. A missing, forged, truncated, replayed, self-contradicting or
+unsigned mirror is "no baseline", and the gate then treats the release as **High Risk**.
+
+**The private key never leaves the agent root.** Only the public `keyId` and the signature are
+written into the staging root, and the agent refuses to run (exit code 2) when the key is missing,
+is inside the FTP chroot, is readable by group or other, or is not an Ed25519 key.
 
 The agent enforces this split itself. `agentContainmentProblem()` compares the real paths and the
 process refuses to start (exit code 2) when:
@@ -65,7 +112,33 @@ process refuses to start (exit code 2) when:
    program that runs as the user would defeat the point of validating the package. Keep it out of
    `incoming/`, and never place it inside the FTP root.
 
-3. **Find the Node.js binary** of the application's virtualenv:
+3. **Generate the state signing key** (once; keep it for the life of the host). It lives next to the
+   agent, **outside** the FTP chroot, and must never be uploaded, copied into `incoming/`, or pasted
+   anywhere:
+
+   ```sh
+   cd /home/xdars/xdars-deploy-agent
+   openssl genpkey -algorithm ED25519 -out state-signing.key
+   chmod 600 state-signing.key
+   openssl pkey -in state-signing.key -pubout -out /tmp/state-signing.pub
+   cat /tmp/state-signing.pub      # copy this value, then delete the temporary file
+   rm -f /tmp/state-signing.pub
+   ```
+
+   - The **private key** stays at `/home/xdars/xdars-deploy-agent/state-signing.key`, mode `600`. The
+     agent refuses to start if the file is missing, is inside the FTP root, is readable by group or
+     other, or is not Ed25519.
+   - The **public key** goes into the GitHub repository as the variable
+     `STATE_SIGNING_PUBLIC_KEY` (**Settings → Secrets and variables → Actions → Variables → New
+     repository variable**). It is public, so a variable — not a secret — is enough. Without it the
+     workflow has no trusted key and every release is treated as High Risk.
+   - To rotate the key, generate a new pair, replace the file on the host, and update the variable in
+     the same maintenance window. The first release after a rotation is High Risk by design, because
+     the mirror was signed by the old key.
+   - Never put the private key in GitHub, in a release, in `deployed.json`, or anywhere under
+     `/home/xdars/xdars-deploy`.
+
+4. **Find the Node.js binary** of the application's virtualenv:
    ```sh
    ls /home/xdars/nodevenv
    ```
@@ -73,7 +146,7 @@ process refuses to start (exit code 2) when:
    **Setup Node.js App**. If your host uses CloudLinux's alternative Node builds instead, use
    `/opt/alt/alt-nodejs24/root/usr/bin/node`.
 
-4. **Create the cron job** in **Cron Jobs → Add New Cron Job**:
+5. **Create the cron job** in **Cron Jobs → Add New Cron Job**:
 
    | Field | Value |
    | --- | --- |
@@ -82,7 +155,7 @@ process refuses to start (exit code 2) when:
 
    The redirect keeps a log next to the agent; without it cPanel mails the output to the account.
 
-5. **Smoke-test it** before the first real publish. With a release already sitting in
+6. **Smoke-test it** before the first real publish. With a release already sitting in
    `incoming/<commit>/`, run the command once by hand from **Terminal** (or wait for the next cron
    tick) with `--dry-run` appended:
 
@@ -95,7 +168,7 @@ process refuses to start (exit code 2) when:
    report is never a publish and never a success: the workflow only accepts `applied` or `noop`, and
    the next real run still applies the release (a dry-run report does not mark it done).
 
-6. **Take one backup** of the application root before the first publish (cPanel → Backup, or
+7. **Take one backup** of the application root before the first publish (cPanel → Backup, or
    File Manager → Compress and download). The agent backs up every file it replaces, but the first
    release starts from a tree the agent has never seen.
 
@@ -129,6 +202,14 @@ The agent writes a `report.json` and changes nothing when:
 - the extracted tree does not match the manifest file-for-file (an unlisted extra file is enough),
 - the application root does not look like Xdars (`deploy/cpanel/server.js` missing).
 
+It refuses to run at all (exit code `2`, nothing applied, no report) when it cannot publish a state
+the workflow is allowed to trust:
+
+- the signing key is missing,
+- the signing key is inside the FTP staging root,
+- the signing key is readable or writable by group or other (it must be `600`),
+- the signing key is not an Ed25519 private key.
+
 ### Symbolic links
 
 Before a backup, a write, a rename or a delete, the agent walks **every component** of the target
@@ -159,14 +240,13 @@ It also holds a lock so two cron runs can never apply a release at the same time
    `.release-manifest.json` and `.deployed-sha` back exactly as they were, touch `tmp/restart.txt`
    again, and record `rolled_back` with the reason. Every rollback step is attempted even when an
    earlier one fails, and any step that could not be completed is listed in `rollbackErrors`.
-7. On success: delete the archive (the manifest and report stay for audit) and update
-   `state.json` and the `deployed.json` mirror.
+7. On success: delete the archive (the manifest and report stay for audit) and write the signed
+   `state.json` and the signed `deployed.json` mirror.
 
-`state.json` is authoritative and lives outside the FTP root. It looks like:
-
-```json
-{ "deployedSha": "<40 hex>", "deployedAt": "…", "lastResult": "applied", "lastCommit": "<40 hex>", "lastWorkflowRun": "<run id>/<attempt>" }
-```
+`state.json` is authoritative, lives outside the FTP root, and holds exactly the signed document
+shown under [The signed baseline](#the-signed-baseline). The mirror is byte-for-byte the same
+document, so the workflow reads one signed payload and verifies it with the public key it already
+holds.
 
 ## Report matching
 
@@ -183,10 +263,11 @@ again. That is what makes a rerun after a failure or a timeout predictable: the 
 | --- | --- |
 | `incoming/<commit>/report.json` | the result the workflow reads back: `applied`, `noop`, `rejected`, `rolled_back`, `failed`, `superseded`, `dry_run` |
 | `xdars-deploy-agent/reports/<timestamp>-<commit>.json` | the same report, kept after the staging directory is cleaned |
-| `xdars-deploy-agent/state.json` | the deployed commit and the last result |
+| `xdars-deploy-agent/state.json` | the signed state: deployed commit, sequence, chain and last result |
+| `xdars-deploy-agent/state-signing.key` | the Ed25519 signing key, `600`, never readable over FTP |
 | `xdars-deploy-agent/agent.log` | one JSON line per run that did something, plus errors |
 | `xdars-deploy-agent/lock` | present only while a run is in progress |
-| `deployed.json` | the mirror the workflow reads for the deployed baseline |
+| `deployed.json` | the signed mirror the workflow verifies before it uses a baseline |
 
 Each report carries the commit, the workflow run, the time, the number of files
 applied/removed/restored, the health probe result, and the previous commit when a rollback happened.
@@ -204,6 +285,7 @@ Set these in the cron command only if the host differs from the defaults:
 | `CMEC_APP_ROOT` | `/home/xdars/xdars` | the application root |
 | `CMEC_STAGING_ROOT` | `/home/xdars/xdars-deploy` | the FTP root the workflow uploads to |
 | `CMEC_AGENT_ROOT` | `/home/xdars/xdars-deploy-agent` | the agent directory — must stay outside the FTP root |
+| `CMEC_STATE_KEY_FILE` | `<agent root>/state-signing.key` | the Ed25519 key that signs the state — must stay outside the FTP root |
 | `CMEC_HEALTH_BASE_URL` | `https://exam.xdars.ir/api/v1` | where the health probe goes |
 | `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart |
 | `CMEC_HEALTH_INTERVAL_MS` | `3000` | poll interval |
@@ -235,16 +317,36 @@ Set these in the cron command only if the host differs from the defaults:
 7. **The FTP certificate must verify.** The workflow verifies the certificate and the hostname. If
    TNTcloud's certificate is issued for the server's own name, set the repository variable
    `FTP_TLS_HOST` to that name; verification is never disabled.
-8. **`deployed.json` is writable over FTP.** It only feeds the workflow's risk report; the agent
-   never reads it, so it cannot change what is applied. A wrong value can only make a release look
-   less risky than it is, which is why an absent or unparsable baseline is always treated as High
-   Risk and why the workflow also requires the baseline to be an ancestor of the published commit.
+8. **`deployed.json` is writable over FTP — and that is why it is signed.** The agent never reads
+   the mirror, so nothing written there can change what gets applied. It can only feed the workflow's
+   risk report, which is exactly the place a wrong value would hurt: a hand-written file could claim
+   the target commit is already deployed and hide a migration change. The Ed25519 signature (with a
+   key the FTP account cannot reach), the `sequence`/`stateId`/`issuedAt` fields, and the requirement
+   that the state name the newest successful publish run all close that hole: an edited, truncated,
+   replayed or unsigned mirror is "no baseline", which is High Risk, never low risk. The baseline
+   must also still be an ancestor of the published commit.
+9. **A key rotation costs one High Risk release.** The mirror is signed by the key that was installed
+   when it was written, so the first release after a rotation cannot be authenticated. Run it with
+   `migration_preapproved` checked (after verifying migrations by hand) and the next state is signed
+   with the new key.
+10. **The first release after this change is High Risk.** A mirror written by an earlier agent version is
+    a plain, unsigned file (`format: 1`), so it cannot be authenticated. Install the new agent and
+    signing key, then run that first publish with `migration_preapproved` checked after verifying
+    migrations by hand; the state it writes is signed and the next release can be low risk.
+11. **The baseline is tied to a successful workflow run, not to the files alone.** A release applied
+    by hand, or one whose run ended red after the agent had already applied it (for example the
+    workflow timed out waiting for `report.json`), leaves a signed state naming a run GitHub does not
+    record as successful. The next publish is then High Risk until a publish run succeeds and rewrites
+    the state. That is deliberate: an unattributable baseline is not a baseline.
 
 ## Readiness checklist before the first publish
 
 - [ ] `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD`, `FTP_PORT` secrets set.
 - [ ] `/home/xdars/xdars-deploy-agent/apply-release.mjs` uploaded, `chmod 700`, and **not** visible
       over FTP.
+- [ ] `/home/xdars/xdars-deploy-agent/state-signing.key` generated, `chmod 600`, **not** visible over
+      FTP and never copied anywhere else.
+- [ ] The matching public key is stored in the `STATE_SIGNING_PUBLIC_KEY` repository variable.
 - [ ] Cron job created and its command runs `--dry-run` without error.
 - [ ] `ls /home/xdars/nodevenv` confirms the Node.js binary path in the cron command.
 - [ ] A backup of `/home/xdars/xdars` exists.

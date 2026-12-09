@@ -35,8 +35,10 @@ it, and a cron agent on the host validates and applies it.
    deployed commit (or if no deployed baseline is known) and you have already made and verified a
    production backup and applied them by hand. The gate diffs the migration files between the
    deployed commit and the new one; it does not count every migration the package carries.
-5. Read the risk summary in the run summary. With no recorded baseline on the host the workflow
-   says so and treats the release as high risk.
+5. Read the risk summary in the run summary. The baseline it diffs against is the commit the host
+   agent **signed**, verified with the `STATE_SIGNING_PUBLIC_KEY` repository variable and matched to
+   the newest successful publish run. If that state is missing, unsigned, edited, replayed or
+   inconsistent, the workflow says why and treats the release as high risk.
 6. Wait for the run. A green run means the agent applied the release **and** the health check
    passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
    and the previous files were restored), `failed`, or a `dry_run` report (validated only, nothing
@@ -58,10 +60,11 @@ Add these repository secrets under **Settings → Secrets and variables → Acti
 | `FTP_PASSWORD` | that account's password |
 | `FTP_PORT` | `21` |
 
-Optional repository **variable** (not a secret):
+Repository **variables** (not secrets):
 
 | Variable | Meaning |
 | --- | --- |
+| `STATE_SIGNING_PUBLIC_KEY` | the Ed25519 **public** key the host agent signs its deployment state with. The workflow verifies the baseline it reads back over FTP with this key and refuses any state it does not authenticate. Required for a release to be treated as low risk; without it every release is High Risk. The matching private key stays on the host, outside the FTP chroot — see [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). |
 | `FTP_TLS_HOST` | the hostname the FTP certificate is issued for, when it differs from `FTP_SERVER` (shared hosting usually signs the server's own name). Certificate and hostname verification stay on either way. |
 
 The password is passed to `lftp` through the environment, never on the command line, and never
@@ -74,8 +77,10 @@ The cron agent has to exist on the host before the first publish. It is installe
 `/home/xdars/xdars-deploy-agent/apply-release.mjs` — a sibling of the FTP root, **outside** the FTP
 chroot, so the FTP account cannot read or rewrite the program that runs as the cPanel user. That is
 a one-time manual step in cPanel (File Manager + Cron Jobs) and is described in
-[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). The agent refuses to start if it finds itself inside
-the FTP root. Nothing else on the host changes: the application root stays `/home/xdars/xdars`, the
+[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). The same runbook generates the agent's Ed25519 signing
+key next to it (mode `600`) and shows how to put its public half in the `STATE_SIGNING_PUBLIC_KEY`
+variable. The agent refuses to start if it finds itself inside the FTP root, or if its signing key
+is missing, inside the FTP root, group/world readable, or not Ed25519. Nothing else on the host changes: the application root stays `/home/xdars/xdars`, the
 startup file stays `deploy/cpanel/server.js`, `.env` is never replaced, and no `current` symlink is
 created or touched.
 
@@ -86,6 +91,12 @@ created or touched.
 - Migrations are detected by diffing the migration files between the deployed commit and the new
   one. An unknown baseline counts as High Risk. This workflow never applies migrations; the separate
   backup and migration runbook stays mandatory.
+- The deployed baseline is read over FTP, from a file the FTP account can rewrite, so it is only
+  used when the agent's Ed25519 signature over it verifies with the trusted public key **and** the
+  state names the newest successful publish run that GitHub records. A forged, incomplete, replayed,
+  stale or unsigned state is "no baseline": the gate stays closed and the release is High Risk. The
+  private key lives in `/home/xdars/xdars-deploy-agent/`, outside the FTP chroot, and is never
+  written into the staging root.
 - The agent only writes the release paths, only removes files that a previous release manifest
   recorded, and refuses any archive member that is a link, an absolute path, a `..` traversal or a
   `.env` file.
