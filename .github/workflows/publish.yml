@@ -5,9 +5,12 @@ name: Approved production publish
 # The host has no SSH. GitHub Actions can only reach the FTP account, and that
 # account is chrooted to /home/xdars/xdars-deploy, so this workflow never writes
 # to the application root. It builds, packages, and uploads a release; the cron
-# agent on the host (deploy/cpanel/agent/apply-release.mjs) validates it, applies
-# it, restarts Passenger, health-checks it and rolls back on failure. This
-# workflow then reads the agent's report back over the same FTP account.
+# agent on the host validates it, applies it, restarts Passenger, health-checks
+# it and rolls back on failure. The agent is installed OUTSIDE that chroot
+# (/home/xdars/xdars-deploy-agent/apply-release.mjs), so the FTP account cannot
+# read or rewrite the program that runs as the cPanel user. This workflow then
+# reads the agent's report back over the same FTP account, and accepts only a
+# report for this exact commit and this exact workflow run.
 #
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
@@ -109,8 +112,12 @@ jobs:
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
           set -eu
-          { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat agent/state.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
-          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/state.json" 2> "$RUNNER_TEMP/state.err" || true
+          # `deployed.json` is the agent's read-only mirror of its state; the
+          # authoritative state lives outside the FTP chroot and is not readable
+          # here. A missing or malformed mirror means "no baseline", which the
+          # gate below treats as High Risk.
+          { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
           previous="$(node -e '
             const fs = require("node:fs");
             try {
@@ -118,12 +125,12 @@ jobs:
               const sha = String(state.deployedSha || "");
               process.stdout.write(/^[0-9a-f]{40}$/.test(sha) ? sha : "");
             } catch { process.stdout.write(""); }
-          ' "$RUNNER_TEMP/state.json")"
+          ' "$RUNNER_TEMP/deployed.json")"
           if [ -n "$previous" ]; then
             echo "PREVIOUS_SHA=$previous" >> "$GITHUB_ENV"
             echo "The host reports deployed commit $previous."
           else
-            echo "The host agent has not recorded a deployed commit yet; the risk report will say so."
+            echo "The host agent has not recorded a deployed commit yet; the release is treated as High Risk."
           fi
 
       - name: Build the cPanel release
@@ -142,30 +149,79 @@ jobs:
             --workflow-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
             --app-version "$(node -p 'require("./package.json").version')"
 
-      - name: Refuse an unapproved migration release and report the risk
+      - name: Refuse an unreviewed migration change and report the risk
         env:
           MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
         run: |
           set -eu
           manifest="$RUNNER_TEMP/release/manifest.json"
-          migrations="$(node -p 'String(require(process.argv[1]).migrations)' "$manifest")"
-          if [ "$migrations" != "0" ] && [ "$MIGRATION_PREAPPROVED" != "true" ]; then
-            echo "::error::This release carries $migrations compiled migration file(s). Back up production and apply them manually first, then rerun with migration_preapproved checked."
+          baseline="${PREVIOUS_SHA:-}"
+          baseline_unknown=0
+          migrations_changed=0
+          migration_diff=""
+
+          # The gate is a diff, not a count: a package that still carries every
+          # migration is only a change when the files themselves changed since
+          # the commit that is actually deployed.
+          if [ -z "$baseline" ]; then
+            baseline_unknown=1
+          else
+            if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$baseline" >/dev/null 2>&1 || true
+            fi
+            if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
+              baseline_unknown=1
+            elif ! git merge-base --is-ancestor "$baseline" "$GITHUB_SHA" 2>/dev/null; then
+              echo "::warning::The recorded baseline $baseline is not an ancestor of $GITHUB_SHA; treating the release as High Risk."
+              baseline_unknown=1
+            else
+              migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations || true)"
+              if [ -n "$migration_diff" ]; then
+                migrations_changed=1
+              fi
+            fi
+          fi
+
+          {
+            echo "MIGRATION_DIFF<<CMEC_EOF"
+            printf '%s\n' "$migration_diff"
+            echo "CMEC_EOF"
+          } >> "$GITHUB_ENV"
+          echo "BASELINE_UNKNOWN=$baseline_unknown" >> "$GITHUB_ENV"
+          echo "MIGRATIONS_CHANGED=$migrations_changed" >> "$GITHUB_ENV"
+
+          if { [ "$migrations_changed" = "1" ] || [ "$baseline_unknown" = "1" ]; } && [ "$MIGRATION_PREAPPROVED" != "true" ]; then
+            if [ "$migrations_changed" = "1" ]; then
+              echo "::error::This release changes database migration files since deployed commit $baseline. This workflow never runs migrations: back up production, apply them by hand, then rerun with migration_preapproved checked."
+              printf '%s\n' "$migration_diff"
+            else
+              echo "::error::No deployed baseline is known, so this release cannot be shown to be migration-free and is treated as High Risk. Verify migrations by hand, then rerun with migration_preapproved checked."
+            fi
             exit 1
           fi
-          if [ -n "${PREVIOUS_SHA:-}" ]; then
-            git cat-file -e "$PREVIOUS_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$PREVIOUS_SHA"
-            git diff --no-color --no-ext-diff --find-renames "$PREVIOUS_SHA...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
+
+          if [ "$baseline_unknown" = "0" ]; then
+            git diff --no-color --no-ext-diff --find-renames "$baseline...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
             node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/release.diff" --json > "$RUNNER_TEMP/risk.json" || true
           fi
-          PREVIOUS_SHA="${PREVIOUS_SHA:-}" MIGRATIONS="$migrations" MIGRATION_PREAPPROVED="$MIGRATION_PREAPPROVED" \
+          PREVIOUS_SHA="${baseline}" BASELINE_UNKNOWN="$baseline_unknown" MIGRATIONS_CHANGED="$migrations_changed" \
+          MIGRATION_DIFF="$migration_diff" MIGRATION_PREAPPROVED="$MIGRATION_PREAPPROVED" \
           RISK_FILE="$RUNNER_TEMP/risk.json" MANIFEST="$manifest" node -e '
             const fs = require("node:fs");
             const manifest = JSON.parse(fs.readFileSync(process.env.MANIFEST, "utf8"));
             let risk = null;
             try { risk = JSON.parse(fs.readFileSync(process.env.RISK_FILE, "utf8")); } catch { risk = null; }
+            const baselineUnknown = process.env.BASELINE_UNKNOWN === "1";
+            const migrationsChanged = process.env.MIGRATIONS_CHANGED === "1";
+            const migrationDiff = (process.env.MIGRATION_DIFF || "").trim();
             const lines = ["### Release risk", ""];
-            if (risk) {
+            if (baselineUnknown) {
+              lines.push(
+                "**HIGH** — no deployed baseline is recorded on the host, so this release cannot be shown to be migration-free or low risk.",
+                "",
+                "Treat it as High Risk: read the file list in the release manifest before approving.",
+              );
+            } else if (risk) {
               lines.push(
                 "**" + String(risk.classification || "HIGH").toUpperCase() + "** compared with deployed commit " + process.env.PREVIOUS_SHA + ".",
                 "",
@@ -176,19 +232,27 @@ jobs:
               );
             } else {
               lines.push(
-                "No deployed baseline is recorded on the host, so no diff could be classified.",
-                "",
-                "Treat this release as **HIGH** risk: read the file list in the release manifest before approving.",
+                "The diff against deployed commit " + process.env.PREVIOUS_SHA + " could not be classified, so this release is treated as **HIGH** risk.",
               );
             }
             lines.push(
+              "",
+              "### Migrations",
+              "",
+              migrationsChanged
+                ? "This release changes migration files since the deployed commit:\n\n```\n" + migrationDiff + "\n```"
+                : baselineUnknown
+                  ? "Unknown: there is no deployed baseline to diff migration files against."
+                  : "No migration file changed since the deployed commit.",
+              "",
+              "This workflow never runs migrations. Compiled migrations in the package: " + ((manifest.migrationFiles || []).length) + ".",
               "",
               "### Release",
               "",
               "- Commit: `" + manifest.commit + "`",
               "- Files in the release: " + manifest.fileCount,
-              "- Compiled migrations: " + manifest.migrations + " (never executed by this workflow)",
               "- Migration attestation: " + (process.env.MIGRATION_PREAPPROVED === "true" ? "provided" : "not required"),
+              "- Workflow run: `" + (manifest.workflowRun || "unknown") + "`",
               "",
               "This workflow only runs after the explicit production-publish confirmation.",
             );
@@ -205,6 +269,11 @@ jobs:
             echo "mkdir -p incoming/$GITHUB_SHA"
             echo "cd incoming/$GITHUB_SHA"
             echo "put -O . $RUNNER_TEMP/release/release.tar.gz"
+            # A report left by an earlier attempt, or by a dry run, must never be
+            # read as the outcome of this one. Removing it after the archive and
+            # before the manifest also makes the agent process this upload again
+            # instead of treating it as done.
+            echo "rm -f report.json"
             echo "put -O . $RUNNER_TEMP/release/manifest.json"
             echo "bye"
           } > "$RUNNER_TEMP/ftps-upload.txt"
@@ -215,20 +284,27 @@ jobs:
         env:
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
           REPORT_TIMEOUT_SECONDS: 900
+          EXPECTED_WORKFLOW_RUN: ${{ github.run_id }}/${{ github.run_attempt }}
         run: |
           set -eu
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat incoming/$GITHUB_SHA/report.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-report.txt"
+
+          # Only a report that names THIS commit and THIS workflow run is the
+          # outcome of this publish. An older run's report, a dry-run report or a
+          # report for another commit is stale and is never read as success.
+          report_matches='const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(r.commit===process.argv[2]&&r.workflowRun===process.argv[3]?0:1)}catch{process.exit(1)}'
+
           deadline=$((SECONDS + REPORT_TIMEOUT_SECONDS))
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$RUNNER_TEMP/report.json"
             LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-report.txt" > "$RUNNER_TEMP/report.json" 2>/dev/null || true
-            if node -e 'const fs=require("node:fs");try{JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(0)}catch{process.exit(1)}' "$RUNNER_TEMP/report.json"; then
+            if node -e "$report_matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
               break
             fi
             sleep 30
           done
-          if ! node -e 'const fs=require("node:fs");try{JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(0)}catch{process.exit(1)}' "$RUNNER_TEMP/report.json"; then
-            echo "::error::The release was uploaded but the host agent reported nothing within ${REPORT_TIMEOUT_SECONDS}s. It stays pending in the staging directory and the next agent run applies it. Check the cPanel cron job and agent.log."
+          if ! node -e "$report_matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
+            echo "::error::The release was uploaded but the host agent reported no result for commit $GITHUB_SHA in workflow run $EXPECTED_WORKFLOW_RUN within ${REPORT_TIMEOUT_SECONDS}s. It stays pending in the staging directory and the next agent run applies it. Check the cPanel cron job and agent.log."
             exit 1
           fi
           node -e '
@@ -239,23 +315,35 @@ jobs:
               "",
               "- Result: **" + String(report.result || "unknown").toUpperCase() + "**",
               "- Commit: `" + (report.commit || "unknown") + "`",
+              "- Workflow run: `" + (report.workflowRun || "unknown") + "`",
               "- Files applied: " + (report.files ?? 0) + ", removed: " + (report.removed ?? 0) + ", restored: " + (report.restored ?? 0),
               "- Health: " + JSON.stringify(report.health ?? report.recovery ?? null),
               "- At: " + (report.at || "unknown"),
             ];
             if (report.error) lines.push("- Error: " + report.error);
             if (Array.isArray(report.errors) && report.errors.length) lines.push("- Errors: " + report.errors.join("; "));
+            if (Array.isArray(report.rollbackErrors) && report.rollbackErrors.length) lines.push("- Rollback problems: " + report.rollbackErrors.join("; "));
             if (report.health && report.health.note) lines.push("- Verification: " + report.health.note);
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
             process.stdout.write(lines.join("\n") + "\n");
           ' "$RUNNER_TEMP/report.json"
           result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json")"
+          # A publish is only successful when the host actually applied the
+          # release (`applied`) or found that exact commit already live and
+          # healthy (`noop`). `dry_run` validates a package and publishes nothing.
           case "$result" in
-            applied|noop|dry_run)
-              echo "::notice::Release $GITHUB_SHA is live on exam.xdars.ir."
+            applied)
+              echo "::notice::Commit $GITHUB_SHA was applied and passed its health check; it is live on exam.xdars.ir."
+              ;;
+            noop)
+              echo "::notice::Commit $GITHUB_SHA was already deployed and healthy; the host changed nothing."
+              ;;
+            dry_run)
+              echo "::error::The host agent only validated the package (dry_run); nothing was published. Remove the dry-run report for this commit and run the workflow again."
+              exit 1
               ;;
             *)
-              echo "::error::The host agent did not apply the release (result: $result). Read the report above and agent.log on the host."
+              echo "::error::The host agent did not publish the release (result: $result). Read the report above and agent.log on the host."
               exit 1
               ;;
           esac

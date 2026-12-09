@@ -145,11 +145,24 @@ export function createArchive(treeDir, outFile, tarBin = 'tar') {
   return outFile;
 }
 
+/**
+ * The compiled migrations the release carries, as release-relative paths.
+ * The publish workflow diffs this list against the deployed baseline instead of
+ * counting every migration in the package; nothing here ever runs them.
+ */
+export function migrationFiles(treeDir) {
+  const dir = path.join(treeDir, 'backend', 'dist', 'database', 'migrations');
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => `backend/dist/database/migrations/${name}`);
+}
+
 /** Counts the compiled migrations the release carries (never runs them). */
 export function countMigrations(treeDir) {
-  const dir = path.join(treeDir, 'backend', 'dist', 'database', 'migrations');
-  if (!fs.existsSync(dir)) return 0;
-  return fs.readdirSync(dir).filter((name) => name.endsWith('.js')).length;
+  return migrationFiles(treeDir).length;
 }
 
 export function packageRelease(options) {
@@ -180,6 +193,7 @@ export function packageRelease(options) {
 
   const archivePath = createArchive(treeDir, path.join(outDir, ARCHIVE_NAME), tarBin);
   const archiveStat = fs.statSync(archivePath);
+  const shippedMigrations = migrationFiles(treeDir);
   const manifest = {
     format: MANIFEST_FORMAT,
     commit,
@@ -189,8 +203,9 @@ export function packageRelease(options) {
     node: process.version,
     builtAt: new Date().toISOString(),
     workflowRun,
-    containsMigrations: countMigrations(treeDir) > 0,
-    migrations: countMigrations(treeDir),
+    containsMigrations: shippedMigrations.length > 0,
+    migrations: shippedMigrations.length,
+    migrationFiles: shippedMigrations,
     archive: { name: ARCHIVE_NAME, sha256: sha256File(archivePath), size: archiveStat.size },
     fileCount: files.length,
     skippedLinks: collected.skipped.length,

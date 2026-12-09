@@ -16,26 +16,36 @@ it, and a cron agent on the host validates and applies it.
    that lists every file with its SHA-256 and size.
 3. **Upload over explicit FTPS.** `release.tar.gz` first, `manifest.json` **last**, into
    `incoming/<commit>/`. A directory without a manifest is never processed.
-4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`) validates the
+4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`, installed at
+   `/home/xdars/xdars-deploy-agent/apply-release.mjs` — **outside** the FTP chroot) validates the
    manifest and the archive, backs up the files it is about to replace, copies the release in,
    writes `.deployed-sha`, touches `tmp/restart.txt`, and waits for the health check.
-5. **Verify.** The workflow reads `incoming/<commit>/report.json` back over the same FTP account
-   and fails unless the agent reports `applied` (or `noop` for an already-deployed commit).
+5. **Verify.** The workflow reads `incoming/<commit>/report.json` back over the same FTP account and
+   accepts only `applied` or `noop`. The report must name this exact commit **and** this exact
+   workflow run (`<run id>/<attempt>`); a report from an earlier attempt, from another commit or
+   from a dry run is stale and is ignored. `dry_run` means "the package was validated and nothing
+   was published", and it fails the run.
 
 ## Operator flow
 
 1. Merge a change to `main`; the normal CI workflow must pass for that exact commit.
 2. Open **Actions → Approved production publish → Run workflow** on branch `main`.
 3. Check `confirm_production_deploy` only when you intend to publish that exact commit.
-4. Check `migration_preapproved` only if this release carries compiled migrations and you have
-   already made and verified a production backup and applied them by hand.
+4. Check `migration_preapproved` only if this release **changes migration files** since the
+   deployed commit (or if no deployed baseline is known) and you have already made and verified a
+   production backup and applied them by hand. The gate diffs the migration files between the
+   deployed commit and the new one; it does not count every migration the package carries.
 5. Read the risk summary in the run summary. With no recorded baseline on the host the workflow
    says so and treats the release as high risk.
 6. Wait for the run. A green run means the agent applied the release **and** the health check
    passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
-   and the previous files were restored), or `failed`.
+   and the previous files were restored), `failed`, or a `dry_run` report (validated only, nothing
+   published).
 7. If the run ends before the agent has reported (cron runs every five minutes), the release is
    still queued in the staging directory; the next agent run applies it and writes the report.
+   Running the workflow again for the same commit is safe and predictable: it removes the stale
+   report before uploading, and the agent re-validates the package and answers `noop` when that
+   exact commit is already live and healthy.
 
 ## GitHub Actions secrets
 
@@ -60,26 +70,34 @@ longer reads them.
 
 ## One-time host preparation
 
-The cron agent has to exist on the host before the first publish. That is a one-time manual step
-in cPanel (File Manager + Cron Jobs) and is described in
-[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). Nothing else on the host changes: the application
-root stays `/home/xdars/xdars`, the startup file stays `deploy/cpanel/server.js`, `.env` is never
-replaced, and no `current` symlink is created or touched.
+The cron agent has to exist on the host before the first publish. It is installed at
+`/home/xdars/xdars-deploy-agent/apply-release.mjs` — a sibling of the FTP root, **outside** the FTP
+chroot, so the FTP account cannot read or rewrite the program that runs as the cPanel user. That is
+a one-time manual step in cPanel (File Manager + Cron Jobs) and is described in
+[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). The agent refuses to start if it finds itself inside
+the FTP root. Nothing else on the host changes: the application root stays `/home/xdars/xdars`, the
+startup file stays `deploy/cpanel/server.js`, `.env` is never replaced, and no `current` symlink is
+created or touched.
 
 ## Safety boundaries
 
 - A release must be from `main` and have a successful CI run for the exact commit.
 - The operator must run the workflow by hand and check the production confirmation.
-- Migrations are detected from the packaged release. This workflow never applies them; the
-  separate backup and migration runbook stays mandatory.
+- Migrations are detected by diffing the migration files between the deployed commit and the new
+  one. An unknown baseline counts as High Risk. This workflow never applies migrations; the separate
+  backup and migration runbook stays mandatory.
 - The agent only writes the release paths, only removes files that a previous release manifest
   recorded, and refuses any archive member that is a link, an absolute path, a `..` traversal or a
   `.env` file.
+- Before a backup, a write, a rename or a delete, the agent checks **every** component of the target
+  path from the application root down. A symbolic link anywhere on that path stops the operation, so
+  nothing can be written through a link out of `/home/xdars/xdars`. New directories are created one
+  level at a time and re-checked.
 - `.env`, `tmp/`, uploads and every other host file outside the release paths are untouched.
 - `tmp/restart.txt` is touched only after the files are in place, so Passenger restarts into the
   finished tree.
-- A failed health check restores the previous files, removes the ones the attempt added and
-  restarts again.
+- A failed health check restores the previous files, removes the ones the attempt added, puts the
+  previous `.release-manifest.json` and `.deployed-sha` back byte for byte, and restarts again.
 - One publish at a time (workflow concurrency) and one agent run at a time (a lock on the host).
 - Publishing the same commit twice is a no-op, not a second copy.
 - The workflow never changes DNS, the document root, the application root, `.env`, the database or

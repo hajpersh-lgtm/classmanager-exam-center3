@@ -11,11 +11,28 @@
  * it can finish the job the FTP account cannot: validate an uploaded release and
  * apply it to the application root.
  *
+ * Where the agent lives
+ * ---------------------
+ * The agent is installed OUTSIDE the FTP chroot, in its own directory:
+ *
+ *   /home/xdars/xdars-deploy-agent/apply-release.mjs   the program
+ *   /home/xdars/xdars-deploy-agent/state.json          deployed commit (authoritative)
+ *   /home/xdars/xdars-deploy-agent/reports/            one report per run
+ *   /home/xdars/xdars-deploy-agent/work/               extraction and backup scratch
+ *   /home/xdars/xdars-deploy-agent/lock                present only while a run is active
+ *   /home/xdars/xdars-deploy-agent/agent.log           cron output
+ *
+ * The FTP account cannot read or write that directory, so it can never replace
+ * the program that runs as the cPanel user. `agentContainmentProblem()` enforces
+ * this: the agent refuses to start (exit 2) when its program or its agent root
+ * is inside the staging root, or when the staging root is inside the agent root.
+ *
  * The contract
  * ------------
  *   <staging>/incoming/<commit>/release.tar.gz   uploaded by the workflow
  *   <staging>/incoming/<commit>/manifest.json    uploaded LAST, by the workflow
  *   <staging>/incoming/<commit>/report.json      written here, read back over FTP
+ *   <staging>/deployed.json                      read-only mirror of state.json for the workflow
  *
  * A release is applied only when its manifest is well formed, its commit is a
  * full 40-character SHA that matches its directory name, the archive checksum
@@ -28,17 +45,22 @@
  *   - it never touches .env (a release containing one is refused),
  *   - it never deletes anything it did not itself deploy (it removes only paths
  *     recorded in the previous release manifest),
+ *   - it never follows a symbolic link: every path component from the
+ *     application root down is checked before a backup, a write, a rename or a
+ *     delete, and a link anywhere on the way stops the operation,
  *   - it never changes the application root path, the domain or any other
  *     cPanel application.
  *
  * Run it from cron, e.g. every five minutes:
  *
  *   /home/xdars/nodevenv/xdars/24/bin/node \
- *     /home/xdars/xdars-deploy/agent/apply-release.mjs >> \
- *     /home/xdars/xdars-deploy/agent/agent.log 2>&1
+ *     /home/xdars/xdars-deploy-agent/apply-release.mjs >> \
+ *     /home/xdars/xdars-deploy-agent/agent.log 2>&1
  *
  * Add --dry-run to validate the pending release and write a report without
- * touching the application root; that is the smoke test in the runbook.
+ * touching the application root; that is the smoke test in the runbook. A
+ * dry-run report is never a publish: it says `dry_run`, and the next real run
+ * still applies the release.
  *
  * Exit codes: 0 = nothing to do or the release was applied, 1 = the release
  * failed (and was rolled back), 2 = the agent could not run (configuration).
@@ -53,6 +75,9 @@ export const MANIFEST_FORMAT = 1;
 export const MANIFEST_FILE = 'manifest.json';
 export const REPORT_FILE = 'report.json';
 export const ARCHIVE_FILE = 'release.tar.gz';
+export const DEPLOYED_MIRROR_FILE = 'deployed.json';
+export const RELEASE_MANIFEST_FILE = '.release-manifest.json';
+export const DEPLOYED_SHA_FILE = '.deployed-sha';
 
 /** Release paths: the only tree a manifest may write into. */
 const ALLOWED_ROOTS = ['public/', 'backend/dist/', 'backend/node_modules/', 'src/core/'];
@@ -68,6 +93,12 @@ const REQUIRED_FILES = [
   'deploy/cpanel/server.js',
   'src/core/grading.js',
 ];
+
+/** Results that finish a release directory for one workflow run. */
+const TERMINAL_RESULTS = new Set(['applied', 'noop', 'rejected', 'rolled_back', 'failed', 'superseded']);
+
+/** Results that prove the release is actually serving. */
+const PUBLISHED_RESULTS = new Set(['applied', 'noop']);
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const DIGEST_RE = /^[0-9a-f]{64}$/;
@@ -85,6 +116,24 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
+function readFileOrNull(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function lstatOrNull(target) {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function writeFileAtomic(target, contents, mode = 0o644) {
   const tmp = `${target}.cmec-tmp-${process.pid}`;
   fs.writeFileSync(tmp, contents, { mode });
@@ -93,6 +142,12 @@ function writeFileAtomic(target, contents, mode = 0o644) {
 
 function writeJsonAtomic(target, value) {
   writeFileAtomic(target, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Writes `raw` back, or removes the file when there was nothing before. */
+function restoreFile(target, raw) {
+  if (raw === null) fs.rmSync(target, { force: true });
+  else writeFileAtomic(target, raw);
 }
 
 /** True when `rel` is a release path this agent is willing to write. */
@@ -118,6 +173,129 @@ export function pathProblem(rel) {
   }
   if (!isAllowedReleasePath(rel)) return 'path is outside the release paths';
   return null;
+}
+
+/* --------------------------------------------------- agent / FTP separation */
+
+function canonical(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function isInside(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * The agent must not live inside the FTP chroot: an FTP account that could
+ * rewrite the program running as the cPanel user would defeat the whole point of
+ * validating the package on the host. Returns a message when the layout is
+ * unsafe, or null.
+ */
+export function agentContainmentProblem(agentRoot, stagingRoot, selfPath = fileURLToPath(import.meta.url)) {
+  const agent = canonical(agentRoot);
+  const staging = canonical(stagingRoot);
+  const program = canonical(selfPath);
+  if (isInside(staging, program)) {
+    return `the agent program ${program} is inside the FTP staging root ${staging}; the FTP account could rewrite it. Install it outside the FTP chroot (default /home/xdars/xdars-deploy-agent).`;
+  }
+  if (isInside(staging, agent)) {
+    return `the agent root ${agent} is inside the FTP staging root ${staging}; state, reports and the lock would be writable over FTP. Point CMEC_AGENT_ROOT outside the FTP chroot (default /home/xdars/xdars-deploy-agent).`;
+  }
+  if (isInside(agent, staging)) {
+    return `the FTP staging root ${staging} is inside the agent root ${agent}; the upload area must stay a separate directory.`;
+  }
+  return null;
+}
+
+/* --------------------------------------------------- symlink-safe targets */
+
+function realAppRoot(appRoot) {
+  const root = fs.realpathSync(appRoot);
+  if (!fs.statSync(root).isDirectory()) throw new Error(`${appRoot} is not a directory`);
+  return root;
+}
+
+function assertInside(root, target) {
+  const rel = path.relative(root, target);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`${target} resolves outside the application root ${root}`);
+  }
+}
+
+/**
+ * Resolves one release path inside the application root, walking every
+ * component from the root down.
+ *
+ * The walk is the security boundary. A symbolic link anywhere on the way — a
+ * parent directory, an intermediate directory, or the target itself — stops the
+ * operation instead of letting a backup, write, rename or delete follow the link
+ * out of the tree. The caller must still have validated `rel` with pathProblem();
+ * this re-checks it so a tampered previous manifest cannot widen the paths.
+ *
+ * Returns { root, path, exists }: the real application root, the absolute target
+ * path, and whether every component of it already exists.
+ */
+export function resolveTarget(appRoot, rel) {
+  const problem = pathProblem(rel);
+  if (problem) throw new Error(`${rel}: ${problem}`);
+  const root = realAppRoot(appRoot);
+  const segments = rel.split('/');
+  let current = root;
+  let exists = true;
+  for (let index = 0; index < segments.length; index += 1) {
+    const next = path.join(current, segments[index]);
+    const stat = exists ? lstatOrNull(next) : null;
+    if (!stat) {
+      exists = false;
+      continue;
+    }
+    const walked = segments.slice(0, index + 1).join('/');
+    if (stat.isSymbolicLink()) {
+      throw new Error(`${rel}: ${walked} is a symbolic link; refusing to follow it`);
+    }
+    if (index < segments.length - 1 && !stat.isDirectory()) {
+      throw new Error(`${rel}: ${walked} is not a directory`);
+    }
+    current = next;
+  }
+  const target = path.join(root, ...segments);
+  assertInside(root, target);
+  if (exists) {
+    const real = fs.realpathSync(target);
+    assertInside(root, real);
+    if (real !== target) throw new Error(`${rel}: resolves to ${real}, which is outside the application root`);
+  }
+  return { root, path: target, exists };
+}
+
+/**
+ * Creates the missing parent directories of `rel` one level at a time, checking
+ * each one right after it is created, so a link that appears mid-way is caught
+ * instead of being written through.
+ */
+export function ensureParents(appRoot, rel) {
+  const { root } = resolveTarget(appRoot, rel);
+  const segments = rel.split('/').slice(0, -1);
+  let current = root;
+  for (const segment of segments) {
+    const next = path.join(current, segment);
+    let stat = lstatOrNull(next);
+    if (!stat) {
+      fs.mkdirSync(next);
+      stat = fs.lstatSync(next);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`${rel}: ${segment} is a symbolic link; refusing to create a directory through it`);
+    }
+    if (!stat.isDirectory()) throw new Error(`${rel}: ${segment} is not a directory`);
+    current = next;
+  }
+  return current;
 }
 
 /* -------------------------------------------------------- manifest checks */
@@ -249,14 +427,12 @@ function walkExtracted(dir) {
 function backupTargets(appRoot, paths, backupDir) {
   const backedUp = [];
   for (const rel of paths) {
-    const source = path.join(appRoot, rel);
-    let stat;
-    try {
-      stat = fs.lstatSync(source);
-    } catch {
-      continue;
-    }
-    if (stat.isSymbolicLink()) throw new Error(`${rel}: the application root path is a symbolic link; refusing to write through it`);
+    // Resolving first means a symbolic link anywhere on the path is refused
+    // before a single byte is copied out of the application root.
+    const { path: source, exists } = resolveTarget(appRoot, rel);
+    if (!exists) continue;
+    const stat = fs.lstatSync(source);
+    if (stat.isSymbolicLink()) throw new Error(`${rel}: the application root path is a symbolic link; refusing to back up through it`);
     if (!stat.isFile()) continue;
     const target = path.join(backupDir, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -267,32 +443,31 @@ function backupTargets(appRoot, paths, backupDir) {
 }
 
 function putFile(appRoot, rel, source, mode) {
-  const target = path.join(appRoot, rel);
-  const parent = path.dirname(target);
-  fs.mkdirSync(parent, { recursive: true });
-  const parentStat = fs.lstatSync(parent);
-  if (!parentStat.isDirectory()) throw new Error(`${rel}: parent is not a directory`);
-  let existing = null;
-  try {
-    existing = fs.lstatSync(target);
-  } catch {
-    existing = null;
-  }
+  const parent = ensureParents(appRoot, rel);
+  const { path: target } = resolveTarget(appRoot, rel);
+  const existing = lstatOrNull(target);
   if (existing && existing.isSymbolicLink()) throw new Error(`${rel}: refusing to replace a symbolic link`);
-  const tmp = `${target}.cmec-new-${process.pid}`;
-  fs.copyFileSync(source, tmp);
-  fs.chmodSync(tmp, mode);
-  fs.renameSync(tmp, target);
+  if (existing && !existing.isFile()) throw new Error(`${rel}: the target is not a regular file`);
+  if (!fs.lstatSync(parent).isDirectory()) throw new Error(`${rel}: parent is not a directory`);
+  const tmp = path.join(parent, `.cmec-new-${process.pid}`);
+  try {
+    fs.copyFileSync(source, tmp);
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 function removeFile(appRoot, rel) {
-  const target = path.join(appRoot, rel);
-  try {
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() || stat.isFile()) fs.unlinkSync(target);
-  } catch {
-    /* already gone */
-  }
+  const { path: target, exists } = resolveTarget(appRoot, rel);
+  if (!exists) return false;
+  const stat = fs.lstatSync(target);
+  if (stat.isSymbolicLink()) throw new Error(`${rel}: refusing to delete a symbolic link`);
+  if (!stat.isFile()) throw new Error(`${rel}: refusing to delete something that is not a regular file`);
+  fs.unlinkSync(target);
+  return true;
 }
 
 async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit) {
@@ -337,7 +512,7 @@ function supportsCommitProbe(root) {
 /** The commit the application root says it is running, if any. */
 function deployedCommitOf(appRoot) {
   try {
-    const sha = fs.readFileSync(path.join(appRoot, '.deployed-sha'), 'utf8').trim();
+    const sha = fs.readFileSync(path.join(appRoot, DEPLOYED_SHA_FILE), 'utf8').trim();
     return SHA_RE.test(sha) ? sha : null;
   } catch {
     return null;
@@ -368,7 +543,9 @@ function touchRestart(restartFile) {
 
 /**
  * Applies one release. Everything it changes is recorded, so a failure restores
- * the previous files and removes the ones this release added.
+ * the previous files and removes the ones this release added — including the
+ * previous `.release-manifest.json` and `.deployed-sha`, which are restored
+ * byte-for-byte.
  */
 export async function applyRelease(options) {
   const {
@@ -383,11 +560,23 @@ export async function applyRelease(options) {
     rollbackHealthTimeoutMs,
   } = options;
 
-  const manifestPath = path.join(appRoot, '.release-manifest.json');
+  // The real root, so the two bookkeeping files are written next to the tree
+  // that was actually verified and never through a link at the root itself.
+  const root = realAppRoot(appRoot);
+  const manifestPath = path.join(root, RELEASE_MANIFEST_FILE);
+  const deployedShaPath = path.join(root, DEPLOYED_SHA_FILE);
+
+  // Captured before the first change: a rollback must put these back exactly,
+  // not reconstruct an approximation of them.
+  const previousManifestRaw = readFileOrNull(manifestPath);
+  const previousShaRaw = readFileOrNull(deployedShaPath);
   const previous = (() => {
+    if (previousManifestRaw === null) return [];
     try {
-      const parsed = readJson(manifestPath);
-      return Array.isArray(parsed.files) ? parsed.files.filter((rel) => typeof rel === 'string') : [];
+      const parsed = JSON.parse(previousManifestRaw.toString('utf8'));
+      const files = Array.isArray(parsed.files) ? parsed.files : [];
+      // A damaged or tampered manifest must not widen what this run may touch.
+      return files.filter((rel) => typeof rel === 'string' && pathProblem(rel) === null);
     } catch {
       return [];
     }
@@ -399,7 +588,6 @@ export async function applyRelease(options) {
   fs.mkdirSync(backupDir, { recursive: true });
 
   const affected = [...new Set([...previous, ...nextFiles])];
-  const previousSha = deployedCommitOf(appRoot);
   const backedUp = backupTargets(appRoot, affected, backupDir);
   const backedUpSet = new Set(backedUp);
   const requireCommit = supportsCommitProbe(treeDir);
@@ -423,7 +611,7 @@ export async function applyRelease(options) {
       files: nextFiles,
     });
     // Written before the restart so the restarted process reports this commit.
-    writeFileAtomic(path.join(appRoot, '.deployed-sha'), `${manifest.commit}\n`);
+    writeFileAtomic(deployedShaPath, `${manifest.commit}\n`);
     touchRestart(restartFile);
 
     const health = await probeHealth(healthBaseUrl, manifest.commit, healthTimeoutMs, healthIntervalMs, requireCommit);
@@ -442,33 +630,45 @@ export async function applyRelease(options) {
       requireCommit,
     };
   } catch (error) {
-    // Roll back: restore what was there, delete what this release added.
+    // Roll back: restore what was there, delete what this release added. Every
+    // step is attempted even if an earlier one fails, so a half-broken host is
+    // still brought as close to its previous state as possible, and the report
+    // says exactly what could not be restored.
     const restored = [];
+    const rollbackErrors = [];
+    const attempt = (label, fn) => {
+      try {
+        fn();
+      } catch (rollbackError) {
+        rollbackErrors.push(`${label}: ${rollbackError.message}`);
+      }
+    };
     for (const rel of applied) {
       const source = path.join(backupDir, rel);
-      if (fs.existsSync(source)) {
-        putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
-        restored.push(rel);
-      } else if (!backedUpSet.has(rel)) {
-        removeFile(appRoot, rel);
-      }
+      attempt(`restore ${rel}`, () => {
+        if (fs.existsSync(source)) {
+          putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
+          restored.push(rel);
+        } else if (!backedUpSet.has(rel)) {
+          removeFile(appRoot, rel);
+        }
+      });
     }
     for (const rel of removed) {
       const source = path.join(backupDir, rel);
-      if (fs.existsSync(source)) {
-        putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
-        restored.push(rel);
-      }
+      attempt(`restore ${rel}`, () => {
+        if (fs.existsSync(source)) {
+          putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
+          restored.push(rel);
+        }
+      });
     }
-    // Put the previously deployed marker back (or remove the one this attempt
-    // wrote), so a failed release never looks deployed.
-    if (previousSha && previousSha !== manifest.commit) {
-      writeFileAtomic(path.join(appRoot, '.deployed-sha'), `${previousSha}\n`);
-    } else {
-      fs.rmSync(path.join(appRoot, '.deployed-sha'), { force: true });
-    }
-    fs.rmSync(manifestPath, { force: true });
-    touchRestart(restartFile);
+    // The previous manifest and deployed marker go back exactly as they were, so
+    // a failed release never looks deployed and the next release still knows
+    // which files the last good one owns.
+    attempt(RELEASE_MANIFEST_FILE, () => restoreFile(manifestPath, previousManifestRaw));
+    attempt(DEPLOYED_SHA_FILE, () => restoreFile(deployedShaPath, previousShaRaw));
+    attempt('restart', () => touchRestart(restartFile));
     const recovery = await probeHealth(
       healthBaseUrl,
       manifest.commit,
@@ -483,6 +683,7 @@ export async function applyRelease(options) {
       removed: removed.length,
       restored: restored.length,
       error: error.message,
+      rollbackErrors,
       health: error.health ?? null,
       recovery,
       requireCommit,
@@ -495,11 +696,13 @@ export async function applyRelease(options) {
 function config() {
   const appRoot = process.env.CMEC_APP_ROOT || '/home/xdars/xdars';
   const stagingRoot = process.env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy';
+  const agentRoot = process.env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent';
   return {
     appRoot,
     stagingRoot,
+    agentRoot,
     incomingDir: path.join(stagingRoot, 'incoming'),
-    agentDir: path.join(stagingRoot, 'agent'),
+    deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
     restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
     healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1',
     healthTimeoutMs: Number(process.env.CMEC_HEALTH_TIMEOUT_MS || 90000),
@@ -511,9 +714,9 @@ function config() {
   };
 }
 
-function acquireLock(agentDir, staleMs) {
-  fs.mkdirSync(agentDir, { recursive: true });
-  const lockPath = path.join(agentDir, 'lock');
+function acquireLock(agentRoot, staleMs) {
+  fs.mkdirSync(agentRoot, { recursive: true });
+  const lockPath = path.join(agentRoot, 'lock');
   const create = () => fs.openSync(lockPath, 'wx');
   try {
     const fd = create();
@@ -537,6 +740,28 @@ function acquireLock(agentDir, staleMs) {
   }
 }
 
+/**
+ * A report only finishes a release directory when it is terminal AND belongs to
+ * the same manifest run: same commit, same workflow run. A `dry_run` report, a
+ * report left by an earlier workflow attempt, or a report for another commit is
+ * stale, so the release is processed again.
+ */
+export function reportIsFinal(reportPath, manifest) {
+  let report;
+  try {
+    report = readJson(reportPath);
+  } catch {
+    return false;
+  }
+  if (!report || typeof report !== 'object') return false;
+  if (!TERMINAL_RESULTS.has(report.result)) return false;
+  const manifestCommit = manifest && typeof manifest.commit === 'string' ? manifest.commit : null;
+  if (manifestCommit !== null && report.commit !== manifestCommit) return false;
+  const manifestRun = manifest && typeof manifest.workflowRun === 'string' ? manifest.workflowRun : null;
+  const reportRun = typeof report.workflowRun === 'string' ? report.workflowRun : null;
+  return manifestRun === reportRun;
+}
+
 function pendingReleases(incomingDir) {
   let entries;
   try {
@@ -550,13 +775,14 @@ function pendingReleases(incomingDir) {
     const dir = path.join(incomingDir, entry.name);
     const manifestPath = path.join(dir, MANIFEST_FILE);
     const reportPath = path.join(dir, REPORT_FILE);
-    if (!fs.existsSync(manifestPath) || fs.existsSync(reportPath)) continue;
+    if (!fs.existsSync(manifestPath)) continue;
     let manifest = null;
     try {
       manifest = readJson(manifestPath);
     } catch {
       manifest = null;
     }
+    if (reportIsFinal(reportPath, manifest)) continue;
     pending.push({
       dir,
       name: entry.name,
@@ -576,26 +802,35 @@ function writeReport(ctx, release, report) {
     at: new Date().toISOString(),
     directory: release.name,
     appRoot: ctx.appRoot,
+    workflowRun: release.manifest && typeof release.manifest.workflowRun === 'string' ? release.manifest.workflowRun : null,
     ...report,
   };
   writeJsonAtomic(path.join(release.dir, REPORT_FILE), payload);
-  const reportsDir = path.join(ctx.agentDir, 'reports');
+  const reportsDir = path.join(ctx.agentRoot, 'reports');
   fs.mkdirSync(reportsDir, { recursive: true });
   writeJsonAtomic(path.join(reportsDir, `${payload.at.replace(/[:.]/g, '-')}-${release.name}.json`), payload);
-  const statePath = path.join(ctx.agentDir, 'state.json');
+
   let previousState = {};
   try {
-    previousState = readJson(statePath);
+    previousState = readJson(path.join(ctx.agentRoot, 'state.json'));
   } catch {
     previousState = {};
   }
-  writeJsonAtomic(statePath, {
-    deployedSha: payload.result === 'applied' ? payload.commit : previousState.deployedSha ?? null,
-    deployedAt: payload.result === 'applied' ? payload.at : previousState.deployedAt ?? null,
+  const published = PUBLISHED_RESULTS.has(payload.result);
+  const state = {
+    deployedSha: published ? payload.commit : previousState.deployedSha ?? null,
+    deployedAt: published ? payload.at : previousState.deployedAt ?? null,
     lastResult: payload.result,
     lastCommit: payload.commit ?? null,
     lastRunId: ctx.runId,
-  });
+    lastWorkflowRun: payload.workflowRun ?? null,
+  };
+  // Authoritative state lives outside the FTP chroot.
+  writeJsonAtomic(path.join(ctx.agentRoot, 'state.json'), state);
+  // Read-only mirror the workflow reads back over FTP to learn the baseline it
+  // should diff against. It is never read by the agent itself, so tampering with
+  // it cannot change what gets applied.
+  writeJsonAtomic(ctx.deployedMirrorPath, { format: 1, ...state, at: payload.at });
   return payload;
 }
 
@@ -631,7 +866,7 @@ async function processOne(ctx, release) {
     return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['archive checksum does not match the manifest'] });
   }
 
-  const workDir = path.join(ctx.agentDir, 'work', `${release.name}-${ctx.runId}`);
+  const workDir = path.join(ctx.agentRoot, 'work', `${release.name}-${ctx.runId}`);
   fs.rmSync(workDir, { recursive: true, force: true });
   fs.mkdirSync(workDir, { recursive: true });
   const treeDir = path.join(workDir, 'tree');
@@ -685,12 +920,20 @@ async function processOne(ctx, release) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const ctx = { ...config(), runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
+  const cfg = config();
+  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
+
+  const containment = agentContainmentProblem(ctx.agentRoot, ctx.stagingRoot);
+  if (containment) {
+    process.stderr.write(`release agent: ${containment}\n`);
+    return 2;
+  }
+
   if (!fs.existsSync(path.join(ctx.appRoot, 'deploy', 'cpanel', 'server.js'))) {
     process.stderr.write(`release agent: ${ctx.appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)\n`);
     return 2;
   }
-  const lockPath = acquireLock(ctx.agentDir, ctx.lockStaleMs);
+  const lockPath = acquireLock(ctx.agentRoot, ctx.lockStaleMs);
   if (!lockPath) {
     process.stdout.write('release agent: another run holds the lock; nothing to do\n');
     return 0;

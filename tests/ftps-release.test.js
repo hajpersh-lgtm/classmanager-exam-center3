@@ -38,6 +38,8 @@ const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex'
 const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const COMMIT = 'a'.repeat(40);
 const OTHER_COMMIT = 'b'.repeat(40);
+const WORKFLOW_RUN_A = '1000/1';
+const WORKFLOW_RUN_B = '1000/2';
 
 /* --------------------------------------------------------------- fixtures */
 
@@ -68,11 +70,17 @@ function makeWorkspace() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-release-'));
   const appRoot = path.join(base, 'app');
   const staging = path.join(base, 'staging');
+  // The agent lives outside the FTP staging root, as it must on the host.
+  const agentRoot = path.join(base, 'agent');
   fs.mkdirSync(appRoot, { recursive: true });
-  fs.mkdirSync(path.join(staging, 'agent'), { recursive: true });
+  fs.mkdirSync(staging, { recursive: true });
+  fs.mkdirSync(agentRoot, { recursive: true });
   seedApp(appRoot);
-  return { base, appRoot, staging };
+  return { base, appRoot, staging, agentRoot };
 }
+
+/** The agent directory that belongs to a staging root made by makeWorkspace(). */
+const agentDirOf = (staging) => path.join(path.dirname(staging), 'agent');
 
 const DEFAULT_FILES = {
   'public/index.html': 'released page\n',
@@ -86,11 +94,17 @@ const DEFAULT_FILES = {
  * Builds the staging directory the workflow uploads: a tree, a tarball and the
  * manifest that describes them.
  */
-function buildRelease({ staging, commit = COMMIT, files = {}, builtAt = '2026-01-01T00:00:00.000Z' }) {
+function buildRelease({
+  staging,
+  commit = COMMIT,
+  files = {},
+  builtAt = '2026-01-01T00:00:00.000Z',
+  workflowRun = WORKFLOW_RUN_A,
+}) {
   const dir = path.join(staging, 'incoming', commit);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  const tree = fs.mkdtempSync(path.join(staging, 'agent', 'tree-'));
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-tree-'));
   const contents = { ...DEFAULT_FILES, ...files };
   const entries = [];
   for (const [rel, content] of Object.entries(contents)) {
@@ -104,6 +118,8 @@ function buildRelease({ staging, commit = COMMIT, files = {}, builtAt = '2026-01
     format: 1,
     commit,
     builtAt,
+    workflowRun,
+    migrationFiles: [],
     archive: { name: 'release.tar.gz', sha256: sha256File(archive), size: fs.statSync(archive).size },
     fileCount: entries.length,
     files: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
@@ -191,14 +207,15 @@ async function startHealth({ appRoot, stale = false, down = false }) {
   };
 }
 
-function runAgent({ appRoot, staging, healthBase, extraEnv = {} }) {
-  return spawnSync(process.execPath, [AGENT], {
+function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
+  return spawnSync(process.execPath, [AGENT, ...args], {
     encoding: 'utf8',
     timeout: 90000,
     env: {
       ...process.env,
       CMEC_APP_ROOT: appRoot,
       CMEC_STAGING_ROOT: staging,
+      CMEC_AGENT_ROOT: agentDirOf(staging),
       CMEC_HEALTH_BASE_URL: healthBase,
       CMEC_HEALTH_TIMEOUT_MS: '2000',
       CMEC_HEALTH_INTERVAL_MS: '100',
@@ -363,7 +380,7 @@ test('a valid release is applied, and host files outside the release survive', t
     assert.ok(exists(appRoot, 'tmp/restart.txt'), 'Passenger is asked to restart');
     assert.equal(exists(staging, `incoming/${COMMIT}/release.tar.gz`), false, 'the archive is removed after a successful apply');
 
-    const state = JSON.parse(fs.readFileSync(path.join(staging, 'agent', 'state.json'), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(path.join(agentDirOf(staging), 'state.json'), 'utf8'));
     assert.equal(state.deployedSha, COMMIT);
     assert.equal(state.lastResult, 'applied');
   } finally {
@@ -474,7 +491,7 @@ test('a second agent run cannot start while the lock is held', tarTest, async ()
   const health = await startHealth({ appRoot });
   try {
     buildRelease({ staging });
-    fs.writeFileSync(path.join(staging, 'agent', 'lock'), 'someone else\n');
+    fs.writeFileSync(path.join(agentDirOf(staging), 'lock'), 'someone else\n');
     const result = runAgent({ appRoot, staging, healthBase: health.base });
     assert.equal(result.status, 0);
     assert.match(result.stdout, /another run holds the lock/);
@@ -489,7 +506,7 @@ test('a stale lock does not block the next run', tarTest, async () => {
   const health = await startHealth({ appRoot });
   try {
     buildRelease({ staging });
-    const lock = path.join(staging, 'agent', 'lock');
+    const lock = path.join(agentDirOf(staging), 'lock');
     fs.writeFileSync(lock, 'crashed run\n');
     const old = new Date(Date.now() - 60 * 60 * 1000);
     fs.utimesSync(lock, old, old);
@@ -526,6 +543,264 @@ test('nothing is applied when the health endpoint is down', tarTest, async () =>
     assert.equal(result.status, 1);
     assert.equal(reportOf(staging).result, 'rolled_back');
     assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+/* -------------------------------------------- agent outside the FTP root */
+
+test('the agent refuses to run when its directory is inside the FTP staging root', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging });
+  const result = runAgent({
+    appRoot,
+    staging,
+    healthBase: 'http://127.0.0.1:9/api/v1',
+    extraEnv: { CMEC_AGENT_ROOT: path.join(staging, 'agent') },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /inside the FTP staging root/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report is written either');
+});
+
+test('agent state, reports and the lock live outside the FTP staging root', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    const agentDir = agentDirOf(staging);
+    assert.equal(exists(agentDir, 'state.json'), true, 'the authoritative state lives outside the FTP chroot');
+    assert.equal(exists(agentDir, 'reports'), true, 'run reports are kept outside the FTP chroot');
+    assert.equal(exists(agentDir, 'lock'), false, 'the lock is released after the run');
+    assert.equal(exists(staging, 'agent'), false, 'nothing of the agent is reachable over FTP');
+
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+    assert.equal(mirror.deployedSha, COMMIT, 'the workflow can still read the deployed baseline');
+    assert.equal(mirror.lastWorkflowRun, WORKFLOW_RUN_A);
+  } finally {
+    await health.close();
+  }
+});
+
+/* ------------------------------------------------- symlink containment */
+
+test('a symbolic link on a parent directory stops the release before anything is written', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const outsidePage = path.join(outside, 'index.html');
+  fs.writeFileSync(outsidePage, 'outside page\n');
+  try {
+    fs.rmSync(path.join(appRoot, 'public'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(appRoot, 'public'));
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'failed');
+    assert.match(report.errors.join(' '), /symbolic link/);
+    assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'nothing is written through the link');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symbolic link on a nested directory stops the release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  try {
+    fs.symlinkSync(outside, path.join(appRoot, 'public', 'assets'));
+    buildRelease({ staging, files: { 'public/assets/app.css': 'new css\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /assets is a symbolic link/);
+    assert.equal(fs.existsSync(path.join(outside, 'app.css')), false, 'the write never follows the nested link');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symbolic link on the target file stops the release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const outsidePage = path.join(outside, 'index.html');
+  fs.writeFileSync(outsidePage, 'outside page\n');
+  try {
+    fs.rmSync(path.join(appRoot, 'public', 'index.html'));
+    fs.symlinkSync(outsidePage, path.join(appRoot, 'public', 'index.html'));
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /public\/index\.html is a symbolic link/);
+    assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'the linked file is never replaced');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------- dry run and report matching */
+
+test('a dry run is reported as dry_run and never fakes or blocks the real release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const dry = runAgent({ appRoot, staging, healthBase: health.base, args: ['--dry-run'] });
+    assert.equal(dry.status, 0, dry.stderr);
+    const dryReport = reportOf(staging);
+    assert.equal(dryReport.result, 'dry_run');
+    assert.equal(dryReport.commit, COMMIT);
+    assert.equal(dryReport.workflowRun, WORKFLOW_RUN_A);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'a dry run never touches production');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+
+    // Same commit, same workflow run, now for real: the dry-run report must not
+    // be mistaken for a finished release.
+    const real = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(real.status, 0, real.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.workflowRun, WORKFLOW_RUN_A);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a report from an earlier workflow run does not satisfy a new run', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_A });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    assert.equal(reportOf(staging).result, 'applied');
+
+    // The workflow is run again for the same commit (a retry, or after a timeout).
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_B });
+    const retry = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(retry.status, 0, retry.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.workflowRun, WORKFLOW_RUN_B, 'the report belongs to the new run, not the stale one');
+    assert.equal(report.result, 'noop');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a report for another commit never satisfies this release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { dir } = buildRelease({ staging });
+    fs.writeFileSync(
+      path.join(dir, 'report.json'),
+      `${JSON.stringify({ format: 1, result: 'applied', commit: OTHER_COMMIT, workflowRun: WORKFLOW_RUN_A }, null, 2)}\n`,
+    );
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.commit, COMMIT);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a release that failed in an earlier run is retried for a new run', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const broken = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_A });
+    assert.equal(runAgent({ appRoot, staging, healthBase: broken.base }).status, 1);
+    assert.equal(reportOf(staging).result, 'rolled_back');
+  } finally {
+    await broken.close();
+  }
+  const healthy = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_B });
+    const retry = runAgent({ appRoot, staging, healthBase: healthy.base });
+    assert.equal(retry.status, 0, retry.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.workflowRun, WORKFLOW_RUN_B);
+  } finally {
+    await healthy.close();
+  }
+});
+
+/* ------------------------------------------------------------- rollback */
+
+test('a rollback restores the previous release manifest byte for byte', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const previousManifest = `${JSON.stringify(
+    { format: 1, commit: OTHER_COMMIT, appliedAt: '2026-01-01T00:00:00.000Z', files: ['public/index.html', 'backend/dist/main.js'] },
+    null,
+    2,
+  )}\n`;
+  writeFile(appRoot, '.release-manifest.json', previousManifest);
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, files: { 'public/brand-new.css': 'new style\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(readFile(appRoot, '.release-manifest.json'), previousManifest, 'the previous manifest is restored exactly');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT, 'the previous deployed marker is restored exactly');
+    assert.equal(exists(appRoot, 'public/brand-new.css'), false);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a failure while writing the tree rolls back the files already replaced', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // A directory where the release expects a file: the write fails after the
+    // files sorted before it have already been replaced.
+    fs.mkdirSync(path.join(appRoot, 'public', 'zzz.css'));
+    buildRelease({ staging, files: { 'public/zzz.css': 'new style\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.match(report.error, /not a regular file/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'a file written before the failure is restored');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'main from the previous release\n');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a failure to touch the restart file still rolls back and says why', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    fs.rmSync(path.join(appRoot, 'tmp'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(appRoot, 'tmp'), 'not a directory\n');
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.match(report.error, /EEXIST|ENOTDIR|exists/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+    assert.ok(Array.isArray(report.rollbackErrors), 'the report lists any rollback problem');
   } finally {
     await health.close();
   }
@@ -590,4 +865,13 @@ test('the packager refuses an incomplete commit SHA', async () => {
   const { packageRelease } = await loadPackager();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-sha-'));
   assert.throws(() => packageRelease({ root: dir, outDir: path.join(dir, 'out'), commit: 'abc1234' }), /40-character/);
+});
+
+test('the packager records which migration files the release ships', tarTest, async () => {
+  const { packageRelease } = await loadPackager();
+  const checkout = buildFakeCheckout();
+  const result = packageRelease({ root: checkout, outDir: path.join(checkout, 'out'), commit: COMMIT });
+  assert.deepEqual(result.manifest.migrationFiles, ['backend/dist/database/migrations/1-init.js']);
+  assert.equal(result.manifest.migrations, 1);
+  assert.equal(result.manifest.workflowRun, '');
 });

@@ -353,7 +353,25 @@ test('production publishing is manual, CI-gated, FTPS-only, and never runs migra
   assert.equal(/^\s+(push|pull_request):/m.test(workflow), false, 'production must never deploy on push or pull request');
   assert.equal(/run-migrations\.js|migrate\.sh/.test(workflow), false, 'the publish workflow must never execute migrations');
   assert.match(workflow, /group: xdars-production-publish/, 'one publish at a time');
-  assert.match(workflow, /manifest\.migrations/, 'the migration gate reads the packaged release');
+
+  // The migration gate is a diff of the migration files against the deployed
+  // commit, never a count of every migration the package happens to carry.
+  assert.match(workflow, /backend\/src\/database\/migrations/, 'the migration gate diffs the migration files');
+  assert.match(workflow, /BASELINE_UNKNOWN/, 'an unknown baseline is reported and treated as High Risk');
+  assert.match(workflow, /git merge-base --is-ancestor/, 'the baseline must be an ancestor of the published commit');
+  assert.equal(
+    /manifest\.migrations\s*[!=]==?\s*["']?0/.test(workflow),
+    false,
+    'the gate must not count every migration in the package',
+  );
+
+  // A dry run validates a package; it is never a successful publish, and only a
+  // report for this exact commit and this exact workflow run is trusted.
+  assert.match(workflow, /EXPECTED_WORKFLOW_RUN/, 'the report must be matched to the current workflow run');
+  assert.match(workflow, /r\.commit===process\.argv\[2\]&&r\.workflowRun===process\.argv\[3\]/, 'commit and run id must both match');
+  assert.match(workflow, /rm -f report\.json/, 'a stale report is removed before the upload');
+  assert.match(workflow, /dry_run\)/, 'a dry-run result is handled explicitly');
+  assert.match(workflow, /deployed\.json/, 'the baseline is read from the agent mirror, not from its state inside the agent root');
 
   // The host has no SSH: the only remote transport is the chrooted FTPS account.
   assert.equal(/(^|\n)\s*(ssh|scp)\s/.test(workflow), false, 'the publish workflow must not run ssh or scp');
@@ -377,6 +395,8 @@ test('production publishing is manual, CI-gated, FTPS-only, and never runs migra
   assert.match(agent, /tmp', 'restart\.txt'|restart\.txt/);
   assert.match(agent, /rolled_back/);
   assert.match(agent, /nodevenv\/xdars\/24\/bin\/node/, 'the runbook command must name the cPanel Node.js binary');
+  assert.match(agent, /xdars-deploy-agent/, 'the agent is installed outside the FTP chroot');
+  assert.match(agent, /agentContainmentProblem/, 'the agent refuses to run from inside the FTP staging root');
   assert.equal(/run-migrations\.js|migrate\.sh/.test(agent), false, 'the agent must never run migrations');
   assert.equal(/\bcurrent\b\s*(symlink|link)/i.test(agent), false, 'the agent must not depend on a `current` symlink');
 
