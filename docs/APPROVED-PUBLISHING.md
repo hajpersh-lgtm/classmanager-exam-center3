@@ -34,11 +34,16 @@ it, and a cron agent on the host validates and applies it.
 4. Check `migration_preapproved` only if this release **changes migration files** since the
    deployed commit (or if no deployed baseline is known) and you have already made and verified a
    production backup and applied them by hand. The gate diffs the migration files between the
-   deployed commit and the new one; it does not count every migration the package carries.
+   deployed commit and the new one; it does not count every migration the package carries. If that
+   `git diff` cannot be computed, the change set is unknown: the gate stays closed exactly as it
+   does for an unknown baseline, and the run says so.
 5. Read the risk summary in the run summary. The baseline it diffs against is the commit the host
    agent **signed**, verified with the `STATE_SIGNING_PUBLIC_KEY` repository variable and matched to
-   the newest successful publish run. If that state is missing, unsigned, edited, replayed or
-   inconsistent, the workflow says why and treats the release as high risk.
+   the newest publish run in which the publish **job** really ran and succeeded — a run whose job
+   was skipped (not on `main`, or dispatched without the confirmation) or whose job outcome GitHub
+   could not confirm proves nothing and is never used as the anchor. If that state is missing,
+   unsigned, edited, replayed or inconsistent, the workflow says why and treats the release as high
+   risk.
 6. Wait for the run. A green run means the agent applied the release **and** the health check
    passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
    and the previous files were restored), `failed`, or a `dry_run` report (validated only, nothing
@@ -89,11 +94,16 @@ created or touched.
 - A release must be from `main` and have a successful CI run for the exact commit.
 - The operator must run the workflow by hand and check the production confirmation.
 - Migrations are detected by diffing the migration files between the deployed commit and the new
-  one. An unknown baseline counts as High Risk. This workflow never applies migrations; the separate
-  backup and migration runbook stays mandatory.
+  one. An unknown baseline counts as High Risk, and so does a migration diff that fails to run: a
+  broken comparison is never read as "no migration changed". This workflow never applies migrations;
+  the separate backup and migration runbook stays mandatory.
 - The deployed baseline is read over FTP, from a file the FTP account can rewrite, so it is only
   used when the agent's Ed25519 signature over it verifies with the trusted public key **and** the
-  state names the newest successful publish run that GitHub records. A forged, incomplete, replayed,
+  state names the newest publish run in which the publish **job** itself ran and succeeded, as
+  GitHub Actions records it. The workflow and job names are read from
+  `.github/workflows/publish.yml`. A run whose job was skipped, failed, never finished, ran on
+  another branch, or whose job outcome could not be confirmed is never the anchor — the last of
+  those fails closed rather than guessing. A forged, incomplete, replayed,
   stale or unsigned state is "no baseline": the gate stays closed and the release is High Risk. The
   private key lives in `/home/xdars/xdars-deploy-agent/`, outside the FTP chroot, and is never
   written into the staging root.

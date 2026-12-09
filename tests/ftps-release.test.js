@@ -921,8 +921,26 @@ const newKeyPair = () => {
   return { privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
 };
 
-const PUBLISH_RUN_A = { databaseId: 1000, headSha: COMMIT, conclusion: 'success', status: 'completed', createdAt: '2026-01-01T00:00:00Z' };
-const PUBLISH_RUN_B = { databaseId: 2000, headSha: OTHER_COMMIT, conclusion: 'success', status: 'completed', createdAt: '2026-02-01T00:00:00Z' };
+// The replay anchor is job-level, so the fixtures carry the real workflow and
+// job names — read from publish.yml, never invented here.
+const publishWorkflowText = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+const PUBLISH_WORKFLOW_NAME = /^name:[ \t]*(.+?)[ \t]*$/m.exec(publishWorkflowText)[1];
+const PUBLISH_JOB_NAME = /^ {4}name:[ \t]*(.+?)[ \t]*$/m.exec(publishWorkflowText)[1];
+
+/** A publish run as `gh run list` plus its job outcomes would report it. */
+const publishRun = (overrides = {}) => ({
+  workflowName: PUBLISH_WORKFLOW_NAME,
+  headBranch: 'main',
+  event: 'workflow_dispatch',
+  status: 'completed',
+  conclusion: 'success',
+  createdAt: '2026-01-01T00:00:00Z',
+  jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'success' }],
+  ...overrides,
+});
+
+const PUBLISH_RUN_A = publishRun({ databaseId: 1000, headSha: COMMIT });
+const PUBLISH_RUN_B = publishRun({ databaseId: 2000, headSha: OTHER_COMMIT, createdAt: '2026-02-01T00:00:00Z' });
 
 /** A well-formed signed payload; `overrides` build the broken variants. */
 function statePayload(overrides = {}) {
@@ -1078,6 +1096,137 @@ test('an old signed state replayed after a newer publish is refused', async () =
   assert.match(noHistory.problem, /run history could not be read/);
 });
 
+test('the replay anchor names come from the workflow file, not from a guess', async () => {
+  const { readPublishContract } = await loadVerify();
+  const contract = readPublishContract();
+  assert.equal(contract.problem, null, contract.problem);
+  assert.equal(contract.workflowName, PUBLISH_WORKFLOW_NAME);
+  assert.equal(contract.jobName, PUBLISH_JOB_NAME);
+  assert.match(contract.jobName, /verify production/, 'the publish job is the one that deploys');
+
+  // A workflow file we cannot read, or one that no longer has a single job,
+  // cannot anchor anything: that has to fail closed, not pass silently.
+  const missing = readPublishContract(path.join(os.tmpdir(), 'cmec-no-such-publish.yml'));
+  assert.equal(missing.jobName, null);
+  assert.match(missing.problem, /could not be read/);
+
+  const ambiguousFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-wf-')), 'publish.yml');
+  fs.writeFileSync(ambiguousFile, 'name: Two jobs\njobs:\n  a:\n    name: one\n  b:\n    name: two\n');
+  const ambiguous = readPublishContract(ambiguousFile);
+  assert.equal(ambiguous.jobName, null);
+  assert.match(ambiguous.problem, /exactly one job/);
+
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const verdict = verifyBaseline({
+    document: signDeployedState(statePayload(), privateKey),
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    contract: missing,
+  });
+  assert.equal(verdict.baseline, null, 'no anchor, no baseline');
+  assert.match(verdict.problem, /could not be read/);
+});
+
+test('a skipped publish job never invalidates the signed state', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const verify = (runs) => verifyBaseline({ document, publicKeyPem, runs, currentRunId: '9999' });
+
+  // The workflow-level conclusion of a run whose only job was skipped is
+  // `success`. Nothing was published: the dispatch carried no deploy
+  // confirmation, or it was not on main. The state the host really wrote is
+  // still the newest deployment.
+  const skippedJob = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT, jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'skipped' }] });
+  const skipped = verify([PUBLISH_RUN_A, skippedJob]);
+  assert.equal(skipped.problem, null, skipped.problem);
+  assert.equal(skipped.baseline, COMMIT);
+
+  // Same run, but GitHub reports the workflow itself as skipped.
+  const skippedWorkflow = publishRun({ databaseId: 3001, headSha: OTHER_COMMIT, conclusion: 'skipped', jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'skipped' }] });
+  assert.equal(verify([PUBLISH_RUN_A, skippedWorkflow]).baseline, COMMIT);
+
+  // Another branch, a run that has not finished, and a non-dispatch trigger are
+  // all incapable of publishing to production.
+  const otherBranch = publishRun({ databaseId: 3002, headSha: OTHER_COMMIT, headBranch: 'feature/x' });
+  const running = publishRun({ databaseId: 3003, headSha: OTHER_COMMIT, status: 'in_progress', conclusion: null });
+  const pushed = publishRun({ databaseId: 3004, headSha: OTHER_COMMIT, event: 'push' });
+  const ignored = verify([PUBLISH_RUN_A, otherBranch, running, pushed]);
+  assert.equal(ignored.problem, null, ignored.problem);
+  assert.equal(ignored.baseline, COMMIT);
+
+  // A run of another workflow that happens to be listed is not this one.
+  const otherWorkflow = publishRun({ databaseId: 3005, headSha: OTHER_COMMIT, workflowName: 'CI' });
+  assert.equal(verify([PUBLISH_RUN_A, otherWorkflow]).baseline, COMMIT);
+});
+
+test('a failed or incomplete publish job is not a successful deployment', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const verify = (runs) => verifyBaseline({ document, publicKeyPem, runs, currentRunId: '9999' });
+
+  // The job ran and failed: nothing was deployed, so the older state stands.
+  const failedJob = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT, jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'failure' }] });
+  const failed = verify([PUBLISH_RUN_A, failedJob]);
+  assert.equal(failed.problem, null, failed.problem);
+  assert.equal(failed.baseline, COMMIT);
+
+  // A run that claims success but carries no job record at all is incomplete:
+  // its outcome cannot be confirmed, so the baseline is refused.
+  const incomplete = verify([PUBLISH_RUN_A, publishRun({ databaseId: 3007, headSha: OTHER_COMMIT, jobs: [] })]);
+  assert.equal(incomplete.baseline, null);
+  assert.match(incomplete.problem, /could not be confirmed/);
+});
+
+test('an unconfirmable publish job outcome fails closed', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+
+  // `jobs` is absent whenever the Actions API could not be asked (or answered
+  // without the job list). The run looks like a successful publish, so a
+  // replayed state cannot be ruled out and there is no baseline.
+  const noJobs = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT });
+  delete noJobs.jobs;
+
+  const newer = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A, noJobs], currentRunId: '9999' });
+  assert.equal(newer.baseline, null);
+  assert.match(newer.problem, /could not be confirmed/);
+
+  // Even when it is the only run there is: silence is not a success.
+  const blind = verifyBaseline({ document, publicKeyPem, runs: [publishRun({ databaseId: 1002, headSha: COMMIT, jobs: undefined })], currentRunId: '9999' });
+  assert.equal(blind.baseline, null);
+  assert.match(blind.problem, /could not be confirmed/);
+
+  // An older unconfirmed run cannot be the newest deployment, so it is harmless.
+  const olderUnknown = verifyBaseline({
+    document,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A, publishRun({ databaseId: 500, headSha: OTHER_COMMIT, jobs: undefined })],
+    currentRunId: '9999',
+  });
+  assert.equal(olderUnknown.problem, null, olderUnknown.problem);
+  assert.equal(olderUnknown.baseline, COMMIT);
+});
+
+test('a newer real deployment still rejects the signed state it replaced', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+
+  const verdict = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A, PUBLISH_RUN_B], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /newest successful publish run deployed/);
+});
+
 test('a forged or legacy mirror cannot open the migration gate', async () => {
   const { privateKey, publicKeyPem } = newKeyPair();
   const { signDeployedState } = await loadAgent();
@@ -1203,4 +1352,193 @@ test('the agent refuses to run without a usable signing key', tarTest, async () 
 
   assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'no usable key, no release');
   assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'nothing is reported either');
+});
+
+/* -------------------------------------- migration gate shell step */
+
+/*
+ * The gate that decides whether a release needs the migration attestation is a
+ * shell step in publish.yml. These cases run the shipped step body itself, in a
+ * throwaway git repository, so a change to the block is covered by the same
+ * tests: the block is extracted from the workflow and its verdict read from the
+ * files it writes. A `git diff` that fails used to be swallowed by `|| true`
+ * and read as "no migration changed"; that is the defect these pin.
+ */
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'Gate Test',
+  GIT_AUTHOR_EMAIL: 'gate@example.test',
+  GIT_COMMITTER_NAME: 'Gate Test',
+  GIT_COMMITTER_EMAIL: 'gate@example.test',
+};
+
+const GATE_STEP = 'Refuse an unreviewed migration change and report the risk';
+
+/** The `run:` body of one publish.yml step, dedented. */
+function publishStepScript(stepName) {
+  const lines = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8').split('\n');
+  const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `publish.yml has a "${stepName}" step`);
+  let index = start;
+  while (index < lines.length && !/^\s*run: \|$/.test(lines[index])) index += 1;
+  assert.ok(index < lines.length, `the "${stepName}" step has a run block`);
+  const indent = lines[index].search(/\S/) + 2;
+  const body = [];
+  for (index += 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() !== '' && line.search(/\S/) < indent) break;
+    body.push(line.slice(indent));
+  }
+  return body.join('\n') + '\n';
+}
+
+/** Every shell block in publish.yml, for the syntax sweep. */
+function publishRunBlocks() {
+  const lines = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8').split('\n');
+  const blocks = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/^\s*run: \|$/.test(lines[index])) continue;
+    const indent = lines[index].search(/\S/) + 2;
+    const body = [];
+    let next = index + 1;
+    for (; next < lines.length; next += 1) {
+      const line = lines[next];
+      if (line.trim() !== '' && line.search(/\S/) < indent) break;
+      body.push(line.slice(indent));
+    }
+    blocks.push({ line: index + 1, script: body.join('\n') + '\n' });
+    index = next - 1;
+  }
+  return blocks;
+}
+
+/** A throwaway repository holding one deployed commit. */
+function makeGateRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-gate-'));
+  const env = { ...process.env, ...GIT_ENV };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  writeFile(dir, 'backend/src/database/migrations/001-init.js', 'module.exports = {};\n');
+  writeFile(dir, 'src/app.js', 'console.log(1);\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'the deployed commit');
+  return { dir, git, env, baseline: git('rev-parse', 'HEAD') };
+}
+
+/** Run the shipped gate block against that repository. */
+function runMigrationGate(repo, { sha, preapproved = false, pathPrefix }) {
+  const runner = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-runner-'));
+  fs.mkdirSync(path.join(runner, 'release'));
+  fs.writeFileSync(
+    path.join(runner, 'release', 'manifest.json'),
+    JSON.stringify({ format: 1, commit: sha, fileCount: 1, migrationFiles: [], workflowRun: '1/1' }),
+  );
+  const envFile = path.join(runner, 'github-env');
+  const summaryFile = path.join(runner, 'summary');
+  fs.writeFileSync(envFile, '');
+  fs.writeFileSync(summaryFile, '');
+  const script = path.join(runner, 'gate.sh');
+  fs.writeFileSync(script, publishStepScript(GATE_STEP));
+
+  const result = spawnSync('bash', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...GIT_ENV,
+      GIT_DIR: path.join(repo.dir, '.git'),
+      GIT_WORK_TREE: repo.dir,
+      PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH,
+      RUNNER_TEMP: runner,
+      GITHUB_ENV: envFile,
+      GITHUB_STEP_SUMMARY: summaryFile,
+      GITHUB_SHA: sha,
+      PREVIOUS_SHA: repo.baseline,
+      BASELINE_PROBLEM: '',
+      MIGRATION_PREAPPROVED: preapproved ? 'true' : 'false',
+    },
+  });
+  return {
+    ...result,
+    envFile: fs.readFileSync(envFile, 'utf8'),
+    summary: fs.readFileSync(summaryFile, 'utf8'),
+  };
+}
+
+test('every shell block in the publish workflow parses', () => {
+  const blocks = publishRunBlocks();
+  assert.ok(blocks.length >= 8, `the publish workflow still has its shell steps (found ${blocks.length})`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-sh-'));
+  blocks.forEach((block, position) => {
+    const file = path.join(dir, `step-${position}.sh`);
+    fs.writeFileSync(file, block.script);
+    const check = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
+    assert.equal(check.status, 0, `publish.yml line ${block.line} does not parse: ${check.stderr}`);
+  });
+});
+
+test('a release that changes no migration file passes the gate without attestation', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'src/app.js', 'console.log(2);\n');
+  repo.git('commit', '-qam', 'no migration change');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  const clean = runMigrationGate(repo, { sha });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.envFile, /^MIGRATIONS_CHANGED=0$/m);
+  assert.match(clean.envFile, /^BASELINE_UNKNOWN=0$/m);
+  assert.match(clean.summary, /No migration file changed since the deployed commit\./);
+});
+
+test('a migration change since the deployed commit needs the operator attestation', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'backend/src/database/migrations/002-extra.js', 'module.exports = {};\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'add a migration');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  const blocked = runMigrationGate(repo, { sha });
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=1$/m);
+  assert.match(blocked.stdout, /002-extra\.js/, 'the operator sees which migration files changed');
+
+  const attested = runMigrationGate(repo, { sha, preapproved: true });
+  assert.equal(attested.status, 0, attested.stdout + attested.stderr);
+  assert.match(attested.summary, /changes migration files/);
+});
+
+test('a failing git diff blocks the release instead of reading as no change', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'src/app.js', 'console.log(2);\n');
+  repo.git('commit', '-qam', 'no migration change');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  // `git diff` fails, the other git commands keep working: exactly the case
+  // `|| true` used to turn into an empty diff.
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-shim-'));
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const shimPath = path.join(shim, 'git');
+  fs.writeFileSync(
+    shimPath,
+    `#!/bin/sh\nif [ "$1" = "diff" ]; then\n  echo "fatal: simulated git diff failure" >&2\n  exit 128\nfi\nexec "${realGit}" "$@"\n`,
+  );
+  fs.chmodSync(shimPath, 0o755);
+
+  const blocked = runMigrationGate(repo, { sha, pathPrefix: shim });
+  assert.notEqual(blocked.status, 0, `a failed diff must not open the gate: ${blocked.stdout}${blocked.stderr}`);
+  assert.match(blocked.stdout + blocked.stderr, /migration diff .* failed/i);
+  assert.match(blocked.envFile, /^BASELINE_UNKNOWN=1$/m, 'the change set is unknown, not empty');
+  assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=0$/m);
+
+  // Only the operator's own attestation lets it through, and it stays High Risk.
+  const attested = runMigrationGate(repo, { sha, preapproved: true, pathPrefix: shim });
+  assert.equal(attested.status, 0, attested.stdout + attested.stderr);
+  assert.match(attested.summary, /\*\*HIGH\*\*/);
+  assert.match(attested.summary, /could not be computed/);
 });

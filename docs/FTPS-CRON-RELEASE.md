@@ -76,10 +76,15 @@ monotonic counter), `stateId` (random per write), `issuedAt`, `deployedRun` and 
 truncated state detectable.
 
 The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted public key,
-and additionally requires the state to name the **newest successful publish run** recorded by GitHub
-— a record the FTP account cannot write. Only then does `deployedSha` become the baseline the
-migration gate diffs against. A missing, forged, truncated, replayed, self-contradicting or
-unsigned mirror is "no baseline", and the gate then treats the release as **High Risk**.
+and additionally requires the state to name the **newest publish run whose publish job really ran
+and succeeded** — a record the FTP account cannot write. The anchor is job-level on purpose: a run
+can conclude `success` while its only job was skipped (not on `main`, or dispatched without the
+deploy confirmation), and such a run published nothing, so it must not invalidate the state the
+host really wrote. The workflow and job names come from `.github/workflows/publish.yml`, and a run
+whose job outcome GitHub cannot confirm is never counted as a deployment — the baseline is refused
+instead (fail-closed). Only then does `deployedSha` become the baseline the migration gate diffs
+against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
+baseline", and the gate then treats the release as **High Risk**.
 
 **The private key never leaves the agent root.** Only the public `keyId` and the signature are
 written into the staging root, and the agent refuses to run (exit code 2) when the key is missing,
@@ -322,9 +327,12 @@ Set these in the cron command only if the host differs from the defaults:
    risk report, which is exactly the place a wrong value would hurt: a hand-written file could claim
    the target commit is already deployed and hide a migration change. The Ed25519 signature (with a
    key the FTP account cannot reach), the `sequence`/`stateId`/`issuedAt` fields, and the requirement
-   that the state name the newest successful publish run all close that hole: an edited, truncated,
-   replayed or unsigned mirror is "no baseline", which is High Risk, never low risk. The baseline
-   must also still be an ancestor of the published commit.
+   that the state name the newest publish run whose publish job really ran and succeeded all close
+   that hole: an edited, truncated, replayed or unsigned mirror is "no baseline", which is High Risk,
+   never low risk. The baseline must also still be an ancestor of the published commit.
+   The migration gate reads the same way: if the `git diff` of the migration files against that
+   baseline fails, the change set is unknown and the gate stays closed — a failed diff is never an
+   empty one.
 9. **A key rotation costs one High Risk release.** The mirror is signed by the key that was installed
    when it was written, so the first release after a rotation cannot be authenticated. Run it with
    `migration_preapproved` checked (after verifying migrations by hand) and the next state is signed

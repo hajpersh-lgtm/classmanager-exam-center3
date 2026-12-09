@@ -16,9 +16,12 @@ name: Approved production publish
 # FTP account, so it is never believed as-is: the agent signs its state with an
 # Ed25519 key kept outside the chroot, this workflow verifies that signature with
 # the trusted public key in the STATE_SIGNING_PUBLIC_KEY repository variable, and
-# it also requires the state to name the newest successful publish run recorded
-# by GitHub. A forged, incomplete, replayed or inconsistent state is "no
-# baseline", and the gate then treats the release as High Risk.
+# it also requires the state to name the newest publish run in which the publish
+# job itself ran and succeeded, as GitHub Actions records it — a run whose job
+# was skipped (another branch, no deploy confirmation) or that could not be
+# interrogated proves nothing either way. A forged, incomplete, replayed or
+# inconsistent state, and a migration diff that cannot be computed, are both
+# "no baseline", and the gate then treats the release as High Risk.
 #
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
@@ -131,17 +134,41 @@ jobs:
           #   - the signature verifies with the trusted public key this workflow
           #     holds in the STATE_SIGNING_PUBLIC_KEY repository variable,
           #   - the payload is complete and self-consistent, and
-          #   - it names the newest successful publish run, which GitHub records
-          #     and the FTP account cannot write (that is the replay anchor).
+          #   - it names the newest publish run whose publish JOB actually ran
+          #     and succeeded, which GitHub records and the FTP account cannot
+          #     write (that is the replay anchor; the workflow name and the job
+          #     name are read from publish.yml, not assumed here).
           # Anything else is "no baseline", which the gate treats as High Risk.
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
           : > "$RUNNER_TEMP/deployed.json"
           LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
 
           # This run has not succeeded yet, so it cannot vouch for itself.
-          : > "$RUNNER_TEMP/publish-runs.json"
-          gh run list --repo "$GH_REPO" --workflow publish.yml --limit 50 \
-            --json databaseId,headSha,conclusion,status,createdAt > "$RUNNER_TEMP/publish-runs.json" 2>/dev/null || true
+          #
+          # A workflow-level `success` is not a deployment. The publish job is
+          # skipped on a run that is not on main and on a dispatch without the
+          # deploy confirmation, so those runs must not invalidate the state the
+          # host really wrote; a job that failed published nothing either. The
+          # real job outcome comes from the Actions API and is attached to each
+          # successful run. A run we cannot interrogate keeps no `jobs`, and the
+          # verifier then refuses the baseline instead of guessing (fail-closed).
+          runs_file="$RUNNER_TEMP/publish-runs.json"
+          raw_runs="$RUNNER_TEMP/publish-runs.raw.json"
+          : > "$runs_file"
+          if gh run list --repo "$GH_REPO" --workflow publish.yml --limit 50 \
+               --json databaseId,headSha,headBranch,event,conclusion,status,createdAt,workflowName \
+               > "$raw_runs" 2>/dev/null; then
+            jobs_map='{}'
+            for run_id in $(jq -r '.[]? | select(.conclusion == "success") | .databaseId' "$raw_runs" 2>/dev/null || true); do
+              jobs="$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null \
+                | jq -c '[.jobs[]? | {name: .name, conclusion: .conclusion}]' 2>/dev/null)" || jobs=""
+              [ -n "$jobs" ] || continue
+              jobs_map="$(printf '%s' "$jobs_map" | jq -c --arg id "$run_id" --argjson jobs "$jobs" '. + {($id): $jobs}')" || jobs_map='{}'
+            done
+            jq --argjson map "$jobs_map" \
+              'map(. + (if $map[(.databaseId | tostring)] then {jobs: $map[(.databaseId | tostring)]} else {} end))' \
+              "$raw_runs" > "$runs_file" || : > "$runs_file"
+          fi
 
           printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
           node tools/verify-deployed-state.mjs \
@@ -207,9 +234,20 @@ jobs:
               baseline_unknown=1
               baseline_problem="the signed baseline $baseline is not an ancestor of $GITHUB_SHA"
             else
-              migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations || true)"
-              if [ -n "$migration_diff" ]; then
-                migrations_changed=1
+              # A failing `git diff` is not an empty diff. `|| true` used to turn
+              # a broken comparison into "no migration file changed", which would
+              # open the gate on a change set nobody ever looked at. The exit
+              # status decides instead: on failure the baseline is unusable and
+              # the release stays High Risk until the operator attests by hand.
+              if migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations)"; then
+                if [ -n "$migration_diff" ]; then
+                  migrations_changed=1
+                fi
+              else
+                echo "::error::The migration diff against $baseline failed, so the change set is unknown; the release is treated as High Risk."
+                migration_diff=""
+                baseline_unknown=1
+                baseline_problem="the migration diff against the signed baseline $baseline could not be computed, so the change set is unknown"
               fi
             fi
           fi
@@ -265,7 +303,7 @@ jobs:
             const lines = ["### Release risk", ""];
             if (baselineUnknown) {
               lines.push(
-                "**HIGH** — no authenticated deployed baseline is available, so this release cannot be shown to be migration-free or low risk.",
+                "**HIGH** — this release cannot be shown to be migration-free or low risk.",
                 "",
                 "- Why: " + (process.env.BASELINE_PROBLEM || "no authenticated baseline"),
                 "- Gate: " + (process.env.GATE_REASON || "high risk"),
@@ -293,7 +331,7 @@ jobs:
               migrationsChanged
                 ? "This release changes migration files since the deployed commit:\n\n```\n" + migrationDiff + "\n```"
                 : baselineUnknown
-                  ? "Unknown: there is no deployed baseline to diff migration files against."
+                  ? "Unknown: the release could not be diffed against a trusted deployed baseline."
                   : "No migration file changed since the deployed commit.",
               "",
               "This workflow never runs migrations. Compiled migrations in the package: " + ((manifest.migrationFiles || []).length) + ".",
