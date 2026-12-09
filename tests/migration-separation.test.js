@@ -64,7 +64,10 @@ test('no application startup path invokes the migration runner', () => {
     // These two only assert that the compiled runner exists in the release
     // (the cPanel build's runtime-tree check) and in CI. Neither executes it.
     'deploy/cpanel/build.sh',
-    '.github/workflows/ci.yml'
+    '.github/workflows/ci.yml',
+    // The release packager lists the compiled runner among the files a release
+    // must contain; it never spawns it.
+    'tools/package-cpanel-release.mjs'
   ]);
   const skipDirs = new Set(['node_modules', '.git', 'dist', 'docs', 'tests', 'backend/dist', 'test']);
   const offenders = [];

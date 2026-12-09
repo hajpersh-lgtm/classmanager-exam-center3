@@ -2,42 +2,40 @@
 
 The production workflow is deliberately **manual**. A merge to `main` never deploys by itself.
 
+The host has **no SSH**. GitHub Actions can only reach the FTP account, and that account is
+chrooted to `/home/xdars/xdars-deploy`, so the workflow never writes to the application root
+`/home/xdars/xdars`. A release therefore travels in two halves: the workflow builds and uploads
+it, and a cron agent on the host validates and applies it.
+
+## How a release travels
+
+1. **Build (GitHub Actions, ubuntu runner).** `deploy/cpanel/build.sh` produces the runtime tree
+   (`public/`, `backend/dist/`, production `backend/node_modules/`, `src/core/`, `deploy/csp.js`,
+   `deploy/cpanel/server.js`).
+2. **Package.** `tools/package-cpanel-release.mjs` writes `release.tar.gz` and a `manifest.json`
+   that lists every file with its SHA-256 and size.
+3. **Upload over explicit FTPS.** `release.tar.gz` first, `manifest.json` **last**, into
+   `incoming/<commit>/`. A directory without a manifest is never processed.
+4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`) validates the
+   manifest and the archive, backs up the files it is about to replace, copies the release in,
+   writes `.deployed-sha`, touches `tmp/restart.txt`, and waits for the health check.
+5. **Verify.** The workflow reads `incoming/<commit>/report.json` back over the same FTP account
+   and fails unless the agent reports `applied` (or `noop` for an already-deployed commit).
+
 ## Operator flow
 
 1. Merge a change to `main`; the normal CI workflow must pass for that exact commit.
 2. Open **Actions → Approved production publish → Run workflow** on branch `main`.
 3. Check `confirm_production_deploy` only when you intend to publish that exact commit.
-4. Check `migration_preapproved` only if this release contains migration files and you have already made and verified a production backup and manually applied the required migrations.
-5. The workflow compares the release with the currently deployed commit, reports its risk class, builds a clean release on the host, atomically switches the `current` symlink, restarts Passenger, and checks `/api/v1/health/ready`.
-6. If readiness does not return successfully within 60 seconds, the previous symlink is restored and Passenger is restarted again.
-
-The workflow never runs database migrations, changes DNS, touches ClassManager, or deploys on a push/merge. It retains prior release directories for manual recovery.
-
-## One-time cPanel preparation
-
-The current cPanel application must keep its application root and startup file unchanged:
-
-- Application root: `/home/xdars/xdars`
-- Startup file after the one-time switch: `current/deploy/cpanel/server.js`
-- Node.js: 24
-
-Create the release pointer once from cPanel Terminal, after confirming the path:
-
-```sh
-cd /home/xdars/xdars
-ln -s /home/xdars/xdars /home/xdars/xdars/current
-```
-
-Then, in **Setup Node.js App → exam.xdars.ir**, change the startup file to `current/deploy/cpanel/server.js` and change only these two environment variables:
-
-- `CMEC_REPO_ROOT=/home/xdars/xdars/current`
-- `CMEC_STATIC_ROOT=/home/xdars/xdars/current/public`
-
-Do not change `DATABASE_URL`, encryption keys, app root, startup file, domain, or any other application. Restart the Exam Center app and verify:
-
-`https://exam.xdars.ir/api/v1/health/ready`
-
-The initial `current` symlink points to the existing application root, so this one-time switch does not change the served files. Future publishes point it to an immutable directory under `releases/<commit-sha>`.
+4. Check `migration_preapproved` only if this release carries compiled migrations and you have
+   already made and verified a production backup and applied them by hand.
+5. Read the risk summary in the run summary. With no recorded baseline on the host the workflow
+   says so and treats the release as high risk.
+6. Wait for the run. A green run means the agent applied the release **and** the health check
+   passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
+   and the previous files were restored), or `failed`.
+7. If the run ends before the agent has reported (cron runs every five minutes), the release is
+   still queued in the staging directory; the next agent run applies it and writes the report.
 
 ## GitHub Actions secrets
 
@@ -45,21 +43,54 @@ Add these repository secrets under **Settings → Secrets and variables → Acti
 
 | Secret | Value |
 | --- | --- |
-| `CPANEL_SSH_HOST` | TNTcloud server SSH hostname |
-| `CPANEL_SSH_PORT` | SSH port (usually `22`) |
-| `CPANEL_SSH_USER` | cPanel account username |
-| `CPANEL_SSH_PRIVATE_KEY` | Dedicated private SSH key whose public key is in this cPanel account's `~/.ssh/authorized_keys` |
-| `CPANEL_SSH_KNOWN_HOSTS` | Verified `known_hosts` line(s) for the server; verify the fingerprint with TNTcloud before trusting it |
-| `CPANEL_APP_HOME` | `/home/xdars/xdars` |
+| `FTP_SERVER` | `ftp.xdars.ir` |
+| `FTP_USERNAME` | the cPanel FTP account that is chrooted to `xdars-deploy` |
+| `FTP_PASSWORD` | that account's password |
+| `FTP_PORT` | `21` |
 
-Use a dedicated deploy key, not a personal key. Never put credentials in the repository or chat. The workflow refuses to connect unless host-key verification is pinned.
+Optional repository **variable** (not a secret):
+
+| Variable | Meaning |
+| --- | --- |
+| `FTP_TLS_HOST` | the hostname the FTP certificate is issued for, when it differs from `FTP_SERVER` (shared hosting usually signs the server's own name). Certificate and hostname verification stay on either way. |
+
+The password is passed to `lftp` through the environment, never on the command line, and never
+appears in a URL. The SSH secrets (`CPANEL_SSH_*`) are left in place but the publish workflow no
+longer reads them.
+
+## One-time host preparation
+
+The cron agent has to exist on the host before the first publish. That is a one-time manual step
+in cPanel (File Manager + Cron Jobs) and is described in
+[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). Nothing else on the host changes: the application
+root stays `/home/xdars/xdars`, the startup file stays `deploy/cpanel/server.js`, `.env` is never
+replaced, and no `current` symlink is created or touched.
 
 ## Safety boundaries
 
 - A release must be from `main` and have a successful CI run for the exact commit.
-- The user must explicitly run the publishing workflow and check the production confirmation.
-- Migration files are detected. This workflow never applies them; the separate backup and migration runbook remains mandatory.
-- The build runs in a new release directory, not in the live directory.
-- The active release changes through an atomic symlink rename.
-- A failed health check rolls back to the previous release.
-- The workflow does not modify production database contents or environment secrets.
+- The operator must run the workflow by hand and check the production confirmation.
+- Migrations are detected from the packaged release. This workflow never applies them; the
+  separate backup and migration runbook stays mandatory.
+- The agent only writes the release paths, only removes files that a previous release manifest
+  recorded, and refuses any archive member that is a link, an absolute path, a `..` traversal or a
+  `.env` file.
+- `.env`, `tmp/`, uploads and every other host file outside the release paths are untouched.
+- `tmp/restart.txt` is touched only after the files are in place, so Passenger restarts into the
+  finished tree.
+- A failed health check restores the previous files, removes the ones the attempt added and
+  restarts again.
+- One publish at a time (workflow concurrency) and one agent run at a time (a lock on the host).
+- Publishing the same commit twice is a no-op, not a second copy.
+- The workflow never changes DNS, the document root, the application root, `.env`, the database or
+  any other cPanel application.
+
+## Rolling back
+
+- **Automatic.** A failed health check rolls the files back and reports `rolled_back`.
+- **Manual.** Run the workflow again with the previous commit. The agent applies that commit
+  exactly like any other release (it is on `main`, so it has a successful CI run).
+
+There is no `current` symlink to switch: the application root is a real directory, and every
+release is a set of files replaced in place, recorded in `.release-manifest.json` so the next
+release knows what it owns.

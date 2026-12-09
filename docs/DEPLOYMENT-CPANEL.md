@@ -10,6 +10,10 @@ describes what the code in this repository actually does. Everything that can on
 confirmed on the host itself is listed in [§15](#15-what-must-still-be-verified-on-the-host)
 and is **not** claimed as verified.
 
+Releases are published separately, over FTPS, by the approved workflow described in
+[APPROVED-PUBLISHING.md](APPROVED-PUBLISHING.md) and [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md);
+this runbook covers the host itself.
+
 ## 1. Architecture
 
 ### Chosen: one Node.js application, one origin
