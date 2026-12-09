@@ -41,7 +41,7 @@ jobs:
         run: |
           set -eu
           for name in FTP_SERVER FTP_USERNAME FTP_PASSWORD FTP_PORT; do
-            eval "value=\\$$name"
+            value="$(printenv "$name" || true)"
             [ -n "$value" ] || {
               echo "::error::Missing GitHub Actions secret $name."
               exit 1
