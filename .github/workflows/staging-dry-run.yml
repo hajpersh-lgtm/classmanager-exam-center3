@@ -1,0 +1,151 @@
+name: FTPS staging dry-run
+
+# Builds and uploads a release package to the isolated FTP staging area.
+# The host cron agent is already configured with --dry-run, so it validates
+# the manifest/archive and writes a dry_run report without touching the app.
+# This workflow NEVER approves or performs a production deployment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xdars-ftps-staging-dry-run
+  cancel-in-progress: false
+
+jobs:
+  staging-dry-run:
+    name: Build, stage, and validate without publishing
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the exact main commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Require FTPS credentials
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_PORT: ${{ secrets.FTP_PORT }}
+        run: |
+          set -eu
+          for name in FTP_SERVER FTP_USERNAME FTP_PASSWORD FTP_PORT; do
+            eval "value=\\$$name"
+            [ -n "$value" ] || {
+              echo "::error::Missing GitHub Actions secret $name."
+              exit 1
+            }
+          done
+
+      - name: Configure verified explicit FTPS
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PORT: ${{ secrets.FTP_PORT }}
+          FTP_TLS_HOST: ${{ vars.FTP_TLS_HOST }}
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
+          connect_host="${FTP_TLS_HOST:-$FTP_SERVER}"
+          {
+            echo "set cmd:verbose off"
+            echo "set ftp:ssl-force true"
+            echo "set ftp:ssl-protect-data true"
+            echo "set ssl:verify-certificate true"
+            echo "set ssl:check-hostname true"
+            echo "set net:max-retries 3"
+            echo "set net:timeout 30"
+            echo "open -u $FTP_USERNAME, ftp://$connect_host:$FTP_PORT"
+          } > "$RUNNER_TEMP/ftps-head.txt"
+
+      - name: Build the cPanel runtime tree
+        run: |
+          set -eu
+          sh deploy/cpanel/build.sh
+
+      - name: Package this exact workflow run
+        run: |
+          set -eu
+          node tools/package-cpanel-release.mjs \
+            --out "$RUNNER_TEMP/release" \
+            --commit "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" \
+            --workflow-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --app-version "$(node -p 'require("./package.json").version')"
+
+      - name: Upload package to isolated FTPS staging
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          set -eu
+          {
+            cat "$RUNNER_TEMP/ftps-head.txt"
+            echo "mkdir -p incoming/$GITHUB_SHA"
+            echo "cd incoming/$GITHUB_SHA"
+            echo "put -O . $RUNNER_TEMP/release/release.tar.gz"
+            echo "rm -f report.json"
+            echo "put -O . $RUNNER_TEMP/release/manifest.json"
+            echo "bye"
+          } > "$RUNNER_TEMP/ftps-upload.txt"
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-upload.txt"
+          echo "Package staged under incoming/$GITHUB_SHA. No live application path was accessed."
+
+      - name: Wait for the host dry-run report
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          EXPECTED_WORKFLOW_RUN: ${{ github.run_id }}/${{ github.run_attempt }}
+          REPORT_TIMEOUT_SECONDS: 900
+        run: |
+          set -eu
+          {
+            cat "$RUNNER_TEMP/ftps-head.txt"
+            echo "cat incoming/$GITHUB_SHA/report.json"
+            echo "bye"
+          } > "$RUNNER_TEMP/ftps-report.txt"
+
+          matches='const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(r.commit===process.argv[2]&&r.workflowRun===process.argv[3]&&r.result==="dry_run"?0:1)}catch{process.exit(1)}'
+          deadline=$((SECONDS + REPORT_TIMEOUT_SECONDS))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            : > "$RUNNER_TEMP/report.json"
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-report.txt" > "$RUNNER_TEMP/report.json" 2>/dev/null || true
+            if node -e "$matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
+              break
+            fi
+            sleep 30
+          done
+
+          if ! node -e "$matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
+            echo "::error::No matching dry_run report arrived. Check cPanel Cron and agent.log. The package remains in staging only."
+            exit 1
+          fi
+
+          node -e '
+            const fs=require("node:fs");
+            const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+            const lines=[
+              "### FTPS staging validation",
+              "",
+              "- Result: **DRY RUN — VALIDATED; NOT PUBLISHED**",
+              "- Commit: `"+r.commit+"`",
+              "- Workflow run: `"+r.workflowRun+"`",
+              "- Files checked: "+(r.files ?? "not reported"),
+              "- At: "+(r.at || "unknown"),
+              "- Application root, .env, Passenger restart, and production database were not changed by this workflow."
+            ];
+            if(r.error) lines.push("- Error: "+r.error);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,lines.join("\n")+"\n");
+            process.stdout.write(lines.join("\n")+"\n");
+          ' "$RUNNER_TEMP/report.json"
