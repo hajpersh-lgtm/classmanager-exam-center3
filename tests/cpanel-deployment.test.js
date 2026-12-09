@@ -344,30 +344,66 @@ test('the cPanel runbook documents the required decisions', () => {
 });
 
 
-test('production publishing is manual, CI-gated, and never runs migrations', () => {
+test('production publishing is manual, CI-gated, FTPS-only, and never runs migrations', () => {
   const workflow = read('.github/workflows/publish.yml');
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /confirm_production_deploy/);
   assert.match(workflow, /migration_preapproved/);
   assert.match(workflow, /gh run list .*--workflow ci\.yml/);
-  assert.match(workflow, /StrictHostKeyChecking=yes/);
-  assert.match(workflow, /backend\/src\/database\/migrations/);
   assert.equal(/^\s+(push|pull_request):/m.test(workflow), false, 'production must never deploy on push or pull request');
   assert.equal(/run-migrations\.js|migrate\.sh/.test(workflow), false, 'the publish workflow must never execute migrations');
+  assert.match(workflow, /group: xdars-production-publish/, 'one publish at a time');
 
-  const deploy = read('deploy/cpanel/deploy-release.sh');
-  const syntax = spawnSync('sh', ['-n', path.join(root, 'deploy/cpanel/deploy-release.sh')], { encoding: 'utf8' });
+  // The migration gate is a diff of the migration files against the deployed
+  // commit, never a count of every migration the package happens to carry.
+  assert.match(workflow, /backend\/src\/database\/migrations/, 'the migration gate diffs the migration files');
+  assert.match(workflow, /BASELINE_UNKNOWN/, 'an unknown baseline is reported and treated as High Risk');
+  assert.match(workflow, /git merge-base --is-ancestor/, 'the baseline must be an ancestor of the published commit');
+  assert.equal(
+    /manifest\.migrations\s*[!=]==?\s*["']?0/.test(workflow),
+    false,
+    'the gate must not count every migration in the package',
+  );
+
+  // A dry run validates a package; it is never a successful publish, and only a
+  // report for this exact commit and this exact workflow run is trusted.
+  assert.match(workflow, /EXPECTED_WORKFLOW_RUN/, 'the report must be matched to the current workflow run');
+  assert.match(workflow, /r\.commit===process\.argv\[2\]&&r\.workflowRun===process\.argv\[3\]/, 'commit and run id must both match');
+  assert.match(workflow, /rm -f report\.json/, 'a stale report is removed before the upload');
+  assert.match(workflow, /dry_run\)/, 'a dry-run result is handled explicitly');
+  assert.match(workflow, /deployed\.json/, 'the baseline is read from the agent mirror, not from its state inside the agent root');
+
+  // The host has no SSH: the only remote transport is the chrooted FTPS account.
+  assert.equal(/(^|\n)\s*(ssh|scp)\s/.test(workflow), false, 'the publish workflow must not run ssh or scp');
+  assert.equal(/StrictHostKeyChecking|ssh-agent|ssh-keyscan|ssh_private_key/i.test(workflow), false, 'no SSH transport may come back');
+  assert.match(workflow, /secrets\.FTP_SERVER/);
+  assert.match(workflow, /secrets\.FTP_USERNAME/);
+  assert.match(workflow, /secrets\.FTP_PASSWORD/);
+  assert.match(workflow, /secrets\.FTP_PORT/);
+  assert.match(workflow, /set ftp:ssl-force true/, 'explicit FTPS is mandatory');
+  assert.match(workflow, /set ssl:verify-certificate true/, 'the FTP certificate must be verified');
+  assert.match(workflow, /LFTP_PASSWORD/, 'the password travels through the environment, never the command line');
+  assert.equal(/password[^\n]*ftp:\/\//i.test(workflow), false, 'no credential may appear inside a URL');
+
+  // The symlink-era script is gone: it would rewrite `current`, which this host forbids.
+  assert.equal(fs.existsSync(path.join(root, 'deploy/cpanel/deploy-release.sh')), false, 'the symlink-based release script must not come back');
+
+  const agent = read('deploy/cpanel/agent/apply-release.mjs');
+  const syntax = spawnSync('node', ['--check', path.join(root, 'deploy/cpanel/agent/apply-release.mjs')], { encoding: 'utf8' });
   assert.equal(syntax.status, 0, syntax.stderr);
-  assert.match(deploy, /current\.next/);
-  assert.match(deploy, /mv -Tf/);
-  assert.match(deploy, /health\/ready/);
-  assert.match(deploy, /health check failed; restoring previous release/);
-  assert.match(deploy, /nodevenv\/xdars\/24\/bin\/node/);
-  assert.equal(/run-migrations\.js|migrate\.sh/.test(deploy), false, 'the release switch must never run migrations');
+  assert.match(agent, /health\/ready/);
+  assert.match(agent, /tmp', 'restart\.txt'|restart\.txt/);
+  assert.match(agent, /rolled_back/);
+  assert.match(agent, /nodevenv\/xdars\/24\/bin\/node/, 'the runbook command must name the cPanel Node.js binary');
+  assert.match(agent, /xdars-deploy-agent/, 'the agent is installed outside the FTP chroot');
+  assert.match(agent, /agentContainmentProblem/, 'the agent refuses to run from inside the FTP staging root');
+  assert.equal(/run-migrations\.js|migrate\.sh/.test(agent), false, 'the agent must never run migrations');
+  assert.equal(/\bcurrent\b\s*(symlink|link)/i.test(agent), false, 'the agent must not depend on a `current` symlink');
 
   const doc = read('docs/APPROVED-PUBLISHING.md');
-  assert.match(doc, /CMEC_REPO_ROOT=\/home\/xdars\/xdars\/current/);
-  assert.match(doc, /current\/deploy\/cpanel\/server\.js/);
-  assert.match(doc, /CPANEL_SSH_KNOWN_HOSTS/);
+  assert.match(doc, /FTP_SERVER/);
+  assert.match(doc, /FTP_PASSWORD/);
   assert.match(doc, /never deploys by itself/);
+  assert.match(doc, /apply-release\.mjs/);
+  assert.equal(/CPANEL_SSH_PRIVATE_KEY/.test(doc), false, 'the runbook must not require an SSH key');
 });

@@ -1,0 +1,1204 @@
+#!/usr/bin/env node
+/*
+ * cPanel release agent for Xdars Exam Center.
+ *
+ * Why this file exists
+ * --------------------
+ * The host has no SSH. The only remote access is an explicit-FTPS account that
+ * is chrooted to /home/xdars/xdars-deploy, so GitHub Actions can upload files
+ * there but can never write to the application root /home/xdars/xdars. A cPanel
+ * cron job, however, runs as the same Linux user that owns both directories, so
+ * it can finish the job the FTP account cannot: validate an uploaded release and
+ * apply it to the application root.
+ *
+ * Where the agent lives
+ * ---------------------
+ * The agent is installed OUTSIDE the FTP chroot, in its own directory:
+ *
+ *   /home/xdars/xdars-deploy-agent/apply-release.mjs   the program
+ *   /home/xdars/xdars-deploy-agent/state-signing.key   Ed25519 key that signs the state (mode 600)
+ *   /home/xdars/xdars-deploy-agent/state.json          signed deployment state (authoritative)
+ *   /home/xdars/xdars-deploy-agent/reports/            one report per run
+ *   /home/xdars/xdars-deploy-agent/work/               extraction and backup scratch
+ *   /home/xdars/xdars-deploy-agent/lock                present only while a run is active
+ *   /home/xdars/xdars-deploy-agent/agent.log           cron output
+ *
+ * The FTP account cannot read or write that directory, so it can never replace
+ * the program that runs as the cPanel user. `agentContainmentProblem()` enforces
+ * this: the agent refuses to start (exit 2) when its program or its agent root
+ * is inside the staging root, or when the staging root is inside the agent root.
+ *
+ * The contract
+ * ------------
+ *   <staging>/incoming/<commit>/release.tar.gz   uploaded by the workflow
+ *   <staging>/incoming/<commit>/manifest.json    uploaded LAST, by the workflow
+ *   <staging>/incoming/<commit>/report.json      written here, read back over FTP
+ *   <staging>/deployed.json                      signed copy of state.json for the workflow
+ *
+ * The FTP account can write everything under the staging root, `deployed.json`
+ * included, so that file is never authoritative: the workflow only accepts a
+ * baseline from it when its Ed25519 signature verifies with a public key it
+ * already trusts. The private key lives in the agent root, outside the chroot.
+ *
+ * A release is applied only when its manifest is well formed, its commit is a
+ * full 40-character SHA that matches its directory name, the archive checksum
+ * matches, every archive member is a plain file or directory inside the allowed
+ * release paths, and the extracted tree matches the manifest file-for-file.
+ *
+ * What it never does
+ * ------------------
+ *   - it never runs database migrations,
+ *   - it never touches .env (a release containing one is refused),
+ *   - it never deletes anything it did not itself deploy (it removes only paths
+ *     recorded in the previous release manifest),
+ *   - it never writes the signing key, or any private key material, into the
+ *     staging root: only the public keyId and the signature are mirrored there,
+ *   - it never follows a symbolic link: every path component from the
+ *     application root down is checked before a backup, a write, a rename or a
+ *     delete, and a link anywhere on the way stops the operation,
+ *   - it never changes the application root path, the domain or any other
+ *     cPanel application.
+ *
+ * Run it from cron, e.g. every five minutes:
+ *
+ *   /home/xdars/nodevenv/xdars/24/bin/node \
+ *     /home/xdars/xdars-deploy-agent/apply-release.mjs >> \
+ *     /home/xdars/xdars-deploy-agent/agent.log 2>&1
+ *
+ * Add --dry-run to validate the pending release and write a report without
+ * touching the application root; that is the smoke test in the runbook. A
+ * dry-run report is never a publish: it says `dry_run`, and the next real run
+ * still applies the release.
+ *
+ * Exit codes: 0 = nothing to do or the release was applied, 1 = the release
+ * failed (and was rolled back), 2 = the agent could not run (configuration).
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const MANIFEST_FORMAT = 1;
+export const MANIFEST_FILE = 'manifest.json';
+export const REPORT_FILE = 'report.json';
+export const ARCHIVE_FILE = 'release.tar.gz';
+export const DEPLOYED_MIRROR_FILE = 'deployed.json';
+export const RELEASE_MANIFEST_FILE = '.release-manifest.json';
+export const DEPLOYED_SHA_FILE = '.deployed-sha';
+
+/** Release paths: the only tree a manifest may write into. */
+const ALLOWED_ROOTS = ['public/', 'backend/dist/', 'backend/node_modules/', 'src/core/'];
+const ALLOWED_FILES = new Set(['backend/package.json', 'deploy/csp.js', 'deploy/cpanel/server.js']);
+
+/** Files that belong to the host, never to a release. */
+const FORBIDDEN_NAMES = new Set(['.env', '.env.local', '.env.production', '.env.production.local']);
+
+/** Files the agent insists on seeing after extraction. */
+const REQUIRED_FILES = [
+  'public/index.html',
+  'backend/dist/main.js',
+  'deploy/cpanel/server.js',
+  'src/core/grading.js',
+];
+
+/** Results that finish a release directory for one workflow run. */
+const TERMINAL_RESULTS = new Set(['applied', 'noop', 'rejected', 'rolled_back', 'failed', 'superseded']);
+
+/** Results that prove the release is actually serving. */
+const PUBLISHED_RESULTS = new Set(['applied', 'noop']);
+
+const SHA_RE = /^[0-9a-f]{40}$/;
+const DIGEST_RE = /^[0-9a-f]{64}$/;
+const SAFE_PATH_RE = /^[A-Za-z0-9._@+/-]+$/;
+
+/**
+ * Signed deployment state: format, key file and the results it may record.
+ * Format 2 is the signed envelope; the old plain `{ format: 1, deployedSha }`
+ * mirror is a different document and is refused.
+ */
+export const STATE_FORMAT = 2;
+export const STATE_ALGORITHM = 'ed25519';
+export const STATE_FILE = 'state.json';
+export const STATE_KEY_FILE = 'state-signing.key';
+
+const STATE_RESULTS = new Set([...TERMINAL_RESULTS, 'dry_run']);
+const STATE_ID_RE = /^[0-9a-f]{32}$/;
+const RUN_PAIR_RE = /^\d+\/\d+$/;
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+/* ------------------------------------------------------------------ helpers */
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function readFileOrNull(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function lstatOrNull(target) {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function writeFileAtomic(target, contents, mode = 0o644) {
+  const tmp = `${target}.cmec-tmp-${process.pid}`;
+  fs.writeFileSync(tmp, contents, { mode });
+  fs.renameSync(tmp, target);
+}
+
+function writeJsonAtomic(target, value) {
+  writeFileAtomic(target, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Writes `raw` back, or removes the file when there was nothing before. */
+function restoreFile(target, raw) {
+  if (raw === null) fs.rmSync(target, { force: true });
+  else writeFileAtomic(target, raw);
+}
+
+/** True when `rel` is a release path this agent is willing to write. */
+export function isAllowedReleasePath(rel) {
+  if (ALLOWED_FILES.has(rel)) return true;
+  return ALLOWED_ROOTS.some((root) => rel.startsWith(root) && rel.length > root.length);
+}
+
+/** Path safety for one manifest entry. Returns an error string or null. */
+export function pathProblem(rel) {
+  if (typeof rel !== 'string' || rel === '') return 'path is empty';
+  if (rel.length > 512) return 'path is too long';
+  if (rel.includes('\0') || rel.includes('\\')) return 'path contains a forbidden character';
+  if (rel.startsWith('/')) return 'path is absolute';
+  if (rel.includes('//')) return 'path contains an empty segment';
+  if (!SAFE_PATH_RE.test(rel)) return 'path contains characters a release may not use';
+  const segments = rel.split('/');
+  for (const segment of segments) {
+    if (segment === '' || segment === '.' || segment === '..') return 'path contains a traversal segment';
+    if (FORBIDDEN_NAMES.has(segment)) return 'path is a host configuration file';
+    if (segment.startsWith('.env')) return 'path is a host configuration file';
+    if (segment.startsWith('.cmec-')) return 'path uses a reserved agent prefix';
+  }
+  if (!isAllowedReleasePath(rel)) return 'path is outside the release paths';
+  return null;
+}
+
+/* ------------------------------------------------ signed deployment state */
+
+/*
+ * The workflow learns the deployed commit from <staging>/deployed.json, which
+ * lives inside the FTP chroot and can therefore be rewritten by the FTP
+ * account. A JSON-parse or SHA-format check proves nothing about who wrote it,
+ * so the agent signs the state with an Ed25519 key kept in the agent root and
+ * the workflow accepts a baseline only when that signature verifies with the
+ * public key it already trusts.
+ *
+ * The signed document is
+ *
+ *   { format, algorithm, keyId, payload, signature }
+ *
+ * where `signature` is the Ed25519 signature (base64) over the canonical JSON
+ * of `payload`, and `keyId` is the sha256 of the signing key's public half, so
+ * a state signed by any other key is refused even if it is well formed. The
+ * payload carries the monotonic `sequence`, a random `stateId`, the issuing
+ * `issuedAt`, the commit and the publish run that deployed it, and the previous
+ * deployed commit — enough to spot a replayed or ambiguous state.
+ */
+
+/** Deterministic JSON: keys sorted at every level, no whitespace. */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+}
+
+/** Stable id for a signing key: sha256 over its DER (SPKI) encoding. */
+export function keyIdOf(publicKey) {
+  return crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+}
+
+/** Signs one state payload into the document written to disk. */
+export function signDeployedState(payload, privateKey) {
+  const signature = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), privateKey);
+  return {
+    format: STATE_FORMAT,
+    algorithm: STATE_ALGORITHM,
+    keyId: keyIdOf(crypto.createPublicKey(privateKey)),
+    payload,
+    signature: signature.toString('base64'),
+  };
+}
+
+const isSha = (value) => typeof value === 'string' && SHA_RE.test(value);
+const isTime = (value) => typeof value === 'string' && !Number.isNaN(Date.parse(value));
+const isCount = (value) => Number.isInteger(value) && value >= 0;
+
+/**
+ * Schema and chain checks on a payload whose signature already verified. A
+ * valid signature over an incomplete or self-contradicting payload is still
+ * refused: a state that cannot be read the same way twice is not a baseline.
+ */
+export function statePayloadProblems(payload, now = Date.now()) {
+  const problems = [];
+  if (!isCount(payload.sequence) || payload.sequence < 1) problems.push('sequence is not a positive integer');
+  if (!isTime(payload.issuedAt)) problems.push('issuedAt is not a timestamp');
+  else if (Date.parse(payload.issuedAt) - now > FUTURE_SKEW_MS) problems.push('issuedAt is in the future');
+  if (typeof payload.stateId !== 'string' || !STATE_ID_RE.test(payload.stateId)) problems.push('stateId is not a 128-bit hex id');
+  if (typeof payload.lastResult !== 'string' || !STATE_RESULTS.has(payload.lastResult)) problems.push('lastResult is not a known result');
+  if (payload.lastCommit !== null && !isSha(payload.lastCommit)) problems.push('lastCommit is not a full 40-character SHA');
+  if (payload.lastWorkflowRun !== null && typeof payload.lastWorkflowRun !== 'string') problems.push('lastWorkflowRun is not a run pair');
+  if (payload.deployedSha === null) {
+    if (payload.deployedSequence !== 0) problems.push('deployedSequence must be 0 when no commit is deployed');
+    if (payload.deployedRun !== null) problems.push('deployedRun must be null when no commit is deployed');
+  } else if (!isSha(payload.deployedSha)) {
+    problems.push('deployedSha is not a full 40-character SHA');
+  } else {
+    if (!isCount(payload.deployedSequence) || payload.deployedSequence < 1) problems.push('deployedSequence is not a sequence number');
+    else if (isCount(payload.sequence) && payload.deployedSequence > payload.sequence) problems.push('deployedSequence is newer than sequence');
+    if (!isTime(payload.deployedAt)) problems.push('deployedAt is not a timestamp');
+    if (payload.deployedRun !== null && (typeof payload.deployedRun !== 'string' || !RUN_PAIR_RE.test(payload.deployedRun))) {
+      problems.push('deployedRun is not a <run id>/<attempt> pair');
+    }
+  }
+  if (payload.previousDeployedSha !== null && !isSha(payload.previousDeployedSha)) {
+    problems.push('previousDeployedSha is not a full 40-character SHA');
+  }
+  if (!isCount(payload.previousDeployedSequence)) {
+    problems.push('previousDeployedSequence is not a sequence number');
+  } else {
+    if (isCount(payload.deployedSequence) && payload.previousDeployedSequence > payload.deployedSequence) {
+      problems.push('previousDeployedSequence is newer than deployedSequence');
+    }
+    if ((payload.previousDeployedSequence === 0) !== (payload.previousDeployedSha === null)) {
+      problems.push('previousDeployedSha and previousDeployedSequence disagree');
+    }
+  }
+  return problems;
+}
+
+/**
+ * Verifies a signed state document with a trusted public key.
+ * Returns { ok, baseline, reason, payload } and never throws on bad input:
+ * `ok: false` means "not a baseline", which the workflow treats as High Risk.
+ */
+export function verifySignedState(document, publicKey, { now = Date.now() } = {}) {
+  const fail = (reason) => ({ ok: false, baseline: null, reason, payload: null });
+  if (!document || typeof document !== 'object' || Array.isArray(document)) return fail('the signed state is not an object');
+  if (document.format !== STATE_FORMAT) return fail(`unsupported state format ${JSON.stringify(document.format)}`);
+  if (document.algorithm !== STATE_ALGORITHM) return fail(`unsupported state algorithm ${JSON.stringify(document.algorithm)}`);
+  if (document.keyId !== keyIdOf(publicKey)) return fail('the state was signed by a different key');
+  if (typeof document.signature !== 'string' || document.signature === '') return fail('the signature is missing');
+  const payload = document.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('the payload is missing');
+  let verified = false;
+  try {
+    verified = crypto.verify(
+      null,
+      Buffer.from(canonicalJson(payload), 'utf8'),
+      publicKey,
+      Buffer.from(document.signature, 'base64'),
+    );
+  } catch {
+    verified = false;
+  }
+  if (!verified) return fail('the signature does not match the payload');
+  const problems = statePayloadProblems(payload, now);
+  if (problems.length > 0) return fail(`the signed state is inconsistent: ${problems.join('; ')}`);
+  if (payload.deployedSha === null) {
+    return { ok: true, baseline: null, reason: 'the signed state records no deployed commit yet', payload };
+  }
+  return { ok: true, baseline: payload.deployedSha, reason: null, payload };
+}
+
+/**
+ * Loads the agent's Ed25519 signing key. It must be a regular file outside the
+ * FTP chroot, readable only by its owner, so the FTP account can neither read
+ * the key nor write the state that is signed with it.
+ */
+export function loadStateKey(keyFile, stagingRoot) {
+  let real;
+  try {
+    real = fs.realpathSync(keyFile);
+  } catch {
+    throw new Error(`the state signing key ${keyFile} is missing; generate one as described in docs/FTPS-CRON-RELEASE.md`);
+  }
+  if (isInside(canonical(stagingRoot), real)) {
+    throw new Error(`the state signing key ${real} is inside the FTP staging root; keep it outside the FTP chroot`);
+  }
+  const stat = fs.statSync(real);
+  if (!stat.isFile()) throw new Error(`the state signing key ${real} is not a regular file`);
+  if ((stat.mode & 0o077) !== 0) {
+    throw new Error(`the state signing key ${real} is accessible by group or other (mode ${(stat.mode & 0o777).toString(8)}); chmod 600 it`);
+  }
+  let key;
+  try {
+    key = crypto.createPrivateKey(fs.readFileSync(real));
+  } catch (error) {
+    throw new Error(`the state signing key ${real} could not be read: ${error.message}`);
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`the state signing key ${real} is ${key.asymmetricKeyType}; an Ed25519 key is required`);
+  }
+  return { keyFile: real, key, publicKey: crypto.createPublicKey(key) };
+}
+
+/* --------------------------------------------------- agent / FTP separation */
+
+function canonical(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function isInside(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * The agent must not live inside the FTP chroot: an FTP account that could
+ * rewrite the program running as the cPanel user would defeat the whole point of
+ * validating the package on the host. Returns a message when the layout is
+ * unsafe, or null.
+ */
+export function agentContainmentProblem(agentRoot, stagingRoot, selfPath = fileURLToPath(import.meta.url)) {
+  const agent = canonical(agentRoot);
+  const staging = canonical(stagingRoot);
+  const program = canonical(selfPath);
+  if (isInside(staging, program)) {
+    return `the agent program ${program} is inside the FTP staging root ${staging}; the FTP account could rewrite it. Install it outside the FTP chroot (default /home/xdars/xdars-deploy-agent).`;
+  }
+  if (isInside(staging, agent)) {
+    return `the agent root ${agent} is inside the FTP staging root ${staging}; state, reports and the lock would be writable over FTP. Point CMEC_AGENT_ROOT outside the FTP chroot (default /home/xdars/xdars-deploy-agent).`;
+  }
+  if (isInside(agent, staging)) {
+    return `the FTP staging root ${staging} is inside the agent root ${agent}; the upload area must stay a separate directory.`;
+  }
+  return null;
+}
+
+/* --------------------------------------------------- symlink-safe targets */
+
+function realAppRoot(appRoot) {
+  const root = fs.realpathSync(appRoot);
+  if (!fs.statSync(root).isDirectory()) throw new Error(`${appRoot} is not a directory`);
+  return root;
+}
+
+function assertInside(root, target) {
+  const rel = path.relative(root, target);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`${target} resolves outside the application root ${root}`);
+  }
+}
+
+/**
+ * Resolves one release path inside the application root, walking every
+ * component from the root down.
+ *
+ * The walk is the security boundary. A symbolic link anywhere on the way — a
+ * parent directory, an intermediate directory, or the target itself — stops the
+ * operation instead of letting a backup, write, rename or delete follow the link
+ * out of the tree. The caller must still have validated `rel` with pathProblem();
+ * this re-checks it so a tampered previous manifest cannot widen the paths.
+ *
+ * Returns { root, path, exists }: the real application root, the absolute target
+ * path, and whether every component of it already exists.
+ */
+export function resolveTarget(appRoot, rel) {
+  const problem = pathProblem(rel);
+  if (problem) throw new Error(`${rel}: ${problem}`);
+  const root = realAppRoot(appRoot);
+  const segments = rel.split('/');
+  let current = root;
+  let exists = true;
+  for (let index = 0; index < segments.length; index += 1) {
+    const next = path.join(current, segments[index]);
+    const stat = exists ? lstatOrNull(next) : null;
+    if (!stat) {
+      exists = false;
+      continue;
+    }
+    const walked = segments.slice(0, index + 1).join('/');
+    if (stat.isSymbolicLink()) {
+      throw new Error(`${rel}: ${walked} is a symbolic link; refusing to follow it`);
+    }
+    if (index < segments.length - 1 && !stat.isDirectory()) {
+      throw new Error(`${rel}: ${walked} is not a directory`);
+    }
+    current = next;
+  }
+  const target = path.join(root, ...segments);
+  assertInside(root, target);
+  if (exists) {
+    const real = fs.realpathSync(target);
+    assertInside(root, real);
+    if (real !== target) throw new Error(`${rel}: resolves to ${real}, which is outside the application root`);
+  }
+  return { root, path: target, exists };
+}
+
+/**
+ * Creates the missing parent directories of `rel` one level at a time, checking
+ * each one right after it is created, so a link that appears mid-way is caught
+ * instead of being written through.
+ */
+export function ensureParents(appRoot, rel) {
+  const { root } = resolveTarget(appRoot, rel);
+  const segments = rel.split('/').slice(0, -1);
+  let current = root;
+  for (const segment of segments) {
+    const next = path.join(current, segment);
+    let stat = lstatOrNull(next);
+    if (!stat) {
+      fs.mkdirSync(next);
+      stat = fs.lstatSync(next);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`${rel}: ${segment} is a symbolic link; refusing to create a directory through it`);
+    }
+    if (!stat.isDirectory()) throw new Error(`${rel}: ${segment} is not a directory`);
+    current = next;
+  }
+  return current;
+}
+
+/* -------------------------------------------------------- manifest checks */
+
+/**
+ * Validates a manifest against its own directory name.
+ * Returns { ok, errors, manifest } — never throws on bad input.
+ */
+export function validateManifest(manifest, directoryName) {
+  const errors = [];
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, errors: ['manifest is not an object'], manifest: null };
+  }
+  if (manifest.format !== MANIFEST_FORMAT) {
+    errors.push(`unsupported manifest format ${JSON.stringify(manifest.format)} (this agent understands ${MANIFEST_FORMAT})`);
+  }
+  if (typeof manifest.commit !== 'string' || !SHA_RE.test(manifest.commit)) {
+    errors.push('commit is not a full 40-character lowercase SHA');
+  } else if (manifest.commit !== directoryName) {
+    errors.push('commit does not match the directory the release was uploaded to');
+  }
+
+  const archive = manifest.archive;
+  if (!archive || typeof archive !== 'object') {
+    errors.push('archive metadata is missing');
+  } else {
+    if (archive.name !== ARCHIVE_FILE) errors.push(`archive name must be ${ARCHIVE_FILE}`);
+    if (typeof archive.sha256 !== 'string' || !DIGEST_RE.test(archive.sha256)) errors.push('archive sha256 is not a sha256 digest');
+    if (!Number.isInteger(archive.size) || archive.size <= 0) errors.push('archive size is missing');
+  }
+
+  const files = Array.isArray(manifest.files) ? manifest.files : null;
+  if (!files || files.length === 0) {
+    errors.push('file list is empty');
+  } else {
+    const seen = new Set();
+    for (const entry of files) {
+      if (!entry || typeof entry !== 'object') {
+        errors.push('file entry is not an object');
+        continue;
+      }
+      const problem = pathProblem(entry.path);
+      if (problem) errors.push(`${String(entry.path)}: ${problem}`);
+      if (typeof entry.sha256 !== 'string' || !DIGEST_RE.test(entry.sha256)) {
+        errors.push(`${String(entry.path)}: sha256 is not a digest`);
+      }
+      if (!Number.isInteger(entry.size) || entry.size < 0) {
+        errors.push(`${String(entry.path)}: size is missing`);
+      }
+      if (typeof entry.path === 'string') {
+        if (seen.has(entry.path)) errors.push(`${entry.path}: listed twice`);
+        seen.add(entry.path);
+      }
+    }
+    for (const required of REQUIRED_FILES) {
+      if (!seen.has(required)) errors.push(`required file is missing from the release: ${required}`);
+    }
+    if (Number.isInteger(manifest.fileCount) && manifest.fileCount !== files.length) {
+      errors.push('fileCount does not match the file list');
+    }
+  }
+
+  return { ok: errors.length === 0, errors, manifest };
+}
+
+/* ---------------------------------------------------------- archive checks */
+
+function runTar(tarBin, args) {
+  const result = spawnSync(tarBin, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (result.error) throw new Error(`tar could not run: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`tar failed (${result.status}): ${(result.stderr || '').trim().slice(0, 400)}`);
+  return result.stdout;
+}
+
+/**
+ * Lists an archive and refuses anything that is not a plain file or directory.
+ * The archive is read twice (names, then types) but never modified, so the
+ * validated listing and the extracted tree are the same bytes.
+ */
+export function inspectArchive(tarFile, tarBin = 'tar') {
+  const names = runTar(tarBin, ['-tzf', tarFile])
+    .split('\n')
+    .filter((line) => line !== '');
+  const verbose = runTar(tarBin, ['-tvzf', tarFile])
+    .split('\n')
+    .filter((line) => line !== '');
+  if (names.length !== verbose.length) {
+    throw new Error('archive listing is inconsistent');
+  }
+  const entries = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    const type = verbose[index][0];
+    const isDirectory = name.endsWith('/');
+    if (type !== '-' && type !== 'd') {
+      throw new Error(`archive contains a ${type === 'l' ? 'symbolic link' : 'special file'}: ${name}`);
+    }
+    if (isDirectory) continue;
+    const rel = name.replace(/^\.\//, '');
+    const problem = pathProblem(rel);
+    if (problem) throw new Error(`archive entry ${rel}: ${problem}`);
+    entries.push(rel);
+  }
+  return entries;
+}
+
+/** Walks an extracted tree, refusing links and anything that escapes it. */
+function walkExtracted(dir) {
+  const files = [];
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const absolute = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`extracted tree contains a symbolic link: ${absolute}`);
+      if (entry.isDirectory()) {
+        stack.push(absolute);
+        continue;
+      }
+      if (!entry.isFile()) throw new Error(`extracted tree contains a special file: ${absolute}`);
+      files.push(path.relative(dir, absolute).split(path.sep).join('/'));
+    }
+  }
+  return files.sort();
+}
+
+/* ---------------------------------------------------------------- applying */
+
+function backupTargets(appRoot, paths, backupDir) {
+  const backedUp = [];
+  for (const rel of paths) {
+    // Resolving first means a symbolic link anywhere on the path is refused
+    // before a single byte is copied out of the application root.
+    const { path: source, exists } = resolveTarget(appRoot, rel);
+    if (!exists) continue;
+    const stat = fs.lstatSync(source);
+    if (stat.isSymbolicLink()) throw new Error(`${rel}: the application root path is a symbolic link; refusing to back up through it`);
+    if (!stat.isFile()) continue;
+    const target = path.join(backupDir, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(source, target);
+    backedUp.push(rel);
+  }
+  return backedUp;
+}
+
+function putFile(appRoot, rel, source, mode) {
+  const parent = ensureParents(appRoot, rel);
+  const { path: target } = resolveTarget(appRoot, rel);
+  const existing = lstatOrNull(target);
+  if (existing && existing.isSymbolicLink()) throw new Error(`${rel}: refusing to replace a symbolic link`);
+  if (existing && !existing.isFile()) throw new Error(`${rel}: the target is not a regular file`);
+  if (!fs.lstatSync(parent).isDirectory()) throw new Error(`${rel}: parent is not a directory`);
+  const tmp = path.join(parent, `.cmec-new-${process.pid}`);
+  try {
+    fs.copyFileSync(source, tmp);
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+function removeFile(appRoot, rel) {
+  const { path: target, exists } = resolveTarget(appRoot, rel);
+  if (!exists) return false;
+  const stat = fs.lstatSync(target);
+  if (stat.isSymbolicLink()) throw new Error(`${rel}: refusing to delete a symbolic link`);
+  if (!stat.isFile()) throw new Error(`${rel}: refusing to delete something that is not a regular file`);
+  fs.unlinkSync(target);
+  return true;
+}
+
+async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit) {
+  const deadline = Date.now() + timeoutMs;
+  let detail = 'no attempt made';
+  while (Date.now() < deadline) {
+    try {
+      const ready = await fetch(`${baseUrl}/health/ready`, { signal: AbortSignal.timeout(8000) });
+      const health = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(8000) });
+      if (!ready.ok) {
+        detail = `readiness answered ${ready.status}`;
+      } else {
+        const body = await health.json().catch(() => null);
+        const live = body && typeof body === 'object' ? body.deployedCommit : undefined;
+        if (requireCommit) {
+          if (live === commit) return { ok: true, deployedCommit: live, note: 'serving the released commit' };
+          detail = live ? `serving ${live}` : 'the API does not report a deployed commit yet';
+        } else if (health.ok) {
+          return { ok: true, deployedCommit: live ?? null, note: 'commit probe not available in this release' };
+        } else {
+          detail = `health answered ${health.status}`;
+        }
+      }
+    } catch (error) {
+      detail = error && error.message ? error.message : String(error);
+    }
+    await sleep(intervalMs);
+  }
+  return { ok: false, error: detail };
+}
+
+/** Does this tree expose the commit probe in `/api/v1/health`? */
+function supportsCommitProbe(root) {
+  const controller = path.join(root, 'backend', 'dist', 'modules', 'health', 'health.controller.js');
+  try {
+    return fs.readFileSync(controller, 'utf8').includes('deployedCommit');
+  } catch {
+    return false;
+  }
+}
+
+/** The commit the application root says it is running, if any. */
+function deployedCommitOf(appRoot) {
+  try {
+    const sha = fs.readFileSync(path.join(appRoot, DEPLOYED_SHA_FILE), 'utf8').trim();
+    return SHA_RE.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when this exact commit is already deployed and still healthy. A release
+ * re-uploaded after a crash, or the same commit published twice, must not
+ * re-copy files or roll anything back.
+ */
+async function alreadyDeployed(ctx, commit) {
+  if (deployedCommitOf(ctx.appRoot) !== commit) return null;
+  const probe = await probeHealth(
+    ctx.healthBaseUrl,
+    commit,
+    8000,
+    Math.min(ctx.healthIntervalMs, 1000),
+    supportsCommitProbe(ctx.appRoot),
+  );
+  return probe.ok ? probe : null;
+}
+
+function touchRestart(restartFile) {
+  fs.mkdirSync(path.dirname(restartFile), { recursive: true });
+  fs.writeFileSync(restartFile, `${new Date().toISOString()}\n`);
+}
+
+/**
+ * Applies one release. Everything it changes is recorded, so a failure restores
+ * the previous files and removes the ones this release added — including the
+ * previous `.release-manifest.json` and `.deployed-sha`, which are restored
+ * byte-for-byte.
+ */
+export async function applyRelease(options) {
+  const {
+    appRoot,
+    treeDir,
+    manifest,
+    runId,
+    restartFile,
+    healthBaseUrl,
+    healthTimeoutMs,
+    healthIntervalMs,
+    rollbackHealthTimeoutMs,
+  } = options;
+
+  // The real root, so the two bookkeeping files are written next to the tree
+  // that was actually verified and never through a link at the root itself.
+  const root = realAppRoot(appRoot);
+  const manifestPath = path.join(root, RELEASE_MANIFEST_FILE);
+  const deployedShaPath = path.join(root, DEPLOYED_SHA_FILE);
+
+  // Captured before the first change: a rollback must put these back exactly,
+  // not reconstruct an approximation of them.
+  const previousManifestRaw = readFileOrNull(manifestPath);
+  const previousShaRaw = readFileOrNull(deployedShaPath);
+  const previous = (() => {
+    if (previousManifestRaw === null) return [];
+    try {
+      const parsed = JSON.parse(previousManifestRaw.toString('utf8'));
+      const files = Array.isArray(parsed.files) ? parsed.files : [];
+      // A damaged or tampered manifest must not widen what this run may touch.
+      return files.filter((rel) => typeof rel === 'string' && pathProblem(rel) === null);
+    } catch {
+      return [];
+    }
+  })();
+
+  const nextFiles = manifest.files.map((entry) => entry.path);
+  const nextSet = new Set(nextFiles);
+  const backupDir = path.join(options.workDir, 'backup');
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const affected = [...new Set([...previous, ...nextFiles])];
+  const backedUp = backupTargets(appRoot, affected, backupDir);
+  const backedUpSet = new Set(backedUp);
+  const requireCommit = supportsCommitProbe(treeDir);
+
+  const applied = [];
+  const removed = [];
+  try {
+    for (const entry of manifest.files) {
+      putFile(appRoot, entry.path, path.join(treeDir, entry.path), entry.mode ?? 0o644);
+      applied.push(entry.path);
+    }
+    for (const rel of previous) {
+      if (nextSet.has(rel)) continue;
+      removeFile(appRoot, rel);
+      removed.push(rel);
+    }
+    writeJsonAtomic(manifestPath, {
+      format: MANIFEST_FORMAT,
+      commit: manifest.commit,
+      appliedAt: new Date().toISOString(),
+      files: nextFiles,
+    });
+    // Written before the restart so the restarted process reports this commit.
+    writeFileAtomic(deployedShaPath, `${manifest.commit}\n`);
+    touchRestart(restartFile);
+
+    const health = await probeHealth(healthBaseUrl, manifest.commit, healthTimeoutMs, healthIntervalMs, requireCommit);
+    if (!health.ok) {
+      const error = new Error(`health check failed: ${health.error}`);
+      error.health = health;
+      throw error;
+    }
+    return {
+      result: 'applied',
+      commit: manifest.commit,
+      files: applied.length,
+      removed: removed.length,
+      backedUp: backedUp.length,
+      health,
+      requireCommit,
+    };
+  } catch (error) {
+    // Roll back: restore what was there, delete what this release added. Every
+    // step is attempted even if an earlier one fails, so a half-broken host is
+    // still brought as close to its previous state as possible, and the report
+    // says exactly what could not be restored.
+    const restored = [];
+    const rollbackErrors = [];
+    const attempt = (label, fn) => {
+      try {
+        fn();
+      } catch (rollbackError) {
+        rollbackErrors.push(`${label}: ${rollbackError.message}`);
+      }
+    };
+    for (const rel of applied) {
+      const source = path.join(backupDir, rel);
+      attempt(`restore ${rel}`, () => {
+        if (fs.existsSync(source)) {
+          putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
+          restored.push(rel);
+        } else if (!backedUpSet.has(rel)) {
+          removeFile(appRoot, rel);
+        }
+      });
+    }
+    for (const rel of removed) {
+      const source = path.join(backupDir, rel);
+      attempt(`restore ${rel}`, () => {
+        if (fs.existsSync(source)) {
+          putFile(appRoot, rel, source, fs.statSync(source).mode & 0o777);
+          restored.push(rel);
+        }
+      });
+    }
+    // The previous manifest and deployed marker go back exactly as they were, so
+    // a failed release never looks deployed and the next release still knows
+    // which files the last good one owns.
+    attempt(RELEASE_MANIFEST_FILE, () => restoreFile(manifestPath, previousManifestRaw));
+    attempt(DEPLOYED_SHA_FILE, () => restoreFile(deployedShaPath, previousShaRaw));
+    attempt('restart', () => touchRestart(restartFile));
+    const recovery = await probeHealth(
+      healthBaseUrl,
+      manifest.commit,
+      Math.min(rollbackHealthTimeoutMs, healthTimeoutMs),
+      healthIntervalMs,
+      false,
+    );
+    return {
+      result: 'rolled_back',
+      commit: manifest.commit,
+      files: applied.length,
+      removed: removed.length,
+      restored: restored.length,
+      error: error.message,
+      rollbackErrors,
+      health: error.health ?? null,
+      recovery,
+      requireCommit,
+    };
+  }
+}
+
+/* ------------------------------------------------------------------- driver */
+
+function config() {
+  const appRoot = process.env.CMEC_APP_ROOT || '/home/xdars/xdars';
+  const stagingRoot = process.env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy';
+  const agentRoot = process.env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent';
+  return {
+    appRoot,
+    stagingRoot,
+    agentRoot,
+    incomingDir: path.join(stagingRoot, 'incoming'),
+    deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
+    stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+    restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
+    healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1',
+    healthTimeoutMs: Number(process.env.CMEC_HEALTH_TIMEOUT_MS || 90000),
+    healthIntervalMs: Number(process.env.CMEC_HEALTH_INTERVAL_MS || 3000),
+    rollbackHealthTimeoutMs: Number(process.env.CMEC_ROLLBACK_HEALTH_TIMEOUT_MS || 30000),
+    lockStaleMs: Number(process.env.CMEC_LOCK_STALE_MS || 30 * 60 * 1000),
+    tarBin: process.env.CMEC_TAR_BIN || 'tar',
+    dryRun: process.argv.includes('--dry-run'),
+  };
+}
+
+function acquireLock(agentRoot, staleMs) {
+  fs.mkdirSync(agentRoot, { recursive: true });
+  const lockPath = path.join(agentRoot, 'lock');
+  const create = () => fs.openSync(lockPath, 'wx');
+  try {
+    const fd = create();
+    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+    fs.closeSync(fd);
+    return lockPath;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    let stale = false;
+    try {
+      stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
+    } catch {
+      stale = true;
+    }
+    if (!stale) return null;
+    fs.rmSync(lockPath, { force: true });
+    const fd = create();
+    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+    fs.closeSync(fd);
+    return lockPath;
+  }
+}
+
+/**
+ * A report only finishes a release directory when it is terminal AND belongs to
+ * the same manifest run: same commit, same workflow run. A `dry_run` report, a
+ * report left by an earlier workflow attempt, or a report for another commit is
+ * stale, so the release is processed again.
+ */
+export function reportIsFinal(reportPath, manifest) {
+  let report;
+  try {
+    report = readJson(reportPath);
+  } catch {
+    return false;
+  }
+  if (!report || typeof report !== 'object') return false;
+  if (!TERMINAL_RESULTS.has(report.result)) return false;
+  const manifestCommit = manifest && typeof manifest.commit === 'string' ? manifest.commit : null;
+  if (manifestCommit !== null && report.commit !== manifestCommit) return false;
+  const manifestRun = manifest && typeof manifest.workflowRun === 'string' ? manifest.workflowRun : null;
+  const reportRun = typeof report.workflowRun === 'string' ? report.workflowRun : null;
+  return manifestRun === reportRun;
+}
+
+function pendingReleases(incomingDir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(incomingDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const pending = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(incomingDir, entry.name);
+    const manifestPath = path.join(dir, MANIFEST_FILE);
+    const reportPath = path.join(dir, REPORT_FILE);
+    if (!fs.existsSync(manifestPath)) continue;
+    let manifest = null;
+    try {
+      manifest = readJson(manifestPath);
+    } catch {
+      manifest = null;
+    }
+    if (reportIsFinal(reportPath, manifest)) continue;
+    pending.push({
+      dir,
+      name: entry.name,
+      manifest,
+      builtAt: manifest && typeof manifest.builtAt === 'string' ? manifest.builtAt : '',
+      mtime: fs.statSync(manifestPath).mtimeMs,
+    });
+  }
+  pending.sort((a, b) => (a.builtAt === b.builtAt ? b.mtime - a.mtime : (a.builtAt < b.builtAt ? 1 : -1)));
+  return pending;
+}
+
+/**
+ * The agent's own previous state, re-verified with the derived public key. A
+ * state.json that does not verify (tampered, truncated, written by an older
+ * format) is not signed forward: the chain restarts and the workflow sees an
+ * unknown baseline instead of a trusted wrong one.
+ */
+function previousStatePayload(ctx) {
+  let document;
+  try {
+    document = readJson(path.join(ctx.agentRoot, STATE_FILE));
+  } catch {
+    return {};
+  }
+  const verified = verifySignedState(document, ctx.stateKey.publicKey);
+  if (!verified.ok) {
+    process.stderr.write(`release agent: the previous ${STATE_FILE} is not trusted (${verified.reason}); the state chain restarts\n`);
+    return {};
+  }
+  return verified.payload;
+}
+
+function writeReport(ctx, release, report) {
+  const payload = {
+    format: 1,
+    runId: ctx.runId,
+    at: new Date().toISOString(),
+    directory: release.name,
+    appRoot: ctx.appRoot,
+    workflowRun: release.manifest && typeof release.manifest.workflowRun === 'string' ? release.manifest.workflowRun : null,
+    ...report,
+  };
+  writeJsonAtomic(path.join(release.dir, REPORT_FILE), payload);
+  const reportsDir = path.join(ctx.agentRoot, 'reports');
+  fs.mkdirSync(reportsDir, { recursive: true });
+  writeJsonAtomic(path.join(reportsDir, `${payload.at.replace(/[:.]/g, '-')}-${release.name}.json`), payload);
+
+  const previous = previousStatePayload(ctx);
+  const sequence = Number.isInteger(previous.sequence) ? previous.sequence + 1 : 1;
+  const state = {
+    sequence,
+    stateId: crypto.randomBytes(16).toString('hex'),
+    issuedAt: payload.at,
+    agent: ctx.agentRoot,
+    deployedSha: previous.deployedSha ?? null,
+    deployedAt: previous.deployedAt ?? null,
+    deployedSequence: previous.deployedSequence ?? 0,
+    deployedRun: previous.deployedRun ?? null,
+    previousDeployedSha: previous.previousDeployedSha ?? null,
+    previousDeployedSequence: previous.previousDeployedSequence ?? 0,
+    lastResult: payload.result,
+    lastCommit: typeof payload.commit === 'string' ? payload.commit : null,
+    lastRunId: ctx.runId,
+    lastWorkflowRun: typeof payload.workflowRun === 'string' ? payload.workflowRun : null,
+  };
+  if (PUBLISHED_RESULTS.has(payload.result)) {
+    if (state.deployedSha === payload.commit) {
+      // The same commit published again (noop): the chain stays, the run that
+      // confirmed it is recorded so the workflow can match it.
+      state.deployedRun = state.lastWorkflowRun ?? state.deployedRun;
+    } else {
+      state.previousDeployedSha = state.deployedSha;
+      state.previousDeployedSequence = state.deployedSequence;
+      state.deployedSha = payload.commit;
+      state.deployedAt = payload.at;
+      state.deployedSequence = sequence;
+      state.deployedRun = state.lastWorkflowRun;
+    }
+  }
+  // The signed state is authoritative in the agent root (outside the FTP
+  // chroot) and is mirrored, signature and all, into the staging root so the
+  // workflow can verify it. Only the public keyId and the signature travel; the
+  // private key never leaves the agent root.
+  try {
+    const document = signDeployedState(state, ctx.stateKey.key);
+    writeJsonAtomic(path.join(ctx.agentRoot, STATE_FILE), document);
+    writeJsonAtomic(ctx.deployedMirrorPath, document);
+  } catch (error) {
+    process.stderr.write(`release agent: the signed deployment state could not be written: ${error.message}\n`);
+  }
+  return payload;
+}
+
+async function processOne(ctx, release) {
+  const validation = validateManifest(release.manifest, release.name);
+  if (!validation.ok) {
+    return writeReport(ctx, release, { result: 'rejected', commit: release.manifest?.commit ?? null, errors: validation.errors });
+  }
+  const manifest = validation.manifest;
+
+  // Re-uploaded or re-run after a crash: the commit is already live and healthy,
+  // so nothing is copied, restarted or rolled back.
+  const deployed = await alreadyDeployed(ctx, manifest.commit);
+  if (deployed) {
+    fs.rmSync(path.join(release.dir, ARCHIVE_FILE), { force: true });
+    return writeReport(ctx, release, { result: 'noop', commit: manifest.commit, files: 0, removed: 0, health: deployed });
+  }
+
+  const archivePath = path.join(release.dir, ARCHIVE_FILE);
+  if (!fs.existsSync(archivePath)) {
+    return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['the archive is missing'] });
+  }
+  const size = fs.statSync(archivePath).size;
+  if (size !== manifest.archive.size) {
+    return writeReport(ctx, release, {
+      result: 'rejected',
+      commit: manifest.commit,
+      errors: [`archive size is ${size}, the manifest says ${manifest.archive.size}`],
+    });
+  }
+  const digest = sha256File(archivePath);
+  if (digest !== manifest.archive.sha256) {
+    return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['archive checksum does not match the manifest'] });
+  }
+
+  const workDir = path.join(ctx.agentRoot, 'work', `${release.name}-${ctx.runId}`);
+  fs.rmSync(workDir, { recursive: true, force: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  const treeDir = path.join(workDir, 'tree');
+  fs.mkdirSync(treeDir, { recursive: true });
+
+  try {
+    const entries = inspectArchive(archivePath, ctx.tarBin);
+    const expected = manifest.files.map((entry) => entry.path).sort();
+    if (entries.length !== expected.length || entries.slice().sort().join('\n') !== expected.join('\n')) {
+      const extra = entries.filter((entry) => !expected.includes(entry));
+      const missing = expected.filter((entry) => !entries.includes(entry));
+      throw new Error(`archive does not match the manifest (extra: ${extra.slice(0, 3).join(', ') || 'none'}; missing: ${missing.slice(0, 3).join(', ') || 'none'})`);
+    }
+    runTar(ctx.tarBin, ['-xzf', archivePath, '-C', treeDir, '--no-same-owner', '--no-same-permissions']);
+    const extracted = walkExtracted(treeDir);
+    if (extracted.join('\n') !== expected.join('\n')) {
+      throw new Error('the extracted tree does not match the manifest file list');
+    }
+    for (const entry of manifest.files) {
+      const file = path.join(treeDir, entry.path);
+      if (fs.statSync(file).size !== entry.size || sha256File(file) !== entry.sha256) {
+        throw new Error(`${entry.path}: content does not match the manifest`);
+      }
+    }
+
+    if (ctx.dryRun) {
+      return writeReport(ctx, release, { result: 'dry_run', commit: manifest.commit, files: manifest.files.length });
+    }
+
+    const outcome = await applyRelease({
+      appRoot: ctx.appRoot,
+      treeDir,
+      manifest,
+      runId: ctx.runId,
+      workDir,
+      restartFile: ctx.restartFile,
+      healthBaseUrl: ctx.healthBaseUrl,
+      healthTimeoutMs: ctx.healthTimeoutMs,
+      healthIntervalMs: ctx.healthIntervalMs,
+      rollbackHealthTimeoutMs: ctx.rollbackHealthTimeoutMs,
+    });
+    if (outcome.result === 'applied') {
+      fs.rmSync(archivePath, { force: true });
+    }
+    return writeReport(ctx, release, outcome);
+  } catch (error) {
+    return writeReport(ctx, release, { result: 'failed', commit: manifest.commit, errors: [error.message] });
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const cfg = config();
+  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
+
+  const containment = agentContainmentProblem(ctx.agentRoot, ctx.stagingRoot);
+  if (containment) {
+    process.stderr.write(`release agent: ${containment}\n`);
+    return 2;
+  }
+
+  if (!fs.existsSync(path.join(ctx.appRoot, 'deploy', 'cpanel', 'server.js'))) {
+    process.stderr.write(`release agent: ${ctx.appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)\n`);
+    return 2;
+  }
+
+  // Without the signing key the agent cannot publish a state the workflow is
+  // allowed to trust, so it refuses to run rather than publish an unsigned one.
+  try {
+    ctx.stateKey = loadStateKey(ctx.stateKeyFile, ctx.stagingRoot);
+  } catch (error) {
+    process.stderr.write(`release agent: ${error.message}\n`);
+    return 2;
+  }
+  const lockPath = acquireLock(ctx.agentRoot, ctx.lockStaleMs);
+  if (!lockPath) {
+    process.stdout.write('release agent: another run holds the lock; nothing to do\n');
+    return 0;
+  }
+  try {
+    const pending = pendingReleases(ctx.incomingDir);
+    if (pending.length === 0) return 0;
+    const [candidate, ...older] = pending;
+    for (const release of older) {
+      writeReport(ctx, release, {
+        result: 'superseded',
+        commit: release.manifest?.commit ?? null,
+        supersededBy: candidate.name,
+      });
+    }
+    const report = await processOne(ctx, candidate);
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+    return report.result === 'applied' || report.result === 'dry_run' || report.result === 'noop' ? 0 : 1;
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (invokedDirectly) {
+  main()
+    .then((code) => process.exit(code))
+    .catch((error) => {
+      process.stderr.write(`release agent: ${error && error.stack ? error.stack : String(error)}\n`);
+      process.exit(2);
+    });
+}

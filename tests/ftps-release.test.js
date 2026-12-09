@@ -1,0 +1,1544 @@
+'use strict';
+/*
+ * FTPS + cPanel-cron release pipeline.
+ *
+ * The host has no SSH, and its FTP account is chrooted to a staging directory,
+ * so a release reaches production in two halves: GitHub Actions uploads a
+ * manifest plus an archive, and the on-host agent
+ * (deploy/cpanel/agent/apply-release.mjs) validates and applies it. These tests
+ * cover the half that can actually damage production — the agent — against
+ * throwaway directories, and the packaging that feeds it.
+ *
+ * Every case runs the real agent as a subprocess and a real HTTP health probe,
+ * so a passing test means the shipped file behaves, not a reimplementation of
+ * it. Nothing here touches a host, a database or a network beyond 127.0.0.1.
+ *
+ *   node --test tests/ftps-release.test.js
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+
+const root = path.join(__dirname, '..');
+const AGENT = path.join(root, 'deploy/cpanel/agent/apply-release.mjs');
+const PACKAGER = path.join(root, 'tools/package-cpanel-release.mjs');
+const loadAgent = () => import(pathToFileURL(AGENT).href);
+const loadPackager = () => import(pathToFileURL(PACKAGER).href);
+
+const TAR_AVAILABLE = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0;
+const tarTest = { skip: TAR_AVAILABLE ? false : 'tar is not installed here' };
+
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const COMMIT = 'a'.repeat(40);
+const OTHER_COMMIT = 'b'.repeat(40);
+const WORKFLOW_RUN_A = '1000/1';
+const WORKFLOW_RUN_B = '1000/2';
+
+/* --------------------------------------------------------------- fixtures */
+
+function writeFile(base, rel, contents) {
+  const target = path.join(base, rel);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, contents);
+  return target;
+}
+
+const readFile = (base, rel) => fs.readFileSync(path.join(base, rel), 'utf8');
+const exists = (base, rel) => fs.existsSync(path.join(base, rel));
+
+/** A cPanel application root as the host actually has it. */
+function seedApp(appRoot) {
+  writeFile(appRoot, 'deploy/cpanel/server.js', '// passenger startup\n');
+  writeFile(appRoot, 'backend/dist/main.js', 'main from the previous release\n');
+  writeFile(appRoot, 'backend/dist/modules/health/health.controller.js', 'deployedCommit\n');
+  writeFile(appRoot, 'public/index.html', 'previous page\n');
+  writeFile(appRoot, 'src/core/grading.js', 'previous grading\n');
+  // Host-owned files a release must never replace or delete.
+  writeFile(appRoot, '.env', 'DATABASE_URL=postgres://user:pass@host/xdars\n');
+  writeFile(appRoot, 'uploads/keep.txt', 'student upload\n');
+  writeFile(appRoot, 'tmp/restart.txt', 'previous restart\n');
+}
+
+function makeWorkspace() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-release-'));
+  const appRoot = path.join(base, 'app');
+  const staging = path.join(base, 'staging');
+  // The agent lives outside the FTP staging root, as it must on the host.
+  const agentRoot = path.join(base, 'agent');
+  fs.mkdirSync(appRoot, { recursive: true });
+  fs.mkdirSync(staging, { recursive: true });
+  fs.mkdirSync(agentRoot, { recursive: true });
+  seedApp(appRoot);
+  const key = makeSigningKey(agentRoot);
+  return { base, appRoot, staging, agentRoot, key };
+}
+
+/** The agent directory that belongs to a staging root made by makeWorkspace(). */
+const agentDirOf = (staging) => path.join(path.dirname(staging), 'agent');
+
+/** Where the agent's signing key lives for a workspace made by makeWorkspace(). */
+const keyFileOf = (staging) => path.join(agentDirOf(staging), 'state-signing.key');
+
+/**
+ * The agent's Ed25519 signing key, as the host has it: a mode-600 file in the
+ * agent root, outside the FTP chroot. The tests keep the public half so they can
+ * verify the state the agent publishes, exactly as the workflow does.
+ */
+function makeSigningKey(agentRoot) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const keyFile = path.join(agentRoot, 'state-signing.key');
+  fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  fs.chmodSync(keyFile, 0o600);
+  return { keyFile, privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
+
+const DEFAULT_FILES = {
+  'public/index.html': 'released page\n',
+  'backend/dist/main.js': 'released main\n',
+  'backend/dist/modules/health/health.controller.js': 'deployedCommit\n',
+  'src/core/grading.js': 'released grading\n',
+  'deploy/cpanel/server.js': '// passenger startup\n',
+};
+
+/**
+ * Builds the staging directory the workflow uploads: a tree, a tarball and the
+ * manifest that describes them.
+ */
+function buildRelease({
+  staging,
+  commit = COMMIT,
+  files = {},
+  builtAt = '2026-01-01T00:00:00.000Z',
+  workflowRun = WORKFLOW_RUN_A,
+}) {
+  const dir = path.join(staging, 'incoming', commit);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-tree-'));
+  const contents = { ...DEFAULT_FILES, ...files };
+  const entries = [];
+  for (const [rel, content] of Object.entries(contents)) {
+    writeFile(tree, rel, content);
+    entries.push({ path: rel, sha256: sha256(content), size: Buffer.byteLength(content) });
+  }
+  const archive = path.join(dir, 'release.tar.gz');
+  const tar = spawnSync('tar', ['-czf', archive, '-C', tree, '.'], { encoding: 'utf8' });
+  if (tar.status !== 0) throw new Error(tar.stderr);
+  const manifest = {
+    format: 1,
+    commit,
+    builtAt,
+    workflowRun,
+    migrationFiles: [],
+    archive: { name: 'release.tar.gz', sha256: sha256File(archive), size: fs.statSync(archive).size },
+    fileCount: entries.length,
+    files: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+  };
+  fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.rmSync(tree, { recursive: true, force: true });
+  return { dir, manifest, archive };
+}
+
+/*
+ * The health endpoint runs in its own process: the agent is spawned
+ * synchronously, and a server sharing this process's event loop could never
+ * answer it.
+ */
+const HEALTH_SERVER = `
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const appRoot = process.env.APP_ROOT;
+const stale = process.env.STALE === '1';
+const down = process.env.DOWN === '1';
+const other = '${'c'.repeat(40)}';
+
+const server = http.createServer((req, res) => {
+  if (down) {
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.end('{"status":"error"}');
+    return;
+  }
+  if (req.url.endsWith('/health/ready')) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"status":"ok","database":"connected"}');
+    return;
+  }
+  if (req.url.endsWith('/health')) {
+    let live = null;
+    try {
+      live = fs.readFileSync(path.join(appRoot, '.deployed-sha'), 'utf8').trim();
+    } catch {
+      live = null;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', deployedCommit: stale ? other : live }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+server.listen(0, '127.0.0.1', () => {
+  process.stdout.write(String(server.address().port) + '\\n');
+});
+`;
+
+async function startHealth({ appRoot, stale = false, down = false }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-health-'));
+  const file = path.join(dir, 'health-server.mjs');
+  fs.writeFileSync(file, HEALTH_SERVER);
+  const child = spawn(process.execPath, [file], {
+    env: { ...process.env, APP_ROOT: appRoot, STALE: stale ? '1' : '0', DOWN: down ? '1' : '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const port = await new Promise((resolve, reject) => {
+    let buffered = '';
+    const timer = setTimeout(() => reject(new Error('the health server did not start')), 10000);
+    child.stdout.on('data', (chunk) => {
+      buffered += chunk;
+      const first = buffered.split('\n')[0].trim();
+      if (/^\d+$/.test(first)) {
+        clearTimeout(timer);
+        resolve(Number(first));
+      }
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+  return {
+    base: `http://127.0.0.1:${port}/api/v1`,
+    close: () => new Promise((resolve) => {
+      child.on('exit', resolve);
+      child.kill();
+    }),
+  };
+}
+
+function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
+  return spawnSync(process.execPath, [AGENT, ...args], {
+    encoding: 'utf8',
+    timeout: 90000,
+    env: {
+      ...process.env,
+      CMEC_APP_ROOT: appRoot,
+      CMEC_STAGING_ROOT: staging,
+      CMEC_AGENT_ROOT: agentDirOf(staging),
+      CMEC_STATE_KEY_FILE: keyFileOf(staging),
+      CMEC_HEALTH_BASE_URL: healthBase,
+      CMEC_HEALTH_TIMEOUT_MS: '2000',
+      CMEC_HEALTH_INTERVAL_MS: '100',
+      CMEC_ROLLBACK_HEALTH_TIMEOUT_MS: '1500',
+      ...extraEnv,
+    },
+  });
+}
+
+const reportOf = (staging, commit = COMMIT) =>
+  JSON.parse(fs.readFileSync(path.join(staging, 'incoming', commit, 'report.json'), 'utf8'));
+
+/* ------------------------------------------------------- manifest rules */
+
+test('a well-formed manifest is accepted and every malformed variant is refused', async () => {
+  const { validateManifest } = await loadAgent();
+  const good = {
+    format: 1,
+    commit: COMMIT,
+    archive: { name: 'release.tar.gz', sha256: sha256('x'), size: 10 },
+    fileCount: 5,
+    files: [
+      { path: 'public/index.html', sha256: sha256('a'), size: 1 },
+      { path: 'backend/dist/main.js', sha256: sha256('b'), size: 1 },
+      { path: 'deploy/cpanel/server.js', sha256: sha256('c'), size: 1 },
+      { path: 'src/core/grading.js', sha256: sha256('d'), size: 1 },
+      { path: 'backend/dist/modules/health/health.controller.js', sha256: sha256('e'), size: 1 },
+    ],
+  };
+  assert.equal(validateManifest(good, COMMIT).ok, true);
+
+  const broken = (mutate) => {
+    const copy = JSON.parse(JSON.stringify(good));
+    mutate(copy);
+    const result = validateManifest(copy, COMMIT);
+    assert.equal(result.ok, false, 'this manifest must be refused');
+    return result.errors.join(' ');
+  };
+
+  assert.match(broken((m) => { m.format = 99; }), /unsupported manifest format/);
+  assert.match(broken((m) => { m.commit = 'abc'; }), /full 40-character/);
+  assert.match(validateManifest(good, OTHER_COMMIT).errors.join(' '), /does not match the directory/);
+  assert.match(broken((m) => { m.archive.sha256 = 'nope'; }), /archive sha256/);
+  assert.match(broken((m) => { m.archive.size = 0; }), /archive size/);
+  assert.match(broken((m) => { m.files = []; }), /file list is empty/);
+  assert.match(broken((m) => { m.files.push({ ...m.files[0] }); }), /listed twice/);
+  assert.match(broken((m) => { m.files = m.files.filter((f) => f.path !== 'backend/dist/main.js'); }), /required file is missing/);
+  assert.match(broken((m) => { m.fileCount = 99; }), /fileCount does not match/);
+  assert.match(broken((m) => { m.files[0].sha256 = 'zzz'; }), /sha256 is not a digest/);
+});
+
+test('release paths outside the allowlist, traversals and host files are refused', async () => {
+  const { pathProblem } = await loadAgent();
+  for (const bad of [
+    '../outside.js',
+    'public/../../etc/passwd',
+    '/etc/passwd',
+    'public/./index.html',
+    '.env',
+    'public/.env',
+    'backend/.env.production',
+    'deploy/nginx.conf',
+    'index.html',
+    'backend/src/main.ts',
+    'public\\index.html',
+    'public/index.html\0',
+    'public/.cmec-new-1',
+  ]) {
+    assert.ok(pathProblem(bad), `must be refused: ${JSON.stringify(bad)}`);
+  }
+  for (const good of ['public/index.html', 'backend/dist/main.js', 'src/core/grading.js', 'deploy/csp.js', 'backend/package.json']) {
+    assert.equal(pathProblem(good), null, `must be accepted: ${good}`);
+  }
+});
+
+/* -------------------------------------------------------- archive safety */
+
+/** A ustar entry, so a hostile archive can be built without a shell. */
+function tarEntry({ name, content = '', type = '0', linkname = '' }) {
+  const body = Buffer.from(content);
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000644', 100, 8);
+  header.write('0000000', 108, 8);
+  header.write('0000000', 116, 8);
+  header.write(`${body.length.toString(8).padStart(11, '0')}`, 124, 12);
+  header.write('00000000000', 136, 12);
+  header.write('        ', 148, 8);
+  header.write(type, 156, 1);
+  header.write(linkname, 157, 100);
+  header.write('ustar\0', 257, 6);
+  header.write('00', 263, 2);
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+  const padding = Buffer.alloc((512 - (body.length % 512)) % 512);
+  return Buffer.concat([header, body, padding]);
+}
+
+function writeHostileArchive(file, entries) {
+  const blocks = entries.map(tarEntry);
+  const end = Buffer.alloc(1024);
+  fs.writeFileSync(file, zlib.gzipSync(Buffer.concat([...blocks, end])));
+}
+
+test('the archive is refused when it carries a link, a traversal or a host file', tarTest, async () => {
+  const { inspectArchive } = await loadAgent();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-archive-'));
+
+  const hostile = (name, entries) => {
+    const file = path.join(dir, `${name}.tar.gz`);
+    writeHostileArchive(file, entries);
+    return file;
+  };
+
+  assert.throws(
+    () => inspectArchive(hostile('link', [{ name: './public/index.html', content: 'x' }, { name: './public/link', type: '2', linkname: '/etc/passwd' }])),
+    /symbolic link/,
+  );
+  assert.throws(
+    () => inspectArchive(hostile('traversal', [{ name: '../outside.txt', content: 'x' }])),
+    /traversal|outside the release paths/,
+  );
+  assert.throws(
+    () => inspectArchive(hostile('absolute', [{ name: '/etc/passwd', content: 'x' }])),
+    /absolute/,
+  );
+  assert.throws(
+    () => inspectArchive(hostile('dotenv', [{ name: './.env', content: 'SECRET=1' }])),
+    /host configuration file/,
+  );
+  assert.throws(
+    () => inspectArchive(hostile('ui', [{ name: './src/ui/settings.js', content: 'x' }])),
+    /outside the release paths/,
+  );
+
+  const clean = hostile('clean', [{ name: './public/index.html', content: 'page' }, { name: './public/assets/', type: '5' }]);
+  assert.deepEqual(inspectArchive(clean), ['public/index.html']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/* ------------------------------------------------------------- applying */
+
+test('a valid release is applied, and host files outside the release survive', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.commit, COMMIT);
+    assert.equal(report.health.ok, true);
+
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'released main\n');
+    assert.equal(readFile(appRoot, '.env'), 'DATABASE_URL=postgres://user:pass@host/xdars\n', '.env is never replaced');
+    assert.equal(readFile(appRoot, 'uploads/keep.txt'), 'student upload\n', 'files outside the release are preserved');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), COMMIT);
+    assert.ok(exists(appRoot, 'tmp/restart.txt'), 'Passenger is asked to restart');
+    assert.equal(exists(staging, `incoming/${COMMIT}/release.tar.gz`), false, 'the archive is removed after a successful apply');
+
+    const state = JSON.parse(fs.readFileSync(path.join(agentDirOf(staging), 'state.json'), 'utf8'));
+    assert.equal(state.payload.deployedSha, COMMIT);
+    assert.equal(state.payload.lastResult, 'applied');
+    assert.equal(state.payload.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
+    assert.equal(state.payload.sequence, 1, 'the first state is sequence 1');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a re-uploaded commit that is already live is a no-op', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    // Same commit uploaded again (an operator retry, or a crash before the report).
+    buildRelease({ staging });
+    const second = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(reportOf(staging).result, 'noop');
+  } finally {
+    await health.close();
+  }
+});
+
+test('files the previous release added are removed, nothing else is', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, files: { 'public/legacy.css': 'old style\n' } });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    assert.ok(exists(appRoot, 'public/legacy.css'));
+
+    buildRelease({ staging, commit: OTHER_COMMIT, builtAt: '2026-01-02T00:00:00.000Z' });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    assert.equal(exists(appRoot, 'public/legacy.css'), false, 'a file the previous release owned is cleaned up');
+    assert.equal(readFile(appRoot, '.env').includes('DATABASE_URL'), true);
+    assert.equal(exists(appRoot, 'uploads/keep.txt'), true);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a release whose archive does not match its manifest is rejected untouched', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { archive } = buildRelease({ staging });
+    fs.appendFileSync(archive, 'tampered');
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rejected');
+    assert.match(report.errors.join(' '), /checksum|size/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'production is untouched');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a failed health check restores the previous files and reports the rollback', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, files: { 'public/brand-new.css': 'new style\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, 'a failed health check must fail the run');
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.match(report.error, /health check failed/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the previous page is back');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'main from the previous release\n');
+    assert.equal(exists(appRoot, 'public/brand-new.css'), false, 'a file only the failed release added is removed');
+    assert.equal(exists(appRoot, '.deployed-sha'), false, 'a failed release leaves no deployed marker');
+    assert.equal(readFile(appRoot, '.env').includes('DATABASE_URL'), true);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback keeps the commit that was live before the attempt', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const good = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: good.base }).status, 0);
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), COMMIT);
+  } finally {
+    await good.close();
+  }
+
+  const broken = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, commit: OTHER_COMMIT, builtAt: '2026-01-03T00:00:00.000Z', files: { 'public/index.html': 'broken page\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: broken.base });
+    assert.equal(result.status, 1);
+    assert.equal(reportOf(staging, OTHER_COMMIT).result, 'rolled_back');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), COMMIT, 'the previously deployed commit is restored');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await broken.close();
+  }
+});
+
+test('a second agent run cannot start while the lock is held', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    fs.writeFileSync(path.join(agentDirOf(staging), 'lock'), 'someone else\n');
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /another run holds the lock/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a stale lock does not block the next run', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const lock = path.join(agentDirOf(staging), 'lock');
+    fs.writeFileSync(lock, 'crashed run\n');
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    fs.utimesSync(lock, old, old);
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(reportOf(staging).result, 'applied');
+  } finally {
+    await health.close();
+  }
+});
+
+test('only the newest pending release is applied; older uploads are superseded', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, commit: OTHER_COMMIT, builtAt: '2026-01-01T00:00:00.000Z', files: { 'public/index.html': 'older page\n' } });
+    buildRelease({ staging, commit: COMMIT, builtAt: '2026-02-01T00:00:00.000Z', files: { 'public/index.html': 'newer page\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'newer page\n');
+    assert.equal(reportOf(staging, OTHER_COMMIT).result, 'superseded');
+    assert.equal(reportOf(staging, OTHER_COMMIT).supersededBy, COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('nothing is applied when the health endpoint is down', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, down: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+    assert.equal(reportOf(staging).result, 'rolled_back');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+/* -------------------------------------------- agent outside the FTP root */
+
+test('the agent refuses to run when its directory is inside the FTP staging root', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging });
+  const result = runAgent({
+    appRoot,
+    staging,
+    healthBase: 'http://127.0.0.1:9/api/v1',
+    extraEnv: { CMEC_AGENT_ROOT: path.join(staging, 'agent') },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /inside the FTP staging root/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report is written either');
+});
+
+test('agent state, reports and the lock live outside the FTP staging root', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    const agentDir = agentDirOf(staging);
+    assert.equal(exists(agentDir, 'state.json'), true, 'the authoritative state lives outside the FTP chroot');
+    assert.equal(exists(agentDir, 'reports'), true, 'run reports are kept outside the FTP chroot');
+    assert.equal(exists(agentDir, 'lock'), false, 'the lock is released after the run');
+    assert.equal(exists(staging, 'agent'), false, 'nothing of the agent is reachable over FTP');
+    assert.equal(exists(staging, 'state-signing.key'), false, 'the signing key is never inside the FTP root');
+
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+    assert.equal(mirror.payload.deployedSha, COMMIT, 'the workflow can still read the deployed baseline');
+    assert.equal(mirror.payload.lastWorkflowRun, WORKFLOW_RUN_A);
+    // The mirror is only a mirror: it is worth something because the agent
+    // signed it with the key that lives outside the chroot.
+    const { verifySignedState } = await loadAgent();
+    const verified = verifySignedState(mirror, key.publicKey);
+    assert.equal(verified.ok, true, verified.reason);
+    assert.equal(verified.baseline, COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+/* ------------------------------------------------- symlink containment */
+
+test('a symbolic link on a parent directory stops the release before anything is written', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const outsidePage = path.join(outside, 'index.html');
+  fs.writeFileSync(outsidePage, 'outside page\n');
+  try {
+    fs.rmSync(path.join(appRoot, 'public'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(appRoot, 'public'));
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'failed');
+    assert.match(report.errors.join(' '), /symbolic link/);
+    assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'nothing is written through the link');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symbolic link on a nested directory stops the release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  try {
+    fs.symlinkSync(outside, path.join(appRoot, 'public', 'assets'));
+    buildRelease({ staging, files: { 'public/assets/app.css': 'new css\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /assets is a symbolic link/);
+    assert.equal(fs.existsSync(path.join(outside, 'app.css')), false, 'the write never follows the nested link');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symbolic link on the target file stops the release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const outsidePage = path.join(outside, 'index.html');
+  fs.writeFileSync(outsidePage, 'outside page\n');
+  try {
+    fs.rmSync(path.join(appRoot, 'public', 'index.html'));
+    fs.symlinkSync(outsidePage, path.join(appRoot, 'public', 'index.html'));
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /public\/index\.html is a symbolic link/);
+    assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'the linked file is never replaced');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------- dry run and report matching */
+
+test('a dry run is reported as dry_run and never fakes or blocks the real release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const dry = runAgent({ appRoot, staging, healthBase: health.base, args: ['--dry-run'] });
+    assert.equal(dry.status, 0, dry.stderr);
+    const dryReport = reportOf(staging);
+    assert.equal(dryReport.result, 'dry_run');
+    assert.equal(dryReport.commit, COMMIT);
+    assert.equal(dryReport.workflowRun, WORKFLOW_RUN_A);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'a dry run never touches production');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+
+    // Same commit, same workflow run, now for real: the dry-run report must not
+    // be mistaken for a finished release.
+    const real = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(real.status, 0, real.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.workflowRun, WORKFLOW_RUN_A);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a report from an earlier workflow run does not satisfy a new run', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_A });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    assert.equal(reportOf(staging).result, 'applied');
+
+    // The workflow is run again for the same commit (a retry, or after a timeout).
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_B });
+    const retry = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(retry.status, 0, retry.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.workflowRun, WORKFLOW_RUN_B, 'the report belongs to the new run, not the stale one');
+    assert.equal(report.result, 'noop');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a report for another commit never satisfies this release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { dir } = buildRelease({ staging });
+    fs.writeFileSync(
+      path.join(dir, 'report.json'),
+      `${JSON.stringify({ format: 1, result: 'applied', commit: OTHER_COMMIT, workflowRun: WORKFLOW_RUN_A }, null, 2)}\n`,
+    );
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.commit, COMMIT);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a release that failed in an earlier run is retried for a new run', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const broken = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_A });
+    assert.equal(runAgent({ appRoot, staging, healthBase: broken.base }).status, 1);
+    assert.equal(reportOf(staging).result, 'rolled_back');
+  } finally {
+    await broken.close();
+  }
+  const healthy = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, workflowRun: WORKFLOW_RUN_B });
+    const retry = runAgent({ appRoot, staging, healthBase: healthy.base });
+    assert.equal(retry.status, 0, retry.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.workflowRun, WORKFLOW_RUN_B);
+  } finally {
+    await healthy.close();
+  }
+});
+
+/* ------------------------------------------------------------- rollback */
+
+test('a rollback restores the previous release manifest byte for byte', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const previousManifest = `${JSON.stringify(
+    { format: 1, commit: OTHER_COMMIT, appliedAt: '2026-01-01T00:00:00.000Z', files: ['public/index.html', 'backend/dist/main.js'] },
+    null,
+    2,
+  )}\n`;
+  writeFile(appRoot, '.release-manifest.json', previousManifest);
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging, files: { 'public/brand-new.css': 'new style\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(readFile(appRoot, '.release-manifest.json'), previousManifest, 'the previous manifest is restored exactly');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT, 'the previous deployed marker is restored exactly');
+    assert.equal(exists(appRoot, 'public/brand-new.css'), false);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a failure while writing the tree rolls back the files already replaced', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // A directory where the release expects a file: the write fails after the
+    // files sorted before it have already been replaced.
+    fs.mkdirSync(path.join(appRoot, 'public', 'zzz.css'));
+    buildRelease({ staging, files: { 'public/zzz.css': 'new style\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.match(report.error, /not a regular file/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'a file written before the failure is restored');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'main from the previous release\n');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a failure to touch the restart file still rolls back and says why', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    fs.rmSync(path.join(appRoot, 'tmp'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(appRoot, 'tmp'), 'not a directory\n');
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.match(report.error, /EEXIST|ENOTDIR|exists/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+    assert.ok(Array.isArray(report.rollbackErrors), 'the report lists any rollback problem');
+  } finally {
+    await health.close();
+  }
+});
+
+/* ------------------------------------------------------------ packaging */
+
+function buildFakeCheckout() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-checkout-'));
+  writeFile(dir, 'public/index.html', '<html></html>\n');
+  writeFile(dir, 'public/assets/app.js', 'console.log(1);\n');
+  writeFile(dir, 'backend/dist/main.js', 'main\n');
+  writeFile(dir, 'backend/dist/database/run-migrations.js', 'migrations\n');
+  writeFile(dir, 'backend/dist/database/migrations/1-init.js', 'init\n');
+  writeFile(dir, 'backend/node_modules/@nestjs/core/index.js', 'core\n');
+  writeFile(dir, 'backend/node_modules/.bin/nest', '#!/usr/bin/env node\n');
+  writeFile(dir, 'backend/package.json', '{"name":"backend"}\n');
+  writeFile(dir, 'src/core/grading.js', 'grading\n');
+  writeFile(dir, 'deploy/csp.js', 'csp\n');
+  writeFile(dir, 'deploy/cpanel/server.js', 'server\n');
+  writeFile(dir, 'src/ui/settings.js', 'not shipped\n');
+  fs.symlinkSync('index.js', path.join(dir, 'backend/node_modules/@nestjs/core/link.js'));
+  return dir;
+}
+
+test('the packager ships only the runtime tree and describes it exactly', tarTest, async () => {
+  const { packageRelease } = await loadPackager();
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'out');
+  const result = packageRelease({ root: checkout, outDir, commit: COMMIT, repository: 'hgd/xdars', ref: 'refs/heads/main' });
+
+  const paths = result.manifest.files.map((entry) => entry.path);
+  assert.ok(paths.includes('public/index.html'));
+  assert.ok(paths.includes('backend/dist/main.js'));
+  assert.ok(paths.includes('src/core/grading.js'));
+  assert.ok(paths.includes('deploy/cpanel/server.js'));
+  assert.equal(paths.includes('src/ui/settings.js'), false, 'the UI sources are not part of the runtime tree');
+  assert.equal(paths.some((entry) => entry.includes('/.bin/')), false, 'symlink farms are not shipped');
+  assert.equal(paths.some((entry) => entry.endsWith('link.js')), false, 'symlinks are never shipped');
+  assert.equal(result.manifest.containsMigrations, true);
+  assert.equal(result.manifest.migrations, 1);
+
+  for (const entry of result.manifest.files) {
+    assert.equal(sha256File(path.join(result.treeDir, entry.path)), entry.sha256, `digest of ${entry.path}`);
+    assert.equal(fs.statSync(path.join(result.treeDir, entry.path)).size, entry.size);
+  }
+  assert.equal(result.manifest.archive.sha256, sha256File(result.archivePath));
+  assert.equal(result.manifest.archive.size, fs.statSync(result.archivePath).size);
+  assert.equal(result.manifest.commit, COMMIT);
+});
+
+test('the packager refuses a checkout that was never built', tarTest, async () => {
+  const { packageRelease } = await loadPackager();
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-empty-'));
+  assert.throws(
+    () => packageRelease({ root: empty, outDir: path.join(empty, 'out'), commit: COMMIT }),
+    /run deploy\/cpanel\/build\.sh first/,
+  );
+});
+
+test('the packager refuses an incomplete commit SHA', async () => {
+  const { packageRelease } = await loadPackager();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-sha-'));
+  assert.throws(() => packageRelease({ root: dir, outDir: path.join(dir, 'out'), commit: 'abc1234' }), /40-character/);
+});
+
+test('the packager records which migration files the release ships', tarTest, async () => {
+  const { packageRelease } = await loadPackager();
+  const checkout = buildFakeCheckout();
+  const result = packageRelease({ root: checkout, outDir: path.join(checkout, 'out'), commit: COMMIT });
+  assert.deepEqual(result.manifest.migrationFiles, ['backend/dist/database/migrations/1-init.js']);
+  assert.equal(result.manifest.migrations, 1);
+  assert.equal(result.manifest.workflowRun, '');
+});
+
+/* --------------------------------------- signed deployed baseline */
+
+/*
+ * `deployed.json` lives inside the FTP chroot, so whoever holds the FTP account
+ * can rewrite it. These cases pin the rule that makes that harmless: a baseline
+ * is used only when the agent's Ed25519 signature verifies with the trusted
+ * public key AND the state matches the newest successful publish run. Anything
+ * else — edited, forged, truncated, replayed or unsigned — must leave the
+ * migration gate closed.
+ */
+const VERIFY_TOOL = path.join(root, 'tools/verify-deployed-state.mjs');
+const loadVerify = () => import(pathToFileURL(VERIFY_TOOL).href);
+
+const newKeyPair = () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+};
+
+// The replay anchor is job-level, so the fixtures carry the real workflow and
+// job names — read from publish.yml, never invented here.
+const publishWorkflowText = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+const PUBLISH_WORKFLOW_NAME = /^name:[ \t]*(.+?)[ \t]*$/m.exec(publishWorkflowText)[1];
+const PUBLISH_JOB_NAME = /^ {4}name:[ \t]*(.+?)[ \t]*$/m.exec(publishWorkflowText)[1];
+
+/** A publish run as `gh run list` plus its job outcomes would report it. */
+const publishRun = (overrides = {}) => ({
+  workflowName: PUBLISH_WORKFLOW_NAME,
+  headBranch: 'main',
+  event: 'workflow_dispatch',
+  status: 'completed',
+  conclusion: 'success',
+  createdAt: '2026-01-01T00:00:00Z',
+  jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'success' }],
+  ...overrides,
+});
+
+const PUBLISH_RUN_A = publishRun({ databaseId: 1000, headSha: COMMIT });
+const PUBLISH_RUN_B = publishRun({ databaseId: 2000, headSha: OTHER_COMMIT, createdAt: '2026-02-01T00:00:00Z' });
+
+/** A well-formed signed payload; `overrides` build the broken variants. */
+function statePayload(overrides = {}) {
+  return {
+    sequence: 1,
+    stateId: 'a'.repeat(32),
+    issuedAt: '2026-01-01T00:00:00.000Z',
+    agent: '/home/xdars/xdars-deploy-agent',
+    deployedSha: COMMIT,
+    deployedAt: '2026-01-01T00:00:00.000Z',
+    deployedSequence: 1,
+    deployedRun: WORKFLOW_RUN_A,
+    previousDeployedSha: null,
+    previousDeployedSequence: 0,
+    lastResult: 'applied',
+    lastCommit: COMMIT,
+    lastRunId: '1-1',
+    lastWorkflowRun: WORKFLOW_RUN_A,
+    ...overrides,
+  };
+}
+
+test('the agent publishes a signed state the workflow can authenticate', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    const { verifyBaseline } = await loadVerify();
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+
+    const verdict = verifyBaseline({ document: mirror, publicKeyPem: key.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+    assert.equal(verdict.problem, null, verdict.problem);
+    assert.equal(verdict.baseline, COMMIT);
+    assert.equal(verdict.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
+    assert.equal(verdict.sequence, 1);
+
+    // The same file without its signature proves nothing at all.
+    const stripped = { ...mirror };
+    delete stripped.signature;
+    const unsigned = verifyBaseline({ document: stripped, publicKeyPem: key.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+    assert.equal(unsigned.baseline, null);
+    assert.match(unsigned.problem, /not authentic/);
+  } finally {
+    await health.close();
+  }
+});
+
+test('an edited deployedSha is refused: the signature no longer matches', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = JSON.parse(JSON.stringify(signDeployedState(statePayload(), privateKey)));
+  document.payload.deployedSha = OTHER_COMMIT;
+
+  const verdict = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /not authentic/);
+  assert.match(verdict.problem, /signature does not match the payload/);
+});
+
+test('a state signed by a different key is refused even when it is well formed', async () => {
+  const trusted = newKeyPair();
+  const attacker = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), attacker.privateKey);
+
+  const verdict = verifyBaseline({ document, publicKeyPem: trusted.publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /different key/);
+});
+
+test('a state whose signature was altered is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const signature = Buffer.from(document.signature, 'base64');
+  signature[0] ^= 0xff;
+
+  const verdict = verifyBaseline({ document: { ...document, signature: signature.toString('base64') }, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /signature does not match the payload/);
+});
+
+test('a correctly signed but incomplete state is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+
+  const noSequence = statePayload();
+  delete noSequence.sequence;
+  const missing = verifyBaseline({ document: signDeployedState(noSequence, privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(missing.baseline, null);
+  assert.match(missing.problem, /inconsistent/);
+  assert.match(missing.problem, /sequence is not a positive integer/);
+
+  const noPayload = signDeployedState(statePayload(), privateKey);
+  delete noPayload.payload;
+  const empty = verifyBaseline({ document: noPayload, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(empty.baseline, null);
+  assert.match(empty.problem, /payload is missing/);
+
+  const contradictory = verifyBaseline({
+    document: signDeployedState(statePayload({ previousDeployedSha: OTHER_COMMIT, previousDeployedSequence: 0 }), privateKey),
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+  });
+  assert.equal(contradictory.baseline, null);
+  assert.match(contradictory.problem, /previousDeployedSha and previousDeployedSequence disagree/);
+});
+
+test('a state dated in the future is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const issuedAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+  const verdict = verifyBaseline({ document: signDeployedState(statePayload({ issuedAt }), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /issuedAt is in the future/);
+});
+
+test('an old signed state replayed after a newer publish is refused', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const runs = [PUBLISH_RUN_A, PUBLISH_RUN_B];
+
+  // The host really published COMMIT in run 1000 and OTHER_COMMIT in run 2000;
+  // the attacker puts the older signed file back.
+  const replayed = signDeployedState(statePayload(), privateKey);
+  const verdict = verifyBaseline({ document: replayed, publicKeyPem, runs, currentRunId: '3000' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /newest successful publish run deployed/);
+
+  // The right commit, but issued by an older run than the newest one.
+  const staleRun = signDeployedState(statePayload({ deployedSha: OTHER_COMMIT, lastCommit: OTHER_COMMIT }), privateKey);
+  const staleVerdict = verifyBaseline({ document: staleRun, publicKeyPem, runs, currentRunId: '3000' });
+  assert.equal(staleVerdict.baseline, null);
+  assert.match(staleVerdict.problem, /issued by publish run 1000, but the newest successful publish run is 2000/);
+
+  // A run in progress cannot vouch for the state it is about to produce.
+  const selfVouched = verifyBaseline({ document: replayed, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '1000' });
+  assert.equal(selfVouched.baseline, null);
+  assert.match(selfVouched.problem, /no earlier successful publish run/);
+
+  // No history at all is not a baseline either.
+  const noHistory = verifyBaseline({ document: replayed, publicKeyPem, runs: null, currentRunId: '3000' });
+  assert.equal(noHistory.baseline, null);
+  assert.match(noHistory.problem, /run history could not be read/);
+});
+
+test('the replay anchor names come from the workflow file, not from a guess', async () => {
+  const { readPublishContract } = await loadVerify();
+  const contract = readPublishContract();
+  assert.equal(contract.problem, null, contract.problem);
+  assert.equal(contract.workflowName, PUBLISH_WORKFLOW_NAME);
+  assert.equal(contract.jobName, PUBLISH_JOB_NAME);
+  assert.match(contract.jobName, /verify production/, 'the publish job is the one that deploys');
+
+  // A workflow file we cannot read, or one that no longer has a single job,
+  // cannot anchor anything: that has to fail closed, not pass silently.
+  const missing = readPublishContract(path.join(os.tmpdir(), 'cmec-no-such-publish.yml'));
+  assert.equal(missing.jobName, null);
+  assert.match(missing.problem, /could not be read/);
+
+  const ambiguousFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-wf-')), 'publish.yml');
+  fs.writeFileSync(ambiguousFile, 'name: Two jobs\njobs:\n  a:\n    name: one\n  b:\n    name: two\n');
+  const ambiguous = readPublishContract(ambiguousFile);
+  assert.equal(ambiguous.jobName, null);
+  assert.match(ambiguous.problem, /exactly one job/);
+
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const verdict = verifyBaseline({
+    document: signDeployedState(statePayload(), privateKey),
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    contract: missing,
+  });
+  assert.equal(verdict.baseline, null, 'no anchor, no baseline');
+  assert.match(verdict.problem, /could not be read/);
+});
+
+test('a skipped publish job never invalidates the signed state', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const verify = (runs) => verifyBaseline({ document, publicKeyPem, runs, currentRunId: '9999' });
+
+  // The workflow-level conclusion of a run whose only job was skipped is
+  // `success`. Nothing was published: the dispatch carried no deploy
+  // confirmation, or it was not on main. The state the host really wrote is
+  // still the newest deployment.
+  const skippedJob = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT, jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'skipped' }] });
+  const skipped = verify([PUBLISH_RUN_A, skippedJob]);
+  assert.equal(skipped.problem, null, skipped.problem);
+  assert.equal(skipped.baseline, COMMIT);
+
+  // Same run, but GitHub reports the workflow itself as skipped.
+  const skippedWorkflow = publishRun({ databaseId: 3001, headSha: OTHER_COMMIT, conclusion: 'skipped', jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'skipped' }] });
+  assert.equal(verify([PUBLISH_RUN_A, skippedWorkflow]).baseline, COMMIT);
+
+  // Another branch, a run that has not finished, and a non-dispatch trigger are
+  // all incapable of publishing to production.
+  const otherBranch = publishRun({ databaseId: 3002, headSha: OTHER_COMMIT, headBranch: 'feature/x' });
+  const running = publishRun({ databaseId: 3003, headSha: OTHER_COMMIT, status: 'in_progress', conclusion: null });
+  const pushed = publishRun({ databaseId: 3004, headSha: OTHER_COMMIT, event: 'push' });
+  const ignored = verify([PUBLISH_RUN_A, otherBranch, running, pushed]);
+  assert.equal(ignored.problem, null, ignored.problem);
+  assert.equal(ignored.baseline, COMMIT);
+
+  // A run of another workflow that happens to be listed is not this one.
+  const otherWorkflow = publishRun({ databaseId: 3005, headSha: OTHER_COMMIT, workflowName: 'CI' });
+  assert.equal(verify([PUBLISH_RUN_A, otherWorkflow]).baseline, COMMIT);
+});
+
+test('a failed or incomplete publish job is not a successful deployment', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+  const verify = (runs) => verifyBaseline({ document, publicKeyPem, runs, currentRunId: '9999' });
+
+  // The job ran and failed: nothing was deployed, so the older state stands.
+  const failedJob = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT, jobs: [{ name: PUBLISH_JOB_NAME, conclusion: 'failure' }] });
+  const failed = verify([PUBLISH_RUN_A, failedJob]);
+  assert.equal(failed.problem, null, failed.problem);
+  assert.equal(failed.baseline, COMMIT);
+
+  // A run that claims success but carries no job record at all is incomplete:
+  // its outcome cannot be confirmed, so the baseline is refused.
+  const incomplete = verify([PUBLISH_RUN_A, publishRun({ databaseId: 3007, headSha: OTHER_COMMIT, jobs: [] })]);
+  assert.equal(incomplete.baseline, null);
+  assert.match(incomplete.problem, /could not be confirmed/);
+});
+
+test('an unconfirmable publish job outcome fails closed', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+
+  // `jobs` is absent whenever the Actions API could not be asked (or answered
+  // without the job list). The run looks like a successful publish, so a
+  // replayed state cannot be ruled out and there is no baseline.
+  const noJobs = publishRun({ databaseId: 3000, headSha: OTHER_COMMIT });
+  delete noJobs.jobs;
+
+  const newer = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A, noJobs], currentRunId: '9999' });
+  assert.equal(newer.baseline, null);
+  assert.match(newer.problem, /could not be confirmed/);
+
+  // Even when it is the only run there is: silence is not a success.
+  const blind = verifyBaseline({ document, publicKeyPem, runs: [publishRun({ databaseId: 1002, headSha: COMMIT, jobs: undefined })], currentRunId: '9999' });
+  assert.equal(blind.baseline, null);
+  assert.match(blind.problem, /could not be confirmed/);
+
+  // An older unconfirmed run cannot be the newest deployment, so it is harmless.
+  const olderUnknown = verifyBaseline({
+    document,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A, publishRun({ databaseId: 500, headSha: OTHER_COMMIT, jobs: undefined })],
+    currentRunId: '9999',
+  });
+  assert.equal(olderUnknown.problem, null, olderUnknown.problem);
+  assert.equal(olderUnknown.baseline, COMMIT);
+});
+
+test('a newer real deployment still rejects the signed state it replaced', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+  const document = signDeployedState(statePayload(), privateKey);
+
+  const verdict = verifyBaseline({ document, publicKeyPem, runs: [PUBLISH_RUN_A, PUBLISH_RUN_B], currentRunId: '9999' });
+  assert.equal(verdict.baseline, null);
+  assert.match(verdict.problem, /newest successful publish run deployed/);
+});
+
+test('a forged or legacy mirror cannot open the migration gate', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline, evaluateGate } = await loadVerify();
+
+  // The genuine state, no migration change: this is the only path that opens
+  // the gate without the operator's attestation.
+  const genuine = verifyBaseline({ document: signDeployedState(statePayload(), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(genuine.baseline, COMMIT);
+  assert.deepEqual(
+    evaluateGate({ baseline: genuine.baseline, problem: genuine.problem, migrationsChanged: false, migrationPreapproved: false }),
+    { allowed: true, highRisk: false, reason: `no migration file changed since the authenticated deployed commit ${COMMIT}` },
+  );
+
+  // The classic bypass: point the baseline at the commit being released, so the
+  // migration diff looks empty. The signature fails, so the gate stays shut.
+  const forged = JSON.parse(JSON.stringify(signDeployedState(statePayload(), privateKey)));
+  forged.payload.deployedSha = OTHER_COMMIT;
+  const forgedVerdict = verifyBaseline({ document: forged, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(forgedVerdict.baseline, null);
+  for (const migrationsChanged of [true, false]) {
+    const gate = evaluateGate({ baseline: forgedVerdict.baseline, problem: forgedVerdict.problem, migrationsChanged, migrationPreapproved: false });
+    assert.equal(gate.allowed, false, 'a forged baseline must never open the gate');
+    assert.equal(gate.highRisk, true);
+  }
+
+  // The pre-signature mirror shape (plain JSON, no signature) is refused too.
+  const legacy = { format: 1, deployedSha: COMMIT, lastResult: 'applied', lastWorkflowRun: WORKFLOW_RUN_A };
+  const legacyVerdict = verifyBaseline({ document: legacy, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '9999' });
+  assert.equal(legacyVerdict.baseline, null);
+  assert.equal(evaluateGate({ baseline: legacyVerdict.baseline, problem: legacyVerdict.problem, migrationsChanged: false, migrationPreapproved: false }).allowed, false);
+
+  // A replayed old state cannot open it either.
+  const replayed = verifyBaseline({ document: signDeployedState(statePayload(), privateKey), publicKeyPem, runs: [PUBLISH_RUN_A, PUBLISH_RUN_B], currentRunId: '3000' });
+  assert.equal(evaluateGate({ baseline: replayed.baseline, problem: replayed.problem, migrationsChanged: true, migrationPreapproved: false }).allowed, false);
+
+  // Only the operator's own attestation still lets a High Risk release through,
+  // and it never turns it into a low risk one.
+  const attested = evaluateGate({ baseline: forgedVerdict.baseline, problem: forgedVerdict.problem, migrationsChanged: true, migrationPreapproved: true });
+  assert.equal(attested.allowed, true);
+  assert.equal(attested.highRisk, true);
+});
+
+test('the signed state chains each publish to the one before it', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+    buildRelease({ staging, commit: OTHER_COMMIT, builtAt: '2026-02-01T00:00:00.000Z' });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+    const { verifySignedState } = await loadAgent();
+    const verified = verifySignedState(mirror, key.publicKey);
+    assert.equal(verified.ok, true, verified.reason);
+    assert.equal(verified.baseline, OTHER_COMMIT);
+    assert.equal(mirror.payload.sequence, 2);
+    assert.equal(mirror.payload.deployedSequence, 2);
+    assert.equal(mirror.payload.previousDeployedSha, COMMIT, 'the previous deployment is recorded in the signed chain');
+    assert.equal(mirror.payload.previousDeployedSequence, 1);
+    assert.notEqual(mirror.payload.stateId, 'a'.repeat(32), 'each write carries its own random state id');
+  } finally {
+    await health.close();
+  }
+});
+
+test('the FTP mirror carries the signature, never the private key', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    const mirror = readFile(staging, 'deployed.json');
+    assert.equal(mirror.includes('PRIVATE KEY'), false, 'no private key material may be written into the FTP root');
+    const body = fs
+      .readFileSync(key.keyFile, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '' && !line.startsWith('-----'))
+      .join('');
+    assert.ok(body.length >= 64, 'the test key has a body to look for');
+    assert.equal(mirror.includes(body.slice(0, 64)), false, 'the mirror holds no part of the private key');
+    assert.match(JSON.parse(mirror).keyId, /^[0-9a-f]{64}$/, 'only the public key id travels');
+
+    // Nothing anywhere in the staging tree is the key.
+    const found = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const absolute = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(absolute);
+        else if (fs.readFileSync(absolute, 'utf8').includes(body.slice(0, 64))) found.push(absolute);
+      }
+    };
+    walk(staging);
+    assert.deepEqual(found, []);
+  } finally {
+    await health.close();
+  }
+});
+
+test('the agent refuses to run without a usable signing key', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  buildRelease({ staging });
+  const base = { appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' };
+
+  const missing = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: path.join(agentDirOf(staging), 'nope.key') } });
+  assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /signing key .* is missing/);
+
+  const inside = path.join(staging, 'leaked.key');
+  fs.copyFileSync(key.keyFile, inside);
+  const contained = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: inside } });
+  assert.equal(contained.status, 2, contained.stdout + contained.stderr);
+  assert.match(contained.stderr, /inside the FTP staging root/);
+
+  const loose = path.join(agentDirOf(staging), 'loose.key');
+  fs.copyFileSync(key.keyFile, loose);
+  fs.chmodSync(loose, 0o644);
+  const readable = runAgent({ ...base, extraEnv: { CMEC_STATE_KEY_FILE: loose } });
+  assert.equal(readable.status, 2, readable.stdout + readable.stderr);
+  assert.match(readable.stderr, /chmod 600/);
+
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'no usable key, no release');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'nothing is reported either');
+});
+
+/* -------------------------------------- migration gate shell step */
+
+/*
+ * The gate that decides whether a release needs the migration attestation is a
+ * shell step in publish.yml. These cases run the shipped step body itself, in a
+ * throwaway git repository, so a change to the block is covered by the same
+ * tests: the block is extracted from the workflow and its verdict read from the
+ * files it writes. A `git diff` that fails used to be swallowed by `|| true`
+ * and read as "no migration changed"; that is the defect these pin.
+ */
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'Gate Test',
+  GIT_AUTHOR_EMAIL: 'gate@example.test',
+  GIT_COMMITTER_NAME: 'Gate Test',
+  GIT_COMMITTER_EMAIL: 'gate@example.test',
+};
+
+const GATE_STEP = 'Refuse an unreviewed migration change and report the risk';
+
+/** The `run:` body of one publish.yml step, dedented. */
+function publishStepScript(stepName) {
+  const lines = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8').split('\n');
+  const start = lines.findIndex((line) => line.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `publish.yml has a "${stepName}" step`);
+  let index = start;
+  while (index < lines.length && !/^\s*run: \|$/.test(lines[index])) index += 1;
+  assert.ok(index < lines.length, `the "${stepName}" step has a run block`);
+  const indent = lines[index].search(/\S/) + 2;
+  const body = [];
+  for (index += 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() !== '' && line.search(/\S/) < indent) break;
+    body.push(line.slice(indent));
+  }
+  return body.join('\n') + '\n';
+}
+
+/** Every shell block in publish.yml, for the syntax sweep. */
+function publishRunBlocks() {
+  const lines = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8').split('\n');
+  const blocks = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/^\s*run: \|$/.test(lines[index])) continue;
+    const indent = lines[index].search(/\S/) + 2;
+    const body = [];
+    let next = index + 1;
+    for (; next < lines.length; next += 1) {
+      const line = lines[next];
+      if (line.trim() !== '' && line.search(/\S/) < indent) break;
+      body.push(line.slice(indent));
+    }
+    blocks.push({ line: index + 1, script: body.join('\n') + '\n' });
+    index = next - 1;
+  }
+  return blocks;
+}
+
+/** A throwaway repository holding one deployed commit. */
+function makeGateRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-gate-'));
+  const env = { ...process.env, ...GIT_ENV };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  writeFile(dir, 'backend/src/database/migrations/001-init.js', 'module.exports = {};\n');
+  writeFile(dir, 'src/app.js', 'console.log(1);\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'the deployed commit');
+  return { dir, git, env, baseline: git('rev-parse', 'HEAD') };
+}
+
+/** Run the shipped gate block against that repository. */
+function runMigrationGate(repo, { sha, preapproved = false, pathPrefix }) {
+  const runner = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-runner-'));
+  fs.mkdirSync(path.join(runner, 'release'));
+  fs.writeFileSync(
+    path.join(runner, 'release', 'manifest.json'),
+    JSON.stringify({ format: 1, commit: sha, fileCount: 1, migrationFiles: [], workflowRun: '1/1' }),
+  );
+  const envFile = path.join(runner, 'github-env');
+  const summaryFile = path.join(runner, 'summary');
+  fs.writeFileSync(envFile, '');
+  fs.writeFileSync(summaryFile, '');
+  const script = path.join(runner, 'gate.sh');
+  fs.writeFileSync(script, publishStepScript(GATE_STEP));
+
+  const result = spawnSync('bash', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...GIT_ENV,
+      GIT_DIR: path.join(repo.dir, '.git'),
+      GIT_WORK_TREE: repo.dir,
+      PATH: pathPrefix ? `${pathPrefix}:${process.env.PATH}` : process.env.PATH,
+      RUNNER_TEMP: runner,
+      GITHUB_ENV: envFile,
+      GITHUB_STEP_SUMMARY: summaryFile,
+      GITHUB_SHA: sha,
+      PREVIOUS_SHA: repo.baseline,
+      BASELINE_PROBLEM: '',
+      MIGRATION_PREAPPROVED: preapproved ? 'true' : 'false',
+    },
+  });
+  return {
+    ...result,
+    envFile: fs.readFileSync(envFile, 'utf8'),
+    summary: fs.readFileSync(summaryFile, 'utf8'),
+  };
+}
+
+test('every shell block in the publish workflow parses', () => {
+  const blocks = publishRunBlocks();
+  assert.ok(blocks.length >= 8, `the publish workflow still has its shell steps (found ${blocks.length})`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-sh-'));
+  blocks.forEach((block, position) => {
+    const file = path.join(dir, `step-${position}.sh`);
+    fs.writeFileSync(file, block.script);
+    const check = spawnSync('bash', ['-n', file], { encoding: 'utf8' });
+    assert.equal(check.status, 0, `publish.yml line ${block.line} does not parse: ${check.stderr}`);
+  });
+});
+
+test('a release that changes no migration file passes the gate without attestation', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'src/app.js', 'console.log(2);\n');
+  repo.git('commit', '-qam', 'no migration change');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  const clean = runMigrationGate(repo, { sha });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.envFile, /^MIGRATIONS_CHANGED=0$/m);
+  assert.match(clean.envFile, /^BASELINE_UNKNOWN=0$/m);
+  assert.match(clean.summary, /No migration file changed since the deployed commit\./);
+});
+
+test('a migration change since the deployed commit needs the operator attestation', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'backend/src/database/migrations/002-extra.js', 'module.exports = {};\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'add a migration');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  const blocked = runMigrationGate(repo, { sha });
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=1$/m);
+  assert.match(blocked.stdout, /002-extra\.js/, 'the operator sees which migration files changed');
+
+  const attested = runMigrationGate(repo, { sha, preapproved: true });
+  assert.equal(attested.status, 0, attested.stdout + attested.stderr);
+  assert.match(attested.summary, /changes migration files/);
+});
+
+test('a failing git diff blocks the release instead of reading as no change', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'src/app.js', 'console.log(2);\n');
+  repo.git('commit', '-qam', 'no migration change');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  // `git diff` fails, the other git commands keep working: exactly the case
+  // `|| true` used to turn into an empty diff.
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-shim-'));
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const shimPath = path.join(shim, 'git');
+  fs.writeFileSync(
+    shimPath,
+    `#!/bin/sh\nif [ "$1" = "diff" ]; then\n  echo "fatal: simulated git diff failure" >&2\n  exit 128\nfi\nexec "${realGit}" "$@"\n`,
+  );
+  fs.chmodSync(shimPath, 0o755);
+
+  const blocked = runMigrationGate(repo, { sha, pathPrefix: shim });
+  assert.notEqual(blocked.status, 0, `a failed diff must not open the gate: ${blocked.stdout}${blocked.stderr}`);
+  assert.match(blocked.stdout + blocked.stderr, /migration diff .* failed/i);
+  assert.match(blocked.envFile, /^BASELINE_UNKNOWN=1$/m, 'the change set is unknown, not empty');
+  assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=0$/m);
+
+  // Only the operator's own attestation lets it through, and it stays High Risk.
+  const attested = runMigrationGate(repo, { sha, preapproved: true, pathPrefix: shim });
+  assert.equal(attested.status, 0, attested.stdout + attested.stderr);
+  assert.match(attested.summary, /\*\*HIGH\*\*/);
+  assert.match(attested.summary, /could not be computed/);
+});

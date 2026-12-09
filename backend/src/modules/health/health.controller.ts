@@ -1,7 +1,31 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Controller, Get, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config } from '../../config';
+
+/**
+ * The commit this process was started from, read once at boot.
+ *
+ * A host deploy replaces files on disk and then restarts Passenger; until that
+ * restart happens the old code keeps answering, so a readiness probe alone
+ * cannot tell a finished release from a stale process. `deploy/cpanel/agent/
+ * apply-release.mjs` writes `.deployed-sha` into the application root before it
+ * touches `tmp/restart.txt`, so the restarted process reports the commit it is
+ * actually serving. The file is absent in the container image and in tests, and
+ * then this is null.
+ */
+export function readDeployedCommit(root: string): string | null {
+  try {
+    const sha = fs.readFileSync(path.join(root, '.deployed-sha'), 'utf8').trim();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+const DEPLOYED_COMMIT = readDeployedCommit(config.repoRoot);
 
 @Controller('health')
 export class HealthController {
@@ -14,6 +38,7 @@ export class HealthController {
       application: 'Xdars API',
       version: config.version,
       apiVersion: config.apiVersion,
+      deployedCommit: DEPLOYED_COMMIT,
       time: new Date().toISOString()
     };
   }
