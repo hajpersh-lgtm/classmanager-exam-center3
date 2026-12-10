@@ -723,6 +723,8 @@ export class SharedExam {
   @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
   @Column({ name: 'total_score', type: 'numeric', default: 0 }) totalScore: string;
   @Column({ name: 'import_count', type: 'int', default: 0 }) importCount: number;
+  /** Normalized fingerprint of the published content, for the duplicate rule. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
@@ -761,6 +763,10 @@ export class SharedExamCopy {
   @Column({ name: 'exam_id', type: 'uuid', nullable: true }) examId: string | null;
   @Column({ name: 'copied_by', type: 'uuid', nullable: true }) copiedBy: string | null;
   @Column({ name: 'pending_version', type: 'int', nullable: true }) pendingVersion: number | null;
+  /** active | replaced — set when the receiver applied (or declined) a version. */
+  @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
+  /** When the receiver last decided about an offered version. */
+  @Column({ name: 'decided_at', ...ts, nullable: true }) decidedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

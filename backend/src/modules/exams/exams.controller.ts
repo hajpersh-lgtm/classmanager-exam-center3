@@ -11,6 +11,7 @@ import { examContentHash } from '../../common/content-hash';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
+import { DuplicatesService } from '../duplicates/duplicates.service';
 
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -27,7 +28,8 @@ export class ExamsController {
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamQuestion) private readonly links: Repository<ExamQuestion>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
-    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
+    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
+    private readonly duplicates: DuplicatesService
   ) {}
 
   @Get('workspaces/:workspaceId/exams')
@@ -294,7 +296,30 @@ export class ExamsController {
       .map((link) => rows.find((row) => row.id === link.questionId))
       .filter(Boolean)
       .map((question) => Object.assign({ type: (question as Question).type }, (question as Question).payload || {}));
-    await this.exams.update({ id: exam.id }, { contentHash: examContentHash(exam, payloads) });
+    const contentHash = examContentHash(exam, payloads);
+    await this.exams.update({ id: exam.id }, { contentHash });
+    // An exam identical to another one in the same workspace is reported for
+    // review. It is never removed: an exam carries assignments, snapshots and
+    // scores, so only the administrator decides what to do with it.
+    const sameContent = await this.exams
+      .createQueryBuilder('e')
+      .where('e.workspace_id = :workspaceId', { workspaceId: exam.workspaceId })
+      .andWhere("e.status != 'archived'")
+      .andWhere('e.content_hash = :contentHash', { contentHash })
+      .andWhere('e.id != :id', { id: exam.id })
+      .getOne();
+    if (sameContent) {
+      await this.duplicates.record({
+        kind: 'exam',
+        contentHash,
+        canonicalId: sameContent.id,
+        duplicateId: exam.id,
+        workspaceId: exam.workspaceId,
+        status: 'reported',
+        reason: 'exact',
+        metadata: { title: exam.title, surface: 'workspace' }
+      });
+    }
   }
 
   private async view(exam: Exam, withQuestions = false) {

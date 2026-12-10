@@ -18,6 +18,7 @@ import { StudentPhotos1700000001600 } from './1700000001600-StudentPhotos';
 import { ColleagueExamBank1700000001700 } from './1700000001700-ColleagueExamBank';
 import { ContentDuplicates1700000001800 } from './1700000001800-ContentDuplicates';
 import { TaxonomyFields1700000001900 } from './1700000001900-TaxonomyFields';
+import { SharedExamHashes1700000002000 } from './1700000002000-SharedExamHashes';
 
 /**
  * The one migration registry.
@@ -47,5 +48,6 @@ export const MIGRATIONS = [
   StudentPhotos1700000001600,
   ColleagueExamBank1700000001700,
   ContentDuplicates1700000001800,
-  TaxonomyFields1700000001900
+  TaxonomyFields1700000001900,
+  SharedExamHashes1700000002000
 ];

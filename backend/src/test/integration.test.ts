@@ -95,6 +95,13 @@ test('Xdars API — integration', async (t) => {
    * a fixture and signs in. The real approval workflow is asserted separately;
    * tests that are about other features use this to get a working teacher.
    */
+  /** Every student belongs to a class, so a fixture workspace needs one first. */
+  async function ensureClass(context: TestContext, workspaceId: string, token: string, name = 'Fixture Class') {
+    const res = await api(context, 'POST', `/workspaces/${workspaceId}/classes`, { name }, token);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.id;
+  }
+
   async function registerApprovedTeacher(options: { name: string; email: string; password: string; workspaceName: string }) {
     await resetAuthLimits(ctx);
     const registered = await api(ctx, 'POST', '/auth/teacher/register', options);
@@ -219,7 +226,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Duplicate User', username: state.student.username.toUpperCase(), password: 'Student789' },
+      { fullName: 'Duplicate User', classId: cls.body.id, username: state.student.username.toUpperCase(), password: 'Student789' },
       state.teacher.accessToken
     );
     assert.equal(dupUsername.status, 409, 'usernames are unique regardless of case');
@@ -228,7 +235,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Duplicate', code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
+      { fullName: 'Duplicate', classId: cls.body.id, code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
       state.teacher.accessToken
     );
     assert.equal(dupCode.status, 409, 'student codes are unique inside the workspace');
@@ -237,7 +244,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'No Credentials' },
+      { fullName: 'No Credentials', classId: cls.body.id },
       state.teacher.accessToken
     );
     assert.equal(missingCredentials.status, 422, 'the teacher must choose the credentials');
@@ -978,8 +985,9 @@ test('Xdars API — integration', async (t) => {
       password: 'Secret12345',
       workspaceName: 'Import Rival Workspace'
     });
+    const rivalClassId = await ensureClass(ctx, rival.workspace.id, rival.accessToken);
     const duplicate = await api(ctx, 'POST', `/workspaces/${rival.workspace.id}/students/import`, {
-      students: [{ fullName: 'Copy', nationalCode: codeA, password: 'Student123' }]
+      students: [{ fullName: 'Copy', nationalCode: codeA, password: 'Student123', classId: rivalClassId }]
     }, rival.accessToken);
     assert.equal(duplicate.body.created, 0);
     assert.match(duplicate.body.errors[0].message, /کد ملی/);
@@ -1212,8 +1220,10 @@ test('Xdars API — integration', async (t) => {
     // invitation: their legacy `students.workspace_id` still points elsewhere,
     // so the previous export missed them and their membership entirely.
     const nationalCode = validNationalCode(314159);
+    const otherClass = await ensureClass(ctx, state.other.workspace.id, state.other.accessToken);
     const created = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
       fullName: 'Enrollment Only',
+      classId: otherClass,
       nationalCode,
       password: 'Student123'
     }, state.other.accessToken);
@@ -1262,9 +1272,11 @@ test('Xdars API — integration', async (t) => {
 
     // Fixture: the source workspace holds memberships in every supported state.
     const fixtures: any[] = [];
+    const otherClassId = await ensureClass(ctx, state.other.workspace.id, state.other.accessToken, 'Membership Class');
     for (const status of ['pending', 'rejected', 'removed']) {
       const student = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
         fullName: `Member ${status}`,
+        classId: otherClassId,
         username: uniqueUsername(status),
         password: 'Student123'
       }, state.other.accessToken);
@@ -3461,7 +3473,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'National Code Student', nationalCode, password: 'Student123' },
+      { fullName: 'National Code Student', classId: state.classA.id, nationalCode, password: 'Student123' },
       state.teacher.accessToken
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3611,7 +3623,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${other.workspace.id}/students`,
-      { fullName: 'Impostor', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      { fullName: 'Impostor', classId: await ensureClass(ctx, other.workspace.id, other.accessToken), nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
       other.accessToken
     );
     assert.equal(duplicate.status, 409);
@@ -3646,7 +3658,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${workspaceB}/students`,
-      { fullName: 'National Code Student', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      { fullName: 'National Code Student', classId: cls.body.id, nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
       teacherB.accessToken
     );
     assert.equal(direct.status, 409, 'a national code alone never attaches an account');
@@ -4209,7 +4221,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Identity Student', nationalCode: code, password: 'Student123' },
+      { fullName: 'Identity Student', classId: state.classA.id, nationalCode: code, password: 'Student123' },
       teacher.accessToken
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));

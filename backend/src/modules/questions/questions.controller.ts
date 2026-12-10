@@ -13,6 +13,7 @@ import { AuditService } from '../audit/audit.service';
 import { TaxonomyService } from '../taxonomy/taxonomy.service';
 import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
+import { DuplicatesService } from '../duplicates/duplicates.service';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -31,6 +32,7 @@ export class QuestionsController {
     @InjectRepository(ContentDuplicate) private readonly duplicates: Repository<ContentDuplicate>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly duplicatesService: DuplicatesService,
     private readonly admin: PlatformAdminService
   ) {}
 
@@ -77,6 +79,7 @@ export class QuestionsController {
     });
     const duplicate = await this.findDuplicate(workspaceId, contentHash, row.id);
     if (duplicate) await this.recordDuplicate(contentHash, duplicate, row, workspaceId);
+    else await this.recordNearDuplicate(row);
     await this.audit.record({ workspaceId, actorUserId: actor, action: 'question.created', entity: 'question', entityId: row.id });
     return { ...this.view(row), warnings, duplicateOf: this.duplicateView(duplicate) };
   }
@@ -109,6 +112,7 @@ export class QuestionsController {
     );
     const duplicate = await this.findDuplicate(row.workspaceId, contentHash, id);
     if (duplicate) await this.recordDuplicate(contentHash, duplicate, { id }, row.workspaceId);
+    else await this.recordNearDuplicate(await this.questions.findOneOrFail({ where: { id } }));
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: actor,
@@ -319,6 +323,26 @@ export class QuestionsController {
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
+    // The public bank never holds the same question twice: an exact repeat of
+    // an already published question stays out of it, while the teacher's own
+    // row is untouched in their personal bank.
+    const hash = row.contentHash || questionContentHash(row.payload);
+    const publishedRepeat = await this.duplicatesService.publishedDuplicate(hash, id);
+    if (publishedRepeat) {
+      await this.duplicatesService.record({
+        kind: 'question',
+        contentHash: hash,
+        canonicalId: publishedRepeat.id,
+        duplicateId: id,
+        workspaceId: row.workspaceId,
+        status: 'auto_removed',
+        reason: 'exact',
+        metadata: { surface: 'public_bank' }
+      });
+      throw errors.conflict(
+        'این سؤال با سؤال منتشرشده‌ای در بانک اشتراکی یکسان است و به بانک عمومی اضافه نشد. سؤال شما در بانک شخصی حفظ شده است.'
+      );
+    }
     await this.questions.update(
       { id },
       {
@@ -890,6 +914,30 @@ export class QuestionsController {
       });
     } catch {
       // Detection is advisory: a logging failure never blocks saving the question.
+    }
+  }
+
+  /**
+   * A near repeat is only a suspicion: it is reported to the administrator and
+   * never removed. Semantic comparison is deliberately left to a later phase.
+   */
+  private async recordNearDuplicate(row: Question): Promise<void> {
+    try {
+      const near = await this.duplicatesService.similarQuestion(row);
+      if (!near) return;
+      await this.duplicatesService.record({
+        kind: 'question',
+        contentHash: questionContentHash(row.payload),
+        canonicalId: near.row.id,
+        duplicateId: row.id,
+        workspaceId: row.workspaceId,
+        status: 'reported',
+        reason: 'similar',
+        similarity: Math.round(near.similarity * 10000) / 10000,
+        metadata: { text: (row.payload as any)?.text || '' }
+      });
+    } catch {
+      /* advisory only */
     }
   }
 

@@ -16,6 +16,7 @@ import { AiModule } from './modules/ai/ai.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
 import { ColleaguesModule } from './modules/colleagues/colleagues.module';
+import { DuplicatesModule } from './modules/duplicates/duplicates.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -36,6 +37,7 @@ import { HealthController } from './modules/health/health.controller';
     AdminModule,
     EnrollmentsModule,
     ColleaguesModule,
+    DuplicatesModule,
     WorkspacesModule,
     QuestionsModule,
     TaxonomyModule,
