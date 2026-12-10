@@ -329,6 +329,8 @@ export class Exam {
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
   /** Set when this exam was received from the shared exam bank. */
   @Column({ name: 'source_shared_exam_id', type: 'uuid', nullable: true }) sourceSharedExamId: string | null;
+  /** The received copy this one replaced after accepting a newer bank version. */
+  @Column({ name: 'supersedes_exam_id', type: 'uuid', nullable: true }) supersedesExamId: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -372,8 +374,70 @@ export class SharedExam {
   /** The designer's display name frozen with the publication — the only designer data shared. */
   @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
+  /** The newest published version; the row itself always mirrors it. */
+  @Column({ name: 'current_version', type: 'int', default: 1 }) currentVersion: number;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One immutable published version of a bank entry.
+ *
+ * `snapshot` is the complete exam the receiving teacher would get — questions,
+ * order, options, keys, points, timing and settings. It is written once and
+ * never updated: a later version is a new row, so version 1 keeps saying
+ * exactly what version 1 said.
+ */
+@Entity('shared_exam_versions')
+@Unique('shared_exam_versions_uq', ['sharedExamId', 'version'])
+export class SharedExamVersion {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'shared_exam_id', type: 'uuid' }) sharedExamId: string;
+  @Column({ type: 'int' }) version: number;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) snapshot: Record<string, unknown>;
+  /** Fingerprint of the content; an identical re-publish creates no version. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  @Column({ type: 'varchar', length: 200, default: '' }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) field: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) topic: string;
+  @Column({ name: 'exam_type', type: 'varchar', length: 20, default: 'graded' }) examType: string;
+  @Column({ type: 'varchar', length: 20, default: '' }) difficulty: string;
+  @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
+  @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
+  @Column({ name: 'total_score', type: 'numeric', default: 0 }) totalScore: string;
+  @Column({ type: 'varchar', length: 20, default: 'published' }) status: string;
+  @Column({ name: 'published_by', type: 'uuid', nullable: true }) publishedBy: string | null;
+  @Column({ name: 'published_at', ...ts }) publishedAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/**
+ * «به‌روزرسانی در انتظار بررسی» — one notice, one receiving workspace, one
+ * previously received copy. The decision belongs to that workspace alone.
+ */
+@Entity('shared_exam_updates')
+export class SharedExamUpdate {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'shared_exam_id', type: 'uuid' }) sharedExamId: string;
+  @Column({ name: 'version_id', type: 'uuid' }) versionId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'import_id', type: 'uuid', nullable: true }) importId: string | null;
+  /** The copy the teacher holds today; it is never modified by an acceptance. */
+  @Column({ name: 'exam_id', type: 'uuid', nullable: true }) examId: string | null;
+  @Column({ name: 'from_version', type: 'int', default: 0 }) fromVersion: number;
+  @Column({ name: 'to_version', type: 'int' }) toVersion: number;
+  @Column({ name: 'exam_title', type: 'varchar', length: 200, default: '' }) examTitle: string;
+  @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
+  /** pending | accepted | declined */
+  @Column({ type: 'varchar', length: 20, default: 'pending' }) status: string;
+  @Column({ name: 'decided_by', type: 'uuid', nullable: true }) decidedBy: string | null;
+  @Column({ name: 'decided_at', ...ts, nullable: true }) decidedAt: Date | null;
+  @Column({ name: 'successor_exam_id', type: 'uuid', nullable: true }) successorExamId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 /** Provenance of a copy received from the shared exam bank. */
@@ -383,6 +447,11 @@ export class SharedExamImport {
   @Column({ name: 'shared_exam_id', type: 'uuid', nullable: true }) sharedExamId: string | null;
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  /** The exact version this copy was built from. */
+  @Column({ name: 'version_id', type: 'uuid', nullable: true }) versionId: string | null;
+  @Column({ name: 'version_number', type: 'int', default: 1 }) versionNumber: number;
+  /** The copy this one superseded, when it came from an accepted update. */
+  @Column({ name: 'previous_exam_id', type: 'uuid', nullable: true }) previousExamId: string | null;
   @Column({ name: 'imported_by', type: 'uuid', nullable: true }) importedBy: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
@@ -720,6 +789,8 @@ export const ENTITIES = [
   Exam,
   ExamQuestion,
   SharedExam,
+  SharedExamVersion,
+  SharedExamUpdate,
   SharedExamImport,
   ExamAssignment,
   ExamAttempt,

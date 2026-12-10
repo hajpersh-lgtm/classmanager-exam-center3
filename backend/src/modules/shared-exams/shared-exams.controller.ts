@@ -1,7 +1,18 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
-import { Exam, ExamQuestion, Question, SharedExam, SharedExamImport, TeacherProfile, User } from '../../database/entities';
+import { createHash } from 'node:crypto';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import {
+  Exam,
+  ExamQuestion,
+  Question,
+  SharedExam,
+  SharedExamImport,
+  SharedExamUpdate,
+  SharedExamVersion,
+  TeacherProfile,
+  User
+} from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -10,6 +21,8 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
+import { copyExamFromSnapshot } from './copy';
+import { diffVersions, metaOfVersion } from './version-diff';
 
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -18,6 +31,54 @@ function actor(principal: Principal): string {
 
 /** The three difficulty values the question bank already uses. */
 const DIFFICULTIES = ['آسان', 'متوسط', 'دشوار'];
+
+/** Stable JSON: the same content always hashes the same, whatever its key order. */
+function stableStringify(value: any): string {
+  if (value === null || value === undefined) return 'null';
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
+  if (typeof value === 'object') {
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + stableStringify(value[key]))
+        .join(',') +
+      '}'
+    );
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Fingerprint of one publication: the frozen content plus the bank metadata a
+ * teacher reads. `publishedAt` is deliberately excluded — publishing the same
+ * content twice must be recognised as a duplicate, not as a new version.
+ */
+function contentHash(snapshot: any, meta: any): string {
+  const content = {
+    questions: (snapshot && snapshot.questions) || [],
+    title: (snapshot && snapshot.title) || '',
+    description: (snapshot && snapshot.description) || '',
+    type: (snapshot && snapshot.type) || '',
+    durationMinutes: Number((snapshot && snapshot.durationMinutes) || 0),
+    settings: (snapshot && snapshot.settings) || {},
+    gradingSettings: (snapshot && snapshot.gradingSettings) || {},
+    totalScore: Number((snapshot && snapshot.totalScore) || 0),
+    meta: {
+      title: meta.title || '',
+      description: meta.description || '',
+      grade: meta.grade || '',
+      field: meta.field || '',
+      subject: meta.subject || '',
+      chapter: meta.chapter || '',
+      topic: meta.topic || '',
+      examType: meta.examType || '',
+      difficulty: meta.difficulty || ''
+    }
+  };
+  return createHash('sha256').update(stableStringify(content)).digest('hex');
+}
+
 
 /**
  * The shared exam bank («بانک آزمون همکاران»).
@@ -39,6 +100,8 @@ export class SharedExamsController {
     private readonly dataSource: DataSource,
     @InjectRepository(SharedExam) private readonly bank: Repository<SharedExam>,
     @InjectRepository(SharedExamImport) private readonly imports: Repository<SharedExamImport>,
+    @InjectRepository(SharedExamVersion) private readonly versions: Repository<SharedExamVersion>,
+    @InjectRepository(SharedExamUpdate) private readonly updates: Repository<SharedExamUpdate>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamQuestion) private readonly links: Repository<ExamQuestion>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
@@ -111,37 +174,198 @@ export class SharedExamsController {
     const snapshot = buildSnapshot(exam, links, bankQuestions, workspaceGrading);
     if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
 
-    const meta = this.metadata(body, exam);
+    // Read before the transaction so an omitted field falls back to what the
+    // entry already published; the transaction re-reads it under its lock.
+    const existingEntry = await this.bank.findOne({ where: { workspaceId, sourceExamId: examId } });
+    const meta = this.metadata(body, exam, existingEntry);
     const designerName = await this.designerName(user);
-    const values = Object.assign({}, meta, {
-      snapshot: snapshot as any,
-      questionCount: snapshot.questions.length,
-      // The published copy keeps the exam's own timing; the bank row shows it
-      // in the list without loading the snapshot.
-      durationMinutes: Math.max(0, Math.floor(Number(snapshot.durationMinutes) || 0)),
-      totalScore: String(snapshot.totalScore),
-      searchText: this.searchText(meta, designerName),
-      filters: this.filtersOf(meta),
-      status: 'published',
-      publishedAt: new Date(),
-      designerUserId: user,
-      designerName,
-      updatedAt: new Date()
+    const hash = contentHash(snapshot, meta);
+
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      const entry = await this.entryForPublish(tx, workspaceId, examId);
+      // Serialise publications of one entry: a second click, a retry or a
+      // concurrent request waits here, then sees the version the first one
+      // created instead of creating a duplicate.
+      await tx.query('SELECT id FROM shared_exams WHERE id = $1 FOR UPDATE', [entry.id]);
+      const latest = await tx.getRepository(SharedExamVersion).findOne({
+        where: { sharedExamId: entry.id },
+        order: { version: 'DESC' }
+      });
+      const latestHash = latest ? latest.contentHash || contentHash(latest.snapshot, metaOfVersion(latest)) : '';
+      const now = new Date();
+      if (latest && latestHash === hash) {
+        // The same content is never a second version; re-publishing a
+        // withdrawn entry only makes it visible again.
+        if (entry.status !== 'published') {
+          await tx.update(SharedExam, { id: entry.id }, { status: 'published', publishedAt: now, updatedAt: now });
+        }
+        return { entryId: entry.id, version: latest.version, created: false, notified: 0 };
+      }
+
+      const versionNumber = (latest ? latest.version : 0) + 1;
+      const version = await tx.save(SharedExamVersion, {
+        sharedExamId: entry.id,
+        version: versionNumber,
+        snapshot: snapshot as any,
+        contentHash: hash,
+        title: meta.title,
+        description: meta.description,
+        grade: meta.grade,
+        field: meta.field,
+        subject: meta.subject,
+        chapter: meta.chapter,
+        topic: meta.topic,
+        examType: meta.examType,
+        difficulty: meta.difficulty,
+        durationMinutes: Math.max(0, Math.floor(Number(snapshot.durationMinutes) || 0)),
+        questionCount: snapshot.questions.length,
+        totalScore: String(snapshot.totalScore),
+        status: 'published',
+        publishedBy: user,
+        publishedAt: now
+      });
+      // The entry itself always mirrors its newest version, so every existing
+      // read (list, preview, receipt) keeps seeing the current content.
+      await tx.update(
+        SharedExam,
+        { id: entry.id },
+        Object.assign({}, meta, {
+          snapshot: snapshot as any,
+          questionCount: snapshot.questions.length,
+          durationMinutes: Math.max(0, Math.floor(Number(snapshot.durationMinutes) || 0)),
+          totalScore: String(snapshot.totalScore),
+          searchText: this.searchText(meta, designerName),
+          filters: this.filtersOf(meta),
+          status: 'published',
+          publishedAt: now,
+          currentVersion: versionNumber,
+          designerUserId: user,
+          designerName,
+          updatedAt: now
+        })
+      );
+      // Only a genuinely new version notifies the teachers who already hold a
+      // copy; the notice is per received copy, so each teacher decides alone.
+      const notified = versionNumber > 1 ? await this.notifyRecipients(tx, entry.id, version, workspaceId, designerName) : 0;
+      return { entryId: entry.id, version: versionNumber, created: true, notified };
     });
-    // Re-publishing the same exam refreshes its single bank entry.
-    const existing = await this.bank.findOne({ where: { workspaceId, sourceExamId: examId } });
-    const saved = existing
-      ? await this.bank.save(Object.assign(existing, values))
-      : await this.bank.save(Object.assign({ workspaceId, sourceExamId: examId }, values));
+
+    const saved = await this.bank.findOneOrFail({ where: { id: outcome.entryId } });
     await this.audit.record({
       workspaceId,
       actorUserId: user,
-      action: 'exam.published_to_bank',
+      action: outcome.created
+        ? outcome.version > 1
+          ? 'exam.bank_version_published'
+          : 'exam.published_to_bank'
+        : 'exam.bank_publish_unchanged',
       entity: 'shared_exam',
       entityId: saved.id,
-      metadata: { examId }
+      metadata: { examId, version: outcome.version, notified: outcome.notified }
     });
-    return this.bankView(saved, { imported: new Set(), mine: new Set([saved.id]) }, 0);
+    return Object.assign(this.bankView(saved, { imported: new Set(), mine: new Set([saved.id]) }, 0), {
+      version: outcome.version,
+      currentVersion: outcome.version,
+      versionCreated: outcome.created,
+      notifiedWorkspaces: outcome.notified
+    });
+  }
+
+  // ----------------------------------------------------------------- versions
+
+  /** The designer's version history, with how many teachers received/accepted. */
+  @Get('shared-exams/:id/versions')
+  async versionHistory(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const user = actor(principal);
+    const row = await this.bank.findOne({ where: { id } });
+    if (!row) throw errors.notFound('آزمون بانک پیدا نشد.');
+    await this.access.requireManager(user, row.workspaceId);
+
+    const versions = await this.versions.find({ where: { sharedExamId: id }, order: { version: 'DESC' } });
+    const stats = await this.versionStats(id);
+    return {
+      sharedExamId: id,
+      title: row.title,
+      status: row.status,
+      currentVersion: Number(row.currentVersion) || (versions[0] ? versions[0].version : 1),
+      items: versions.map((version) => {
+        const stat = stats.get(version.id) || { notified: new Set<string>(), accepted: 0, pending: 0, declined: 0, imported: new Set<string>() };
+        const received = new Set<string>([...stat.notified, ...stat.imported]);
+        return {
+          id: version.id,
+          version: version.version,
+          title: version.title,
+          status: version.status,
+          questionCount: version.questionCount,
+          totalScore: Number(version.totalScore) || 0,
+          durationMinutes: version.durationMinutes,
+          publishedAt: version.publishedAt,
+          current: version.version === (Number(row.currentVersion) || 0),
+          received: received.size,
+          accepted: stat.accepted,
+          pending: stat.pending,
+          declined: stat.declined
+        };
+      })
+    };
+  }
+
+  /**
+   * What changed between two published versions — compared by content.
+   * Declared before `versions/:version` so «compare» is never read as a number.
+   */
+  @Get('shared-exams/:id/versions/compare')
+  async versionCompare(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Query() query: Record<string, string>
+  ) {
+    const user = actor(principal);
+    const row = await this.bank.findOne({ where: { id } });
+    if (!row) throw errors.notFound('آزمون بانک پیدا نشد.');
+    await this.access.requireManager(user, row.workspaceId);
+    const from = Math.max(1, Math.floor(Number(query?.from) || 1));
+    const to = Math.max(1, Math.floor(Number(query?.to) || (Number(row.currentVersion) || 1)));
+    const rows = await this.versions.find({ where: { sharedExamId: id, version: In([from, to]) } });
+    const previous = rows.find((item) => item.version === from);
+    const next = rows.find((item) => item.version === to);
+    if (!previous || !next) throw errors.notFound('یکی از نسخه‌ها پیدا نشد.');
+    return {
+      sharedExamId: id,
+      from: { version: previous.version, publishedAt: previous.publishedAt, title: previous.title },
+      to: { version: next.version, publishedAt: next.publishedAt, title: next.title },
+      diff: diffVersions(
+        { snapshot: previous.snapshot, meta: metaOfVersion(previous) },
+        { snapshot: next.snapshot, meta: metaOfVersion(next) }
+      )
+    };
+  }
+
+  /** One version exactly as it was published, with its answer keys. */
+  @Get('shared-exams/:id/versions/:version')
+  async versionDetail(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Param('version') version: string
+  ) {
+    const user = actor(principal);
+    const row = await this.bank.findOne({ where: { id } });
+    if (!row) throw errors.notFound('آزمون بانک پیدا نشد.');
+    await this.access.requireManager(user, row.workspaceId);
+    const found = await this.versions.findOne({ where: { sharedExamId: id, version: Math.max(1, Math.floor(Number(version) || 1)) } });
+    if (!found) throw errors.notFound('این نسخه پیدا نشد.');
+    const snapshot: any = found.snapshot || {};
+    return {
+      sharedExamId: id,
+      version: found.version,
+      title: found.title,
+      status: found.status,
+      publishedAt: found.publishedAt,
+      currentVersion: Number(row.currentVersion) || found.version,
+      exam: toStudentSnapshot(snapshot),
+      keys: Array.isArray(snapshot.questions) ? snapshot.questions : [],
+      settings: snapshot.settings || {}
+    };
   }
 
   /** Withdraws a published entry; copies already received stay untouched. */
@@ -179,61 +403,52 @@ export class SharedExamsController {
     if (!source || source.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
     if (source.workspaceId === workspaceId) throw errors.conflict('این آزمون از فضای کاری شما منتشر شده است.');
 
-    const existing = await this.exams.findOne({ where: { workspaceId, sourceSharedExamId: id } });
-    if (existing && existing.status !== 'archived') {
-      const count = await this.links.count({ where: { examId: existing.id } });
-      return {
-        examId: existing.id,
-        title: existing.title,
-        status: existing.status,
-        questionCount: count,
-        alreadyImported: true
-      };
-    }
+    // The entry is locked before this workspace's copies are read, exactly as a
+    // publication locks it. Two concurrent imports of the same entry therefore
+    // serialise into one copy, and an import that starts just before a new
+    // version is published either waits and receives that version or commits
+    // first and is seen by the publication's notice scan.
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      await tx.query('SELECT id FROM shared_exams WHERE id = $1 FOR UPDATE', [source.id]);
+      const entry = await tx.getRepository(SharedExam).findOne({ where: { id } });
+      if (!entry || entry.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
 
-    const snapshot: any = source.snapshot || {};
-    const questions: any[] = Array.isArray(snapshot.questions) ? snapshot.questions : [];
-    if (!questions.length) throw errors.validation('این آزمون سؤالی ندارد.');
-
-    const created = await this.dataSource.transaction(async (tx) => {
-      const exam = await tx.save(Exam, {
-        workspaceId,
-        title: String(snapshot.title || source.title || 'آزمون دریافتی').slice(0, 200),
-        description: String(snapshot.description || source.description || '').slice(0, 4000),
-        grade: String(snapshot.grade || source.grade || '').slice(0, 60),
-        subject: String(snapshot.subject || source.subject || '').slice(0, 120),
-        durationMinutes: Math.max(0, Math.floor(Number(snapshot.durationMinutes) || source.durationMinutes || 0)),
-        type: snapshot.type === 'practice' ? 'practice' : 'graded',
-        settings: snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {},
-        status: 'draft',
-        createdBy: user,
-        sourceSharedExamId: source.id
-      });
-      for (let index = 0; index < questions.length; index += 1) {
-        const source_question = questions[index] || {};
-        const payload = this.questionPayload(source_question);
-        const saved = await tx.save(Question, {
-          workspaceId,
-          type: payload.type,
-          payload,
-          searchText: shared.taxonomy.searchText(payload),
-          status: 'active',
-          visibility: 'private',
-          publishStatus: 'private',
-          bankVersion: 1,
-          createdBy: user
-        });
-        const points = Number(source_question.points);
-        await tx.insert(ExamQuestion, {
-          examId: exam.id,
-          questionId: saved.id,
-          position: index,
-          points: String(Number.isFinite(points) && points > 0 ? points : 1)
-        });
+      const existing = await this.currentCopy(workspaceId, id, tx);
+      if (existing) {
+        const count = await tx.getRepository(ExamQuestion).count({ where: { examId: existing.id } });
+        return {
+          existing: {
+            examId: existing.id,
+            title: existing.title,
+            status: existing.status,
+            questionCount: count,
+            alreadyImported: true
+          },
+          created: null as Exam | null,
+          questions: [] as any[]
+        };
       }
-      await tx.save(SharedExamImport, { sharedExamId: source.id, workspaceId, examId: exam.id, importedBy: user });
-      return exam;
+
+      // A fresh receipt gets the newest published version; older versions stay
+      // available only to the teachers who already received them.
+      const version = await this.latestVersion(source.id, tx);
+      const snapshot: any = (version && version.snapshot) || entry.snapshot || {};
+      const questions: any[] = Array.isArray(snapshot.questions) ? snapshot.questions : [];
+      if (!questions.length) throw errors.validation('این آزمون سؤالی ندارد.');
+
+      const created = await copyExamFromSnapshot(tx, snapshot, {
+        workspaceId,
+        userId: user,
+        sharedExamId: source.id,
+        versionId: version ? version.id : null,
+        versionNumber: version ? version.version : Number(entry.currentVersion) || 1,
+        previousExamId: null
+      });
+      return { existing: null, created, questions };
     });
+    if (outcome.existing) return outcome.existing;
+    const created = outcome.created!;
+    const questions = outcome.questions;
 
     await this.audit.record({
       workspaceId,
@@ -258,12 +473,23 @@ export class SharedExamsController {
     await this.access.requireMember(actor(principal), workspaceId);
     const published = await this.bank.find({ where: { workspaceId }, order: { updatedAt: 'DESC' } });
     const counts = await this.importCounts(published.map((row) => row.id));
+    const stats = await this.updateStats(published.map((row) => row.id));
     const rows = await this.imports.find({ where: { workspaceId }, order: { createdAt: 'DESC' }, take: 100 });
     const examRows = rows.length ? await this.exams.findByIds(rows.map((row) => row.examId)) : [];
     const examById = new Map(examRows.map((row) => [row.id, row]));
     const sourceIds = rows.map((row) => row.sharedExamId).filter((value): value is string => !!value);
     const sourceRows = sourceIds.length ? await this.bank.findByIds(sourceIds) : [];
     const sourceById = new Map(sourceRows.map((row) => [row.id, row]));
+    const pending = await this.updates.find({ where: { workspaceId, status: 'pending' } });
+    const pendingByExam = new Set(pending.map((row) => row.examId).filter((value): value is string => !!value));
+    // The newest received copy of each bank exam is the one a teacher works
+    // with; older copies stay listed as history.
+    const latestExamIds = new Set<string>();
+    rows.forEach((row) => {
+      if (!row.sharedExamId) return;
+      const first = rows.find((item) => item.sharedExamId === row.sharedExamId);
+      if (first) latestExamIds.add(first.examId);
+    });
     const imported = rows
       .map((row) => {
         const exam = examById.get(row.examId);
@@ -277,15 +503,27 @@ export class SharedExamsController {
           sourceSharedExamId: row.sharedExamId,
           sourceTitle: source ? source.title : '',
           sourceStatus: source ? source.status : null,
+          sourceCurrentVersion: source ? Number(source.currentVersion) || 1 : null,
           designerName: source ? source.designerName : '',
           questionCount: source ? source.questionCount : 0,
           totalScore: source ? Number(source.totalScore) || 0 : 0,
+          versionNumber: row.versionNumber || 1,
+          previousExamId: row.previousExamId || null,
+          supersedesExamId: exam.supersedesExamId || null,
+          latest: latestExamIds.has(exam.id),
+          pendingUpdate: pendingByExam.has(exam.id),
           importedAt: row.createdAt
         };
       })
       .filter(Boolean);
     return {
-      published: published.map((row) => this.bankView(row, { imported: new Set(), mine: new Set([row.id]) }, counts.get(row.id) || 0)),
+      published: published.map((row) =>
+        Object.assign(this.bankView(row, { imported: new Set(), mine: new Set([row.id]) }, counts.get(row.id) || 0), {
+          sourceExamId: row.sourceExamId,
+          currentVersion: Number(row.currentVersion) || 1,
+          updates: stats.get(row.id) || { notified: 0, pending: 0, accepted: 0, declined: 0 }
+        })
+      ),
       imports: imported
     };
   }
@@ -314,6 +552,8 @@ export class SharedExamsController {
       totalScore: Number(row.totalScore) || 0,
       status: row.status,
       publishedAt: row.publishedAt,
+      /** The newest published version; a teacher can see the bank moved on. */
+      currentVersion: Number(row.currentVersion) || 1,
       designer: { name: row.designerName || '' },
       imported: flags.imported.has(row.id),
       mine: flags.mine.has(row.id),
@@ -356,25 +596,37 @@ export class SharedExamsController {
     return new Map<string, number>(rows.map((row) => [row.id, Number(row.count) || 0]));
   }
 
-  /** Bank metadata: client values win, the exam's own values fill the gaps. */
-  private metadata(body: any, exam: Exam) {
-    const text = (value: any, max: number, fallback = '') => {
-      const raw = value == null ? fallback : value;
+  /**
+   * Bank metadata: client values win, then what the entry already published,
+   * then the exam's own values. A re-publish that only sends the exam id keeps
+   * the metadata it had, so an unchanged exam is never a new version.
+   */
+  private metadata(body: any, exam: Exam, existing?: SharedExam | null) {
+    const text = (value: any, max: number, ...fallbacks: any[]) => {
+      const raw = value != null ? value : fallbacks.find((item) => item != null && String(item).trim() !== '');
       return String(raw == null ? '' : raw).trim().slice(0, max);
     };
-    const difficulty = text(body?.difficulty, 20);
+    const difficulty = text(body?.difficulty, 20, existing?.difficulty);
     if (difficulty && DIFFICULTIES.indexOf(difficulty) < 0) {
       throw errors.validation('سطح دشواری باید آسان، متوسط یا دشوار باشد.');
     }
+    const requestedType = body?.type === 'practice' || body?.type === 'graded' ? body.type : '';
+    const examType = requestedType || (existing && existing.examType) || (exam.type === 'practice' ? 'practice' : 'graded');
+    const description =
+      body?.description == null
+        ? existing && existing.description != null
+          ? existing.description
+          : exam.description || ''
+        : body.description;
     return {
-      title: text(body?.title, 200, exam.title) || exam.title,
-      description: String(body?.description == null ? exam.description || '' : body.description).slice(0, 4000),
-      grade: text(body?.grade, 60, exam.grade),
-      field: text(body?.field, 120),
-      subject: text(body?.subject, 120, exam.subject),
-      chapter: text(body?.chapter, 160),
-      topic: text(body?.topic, 160),
-      examType: body?.type === 'practice' || exam.type === 'practice' ? 'practice' : 'graded',
+      title: text(body?.title, 200, existing?.title, exam.title) || exam.title,
+      description: String(description).slice(0, 4000),
+      grade: text(body?.grade, 60, existing?.grade, exam.grade),
+      field: text(body?.field, 120, existing?.field),
+      subject: text(body?.subject, 120, existing?.subject, exam.subject),
+      chapter: text(body?.chapter, 160, existing?.chapter),
+      topic: text(body?.topic, 160, existing?.topic),
+      examType,
       difficulty
     };
   }
@@ -399,14 +651,143 @@ export class SharedExamsController {
   }
 
   /**
-   * A received question becomes a normal question in the receiving workspace:
-   * the same payload shape the question bank and the exam builder already use.
+   * The bank entry of one source exam, created on its first publication.
+   * A concurrent first publication loses the unique index and simply reads the
+   * row the winner inserted.
    */
-  private questionPayload(source: any) {
-    const draft: any = shared.schema.normalizeQuestionDraft(Object.assign({}, source));
-    if (Array.isArray(source.assets) && source.assets.length) draft.assets = source.assets;
-    Object.assign(draft, shared.taxonomy.classification(draft));
-    return draft;
+  private async entryForPublish(tx: EntityManager, workspaceId: string, examId: string): Promise<SharedExam> {
+    const repo = tx.getRepository(SharedExam);
+    const found = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
+    if (found) return found;
+    try {
+      return await repo.save({ workspaceId, sourceExamId: examId, status: 'published', currentVersion: 0 } as any);
+    } catch (error: any) {
+      if (error?.code === '23505') {
+        const again = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
+        if (again) return again;
+      }
+      throw error;
+    }
+  }
+
+  private latestVersion(sharedExamId: string, tx?: EntityManager) {
+    const repo = tx ? tx.getRepository(SharedExamVersion) : this.versions;
+    return repo.findOne({ where: { sharedExamId }, order: { version: 'DESC' } });
+  }
+
+  /**
+   * The copy of a bank exam this workspace currently holds: the newest received
+   * copy that still exists and is not archived. Older copies are history.
+   */
+  private async currentCopy(workspaceId: string, sharedExamId: string, tx?: EntityManager): Promise<Exam | null> {
+    const importRepo = tx ? tx.getRepository(SharedExamImport) : this.imports;
+    const examRepo = tx ? tx.getRepository(Exam) : this.exams;
+    const rows = await importRepo.find({ where: { workspaceId, sharedExamId }, order: { createdAt: 'DESC' } });
+    for (const row of rows) {
+      const exam = await examRepo.findOne({ where: { id: row.examId } });
+      if (exam && exam.status !== 'archived') return exam;
+    }
+    return null;
+  }
+
+  /**
+   * One notification per receiving workspace copy of the previous version.
+   * The insert is idempotent (unique version + copy), so a retried publication
+   * can never notify the same teacher twice.
+   */
+  private async notifyRecipients(
+    tx: EntityManager,
+    sharedExamId: string,
+    version: SharedExamVersion,
+    publisherWorkspaceId: string,
+    designerName: string
+  ): Promise<number> {
+    const imports = await tx.getRepository(SharedExamImport).find({ where: { sharedExamId } });
+    if (!imports.length) return 0;
+    const examRows = await tx.getRepository(Exam).findByIds(imports.map((row) => row.examId));
+    const alive = new Set(examRows.map((row) => row.id));
+    let notified = 0;
+    for (const row of imports) {
+      // The publisher never notifies itself, and a deleted copy has nothing to
+      // replace, so it gets no notice.
+      if (row.workspaceId === publisherWorkspaceId) continue;
+      if (!alive.has(row.examId)) continue;
+      if ((row.versionNumber || 1) >= version.version) continue;
+      const result = await tx
+        .createQueryBuilder()
+        .insert()
+        .into(SharedExamUpdate)
+        .values({
+          sharedExamId,
+          versionId: version.id,
+          workspaceId: row.workspaceId,
+          importId: row.id,
+          examId: row.examId,
+          fromVersion: row.versionNumber || 1,
+          toVersion: version.version,
+          examTitle: version.title,
+          designerName,
+          status: 'pending'
+        })
+        .orIgnore()
+        .returning('id')
+        .execute();
+      notified += Array.isArray(result.raw) ? result.raw.length : 0;
+    }
+    return notified;
+  }
+
+  /** Per-entry update counts for the designer's dashboard. */
+  private async updateStats(ids: string[]) {
+    const stats = new Map<string, { notified: number; pending: number; accepted: number; declined: number }>();
+    if (!ids.length) return stats;
+    const rows = await this.dataSource.query(
+      `SELECT shared_exam_id, status, count(*)::int AS count
+         FROM shared_exam_updates
+        WHERE shared_exam_id = ANY($1::uuid[])
+        GROUP BY shared_exam_id, status`,
+      [ids]
+    );
+    rows.forEach((row: any) => {
+      const stat = stats.get(row.shared_exam_id) || { notified: 0, pending: 0, accepted: 0, declined: 0 };
+      const count = Number(row.count) || 0;
+      stat.notified += count;
+      if (row.status === 'accepted') stat.accepted += count;
+      else if (row.status === 'declined') stat.declined += count;
+      else stat.pending += count;
+      stats.set(row.shared_exam_id, stat);
+    });
+    return stats;
+  }
+
+  /** Per-version reach and decisions, so a version row can show its real numbers. */
+  private async versionStats(sharedExamId: string) {
+    const stats = new Map<string, { notified: Set<string>; imported: Set<string>; accepted: number; pending: number; declined: number }>();
+    const ensure = (id: string) => {
+      let stat = stats.get(id);
+      if (!stat) {
+        stat = { notified: new Set(), imported: new Set(), accepted: 0, pending: 0, declined: 0 };
+        stats.set(id, stat);
+      }
+      return stat;
+    };
+    const updates = await this.dataSource.query(
+      `SELECT version_id, workspace_id, status FROM shared_exam_updates WHERE shared_exam_id = $1`,
+      [sharedExamId]
+    );
+    updates.forEach((row: any) => {
+      const stat = ensure(row.version_id);
+      stat.notified.add(row.workspace_id);
+      if (row.status === 'accepted') stat.accepted += 1;
+      else if (row.status === 'declined') stat.declined += 1;
+      else stat.pending += 1;
+    });
+    const imports = await this.dataSource.query(
+      `SELECT version_id, workspace_id FROM shared_exam_imports WHERE shared_exam_id = $1 AND version_id IS NOT NULL`,
+      [sharedExamId]
+    );
+    imports.forEach((row: any) => ensure(row.version_id).imported.add(row.workspace_id));
+    return stats;
   }
 
   private async designerName(userId: string) {

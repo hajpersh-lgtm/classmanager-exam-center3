@@ -14,6 +14,7 @@ import { AccountsAndIdentity1700000001200 } from './1700000001200-AccountsAndIde
 import { EnrollmentDecision1700000001300 } from './1700000001300-EnrollmentDecision';
 import { TeacherProfiles1700000001400 } from './1700000001400-TeacherProfiles';
 import { SharedExamBank1700000001500 } from './1700000001500-SharedExamBank';
+import { SharedExamVersioning1700000001600 } from './1700000001600-SharedExamVersioning';
 
 /**
  * The one migration registry.
@@ -39,5 +40,6 @@ export const MIGRATIONS = [
   AccountsAndIdentity1700000001200,
   EnrollmentDecision1700000001300,
   TeacherProfiles1700000001400,
-  SharedExamBank1700000001500
+  SharedExamBank1700000001500,
+  SharedExamVersioning1700000001600
 ];
