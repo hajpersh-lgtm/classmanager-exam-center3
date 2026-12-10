@@ -17,11 +17,25 @@ export const JSON_BODY_LIMIT = '8mb';
 export const AUTH_BODY_LIMIT = '64kb';
 export const RAW_UPLOAD_LIMIT = '26mb';
 
+/**
+ * A student photo upload carries two base64 images (the original and the
+ * standardized square copy) in one JSON body, so it gets its own, larger limit
+ * on that single route — never globally.
+ */
+export const PHOTO_BODY_LIMIT = '12mb';
+
 /** POST /api/v1/workspaces/:workspaceId/game-packages — the only raw-body route. */
 const GAME_PACKAGE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/game-packages\/?$/;
 
+/** PUT /api/v1/students/:studentId/photo — the only large JSON route. */
+const STUDENT_PHOTO_UPLOAD = /^\/api\/v1\/students\/[^/]+\/photo\/?$/;
+
 export function isGamePackageUpload(path: string | undefined): boolean {
   return GAME_PACKAGE_UPLOAD.test(String(path || '').split('?')[0]);
+}
+
+export function isStudentPhotoUpload(path: string | undefined): boolean {
+  return STUDENT_PHOTO_UPLOAD.test(String(path || '').split('?')[0]);
 }
 
 /**
@@ -39,6 +53,13 @@ export function installBodyParsers(app: INestApplication): void {
   });
   // Credentials are tiny; a large sign-in body is only a memory/DoS vector.
   app.use('/api/v1/auth', express.json({ limit: AUTH_BODY_LIMIT }));
+  // The photo route alone accepts the larger body two base64 images need; every
+  // other JSON route keeps the general limit.
+  const photoJson = express.json({ limit: PHOTO_BODY_LIMIT });
+  app.use((req: any, res: any, next: any) => {
+    if (isStudentPhotoUpload(req.path)) return photoJson(req, res, next);
+    return next();
+  });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
   app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT }));
   // A body the parser rejected is the client's error, and its raw parser text

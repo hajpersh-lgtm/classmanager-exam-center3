@@ -1,0 +1,86 @@
+/*
+ * Xdars — student photo rules.
+ *
+ * Pure helpers shared by the teacher UI (both modes) and the tests: what the
+ * browser accepts before sending, how a photo is cropped to the square profile
+ * size, and the two texts the teacher must see — the consent notice for
+ * processing a child's photo and the copyable prompt for standardizing it
+ * outside the app. Nothing here calls an AI service; the prompt is only text
+ * the teacher may copy.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  /** Hard ceiling per file. The server enforces the same limit. */
+  const MAX_BYTES = 5 * 1024 * 1024;
+
+  /** The standardized profile copy is always a square of this many pixels. */
+  const STANDARD_SIZE = 512;
+
+  const ACCEPTED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+
+  /**
+   * Shown next to the upload control. The photo belongs to a child, so the
+   * teacher confirms the legal basis before the first upload; the server stores
+   * the image privately and never exposes a public address for it.
+   */
+  const CONSENT_TEXT =
+    'با بارگذاری عکس تأیید می‌کنم این تصویر با اطلاع دانش‌آموز و رضایت ولی یا قیم او ثبت می‌شود و تنها برای شناسایی ' +
+    'دانش‌آموز در همین فضای کاری استفاده می‌شود. تصویر به‌صورت خصوصی نگهداری می‌شود، نشانی عمومی ندارد و بدون ' +
+    'مجوز، در اختیار کسی قرار نمی‌گیرد.';
+
+  /**
+   * A ready prompt the teacher can copy into any image tool. It asks only for
+   * quality, light and framing corrections — never a changed face, age or
+   * appearance — because the photo identifies a real student.
+   */
+  const STANDARD_PROMPT = [
+    'این تصویر دانش‌آموز را برای پروفایل آموزشی استاندارد کن:',
+    'پس‌زمینهٔ ساده و روشن، نور یکنواخت و بدون سایهٔ شدید،',
+    'چهرهٔ کامل و رو به دوربین، برش مربعی با مرکزیت چهره،',
+    'خروجی با کیفیت بالا و بدون نوشته، فیلتر یا تغییر چهره.',
+    'ظاهر واقعی، سن و ویژگی‌های چهره نباید تغییر کند؛ فقط کیفیت، نور و کادر اصلاح شود.'
+  ].join('\n');
+
+  /** Mirrors the server contract so an obvious mistake never leaves the page. */
+  function validateFile(file) {
+    const size = Number(file && file.size) || 0;
+    const type = String((file && file.type) || '').toLowerCase();
+    if (!size) return { ok: false, message: 'فایل تصویری انتخاب نشده است.' };
+    if (ACCEPTED_MIME.indexOf(type) < 0) {
+      return { ok: false, message: 'فقط تصویر JPEG، PNG یا WebP پذیرفته می‌شود.' };
+    }
+    if (size > MAX_BYTES) {
+      return { ok: false, message: 'حجم تصویر باید کمتر از ۵ مگابایت باشد.' };
+    }
+    return { ok: true, message: '' };
+  }
+
+  /**
+   * Centre-crop geometry: the largest square of the source image, so the
+   * standardized copy never stretches the face. Returned values are in source
+   * pixels; the destination is always `size` × `size`.
+   */
+  function squareCrop(width, height, size) {
+    const w = Math.max(1, Math.round(Number(width) || 0));
+    const h = Math.max(1, Math.round(Number(height) || 0));
+    const side = Math.min(w, h);
+    return {
+      sx: Math.round((w - side) / 2),
+      sy: Math.round((h - side) / 2),
+      side: side,
+      outputSize: Math.max(1, Math.round(Number(size) || STANDARD_SIZE))
+    };
+  }
+
+  CM.studentPhoto = {
+    MAX_BYTES: MAX_BYTES,
+    STANDARD_SIZE: STANDARD_SIZE,
+    ACCEPTED_MIME: ACCEPTED_MIME,
+    CONSENT_TEXT: CONSENT_TEXT,
+    STANDARD_PROMPT: STANDARD_PROMPT,
+    validateFile: validateFile,
+    squareCrop: squareCrop
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

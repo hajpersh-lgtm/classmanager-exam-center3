@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
 import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import {
   ClassRoom,
@@ -14,6 +15,7 @@ import {
   Student,
   StudentCredential,
   StudentEnrollment,
+  StudentPhoto,
   TeacherProfile,
   User,
   Workspace,
@@ -101,6 +103,39 @@ function teacherOnly(principal: Principal) {
   return principal.userId;
 }
 
+/** Per-file ceiling for a student photo, applied to both stored files. */
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * The real image type, read from the bytes rather than the client's header, so
+ * an HTML or script payload renamed to «photo.jpg» is refused. Only the three
+ * formats every browser can render are accepted.
+ */
+function photoMime(buffer: Buffer): string {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer.toString('latin1', 1, 4) === 'PNG') return 'image/png';
+  if (
+    buffer.length >= 12 &&
+    buffer.toString('latin1', 0, 4) === 'RIFF' &&
+    buffer.toString('latin1', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return '';
+}
+
+/** Decodes one base64 photo part and validates it before anything is stored. */
+function decodePhoto(part: unknown, label: string): { mime: string; data: Buffer } {
+  const raw = part && typeof part === 'object' ? String((part as any).data || '') : '';
+  if (!raw) throw errors.validation(label + ' ارسال نشده است.');
+  const data = Buffer.from(raw.replace(/^data:[^,]*,/, ''), 'base64');
+  if (!data.length) throw errors.validation(label + ' معتبر نیست.');
+  if (data.length > PHOTO_MAX_BYTES) throw errors.validation(label + ' باید کمتر از ۵ مگابایت باشد.');
+  const mime = photoMime(data);
+  if (!mime) throw errors.validation(label + ' باید تصویر JPEG، PNG یا WebP باشد.');
+  return { mime, data };
+}
+
 @Controller()
 @UseGuards(SessionGuard)
 export class WorkspacesController {
@@ -114,6 +149,7 @@ export class WorkspacesController {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
     @InjectRepository(StudentEnrollment) private readonly enrollments: Repository<StudentEnrollment>,
+    @InjectRepository(StudentPhoto) private readonly photos: Repository<StudentPhoto>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
@@ -376,12 +412,16 @@ export class WorkspacesController {
     if (classId) where.classId = classId;
     const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
     if (!enrollments.length) return [];
-    const students = await this.students.findByIds(Array.from(new Set(enrollments.map((row) => row.studentId))));
+    const ids = Array.from(new Set(enrollments.map((row) => row.studentId)));
+    const students = await this.students.findByIds(ids);
     const byId = new Map(students.map((row) => [row.id, row]));
+    // Only the metadata: the image bytes never travel with the list.
+    const photoRows = await this.photos.find({ where: { studentId: In(ids) }, select: ['studentId', 'updatedAt'] });
+    const photoById = new Map(photoRows.map((row) => [row.studentId, row]));
     return enrollments
       .map((enrollment) => {
         const student = byId.get(enrollment.studentId);
-        return student ? this.publicStudent(student, enrollment) : null;
+        return student ? this.publicStudent(student, enrollment, photoById.get(student.id)) : null;
       })
       .filter(Boolean)
       .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
@@ -687,6 +727,95 @@ export class WorkspacesController {
     return { created: created.length, skipped: issues.length, errors: issues, students: created };
   }
 
+  // ---------------------------------------------------------- student photo
+
+  /**
+   * Stores a student's photo privately. Both files arrive together — the
+   * original upload and the standardized square copy the profile shows — so a
+   * rejected request can never leave a half-replaced photo. There is no public
+   * address for either file: only the authenticated read below returns bytes.
+   */
+  @Put('students/:studentId/photo')
+  async uploadStudentPhoto(
+    @CurrentPrincipal() principal: Principal,
+    @Param('studentId') studentId: string,
+    @Body() body: any
+  ) {
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentMembership(userId, studentId);
+    const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId;
+    const original = decodePhoto(body?.original, 'تصویر اصلی');
+    const standardized = decodePhoto(body?.standardized, 'تصویر استانداردشده');
+    const existing = await this.photos.findOne({ where: { studentId } });
+    const patch = {
+      originalMime: original.mime,
+      originalData: original.data,
+      originalSize: original.data.length,
+      standardizedMime: standardized.mime,
+      standardizedData: standardized.data,
+      standardizedSize: standardized.data.length,
+      updatedBy: userId,
+      updatedAt: new Date()
+    };
+    if (existing) await this.photos.update({ studentId }, patch);
+    else await this.photos.insert(Object.assign({ studentId }, patch));
+    const saved = await this.photos.findOneOrFail({ where: { studentId }, select: ['studentId', 'updatedAt'] });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: existing ? 'student.photo_replaced' : 'student.photo_uploaded',
+      entity: 'student',
+      entityId: studentId,
+      // Counts only: the image bytes never reach the audit log.
+      metadata: { originalBytes: original.data.length, standardizedBytes: standardized.data.length }
+    });
+    return { studentId, hasPhoto: true, photoUpdatedAt: saved.updatedAt };
+  }
+
+  /**
+   * The only reader of a stored photo. Access is the same workspace check the
+   * student record uses, so a teacher of another workspace gets 403 and an
+   * anonymous request gets 401 — the image has no shareable public URL.
+   */
+  @Get('students/:studentId/photo')
+  async studentPhoto(
+    @CurrentPrincipal() principal: Principal,
+    @Param('studentId') studentId: string,
+    @Query('variant') variant: string,
+    @Res() res: Response
+  ) {
+    const userId = teacherOnly(principal);
+    await this.studentMembership(userId, studentId);
+    const row = await this.photos.findOne({ where: { studentId } });
+    if (!row) throw errors.notFound('برای این دانش‌آموز عکسی ثبت نشده است.');
+    const original = String(variant || '') === 'original';
+    res.setHeader('Content-Type', original ? row.originalMime : row.standardizedMime);
+    res.setHeader('Content-Disposition', 'inline');
+    // Private and uncached: no proxy or browser cache keeps the child's photo.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(original ? row.originalData : row.standardizedData);
+  }
+
+  @Delete('students/:studentId/photo')
+  async deleteStudentPhoto(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string) {
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentMembership(userId, studentId);
+    const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId;
+    const row = await this.photos.findOne({ where: { studentId } });
+    if (row) {
+      await this.photos.delete({ studentId });
+      await this.audit.record({
+        workspaceId,
+        actorUserId: userId,
+        action: 'student.photo_deleted',
+        entity: 'student',
+        entityId: studentId
+      });
+    }
+    return { studentId, hasPhoto: false };
+  }
+
   private async assertClass(workspaceId: string, classId: string) {
     const row = await this.classes.findOne({ where: { id: classId, workspaceId } });
     if (!row) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
@@ -795,7 +924,7 @@ export class WorkspacesController {
   }
 
   /** The only student shape the API returns: no hash, no salt, no plaintext. */
-  private publicStudent(student: Student, enrollment?: StudentEnrollment) {
+  private publicStudent(student: Student, enrollment?: StudentEnrollment, photo?: Pick<StudentPhoto, 'updatedAt'>) {
     return {
       id: student.id,
       workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId,
@@ -811,6 +940,10 @@ export class WorkspacesController {
       nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
       hasNationalCode: !!student.nationalCodeHmac,
       enrollmentId: enrollment ? enrollment.id : null,
+      // The photo itself is only ever read from the authenticated image route;
+      // the list carries the flag and the version used for cache busting.
+      hasPhoto: !!photo,
+      photoUpdatedAt: photo ? photo.updatedAt : null,
       lastLoginAt: student.lastLoginAt,
       createdAt: student.createdAt,
       updatedAt: student.updatedAt

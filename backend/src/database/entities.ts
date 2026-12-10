@@ -190,6 +190,25 @@ export class StudentCredential {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * A student's photo, stored privately as two independent files: the original
+ * upload and the standardized square copy shown in the profile. There is no
+ * public URL — the authenticated API is the only reader.
+ */
+@Entity('student_photos')
+export class StudentPhoto {
+  @PrimaryColumn({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ name: 'original_mime', type: 'varchar', length: 40 }) originalMime: string;
+  @Column({ name: 'original_data', type: 'bytea' }) originalData: Buffer;
+  @Column({ name: 'original_size', type: 'int' }) originalSize: number;
+  @Column({ name: 'standardized_mime', type: 'varchar', length: 40 }) standardizedMime: string;
+  @Column({ name: 'standardized_data', type: 'bytea' }) standardizedData: Buffer;
+  @Column({ name: 'standardized_size', type: 'int' }) standardizedSize: number;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 @Entity('refresh_sessions')
 export class RefreshSession {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -777,6 +796,7 @@ export const ENTITIES = [
   Student,
   StudentCredential,
   StudentEnrollment,
+  StudentPhoto,
   StudentInvite,
   RefreshSession,
   TaxonomyGrade,
