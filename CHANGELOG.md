@@ -3,6 +3,43 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## Unreleased — نسخه‌بندی آزمون و جایگزینی با تأیید معلم
+
+### Added
+
+- **Exam versioning in the Shared Exam Bank.** Every publication is an immutable, numbered
+  version with its own frozen snapshot (questions, order, options, answer keys, points,
+  duration, settings). Version 1 is the first publication; each deliberate re-publish creates
+  the next number and never rewrites an older one. See `docs/EXAM-VERSIONING.md`.
+- **Version history and comparison for the designer:** publication date, question/score
+  totals, how many workspaces received and accepted each version, a preview of any older
+  version, and a content-based comparison (added, removed, modified, reordered) with Persian
+  labels and visual markers.
+- **Per-workspace update notices.** A new version notifies each workspace that already holds a
+  copy, with the exam title, designer name, previous and new version, publication date, and
+  the four actions: preview, compare, accept, dismiss («فعلاً نمی‌پذیرم»).
+- **Approved replacement.** Accepting builds a new independent draft in the receiving
+  workspace, linked to the copy it supersedes; the previous copy, its assignments, attempts,
+  answers, grades, reports and student snapshots are never modified. Accepting never assigns
+  or publishes anything by itself.
+- Audit events `exam.bank_version_published`, `exam.bank_publish_unchanged`,
+  `exam.shared_update_accepted` and `exam.shared_update_declined`.
+
+### Changed
+
+- Re-publishing an exam to the bank now publishes a **new version** instead of overwriting the
+  entry. An identical re-publish (same content and metadata) creates no version, so repeated
+  clicks, retries and concurrent requests stay idempotent.
+- A re-publish that omits a metadata field keeps the value the entry already published.
+- The exam payload reports `sourceSharedExamId` and `supersedesExamId`.
+
+### Database
+
+- Additive, reversible migration `1700000001600-SharedExamVersioning`: tables
+  `shared_exam_versions` and `shared_exam_updates`, plus nullable columns on `shared_exams`,
+  `shared_exam_imports` and `exams`. Existing publications are backfilled as version 1 from the
+  snapshot they already froze; no existing row is dropped or rewritten.
+
 ## 3.0.0 (global student identity and production release) — 2026-12-07
 
 ### Added

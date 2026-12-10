@@ -1,11 +1,13 @@
 /*
  * Server mode — the shared exam bank («بانک آزمون همکاران»).
  *
- * Three surfaces in one page: the public bank other teachers published, the
- * workspace's own publications, and the copies this workspace received. Every
- * read and write goes through the authenticated /api/v1 backend; ownership,
- * publication state and copying are decided there, never here. The browser
- * only ever holds one page of bank entries and the preview of one exam.
+ * Four surfaces in one page: the public bank other teachers published, the
+ * workspace's own publications (with their version history), the copies this
+ * workspace received, and the update notices a new version creates. Every read
+ * and write goes through the authenticated /api/v1 backend; ownership,
+ * publication state, versioning and copying are decided there, never here. The
+ * browser only ever holds one page of bank entries, the preview of one exam and
+ * the comparison of two versions.
  */
 (function (root) {
   'use strict';
@@ -106,15 +108,80 @@
     );
   }
 
+  // -------------------------------------------------------------- comparison
+
+  const CHANGE_LABELS = { added: 'افزوده', removed: 'حذف‌شده', modified: 'تغییر‌یافته', reordered: 'جابه‌جا‌شده' };
+  const CHANGE_TONES = { added: 'green', removed: 'red', modified: 'orange', reordered: 'violet' };
+
+  function diffRow(kind, label, from, to) {
+    return h(
+      'div',
+      { class: 'diff-row is-' + kind },
+      h(
+        'div',
+        { class: 'diff-head' },
+        D.badge(CHANGE_LABELS[kind] || kind, CHANGE_TONES[kind] || 'gray'),
+        h('strong', { text: label })
+      ),
+      from == null
+        ? null
+        : h(
+            'div',
+            { class: 'diff-values' },
+            h('span', { class: 'diff-from', text: bank().diffValueText(from) }),
+            h('span', { class: 'diff-arrow', 'aria-hidden': 'true', text: '←' }),
+            h('span', { class: 'diff-to', text: bank().diffValueText(to) })
+          )
+    );
+  }
+
+  /**
+   * The comparison as a teacher reads it: what was added, removed, changed or
+   * reordered — from the two snapshots the server actually compared, never from
+   * the version numbers.
+   */
+  function diffBlock(diff) {
+    const data = diff || { counts: {} };
+    const rows = [];
+    (data.meta || []).forEach((change) => {
+      rows.push(diffRow('modified', bank().diffFieldLabel(change.field), change.from, change.to));
+    });
+    ((data.questions && data.questions.added) || []).forEach((row) => {
+      rows.push(diffRow('added', 'سؤال ' + U.faNum(row.index + 1) + ' — ' + row.text, null, null));
+    });
+    ((data.questions && data.questions.removed) || []).forEach((row) => {
+      rows.push(diffRow('removed', 'سؤال ' + U.faNum(row.index + 1) + ' — ' + row.text, null, null));
+    });
+    ((data.questions && data.questions.modified) || []).forEach((row) => {
+      rows.push(diffRow('modified', 'سؤال ' + U.faNum(row.index + 1) + ' — ' + row.text, null, null));
+      row.changes.forEach((change) => {
+        rows.push(diffRow('modified', '• ' + bank().diffFieldLabel(change.field), change.from, change.to));
+      });
+    });
+    ((data.questions && data.questions.reordered) || []).forEach((row) => {
+      rows.push(diffRow('reordered', 'سؤال «' + row.text + '»', 'جایگاه ' + U.faNum(row.from + 1), 'جایگاه ' + U.faNum(row.to + 1)));
+    });
+    return h(
+      'section',
+      { class: 'diff-block' },
+      h('p', { class: 'diff-summary', text: bank().diffSummary(data) }),
+      rows.length
+        ? h('div', { class: 'diff-list' }, rows)
+        : h('p', { class: 'muted small', text: 'محتوای دو نسخه یکسان است؛ فقط شماره نسخه و تاریخ انتشار تفاوت دارد.' })
+    );
+  }
+
   // ---------------------------------------------------------------- publish
 
   /**
    * Publication form, also used from the exams list. The teacher confirms the
    * bank metadata (title, branch, chapter, topic, difficulty) and the server
-   * freezes the exam's current questions into the bank entry.
+   * freezes the exam's current questions into a new immutable version.
    */
-  function openPublish(exam, onDone) {
+  function openPublish(exam, onDone, options) {
     const source = exam || {};
+    const opts = options || {};
+    const isNewVersion = Number(opts.currentVersion) > 0;
     const titleInput = D.input({ value: source.title || '', maxlength: 200 });
     const descriptionInput = D.textarea({ value: source.description || '', rows: 2, maxlength: 4000 });
     const gradeInput = D.input({ value: source.grade || '', maxlength: 60, placeholder: 'مثلاً ششم' });
@@ -150,12 +217,16 @@
     }
 
     const m = D.modal({
-      title: 'انتشار در بانک آزمون همکاران',
-      subtitle: 'آزمون با همین سؤال‌ها، بارم‌ها و تنظیمات در بانک ثبت می‌شود؛ معلمان دیگر می‌توانند نسخه مستقل دریافت کنند.',
+      title: isNewVersion ? 'انتشار نسخه جدید در بانک' : 'انتشار در بانک آزمون همکاران',
+      subtitle: isNewVersion
+        ? 'نسخه ' +
+          U.faNum(Number(opts.currentVersion) + 1) +
+          ' با محتوای فعلی آزمون ساخته می‌شود. نسخه‌های قبلی و نسخه‌های دریافت‌شده معلمان دست‌نخورده می‌مانند.'
+        : 'آزمون با همین سؤال‌ها، بارم‌ها و تنظیمات در بانک ثبت می‌شود؛ معلمان دیگر می‌توانند نسخه مستقل دریافت کنند.',
       wide: true,
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-        D.button('انتشار در بانک', {
+        D.button(isNewVersion ? 'انتشار نسخه جدید' : 'انتشار در بانک', {
           icon: 'upload',
           onclick: () =>
             ctx().withBusy(null, async () => {
@@ -167,8 +238,15 @@
                 return;
               }
               try {
-                await client().post(wsPath('/shared-exams'), Object.assign({ examId: source.id }, values));
-                D.toast('آزمون در بانک آزمون همکاران منتشر شد.', 'success');
+                const result = await client().post(wsPath('/shared-exams'), Object.assign({ examId: source.id }, values));
+                D.toast(
+                  result && result.versionCreated === false
+                    ? 'محتوای آزمون تغییری نکرده است؛ نسخه جدیدی ساخته نشد.'
+                    : isNewVersion
+                      ? 'نسخه ' + U.faNum(result.version) + ' منتشر شد و به معلمان دریافت‌کننده اطلاع داده شد.'
+                      : 'آزمون در بانک آزمون همکاران منتشر شد.',
+                  'success'
+                );
                 m.close();
                 if (onDone) onDone();
               } catch (error) {
@@ -237,6 +315,222 @@
     ]);
   }
 
+  // ------------------------------------------------------ designer versions
+
+  /** The designer's version history: number, date, reach and acceptance. */
+  async function openVersionHistory(row, onDone) {
+    let result;
+    try {
+      result = await client().get('/shared-exams/' + row.id + '/versions');
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    const items = Array.isArray(result.items) ? result.items : [];
+    const m = D.modal({
+      title: 'تاریخچه نسخه‌های «' + result.title + '»',
+      subtitle:
+        items.length > 1
+          ? 'نسخه ' + U.faNum(result.currentVersion) + ' اکنون در بانک منتشر است. نسخه‌های قبلی برای معلمانی که دریافتشان کرده‌اند قابل مشاهده می‌مانند.'
+          : 'این آزمون فعلاً یک نسخه منتشرشده دارد.',
+      wide: true,
+      footer: [
+        D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('انتشار نسخه جدید', {
+          icon: 'upload',
+          onclick: () => {
+            m.close();
+            openNewVersion(row, onDone);
+          }
+        })
+      ]
+    });
+    D.append(m.body, [
+      items.length
+        ? D.dataTable({
+            columns: [
+              {
+                title: 'نسخه',
+                render: (item) => h('span', { class: 'inline' }, h('strong', { text: bank().versionLabel(item.version) }), item.current ? D.badge('منتشرشده', 'green') : null)
+              },
+              { title: 'تاریخ انتشار', render: (item) => (item.publishedAt ? U.formatDate(item.publishedAt) : '—') },
+              { title: 'سؤال', render: (item) => U.faNum(item.questionCount) },
+              { title: 'بارم', render: (item) => U.faNum(item.totalScore) },
+              { title: 'دریافت‌کنندگان', render: (item) => U.faNum(item.received) },
+              { title: 'پذیرفته', render: (item) => U.faNum(item.accepted) },
+              { title: 'در انتظار', render: (item) => U.faNum(item.pending) },
+              {
+                title: '',
+                render: (item) =>
+                  h(
+                    'div',
+                    { class: 'inline' },
+                    D.button('پیش‌نمایش', { variant: 'secondary', small: true, icon: 'eye', onclick: () => openVersionPreview(row.id, item.version) }),
+                    item.version > 1
+                      ? D.button('مقایسه با نسخه قبل', {
+                          variant: 'ghost',
+                          small: true,
+                          onclick: () => openVersionCompare(row.id, item.version - 1, item.version)
+                        })
+                      : null
+                  )
+              }
+            ],
+            rows: items
+          })
+        : D.emptyState('هنوز نسخه‌ای ثبت نشده است.', '')
+    ]);
+  }
+
+  /** One published version exactly as it was frozen, with its answer keys. */
+  async function openVersionPreview(sharedExamId, version) {
+    let detail;
+    try {
+      detail = await client().get('/shared-exams/' + sharedExamId + '/versions/' + version);
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    const keys = new Map((detail.keys || []).map((item) => [item.id, item]));
+    const m = D.modal({
+      title: bank().versionLabel(detail.version) + ' — ' + detail.title,
+      subtitle: 'تاریخ انتشار: ' + (detail.publishedAt ? U.formatDate(detail.publishedAt) : '—') + ' — ' + U.faNum((detail.exam.questions || []).length) + ' سؤال',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    D.append(m.body, [
+      h('div', { class: 'list' }, (detail.exam.questions || []).map((question, index) => questionBlock(question, keys.get(question.id), index)))
+    ]);
+  }
+
+  /** What changed between two of the designer's own published versions. */
+  async function openVersionCompare(sharedExamId, from, to) {
+    let result;
+    try {
+      result = await client().get('/shared-exams/' + sharedExamId + '/versions/compare?from=' + from + '&to=' + to);
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    const m = D.modal({
+      title: 'مقایسه ' + bank().versionLabel(result.from.version) + ' و ' + bank().versionLabel(result.to.version),
+      subtitle: 'تفاوت‌ها از محتوای واقعی دو نسخه استخراج شده است.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    D.append(m.body, [diffBlock(result.diff)]);
+  }
+
+  /** Opens the publication form for a new version of one of my own entries. */
+  async function openNewVersion(row, onDone) {
+    if (!row.sourceExamId) {
+      D.toast('آزمون منبع این انتشار پیدا نشد.', 'error');
+      return;
+    }
+    let exam;
+    try {
+      exam = await client().get('/exams/' + row.sourceExamId);
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    openPublish(exam, onDone, { currentVersion: row.currentVersion || 1 });
+  }
+
+  // ------------------------------------------------------ received updates
+
+  /**
+   * The new version in full: what changed since the copy this workspace holds,
+   * then every question with its answer key. Nothing is applied until the
+   * teacher explicitly accepts.
+   */
+  async function openUpdate(row, mode, onDone) {
+    let detail;
+    try {
+      detail = await client().get(wsPath('/shared-updates/' + row.id));
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    const keys = new Map((detail.keys || []).map((item) => [item.id, item]));
+    const footer = [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })];
+    if (detail.status === 'pending') {
+      footer.push(
+        D.button('فعلاً نمی‌پذیرم', {
+          variant: 'ghost',
+          onclick: () => {
+            m.close();
+            declineUpdate(detail, onDone);
+          }
+        }),
+        D.button('پذیرش نسخه جدید', {
+          icon: 'check',
+          onclick: () => {
+            m.close();
+            acceptUpdate(detail, onDone);
+          }
+        })
+      );
+    }
+    const m = D.modal({
+      title: (mode === 'compare' ? 'مقایسه ' : 'نسخه جدید ') + bank().versionLabel(detail.toVersion) + ' — ' + detail.examTitle,
+      subtitle:
+        'طراح: ' +
+        (detail.designerName || 'معلم همکار') +
+        ' — نسخه شما: ' +
+        bank().versionLabel(detail.fromVersion) +
+        ' — نسخه جدید: ' +
+        bank().versionLabel(detail.toVersion) +
+        (detail.publishedAt ? ' — ' + U.formatDate(detail.publishedAt) : ''),
+      wide: true,
+      footer: footer
+    });
+    D.append(m.body, [
+      D.badge(bank().updateStatusLabel(detail.status), bank().updateStatusTone(detail.status)),
+      mode === 'compare'
+        ? h('p', { class: 'muted small', text: 'این فهرست فقط تفاوت‌های دو نسخه را نشان می‌دهد؛ نسخه فعلی شما تغییری نکرده است.' })
+        : h('p', { class: 'muted small', text: 'پیش‌نمایش نسخه جدید همراه با کلید پاسخ‌ها. تا زمانی که نپذیرید، آزمون فعلی شما دست‌نخورده می‌ماند.' }),
+      diffBlock(detail.diff),
+      h('hr', { class: 'divider' }),
+      h('h3', { class: 'section-title', text: 'سؤال‌های نسخه جدید' }),
+      h('div', { class: 'list' }, (detail.exam.questions || []).map((question, index) => questionBlock(question, keys.get(question.id), index)))
+    ]);
+  }
+
+  async function acceptUpdate(row, onDone) {
+    const ok = await D.confirmDialog({
+      title: 'پذیرش نسخه جدید',
+      message:
+        'یک آزمون جدید و مستقل با محتوای ' +
+        bank().versionLabel(row.toVersion) +
+        ' در آزمون‌های شما ساخته می‌شود. آزمون فعلی، تخصیص‌ها و نتایج دانش‌آموزان دست‌نخورده می‌مانند و نسخه جدید تا زمانی که خودتان منتشر نکنید برای دانش‌آموزان فعال نمی‌شود.',
+      confirmText: 'پذیرش نسخه جدید'
+    });
+    if (!ok) return;
+    ctx().withBusy(null, async () => {
+      try {
+        await client().post(wsPath('/shared-updates/' + row.id + '/accept'));
+        D.toast('نسخه جدید به‌صورت پیش‌نویس در آزمون‌های شما ساخته شد.', 'success');
+        if (onDone) onDone();
+        ctx().renderTeacher('exams');
+      } catch (error) {
+        D.toast(error.message, 'error');
+      }
+    })();
+  }
+
+  async function declineUpdate(row, onDone) {
+    ctx().withBusy(null, async () => {
+      try {
+        await client().post(wsPath('/shared-updates/' + row.id + '/decline'));
+        D.toast('این به‌روزرسانی رد شد. نسخه فعلی شما تغییری نکرد.', 'success');
+        if (onDone) onDone();
+      } catch (error) {
+        D.toast(error.message, 'error');
+      }
+    })();
+  }
+
   // ------------------------------------------------------------------- page
 
   function render(body) {
@@ -245,6 +539,7 @@
     const filterHost = h('div', { class: 'card bank-filters' });
     let activeTab = 'bank';
     let page = 1;
+    let pendingUpdates = 0;
     let options = { grades: [], fields: [], subjects: [], difficulties: bank().DIFFICULTIES };
     const filters = { q: '', grade: '', field: '', subject: '', difficulty: '', type: '', sort: 'newest' };
 
@@ -260,7 +555,8 @@
           onclick: () => show(id)
         },
         D.icon(icon, 16),
-        h('span', { text: label })
+        h('span', { text: label }),
+        id === 'updates' && pendingUpdates ? D.badge(U.faNum(pendingUpdates), 'orange') : null
       );
     }
 
@@ -269,6 +565,7 @@
       tabsEl.appendChild(tabButton('bank', 'بانک آزمون همکاران', 'bank'));
       tabsEl.appendChild(tabButton('mine', 'انتشارهای من', 'upload'));
       tabsEl.appendChild(tabButton('imports', 'دریافت‌شده‌ها', 'copy'));
+      tabsEl.appendChild(tabButton('updates', 'به‌روزرسانی‌ها', 'refresh'));
     }
 
     function selectField(label, key, values, allLabel) {
@@ -361,7 +658,13 @@
           'header',
           { class: 'exam-bank-head' },
           h('h4', { text: row.title }),
-          h('div', { class: 'inline' }, D.badge(bank().typeLabel(row.type), 'violet'), row.difficulty ? D.badge(row.difficulty, row.difficulty === 'آسان' ? 'green' : row.difficulty === 'دشوار' ? 'red' : 'orange') : null)
+          h(
+            'div',
+            { class: 'inline' },
+            D.badge(bank().versionLabel(row.currentVersion), 'gray'),
+            D.badge(bank().typeLabel(row.type), 'violet'),
+            row.difficulty ? D.badge(row.difficulty, row.difficulty === 'آسان' ? 'green' : row.difficulty === 'دشوار' ? 'red' : 'orange') : null
+          )
         ),
         h('p', { class: 'exam-bank-designer', text: 'طراح: ' + bank().designerName(row) }),
         row.description ? h('p', { class: 'muted small exam-bank-desc', text: snippet(row.description, 140) }) : null,
@@ -417,7 +720,14 @@
       }
       const m = D.modal({
         title: detail.title,
-        subtitle: 'طراح: ' + bank().designerName(detail) + ' — ' + U.faNum(detail.questionCount) + ' سؤال، مجموع بارم ' + U.faNum(detail.totalScore),
+        subtitle:
+          bank().versionLabel(detail.currentVersion) +
+          ' — طراح: ' +
+          bank().designerName(detail) +
+          ' — ' +
+          U.faNum(detail.questionCount) +
+          ' سؤال، مجموع بارم ' +
+          U.faNum(detail.totalScore),
         wide: true,
         footer: footer
       });
@@ -489,6 +799,7 @@
       }
       const grid = h('div', { class: 'exam-bank-grid' });
       result.published.forEach((row) => {
+        const stats = row.updates || { pending: 0, accepted: 0, declined: 0, notified: 0 };
         grid.appendChild(
           h(
             'article',
@@ -497,7 +808,12 @@
               'header',
               { class: 'exam-bank-head' },
               h('h4', { text: row.title }),
-              D.badge(bank().statusLabel(row.status), bank().statusTone(row.status))
+              h(
+                'div',
+                { class: 'inline' },
+                D.badge(bank().versionLabel(row.currentVersion), 'gray'),
+                D.badge(bank().statusLabel(row.status), bank().statusTone(row.status))
+              )
             ),
             h('p', { class: 'exam-bank-designer', text: 'طراح: ' + bank().designerName(row) }),
             bank().metaChips(row).length
@@ -508,11 +824,24 @@
               { class: 'exam-bank-metrics' },
               h('span', null, D.icon('exam', 14), U.faNum(row.questionCount) + ' سؤال'),
               h('span', null, D.icon('reports', 14), U.faNum(row.totalScore) + ' نمره'),
-              h('span', null, D.icon('copy', 14), U.faNum(row.importCount) + ' دریافت')
+              h('span', null, D.icon('copy', 14), U.faNum(row.importCount) + ' دریافت'),
+              h('span', null, D.icon('check', 14), U.faNum(stats.accepted) + ' پذیرش'),
+              stats.pending ? h('span', null, D.icon('refresh', 14), U.faNum(stats.pending) + ' در انتظار') : null
             ),
             h(
               'div',
               { class: 'card-actions' },
+              D.button('تاریخچه نسخه‌ها', {
+                variant: 'secondary',
+                small: true,
+                icon: 'clock',
+                onclick: () => openVersionHistory(row, () => show('mine'))
+              }),
+              D.button('انتشار نسخه جدید', {
+                small: true,
+                icon: 'upload',
+                onclick: () => openNewVersion(row, () => show('mine'))
+              }),
               D.button('پیش‌نمایش', { variant: 'secondary', small: true, icon: 'eye', onclick: () => openDetail(row.id) }),
               row.status === 'published'
                 ? D.button('لغو انتشار', {
@@ -536,7 +865,7 @@
                 onclick: async () => {
                   const ok = await D.confirmDialog({
                     title: 'حذف از بانک آزمون',
-                    message: 'این آزمون از بانک همکاران حذف شود؟ نسخه‌هایی که معلمان دریافت کرده‌اند و سوابق دانش‌آموزان دست‌نخورده می‌مانند.',
+                    message: 'این آزمون از بانک همکاران حذف شود؟ نسخه‌هایی که معلمان دریافت کرده‌اند، تاریخچه نسخه‌ها و سوابق دانش‌آموزان دست‌نخورده می‌مانند.',
                     danger: true,
                     confirmText: 'حذف از بانک'
                   });
@@ -579,6 +908,17 @@
         D.dataTable({
           columns: [
             { title: 'آزمون', render: (row) => row.examTitle },
+            {
+              title: 'نسخه',
+              render: (row) =>
+                h(
+                  'span',
+                  { class: 'inline' },
+                  bank().versionLabel(row.versionNumber),
+                  row.latest ? D.badge('آخرین نسخه من', 'green') : D.badge('نسخه پیشین', 'gray'),
+                  row.pendingUpdate ? D.badge('به‌روزرسانی در انتظار', 'orange') : null
+                )
+            },
             { title: 'منبع', render: (row) => (row.sourceTitle ? row.sourceTitle + (row.sourceStatus === 'removed' ? ' (حذف‌شده از بانک)' : row.sourceStatus === 'withdrawn' ? ' (لغو انتشار)' : '') : '—') },
             { title: 'طراح', render: (row) => row.designerName || '—' },
             { title: 'سؤال', render: (row) => U.faNum(row.questionCount) },
@@ -589,6 +929,92 @@
           rows: result.imports
         })
       );
+    }
+
+    async function loadUpdates() {
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری به‌روزرسانی‌ها…' }));
+      let result;
+      try {
+        result = await client().get(wsPath('/shared-updates'));
+      } catch (error) {
+        host.textContent = '';
+        host.appendChild(ctx().errorBox(error.message));
+        return;
+      }
+      pendingUpdates = Number(result.pendingCount) || 0;
+      drawTabs();
+      host.textContent = '';
+      const items = result.items || [];
+      const pending = items.filter((row) => row.status === 'pending');
+      const decided = items.filter((row) => row.status !== 'pending');
+      if (!items.length) {
+        host.appendChild(
+          D.emptyState('به‌روزرسانی جدیدی در انتظار بررسی نیست.', 'وقتی طراحی نسخه تازه‌ای از آزمونی را که دریافت کرده‌اید منتشر کند، اینجا اطلاع می‌بینید.')
+        );
+        return;
+      }
+      if (pending.length) {
+        host.appendChild(h('h3', { class: 'section-title', text: 'در انتظار بررسی شما' }));
+        const grid = h('div', { class: 'update-list' });
+        pending.forEach((row) => {
+          grid.appendChild(
+            h(
+              'article',
+              { class: 'update-card' },
+              h(
+                'header',
+                { class: 'update-head' },
+                h('h4', { text: row.examTitle }),
+                h('div', { class: 'inline' }, D.badge(bank().versionLabel(row.fromVersion) + ' ← ' + bank().versionLabel(row.toVersion), 'violet'), D.badge(bank().updateStatusLabel(row.status), bank().updateStatusTone(row.status)))
+              ),
+              h('p', { class: 'update-notice', text: bank().updateNotice(row) }),
+              h(
+                'div',
+                { class: 'exam-bank-metrics' },
+                h('span', null, D.icon('users', 14), 'طراح: ' + (row.designerName || 'معلم همکار')),
+                h('span', null, D.icon('calendar', 14), row.publishedAt ? U.formatDate(row.publishedAt) : '—')
+              ),
+              h(
+                'div',
+                { class: 'card-actions' },
+                D.button('مشاهده نسخه جدید', { variant: 'secondary', small: true, icon: 'eye', onclick: () => openUpdate(row, 'preview', () => show('updates')) }),
+                D.button('مقایسه نسخه‌ها', { variant: 'secondary', small: true, icon: 'reports', onclick: () => openUpdate(row, 'compare', () => show('updates')) }),
+                D.button('پذیرش نسخه جدید', { small: true, icon: 'check', onclick: () => acceptUpdate(row, () => show('updates')) }),
+                D.button('فعلاً نمی‌پذیرم', { variant: 'ghost', small: true, onclick: () => declineUpdate(row, () => show('updates')) })
+              )
+            )
+          );
+        });
+        host.appendChild(grid);
+      }
+      if (decided.length) {
+        host.appendChild(h('h3', { class: 'section-title', text: 'تصمیم‌های قبلی' }));
+        host.appendChild(
+          D.dataTable({
+            columns: [
+              { title: 'آزمون', render: (row) => row.examTitle },
+              { title: 'نسخه', render: (row) => bank().versionLabel(row.fromVersion) + ' ← ' + bank().versionLabel(row.toVersion) },
+              { title: 'طراح', render: (row) => row.designerName || 'معلم همکار' },
+              { title: 'وضعیت', render: (row) => D.badge(bank().updateStatusLabel(row.status), bank().updateStatusTone(row.status)) },
+              { title: 'تاریخ تصمیم', render: (row) => (row.decidedAt ? U.formatDate(row.decidedAt) : '—') },
+              {
+                title: '',
+                render: (row) =>
+                  h(
+                    'div',
+                    { class: 'inline' },
+                    D.button('مقایسه نسخه‌ها', { variant: 'ghost', small: true, onclick: () => openUpdate(row, 'compare', () => show('updates')) }),
+                    row.status === 'accepted' && row.successorExamId
+                      ? D.button('آزمون پذیرفته‌شده', { variant: 'ghost', small: true, icon: 'exam', onclick: () => ctx().renderTeacher('exams') })
+                      : null
+                  )
+              }
+            ],
+            rows: decided
+          })
+        );
+      }
     }
 
     async function show(tab) {
@@ -605,7 +1031,8 @@
       }
       content.appendChild(host);
       if (tab === 'mine') await loadMine();
-      else await loadImports();
+      else if (tab === 'imports') await loadImports();
+      else await loadUpdates();
     }
 
     ctx().setView(body, [
@@ -617,6 +1044,16 @@
     ]);
     drawTabs();
     show('bank');
+    // The pending badge has to be visible before the teacher opens the tab,
+    // so the count is read once when the page loads. A failure here is silent:
+    // the tab itself reports the real error when it is opened.
+    client()
+      .get(wsPath('/shared-updates'))
+      .then((result) => {
+        pendingUpdates = Number(result.pendingCount) || 0;
+        drawTabs();
+      })
+      .catch(() => {});
   }
 
   CM.sharedExamBank = { render: render, openPublish: openPublish };

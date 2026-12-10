@@ -1640,6 +1640,38 @@ input.runner-answer { min-height: 48px; }
   .exam-bank-card { padding: 13px; }
 }
 
+/* ------------------------------------------------ exam versioning & updates
+   A newer published version arrives as a notice a teacher reviews and decides
+   on; the comparison marks added, removed, modified and reordered content so
+   the decision is made from the real difference, not the version number. */
+.update-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.update-card {
+  display: flex; flex-direction: column; gap: 8px; background: #fff;
+  border: 1px solid var(--line); border-radius: 16px; padding: 16px;
+}
+.update-card .card-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.update-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.update-head h4 { font-size: 13.5px; line-height: 1.9; }
+.update-notice { margin: 0; font-size: 11.5px; line-height: 1.9; color: var(--ink-2); }
+.diff-block { display: flex; flex-direction: column; gap: 10px; }
+.diff-summary { margin: 0; font-size: 11.5px; font-weight: var(--weight-bold); color: var(--ink-2); }
+.diff-list { display: flex; flex-direction: column; gap: 7px; }
+.diff-row { border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; background: #fff; }
+.diff-row.is-added { border-color: #bfe7d4; background: var(--green-soft); }
+.diff-row.is-removed { border-color: #f6cdd5; background: var(--red-soft); }
+.diff-row.is-modified { border-color: #f3ddb4; background: var(--orange-soft); }
+.diff-row.is-reordered { border-color: #ddd0ff; background: var(--violet-soft); }
+.diff-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.diff-values { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 11px; }
+.diff-from { color: var(--muted); text-decoration: line-through; }
+.diff-to { color: var(--ink); font-weight: var(--weight-bold); }
+.diff-arrow { color: var(--muted-2); }
+
+@media (max-width: 640px) {
+  .update-list { grid-template-columns: minmax(0, 1fr); }
+  .update-card { padding: 13px; }
+}
+
 /* ------------------------------------------------------------------- print
    Reports and result sheets print on their own: no chrome, no actions. */
 @media print {

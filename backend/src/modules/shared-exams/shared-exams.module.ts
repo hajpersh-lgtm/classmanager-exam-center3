@@ -1,16 +1,37 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Exam, ExamQuestion, Question, SharedExam, SharedExamImport, TeacherProfile, User } from '../../database/entities';
+import {
+  Exam,
+  ExamQuestion,
+  Question,
+  SharedExam,
+  SharedExamImport,
+  SharedExamUpdate,
+  SharedExamVersion,
+  TeacherProfile,
+  User
+} from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { SharedExamsController } from './shared-exams.controller';
+import { SharedExamUpdatesController } from './shared-exam-updates.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([SharedExam, SharedExamImport, Exam, ExamQuestion, Question, TeacherProfile, User]),
+    TypeOrmModule.forFeature([
+      SharedExam,
+      SharedExamImport,
+      SharedExamVersion,
+      SharedExamUpdate,
+      Exam,
+      ExamQuestion,
+      Question,
+      TeacherProfile,
+      User
+    ]),
     AuditModule,
     WorkspacesModule
   ],
-  controllers: [SharedExamsController]
+  controllers: [SharedExamsController, SharedExamUpdatesController]
 })
 export class SharedExamsModule {}

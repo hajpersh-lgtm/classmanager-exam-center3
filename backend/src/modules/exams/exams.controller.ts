@@ -297,6 +297,9 @@ export class ExamsController {
       createdAt: exam.createdAt,
       updatedAt: exam.updatedAt,
       attemptCount: attempts,
+      /** Received from the bank: which entry, and which copy this one replaced. */
+      sourceSharedExamId: exam.sourceSharedExamId || null,
+      supersedesExamId: exam.supersedesExamId || null,
       questions: links.map((link) => ({ questionId: link.questionId, points: Number(link.points), position: link.position }))
     };
     if (withQuestions && exam.publishedSnapshot) out.snapshot = exam.publishedSnapshot;
