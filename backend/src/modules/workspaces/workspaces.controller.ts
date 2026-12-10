@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
 import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 import {
   ClassRoom,
@@ -14,6 +15,7 @@ import {
   Student,
   StudentCredential,
   StudentEnrollment,
+  StudentPhoto,
   TeacherProfile,
   User,
   Workspace,
@@ -35,7 +37,21 @@ import {
   nationalCodeHmac
 } from '../auth/national-code';
 import { shared } from '../../shared/engine';
+import {
+  MAX_STUDENT_PHOTO_BYTES,
+  STUDENT_PHOTO_PROMPT,
+  parseStudentPhoto,
+  parseVariant
+} from './student-photo';
 import { randomUUID } from 'node:crypto';
+
+/** One CSV cell: quoted when needed, never a formula. */
+function csvCell(value: unknown): string {
+  let text = String(value == null ? '' : value);
+  // A leading =, +, - or @ is executed by a spreadsheet: neutralize it.
+  if (/^[=+\-@]/.test(text)) text = "'" + text;
+  return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
 
 const GRADING_RULE_KEYS = ['whitespace', 'persian', 'caseInsensitive', 'digits', 'punctuation', 'diacritics'] as const;
 
@@ -114,6 +130,7 @@ export class WorkspacesController {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
     @InjectRepository(StudentEnrollment) private readonly enrollments: Repository<StudentEnrollment>,
+    @InjectRepository(StudentPhoto) private readonly photos: Repository<StudentPhoto>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
@@ -378,10 +395,14 @@ export class WorkspacesController {
     if (!enrollments.length) return [];
     const students = await this.students.findByIds(Array.from(new Set(enrollments.map((row) => row.studentId))));
     const byId = new Map(students.map((row) => [row.id, row]));
+    // One extra query tells the list which students already have a picture,
+    // instead of a request per row.
+    const photos = await this.photos.find({ where: { studentId: In(Array.from(byId.keys())) } });
+    const withPhoto = new Set(photos.map((row) => row.studentId));
     return enrollments
       .map((enrollment) => {
         const student = byId.get(enrollment.studentId);
-        return student ? this.publicStudent(student, enrollment) : null;
+        return student ? { ...this.publicStudent(student, enrollment), hasPhoto: withPhoto.has(student.id) } : null;
       })
       .filter(Boolean)
       .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
@@ -391,7 +412,11 @@ export class WorkspacesController {
   async createStudent(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: StudentDto) {
     const userId = teacherOnly(principal);
     await this.access.requireManager(userId, id);
-    if (dto.classId) await this.assertClass(id, dto.classId);
+    // A student always belongs to a class: without one there is nowhere to put
+    // their assignments, reports and photo. The rule is enforced here, so a
+    // request that skips the form is rejected just the same.
+    if (!dto.classId) throw errors.validation('انتخاب کلاس برای ثبت دانش‌آموز الزامی است.');
+    await this.assertClass(id, dto.classId);
 
     // A national code makes the account global; otherwise the legacy
     // teacher-chosen username identifies it. The password is always required
@@ -422,7 +447,7 @@ export class WorkspacesController {
     const student = await this.dataSource.transaction(async (tx) => {
       const saved = await tx.save(Student, {
         workspaceId: id,
-        classId: dto.classId || null,
+        classId: dto.classId,
         code,
         username,
         fullName: dto.fullName.trim(),
@@ -440,7 +465,7 @@ export class WorkspacesController {
       await tx.save(StudentEnrollment, {
         studentId: saved.id,
         workspaceId: id,
-        classId: dto.classId || null,
+        classId: dto.classId,
         localCode: code,
         status: 'active',
         approvedAt: new Date()
@@ -588,6 +613,178 @@ export class WorkspacesController {
     return { ok: true };
   }
 
+  /**
+   * The student list as a file, honouring the same class filter as the list
+   * screen. It never contains a password, a hash or another teacher's students:
+   * every row is read through this workspace's own enrollment, and the national
+   * code appears only as its last four digits.
+   */
+  @Get('workspaces/:id/students/export')
+  async exportStudents(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Query('classId') classId?: string,
+    @Query('format') format?: string
+  ) {
+    const userId = teacherOnly(principal);
+    await this.access.requireMember(userId, id);
+    const where: any = { workspaceId: id, status: 'active' };
+    if (classId) where.classId = classId;
+    const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
+    const students = enrollments.length
+      ? await this.students.findByIds(Array.from(new Set(enrollments.map((row) => row.studentId))))
+      : [];
+    const byId = new Map(students.map((row) => [row.id, row]));
+    const classes = await this.classes.find({ where: { workspaceId: id } });
+    const classById = new Map(classes.map((row) => [row.id, row.name]));
+    const rows = enrollments
+      .map((enrollment) => {
+        const student = byId.get(enrollment.studentId);
+        if (!student) return null;
+        return {
+          code: enrollment.localCode || student.code || '',
+          fullName: student.fullName,
+          className: enrollment.classId ? classById.get(enrollment.classId) || '' : '',
+          nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
+          status: enrollment.status === 'active' ? 'فعال' : 'غیرفعال',
+          username: student.username || '',
+          lastLoginAt: student.lastLoginAt ? new Date(student.lastLoginAt).toISOString() : ''
+        };
+      })
+      .filter(Boolean)
+      .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
+
+    const asJson = String(format || '').toLowerCase() === 'json';
+    await this.audit.record({
+      workspaceId: id,
+      actorUserId: userId,
+      action: 'students.exported',
+      entity: 'student',
+      metadata: { count: rows.length, classId: classId || null, format: asJson ? 'json' : 'csv' }
+    });
+    if (asJson) return { count: rows.length, students: rows };
+    const header = ['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کلاس', 'کد ملی (چهار رقم آخر)', 'وضعیت', 'نام کاربری', 'آخرین ورود'];
+    const lines = [header.join(',')].concat(
+      rows.map((row: any) =>
+        [row.code, row.fullName, row.className, row.nationalCodeMasked, row.status, row.username, row.lastLoginAt]
+          .map(csvCell)
+          .join(',')
+      )
+    );
+    return {
+      count: rows.length,
+      filename: 'students-' + new Date().toISOString().slice(0, 10) + '.csv',
+      contentType: 'text/csv; charset=utf-8',
+      // The BOM keeps Persian column headers readable in Excel.
+      content: '\ufeff' + lines.join('\r\n')
+    };
+  }
+
+  // ------------------------------------------------------- student photos
+
+  /** The prompt and whether a picture exists; the picture itself is separate. */
+  @Get('students/:studentId/photo/meta')
+  async studentPhotoMeta(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string) {
+    await this.studentAccess(teacherOnly(principal), studentId);
+    const rows = await this.photos.find({ where: { studentId } });
+    const original = rows.find((row) => row.variant === 'original') || null;
+    const standard = rows.find((row) => row.variant === 'standard') || null;
+    const newest = standard || original;
+    return {
+      hasPhoto: rows.length > 0,
+      hasOriginal: !!original,
+      hasStandard: !!standard,
+      updatedAt: newest ? newest.updatedAt : null,
+      maxBytes: MAX_STUDENT_PHOTO_BYTES,
+      prompt: STUDENT_PHOTO_PROMPT
+    };
+  }
+
+  /**
+   * The picture bytes. Access is proven per enrollment, so a teacher who does
+   * not teach this student is refused; there is no public URL at all.
+   */
+  @Get('students/:studentId/photo')
+  async readStudentPhoto(
+    @CurrentPrincipal() principal: Principal,
+    @Param('studentId') studentId: string,
+    @Query('variant') variant: string | undefined,
+    @Res() res: Response
+  ) {
+    await this.studentAccess(teacherOnly(principal), studentId);
+    const wanted = parseVariant(variant);
+    const rows = await this.photos.find({ where: { studentId } });
+    const row =
+      rows.find((item) => item.variant === wanted) ||
+      rows.find((item) => item.variant === 'standard') ||
+      rows.find((item) => item.variant === 'original');
+    if (!row) throw errors.notFound('عکسی برای این دانش‌آموز ثبت نشده است.');
+    res.setHeader('Content-Type', row.contentType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.status(200).send(row.content);
+  }
+
+  @Put('students/:studentId/photo')
+  async saveStudentPhoto(
+    @CurrentPrincipal() principal: Principal,
+    @Param('studentId') studentId: string,
+    @Body() body: any
+  ) {
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentAccess(userId, studentId);
+    const variant = parseVariant(body?.variant);
+    let parsed: { contentType: string; buffer: Buffer };
+    try {
+      parsed = parseStudentPhoto(body);
+    } catch (error: any) {
+      const reason = error?.message;
+      if (reason === 'UNSUPPORTED_TYPE') throw errors.validation('فرمت تصویر پشتیبانی نمی‌شود؛ JPG، PNG یا WebP بفرستید.');
+      if (reason === 'TOO_LARGE') throw errors.validation('حجم تصویر بیش از حد مجاز است (حداکثر ۲ مگابایت).');
+      throw errors.validation('فایل تصویر معتبر نیست.');
+    }
+    await this.photos.save({
+      studentId,
+      variant,
+      contentType: parsed.contentType,
+      sizeBytes: parsed.buffer.length,
+      content: parsed.buffer,
+      uploadedBy: userId,
+      updatedAt: new Date()
+    } as any);
+    await this.audit.record({
+      workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId || undefined,
+      actorUserId: userId,
+      action: 'student.photo.saved',
+      entity: 'student',
+      entityId: studentId,
+      metadata: { variant, sizeBytes: parsed.buffer.length, contentType: parsed.contentType }
+    });
+    return { ok: true, variant, sizeBytes: parsed.buffer.length };
+  }
+
+  @Delete('students/:studentId/photo')
+  async deleteStudentPhoto(
+    @CurrentPrincipal() principal: Principal,
+    @Param('studentId') studentId: string,
+    @Query('variant') variant?: string
+  ) {
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentAccess(userId, studentId);
+    if (variant) await this.photos.delete({ studentId, variant: parseVariant(variant) });
+    else await this.photos.delete({ studentId });
+    await this.audit.record({
+      workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId || undefined,
+      actorUserId: userId,
+      action: 'student.photo.deleted',
+      entity: 'student',
+      entityId: studentId,
+      metadata: { variant: variant ? parseVariant(variant) : 'all' }
+    });
+    return { ok: true };
+  }
+
   @Post('workspaces/:id/students/import')
   async importStudents(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
     const userId = teacherOnly(principal);
@@ -621,13 +818,19 @@ export class WorkspacesController {
         issues.push({ row: index + 1, message: err?.message || 'کد ملی یا رمز عبور معتبر نیست.' });
         continue;
       }
-      if (row.classId) {
-        try {
-          await this.assertClass(id, row.classId);
-        } catch (err: any) {
-          issues.push({ row: index + 1, message: 'کلاس معتبر نیست.' });
-          continue;
-        }
+      // A class is mandatory: a row may name its own, otherwise the import's
+      // default class applies. A row without either is refused, not saved
+      // without a class.
+      const rowClassId = String(row.classId || body?.classId || '').trim();
+      if (!rowClassId) {
+        issues.push({ row: index + 1, message: 'کلاس دانش‌آموز مشخص نشده است.' });
+        continue;
+      }
+      try {
+        await this.assertClass(id, rowClassId);
+      } catch {
+        issues.push({ row: index + 1, message: 'کلاس معتبر نیست.' });
+        continue;
       }
       const code = String(row.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
       const exists = await this.enrollments.findOne({ where: { workspaceId: id, localCode: code } });
@@ -638,7 +841,7 @@ export class WorkspacesController {
       const student = await this.dataSource.transaction(async (tx) => {
         const saved = await tx.save(Student, {
           workspaceId: id,
-          classId: row.classId || null,
+          classId: rowClassId,
           code,
           username: null,
           fullName,
@@ -656,7 +859,7 @@ export class WorkspacesController {
         await tx.save(StudentEnrollment, {
           studentId: saved.id,
           workspaceId: id,
-          classId: row.classId || null,
+          classId: rowClassId,
           localCode: code,
           status: 'active',
           approvedAt: new Date()
@@ -731,6 +934,30 @@ export class WorkspacesController {
    * may belong to several teachers, so access is proven per enrollment rather
    * than from a single workspace id on the student row.
    */
+  /**
+   * Read-level access to a global student: any member of a workspace the
+   * student is actively enrolled in. The photo endpoints use this, so a picture
+   * is only ever reachable from the student's own teachers.
+   */
+  private async studentAccess(userId: string, studentId: string) {
+    const student = await this.students.findOne({ where: { id: studentId } });
+    if (!student) throw errors.notFound('دانش‌آموز پیدا نشد.');
+    const enrollments = await this.enrollments.find({ where: { studentId, status: 'active' } });
+    for (const enrollment of enrollments) {
+      try {
+        await this.access.requireMember(userId, enrollment.workspaceId);
+        return { student, enrollment };
+      } catch (error) {
+        /* not a member of this workspace; try the next enrollment */
+      }
+    }
+    if (student.workspaceId) {
+      await this.access.requireMember(userId, student.workspaceId);
+      return { student, enrollment: null };
+    }
+    throw errors.forbidden('این دانش‌آموز عضو فضای کاری شما نیست.');
+  }
+
   private async studentMembership(
     userId: string,
     studentId: string

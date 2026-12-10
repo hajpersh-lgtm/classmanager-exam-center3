@@ -49,6 +49,96 @@ export function assertTeacherGrade(input: unknown): string {
   return grade;
 }
 
+/** The teaching-activity kinds a profile may declare. */
+export const TEACHER_ACTIVITY_TYPES = ['elementary', 'middle', 'high', 'multi'] as const;
+
+/** Which grade levels each activity kind covers. */
+const ACTIVITY_LEVELS: Record<string, string[]> = {
+  elementary: ['ابتدایی'],
+  middle: ['متوسطه اول'],
+  high: ['متوسطه دوم'],
+  multi: ['ابتدایی', 'متوسطه اول', 'متوسطه دوم']
+};
+
+export const ACTIVITY_LABELS: Record<string, string> = {
+  elementary: 'آموزگار ابتدایی',
+  middle: 'دبیر متوسطه اول',
+  high: 'دبیر متوسطه دوم',
+  multi: 'چند مقطع'
+};
+
+function cleanList(input: unknown, max: number, maxLength: number): string[] {
+  const list = Array.isArray(input) ? input : input == null || input === '' ? [] : [input];
+  const out: string[] = [];
+  for (const item of list) {
+    const value = String(item == null ? '' : item)
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, maxLength);
+    if (!value) continue;
+    if (out.some((row) => row === value)) continue;
+    out.push(value);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** The study activity kind, or '' when the teacher has not chosen one. */
+export function assertActivityType(input: unknown): string {
+  const value = String(input == null ? '' : input).trim();
+  if (!value) return '';
+  if (!(TEACHER_ACTIVITY_TYPES as readonly string[]).includes(value)) {
+    throw errors.validation('نوع فعالیت آموزشی معتبر نیست.');
+  }
+  return value;
+}
+
+/** The grades a teacher teaches; each must be a grade the platform knows. */
+export function assertTeacherGrades(input: unknown): string[] {
+  const known = ((shared.schema.GRADES || []) as string[]) || [];
+  const grades = cleanList(input, 12, 40);
+  for (const grade of grades) {
+    if (known.length && known.indexOf(grade) < 0) throw errors.validation('پایه تحصیلی «' + grade + '» معتبر نیست.');
+  }
+  return grades;
+}
+
+/** The subjects the teacher teaches; free text so a custom subject is allowed. */
+export function assertTeacherSubjects(input: unknown): string[] {
+  return cleanList(input, 20, 120);
+}
+
+/** Schools the teacher works at; the last entry is the «last school». */
+export function assertTeacherSchools(input: unknown): string[] {
+  return cleanList(input, 10, 160);
+}
+
+/**
+ * Validates the activity kind against the chosen grades and subjects: an
+ * elementary teacher picks an elementary grade and needs no subject, while a
+ * secondary teacher must name at least one subject they teach.
+ */
+export function assertProfileCombination(activityType: string, grades: string[], subjects: string[]) {
+  if (!activityType) return;
+  const levels = ACTIVITY_LEVELS[activityType] || [];
+  const known = (shared.schema.GRADES || []) as string[];
+  const gradeLevels = (shared.taxonomy.GRADES || []) as Array<{ name: string; level: string }>;
+  for (const grade of grades) {
+    const row = gradeLevels.find((item) => item.name === grade);
+    if (!row) continue;
+    if (levels.length && levels.indexOf(row.level) < 0) {
+      throw errors.validation('پایه «' + grade + '» با نوع فعالیت انتخاب‌شده هم‌خوان نیست.');
+    }
+  }
+  if (activityType !== 'elementary' && !subjects.length) {
+    throw errors.validation('برای دبیر متوسطه، دست‌کم یک درس تدریس را انتخاب کنید.');
+  }
+  if (activityType === 'elementary' && !grades.length) {
+    throw errors.validation('برای آموزگار ابتدایی، دست‌کم یک پایه را انتخاب کنید.');
+  }
+  void known;
+}
+
 export function teacherProfileComplete(profile: TeacherProfile | null | undefined): boolean {
   if (!profile) return false;
   return (
@@ -71,12 +161,24 @@ export function publicTeacherProfile(profile: TeacherProfile | null | undefined)
       hasNationalCode: false,
       phone: '',
       grade: '',
+      grades: [],
+      subjects: [],
+      schools: [],
+      activityType: '',
+      activityLabel: '',
+      lastSubject: '',
+      title: '',
+      accentColor: '',
+      badges: [],
+      avatarUrl: '',
       defaultClassId: null,
       completed: false,
       complete: false,
       completedAt: null
     };
   }
+  const grades = Array.isArray(profile.grades) ? profile.grades : [];
+  const activityType = profile.activityType || '';
   return {
     firstName: profile.firstName || '',
     lastName: profile.lastName || '',
@@ -85,7 +187,21 @@ export function publicTeacherProfile(profile: TeacherProfile | null | undefined)
     nationalCodeMasked: maskNationalCode(profile.nationalCodeLast4),
     hasNationalCode: !!profile.nationalCodeHmac,
     phone: profile.phone || '',
-    grade: profile.grade || '',
+    // The single grade stays the preselection default: the first chosen grade
+    // when the list has one, otherwise whatever was stored before.
+    grade: profile.grade || grades[0] || '',
+    grades: grades.slice(),
+    subjects: Array.isArray(profile.subjects) ? profile.subjects.slice() : [],
+    schools: Array.isArray(profile.schools) ? profile.schools.slice() : [],
+    activityType,
+    activityLabel: ACTIVITY_LABELS[activityType] || '',
+    lastSubject: profile.lastSubject || '',
+    title: profile.title || '',
+    accentColor: profile.accentColor || '',
+    // Reserved for the future badges/achievements system; empty for now.
+    badges: Array.isArray(profile.badges) ? profile.badges : [],
+    // A stable, authorized path — the endpoint itself checks the session.
+    avatarUrl: '/api/v1/colleagues/' + profile.userId + '/avatar',
     defaultClassId: profile.defaultClassId || null,
     completed: teacherProfileComplete(profile),
     complete: teacherProfileComplete(profile),

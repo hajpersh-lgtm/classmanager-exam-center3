@@ -32,6 +32,8 @@ require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'duplicates.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const gameEngine = require(path.join(repoRoot, 'src', 'core', 'game-engine.js'));
@@ -51,5 +53,6 @@ export const shared = {
   schema: CM.schema,
   scoring: CM.scoring,
   taxonomy: CM.taxonomy,
+  duplicates: CM.duplicates,
   repoRoot
 };

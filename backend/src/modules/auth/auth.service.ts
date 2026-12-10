@@ -7,6 +7,7 @@ import {
   RefreshSession,
   Student,
   StudentCredential,
+  TeacherAvatar,
   TeacherProfile,
   User,
   Workspace,
@@ -14,6 +15,7 @@ import {
 } from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
+import { parseImagePayload } from '../../common/image';
 import { AuditService } from '../audit/audit.service';
 import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
@@ -27,8 +29,13 @@ import {
   publicStudentShape
 } from './student-identity';
 import {
+  assertActivityType,
   assertPhone,
+  assertProfileCombination,
   assertTeacherGrade,
+  assertTeacherGrades,
+  assertTeacherSchools,
+  assertTeacherSubjects,
   maskedNationalCode,
   publicTeacherProfile,
   teacherProfileComplete
@@ -57,6 +64,7 @@ export class AuthService {
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
+    @InjectRepository(TeacherAvatar) private readonly avatars: Repository<TeacherAvatar>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     private readonly audit: AuditService
   ) {}
@@ -82,7 +90,17 @@ export class AuthService {
    */
   async saveTeacherProfile(
     userId: string,
-    input: { firstName: string; lastName: string; nationalCode: string; phone: string; grade?: string },
+    input: {
+      firstName: string;
+      lastName: string;
+      nationalCode: string;
+      phone: string;
+      grade?: string;
+      activityType?: string;
+      grades?: string[];
+      subjects?: string[];
+      schools?: string[];
+    },
     meta: Meta
   ) {
     const user = await this.users.findOne({ where: { id: userId } });
@@ -94,7 +112,6 @@ export class AuthService {
     if (lastName.length < 2 || lastName.length > 80) throw errors.validation('نام خانوادگی باید بین ۲ تا ۸۰ نویسه باشد.');
     const nationalCode = assertNationalCode(input.nationalCode);
     const phone = assertPhone(input.phone);
-    const grade = assertTeacherGrade(input.grade);
 
     const hmac = nationalCodeHmac(nationalCode);
     const existing = await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
@@ -107,12 +124,44 @@ export class AuthService {
     if (studentClash) throw errors.conflict('این کد ملی برای حساب دانش‌آموزی ثبت شده است.');
 
     const previous = await this.profileFor(userId);
+    // The extra profile fields are edited independently: a request that omits
+    // one keeps what the teacher already saved.
+    const activityType =
+      input.activityType === undefined ? (previous ? previous.activityType || '' : '') : assertActivityType(input.activityType);
+    const grades =
+      input.grades === undefined
+        ? previous && Array.isArray(previous.grades)
+          ? previous.grades.slice()
+          : []
+        : assertTeacherGrades(input.grades);
+    const subjects =
+      input.subjects === undefined
+        ? previous && Array.isArray(previous.subjects)
+          ? previous.subjects.slice()
+          : []
+        : assertTeacherSubjects(input.subjects);
+    const schools =
+      input.schools === undefined
+        ? previous && Array.isArray(previous.schools)
+          ? previous.schools.slice()
+          : []
+        : assertTeacherSchools(input.schools);
+    assertProfileCombination(activityType, grades, subjects);
+    // The single grade column keeps driving the class/grade preselection; it
+    // follows the first chosen grade, and an explicit grade still wins when no
+    // grade list is sent.
+    const grade = grades.length ? grades[0] : assertTeacherGrade(input.grade);
+
     const merged = Object.assign(new TeacherProfile(), previous || {}, {
       userId,
       firstName,
       lastName,
       nationalCodeHmac: hmac,
-      phone
+      phone,
+      activityType,
+      grades,
+      subjects,
+      schools
     });
     const complete = teacherProfileComplete(merged);
 
@@ -125,6 +174,11 @@ export class AuthService {
       nationalCodeLast4: lastFour(nationalCode),
       phone,
       grade,
+      activityType,
+      grades,
+      subjects,
+      schools,
+      lastSubject: previous ? previous.lastSubject || '' : '',
       defaultClassId: previous ? previous.defaultClassId : null,
       completedAt: complete ? (previous && previous.completedAt) || new Date() : null,
       updatedAt: new Date()
@@ -154,6 +208,45 @@ export class AuthService {
       user: publicUser(await this.users.findOneOrFail({ where: { id: userId } })),
       profile: publicTeacherProfile(saved)
     };
+  }
+
+  /**
+   * Replaces the teacher's optional profile picture. The bytes stay in the
+   * database and are only readable through the authorized colleague endpoint.
+   */
+  async saveTeacherAvatar(userId: string, body: any, meta: Meta) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw errors.unauthorized();
+    let parsed: { contentType: string; buffer: Buffer };
+    try {
+      parsed = parseImagePayload(body);
+    } catch (error: any) {
+      if (error?.message === 'UNSUPPORTED_TYPE') throw errors.validation('فرمت تصویر پشتیبانی نمی‌شود؛ JPG، PNG یا WebP بفرستید.');
+      if (error?.message === 'TOO_LARGE') throw errors.validation('حجم تصویر بیش از حد مجاز است (حداکثر ۲ مگابایت).');
+      throw errors.validation('فایل تصویر معتبر نیست.');
+    }
+    await this.avatars.save({
+      userId,
+      contentType: parsed.contentType,
+      sizeBytes: parsed.buffer.length,
+      content: parsed.buffer,
+      updatedAt: new Date()
+    } as any);
+    await this.audit.record({
+      actorUserId: userId,
+      action: 'teacher.avatar.saved',
+      entity: 'user',
+      entityId: userId,
+      metadata: { sizeBytes: parsed.buffer.length, contentType: parsed.contentType },
+      ip: meta.ip
+    });
+    return { ok: true, sizeBytes: parsed.buffer.length, avatarUrl: '/api/v1/colleagues/' + userId + '/avatar' };
+  }
+
+  async deleteTeacherAvatar(userId: string, meta: Meta) {
+    await this.avatars.delete({ userId });
+    await this.audit.record({ actorUserId: userId, action: 'teacher.avatar.deleted', entity: 'user', entityId: userId, ip: meta.ip });
+    return { ok: true };
   }
 
   /**

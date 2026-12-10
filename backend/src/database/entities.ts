@@ -68,8 +68,37 @@ export class TeacherProfile {
   @Column({ type: 'varchar', length: 20, default: '' }) phone: string;
   /** The teacher's academic grade, used as the preset default in the UI. */
   @Column({ type: 'varchar', length: 40, default: '' }) grade: string;
+  /** Schools the teacher works at; the last entry is the «last school» shown publicly. */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) schools: string[];
+  /** elementary | middle | high | multi — what kind of teaching the profile describes. */
+  @Column({ name: 'activity_type', type: 'varchar', length: 20, default: '' }) activityType: string;
+  /** Every grade the teacher teaches (an elementary teacher may have several). */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) grades: string[];
+  /** Structured subjects the teacher teaches, reused by the question bank defaults. */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) subjects: string[];
+  /** The subject last used in the question builder, for the smart default. */
+  @Column({ name: 'last_subject', type: 'varchar', length: 120, default: '' }) lastSubject: string;
+  /** Reserved for the future badges/achievements system; always [] for now. */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) badges: unknown[];
+  /** Reserved for future profile titles and accent colours; empty for now. */
+  @Column({ type: 'varchar', length: 80, default: '' }) title: string;
+  @Column({ name: 'accent_color', type: 'varchar', length: 20, default: '' }) accentColor: string;
   @Column({ name: 'default_class_id', type: 'uuid', nullable: true }) defaultClassId: string | null;
   @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * The teacher's optional profile picture. Bytes live in the database and are
+ * read only through an authorized endpoint, so the picture has no public URL.
+ */
+@Entity('teacher_avatars')
+export class TeacherAvatar {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ name: 'content_type', type: 'varchar', length: 60, default: 'image/jpeg' }) contentType: string;
+  @Column({ name: 'size_bytes', type: 'int', default: 0 }) sizeBytes: number;
+  @Column({ type: 'bytea' }) content: Buffer;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -181,6 +210,25 @@ export class StudentInvite {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+/**
+ * A student's profile photo, keyed by the global student identity so it follows
+ * the national code across workspaces and school years. `variant` is `original`
+ * (exactly what was uploaded) or `standard` (the standardized copy, when one
+ * exists). Bytes are never served from a public path: the read endpoint checks
+ * that the caller teaches this student.
+ */
+@Entity('student_photos')
+export class StudentPhoto {
+  @PrimaryColumn({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @PrimaryColumn({ type: 'varchar', length: 20, default: 'original' }) variant: string;
+  @Column({ name: 'content_type', type: 'varchar', length: 60, default: 'image/jpeg' }) contentType: string;
+  @Column({ name: 'size_bytes', type: 'int', default: 0 }) sizeBytes: number;
+  @Column({ type: 'bytea' }) content: Buffer;
+  @Column({ name: 'uploaded_by', type: 'uuid', nullable: true }) uploadedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 @Entity('student_credentials')
 export class StudentCredential {
   @PrimaryGeneratedColumn('uuid', { name: 'student_id' }) studentId: string;
@@ -241,6 +289,8 @@ export class TaxonomySubject {
 export class TaxonomyGradeSubject {
   @PrimaryColumn({ name: 'grade_id', type: 'uuid' }) gradeId: string;
   @PrimaryColumn({ name: 'subject_id', type: 'uuid' }) subjectId: string;
+  /** The study field (رشته) this subject belongs to in grades 10–12; '' otherwise. */
+  @PrimaryColumn({ type: 'varchar', length: 60, default: '' }) field: string;
   @Column({ type: 'int', default: 0 }) position: number;
 }
 
@@ -251,6 +301,10 @@ export class TaxonomyChapter {
   @Column({ name: 'subject_id', type: 'uuid' }) subjectId: string;
   @Column({ name: 'grade_id', type: 'uuid', nullable: true }) gradeId: string | null;
   @Column({ type: 'varchar', length: 160 }) name: string;
+  /** chapter | section | special | custom — not every entry is a numbered chapter. */
+  @Column({ type: 'varchar', length: 20, default: 'chapter' }) kind: string;
+  /** The printed chapter number when the teacher states one; null otherwise. */
+  @Column({ type: 'int', nullable: true }) number: number | null;
   @Column({ type: 'int', default: 0 }) position: number;
   @Column({ type: 'boolean', default: true }) active: boolean;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
@@ -280,6 +334,12 @@ export class Question {
    * Persian-tolerant search. Written on every save; never trusted from clients.
    */
   @Column({ name: 'search_text', type: 'text', default: '' }) searchText: string;
+  /**
+   * SHA-256 of the standardized content (type, text, options, correct answer).
+   * Two questions with the same hash are the same question, which is what the
+   * duplicate rule acts on.
+   */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
   /** private | shared — a shared question is visible in the cross-workspace bank. */
@@ -320,6 +380,8 @@ export class Exam {
   /** The exam's own grade/subject, used to pre-filter the question picker. */
   @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
   @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  /** Content fingerprint used by the exam duplicate report. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
   @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
   @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
   @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
@@ -453,6 +515,8 @@ export class Game {
   @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
   @Column({ type: 'varchar', length: 160, default: '' }) chapter: string;
   @Column({ type: 'varchar', length: 160, default: '' }) topic: string;
+  /** Content fingerprint used by the game duplicate report. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
   @Column({ name: 'game_type', type: 'varchar', length: 30 }) gameType: string;
   @Column({ type: 'varchar', length: 20, default: 'متوسط' }) difficulty: string;
   @Column({ type: 'text', default: '' }) instructions: string;
@@ -633,6 +697,101 @@ export class AiTeacherLimit {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+// ------------------------------------------------------------ colleague bank
+
+/**
+ * One exam a teacher shares with colleagues. The row is the listing entry; the
+ * content lives in immutable `shared_exam_versions` rows, so a correction
+ * publishes a new version and never rewrites what a colleague already holds.
+ */
+@Entity('shared_exams')
+export class SharedExam {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'owner_user_id', type: 'uuid', nullable: true }) ownerUserId: string | null;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  @Column({ name: 'source_exam_id', type: 'uuid', nullable: true }) sourceExamId: string | null;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
+  @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  /** published | withdrawn */
+  @Column({ type: 'varchar', length: 20, default: 'published' }) status: string;
+  @Column({ name: 'current_version', type: 'int', default: 1 }) currentVersion: number;
+  @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
+  @Column({ name: 'total_score', type: 'numeric', default: 0 }) totalScore: string;
+  @Column({ name: 'import_count', type: 'int', default: 0 }) importCount: number;
+  @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('shared_exam_versions')
+@Unique('shared_exam_versions_uq', ['sharedExamId', 'version'])
+export class SharedExamVersion {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'shared_exam_id', type: 'uuid' }) sharedExamId: string;
+  @Column({ type: 'int', default: 1 }) version: number;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
+  @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
+  @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
+  @Column({ type: 'text', default: '' }) note: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/**
+ * A colleague's personal copy of a shared exam. `version` is the version they
+ * received; `pending_version` is a newer one they have been offered but not yet
+ * applied. Replacing is always the receiver's explicit decision.
+ */
+@Entity('shared_exam_copies')
+export class SharedExamCopy {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'shared_exam_id', type: 'uuid' }) sharedExamId: string;
+  @Column({ type: 'int', default: 1 }) version: number;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'exam_id', type: 'uuid', nullable: true }) examId: string | null;
+  @Column({ name: 'copied_by', type: 'uuid', nullable: true }) copiedBy: string | null;
+  @Column({ name: 'pending_version', type: 'int', nullable: true }) pendingVersion: number | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+// --------------------------------------------------------------- duplicates
+
+/**
+ * The permanent record of a duplicate decision: an exact repeat removed from
+ * the public bank, or a near repeat reported for the administrator. Nothing is
+ * ever deleted from an exam snapshot, an answer or a score by this rule.
+ */
+@Entity('content_duplicates')
+export class ContentDuplicate {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  /** question | exam | game */
+  @Column({ type: 'varchar', length: 20 }) kind: string;
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  @Column({ name: 'canonical_id', type: 'uuid', nullable: true }) canonicalId: string | null;
+  @Column({ name: 'duplicate_id', type: 'uuid', nullable: true }) duplicateId: string | null;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  /** auto_removed | reported | dismissed */
+  @Column({ type: 'varchar', length: 20, default: 'reported' }) status: string;
+  /** exact | similar */
+  @Column({ type: 'varchar', length: 40, default: '' }) reason: string;
+  @Column({ type: 'numeric', precision: 5, scale: 2, nullable: true }) similarity: string | null;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @Column({ name: 'resolved_by', type: 'uuid', nullable: true }) resolvedBy: string | null;
+  @Column({ name: 'resolved_at', ...ts, nullable: true }) resolvedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -668,5 +827,11 @@ export const ENTITIES = [
   ExamAnswer,
   GradingRecord,
   PublishedResult,
-  AuditEvent
+  AuditEvent,
+  TeacherAvatar,
+  StudentPhoto,
+  SharedExam,
+  SharedExamVersion,
+  SharedExamCopy,
+  ContentDuplicate
 ];

@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { Body, Controller, Delete, Get, Patch, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
+import { IsArray, IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config, cookiePolicy } from '../../config';
@@ -51,6 +51,10 @@ class TeacherProfileDto {
   @IsString() nationalCode: string;
   @IsString() phone: string;
   @IsOptional() @IsString() @Length(0, 40) grade?: string;
+  @IsOptional() @IsString() activityType?: string;
+  @IsOptional() @IsArray() grades?: string[];
+  @IsOptional() @IsArray() subjects?: string[];
+  @IsOptional() @IsArray() schools?: string[];
 }
 
 /** The last grade/class the teacher worked with, for the smart preselection. */
@@ -225,6 +229,21 @@ export class AuthController {
   ) {
     if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
     return this.auth.saveTeacherPreferences(principal.userId, dto, meta(req));
+  }
+
+  /** Replaces the optional profile picture (stored privately, no public URL). */
+  @UseGuards(SessionGuard)
+  @Put('me/avatar')
+  async updateAvatar(@CurrentPrincipal() principal: Principal, @Body() body: any, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.saveTeacherAvatar(principal.userId, body, meta(req));
+  }
+
+  @UseGuards(SessionGuard)
+  @Delete('me/avatar')
+  async removeAvatar(@CurrentPrincipal() principal: Principal, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.deleteTeacherAvatar(principal.userId, meta(req));
   }
 
   /**

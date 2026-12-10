@@ -13,6 +13,11 @@ import { ResultWithdrawal1700000001100 } from './1700000001100-ResultWithdrawal'
 import { AccountsAndIdentity1700000001200 } from './1700000001200-AccountsAndIdentity';
 import { EnrollmentDecision1700000001300 } from './1700000001300-EnrollmentDecision';
 import { TeacherProfiles1700000001400 } from './1700000001400-TeacherProfiles';
+import { TeacherProfileDetails1700000001500 } from './1700000001500-TeacherProfileDetails';
+import { StudentPhotos1700000001600 } from './1700000001600-StudentPhotos';
+import { ColleagueExamBank1700000001700 } from './1700000001700-ColleagueExamBank';
+import { ContentDuplicates1700000001800 } from './1700000001800-ContentDuplicates';
+import { TaxonomyFields1700000001900 } from './1700000001900-TaxonomyFields';
 
 /**
  * The one migration registry.
@@ -37,5 +42,10 @@ export const MIGRATIONS = [
   ResultWithdrawal1700000001100,
   AccountsAndIdentity1700000001200,
   EnrollmentDecision1700000001300,
-  TeacherProfiles1700000001400
+  TeacherProfiles1700000001400,
+  TeacherProfileDetails1700000001500,
+  StudentPhotos1700000001600,
+  ColleagueExamBank1700000001700,
+  ContentDuplicates1700000001800,
+  TaxonomyFields1700000001900
 ];
