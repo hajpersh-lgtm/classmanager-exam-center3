@@ -364,38 +364,47 @@
     });
   }
 
+  /**
+   * The only national code a file may carry: the last four digits behind a
+   * mask. The full code stays in the authorized student list and never reaches
+   * an export, a log or a URL.
+   */
+  function maskNationalCode(value) {
+    const code = normalizeNationalCode(value);
+    return code.length >= 4 ? '***' + code.slice(-4) : '';
+  }
+
   function studentsCsv(filters) {
-    // The national code column is part of the template even offline: the online
-    // import needs it, and the offline workspace simply leaves it empty.
-    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'کلاس‌ها', 'وضعیت']];
+    // Same columns as the server export, and the national code is masked there
+    // too: the offline file must not leak more than the server file does.
+    const rows = [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']];
     listStudents(filters).forEach((s) => {
       rows.push([
         s.studentCode,
-        s.firstName,
-        s.lastName,
-        s.nationalCode || '',
+        s.fullName,
+        maskNationalCode(s.nationalCode),
         s.classNames.join('، '),
-        S.STUDENT_STATUS[s.status] || s.status
+        S.STUDENT_STATUS[s.status] || s.status,
+        s.lastLoginAt ? U.formatDateTime(s.lastLoginAt) : ''
       ]);
     });
     return U.toCsv(rows);
   }
 
   /**
-   * The JSON twin of studentsCsv: the same columns, so the offline workspace
-   * and the server workspace export interchangeable files. The offline store
-   * keeps no credential in the student record, and the national code column is
-   * the teacher's own local copy — never a hash, salt or token.
+   * The JSON twin of studentsCsv: the same field names the server export uses,
+   * so the two workspaces produce interchangeable files. The offline store
+   * keeps no credential in the student record, and the national code appears
+   * only in its masked form — never the full code, a hash, a salt or a token.
    */
   function studentsJson(filters) {
     return listStudents(filters).map((s) => ({
       studentCode: s.studentCode,
-      firstName: s.firstName,
-      lastName: s.lastName,
       fullName: s.fullName,
-      nationalCode: s.nationalCode || '',
-      classes: s.classNames.slice(),
-      status: S.STUDENT_STATUS[s.status] || s.status
+      nationalCodeMasked: maskNationalCode(s.nationalCode),
+      className: s.classNames.join('، '),
+      status: S.STUDENT_STATUS[s.status] || s.status,
+      lastLoginAt: s.lastLoginAt || null
     }));
   }
 
@@ -451,9 +460,14 @@
     // «کد ملی» also contains «کد»; it must never be read as the student code.
     const nationalIndex = indexOf((h) => h.indexOf('ملی') >= 0 || h.indexOf('national') >= 0);
     const codeIndex = indexOf((h) => h.indexOf('کد') >= 0 && h.indexOf('ملی') < 0);
-    const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
+    // The export writes one «نام و نام خانوادگی» column, like the server file;
+    // an import may also arrive with the two names in separate columns.
+    const combinedIndex = indexOf((h) => h.indexOf('نام و') >= 0 && h.indexOf('خانوادگی') >= 0);
+    const lastIndex = combinedIndex >= 0 ? -1 : indexOf((h) => h.indexOf('خانوادگی') >= 0);
     // «نام کاربری» also contains «نام»; it must never be taken as the first name.
-    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
+    const firstIndex = combinedIndex >= 0
+      ? -1
+      : indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
     // The offline CSV carries only code and name. The server import also needs
     // credentials, so those two optional columns are read when the file has
     // them; the offline importer simply ignores the extra fields.
@@ -464,11 +478,16 @@
       const cells = split(line);
       if (!cells.some(Boolean)) return;
       if (hasHeader) {
+        // A masked code («***5679») is what our own export writes; it is never
+        // imported as if it were the real national code.
+        const rawCode = nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '';
+        const combined = combinedIndex >= 0 ? String(cells[combinedIndex] || '').trim() : '';
+        const combinedParts = combined ? combined.split(/\s+/) : [];
         rows.push({
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
-          firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
-          lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
-          nationalCode: nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '',
+          firstName: combinedIndex >= 0 ? combinedParts[0] || '' : firstIndex >= 0 ? cells[firstIndex] || '' : '',
+          lastName: combinedIndex >= 0 ? combinedParts.slice(1).join(' ') : lastIndex >= 0 ? cells[lastIndex] || '' : '',
+          nationalCode: /^\*/.test(rawCode) ? '' : rawCode,
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
