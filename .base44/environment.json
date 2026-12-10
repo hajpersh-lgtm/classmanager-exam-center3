@@ -1,7 +1,7 @@
 {
   "previewPort": 3000,
   "healthPath": "/",
-  "startCommand": "docker compose -f docker-compose.base44.yml up -d",
+  "startCommand": "docker compose --project-name app --project-directory \"$BASE44_PROJECT_ROOT\" -f \"$BASE44_CONFIG_ROOT/docker-compose.base44.yml\" up -d",
   "secrets": [
     {
       "name": "NATIONAL_CODE_HMAC_KEY",

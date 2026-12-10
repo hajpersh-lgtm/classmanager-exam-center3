@@ -69,11 +69,3 @@ test('a stale or inaccessible class id is never used', () => {
   defaults.remember('deleted-class');
   assert.equal(defaults.resolveClass(classes(), me), '');
 });
-
-function classes() {
-  return [
-    { id: 'c-fifth', name: 'پنجم الف', grade: 'پنجم' },
-    { id: 'c-sixth-a', name: 'ششم الف', grade: 'ششم' },
-    { id: 'c-sixth-b', name: 'ششم ب', grade: 'ششم' }
-  ];
-}
