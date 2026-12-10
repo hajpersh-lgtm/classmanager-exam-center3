@@ -14,6 +14,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'schema.js',
   'scoring.js',
   'taxonomy.js',
+  'shared-exams.js',
   'storage.js',
   'migrations.js',
   'store.js',

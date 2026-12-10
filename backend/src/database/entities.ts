@@ -327,8 +327,64 @@ export class Exam {
   @Column({ name: 'published_snapshot', type: 'jsonb', nullable: true }) publishedSnapshot: Record<string, unknown> | null;
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  /** Set when this exam was received from the shared exam bank. */
+  @Column({ name: 'source_shared_exam_id', type: 'uuid', nullable: true }) sourceSharedExamId: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * A teacher's exam published to the cross-workspace bank.
+ *
+ * `snapshot` is the immutable content (questions, answer keys, points, timing
+ * and settings) captured at publication. Nothing here is read live from the
+ * source exam, so editing or deleting the original never changes what the bank
+ * shows, and a teacher who received a copy owns an independent set of rows.
+ */
+@Entity('shared_exams')
+export class SharedExam {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  /** The publishing workspace's own exam; no FK, so deleting it never touches the bank. */
+  @Column({ name: 'source_exam_id', type: 'uuid', nullable: true }) sourceExamId: string | null;
+  @Column({ type: 'varchar', length: 200, default: '' }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  /** «رشته» — the academic branch, when the textbook has one. */
+  @Column({ type: 'varchar', length: 120, default: '' }) field: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) topic: string;
+  @Column({ name: 'exam_type', type: 'varchar', length: 20, default: 'graded' }) examType: string;
+  @Column({ type: 'varchar', length: 20, default: '' }) difficulty: string;
+  @Column({ name: 'duration_minutes', type: 'int', default: 0 }) durationMinutes: number;
+  @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
+  /** node-pg returns numeric as a string; every consumer converts with Number(). */
+  @Column({ name: 'total_score', type: 'numeric', default: 0 }) totalScore: string;
+  @Column({ name: 'search_text', type: 'text', default: '' }) searchText: string;
+  /** Normalized classification keys, so a filter matches Persian spelling variants. */
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) filters: Record<string, unknown>;
+  /** published | withdrawn | removed */
+  @Column({ type: 'varchar', length: 20, default: 'published' }) status: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) snapshot: Record<string, unknown>;
+  /** Link key for the designer's future public profile; never sent to clients. */
+  @Column({ name: 'designer_user_id', type: 'uuid', nullable: true }) designerUserId: string | null;
+  /** The designer's display name frozen with the publication — the only designer data shared. */
+  @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
+  @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** Provenance of a copy received from the shared exam bank. */
+@Entity('shared_exam_imports')
+export class SharedExamImport {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'shared_exam_id', type: 'uuid', nullable: true }) sharedExamId: string | null;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'exam_id', type: 'uuid' }) examId: string;
+  @Column({ name: 'imported_by', type: 'uuid', nullable: true }) importedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 @Entity('exam_questions')
@@ -663,6 +719,8 @@ export const ENTITIES = [
   QuestionReport,
   Exam,
   ExamQuestion,
+  SharedExam,
+  SharedExamImport,
   ExamAssignment,
   ExamAttempt,
   ExamAnswer,

@@ -10,6 +10,7 @@ import { QuestionsModule } from './modules/questions/questions.module';
 import { TaxonomyModule } from './modules/taxonomy/taxonomy.module';
 import { GamesModule } from './modules/games/games.module';
 import { ExamsModule } from './modules/exams/exams.module';
+import { SharedExamsModule } from './modules/shared-exams/shared-exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
 import { DataModule } from './modules/data/data.module';
 import { AiModule } from './modules/ai/ai.module';
@@ -39,6 +40,7 @@ import { HealthController } from './modules/health/health.controller';
     TaxonomyModule,
     GamesModule,
     ExamsModule,
+    SharedExamsModule,
     AttemptsModule,
     DataModule,
     AiModule

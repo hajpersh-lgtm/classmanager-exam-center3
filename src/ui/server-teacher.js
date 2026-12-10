@@ -32,6 +32,7 @@
       name: 'آزمون و بانک سؤال',
       items: [
         ['questions', 'بانک سؤال', 'bank'],
+        ['exam-bank', 'بانک آزمون همکاران', 'copy'],
         ['import', 'ورود از CMQ', 'upload'],
         ['exams', 'آزمون‌ها', 'exam']
       ]
@@ -390,6 +391,7 @@
     if (view === 'questions') return CM.teacherQuestionBank.render(body);
     if (view === 'import') return renderImport(body);
     if (view === 'exams') return renderExams(body);
+    if (view === 'exam-bank') return CM.sharedExamBank.render(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
     if (view === 'games') return CM.gameBank.render(body);
@@ -2364,6 +2366,14 @@
           })
         );
       }
+      buttons.push(
+        D.button('انتشار در بانک', {
+          variant: 'ghost',
+          small: true,
+          icon: 'upload',
+          onclick: () => CM.sharedExamBank.openPublish(row, () => refresh('exam-bank'))
+        })
+      );
       buttons.push(
         D.button('تکثیر', {
           variant: 'ghost',

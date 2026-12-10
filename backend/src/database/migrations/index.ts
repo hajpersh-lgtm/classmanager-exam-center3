@@ -13,6 +13,7 @@ import { ResultWithdrawal1700000001100 } from './1700000001100-ResultWithdrawal'
 import { AccountsAndIdentity1700000001200 } from './1700000001200-AccountsAndIdentity';
 import { EnrollmentDecision1700000001300 } from './1700000001300-EnrollmentDecision';
 import { TeacherProfiles1700000001400 } from './1700000001400-TeacherProfiles';
+import { SharedExamBank1700000001500 } from './1700000001500-SharedExamBank';
 
 /**
  * The one migration registry.
@@ -37,5 +38,6 @@ export const MIGRATIONS = [
   ResultWithdrawal1700000001100,
   AccountsAndIdentity1700000001200,
   EnrollmentDecision1700000001300,
-  TeacherProfiles1700000001400
+  TeacherProfiles1700000001400,
+  SharedExamBank1700000001500
 ];
