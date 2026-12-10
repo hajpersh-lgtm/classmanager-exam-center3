@@ -47,6 +47,33 @@ export class Workspace {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * The teacher's own profile, one row per user account.
+ *
+ * Completion (first name, last name, national code, phone) is required before
+ * the workspace APIs open. The national code follows the student identity
+ * policy: an HMAC for lookup/uniqueness, AES-GCM ciphertext for authorized
+ * display, and only the last four digits for lists. `grade` and
+ * `defaultClassId` drive the automatic grade/class preselection.
+ */
+@Entity('teacher_profiles')
+@Index('teacher_profiles_national_code_hmac_uq', ['nationalCodeHmac'], { unique: true })
+export class TeacherProfile {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ name: 'first_name', type: 'varchar', length: 80, default: '' }) firstName: string;
+  @Column({ name: 'last_name', type: 'varchar', length: 80, default: '' }) lastName: string;
+  @Column({ name: 'national_code_hmac', type: 'varchar', length: 64, nullable: true }) nationalCodeHmac: string | null;
+  @Column({ name: 'national_code_enc', type: 'text', nullable: true }) nationalCodeEnc: string | null;
+  @Column({ name: 'national_code_last4', type: 'varchar', length: 4, nullable: true }) nationalCodeLast4: string | null;
+  @Column({ type: 'varchar', length: 20, default: '' }) phone: string;
+  /** The teacher's academic grade, used as the preset default in the UI. */
+  @Column({ type: 'varchar', length: 40, default: '' }) grade: string;
+  @Column({ name: 'default_class_id', type: 'uuid', nullable: true }) defaultClassId: string | null;
+  @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 @Entity('workspace_games')
 export class WorkspaceGame {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -620,6 +647,7 @@ export const ENTITIES = [
   Workspace,
   WorkspaceGame,
   WorkspaceMembership,
+  TeacherProfile,
   ClassRoom,
   Student,
   StudentCredential,

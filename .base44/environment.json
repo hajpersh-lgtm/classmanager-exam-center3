@@ -1,0 +1,17 @@
+{
+  "previewPort": 3000,
+  "healthPath": "/",
+  "startCommand": "docker compose -f docker-compose.base44.yml up -d",
+  "secrets": [
+    {
+      "name": "NATIONAL_CODE_HMAC_KEY",
+      "description": "Server-side HMAC key for national-code lookup and uniqueness. Generate with: openssl rand -base64 48",
+      "requiredAtBoot": true
+    },
+    {
+      "name": "NATIONAL_CODE_ENC_KEY",
+      "description": "Server-side AES-GCM key for the encrypted national-code value. Generate with: openssl rand -base64 48 (must differ from the HMAC key)",
+      "requiredAtBoot": true
+    }
+  ]
+}

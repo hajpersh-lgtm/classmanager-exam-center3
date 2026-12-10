@@ -1,0 +1,117 @@
+# Xdars — Base44 sandbox environment (development only).
+#
+# The app is served from the cloned source with live reload; the production
+# Dockerfile is not used because it bakes the source into an immutable image.
+#
+#   web   host :3000   tools/dev-server.mjs (page + same-origin /api/v1 proxy)
+#   api   :4000        NestJS dev server (tsc watch + node --watch)
+#   db    :5432        PostgreSQL (named volume)
+#   migrate            one-shot migration runner; the API never migrates at boot
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: xdars
+      POSTGRES_PASSWORD: xdars_dev_password
+      POSTGRES_DB: xdars
+    volumes:
+      - xdars_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U xdars -d xdars']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    restart: on-failure
+
+  migrate:
+    image: node:22-bookworm-slim
+    working_dir: /workspace/backend
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+      - xdars_migrate_deps:/workspace/backend/node_modules
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://xdars:xdars_dev_password@db:5432/xdars
+      CMEC_REPO_ROOT: /workspace
+    # Platform-managed secrets, listed last so a dashboard value always wins.
+    env_file:
+      - /run/base44/app.env
+    command:
+      - sh
+      - -ec
+      - npm ci --no-audit --no-fund && npm run build && node dist/database/run-migrations.js
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    image: node:22-bookworm-slim
+    working_dir: /workspace/backend
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+      - xdars_api_deps:/workspace/backend/node_modules
+    environment:
+      NODE_ENV: development
+      PORT: '4000'
+      DATABASE_URL: postgres://xdars:xdars_dev_password@db:5432/xdars
+      CMEC_REPO_ROOT: /workspace
+      APP_ORIGIN: https://3000-${BASE44_PUBLIC_HOST_SUFFIX}
+      TRUST_PROXY: '1'
+      BASE44_PREVIEW_MODE: ${BASE44_PREVIEW_MODE:-}
+    env_file:
+      - /run/base44/app.env
+    command:
+      - sh
+      - -ec
+      - npm ci --no-audit --no-fund && exec sh ./dev.sh
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 90s
+    restart: on-failure
+
+  web:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+    environment:
+      PORT: '3000'
+      # Same-origin API proxy keeps the session cookie first-party.
+      CMEC_API_TARGET: http://api:4000
+      BASE44_PREVIEW_MODE: ${BASE44_PREVIEW_MODE:-}
+    command: ['node', 'tools/dev-server.mjs']
+    ports:
+      - '3000:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: on-failure
+
+volumes:
+  xdars_db:
+  xdars_api_deps:
+  xdars_migrate_deps:

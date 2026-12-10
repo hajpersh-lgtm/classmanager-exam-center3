@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Workspace, WorkspaceMembership } from '../../database/entities';
+import { TeacherProfile, User, Workspace, WorkspaceMembership } from '../../database/entities';
 import { errors } from '../../common/errors';
+import { teacherProfileComplete } from '../auth/teacher-profile';
 
 export interface MembershipContext {
   workspace: Workspace;
@@ -18,8 +19,26 @@ export interface MembershipContext {
 export class WorkspaceAccess {
   constructor(
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
-    @InjectRepository(WorkspaceMembership) private readonly memberships: Repository<WorkspaceMembership>
+    @InjectRepository(WorkspaceMembership) private readonly memberships: Repository<WorkspaceMembership>,
+    @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
+    @InjectRepository(User) private readonly users: Repository<User>
   ) {}
+
+  /**
+   * A teacher whose own profile is incomplete cannot use the workspace. The
+   * check lives here because this is the single gate every workspace route
+   * passes through, so the rule cannot be bypassed by calling an endpoint
+   * directly. The platform administrator is exempt.
+   */
+  private async assertProfileComplete(userId: string) {
+    const profile = await this.teacherProfiles.findOne({ where: { userId } });
+    if (teacherProfileComplete(profile)) return;
+    // The platform administrator keeps full access regardless of their own
+    // profile, so promoting a teacher never locks the installation.
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (user && user.isPlatformAdmin === true) return;
+    throw errors.profileIncomplete();
+  }
 
   async listForUser(userId: string) {
     const memberships = await this.memberships.find({ where: { userId, status: 'active' } });
@@ -41,9 +60,13 @@ export class WorkspaceAccess {
   async requireMember(userId: string, workspaceId: string): Promise<MembershipContext> {
     const workspace = await this.workspaces.findOne({ where: { id: workspaceId } });
     if (!workspace) throw errors.notFound('فضای کاری پیدا نشد.');
-    if (workspace.ownerUserId === userId) return { workspace, role: 'owner' };
+    if (workspace.ownerUserId === userId) {
+      await this.assertProfileComplete(userId);
+      return { workspace, role: 'owner' };
+    }
     const membership = await this.memberships.findOne({ where: { workspaceId, userId, status: 'active' } });
     if (!membership) throw errors.forbidden('به این فضای کاری دسترسی ندارید.');
+    await this.assertProfileComplete(userId);
     return { workspace, role: membership.role };
   }
 

@@ -479,7 +479,10 @@
 
   function openClassForm(klass) {
     const name = D.input({ value: klass ? klass.name : '', placeholder: 'مثلاً ششم ب' });
-    const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), klass ? klass.grade : 'ششم');
+    // A new class starts on the grade from the teacher's own profile.
+    const profileGrade = CM.teacherDefaults.grade(state().session);
+    const initialGrade = klass ? klass.grade : S.GRADES.indexOf(profileGrade) >= 0 ? profileGrade : 'ششم';
+    const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), initialGrade);
     const subject = D.input({ value: klass ? klass.subject || '' : '', placeholder: 'درس اصلی (اختیاری)' });
     const m = D.modal({
       title: klass ? 'ویرایش کلاس' : 'کلاس جدید',
@@ -593,7 +596,11 @@
 
   function openStudentForm(student, classes) {
     const name = D.input({ value: student ? student.fullName : '', placeholder: 'نام و نام خانوادگی' });
+    // The teacher's own default class preselects a new student; an existing
+    // student always opens on their real class.
+    const defaultClassId = student ? student.classId || '' : CM.teacherDefaults.resolveClass(classes, state().session);
     const nationalCode = D.input({
+      value: student ? student.nationalCode || '' : '',
       placeholder: 'کد ملی ۱۰ رقمی',
       dir: 'ltr',
       inputmode: 'numeric',
@@ -604,13 +611,13 @@
     const password = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
     const classSelect = D.select(
       [{ value: '', label: 'بدون کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      student ? student.classId || '' : ''
+      defaultClassId
     );
     const status = D.select([{ value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }], student ? student.status : 'active');
     const m = D.modal({
       title: student ? 'ویرایش دانش‌آموز' : 'دانش‌آموز جدید',
       subtitle: student
-        ? 'کد ملی، هویت سراسری دانش‌آموز است و فقط ماسک‌شده نمایش داده می‌شود؛ رمز قابل مشاهده نیست و فقط بازنشانی می‌شود.'
+        ? 'کد ملی هویت سراسری دانش‌آموز است؛ تغییر آن شناسه داخلی و سوابق آزمون را تغییر نمی‌دهد. رمز قابل مشاهده نیست و فقط بازنشانی می‌شود.'
         : 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ یک حساب سراسری برای همه معلمان.',
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
@@ -622,39 +629,43 @@
               name.focus();
               return;
             }
-            if (!student) {
-              const code = normalizeNationalCode(nationalCode.value);
-              if (code.length !== 10) {
-                D.toast('کد ملی باید ۱۰ رقم باشد.', 'error');
-                nationalCode.focus();
-                return;
-              }
-              if (String(password.value || '').length < PASSWORD_MIN) {
-                D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
-                password.focus();
-                return;
-              }
+            const code = normalizeNationalCode(nationalCode.value);
+            if (!code) {
+              D.toast('کد ملی را وارد کنید.', 'error');
+              nationalCode.focus();
+              return;
+            }
+            if (!CM.teacherDefaults.isValidNationalCode(code)) {
+              D.toast('کد ملی وارد‌شده معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.', 'error');
+              nationalCode.focus();
+              return;
+            }
+            if (!student && String(password.value || '').length < PASSWORD_MIN) {
+              D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
+              password.focus();
+              return;
             }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value || null };
+              const payload = { fullName: name.value.trim(), classId: classSelect.value || null, nationalCode: code };
               if (student) {
                 payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
+                CM.teacherDefaults.persist(client(), payload.classId, state().session);
                 D.toast('حساب دانش‌آموز به‌روزرسانی شد.', 'success');
                 m.close();
                 refresh('students');
                 return;
               }
-              payload.nationalCode = normalizeNationalCode(nationalCode.value);
               payload.password = password.value;
               const created = await client().post(wsPath('/students'), payload);
+              CM.teacherDefaults.persist(client(), payload.classId, state().session);
               m.close();
               const done = D.modal({ title: 'حساب دانش‌آموز ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done.close() })] });
               D.append(done.body, [
-                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
+                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCode || created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
                 h('p', {
                   class: 'muted',
-                  text: 'کد ملی فقط به‌صورت ماسک‌شده نمایش داده می‌شود و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
+                  text: 'کد ملی هویت سراسری دانش‌آموز است و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
                 })
               ]);
               refresh('students');
@@ -669,7 +680,11 @@
         ? h(
             'div',
             { class: 'form-grid' },
-            D.field('کد ملی ثبت‌شده', h('span', { class: 'mono', text: student.nationalCodeMasked || 'ثبت‌نشده' })),
+            D.field(
+              'کد ملی *',
+              nationalCode,
+              'ویرایش کد ملی، هویت سراسری حساب را تغییر می‌دهد؛ شناسه داخلی و سوابق آزمون و نمره دست‌نخورده می‌ماند.'
+            ),
             D.field('وضعیت حساب', status)
           )
         : h(
@@ -686,7 +701,7 @@
     const password = D.input({ type: 'password', placeholder: 'رمز عبور جدید', dir: 'ltr', autocomplete: 'new-password' });
     const m = D.modal({
       title: 'بازنشانی رمز عبور',
-      subtitle: 'دانش‌آموز: ' + student.fullName + ' — کد ملی: ' + (student.nationalCodeMasked || 'ثبت‌نشده'),
+      subtitle: 'دانش‌آموز: ' + student.fullName + ' — کد ملی: ' + (student.nationalCode || student.nationalCodeMasked || 'ثبت‌نشده'),
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ثبت رمز جدید', {
@@ -759,7 +774,10 @@
       D.toast('ابتدا یک کلاس بسازید.', 'error');
       return;
     }
-    const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0].id);
+    const classSelect = D.select(
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      CM.teacherDefaults.resolveClass(classes, state().session) || classes[0].id
+    );
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
     const defaultPassword = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
     const preview = h('div', { class: 'notice', text: 'ستون‌های لازم: «کد دانش‌آموزی، نام، نام خانوادگی، کد ملی»؛ «رمز عبور» اختیاری است و در نبود آن رمز پیش‌فرض اعمال می‌شود. ردیف عنوان اختیاری است.' });
@@ -896,10 +914,42 @@
     ]);
   }
 
+  /**
+   * Removes the student from THIS teacher's workspace only. The global account,
+   * the other teachers' memberships and every exam/answer/grade record stay;
+   * the teacher is told that before the destructive action is confirmed.
+   */
+  async function removeStudentFromWorkspace(student) {
+    const ok = await D.confirmDialog({
+      title: 'حذف دانش‌آموز از فضای کاری',
+      message: 'دانش‌آموز «' + student.fullName + '» از فهرست و کلاس‌های شما حذف شود؟',
+      detail:
+        'حساب اصلی دانش‌آموز حذف نمی‌شود؛ ارتباط او با معلمان دیگر و آزمون‌ها و نمراتش دست‌نخورده می‌ماند. سوابق مربوط به شما بایگانی می‌شود.',
+      danger: true,
+      confirmText: 'حذف از فضای کاری'
+    });
+    if (!ok) return;
+    ctx().withBusy(null, async () => {
+      try {
+        await client().del('/students/' + student.id);
+        D.toast('دانش‌آموز از فضای کاری شما حذف شد؛ حساب اصلی و سوابق دیگر معلمان حفظ شد.', 'success');
+        refresh('students');
+      } catch (error) {
+        D.toast((error && error.message) || 'حذف دانش‌آموز ممکن نشد.', 'error');
+      }
+    })();
+  }
+
   async function renderStudents(body) {
     const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
-    const filter = D.select([{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))), '');
+    // The teacher's grade/class preference preselects the filter; choosing
+    // another class is always allowed and becomes the new default.
+    const defaultClassId = CM.teacherDefaults.resolveClass(classes, state().session);
+    const filter = D.select(
+      [{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+      defaultClassId
+    );
     const tableHost = h('div');
 
     function drawTable() {
@@ -914,7 +964,13 @@
                   render: (row) =>
                     h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
                 },
-                { title: 'کد ملی', render: (row) => h('span', { class: 'mono', text: row.nationalCodeMasked || 'ثبت‌نشده' }) },
+                {
+                  title: 'کد ملی',
+                  // The full code is visible to the teacher who may manage this
+                  // student; the API returns it only on an authorized workspace
+                  // read, never on a public or student response.
+                  render: (row) => h('span', { class: 'mono', dir: 'ltr', text: row.nationalCode || row.nationalCodeMasked || 'ثبت‌نشده' })
+                },
                 { title: 'کلاس', render: (row) => classMap.get(row.classId) || '—' },
                 {
                   title: 'وضعیت',
@@ -933,6 +989,11 @@
                         variant: 'ghost',
                         small: true,
                         onclick: () => toggleStudentStatus(row)
+                      }),
+                      D.button('حذف از فضای کاری', {
+                        variant: 'ghost',
+                        small: true,
+                        onclick: () => removeStudentFromWorkspace(row)
                       })
                     )
                 }
@@ -943,11 +1004,14 @@
       );
     }
 
-    filter.addEventListener('change', drawTable);
+    filter.addEventListener('change', () => {
+      CM.teacherDefaults.persist(client(), filter.value || null, state().session);
+      drawTable();
+    });
     const pendingHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری درخواست‌های عضویت…' }));
     const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
-      ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی فقط ماسک‌شده نمایش داده می‌شود.', [
+      ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی دانش‌آموزان تحت دسترسی شما کامل نمایش داده می‌شود.', [
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
         D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
         D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
@@ -1016,7 +1080,7 @@
   function openInviteForm(classes, done) {
     const classSelect = D.select(
       [{ value: '', label: 'همه کلاس‌های فضای کاری' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      ''
+      CM.teacherDefaults.resolveClass(classes, state().session)
     );
     const hours = D.input({ type: 'number', min: '1', max: '720', value: '72', dir: 'ltr' });
     const maxUses = D.input({ type: 'number', min: '1', max: '500', value: '1', dir: 'ltr' });
@@ -1671,7 +1735,10 @@
     // The exam's own grade/subject pre-fill the question picker and narrow the
     // initial list to the right part of the bank.
     const gradeNames = (catalog.grades || []).filter((row) => row.active !== false).map((row) => row.name);
-    const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), data.grade || gradeNames[0] || 'ششم');
+    // The exam starts on the teacher's own grade when the catalog knows it.
+    const teacherGrade = CM.teacherDefaults.grade(state().session);
+    const initialGrade = data.grade || (gradeNames.indexOf(teacherGrade) >= 0 ? teacherGrade : gradeNames[0]) || 'ششم';
+    const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), initialGrade);
     const subjectSelect = D.select([], '');
     function fillSubjects(preferred) {
       const names = CM.taxonomyFields.subjectNames(catalog, gradeSelect.value);
@@ -2262,7 +2329,10 @@
       [{ value: 'class', label: 'کلاس' }, { value: 'student', label: 'دانش‌آموز' }],
       'class'
     );
-    const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0] ? classes[0].id : '');
+    const classSelect = D.select(
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      CM.teacherDefaults.resolveClass(classes, state().session) || (classes[0] ? classes[0].id : '')
+    );
     const studentSelect = D.select(
       students.map((row) => ({ value: row.id, label: row.fullName + ' (' + row.code + ')' })),
       students[0] ? students[0].id : ''
@@ -2404,7 +2474,13 @@
   async function renderGrading(body) {
     const exams = await client().get(wsPath('/exams'));
     const candidates = exams.filter((exam) => exam.status !== 'draft' || exam.attemptCount > 0);
-    const select = D.select(candidates.map((exam) => ({ value: exam.id, label: exam.title })), candidates[0] ? candidates[0].id : '');
+    // The teacher's grade comes first, so the report opens on their own exams;
+    // every other exam stays selectable.
+    const teacherGrade = CM.teacherDefaults.grade(state().session);
+    const ordered = teacherGrade
+      ? candidates.slice().sort((a, b) => (b.grade === teacherGrade ? 1 : 0) - (a.grade === teacherGrade ? 1 : 0))
+      : candidates;
+    const select = D.select(ordered.map((exam) => ({ value: exam.id, label: exam.title })), ordered[0] ? ordered[0].id : '');
     const tableHost = h('div');
     const reportHost = h('div');
     const toolbar = h('div', { class: 'inline' });
@@ -2673,6 +2749,8 @@
   async function renderSettings(body) {
     const [workspace, members] = await Promise.all([client().get('/workspaces/' + workspaceId()), client().get(wsPath('/members'))]);
     state().workspace = workspace;
+    // The teacher's own profile stays editable after the first completion.
+    const profileHost = h('div', { class: 'card' });
 
     const settings = workspace.settings || {};
     const grading = Object.assign({}, S.defaultGradingSettings(), settings.grading || {});
@@ -2836,7 +2914,8 @@
     });
 
     ctx().setView(body, [
-      ctx().pageHead('تنظیمات و پشتیبان', 'مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
+      ctx().pageHead('تنظیمات و پشتیبان', 'پروفایل من، مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
+      profileHost,
       h(
         'div',
         { class: 'card' },
@@ -2902,6 +2981,7 @@
         h('div', { class: 'form-grid' }, D.field('فایل پشتیبان', importInput), h('div', { class: 'btn-row' }, importButton))
       )
     ]);
+    CM.teacherProfile.renderCard(profileHost, state().session, () => refresh('settings'));
   }
 
   CM.serverTeacher = { render: render, views: VIEWS };

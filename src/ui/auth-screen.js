@@ -208,17 +208,23 @@
    */
   function pending(options) {
     const o = options || {};
+    const SUPPORT_ID = '@xdars_ir';
+    const SUPPORT_URL = 'https://t.me/xdars_ir';
     return shell({
       brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
       content: [
-        head('حساب شما در انتظار تأیید است', 'حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است.', 'پنل معلم'),
+        head('حساب شما در انتظار تأیید است', 'درخواست شما ثبت شده و منتظر تأیید مدیر است.', 'پنل معلم'),
         h(
           'div',
           { class: 'auth-pending', role: 'status' },
           h('span', { class: 'auth-pending-ico', 'aria-hidden': 'true' }, D.icon('clock', 20)),
           h('p', {
             class: 'auth-pending-msg',
-            text: o.message || 'حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است.'
+            text: 'درخواست ثبت‌نام شما با موفقیت دریافت شد و در انتظار تأیید مدیر است.'
+          }),
+          h('p', {
+            class: 'auth-pending-msg',
+            text: 'در صورت طولانی شدن زمان تأیید، برای پیگیری درخواست خود از طریق تلگرام با پشتیبانی Xdars در ارتباط باشید.'
           }),
           o.email
             ? h(
@@ -228,6 +234,28 @@
                 h('span', { dir: 'ltr', text: o.email })
               )
             : null,
+          h(
+            'div',
+            { class: 'auth-pending-support' },
+            h('span', { class: 'auth-pending-support-label', text: 'پشتیبانی تلگرام' }),
+            h(
+              'a',
+              {
+                class: 'auth-pending-link',
+                href: SUPPORT_URL,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                dir: 'ltr',
+                'aria-label': 'گفت‌وگو با پشتیبانی Xdars در تلگرام'
+              },
+              SUPPORT_ID
+            ),
+            h(
+              'a',
+              { class: 'auth-pending-link auth-pending-link-url', href: SUPPORT_URL, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr' },
+              SUPPORT_URL
+            )
+          ),
           h('p', {
             class: 'auth-pending-hint',
             text: 'پس از تأیید، با همین ایمیل و گذرواژه وارد شوید؛ نیازی به ثبت‌نام دوباره نیست.'

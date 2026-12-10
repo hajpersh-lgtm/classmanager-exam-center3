@@ -12,6 +12,7 @@ import {
   Student,
   StudentCredential,
   StudentEnrollment,
+  TeacherProfile,
   User,
   Workspace,
   WorkspaceMembership
@@ -36,6 +37,7 @@ import { WorkspacesController } from './workspaces.controller';
       ExamAttempt,
       ExamQuestion,
       GradingRecord,
+      TeacherProfile,
       User
     ]),
     AuditModule

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
@@ -38,6 +38,25 @@ class StudentLoginDto {
 class StudentNationalCodeDto {
   @IsString() nationalCode: string;
   @IsString() password: string;
+}
+
+/**
+ * The teacher's own profile. Every value is re-validated by the service: the
+ * national code by its check digit and global uniqueness, the phone by the
+ * Iranian mobile rule, the grade against the platform's grade list.
+ */
+class TeacherProfileDto {
+  @IsString() @Length(2, 80) firstName: string;
+  @IsString() @Length(2, 80) lastName: string;
+  @IsString() nationalCode: string;
+  @IsString() phone: string;
+  @IsOptional() @IsString() @Length(0, 40) grade?: string;
+}
+
+/** The last grade/class the teacher worked with, for the smart preselection. */
+class TeacherPreferencesDto {
+  @IsOptional() @IsString() defaultClassId?: string | null;
+  @IsOptional() @IsString() @Length(0, 40) grade?: string;
 }
 
 class RefreshDto {
@@ -183,6 +202,29 @@ export class AuthController {
     const csrfToken = randomToken(24);
     res.cookie('cmec_csrf', csrfToken, { httpOnly: false, path: '/', ...this.sessionCookiePolicy() });
     return { ...(await this.auth.me(principal)), csrfToken };
+  }
+
+  /**
+   * Completes (or edits) the signed-in teacher's own profile. The account is
+   * always the session's own user; no id is accepted from the client.
+   */
+  @UseGuards(SessionGuard)
+  @Patch('me/profile')
+  async updateTeacherProfile(@CurrentPrincipal() principal: Principal, @Body() dto: TeacherProfileDto, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.saveTeacherProfile(principal.userId, dto, meta(req));
+  }
+
+  /** Remembers the last chosen class/grade for the automatic preselection. */
+  @UseGuards(SessionGuard)
+  @Patch('me/preferences')
+  async updateTeacherPreferences(
+    @CurrentPrincipal() principal: Principal,
+    @Body() dto: TeacherPreferencesDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.saveTeacherPreferences(principal.userId, dto, meta(req));
   }
 
   /**

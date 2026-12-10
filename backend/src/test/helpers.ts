@@ -200,6 +200,63 @@ export async function resetAuthLimits(ctx: TestContext) {
 export async function activateTeacherFixture(ctx: TestContext, userId: string, workspaceId: string) {
   await ctx.dataSource.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [userId]);
   await ctx.dataSource.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
+  // A teacher cannot reach the workspace APIs until their own profile is
+  // complete. Tests about other features get a finished profile; the
+  // completion workflow itself is asserted separately.
+  await ensureTeacherProfile(ctx, userId);
+}
+
+/** A valid Iranian national code for a fixture teacher, unique per seed. */
+export function fixtureNationalCode(seed: number): string {
+  const digits = ('1' + String(seed).padStart(8, '0')).slice(-9);
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) sum += Number(digits[i]) * (10 - i);
+  const remainder = sum % 11;
+  return digits + String(remainder < 2 ? remainder : 11 - remainder);
+}
+
+let fixtureProfileSeed = 0;
+
+/**
+ * Inserts (or refreshes) a complete teacher profile row for a fixture account.
+ * Uses the same encrypted/HMAC storage the API writes, so nothing in the test
+ * setup bypasses the real identity rules.
+ */
+export async function ensureTeacherProfile(
+  ctx: TestContext,
+  userId: string,
+  overrides: { firstName?: string; lastName?: string; phone?: string; grade?: string } = {}
+) {
+  // Imported lazily: the national-code keys are read at call time.
+  const { encryptNationalCode, lastFour, nationalCodeHmac } = await import('../modules/auth/national-code');
+  fixtureProfileSeed += 1;
+  const code = fixtureNationalCode(100000 + fixtureProfileSeed);
+  const phone = overrides.phone || '0912' + String(1000000 + fixtureProfileSeed).slice(-7);
+  await ctx.dataSource.query(
+    `INSERT INTO teacher_profiles
+       (user_id, first_name, last_name, national_code_hmac, national_code_enc, national_code_last4, phone, grade, completed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+     ON CONFLICT (user_id) DO UPDATE SET
+       first_name = EXCLUDED.first_name,
+       last_name = EXCLUDED.last_name,
+       national_code_hmac = EXCLUDED.national_code_hmac,
+       national_code_enc = EXCLUDED.national_code_enc,
+       national_code_last4 = EXCLUDED.national_code_last4,
+       phone = EXCLUDED.phone,
+       grade = EXCLUDED.grade,
+       completed_at = now(),
+       updated_at = now()`,
+    [
+      userId,
+      overrides.firstName || 'معلم',
+      overrides.lastName || 'آزمایشی',
+      nationalCodeHmac(code),
+      encryptNationalCode(code),
+      lastFour(code),
+      phone,
+      overrides.grade == null ? 'ششم' : overrides.grade
+    ]
+  );
 }
 
 export function uniqueEmail(prefix = 'teacher') {

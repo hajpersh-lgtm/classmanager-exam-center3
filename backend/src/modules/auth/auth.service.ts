@@ -2,7 +2,16 @@ import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Not, Repository } from 'typeorm';
-import { RefreshSession, Student, StudentCredential, User, Workspace, WorkspaceMembership } from '../../database/entities';
+import {
+  ClassRoom,
+  RefreshSession,
+  Student,
+  StudentCredential,
+  TeacherProfile,
+  User,
+  Workspace,
+  WorkspaceMembership
+} from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
@@ -10,13 +19,20 @@ import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } fr
 import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
 import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
-import { assertNationalCode } from './national-code';
+import { assertNationalCode, encryptNationalCode, lastFour, nationalCodeHmac } from './national-code';
 import {
   assignNationalCode,
   findStudentByNationalCode,
   listEnrollments,
   publicStudentShape
 } from './student-identity';
+import {
+  assertPhone,
+  assertTeacherGrade,
+  maskedNationalCode,
+  publicTeacherProfile,
+  teacherProfileComplete
+} from './teacher-profile';
 
 interface Meta {
   ip?: string;
@@ -40,8 +56,137 @@ export class AuthService {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
+    @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
+    @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     private readonly audit: AuditService
   ) {}
+
+  // -------------------------------------------------------- teacher profile
+
+  /** The teacher's own profile row, or null when it was never completed. */
+  async profileFor(userId: string): Promise<TeacherProfile | null> {
+    return this.teacherProfiles.findOne({ where: { userId } });
+  }
+
+  async teacherProfile(userId: string) {
+    return publicTeacherProfile(await this.profileFor(userId));
+  }
+
+  /**
+   * Saves the authenticated teacher's own profile. Identity fields are bound to
+   * the signed-in account (never a client-supplied id) and re-validated here:
+   * the browser check is a convenience, not the control.
+   *
+   * The national code is a global identity: it must be valid, must not belong
+   * to another teacher, and must not already be a student's identity.
+   */
+  async saveTeacherProfile(
+    userId: string,
+    input: { firstName: string; lastName: string; nationalCode: string; phone: string; grade?: string },
+    meta: Meta
+  ) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw errors.unauthorized();
+
+    const firstName = String(input.firstName == null ? '' : input.firstName).trim();
+    const lastName = String(input.lastName == null ? '' : input.lastName).trim();
+    if (firstName.length < 2 || firstName.length > 80) throw errors.validation('نام باید بین ۲ تا ۸۰ نویسه باشد.');
+    if (lastName.length < 2 || lastName.length > 80) throw errors.validation('نام خانوادگی باید بین ۲ تا ۸۰ نویسه باشد.');
+    const nationalCode = assertNationalCode(input.nationalCode);
+    const phone = assertPhone(input.phone);
+    const grade = assertTeacherGrade(input.grade);
+
+    const hmac = nationalCodeHmac(nationalCode);
+    const existing = await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
+    if (existing && existing.userId !== userId) {
+      throw errors.conflict('این کد ملی برای حساب دیگری ثبت شده است.');
+    }
+    // One national code is one identity: a code already used by a student
+    // account cannot also become a teacher profile.
+    const studentClash = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
+    if (studentClash) throw errors.conflict('این کد ملی برای حساب دانش‌آموزی ثبت شده است.');
+
+    const previous = await this.profileFor(userId);
+    const merged = Object.assign(new TeacherProfile(), previous || {}, {
+      userId,
+      firstName,
+      lastName,
+      nationalCodeHmac: hmac,
+      phone
+    });
+    const complete = teacherProfileComplete(merged);
+
+    const saved = await this.teacherProfiles.save({
+      userId,
+      firstName,
+      lastName,
+      nationalCodeHmac: hmac,
+      nationalCodeEnc: encryptNationalCode(nationalCode),
+      nationalCodeLast4: lastFour(nationalCode),
+      phone,
+      grade,
+      defaultClassId: previous ? previous.defaultClassId : null,
+      completedAt: complete ? (previous && previous.completedAt) || new Date() : null,
+      updatedAt: new Date()
+    });
+
+    // The account's display name follows the real profile, so every existing
+    // screen (topbar, workspace, exports) shows the same name.
+    const fullName = (firstName + ' ' + lastName).trim();
+    if (user.name !== fullName) await this.users.update({ id: userId }, { name: fullName, updatedAt: new Date() });
+
+    const wasComplete = !!(previous && teacherProfileComplete(previous));
+    await this.audit.record({
+      actorUserId: userId,
+      action: complete && !wasComplete ? 'teacher.profile.completed' : 'teacher.profile.updated',
+      entity: 'user',
+      entityId: userId,
+      // The raw national code never reaches the audit log; only its mask.
+      metadata: {
+        nationalCodeChanged: !previous || previous.nationalCodeHmac !== hmac,
+        nationalCodeMasked: maskedNationalCode(nationalCode),
+        grade
+      },
+      ip: meta.ip
+    });
+
+    return {
+      user: publicUser(await this.users.findOneOrFail({ where: { id: userId } })),
+      profile: publicTeacherProfile(saved)
+    };
+  }
+
+  /**
+   * Remembers the grade/class the teacher last worked with, so the next visit
+   * preselects it. The class must belong to a workspace this teacher manages.
+   */
+  async saveTeacherPreferences(
+    userId: string,
+    input: { defaultClassId?: string | null; grade?: string },
+    meta: Meta
+  ) {
+    const previous = await this.profileFor(userId);
+    if (!previous) throw errors.profileIncomplete();
+
+    const patch: Partial<TeacherProfile> = { updatedAt: new Date() };
+    if (input.grade !== undefined) patch.grade = assertTeacherGrade(input.grade);
+    if (input.defaultClassId !== undefined) {
+      const classId = input.defaultClassId == null || input.defaultClassId === '' ? null : String(input.defaultClassId);
+      if (classId) {
+        const classroom = await this.classes.findOne({ where: { id: classId } });
+        if (!classroom) throw errors.validation('کلاس انتخاب‌شده پیدا نشد.');
+        const workspace = await this.workspaces.findOne({ where: { id: classroom.workspaceId } });
+        const owner = !!workspace && workspace.ownerUserId === userId;
+        const member = owner
+          ? null
+          : await this.memberships.findOne({ where: { workspaceId: classroom.workspaceId, userId, status: 'active' } });
+        if (!owner && !member) throw errors.forbidden('به این کلاس دسترسی ندارید.');
+      }
+      patch.defaultClassId = classId;
+    }
+    await this.teacherProfiles.update({ userId }, patch);
+    return { profile: publicTeacherProfile(await this.profileFor(userId)) };
+  }
 
   // ---------------------------------------------------------------- teachers
 
@@ -399,13 +544,18 @@ export class AuthService {
       if (!user) throw errors.unauthorized();
       const memberships = await this.memberships.find({ where: { userId: user.id, status: 'active' } });
       const role = roleForUser(user);
+      const profile = await this.profileFor(user.id);
       return {
         kind: 'user',
         role,
         user: publicUser(user),
         memberships,
         permissions: permissionsForRole(role),
-        mustChangePassword: user.mustChangePassword === true
+        mustChangePassword: user.mustChangePassword === true,
+        // The client gates the teacher panel on `profile.complete`; the API
+        // enforces the same rule for every workspace route.
+        profile: publicTeacherProfile(profile),
+        profileComplete: teacherProfileComplete(profile)
       };
     }
     const student = await this.students.findOne({ where: { id: principal.studentId! } });
