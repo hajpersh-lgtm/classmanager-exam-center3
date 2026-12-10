@@ -7,6 +7,7 @@ import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
+import { examContentHash } from '../../common/content-hash';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
@@ -61,6 +62,7 @@ export class ExamsController {
       await this.writeQuestions(tx, saved.id, list);
       return saved;
     });
+    await this.refreshContentHash(exam.id);
     await this.audit.record({ workspaceId, actorUserId: userId, action: 'exam.created', entity: 'exam', entityId: exam.id });
     return this.view(exam);
   }
@@ -139,6 +141,7 @@ export class ExamsController {
       );
       if (list) await this.writeQuestions(tx, id, list);
     });
+    await this.refreshContentHash(id);
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.updated', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }));
   }
@@ -276,6 +279,22 @@ export class ExamsController {
       // null means «use the workspace auto-grading rules» at publish time.
       grading: settings.grading && typeof settings.grading === 'object' ? settings.grading : null
     };
+  }
+
+  /**
+   * Recomputes the exam's normalized content hash from its title and the
+   * questions it currently holds, so duplicate detection has real data.
+   */
+  private async refreshContentHash(examId: string): Promise<void> {
+    const exam = await this.exams.findOne({ where: { id: examId } });
+    if (!exam) return;
+    const links = await this.links.find({ where: { examId } });
+    const rows = links.length ? await this.questions.findByIds(links.map((link) => link.questionId)) : [];
+    const payloads = links
+      .map((link) => rows.find((row) => row.id === link.questionId))
+      .filter(Boolean)
+      .map((question) => Object.assign({ type: (question as Question).type }, (question as Question).payload || {}));
+    await this.exams.update({ id: exam.id }, { contentHash: examContentHash(exam, payloads) });
   }
 
   private async view(exam: Exam, withQuestions = false) {

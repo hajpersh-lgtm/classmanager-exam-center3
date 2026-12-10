@@ -4,6 +4,7 @@ import { DataSource, In, Repository } from 'typeorm';
 import { ClassRoom, Game, GameAssignment, GameAttempt, GamePackage, Student, WorkspaceGame } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
+import { gameContentHash } from '../../common/content-hash';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
@@ -186,6 +187,7 @@ export class GamesService {
       status: 'draft',
       content: game.content,
       settings: game.settings,
+      contentHash: gameContentHash({ gameType: game.type, title: game.title, content: game.content }),
       version: 1,
       publishedVersion: null,
       publishedAt: null,
@@ -295,6 +297,7 @@ export class GamesService {
         coverImage: game.coverImage,
         content: game.content,
         settings: game.settings,
+        contentHash: gameContentHash({ gameType: game.type, title: game.title, content: game.content }),
         version: contentChanged ? row.version + 1 : row.version,
         updatedAt: new Date()
       }

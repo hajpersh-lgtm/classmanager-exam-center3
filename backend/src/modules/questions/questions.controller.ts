@@ -1,10 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Question, QuestionReport, User, Workspace } from '../../database/entities';
+import { ContentDuplicate, Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { questionContentHash } from '../../common/content-hash';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
@@ -27,6 +28,7 @@ export class QuestionsController {
     private readonly taxonomy: TaxonomyService,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
+    @InjectRepository(ContentDuplicate) private readonly duplicates: Repository<ContentDuplicate>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly admin: PlatformAdminService
@@ -60,19 +62,23 @@ export class QuestionsController {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
     const { draft: payload, warnings, searchText } = await this.validate(body, actor);
+    const contentHash = questionContentHash(payload);
     const row = await this.questions.save({
       workspaceId,
       type: payload.type,
       payload,
       searchText,
+      contentHash,
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
       bankVersion: 1,
       createdBy: actor
     });
+    const duplicate = await this.findDuplicate(workspaceId, contentHash, row.id);
+    if (duplicate) await this.recordDuplicate(contentHash, duplicate, row, workspaceId);
     await this.audit.record({ workspaceId, actorUserId: actor, action: 'question.created', entity: 'question', entityId: row.id });
-    return { ...this.view(row), warnings };
+    return { ...this.view(row), warnings, duplicateOf: this.duplicateView(duplicate) };
   }
 
   @Patch('questions/:id')
@@ -86,11 +92,13 @@ export class QuestionsController {
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
     const rejected = row.publishStatus === 'rejected';
+    const contentHash = questionContentHash(payload);
     await this.questions.update(
       { id },
       {
         payload,
         searchText,
+        contentHash,
         type: payload.type,
         visibility: rejected ? 'private' : row.visibility,
         publishStatus: rejected ? 'private' : row.publishStatus,
@@ -99,6 +107,8 @@ export class QuestionsController {
         updatedAt: new Date()
       }
     );
+    const duplicate = await this.findDuplicate(row.workspaceId, contentHash, id);
+    if (duplicate) await this.recordDuplicate(contentHash, duplicate, { id }, row.workspaceId);
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: actor,
@@ -106,7 +116,7 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
-    return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
+    return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings, duplicateOf: this.duplicateView(duplicate) };
   }
 
   /** Copies a bank question with every option, media and answer key intact. */
@@ -125,6 +135,7 @@ export class QuestionsController {
       type: row.type,
       payload,
       searchText: shared.taxonomy.searchText(payload),
+      contentHash: questionContentHash(payload),
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
@@ -195,6 +206,7 @@ export class QuestionsController {
         type: payload.type,
         payload,
         searchText,
+        contentHash: questionContentHash(payload),
         status: 'active',
         visibility: 'private',
         publishStatus: 'private',
@@ -230,8 +242,9 @@ export class QuestionsController {
       const total = await qb.getCount();
       this.applySharedSort(qb, query);
       const rows = await qb.skip((page - 1) * pageSize).take(pageSize).getMany();
+      const designers = await this.designerNames(rows);
       return {
-        items: rows.map((row) => this.sharedView(row, imported.has(row.id), false)),
+        items: rows.map((row) => this.sharedView(row, imported.has(row.id), false, designers)),
         total,
         page,
         pageSize,
@@ -241,7 +254,8 @@ export class QuestionsController {
     const limit = Math.min(Math.max(Number(query?.limit) || 60, 1), 100);
     this.applySharedSort(qb, query);
     const rows = await qb.take(limit).getMany();
-    return rows.map((row) => this.sharedView(row, imported.has(row.id), false));
+    const designers = await this.designerNames(rows);
+    return rows.map((row) => this.sharedView(row, imported.has(row.id), false, designers));
   }
 
   @Get('questions/shared/:id')
@@ -252,7 +266,7 @@ export class QuestionsController {
       throw errors.notFound('سؤال اشتراکی پیدا نشد.');
     }
     const imported = await this.importedSourceIds(query?.workspaceId, userId(principal));
-    return this.sharedView(row, imported.has(row.id), true);
+    return this.sharedView(row, imported.has(row.id), true, await this.designerNames([row]));
   }
 
   /** Copies a published shared question into a workspace's personal bank. */
@@ -274,6 +288,7 @@ export class QuestionsController {
       type: source.type,
       payload,
       searchText: shared.taxonomy.searchText(payload),
+      contentHash: questionContentHash(payload),
       status: 'active',
       visibility: 'private',
       publishStatus: 'private',
@@ -791,14 +806,17 @@ export class QuestionsController {
   }
 
   /**
-   * A shared question as another workspace may see it: the academic content and
-   * the answer key, but never the owning workspace id, the author id or any
-   * moderation note.
+   * A shared question as another workspace may see it: the academic content,
+   * the answer key, and the designer's public identity (name and id) so a
+   * colleague can open their profile. The owning workspace id and every
+   * moderation note stay private.
    */
-  private sharedView(row: Question, imported: boolean, includeAssets = false) {
+  private sharedView(row: Question, imported: boolean, includeAssets = false, designers?: Map<string, string>) {
     const payload = (row.payload || {}) as any;
     return {
       id: row.id,
+      designerId: row.createdBy || null,
+      designerName: (designers && designers.get(row.createdBy)) || '',
       type: row.type,
       text: payload.text || '',
       subject: payload.subject || '',
@@ -826,5 +844,58 @@ export class QuestionsController {
       reportCount: row.reportCount || 0,
       imported
     };
+  }
+
+  /** Display names for the designers of a page of shared questions. */
+  private async designerNames(rows: Question[]): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(rows.map((row) => row.createdBy).filter(Boolean)));
+    if (!ids.length) return new Map();
+    const users = await this.users.find({ where: { id: In(ids) } });
+    return new Map(users.map((user) => [user.id, user.name || '']));
+  }
+
+  /**
+   * An active question with identical canonical content in the same workspace.
+   * The same question filed under another chapter is still the same question,
+   * which is exactly why the hash ignores classification.
+   */
+  private async findDuplicate(workspaceId: string, contentHash: string, excludeId: string): Promise<Question | null> {
+    if (!contentHash) return null;
+    const qb = this.questions
+      .createQueryBuilder('q')
+      .where('q.workspace_id = :workspaceId', { workspaceId })
+      .andWhere("q.status = 'active'")
+      .andWhere('q.content_hash = :contentHash', { contentHash })
+      .andWhere('q.id != :excludeId', { excludeId });
+    return (await qb.getOne()) || null;
+  }
+
+  /** The permanent record of a duplicate decision, so it can be reviewed later. */
+  private async recordDuplicate(
+    contentHash: string,
+    canonical: Question,
+    duplicate: { id: string },
+    workspaceId: string
+  ): Promise<void> {
+    try {
+      await this.duplicates.save({
+        kind: 'question',
+        contentHash,
+        canonicalId: canonical.id,
+        duplicateId: duplicate.id,
+        workspaceId,
+        status: 'reported',
+        reason: 'exact',
+        metadata: {}
+      });
+    } catch {
+      // Detection is advisory: a logging failure never blocks saving the question.
+    }
+  }
+
+  private duplicateView(row: Question | null) {
+    if (!row) return null;
+    const payload = (row.payload || {}) as any;
+    return { id: row.id, text: payload.text || '' };
   }
 }

@@ -377,6 +377,10 @@
         const wantPublish = publish.checked;
         if (wantPublish && saved.publishStatus !== 'published') await client().post('/questions/' + saved.id + '/publish');
         if (!wantPublish && saved.publishStatus === 'published') await client().post('/questions/' + saved.id + '/unpublish');
+        if (saved && saved.duplicateOf) {
+          // An exact repeat is saved as asked, but the teacher is told it exists.
+          D.toast('سؤال مشابهی از قبل در بانک شما هست: «' + snippet(saved.duplicateOf.text, 40) + '»', 'info');
+        }
         D.toast(question ? 'سؤال به‌روزرسانی شد.' : 'سؤال در بانک ذخیره شد.', 'success');
         m.close();
         if (onSaved) onSaved();
@@ -445,6 +449,23 @@
 
   // ------------------------------------------------------------ shared detail
 
+  /**
+   * The designer's public profile, opened from a shared question. The API
+   * decides what a colleague may see; this only links to it.
+   */
+  function designerChip(row) {
+    if (!row || !row.designerId) return null;
+    return D.button(row.designerName ? 'طراح: ' + row.designerName : 'پروفایل طراح', {
+      variant: 'ghost',
+      small: true,
+      icon: 'users',
+      onclick: () => {
+        if (!CM.colleagueProfile) return;
+        CM.colleagueProfile.open(row.designerId);
+      }
+    });
+  }
+
   /** Idempotent: the server returns the existing personal copy when there is one. */
   async function ensureImported(row) {
     const copy = await client().post(wsPath('/questions/from-shared/' + row.id));
@@ -486,6 +507,7 @@
     D.append(m.body, [
       h('p', { class: 'question-text', text: row.text }),
       metaChips(row),
+      designerChip(row) ? h('div', { class: 'bank-meta' }, designerChip(row)) : null,
       optionsView(row),
       h('div', { class: 'notice notice-info bank-answer' }, h('span', { text: 'کلید پاسخ: ' + answerKeyText(row) })),
       row.explanation ? h('p', { class: 'muted bank-explanation', text: 'توضیح: ' + row.explanation }) : null,
@@ -1108,7 +1130,18 @@
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(typeLabel(row.type), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
+            h(
+              'div',
+              { class: 'bank-card-title' },
+              h('strong', { text: snippet(row.text, 150) }),
+              h(
+                'div',
+                { class: 'bank-meta' },
+                D.badge(typeLabel(row.type), 'violet'),
+                row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'),
+                designerChip(row)
+              )
+            ),
             pointsBadge(row)
           ),
           metaChips(row),
