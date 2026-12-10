@@ -332,9 +332,14 @@
 
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // A new question starts on the teacher's last saved grade/subject, or the
+    // grade of their profile; editing keeps the question's own classification.
+    const seeds = question
+      ? { grade: data.grade || '', subject: data.subject || '' }
+      : CM.teacherDefaults.taxonomyDefaults();
     const taxonomy = CM.taxonomyFields.create({
       catalog: catalog,
-      values: { grade: data.grade || '', subject: data.subject || '', chapter: data.chapter || '', topic: data.topic || '' },
+      values: { grade: seeds.grade, subject: seeds.subject, chapter: data.chapter || '', topic: data.topic || '' },
       client: client(),
       requireGradeSubject: true
     });
@@ -407,6 +412,8 @@
         const wantPublish = publish.checked;
         if (wantPublish && saved.publishStatus !== 'published') await client().post('/questions/' + saved.id + '/publish');
         if (!wantPublish && saved.publishStatus === 'published') await client().post('/questions/' + saved.id + '/unpublish');
+        // The next question form starts on this grade/subject.
+        CM.teacherDefaults.rememberTaxonomy(body.grade, body.subject);
         D.toast(question ? 'سؤال به‌روزرسانی شد.' : 'سؤال در بانک ذخیره شد.', 'success');
         m.close();
         if (onSaved) onSaved();

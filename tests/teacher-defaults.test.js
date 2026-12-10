@@ -69,3 +69,17 @@ test('a stale or inaccessible class id is never used', () => {
   defaults.remember('deleted-class');
   assert.equal(defaults.resolveClass(classes(), me), '');
 });
+
+test('a new question starts on the profile grade, then on the last saved pair', () => {
+  defaults.rememberTaxonomy('', '');
+  assert.deepEqual(defaults.taxonomyDefaults({ profile: { grade: 'دهم' } }), { grade: 'دهم', subject: '' });
+  defaults.rememberTaxonomy('یازدهم', 'ریاضی');
+  assert.deepEqual(
+    defaults.taxonomyDefaults({ profile: { grade: 'دهم' } }),
+    { grade: 'یازدهم', subject: 'ریاضی' },
+    'the last saved pair wins over the profile grade'
+  );
+  assert.deepEqual(defaults.taxonomyDefaults(null), { grade: 'یازدهم', subject: 'ریاضی' }, 'memory works without a session');
+  defaults.rememberTaxonomy('', '');
+  assert.deepEqual(defaults.taxonomyDefaults({}), { grade: '', subject: '' }, 'nothing is invented when the profile is empty');
+});
