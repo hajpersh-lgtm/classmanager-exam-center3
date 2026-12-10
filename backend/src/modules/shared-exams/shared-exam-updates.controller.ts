@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { Exam, SharedExam, SharedExamImport, SharedExamUpdate, SharedExamVersion } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -110,9 +110,7 @@ export class SharedExamUpdatesController {
     await this.access.requireManager(user, workspaceId);
 
     const outcome = await this.dataSource.transaction(async (tx) => {
-      await tx.query('SELECT id FROM shared_exam_updates WHERE id = $1 FOR UPDATE', [id]);
-      const row = await tx.getRepository(SharedExamUpdate).findOne({ where: { id } });
-      if (!row || row.workspaceId !== workspaceId) throw errors.notFound('این به‌روزرسانی پیدا نشد.');
+      const row = await this.lockedNotice(tx, workspaceId, id);
       if (row.status === 'accepted' && row.successorExamId) {
         return { examId: row.successorExamId, alreadyAccepted: true, version: row.toVersion };
       }
@@ -125,11 +123,7 @@ export class SharedExamUpdatesController {
         .getRepository(SharedExamImport)
         .findOne({ where: { workspaceId, sharedExamId: row.sharedExamId, versionId: row.versionId } });
       if (existing) {
-        await tx.update(
-          SharedExamUpdate,
-          { id },
-          { status: 'accepted', decidedAt: new Date(), decidedBy: user, successorExamId: existing.examId }
-        );
+        await this.decide(tx, id, { status: 'accepted', decidedAt: new Date(), decidedBy: user, successorExamId: existing.examId });
         return { examId: existing.examId, alreadyAccepted: true, version: row.toVersion };
       }
 
@@ -147,11 +141,7 @@ export class SharedExamUpdatesController {
         versionNumber: version.version,
         previousExamId: row.examId
       });
-      await tx.update(
-        SharedExamUpdate,
-        { id },
-        { status: 'accepted', decidedAt: new Date(), decidedBy: user, successorExamId: created.id }
-      );
+      await this.decide(tx, id, { status: 'accepted', decidedAt: new Date(), decidedBy: user, successorExamId: created.id });
       return { examId: created.id, alreadyAccepted: false, version: version.version };
     });
 
@@ -185,20 +175,50 @@ export class SharedExamUpdatesController {
   ) {
     const user = actor(principal);
     await this.access.requireManager(user, workspaceId);
-    const row = await this.notice(workspaceId, id);
-    if (row.status === 'accepted') throw errors.conflict('این به‌روزرسانی پذیرفته شده است.');
-    if (row.status === 'pending') {
-      await this.updates.update({ id }, { status: 'declined', decidedAt: new Date(), decidedBy: user });
+
+    // Same lock, same transaction as an acceptance: a rejection that arrives
+    // while an acceptance is running waits for it and then reads "accepted",
+    // so the two decisions can never end up overwriting each other.
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      const row = await this.lockedNotice(tx, workspaceId, id);
+      if (row.status === 'accepted') throw errors.conflict('این به‌روزرسانی پذیرفته شده است.');
+      if (row.status !== 'pending') return { transitioned: false, row };
+      await this.decide(tx, id, { status: 'declined', decidedAt: new Date(), decidedBy: user });
+      return { transitioned: true, row };
+    });
+
+    if (outcome.transitioned) {
       await this.audit.record({
         workspaceId,
         actorUserId: user,
         action: 'exam.shared_update_declined',
         entity: 'shared_exam_update',
         entityId: id,
-        metadata: { sharedExamId: row.sharedExamId, version: row.toVersion }
+        metadata: { sharedExamId: outcome.row.sharedExamId, version: outcome.row.toVersion }
       });
     }
     return { ok: true, status: 'declined' };
+  }
+
+  /**
+   * The notice, locked for the rest of the transaction. Every decision takes
+   * this lock before reading the status, which is what makes the final status
+   * of a notice definitive under concurrent requests.
+   */
+  private async lockedNotice(tx: EntityManager, workspaceId: string, id: string): Promise<SharedExamUpdate> {
+    await tx.query('SELECT id FROM shared_exam_updates WHERE id = $1 FOR UPDATE', [id]);
+    const row = await tx.getRepository(SharedExamUpdate).findOne({ where: { id } });
+    if (!row || row.workspaceId !== workspaceId) throw errors.notFound('این به‌روزرسانی پیدا نشد.');
+    return row;
+  }
+
+  /**
+   * Writes the decision only while the notice is still pending, so a decision
+   * is written once and never replaces one that already exists.
+   */
+  private async decide(tx: EntityManager, id: string, values: Partial<SharedExamUpdate>) {
+    const result = await tx.getRepository(SharedExamUpdate).update({ id, status: 'pending' }, values);
+    if (!result.affected) throw errors.conflict('این به‌روزرسانی قبلاً بررسی شده است.');
   }
 
   /** One notice of this workspace, or nothing. Never another workspace's. */

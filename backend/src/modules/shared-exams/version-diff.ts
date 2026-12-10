@@ -167,6 +167,49 @@ function questionChanges(previous: any, next: any): DiffChange[] {
 }
 
 /**
+ * Which questions really changed place.
+ *
+ * Absolute positions alone cannot answer that: inserting a question at the top
+ * pushes every later question down one index without reordering anything. So
+ * only the questions both versions share are compared, and a question counts as
+ * moved when the set of shared questions in front of it changed — exactly the
+ * difference between "the list shifted" and "this question was dragged".
+ */
+function reorderedIds(commonBefore: string[], commonAfter: string[]): Set<string> {
+  const moved = new Set<string>();
+  if (commonBefore.length < 2) return moved;
+  if (commonBefore.every((id, index) => id === commonAfter[index])) return moved;
+
+  const predecessors = new Map<string, Set<string>>();
+  const seenBefore = new Set<string>();
+  commonBefore.forEach((id) => {
+    predecessors.set(id, new Set(seenBefore));
+    seenBefore.add(id);
+  });
+  const seenAfter = new Set<string>();
+  commonAfter.forEach((id) => {
+    const before = predecessors.get(id) || new Set<string>();
+    const sameSet = before.size === seenAfter.size && Array.from(before).every((other) => seenAfter.has(other));
+    if (!sameSet) moved.add(id);
+    seenAfter.add(id);
+  });
+  return moved;
+}
+
+/** The shared question ids, in each version's order, without duplicates. */
+function commonOrder(list: any[], known: Map<string, unknown>): string[] {
+  const order: string[] = [];
+  const seen = new Set<string>();
+  list.forEach((row) => {
+    const id = String(row.id);
+    if (seen.has(id) || !known.has(id)) return;
+    seen.add(id);
+    order.push(id);
+  });
+  return order;
+}
+
+/**
  * Compares two published versions. Question identity is the snapshot question
  * id — the same row keeps its id across versions — so an edited question is
  * reported as modified, not as one removal plus one addition.
@@ -213,6 +256,8 @@ export function diffVersions(previous: VersionContent, next: VersionContent): Ve
   const modified: DiffModifiedQuestion[] = [];
   const reordered: DiffReorderedQuestion[] = [];
 
+  const moved = reorderedIds(commonOrder(previousQuestions, nextById), commonOrder(nextQuestions, previousById));
+
   nextQuestions.forEach((row, index) => {
     const id = String(row.id);
     const before0 = previousById.get(id);
@@ -222,7 +267,7 @@ export function diffVersions(previous: VersionContent, next: VersionContent): Ve
     }
     const changes = questionChanges(before0.row, row);
     if (changes.length) modified.push({ id, text: text(row.text, 160), index, changes });
-    if (before0.index !== index) {
+    if (moved.has(id)) {
       reordered.push({ id, text: text(row.text, 160), from: before0.index, to: index });
     }
   });

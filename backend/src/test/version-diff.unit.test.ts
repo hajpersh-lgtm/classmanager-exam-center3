@@ -60,6 +60,83 @@ test('a changed order is reported without calling the questions edited', () => {
   assert.deepEqual({ from: moved.from, to: moved.to }, { from: 0, to: 1 });
 });
 
+test('inserting a question at the start does not report the later questions as reordered', () => {
+  const before = { snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه')]), meta: {} };
+  const after = {
+    snapshot: snapshot('آزمون', [question('q0', 'صفر'), question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه')]),
+    meta: {}
+  };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.added, 1);
+  assert.equal(diff.counts.reordered, 0, 'a positional shift is not a reordering');
+  assert.deepEqual(diff.questions.reordered, []);
+});
+
+test('inserting a question in the middle does not report the later questions as reordered', () => {
+  const before = { snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه')]), meta: {} };
+  const after = {
+    snapshot: snapshot('آزمون', [question('q1', 'یک'), question('qX', 'تازه'), question('q2', 'دو'), question('q3', 'سه')]),
+    meta: {}
+  };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.added, 1);
+  assert.equal(diff.counts.removed, 0);
+  assert.equal(diff.counts.reordered, 0);
+});
+
+test('removing a question in the middle does not report the later questions as reordered', () => {
+  const before = {
+    snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه'), question('q4', 'چهار')]),
+    meta: {}
+  };
+  const after = { snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q3', 'سه'), question('q4', 'چهار')]), meta: {} };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.removed, 1);
+  assert.equal(diff.questions.removed[0].id, 'q2');
+  assert.equal(diff.counts.reordered, 0, 'the survivors kept their order');
+});
+
+test('a real swap next to an insertion reports only the questions that moved', () => {
+  const before = {
+    snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه'), question('q4', 'چهار')]),
+    meta: {}
+  };
+  const after = {
+    snapshot: snapshot('آزمون', [
+      question('q0', 'صفر'),
+      question('q2', 'دو'),
+      question('q1', 'یک'),
+      question('q3', 'سه'),
+      question('q4', 'چهار')
+    ]),
+    meta: {}
+  };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.added, 1);
+  assert.equal(diff.counts.reordered, 2);
+  assert.deepEqual(diff.questions.reordered.map((row) => row.id).sort(), ['q1', 'q2']);
+  const q1 = diff.questions.reordered.find((row) => row.id === 'q1');
+  assert.deepEqual({ from: q1.from, to: q1.to }, { from: 0, to: 2 }, 'the reported positions are the real ones');
+});
+
+test('a rotation of every question is still reported as a reordering', () => {
+  const before = { snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو'), question('q3', 'سه')]), meta: {} };
+  const after = { snapshot: snapshot('آزمون', [question('q2', 'دو'), question('q3', 'سه'), question('q1', 'یک')]), meta: {} };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.added, 0);
+  assert.equal(diff.counts.removed, 0);
+  assert.equal(diff.counts.reordered, 3);
+});
+
+test('a moved and edited question is reported both as reordered and as modified', () => {
+  const before = { snapshot: snapshot('آزمون', [question('q1', 'یک'), question('q2', 'دو')]), meta: {} };
+  const after = { snapshot: snapshot('آزمون', [question('q2', 'دو'), question('q1', 'یک ویرایش‌شده')]), meta: {} };
+  const diff = diffVersions(before, after);
+  assert.equal(diff.counts.modified, 1);
+  assert.equal(diff.counts.reordered, 2);
+  assert.equal(diff.questions.modified[0].id, 'q1');
+});
+
 test('title, duration and bank metadata changes are reported as metadata', () => {
   const before = { snapshot: snapshot('آزمون اول', [question('q1', 'یک')], 20), meta: { title: 'آزمون اول', difficulty: 'آسان' } };
   const after = { snapshot: snapshot('آزمون دوم', [question('q1', 'یک')], 35), meta: { title: 'آزمون دوم', difficulty: 'دشوار' } };

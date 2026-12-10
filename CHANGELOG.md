@@ -33,6 +33,16 @@ versioning.
 - A re-publish that omits a metadata field keeps the value the entry already published.
 - The exam payload reports `sourceSharedExamId` and `supersedesExamId`.
 
+### Fixed
+
+- **A positional shift is no longer reported as a reordering.** Adding or removing a question
+  moves every later question one place; the comparison now reports a reordering only when the
+  relative order of the questions both versions share actually changed.
+- **A notice's decision is definitive under concurrent requests.** Accept and decline share the
+  same row lock and transaction and write the status only while it is `pending`, so a rejection
+  can no longer overwrite an acceptance that already built a successor copy, and a repeated
+  rejection records one decision and one audit event.
+
 ### Database
 
 - Additive, reversible migration `1700000001600-SharedExamVersioning`: tables
