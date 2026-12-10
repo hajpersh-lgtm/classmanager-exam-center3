@@ -38,6 +38,7 @@ import {
 } from '../auth/national-code';
 import { shared } from '../../shared/engine';
 import { randomUUID } from 'node:crypto';
+import { decodePhotoPart, ImageFailure, ImageValidationError } from './student-photo';
 
 const GRADING_RULE_KEYS = ['whitespace', 'persian', 'caseInsensitive', 'digits', 'punctuation', 'diacritics'] as const;
 
@@ -103,37 +104,29 @@ function teacherOnly(principal: Principal) {
   return principal.userId;
 }
 
-/** Per-file ceiling for a student photo, applied to both stored files. */
-const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+/** User-facing wording for each validation failure of one photo part. */
+const PHOTO_ERRORS: Record<ImageFailure, string> = {
+  missing: 'ارسال نشده است.',
+  invalid: 'معتبر نیست.',
+  too_large: 'باید کمتر از ۵ مگابایت باشد.',
+  unsupported: 'باید تصویر JPEG، PNG یا WebP باشد.',
+  corrupt: 'خراب است یا کامل بارگذاری نشده؛ فایل سالم دیگری انتخاب کنید.',
+  dimensions: 'ابعاد آن بیش از حد مجاز است (حداکثر ۱۰۰۰۰ پیکسل در هر ضلع و ۴۰ مگاپیکسل).',
+  mime_mismatch: 'نوع اعلام‌شده با محتوای واقعی تصویر هم‌خوان نیست.'
+};
 
 /**
- * The real image type, read from the bytes rather than the client's header, so
- * an HTML or script payload renamed to «photo.jpg» is refused. Only the three
- * formats every browser can render are accepted.
+ * Decodes one base64 photo part and validates it before anything is stored.
+ * The bytes are checked for a real image structure and bounded dimensions, so
+ * a file that merely carries an image header is still refused.
  */
-function photoMime(buffer: Buffer): string {
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
-  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer.toString('latin1', 1, 4) === 'PNG') return 'image/png';
-  if (
-    buffer.length >= 12 &&
-    buffer.toString('latin1', 0, 4) === 'RIFF' &&
-    buffer.toString('latin1', 8, 12) === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  return '';
-}
-
-/** Decodes one base64 photo part and validates it before anything is stored. */
 function decodePhoto(part: unknown, label: string): { mime: string; data: Buffer } {
-  const raw = part && typeof part === 'object' ? String((part as any).data || '') : '';
-  if (!raw) throw errors.validation(label + ' ارسال نشده است.');
-  const data = Buffer.from(raw.replace(/^data:[^,]*,/, ''), 'base64');
-  if (!data.length) throw errors.validation(label + ' معتبر نیست.');
-  if (data.length > PHOTO_MAX_BYTES) throw errors.validation(label + ' باید کمتر از ۵ مگابایت باشد.');
-  const mime = photoMime(data);
-  if (!mime) throw errors.validation(label + ' باید تصویر JPEG، PNG یا WebP باشد.');
-  return { mime, data };
+  try {
+    return decodePhotoPart(part);
+  } catch (error) {
+    if (error instanceof ImageValidationError) throw errors.validation(label + ' ' + PHOTO_ERRORS[error.reason]);
+    throw error;
+  }
 }
 
 @Controller()
@@ -746,24 +739,29 @@ export class WorkspacesController {
     const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId;
     const original = decodePhoto(body?.original, 'تصویر اصلی');
     const standardized = decodePhoto(body?.standardized, 'تصویر استانداردشده');
-    const existing = await this.photos.findOne({ where: { studentId } });
-    const patch = {
-      originalMime: original.mime,
-      originalData: original.data,
-      originalSize: original.data.length,
-      standardizedMime: standardized.mime,
-      standardizedData: standardized.data,
-      standardizedSize: standardized.data.length,
-      updatedBy: userId,
-      updatedAt: new Date()
-    };
-    if (existing) await this.photos.update({ studentId }, patch);
-    else await this.photos.insert(Object.assign({ studentId }, patch));
+    const existed = !!(await this.photos.findOne({ where: { studentId }, select: ['studentId'] }));
+    // Both files land in one row in a single statement, so a replacement is
+    // atomic and two concurrent uploads never leave a half-written or
+    // duplicate photo behind.
+    await this.photos.upsert(
+      {
+        studentId,
+        originalMime: original.mime,
+        originalData: original.data,
+        originalSize: original.data.length,
+        standardizedMime: standardized.mime,
+        standardizedData: standardized.data,
+        standardizedSize: standardized.data.length,
+        updatedBy: userId,
+        updatedAt: new Date()
+      },
+      ['studentId']
+    );
     const saved = await this.photos.findOneOrFail({ where: { studentId }, select: ['studentId', 'updatedAt'] });
     await this.audit.record({
       workspaceId,
       actorUserId: userId,
-      action: existing ? 'student.photo_replaced' : 'student.photo_uploaded',
+      action: existed ? 'student.photo_replaced' : 'student.photo_uploaded',
       entity: 'student',
       entityId: studentId,
       // Counts only: the image bytes never reach the audit log.

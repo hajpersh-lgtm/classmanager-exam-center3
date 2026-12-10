@@ -16,6 +16,7 @@ and its compatibility rules are specified in
 | `enrollments` | yes | The workspace's memberships with status `active`, `pending`, `rejected` or `removed`, their class and local code. |
 | `nationalCodeHmac`, `nationalCodeEnc` | **never** | Environment-keyed; meaningless elsewhere. Only `nationalCodeLast4` travels, so lists still show the masked digits. |
 | `student_credentials` (password hashes) | **never** | A restore never re-creates a password. |
+| `student_photos` (original and standardized image bytes) | **never** | Photos are private and never leave the server in the JSON file. They live in PostgreSQL as `bytea`, so a database-level backup (`pg_dump`/`pg_restore`) includes them. A workspace restore only inserts missing rows and never deletes or overwrites an existing photo. |
 | API keys, encryption keys, environment values | **never** | Not in the file, not in the log. |
 
 A version 1 file still imports: it carries no `enrollments`, so it restores the students but no
@@ -53,6 +54,7 @@ workspace exactly as it was. The audit log records `workspace.imported` with the
 | Student in several workspaces | Each workspace's backup contains that student's row and **only that workspace's** membership. Restoring workspace A never adds or removes a membership in workspace B. |
 | Memberships in `pending`, `rejected` or `removed` | Restored with the same status, so a declined request stays declined. |
 | The same file imported twice | Second import reports `0` new rows (idempotent). |
+| Restoring a workspace whose students already have photos | Every existing photo is left untouched; the import never deletes or replaces `student_photos` rows. |
 | A failure in the middle of an import | Nothing is written; the transaction rolls back. |
 | Restoring into a different workspace on the same installation | Rows are reused by id; an enrollment whose id already exists is inserted with a fresh id so the membership is not lost. |
 | A version 1 backup | Students and content restore; no memberships. |

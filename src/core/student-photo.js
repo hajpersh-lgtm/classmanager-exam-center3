@@ -18,7 +18,19 @@
   /** The standardized profile copy is always a square of this many pixels. */
   const STANDARD_SIZE = 512;
 
+  /** Dimension guards, mirrored by the server's header parser. */
+  const MAX_DIMENSION = 10000;
+  const MAX_PIXELS = 40000000;
+
   const ACCEPTED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+  const ACCEPTED_EXT = ['.jpg', '.jpeg', '.png', '.webp'];
+
+  /** True when an image's pixel dimensions are within the stored limits. */
+  function withinPixelLimit(width, height) {
+    const w = Number(width) || 0;
+    const h = Number(height) || 0;
+    return w >= 1 && h >= 1 && w <= MAX_DIMENSION && h <= MAX_DIMENSION && w * h <= MAX_PIXELS;
+  }
 
   /**
    * Shown next to the upload control. The photo belongs to a child, so the
@@ -47,9 +59,19 @@
   function validateFile(file) {
     const size = Number(file && file.size) || 0;
     const type = String((file && file.type) || '').toLowerCase();
+    const name = String((file && file.name) || '').toLowerCase();
     if (!size) return { ok: false, message: 'فایل تصویری انتخاب نشده است.' };
     if (ACCEPTED_MIME.indexOf(type) < 0) {
       return { ok: false, message: 'فقط تصویر JPEG، PNG یا WebP پذیرفته می‌شود.' };
+    }
+    // The browser derives `type` from the extension, so a renamed non-image can
+    // still claim an image type; the server re-checks the real bytes. This is a
+    // quick UX guard only.
+    if (name) {
+      const ext = name.slice(name.lastIndexOf('.'));
+      if (ACCEPTED_EXT.indexOf(ext) < 0) {
+        return { ok: false, message: 'پسوند فایل باید jpg، jpeg، png یا webp باشد.' };
+      }
     }
     if (size > MAX_BYTES) {
       return { ok: false, message: 'حجم تصویر باید کمتر از ۵ مگابایت باشد.' };
@@ -77,10 +99,14 @@
   CM.studentPhoto = {
     MAX_BYTES: MAX_BYTES,
     STANDARD_SIZE: STANDARD_SIZE,
+    MAX_DIMENSION: MAX_DIMENSION,
+    MAX_PIXELS: MAX_PIXELS,
     ACCEPTED_MIME: ACCEPTED_MIME,
+    ACCEPTED_EXT: ACCEPTED_EXT,
     CONSENT_TEXT: CONSENT_TEXT,
     STANDARD_PROMPT: STANDARD_PROMPT,
     validateFile: validateFile,
-    squareCrop: squareCrop
+    squareCrop: squareCrop,
+    withinPixelLimit: withinPixelLimit
   };
 })(typeof window !== 'undefined' ? window : globalThis);

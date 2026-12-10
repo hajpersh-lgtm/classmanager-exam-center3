@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+import { fakePng, png } from './photo-fixtures';
+import { PHOTO_MAX_BYTES } from '../modules/workspaces/student-photo';
 
 /**
  * Private student photos, end to end against real PostgreSQL.
@@ -108,7 +110,7 @@ test('student photo — private storage, authorized read, replace and delete', a
   assert.equal(student.body.hasPhoto, false, 'a new student has no photo');
 
   const photoPath = `/students/${studentId}/photo`;
-  const upload = (token: string, original: Buffer, standardized: Buffer) =>
+  const upload = (token: string | undefined, original: Buffer, standardized: Buffer) =>
     helpers.api(
       ctx,
       'PUT',
@@ -148,6 +150,20 @@ test('student photo — private storage, authorized read, replace and delete', a
   const foreign = await readPhoto(stranger.token, 'standardized');
   assert.equal(foreign.status, 403);
 
+  // 3b) The write and delete routes are equally private.
+  assert.equal((await upload(undefined, PNG_ONE, PNG_ONE)).status, 401, 'an anonymous upload is refused');
+  assert.equal(
+    (await upload(stranger.token, PNG_ONE, PNG_ONE)).status,
+    403,
+    'a foreign teacher cannot replace the photo'
+  );
+  assert.equal((await helpers.api(ctx, 'DELETE', photoPath)).status, 401, 'an anonymous delete is refused');
+  assert.equal(
+    (await helpers.api(ctx, 'DELETE', photoPath, undefined, stranger.token)).status,
+    403,
+    'a foreign teacher cannot delete the photo'
+  );
+
   // 4) The list carries a flag and a version, never the bytes or a URL.
   const list = await helpers.api(ctx, 'GET', `/workspaces/${owner.workspaceId}/students`, undefined, owner.token);
   assert.equal(list.status, 200);
@@ -170,11 +186,42 @@ test('student photo — private storage, authorized read, replace and delete', a
   assert.equal(notAnImage.status, 422, JSON.stringify(notAnImage.body));
   assert.deepEqual((await readPhoto(owner.token, 'standardized')).body, PNG_ONE);
 
+  // 5b) A fake image (signature only), an illegal dimension header and an
+  // oversized file are each refused, and the stored photo stays untouched.
+  const rejected: Array<[string, Buffer]> = [
+    ['fake image', fakePng()],
+    ['illegal dimensions', png(20000, 20000)],
+    ['oversized file', Buffer.alloc(PHOTO_MAX_BYTES + 1)]
+  ];
+  for (const [label, bytes] of rejected) {
+    const res = await upload(owner.token, bytes, PNG_ONE);
+    assert.equal(res.status, 422, label + ': ' + JSON.stringify(res.body));
+  }
+  assert.deepEqual((await readPhoto(owner.token, 'standardized')).body, PNG_ONE);
+
   // 6) Replacing swaps both files and bumps the version.
   const replaced = await upload(owner.token, PNG_TWO, PNG_TWO);
   assert.equal(replaced.status, 200);
   assert.deepEqual((await readPhoto(owner.token, 'original')).body, PNG_TWO);
   assert.deepEqual((await readPhoto(owner.token, 'standardized')).body, PNG_TWO);
+
+  // 6b) Two concurrent replacements never leave a duplicate or a half row.
+  const [first, second] = await Promise.all([
+    upload(owner.token, PNG_ONE, PNG_ONE),
+    upload(owner.token, PNG_TWO, PNG_TWO)
+  ]);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const rows = await ctx.dataSource.query(
+    'SELECT count(*)::int AS n FROM student_photos WHERE student_id = $1',
+    [studentId]
+  );
+  assert.equal(rows[0].n, 1, 'exactly one photo row survives concurrent replacements');
+  const winner = (await readPhoto(owner.token, 'standardized')).body;
+  assert.ok(
+    winner.equals(PNG_ONE) || winner.equals(PNG_TWO),
+    'the stored photo is one complete upload, never a mix of the two'
+  );
 
   // 7) Every sensitive action is audited.
   const actions = await ctx.dataSource.query(
@@ -194,6 +241,11 @@ test('student photo — private storage, authorized read, replace and delete', a
   const removed = await helpers.api(ctx, 'DELETE', photoPath, undefined, owner.token);
   assert.equal(removed.status, 200);
   assert.equal((await readPhoto(owner.token, 'standardized')).status, 404);
+  const orphan = await ctx.dataSource.query(
+    'SELECT count(*)::int AS n FROM student_photos WHERE student_id = $1',
+    [studentId]
+  );
+  assert.equal(orphan[0].n, 0, 'no orphan photo row remains after delete');
   const stillThere = await helpers.api(ctx, 'GET', `/workspaces/${owner.workspaceId}/students`, undefined, owner.token);
   assert.ok((stillThere.body as any[]).some((row) => row.id === studentId), 'the student is never deleted with the photo');
   const deletedAudit = await ctx.dataSource.query(

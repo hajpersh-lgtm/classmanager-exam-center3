@@ -22,6 +22,21 @@ test('student photo — file rules mirror the server contract', () => {
   assert.equal(P.validateFile({ size: 0, type: 'image/png' }).ok, false);
   assert.equal(P.validateFile({ size: P.MAX_BYTES + 1, type: 'image/png' }).ok, false);
   assert.equal(P.validateFile(null).ok, false);
+
+  // A renamed non-image that still claims an image type is caught by its extension.
+  assert.equal(P.validateFile({ size: 1024, type: 'image/png', name: 'photo.html' }).ok, false);
+  assert.equal(P.validateFile({ size: 1024, type: 'image/png', name: 'photo.png' }).ok, true);
+});
+
+test('student photo — pixel limits match the server guard', () => {
+  const P = CM.studentPhoto;
+  assert.equal(P.MAX_DIMENSION, 10000);
+  assert.equal(P.MAX_PIXELS, 40000000);
+  assert.equal(P.withinPixelLimit(512, 512), true);
+  assert.equal(P.withinPixelLimit(10000, 4000), true);
+  assert.equal(P.withinPixelLimit(10001, 10), false);
+  assert.equal(P.withinPixelLimit(9000, 9000), false);
+  assert.equal(P.withinPixelLimit(0, 100), false);
 });
 
 test('student photo — the standardized copy is a centre-cropped square', () => {

@@ -22,7 +22,9 @@ export const RAW_UPLOAD_LIMIT = '26mb';
  * standardized square copy) in one JSON body, so it gets its own, larger limit
  * on that single route — never globally.
  */
-export const PHOTO_BODY_LIMIT = '12mb';
+// Two files of 5 MB each become ~13.3 MB once base64-encoded, so the route
+// limit covers the largest pair the per-file check accepts.
+export const PHOTO_BODY_LIMIT = '14mb';
 
 /** POST /api/v1/workspaces/:workspaceId/game-packages — the only raw-body route. */
 const GAME_PACKAGE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/game-packages\/?$/;

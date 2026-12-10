@@ -657,6 +657,12 @@
         const image = new Image();
         image.onerror = () => reject(new Error('این فایل یک تصویر معتبر نیست.'));
         image.onload = () => {
+          // The server enforces the same limits from the file header; this only
+          // avoids building a huge canvas for a file that would be refused.
+          if (!CM.studentPhoto.withinPixelLimit(image.naturalWidth, image.naturalHeight)) {
+            reject(new Error('ابعاد تصویر بیش از حد مجاز است؛ تصویری با ابعاد کوچک‌تر انتخاب کنید.'));
+            return;
+          }
           const crop = CM.studentPhoto.squareCrop(
             image.naturalWidth,
             image.naturalHeight,
