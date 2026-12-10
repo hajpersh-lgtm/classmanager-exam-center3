@@ -1610,6 +1610,36 @@ input.runner-answer { min-height: 48px; }
   .auth-card { padding: 22px 18px; border-radius: 20px; }
 }
 
+/* ------------------------------------------------------- shared exam bank
+   The colleague bank lists exams as cards: the title and designer first, then
+   the academic chips and the four numbers a teacher decides with (questions,
+   total score, time, publication date). One column on phones. */
+.exam-bank-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+.exam-bank-card {
+  display: flex; flex-direction: column; gap: 8px; background: #fff;
+  border: 1px solid var(--line); border-radius: 16px; padding: 16px;
+  transition: box-shadow 0.15s, border-color 0.15s, transform 0.15s;
+}
+.exam-bank-card:hover { box-shadow: var(--shadow); border-color: var(--brand-200); transform: translateY(-1px); }
+.exam-bank-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.exam-bank-head h4 { font-size: 13.5px; line-height: 1.9; }
+.exam-bank-designer { font-size: 11px; color: var(--brand-700); font-weight: var(--weight-bold); }
+.exam-bank-desc { margin: 0; line-height: 1.9; }
+.exam-bank-metrics {
+  display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 9px;
+  border-top: 1px dashed var(--line); font-size: 10.5px; color: var(--muted);
+}
+.exam-bank-metrics span { display: inline-flex; align-items: center; gap: 4px; }
+.exam-bank-card .card-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.bank-filter-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.preview-text { font-size: 12px; line-height: 2; margin-bottom: 9px; }
+.option-preview.is-correct { border-color: #bfe7d4; background: var(--green-soft); }
+
+@media (max-width: 640px) {
+  .exam-bank-grid { grid-template-columns: minmax(0, 1fr); }
+  .exam-bank-card { padding: 13px; }
+}
+
 /* ------------------------------------------------------------------- print
    Reports and result sheets print on their own: no chrome, no actions. */
 @media print {
