@@ -663,7 +663,10 @@ export class WorkspacesController {
         });
         return saved;
       });
-      created.push(this.publicStudent(student));
+      // The import summary never echoes the raw national code; the workspace
+      // student list is the authorized read surface for it.
+      const { nationalCode: _omitted, ...summary } = this.publicStudent(student);
+      created.push(summary);
     }
     await this.audit.record({
       workspaceId: id,

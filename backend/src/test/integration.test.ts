@@ -3292,6 +3292,28 @@ test('Xdars API — integration', async (t) => {
 
     const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
     assert.equal(login.status, 201, JSON.stringify(login.body));
+
+    // Approval alone is not enough: the mandatory profile gate still keeps the
+    // workspace closed until the teacher completes their own profile.
+    const gated = await api(
+      ctx,
+      'GET',
+      `/workspaces/${registered.body.workspace.id}`,
+      undefined,
+      login.body.accessToken
+    );
+    assert.equal(gated.status, 403, 'an approved teacher without a profile is still gated');
+    assert.equal(gated.body.error.code, 'PROFILE_INCOMPLETE');
+
+    const completed = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'مریم', lastName: 'کاظمی', nationalCode: validNationalCode(717171), phone: '09121112233' },
+      login.body.accessToken
+    );
+    assert.equal(completed.status, 200, JSON.stringify(completed.body));
+
     const workspace = await api(
       ctx,
       'GET',
@@ -3299,7 +3321,7 @@ test('Xdars API — integration', async (t) => {
       undefined,
       login.body.accessToken
     );
-    assert.equal(workspace.status, 200, 'an approved teacher reaches their workspace');
+    assert.equal(workspace.status, 200, 'an approved teacher with a complete profile reaches their workspace');
 
     const audit = await ctx.dataSource.query(
       "SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.teacher.approved' AND entity_id = $1",
@@ -4210,12 +4232,12 @@ test('Xdars API — integration', async (t) => {
     assert.equal(updated.body.id, created.body.id, 'the internal id never changes');
     assert.equal(updated.body.nationalCode, nextCode);
 
-    const row = await ctx.dataSource.query(
+    const dbRows = await ctx.dataSource.query(
       'SELECT id, national_code_hmac FROM students WHERE id = $1',
       [created.body.id]
     );
-    assert.equal(row.length, 1, 'the same row is updated, not recreated');
-    assert.equal(row[0].national_code_hmac, nationalCodeHmac(nextCode), 'the stored identity follows the new code');
+    assert.equal(dbRows.length, 1, 'the same row is updated, not recreated');
+    assert.equal(dbRows[0].national_code_hmac, nationalCodeHmac(nextCode), 'the stored identity follows the new code');
 
     // The old code no longer signs in; the new one does.
     const oldLogin = await api(ctx, 'POST', '/auth/student/login', { nationalCode: code, password: 'Student123' });
@@ -4329,8 +4351,8 @@ test('Xdars API — integration', async (t) => {
     // A record owned by workspace A that removal must never touch.
     await ctx.dataSource.query(
       `INSERT INTO exam_attempts (workspace_id, assignment_id, exam_id, student_id, status, started_at, last_seen_at, snapshot)
-       VALUES ($1, gen_random_uuid(), gen_random_uuid(), $2, 'in_progress', now(), now(), '{}'::jsonb)`,
-      [workspaceA, studentId]
+       VALUES ($1, $2, $3, $4, 'in_progress', now(), now(), '{}'::jsonb)`,
+      [workspaceA, state.assignment.id, state.exam.id, studentId]
     );
     const before = await ctx.dataSource.query(
       'SELECT count(*)::int AS n FROM exam_attempts WHERE student_id = $1',
