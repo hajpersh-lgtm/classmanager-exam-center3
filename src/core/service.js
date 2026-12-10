@@ -332,11 +332,18 @@
         const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
         const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
         const code = U.safeText(row.studentCode || row.code || '', 40);
-        if (!first && !last) {
+        // A file with one «نام و نام خانوادگی» column carries the whole name in
+        // `fullName`; it is kept verbatim instead of being split on the first
+        // space, which would move part of a multi-part given name to the family
+        // name.
+        const fullName = U.safeText(row.fullName || '', S.LIMITS.maxName) || (first + ' ' + last).trim();
+        if (!fullName) {
           result.errors.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
           return;
         }
-        const fullName = (first + ' ' + last).trim();
+        // Only a real ten-digit code that passes the check digit is stored; a
+        // masked value («***5679») never becomes the student's national code.
+        const nationalCode = isValidNationalCode(row.nationalCode) ? normalizeNationalCode(row.nationalCode) : '';
         if ((code && existingCodes.has(U.normalizeSearch(code))) || namesInClass.has(U.normalizeSearch(fullName))) {
           result.skipped += 1;
           return;
@@ -347,6 +354,7 @@
           firstName: first || fullName,
           lastName: last,
           fullName: fullName,
+          nationalCode: nationalCode,
           studentCode: code || nextStudentCode(state),
           classIds: [klass.id],
           status: 'active',
@@ -364,21 +372,48 @@
     });
   }
 
+  /**
+   * The only national code a file may carry: the last four digits behind a
+   * mask. The full code stays in the authorized student list and never reaches
+   * an export, a log or a URL.
+   */
+  function maskNationalCode(value) {
+    const code = normalizeNationalCode(value);
+    return code.length >= 4 ? '***' + code.slice(-4) : '';
+  }
+
   function studentsCsv(filters) {
-    // The national code column is part of the template even offline: the online
-    // import needs it, and the offline workspace simply leaves it empty.
-    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'کلاس‌ها', 'وضعیت']];
+    // Same columns as the server export, and the national code is masked there
+    // too: the offline file must not leak more than the server file does.
+    const rows = [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']];
     listStudents(filters).forEach((s) => {
       rows.push([
         s.studentCode,
-        s.firstName,
-        s.lastName,
-        s.nationalCode || '',
+        s.fullName,
+        maskNationalCode(s.nationalCode),
         s.classNames.join('، '),
-        S.STUDENT_STATUS[s.status] || s.status
+        S.STUDENT_STATUS[s.status] || s.status,
+        s.lastLoginAt ? U.formatDateTime(s.lastLoginAt) : ''
       ]);
     });
     return U.toCsv(rows);
+  }
+
+  /**
+   * The JSON twin of studentsCsv: the same field names the server export uses,
+   * so the two workspaces produce interchangeable files. The offline store
+   * keeps no credential in the student record, and the national code appears
+   * only in its masked form — never the full code, a hash, a salt or a token.
+   */
+  function studentsJson(filters) {
+    return listStudents(filters).map((s) => ({
+      studentCode: s.studentCode,
+      fullName: s.fullName,
+      nationalCodeMasked: maskNationalCode(s.nationalCode),
+      className: s.classNames.join('، '),
+      status: S.STUDENT_STATUS[s.status] || s.status,
+      lastLoginAt: s.lastLoginAt || null
+    }));
   }
 
   /**
@@ -433,9 +468,14 @@
     // «کد ملی» also contains «کد»; it must never be read as the student code.
     const nationalIndex = indexOf((h) => h.indexOf('ملی') >= 0 || h.indexOf('national') >= 0);
     const codeIndex = indexOf((h) => h.indexOf('کد') >= 0 && h.indexOf('ملی') < 0);
-    const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
+    // The export writes one «نام و نام خانوادگی» column, like the server file;
+    // an import may also arrive with the two names in separate columns.
+    const combinedIndex = indexOf((h) => h.indexOf('نام و') >= 0 && h.indexOf('خانوادگی') >= 0);
+    const lastIndex = combinedIndex >= 0 ? -1 : indexOf((h) => h.indexOf('خانوادگی') >= 0);
     // «نام کاربری» also contains «نام»; it must never be taken as the first name.
-    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
+    const firstIndex = combinedIndex >= 0
+      ? -1
+      : indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
     // The offline CSV carries only code and name. The server import also needs
     // credentials, so those two optional columns are read when the file has
     // them; the offline importer simply ignores the extra fields.
@@ -446,17 +486,42 @@
       const cells = split(line);
       if (!cells.some(Boolean)) return;
       if (hasHeader) {
+        // The raw cell decides whether the file carries a code at all: a masked
+        // value («***5679», or any cell containing «*») is what our own export
+        // writes, so it is dropped before normalizing instead of being read as
+        // the real national code. Only a value that normalizes to ten digits and
+        // passes the check-digit rule is accepted.
+        const rawNational = nationalIndex >= 0 ? String(cells[nationalIndex] || '').trim() : '';
+        const nationalCode = rawNational && rawNational.indexOf('*') < 0 && isValidNationalCode(rawNational)
+          ? normalizeNationalCode(rawNational)
+          : '';
+        const combined = combinedIndex >= 0 ? String(cells[combinedIndex] || '').replace(/\s+/g, ' ').trim() : '';
+        const given = firstIndex >= 0 ? cells[firstIndex] || '' : '';
+        const family = lastIndex >= 0 ? cells[lastIndex] || '' : '';
+        // One «نام و نام خانوادگی» column gives no reliable boundary between the
+        // two names: splitting on the first space would move part of a
+        // multi-part given name («علی اکبر») into the family name. The whole
+        // value is kept as the student's name, so no part is guessed or lost.
+        const fullName = combined || [given, family].filter(Boolean).join(' ');
         rows.push({
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
-          firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
-          lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
-          nationalCode: nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '',
+          firstName: combined || given,
+          lastName: combined ? '' : family,
+          fullName: fullName,
+          nationalCode: nationalCode,
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {
-        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', nationalCode: '', raw: cells });
+        rows.push({
+          firstName: cells[0] || '',
+          lastName: cells[1] || '',
+          fullName: [cells[0] || '', cells[1] || ''].join(' ').trim(),
+          studentCode: cells[2] || '',
+          nationalCode: '',
+          raw: cells
+        });
       }
     });
     return rows;
@@ -1913,6 +1978,7 @@
     applyStudentPin,
     importStudents,
     studentsCsv,
+    studentsJson,
     parseStudentsCsv,
     normalizeNationalCode,
     isValidNationalCode,

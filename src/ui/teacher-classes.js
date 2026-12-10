@@ -224,7 +224,7 @@
     }
     const classSelect = D.select(classes.map((c) => ({ value: c.id, label: c.name })), classes[0].id);
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
-    const preview = h('div', { class: 'notice', text: 'فایل CSV با ستون‌های «کد دانش‌آموزی، نام، نام خانوادگی» را انتخاب کنید. ردیف عنوان اختیاری است.' });
+    const preview = h('div', { class: 'notice', text: 'فایل CSV با ستون‌های «کد دانش‌آموزی، نام و نام خانوادگی» (یا نام و نام خانوادگی در دو ستون جدا) را انتخاب کنید. ردیف عنوان اختیاری است.' });
     const resultHost = h('div');
     const importBtn = D.button('بررسی و افزودن', { variant: 'secondary', icon: 'upload', disabled: true });
     let parsedRows = [];
@@ -296,6 +296,10 @@
           D.button('خروجی CSV', { variant: 'ghost', icon: 'download', onclick: () => {
             D.downloadFile('xdars-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
             D.toast('فهرست دانش‌آموزان آماده شد.');
+          } }),
+          D.button('خروجی JSON', { variant: 'ghost', icon: 'download', onclick: () => {
+            D.downloadFile('xdars-students.json', JSON.stringify(CM.Service.studentsJson(filters), null, 2), 'application/json');
+            D.toast('فهرست دانش‌آموزان به‌صورت JSON آماده شد.');
           } })
         ]
       ));

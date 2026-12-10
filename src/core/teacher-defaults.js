@@ -97,6 +97,30 @@
     return remembered;
   }
 
+  // The last grade/subject pair a question was saved with. It only preselects
+  // the next form: every grade and subject stays selectable.
+  let rememberedGrade = '';
+  let rememberedSubject = '';
+
+  /**
+   * The starting grade/subject of a new question: the pair this teacher saved
+   * last, then the grade from their profile. A suggestion only — the form never
+   * restricts the list and the teacher can switch at any time.
+   */
+  function taxonomyDefaults(me) {
+    const p = profile(me);
+    return {
+      grade: rememberedGrade || (p && p.grade) || '',
+      subject: rememberedSubject || ''
+    };
+  }
+
+  /** Remembers the pair a saved question used, so the next form starts there. */
+  function rememberTaxonomy(grade, subject) {
+    rememberedGrade = grade || '';
+    rememberedSubject = subject || '';
+  }
+
   /**
    * Persists the manual selection as the account's default, so the next visit
    * and the next page start from the same class. A failure here never blocks
@@ -119,6 +143,8 @@
     grade: grade,
     resolveClass: resolveClass,
     remember: remember,
-    persist: persist
+    persist: persist,
+    taxonomyDefaults: taxonomyDefaults,
+    rememberTaxonomy: rememberTaxonomy
   };
 })(typeof window !== 'undefined' ? window : globalThis);

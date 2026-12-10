@@ -91,8 +91,8 @@ test('student CSV export escapes formula prefixes from stored names', () => {
   const klass = CM.Service.listClasses()[0];
   CM.Service.createStudent({ firstName: '=cmd|calc', lastName: 'تست', classIds: [klass.id] });
   const csv = CM.Service.studentsCsv();
-  assert.ok(csv.includes(`"'=cmd|calc"`));
-  assert.equal(csv.includes('"=cmd|calc"'), false);
+  assert.ok(csv.includes(`"'=cmd|calc تست"`));
+  assert.equal(csv.includes('"=cmd|calc تست"'), false);
 });
 
 test('a second tab cannot overwrite changes written by the first tab', () => {
