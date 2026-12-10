@@ -118,6 +118,11 @@
         D.toast('نشست شما منقضی شد. دوباره وارد شوید.', 'error');
         renderAuth(wasStudent ? 'student-login' : 'teacher-login');
       }
+      // The API refused a workspace route because the profile is incomplete:
+      // answer with the completion form instead of a bare permission error.
+      if (event.type === 'profile-incomplete' && state.session && state.session.kind === 'user') {
+        showProfileGate();
+      }
     });
     renderChecking();
     const healthy = await state.client.health();
@@ -435,6 +440,12 @@
       return CM.superAdmin.render();
     }
     state.mode = 'teacher';
+    // A teacher whose own profile is incomplete sees only the completion form;
+    // the API enforces the same rule on every workspace route.
+    if (me.profile && me.profile.complete === false) {
+      showProfileGate();
+      return;
+    }
     const workspaces = await state.client.get('/workspaces');
     state.workspace = workspaces[0] || null;
     state.workspaceId = state.workspace ? state.workspace.id : null;
@@ -443,6 +454,22 @@
       return;
     }
     return renderTeacher('overview');
+  }
+
+  /**
+   * The blocking profile screen. Saving it re-reads the session and enters the
+   * panel; a failure keeps the person on the form with the server's message.
+   */
+  function showProfileGate() {
+    const me = state.session;
+    if (!me || me.kind !== 'user') return;
+    CM.teacherProfile.renderGate(me, async () => {
+      try {
+        enterSession(await state.client.get('/auth/me'));
+      } catch (error) {
+        D.toast((error && error.message) || 'بارگذاری پنل ممکن نشد.', 'error');
+      }
+    });
   }
 
   // --------------------------------------------------------------- teacher

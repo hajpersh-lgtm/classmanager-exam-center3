@@ -3292,6 +3292,28 @@ test('Xdars API — integration', async (t) => {
 
     const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
     assert.equal(login.status, 201, JSON.stringify(login.body));
+
+    // Approval alone is not enough: the mandatory profile gate still keeps the
+    // workspace closed until the teacher completes their own profile.
+    const gated = await api(
+      ctx,
+      'GET',
+      `/workspaces/${registered.body.workspace.id}`,
+      undefined,
+      login.body.accessToken
+    );
+    assert.equal(gated.status, 403, 'an approved teacher without a profile is still gated');
+    assert.equal(gated.body.error.code, 'PROFILE_INCOMPLETE');
+
+    const completed = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'مریم', lastName: 'کاظمی', nationalCode: validNationalCode(717171), phone: '09121112233' },
+      login.body.accessToken
+    );
+    assert.equal(completed.status, 200, JSON.stringify(completed.body));
+
     const workspace = await api(
       ctx,
       'GET',
@@ -3299,7 +3321,7 @@ test('Xdars API — integration', async (t) => {
       undefined,
       login.body.accessToken
     );
-    assert.equal(workspace.status, 200, 'an approved teacher reaches their workspace');
+    assert.equal(workspace.status, 200, 'an approved teacher with a complete profile reaches their workspace');
 
     const audit = await ctx.dataSource.query(
       "SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.teacher.approved' AND entity_id = $1",
@@ -4046,5 +4068,345 @@ test('Xdars API — integration', async (t) => {
     }
     assert.equal(last.status, 429, JSON.stringify(last.body));
     await resetAuthLimits(ctx);
+  });
+
+  // ------------------------------------------------ teacher profile + defaults
+
+  await t.test('teacher profile completion is required before the workspace opens', async () => {
+    await resetAuthLimits(ctx);
+    const email = uniqueEmail('profile');
+    const registered = await api(ctx, 'POST', '/auth/teacher/register', {
+      name: 'Teacher Profile',
+      email,
+      password: 'Secret12345',
+      workspaceName: 'Profile Workspace'
+    });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    const workspaceId = registered.body.workspace.id;
+    // Approved by the platform admin, but the teacher has not completed a
+    // profile yet — exactly the state of every account created before this
+    // feature.
+    await ctx.dataSource.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [
+      registered.body.user.id
+    ]);
+    await ctx.dataSource.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
+
+    const login = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    const token = login.body.accessToken;
+    const me = await api(ctx, 'GET', '/auth/me', undefined, token);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.profile.complete, false, 'an account without a profile reads as incomplete');
+
+    const blocked = await api(ctx, 'GET', `/workspaces/${workspaceId}/classes`, undefined, token);
+    assert.equal(blocked.status, 403, 'the workspace API is closed until the profile is complete');
+    assert.equal(blocked.body.error.code, 'PROFILE_INCOMPLETE');
+
+    const badCode = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'رضا', lastName: 'محمدی', nationalCode: '1111111111', phone: '09123456789' },
+      token
+    );
+    assert.equal(badCode.status, 422, 'a repeated-digit code is refused');
+    const badPhone = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'رضا', lastName: 'محمدی', nationalCode: validNationalCode(424242), phone: '12345' },
+      token
+    );
+    assert.equal(badPhone.status, 422, 'an invalid phone is refused');
+
+    const code = validNationalCode(515151);
+    const saved = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'رضا', lastName: 'محمدی', nationalCode: code, phone: '۰۹۱۲۳۴۵۶۷۸۹', grade: 'ششم' },
+      token
+    );
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.profile.complete, true);
+    assert.equal(saved.body.profile.grade, 'ششم');
+    assert.equal(saved.body.profile.phone, '09123456789', 'Persian digits normalize to a stored phone');
+    assert.equal(saved.body.user.name, 'رضا محمدی', 'the account display name follows the profile');
+
+    const opened = await api(ctx, 'GET', `/workspaces/${workspaceId}/classes`, undefined, token);
+    assert.equal(opened.status, 200, 'a complete profile opens the workspace');
+
+    // The row stores no plaintext national code.
+    const stored = await ctx.dataSource.query(
+      'SELECT national_code_hmac, national_code_enc FROM teacher_profiles WHERE user_id = $1',
+      [registered.body.user.id]
+    );
+    assert.match(stored[0].national_code_hmac, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.stringify(stored[0]).includes(code), false, 'the raw code is not stored');
+
+    // A later sign-in does not ask for the profile again.
+    const again = await api(ctx, 'POST', '/auth/teacher/login', { email, password: 'Secret12345' });
+    assert.equal(again.status, 201);
+    const meAgain = await api(ctx, 'GET', '/auth/me', undefined, again.body.accessToken);
+    assert.equal(meAgain.body.profile.complete, true);
+    assert.equal(meAgain.body.profile.grade, 'ششم', 'the grade is remembered for the smart preselection');
+
+    // The teacher can still edit their own profile later.
+    const edited = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'رضا', lastName: 'محمدی‌نژاد', nationalCode: code, phone: '09121234567', grade: 'هفتم' },
+      again.body.accessToken
+    );
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.profile.lastName, 'محمدی‌نژاد');
+    assert.equal(edited.body.profile.grade, 'هفتم', 'the profile stays editable');
+    state.profileTeacher = { token: again.body.accessToken, userId: registered.body.user.id, workspaceId, code };
+
+    // A teacher's national code is one identity: it cannot be used twice.
+    const other = await registerApprovedTeacher({
+      name: 'Other Teacher',
+      email: uniqueEmail('profile-other'),
+      password: 'Secret12345',
+      workspaceName: 'Other Profile Workspace'
+    });
+    const duplicate = await api(
+      ctx,
+      'PATCH',
+      '/auth/me/profile',
+      { firstName: 'سارا', lastName: 'احمدی', nationalCode: code, phone: '09129876543' },
+      other.accessToken
+    );
+    assert.equal(duplicate.status, 409, 'a duplicate teacher national code is refused');
+  });
+
+  await t.test('the last chosen class is stored as the teacher default', async () => {
+    const { token, workspaceId } = state.profileTeacher;
+    const cls = await api(ctx, 'POST', `/workspaces/${workspaceId}/classes`, { name: 'ششم الف', grade: 'ششم' }, token);
+    assert.equal(cls.status, 201);
+    const other = await api(ctx, 'POST', `/workspaces/${workspaceId}/classes`, { name: 'ششم ب', grade: 'ششم' }, token);
+    assert.equal(other.status, 201);
+
+    const saved = await api(ctx, 'PATCH', '/auth/me/preferences', { defaultClassId: other.body.id }, token);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.profile.defaultClassId, other.body.id);
+
+    const me = await api(ctx, 'GET', '/auth/me', undefined, token);
+    assert.equal(me.body.profile.defaultClassId, other.body.id, 'the choice survives a fresh session read');
+
+    // A class of another workspace is refused.
+    const foreign = await api(ctx, 'PATCH', '/auth/me/preferences', { defaultClassId: state.classA.id }, token);
+    assert.equal(foreign.status, 403, 'a class outside the teacher workspaces is refused');
+  });
+
+  // ------------------------------------- national code: display, edit, removal
+
+  await t.test('a teacher reads and edits a student national code without changing the id', async () => {
+    const teacher = state.teacher;
+    const code = validNationalCode(616161);
+    const created = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/students`,
+      { fullName: 'Identity Student', nationalCode: code, password: 'Student123' },
+      teacher.accessToken
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const list = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
+    const row = list.body.find((item: any) => item.id === created.body.id);
+    assert.ok(row, 'the student is listed for the authorized teacher');
+    assert.equal(row.nationalCode, code, 'the authorized teacher reads the full code');
+    assert.equal(row.nationalCodeMasked, '***' + code.slice(-4));
+
+    const nextCode = validNationalCode(626262);
+    const updated = await api(
+      ctx,
+      'PATCH',
+      `/students/${created.body.id}`,
+      { fullName: 'Identity Student', nationalCode: nextCode },
+      teacher.accessToken
+    );
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal(updated.body.id, created.body.id, 'the internal id never changes');
+    assert.equal(updated.body.nationalCode, nextCode);
+
+    const dbRows = await ctx.dataSource.query(
+      'SELECT id, national_code_hmac FROM students WHERE id = $1',
+      [created.body.id]
+    );
+    assert.equal(dbRows.length, 1, 'the same row is updated, not recreated');
+    assert.equal(dbRows[0].national_code_hmac, nationalCodeHmac(nextCode), 'the stored identity follows the new code');
+
+    // The old code no longer signs in; the new one does.
+    const oldLogin = await api(ctx, 'POST', '/auth/student/login', { nationalCode: code, password: 'Student123' });
+    assert.equal(oldLogin.status, 401);
+    const newLogin = await api(ctx, 'POST', '/auth/student/login', { nationalCode: nextCode, password: 'Student123' });
+    assert.equal(newLogin.status, 201, JSON.stringify(newLogin.body));
+    assert.equal(newLogin.body.student.id, created.body.id);
+
+    // A code that belongs to another account is refused with a clear message.
+    const clash = await api(
+      ctx,
+      'PATCH',
+      `/students/${created.body.id}`,
+      { fullName: 'Identity Student', nationalCode: state.ncStudent.nationalCode },
+      teacher.accessToken
+    );
+    assert.equal(clash.status, 409);
+    assert.match(clash.body.error.message, /حساب دانش‌آموز دیگری/);
+    const unchanged = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
+    assert.equal(
+      unchanged.body.find((s: any) => s.id === created.body.id).nationalCode,
+      nextCode,
+      'a refused change leaves the stored code intact'
+    );
+
+    // The audit trail names the actor and masks both values; no raw code.
+    const audit = await ctx.dataSource.query(
+      "SELECT metadata FROM audit_events WHERE action = 'student.national_code.changed' AND entity_id = $1",
+      [created.body.id]
+    );
+    assert.equal(audit.length, 1);
+    const metadata = JSON.stringify(audit[0].metadata);
+    assert.equal(metadata.includes(code), false, 'the previous raw code is never logged');
+    assert.equal(metadata.includes(nextCode), false, 'the new raw code is never logged');
+    assert.match(metadata, /\*\*\*/);
+
+    state.identityStudent = { id: created.body.id, nationalCode: nextCode, token: newLogin.body.accessToken };
+  });
+
+  await t.test('a shared student is only re-keyed by the identity owner', async () => {
+    const teacherB = await registerApprovedTeacher({
+      name: 'Shared Teacher',
+      email: uniqueEmail('shared'),
+      password: 'Secret12345',
+      workspaceName: 'Shared Workspace'
+    });
+    const workspaceB = teacherB.workspace.id;
+    const invite = await api(ctx, 'POST', `/workspaces/${workspaceB}/invites`, { maxUses: 1 }, teacherB.accessToken);
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    const redeem = await api(
+      ctx,
+      'POST',
+      '/student/enrollments/redeem',
+      { code: invite.body.code },
+      state.identityStudent.token
+    );
+    assert.equal(redeem.status, 201, JSON.stringify(redeem.body));
+    const pending = await api(
+      ctx,
+      'GET',
+      `/workspaces/${workspaceB}/enrollments?status=pending`,
+      undefined,
+      teacherB.accessToken
+    );
+    const request = pending.body.find((row: any) => row.studentId === state.identityStudent.id);
+    assert.ok(request, 'the join request is visible to the second teacher');
+    const approved = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/enrollments/${request.id}/approve`,
+      {},
+      teacherB.accessToken
+    );
+    assert.equal(approved.status, 201);
+
+    // The second teacher sees the student but cannot re-key the shared identity.
+    const listB = await api(ctx, 'GET', `/workspaces/${workspaceB}/students`, undefined, teacherB.accessToken);
+    assert.equal(
+      listB.body.find((s: any) => s.id === state.identityStudent.id).nationalCode,
+      state.identityStudent.nationalCode,
+      'the second teacher reads the full code of a student under their access'
+    );
+    const foreign = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.identityStudent.id}`,
+      { fullName: 'Identity Student', nationalCode: validNationalCode(737373) },
+      teacherB.accessToken
+    );
+    assert.equal(foreign.status, 409, 'a shared identity cannot be re-keyed by another teacher');
+    assert.match(foreign.body.error.message, /چند معلم/);
+
+    // The owner may still change it.
+    const owner = await api(
+      ctx,
+      'PATCH',
+      `/students/${state.identityStudent.id}`,
+      { fullName: 'Identity Student', nationalCode: validNationalCode(636363) },
+      state.teacher.accessToken
+    );
+    assert.equal(owner.status, 200, JSON.stringify(owner.body));
+    state.identityStudent.nationalCode = validNationalCode(636363);
+    state.sharedTeacher = { token: teacherB.accessToken, workspaceId: workspaceB };
+  });
+
+  await t.test('removing a student from one workspace keeps the account and other teachers intact', async () => {
+    const studentId = state.identityStudent.id;
+    const workspaceA = state.workspaceId;
+    const workspaceB = state.sharedTeacher.workspaceId;
+
+    // A record owned by workspace A that removal must never touch.
+    await ctx.dataSource.query(
+      `INSERT INTO exam_attempts (workspace_id, assignment_id, exam_id, student_id, status, started_at, last_seen_at, snapshot)
+       VALUES ($1, $2, $3, $4, 'in_progress', now(), now(), '{}'::jsonb)`,
+      [workspaceA, state.assignment.id, state.exam.id, studentId]
+    );
+    const before = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM exam_attempts WHERE student_id = $1',
+      [studentId]
+    );
+
+    const denied = await api(ctx, 'DELETE', `/students/${studentId}`, undefined, state.profileTeacher.token);
+    assert.equal(denied.status, 403, 'a teacher outside the student access cannot remove them');
+
+    const removed = await api(ctx, 'DELETE', `/students/${studentId}`, undefined, state.teacher.accessToken);
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.removedFromWorkspace, true);
+
+    const listA = await api(ctx, 'GET', `/workspaces/${workspaceA}/students`, undefined, state.teacher.accessToken);
+    assert.equal(listA.body.some((s: any) => s.id === studentId), false, 'gone from the removing teacher list');
+    const listB = await api(
+      ctx,
+      'GET',
+      `/workspaces/${workspaceB}/students`,
+      undefined,
+      state.sharedTeacher.token
+    );
+    assert.ok(listB.body.some((s: any) => s.id === studentId), 'still present for the other teacher');
+
+    const studentRow = await ctx.dataSource.query('SELECT id, status FROM students WHERE id = $1', [studentId]);
+    assert.equal(studentRow.length, 1, 'the global account is never deleted');
+    assert.equal(studentRow[0].status, 'active', 'the account stays active for its other teacher');
+
+    const enrollmentA = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 AND workspace_id = $2',
+      [studentId, workspaceA]
+    );
+    assert.equal(enrollmentA[0].status, 'removed', 'only this membership is cut');
+    const enrollmentB = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 AND workspace_id = $2',
+      [studentId, workspaceB]
+    );
+    assert.equal(enrollmentB[0].status, 'active', 'the other membership is untouched');
+
+    const attempts = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exam_attempts WHERE student_id = $1', [
+      studentId
+    ]);
+    assert.equal(attempts[0].n, 1, 'exam records are preserved');
+
+    // The student can still sign in and keeps their other workspace.
+    const login = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.identityStudent.nationalCode,
+      password: 'Student123'
+    });
+    assert.equal(login.status, 201, 'the account still signs in');
+    const me = await api(ctx, 'GET', '/auth/me', undefined, login.body.accessToken);
+    assert.deepEqual(
+      me.body.enrollments.filter((row: any) => row.status === 'active').map((row: any) => row.workspaceId),
+      [workspaceB]
+    );
   });
 });

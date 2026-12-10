@@ -94,6 +94,9 @@
         error.status = response.status;
         error.details = payload && payload.error ? payload.error.details : undefined;
         if (response.status === 401) notify({ type: 'unauthorized' });
+        // The API refuses workspace routes until the teacher profile is
+        // complete; the shell answers by showing the completion form.
+        if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
         throw error;
       }
       return payload;

@@ -22,6 +22,14 @@ export const errors = {
   forbidden: (message = 'اجازه دسترسی به این بخش را ندارید.') =>
     new ApiError('FORBIDDEN', message, HttpStatus.FORBIDDEN),
   notFound: (message = 'موردی پیدا نشد.') => new ApiError('NOT_FOUND', message, HttpStatus.NOT_FOUND),
+  /**
+   * The teacher must complete their profile before the workspace APIs open.
+   * A distinct code lets the client show the completion form instead of a
+   * generic permission error.
+   */
+  profileIncomplete: (
+    message = 'برای استفاده از پنل، ابتدا اطلاعات پروفایل خود را کامل کنید.'
+  ) => new ApiError('PROFILE_INCOMPLETE', message, HttpStatus.FORBIDDEN),
   passwordChangeRequired: (
     message = 'پیش از استفاده از بخش مدیریت، گذرواژه اولیه خود را تغییر دهید.'
   ) => new ApiError('PASSWORD_CHANGE_REQUIRED', message, HttpStatus.FORBIDDEN),

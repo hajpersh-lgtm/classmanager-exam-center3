@@ -14,6 +14,7 @@ import {
   Student,
   StudentCredential,
   StudentEnrollment,
+  TeacherProfile,
   User,
   Workspace,
   WorkspaceMembership
@@ -27,6 +28,7 @@ import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
 import {
   assertNationalCode,
+  decryptNationalCode,
   encryptNationalCode,
   lastFour,
   maskNationalCode,
@@ -119,6 +121,7 @@ export class WorkspacesController {
     @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
     @InjectRepository(ExamQuestion) private readonly examQuestions: Repository<ExamQuestion>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
+    @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
     @InjectRepository(User) private readonly users: Repository<User>
   ) {}
 
@@ -465,6 +468,44 @@ export class WorkspacesController {
       await this.assertUsernameFree(username, studentId);
       patch.username = username;
     }
+    // A national-code change is a global identity change: it never alters the
+    // internal id, and it is refused for a code that belongs to another account.
+    if (dto.nationalCode !== undefined) {
+      const code = assertNationalCode(dto.nationalCode);
+      const hmac = nationalCodeHmac(code);
+      if (hmac !== row.nationalCodeHmac) {
+        await this.assertIdentityOwner(userId, row, enrollment);
+        const studentClash = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
+        if (studentClash && studentClash.id !== studentId) {
+          throw errors.conflict('این کد ملی متعلق به حساب دانش‌آموز دیگری است؛ تغییر انجام نشد.');
+        }
+        const teacherClash = await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
+        if (teacherClash) throw errors.conflict('این کد ملی متعلق به حساب معلمی است؛ تغییر انجام نشد.');
+        // Written immediately: a status change in the same request returns
+        // early, and the identity update must never be dropped silently.
+        await this.students.update(
+          { id: studentId },
+          {
+            nationalCodeHmac: hmac,
+            nationalCodeEnc: encryptNationalCode(code),
+            nationalCodeLast4: lastFour(code),
+            updatedAt: new Date()
+          }
+        );
+        await this.audit.record({
+          workspaceId,
+          actorUserId: userId,
+          action: 'student.national_code.changed',
+          entity: 'student',
+          entityId: studentId,
+          // Only the mask reaches the audit log; the raw code never does.
+          metadata: {
+            from: maskNationalCode(row.nationalCodeLast4),
+            to: maskNationalCode(lastFour(code))
+          }
+        });
+      }
+    }
     if (dto.status !== undefined) {
       if (!['active', 'inactive'].includes(dto.status)) throw errors.validation('وضعیت حساب معتبر نیست.');
       if (dto.status === 'inactive') {
@@ -495,14 +536,17 @@ export class WorkspacesController {
     const { student, enrollment } = await this.studentMembership(userId, studentId);
     // Removing a membership never deletes the global identity or its history.
     await this.deactivateMembership(student, enrollment);
+    const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId || undefined;
     await this.audit.record({
-      workspaceId: enrollment ? enrollment.workspaceId : student.workspaceId || undefined,
+      workspaceId,
       actorUserId: userId,
       action: 'student.membership.removed',
       entity: 'student',
-      entityId: studentId
+      entityId: studentId,
+      // The global account and its exam history stay; only this membership goes.
+      metadata: { scope: 'workspace', removedFromWorkspace: true }
     });
-    return { ok: true };
+    return { ok: true, removedFromWorkspace: true, workspaceId: workspaceId || null };
   }
 
   @Post('students/:studentId/credentials/reset')
@@ -619,7 +663,10 @@ export class WorkspacesController {
         });
         return saved;
       });
-      created.push(this.publicStudent(student));
+      // The import summary never echoes the raw national code; the workspace
+      // student list is the authorized read surface for it.
+      const { nationalCode: _omitted, ...summary } = this.publicStudent(student);
+      created.push(summary);
     }
     await this.audit.record({
       workspaceId: id,
@@ -652,6 +699,31 @@ export class WorkspacesController {
   /** Ends every open session of a student (password reset, deactivation). */
   private async revokeStudentSessions(studentId: string) {
     await this.sessions.update({ studentId }, { revokedAt: new Date() });
+  }
+
+  /**
+   * A student shared by several teachers has one owner: the workspace that
+   * created the global identity. The national code is the sign-in identity for
+   * every teacher, so only that owner may re-key it — a teacher who merely
+   * shares the student cannot change another teacher's student unilaterally.
+   */
+  private async assertIdentityOwner(userId: string, student: Student, enrollment: StudentEnrollment | null) {
+    const active = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
+    const ownerWorkspaceId = student.workspaceId || (enrollment ? enrollment.workspaceId : null);
+    if (!ownerWorkspaceId) return;
+    let isOwner = false;
+    try {
+      await this.access.requireManager(userId, ownerWorkspaceId);
+      isOwner = true;
+    } catch (error) {
+      /* this teacher is not the identity owner */
+    }
+    if (isOwner) return;
+    if (active > 1) {
+      throw errors.conflict(
+        'این دانش‌آموز به چند معلم متصل است؛ تغییر کد ملی به‌عنوان اطلاعات هویتی سراسری فقط توسط معلمی که حساب را ساخته انجام می‌شود.'
+      );
+    }
   }
 
   /**
@@ -706,6 +778,10 @@ export class WorkspacesController {
       username: student.username,
       fullName: student.fullName,
       status: student.status,
+      // A teacher who is a member of the workspace may read the full code of
+      // the students under their access; the masked value stays for compact
+      // lists and every other surface.
+      nationalCode: decryptNationalCode(student.nationalCodeEnc),
       nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
       hasNationalCode: !!student.nationalCodeHmac,
       enrollmentId: enrollment ? enrollment.id : null,

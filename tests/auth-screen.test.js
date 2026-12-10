@@ -301,14 +301,28 @@ async function submitForm() {
 
 test('the pending screen confirms the request, names the address and offers one way back', () => {
   const seen = [];
-  const screen = A.pending({ email: 'teacher@example.com', message: 'پیام سرور', onBack: () => seen.push('back') });
+  const screen = A.pending({ email: 'teacher@example.com', onBack: () => seen.push('back') });
   const card = byClass(screen, 'auth-pending')[0];
   assert.ok(card, 'the confirmation card is rendered');
   assert.equal(card.getAttribute('role'), 'status', 'the confirmation is announced');
-  assert.match(screen.textContent, /حساب شما با موفقیت ثبت شد و در انتظار تأیید مدیر کل است\./);
-  assert.match(screen.textContent, /پیام سرور/);
+  assert.match(
+    screen.textContent,
+    /درخواست ثبت‌نام شما با موفقیت دریافت شد و در انتظار تأیید مدیر است\./
+  );
+  assert.match(
+    screen.textContent,
+    /در صورت طولانی شدن زمان تأیید، برای پیگیری درخواست خود از طریق تلگرام با پشتیبانی Xdars در ارتباط باشید\./
+  );
   assert.match(screen.textContent, /teacher@example\.com/, 'the registered address is shown');
   assert.match(screen.textContent, /نیازی به ثبت‌نام دوباره نیست/);
+
+  // The support id and the direct link are real, clickable links.
+  const links = findAll(screen, (node) => node.tagName === 'A');
+  assert.ok(links.length >= 2, 'the support id and link are rendered as links');
+  assert.ok(links.every((link) => link.getAttribute('href') === 'https://t.me/xdars_ir'));
+  assert.ok(links.some((link) => link.textContent.trim() === '@xdars_ir'));
+  assert.ok(links.every((link) => link.getAttribute('target') === '_blank'));
+  assert.ok(links.every((link) => /noopener/.test(link.getAttribute('rel') || '')));
 
   const back = byClass(screen, 'auth-actions')[0].children[0];
   assert.equal(back.textContent.trim(), 'بازگشت به صفحه ورود');
