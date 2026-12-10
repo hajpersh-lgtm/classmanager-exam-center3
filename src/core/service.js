@@ -332,11 +332,18 @@
         const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
         const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
         const code = U.safeText(row.studentCode || row.code || '', 40);
-        if (!first && !last) {
+        // A file with one «نام و نام خانوادگی» column carries the whole name in
+        // `fullName`; it is kept verbatim instead of being split on the first
+        // space, which would move part of a multi-part given name to the family
+        // name.
+        const fullName = U.safeText(row.fullName || '', S.LIMITS.maxName) || (first + ' ' + last).trim();
+        if (!fullName) {
           result.errors.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
           return;
         }
-        const fullName = (first + ' ' + last).trim();
+        // Only a real ten-digit code that passes the check digit is stored; a
+        // masked value («***5679») never becomes the student's national code.
+        const nationalCode = isValidNationalCode(row.nationalCode) ? normalizeNationalCode(row.nationalCode) : '';
         if ((code && existingCodes.has(U.normalizeSearch(code))) || namesInClass.has(U.normalizeSearch(fullName))) {
           result.skipped += 1;
           return;
@@ -347,6 +354,7 @@
           firstName: first || fullName,
           lastName: last,
           fullName: fullName,
+          nationalCode: nationalCode,
           studentCode: code || nextStudentCode(state),
           classIds: [klass.id],
           status: 'active',
@@ -478,22 +486,42 @@
       const cells = split(line);
       if (!cells.some(Boolean)) return;
       if (hasHeader) {
-        // A masked code («***5679») is what our own export writes; it is never
-        // imported as if it were the real national code.
-        const rawCode = nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '';
-        const combined = combinedIndex >= 0 ? String(cells[combinedIndex] || '').trim() : '';
-        const combinedParts = combined ? combined.split(/\s+/) : [];
+        // The raw cell decides whether the file carries a code at all: a masked
+        // value («***5679», or any cell containing «*») is what our own export
+        // writes, so it is dropped before normalizing instead of being read as
+        // the real national code. Only a value that normalizes to ten digits and
+        // passes the check-digit rule is accepted.
+        const rawNational = nationalIndex >= 0 ? String(cells[nationalIndex] || '').trim() : '';
+        const nationalCode = rawNational && rawNational.indexOf('*') < 0 && isValidNationalCode(rawNational)
+          ? normalizeNationalCode(rawNational)
+          : '';
+        const combined = combinedIndex >= 0 ? String(cells[combinedIndex] || '').replace(/\s+/g, ' ').trim() : '';
+        const given = firstIndex >= 0 ? cells[firstIndex] || '' : '';
+        const family = lastIndex >= 0 ? cells[lastIndex] || '' : '';
+        // One «نام و نام خانوادگی» column gives no reliable boundary between the
+        // two names: splitting on the first space would move part of a
+        // multi-part given name («علی اکبر») into the family name. The whole
+        // value is kept as the student's name, so no part is guessed or lost.
+        const fullName = combined || [given, family].filter(Boolean).join(' ');
         rows.push({
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
-          firstName: combinedIndex >= 0 ? combinedParts[0] || '' : firstIndex >= 0 ? cells[firstIndex] || '' : '',
-          lastName: combinedIndex >= 0 ? combinedParts.slice(1).join(' ') : lastIndex >= 0 ? cells[lastIndex] || '' : '',
-          nationalCode: /^\*/.test(rawCode) ? '' : rawCode,
+          firstName: combined || given,
+          lastName: combined ? '' : family,
+          fullName: fullName,
+          nationalCode: nationalCode,
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {
-        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', nationalCode: '', raw: cells });
+        rows.push({
+          firstName: cells[0] || '',
+          lastName: cells[1] || '',
+          fullName: [cells[0] || '', cells[1] || ''].join(' ').trim(),
+          studentCode: cells[2] || '',
+          nationalCode: '',
+          raw: cells
+        });
       }
     });
     return rows;

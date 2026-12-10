@@ -94,10 +94,42 @@ test('the exported CSV can be imported back without losing names or inventing a 
   seed();
   const parsed = CM.Service.parseStudentsCsv(CM.Service.studentsCsv({}));
   assert.equal(parsed.length, 3);
-  const ali = parsed.find((row) => row.firstName === 'علی');
-  assert.ok(ali, 'the first name survives the single name column');
-  assert.equal(ali.lastName, 'رضایی');
+  const ali = parsed.find((row) => row.fullName === 'علی رضایی');
+  assert.ok(ali, 'the single name column keeps the whole name');
+  assert.equal(ali.firstName, 'علی رضایی', 'no name boundary is guessed from one column');
+  assert.equal(ali.lastName, '');
   assert.equal(ali.nationalCode, '', 'a masked code is never read back as the real national code');
+});
+
+test('a created student survives the create → export → import round-trip', () => {
+  setup();
+  const classroom = CM.Service.createClass({ name: 'ششم ب', grade: 'ششم' });
+  CM.Service.createStudent({
+    firstName: 'علی اکبر',
+    lastName: 'رضایی نژاد',
+    studentCode: 'S-7001',
+    classIds: [classroom.id],
+    nationalCode: '0012345679'
+  });
+
+  const parsed = CM.Service.parseStudentsCsv(CM.Service.studentsCsv({ classId: classroom.id }));
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].fullName, 'علی اکبر رضایی نژاد', 'every part of a multi-part name survives the file');
+  assert.equal(parsed[0].nationalCode, '', 'the masked export never carries a real code back');
+
+  // The file is carried into a fresh workspace, the way a school moves a roster.
+  setup();
+  const other = CM.Service.createClass({ name: 'ششم ج', grade: 'ششم' });
+  const result = CM.Service.importStudents(parsed, { classId: other.id });
+  assert.equal(result.added, 1);
+
+  const imported = CM.Service.listStudents({ classId: other.id })[0];
+  assert.equal(imported.fullName, 'علی اکبر رضایی نژاد');
+  assert.equal(imported.firstName, 'علی اکبر رضایی نژاد');
+  assert.equal(imported.lastName, '');
+  assert.equal(imported.studentCode, 'S-7001');
+  assert.equal(imported.nationalCode, '', 'the masked value is never stored as a national code');
+  assert.equal(CM.Service.studentsCsv({ classId: other.id }).includes('0012345679'), false);
 });
 
 test('neither export carries a credential or a token', () => {

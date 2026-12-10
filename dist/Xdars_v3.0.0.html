@@ -921,35 +921,20 @@ input.runner-answer { min-height: 48px; }
 }
 
 /* ==========================================================================
-   Server mode: authentication and server-backed workspace
+   Server mode: server-backed workspace
+   Sign-in styling lives in its own section further down; this keeps the plain
+   centred card used by the "no workspace" and "time is up" states.
    ========================================================================== */
 .auth-screen {
   min-height: 100vh;
   display: grid;
   place-items: center;
   padding: 28px 18px;
-  background: radial-gradient(circle at 15% 10%, #f0e9ff 0%, transparent 55%), var(--bg);
+  background: radial-gradient(circle at 15% 10%, rgba(139, 92, 246, 0.12) 0%, transparent 55%), var(--bg);
 }
-.auth-card { width: min(560px, 100%); padding: 26px; }
-.auth-card h1 { font-size: var(--text-xl); margin: 0; }
-.auth-card .field { margin-bottom: 4px; }
-.auth-card .tabs { margin-top: 14px; }
+.auth-card { width: min(560px, 100%); padding: 26px; border-radius: var(--radius-lg); box-shadow: var(--shadow); }
 
-/* Student portal: one purpose, two fields, always its own screen. */
-.auth-screen-student {
-  background: radial-gradient(circle at 50% 0%, #f0e9ff 0%, transparent 60%), var(--bg);
-}
-.student-auth-card { width: min(430px, 100%); padding: 30px 26px 24px; }
-.student-auth-head { display: grid; justify-items: center; text-align: center; gap: 8px; margin-bottom: 20px; }
-.student-auth-head h1 { font-size: var(--text-2xl); color: var(--navy); }
-.student-auth-head p { margin: 0; line-height: var(--line-tight); }
-.brand-mark-lg { width: 58px; height: 58px; border-radius: 18px; font-size: 26px; font-weight: bold; }
-.student-auth-form .btn-row { margin-top: 4px; }
-.student-auth-form .btn { width: 100%; justify-content: center; }
-.student-auth-help { margin: 14px 0 0; text-align: center; }
-.auth-switch { margin-top: 16px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
-
-/* Press-and-hold password reveal, used by the student login and account forms. */
+/* Press-and-hold password reveal, used by the account forms. */
 .pw-wrap { position: relative; display: flex; }
 .pw-wrap .input { padding-inline-end: 62px; width: 100%; }
 .pw-toggle {
@@ -1299,40 +1284,303 @@ input.runner-answer { min-height: 48px; }
 .activity-row.is-button:focus-visible { outline: 3px solid #c4b0fb; outline-offset: -2px; }
 
 /* ------------------------------------------------------------------ auth */
-.auth-screen {
+/* Sign-in: a two-column stage — brand panel beside the form — that folds into
+   one compact column on tablets and phones. */
+.auth-shell {
   min-height: 100vh;
   display: grid;
   place-items: center;
-  padding: 28px 18px;
+  padding: clamp(16px, 3vw, 44px);
   background:
-    radial-gradient(circle at 15% 10%, rgba(139, 92, 246, 0.13) 0%, transparent 55%),
-    radial-gradient(circle at 85% 90%, rgba(230, 74, 141, 0.1) 0%, transparent 55%),
+    radial-gradient(circle at 12% 6%, rgba(139, 92, 246, 0.16) 0%, transparent 55%),
+    radial-gradient(circle at 88% 94%, rgba(230, 74, 141, 0.12) 0%, transparent 55%),
+    linear-gradient(180deg, #fbfaff 0%, #f5f3fb 100%);
+}
+.auth-stage {
+  width: min(1040px, 100%);
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  box-shadow: 0 38px 90px rgba(44, 23, 96, 0.16);
+  overflow: hidden;
+  animation: auth-rise 0.5s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes auth-rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- brand panel ---- */
+.auth-brand-panel {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  padding: clamp(26px, 3.2vw, 44px);
+  color: #fff;
+  background: linear-gradient(155deg, #4a1db3 0%, #6d3bf5 42%, #a340e0 72%, #e64a8d 100%);
+}
+.auth-brand-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.22) 1px, transparent 1px);
+  background-size: 22px 22px;
+  opacity: 0.45;
+  -webkit-mask-image: radial-gradient(115% 85% at 100% 0%, #000 0%, transparent 72%);
+  mask-image: radial-gradient(115% 85% at 100% 0%, #000 0%, transparent 72%);
+}
+.auth-shape { position: absolute; z-index: -1; pointer-events: none; }
+.auth-shape-a {
+  width: 320px; height: 320px; top: -120px; inset-inline-start: -110px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.32), transparent 68%);
+}
+.auth-shape-b {
+  width: 230px; height: 230px; bottom: -90px; inset-inline-end: -70px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+.auth-shape-c {
+  width: 130px; height: 130px; bottom: 16%; inset-inline-start: -52px; border-radius: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.24); transform: rotate(18deg);
+}
+.auth-brand-inner {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 26px;
+}
+.auth-brand-logo {
+  align-self: flex-start;
+  background: #fff;
+  border-radius: 15px;
+  padding: 9px 13px;
+  box-shadow: 0 16px 34px rgba(20, 8, 44, 0.3);
+}
+.auth-brand-img { display: block; width: auto; max-width: 100%; }
+.auth-eyebrow {
+  font-size: 11px; font-weight: var(--weight-semibold);
+  letter-spacing: 0.09em; color: rgba(255, 255, 255, 0.78); margin-bottom: 10px;
+}
+.auth-brand-title {
+  font-size: clamp(23px, 2.4vw, 31px);
+  color: #fff; line-height: 1.35; letter-spacing: -0.2px;
+}
+.auth-brand-text {
+  margin-top: 12px; max-width: 34ch;
+  font-size: 12.5px; line-height: 2; color: rgba(255, 255, 255, 0.88);
+}
+.auth-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+.auth-points li {
+  display: flex; align-items: flex-start; gap: 10px;
+  font-size: 12px; line-height: 1.9; color: rgba(255, 255, 255, 0.94);
+}
+.auth-point-ico {
+  width: 30px; height: 30px; flex-shrink: 0; border-radius: 10px;
+  display: grid; place-items: center; color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+}
+.auth-brand-foot {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 10.5px; color: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px; padding: 7px 12px;
+}
+
+/* ---- form panel ---- */
+.auth-form-panel { padding: clamp(24px, 3vw, 44px); display: grid; align-content: center; }
+.auth-form-inner { width: 100%; max-width: 396px; margin: 0 auto; }
+.auth-form-head { animation: auth-fade 0.4s 0.06s both; }
+.auth-form-eyebrow {
+  font-size: 10.5px; font-weight: var(--weight-bold);
+  letter-spacing: 0.11em; color: var(--brand-600);
+}
+.auth-form-title { font-size: clamp(20px, 1.9vw, 24px); margin: 7px 0 6px; }
+.auth-form-sub { color: var(--muted); font-size: 12.5px; line-height: 1.95; }
+@keyframes auth-fade {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* role switch (معلم / دانش‌آموز) */
+.auth-role-switch {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  padding: 4px; margin: 18px 0 16px;
+  background: #f4f1fb; border: 1px solid var(--line); border-radius: 14px;
+}
+.auth-role-switch .auth-seg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 42px; padding: 9px 8px; border: 0; border-radius: 11px;
+  background: transparent; color: var(--muted);
+  font-size: 12.5px; font-weight: var(--weight-semibold);
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.auth-role-switch .auth-seg-btn:hover { color: var(--brand-700); }
+.auth-role-switch .auth-seg-btn.is-active {
+  background: #fff; color: var(--brand-700);
+  box-shadow: 0 5px 16px rgba(44, 23, 96, 0.12);
+}
+.auth-role-switch .auth-seg-btn.is-active svg { color: var(--brand-600); }
+
+/* login / register mode switch */
+.auth-seg { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.auth-seg .auth-seg-btn {
+  border: 0; border-bottom: 2px solid transparent; background: transparent;
+  padding: 6px 2px 9px; font-size: 12px; font-weight: var(--weight-semibold);
+  color: var(--muted); transition: color 0.15s, border-color 0.15s;
+}
+.auth-seg .auth-seg-btn:hover { color: var(--brand-700); }
+.auth-seg .auth-seg-btn.is-active { color: var(--brand-700); border-bottom-color: var(--brand-600); }
+
+/* fields */
+.auth-field { display: block; margin-bottom: 14px; }
+.auth-field-label {
+  display: block; margin-bottom: 7px;
+  font-size: 12px; font-weight: var(--weight-semibold); color: var(--ink-2);
+}
+.auth-input { position: relative; display: flex; align-items: center; }
+.auth-input .input {
+  height: 48px; padding: 0 14px; border-radius: 12px;
+  font-size: 13px; background: #fbfaff; border-color: var(--line-strong);
+}
+.auth-input.has-icon .input { padding-inline-start: 42px; }
+.auth-input-icon {
+  position: absolute; inset-inline-start: 14px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; color: var(--muted-2); pointer-events: none;
+  transition: color 0.15s;
+}
+.auth-input:focus-within .auth-input-icon { color: var(--brand-600); }
+.auth-input .input:focus { background: #fff; }
+.auth-field-hint { display: block; margin-top: 6px; font-size: 10.5px; color: var(--muted-2); }
+
+/* password reveal */
+.auth-pw { position: relative; display: flex; width: 100%; }
+.auth-pw .input { width: 100%; padding-inline-end: 48px; }
+.auth-pw-btn {
+  position: absolute; inset-inline-end: 5px; top: 50%; transform: translateY(-50%);
+  width: 38px; height: 38px; display: grid; place-items: center;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+  transition: background 0.15s, color 0.15s;
+}
+.auth-pw-btn:hover, .auth-pw-btn.is-on { background: var(--brand-50); color: var(--brand-700); }
+
+/* form message + actions */
+.auth-error {
+  display: none; align-items: flex-start; gap: 8px;
+  margin-bottom: 12px; padding: 10px 12px; border-radius: 12px;
+  background: var(--red-soft); border: 1px solid #ffd3db;
+  border-inline-start: 3px solid var(--red);
+  color: #9c2438; font-size: 11.5px; line-height: 1.9;
+  animation: auth-shake 0.32s ease;
+}
+.auth-error.is-visible { display: flex; }
+.auth-error svg { color: var(--red); margin-top: 2px; }
+@keyframes auth-shake {
+  25% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  100% { transform: none; }
+}
+.auth-form { display: block; }
+.auth-submit {
+  width: 100%; height: 48px; margin-top: 6px; border-radius: 12px;
+  font-size: 13.5px; letter-spacing: 0.01em;
+}
+.auth-submit.is-busy::before {
+  content: ""; width: 15px; height: 15px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45); border-top-color: #fff;
+  animation: cm-spin 0.7s linear infinite;
+}
+.auth-actions { display: grid; gap: 8px; margin-top: 16px; }
+.auth-actions .btn { width: 100%; height: 46px; border-radius: 12px; }
+.auth-form-foot {
+  margin-top: 16px; text-align: center;
+  font-size: 10.5px; line-height: 1.95; color: var(--muted);
+}
+.auth-form-foot p { margin: 0; }
+/* post-registration: the account exists but waits for the platform admin */
+.auth-pending {
+  display: grid; gap: 10px; justify-items: center; text-align: center;
+  margin-bottom: 14px; padding: 18px 16px; border-radius: 14px;
+  background: var(--grad-brand-soft); border: 1px solid var(--brand-200);
+}
+.auth-pending-ico {
+  width: 42px; height: 42px; display: grid; place-items: center;
+  border-radius: 50%; background: #fff; color: var(--brand-700);
+}
+.auth-pending-msg { margin: 0; font-size: 12px; line-height: 1.95; color: var(--brand-900); }
+.auth-pending-email { margin: 0; font-size: 11.5px; color: var(--navy); word-break: break-all; }
+.auth-pending-label { color: var(--muted); }
+.auth-pending-hint { margin: 0; font-size: 10.5px; line-height: 1.9; color: var(--muted); }
+/* Telegram support block on the pending-approval screen: the id and the link
+   are real links, so they are tappable on a phone and readable on desktop. */
+.auth-pending-support {
+  display: grid; gap: 2px; justify-items: center; width: 100%;
+  padding: 10px 12px; border-radius: 12px; background: #fff;
+  border: 1px solid var(--brand-200);
+}
+.auth-pending-support-label { font-size: 10.5px; color: var(--muted); }
+.auth-pending-link {
+  font-weight: var(--weight-semibold); color: var(--brand-700);
+  text-decoration: underline; text-underline-offset: 3px;
+  font-size: 13px; line-height: 1.8;
+}
+.auth-pending-link-url { font-size: 10.5px; font-weight: var(--weight-regular); color: var(--navy); word-break: break-all; }
+.auth-pending-link:hover { color: var(--brand-900); }
+.auth-link {
+  border: 0; background: transparent; padding: 0; margin-top: 6px;
+  font: inherit; font-weight: var(--weight-semibold); color: var(--brand-700);
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.auth-link:hover { color: var(--brand-800); }
+
+/* connection check */
+.auth-boot {
+  min-height: 100vh; display: grid; place-items: center; padding: 24px;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(139, 92, 246, 0.14) 0%, transparent 60%),
     var(--bg);
 }
-.auth-card { width: min(560px, 100%); padding: 26px; border-radius: var(--radius-lg); box-shadow: var(--shadow); }
-.auth-brand { display: flex; align-items: center; justify-content: center; margin-bottom: 18px; }
-.auth-logo { display: block; width: auto; max-width: 100%; }
-.auth-logo-lg { margin: 0 auto; }
-.auth-brand b { display: block; font-size: 18px; letter-spacing: 0.2px; }
-.auth-brand small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
-.auth-card h1 { font-size: var(--text-xl); margin: 0; }
-.auth-card .field { margin-bottom: 4px; }
-.auth-card .tabs { margin-top: 14px; }
-
-/* Student portal: one purpose, two fields, always its own screen. */
-.auth-screen-student {
-  background: radial-gradient(circle at 50% 0%, rgba(139, 92, 246, 0.14) 0%, transparent 60%), var(--bg);
+.auth-boot-card {
+  display: grid; justify-items: center; gap: 14px; text-align: center;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 22px; padding: 28px 34px; box-shadow: var(--shadow);
 }
-.student-auth-card { width: min(430px, 100%); padding: 30px 26px 24px; }
-.student-auth-head { display: grid; justify-items: center; text-align: center; gap: 8px; margin-bottom: 20px; }
-.student-auth-head h1 { font-size: var(--text-2xl); color: var(--ink); }
-.student-auth-head p { margin: 0; line-height: var(--line-tight); }
-.brand-mark-lg { width: 58px; height: 58px; border-radius: 18px; font-size: 26px; font-weight: bold; }
-.brand-logo-lg { width: 64px; height: 64px; border-radius: 18px; box-shadow: 0 12px 28px rgba(67, 32, 159, 0.22); background: #fff; }
-.student-auth-form .btn-row { margin-top: 4px; }
-.student-auth-form .btn { width: 100%; justify-content: center; }
-.student-auth-help { margin: 14px 0 0; text-align: center; }
-.auth-switch { margin-top: 16px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.auth-boot-logo { display: block; width: auto; }
+.auth-boot-spinner {
+  width: 24px; height: 24px; border-radius: 50%;
+  border: 3px solid var(--brand-200); border-top-color: var(--brand-600);
+  animation: cm-spin 0.8s linear infinite;
+}
+.auth-boot-card p { color: var(--muted); font-size: 12.5px; }
+
+/* Compact brand band on tablets and phones: one column, brand on top. */
+@media (max-width: 900px) {
+  .auth-shell { place-items: start center; padding: 14px; }
+  .auth-stage { grid-template-columns: minmax(0, 1fr); max-width: 520px; border-radius: 22px; }
+  .auth-brand-panel { padding: 18px 20px; }
+  .auth-brand-inner { flex-direction: row; align-items: center; gap: 12px; }
+  .auth-brand-logo { padding: 7px 10px; border-radius: 12px; }
+  .auth-eyebrow, .auth-points, .auth-brand-foot { display: none; }
+  .auth-brand-title { font-size: 17px; }
+  .auth-brand-text {
+    margin-top: 3px; font-size: 10.5px; line-height: 1.7;
+    display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .auth-form-panel { padding: 22px 20px 26px; }
+  .auth-form-inner { max-width: none; }
+}
+@media (max-width: 480px) {
+  .auth-stage { border-radius: 18px; }
+  .auth-brand-panel { padding: 15px 16px; }
+  .auth-form-panel { padding: 20px 16px 24px; }
+  .auth-role-switch .auth-seg-btn { min-height: 44px; }
+}
 
 /* ------------------------------------------------- loading & skeleton states */
 .loading {
@@ -5246,6 +5494,14 @@ input.runner-answer { min-height: 48px; }
     return scripts;
   }
 
+  /**
+   * Static syntax check. Returns true (valid), false (syntax error) or null
+   * (cannot be checked here). A page Content-Security-Policy without
+   * 'unsafe-eval' blocks `new Function`, and that is not a syntax error in the
+   * game: the check is simply unverifiable in this browser. The API runs the
+   * same module in Node, where the parse always happens, so the server verdict
+   * remains authoritative.
+   */
   function parseScript(code) {
     const source = String(code || '');
     if (!source.trim() || source.length > LIMITS.maxJsCheckBytes) return true;
@@ -5255,6 +5511,7 @@ input.runner-answer { min-height: 48px; }
       new Function(source);
       return true;
     } catch (err) {
+      if (err && err.name === 'EvalError') return null;
       return false;
     }
   }
@@ -5271,8 +5528,13 @@ input.runner-answer { min-height: 48px; }
           unverifiable += 1;
           return;
         }
+        const parsedOk = parseScript(text);
+        if (parsedOk === null) {
+          unverifiable += 1;
+          return;
+        }
         parsed += 1;
-        if (!parseScript(text)) failed.push(file.path);
+        if (parsedOk === false) failed.push(file.path);
       }
       if (ext === 'html' || ext === 'htm') {
         inlineScripts(text).forEach((script) => {
@@ -5280,8 +5542,13 @@ input.runner-answer { min-height: 48px; }
             unverifiable += 1;
             return;
           }
+          const parsedOk = parseScript(script.code);
+          if (parsedOk === null) {
+            unverifiable += 1;
+            return;
+          }
           parsed += 1;
-          if (!parseScript(script.code)) failed.push(file.path);
+          if (parsedOk === false) failed.push(file.path);
         });
       }
     });
@@ -8208,11 +8475,18 @@ input.runner-answer { min-height: 48px; }
         const first = U.safeText(row.firstName || row.first || '', S.LIMITS.maxName);
         const last = U.safeText(row.lastName || row.last || '', S.LIMITS.maxName);
         const code = U.safeText(row.studentCode || row.code || '', 40);
-        if (!first && !last) {
+        // A file with one «نام و نام خانوادگی» column carries the whole name in
+        // `fullName`; it is kept verbatim instead of being split on the first
+        // space, which would move part of a multi-part given name to the family
+        // name.
+        const fullName = U.safeText(row.fullName || '', S.LIMITS.maxName) || (first + ' ' + last).trim();
+        if (!fullName) {
           result.errors.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
           return;
         }
-        const fullName = (first + ' ' + last).trim();
+        // Only a real ten-digit code that passes the check digit is stored; a
+        // masked value («***5679») never becomes the student's national code.
+        const nationalCode = isValidNationalCode(row.nationalCode) ? normalizeNationalCode(row.nationalCode) : '';
         if ((code && existingCodes.has(U.normalizeSearch(code))) || namesInClass.has(U.normalizeSearch(fullName))) {
           result.skipped += 1;
           return;
@@ -8223,6 +8497,7 @@ input.runner-answer { min-height: 48px; }
           firstName: first || fullName,
           lastName: last,
           fullName: fullName,
+          nationalCode: nationalCode,
           studentCode: code || nextStudentCode(state),
           classIds: [klass.id],
           status: 'active',
@@ -8240,21 +8515,48 @@ input.runner-answer { min-height: 48px; }
     });
   }
 
+  /**
+   * The only national code a file may carry: the last four digits behind a
+   * mask. The full code stays in the authorized student list and never reaches
+   * an export, a log or a URL.
+   */
+  function maskNationalCode(value) {
+    const code = normalizeNationalCode(value);
+    return code.length >= 4 ? '***' + code.slice(-4) : '';
+  }
+
   function studentsCsv(filters) {
-    // The national code column is part of the template even offline: the online
-    // import needs it, and the offline workspace simply leaves it empty.
-    const rows = [['کد دانش‌آموزی', 'نام', 'نام خانوادگی', 'کد ملی', 'کلاس‌ها', 'وضعیت']];
+    // Same columns as the server export, and the national code is masked there
+    // too: the offline file must not leak more than the server file does.
+    const rows = [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']];
     listStudents(filters).forEach((s) => {
       rows.push([
         s.studentCode,
-        s.firstName,
-        s.lastName,
-        s.nationalCode || '',
+        s.fullName,
+        maskNationalCode(s.nationalCode),
         s.classNames.join('، '),
-        S.STUDENT_STATUS[s.status] || s.status
+        S.STUDENT_STATUS[s.status] || s.status,
+        s.lastLoginAt ? U.formatDateTime(s.lastLoginAt) : ''
       ]);
     });
     return U.toCsv(rows);
+  }
+
+  /**
+   * The JSON twin of studentsCsv: the same field names the server export uses,
+   * so the two workspaces produce interchangeable files. The offline store
+   * keeps no credential in the student record, and the national code appears
+   * only in its masked form — never the full code, a hash, a salt or a token.
+   */
+  function studentsJson(filters) {
+    return listStudents(filters).map((s) => ({
+      studentCode: s.studentCode,
+      fullName: s.fullName,
+      nationalCodeMasked: maskNationalCode(s.nationalCode),
+      className: s.classNames.join('، '),
+      status: S.STUDENT_STATUS[s.status] || s.status,
+      lastLoginAt: s.lastLoginAt || null
+    }));
   }
 
   /**
@@ -8309,9 +8611,14 @@ input.runner-answer { min-height: 48px; }
     // «کد ملی» also contains «کد»; it must never be read as the student code.
     const nationalIndex = indexOf((h) => h.indexOf('ملی') >= 0 || h.indexOf('national') >= 0);
     const codeIndex = indexOf((h) => h.indexOf('کد') >= 0 && h.indexOf('ملی') < 0);
-    const lastIndex = indexOf((h) => h.indexOf('خانوادگی') >= 0);
+    // The export writes one «نام و نام خانوادگی» column, like the server file;
+    // an import may also arrive with the two names in separate columns.
+    const combinedIndex = indexOf((h) => h.indexOf('نام و') >= 0 && h.indexOf('خانوادگی') >= 0);
+    const lastIndex = combinedIndex >= 0 ? -1 : indexOf((h) => h.indexOf('خانوادگی') >= 0);
     // «نام کاربری» also contains «نام»; it must never be taken as the first name.
-    const firstIndex = indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
+    const firstIndex = combinedIndex >= 0
+      ? -1
+      : indexOf((h) => h === 'نام' || (h.indexOf('نام') >= 0 && h.indexOf('خانوادگی') < 0 && h.indexOf('کاربری') < 0));
     // The offline CSV carries only code and name. The server import also needs
     // credentials, so those two optional columns are read when the file has
     // them; the offline importer simply ignores the extra fields.
@@ -8322,17 +8629,42 @@ input.runner-answer { min-height: 48px; }
       const cells = split(line);
       if (!cells.some(Boolean)) return;
       if (hasHeader) {
+        // The raw cell decides whether the file carries a code at all: a masked
+        // value («***5679», or any cell containing «*») is what our own export
+        // writes, so it is dropped before normalizing instead of being read as
+        // the real national code. Only a value that normalizes to ten digits and
+        // passes the check-digit rule is accepted.
+        const rawNational = nationalIndex >= 0 ? String(cells[nationalIndex] || '').trim() : '';
+        const nationalCode = rawNational && rawNational.indexOf('*') < 0 && isValidNationalCode(rawNational)
+          ? normalizeNationalCode(rawNational)
+          : '';
+        const combined = combinedIndex >= 0 ? String(cells[combinedIndex] || '').replace(/\s+/g, ' ').trim() : '';
+        const given = firstIndex >= 0 ? cells[firstIndex] || '' : '';
+        const family = lastIndex >= 0 ? cells[lastIndex] || '' : '';
+        // One «نام و نام خانوادگی» column gives no reliable boundary between the
+        // two names: splitting on the first space would move part of a
+        // multi-part given name («علی اکبر») into the family name. The whole
+        // value is kept as the student's name, so no part is guessed or lost.
+        const fullName = combined || [given, family].filter(Boolean).join(' ');
         rows.push({
           studentCode: codeIndex >= 0 ? cells[codeIndex] || '' : '',
-          firstName: firstIndex >= 0 ? cells[firstIndex] || '' : '',
-          lastName: lastIndex >= 0 ? cells[lastIndex] || '' : '',
-          nationalCode: nationalIndex >= 0 ? normalizeNationalCode(cells[nationalIndex] || '') : '',
+          firstName: combined || given,
+          lastName: combined ? '' : family,
+          fullName: fullName,
+          nationalCode: nationalCode,
           username: usernameIndex >= 0 ? cells[usernameIndex] || '' : '',
           password: passwordIndex >= 0 ? cells[passwordIndex] || '' : '',
           raw: cells
         });
       } else {
-        rows.push({ firstName: cells[0] || '', lastName: cells[1] || '', studentCode: cells[2] || '', nationalCode: '', raw: cells });
+        rows.push({
+          firstName: cells[0] || '',
+          lastName: cells[1] || '',
+          fullName: [cells[0] || '', cells[1] || ''].join(' ').trim(),
+          studentCode: cells[2] || '',
+          nationalCode: '',
+          raw: cells
+        });
       }
     });
     return rows;
@@ -9789,6 +10121,7 @@ input.runner-answer { min-height: 48px; }
     applyStudentPin,
     importStudents,
     studentsCsv,
+    studentsJson,
     parseStudentsCsv,
     normalizeNationalCode,
     isValidNationalCode,
@@ -9944,6 +10277,9 @@ input.runner-answer { min-height: 48px; }
         error.status = response.status;
         error.details = payload && payload.error ? payload.error.details : undefined;
         if (response.status === 401) notify({ type: 'unauthorized' });
+        // The API refuses workspace routes until the teacher profile is
+        // complete; the shell answers by showing the completion form.
+        if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
         throw error;
       }
       return payload;
@@ -9976,6 +10312,160 @@ input.runner-answer { min-height: 48px; }
 
   CM.api = { createClient: createClient, baseUrl: baseUrl, messages: MESSAGES };
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== src/core/teacher-defaults.js ==== */
+/*
+ * Teacher profile and smart default grade/class selection.
+ *
+ * The profile itself is stored on the server (`teacher_profiles`); this module
+ * holds the client-side rules: the same national-code/phone validation the API
+ * enforces, and the rule that preselects the teacher's grade and the class they
+ * last worked with. Nothing here is trusted by the server.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  const PERSIAN_DIGITS = /[\u06F0-\u06F9]/g;
+  const ARABIC_DIGITS = /[\u0660-\u0669]/g;
+
+  /** Persian/Arabic digits become ASCII; spaces and separators are removed. */
+  function normalizeDigits(value) {
+    return String(value == null ? '' : value)
+      .replace(PERSIAN_DIGITS, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(ARABIC_DIGITS, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[\s\u200c\u200f\u200e()-]/g, '');
+  }
+
+  /** Iranian national code: ten digits, not repeated, correct check digit. */
+  function isValidNationalCode(value) {
+    const code = normalizeDigitsOnly(value);
+    if (!/^\d{10}$/.test(code)) return false;
+    if (/^(\d)\1{9}$/.test(code)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) sum += Number(code[i]) * (10 - i);
+    const remainder = sum % 11;
+    const check = Number(code[9]);
+    return remainder < 2 ? check === remainder : check === 11 - remainder;
+  }
+
+  /** Digits only (no +98 rewriting), used by the national-code rule. */
+  function normalizeDigitsOnly(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[\s\u200c\u200f\u200e-]/g, '');
+  }
+
+  /** Iranian mobile number as 09xxxxxxxxx; +98/0098 prefixes are normalized. */
+  function normalizePhone(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+      .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+      .replace(/[\s\u200c\u200f\u200e()-]/g, '')
+      .replace(/^\+98/, '0')
+      .replace(/^0098/, '0');
+  }
+
+  function isValidPhone(value) {
+    return /^09\d{9}$/.test(normalizePhone(value));
+  }
+
+  // The last class the teacher picked in this session, so switching pages keeps
+  // the same selection before the server preference round-trip finishes.
+  let remembered = '';
+
+  function profile(me) {
+    const session = me || (CM.server && CM.server.state ? CM.server.state.session : null);
+    return (session && session.profile) || {};
+  }
+
+  /** The grade chosen in the teacher profile, or '' when none is set. */
+  function grade(me) {
+    const p = profile(me);
+    return (p && p.grade) || '';
+  }
+
+  /**
+   * The default class for a list of classes the teacher may access:
+   * the session's last pick, then the saved default, then the only class, then
+   * the first class of the profile's grade. Never invents a class id.
+   */
+  function resolveClass(classes, me) {
+    const list = Array.isArray(classes) ? classes.filter(Boolean) : [];
+    if (!list.length) return '';
+    const has = (id) => !!id && list.some((row) => row.id === id);
+    if (has(remembered)) return remembered;
+    const p = profile(me);
+    if (has(p.defaultClassId)) return p.defaultClassId;
+    if (list.length === 1) return list[0].id;
+    const chosenGrade = p.grade || '';
+    if (chosenGrade) {
+      const match = list.find((row) => row.grade === chosenGrade);
+      if (match) return match.id;
+    }
+    return '';
+  }
+
+  /** Records a manual selection in this session. */
+  function remember(classId) {
+    remembered = classId || '';
+    return remembered;
+  }
+
+  // The last grade/subject pair a question was saved with. It only preselects
+  // the next form: every grade and subject stays selectable.
+  let rememberedGrade = '';
+  let rememberedSubject = '';
+
+  /**
+   * The starting grade/subject of a new question: the pair this teacher saved
+   * last, then the grade from their profile. A suggestion only — the form never
+   * restricts the list and the teacher can switch at any time.
+   */
+  function taxonomyDefaults(me) {
+    const p = profile(me);
+    return {
+      grade: rememberedGrade || (p && p.grade) || '',
+      subject: rememberedSubject || ''
+    };
+  }
+
+  /** Remembers the pair a saved question used, so the next form starts there. */
+  function rememberTaxonomy(grade, subject) {
+    rememberedGrade = grade || '';
+    rememberedSubject = subject || '';
+  }
+
+  /**
+   * Persists the manual selection as the account's default, so the next visit
+   * and the next page start from the same class. A failure here never blocks
+   * the screen: the choice already applies locally.
+   */
+  function persist(client, classId, me) {
+    remember(classId);
+    const p = profile(me);
+    if (p) p.defaultClassId = classId || null;
+    if (!client || !client.patch) return Promise.resolve();
+    return client.patch('/auth/me/preferences', { defaultClassId: classId || null }).catch(() => undefined);
+  }
+
+  CM.teacherDefaults = {
+    normalizeDigits: normalizeDigitsOnly,
+    normalizePhone: normalizePhone,
+    isValidNationalCode: isValidNationalCode,
+    isValidPhone: isValidPhone,
+    profile: profile,
+    grade: grade,
+    resolveClass: resolveClass,
+    remember: remember,
+    persist: persist,
+    taxonomyDefaults: taxonomyDefaults,
+    rememberTaxonomy: rememberTaxonomy
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -10473,6 +10963,8 @@ input.runner-answer { min-height: 48px; }
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
     eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.2A9.9 9.9 0 0 1 12 6c6.5 0 10 6 10 6a17.7 17.7 0 0 1-3.1 3.7"/><path d="M6.3 8.1A17.4 17.4 0 0 0 2 12s3.5 6 10 6a9.7 9.7 0 0 0 4.2-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.8 8.5 6 8.5-6"/>',
     publish: '<path d="M12 20V8"/><path d="m7 12 5-5 5 5"/><path d="M4 4h16"/>',
     archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8"/><path d="M10 12h4"/>',
     play: '<path d="m8 5 11 7-11 7z"/>',
@@ -12875,7 +13367,7 @@ input.runner-answer { min-height: 48px; }
     }
     const classSelect = D.select(classes.map((c) => ({ value: c.id, label: c.name })), classes[0].id);
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
-    const preview = h('div', { class: 'notice', text: 'فایل CSV با ستون‌های «کد دانش‌آموزی، نام، نام خانوادگی» را انتخاب کنید. ردیف عنوان اختیاری است.' });
+    const preview = h('div', { class: 'notice', text: 'فایل CSV با ستون‌های «کد دانش‌آموزی، نام و نام خانوادگی» (یا نام و نام خانوادگی در دو ستون جدا) را انتخاب کنید. ردیف عنوان اختیاری است.' });
     const resultHost = h('div');
     const importBtn = D.button('بررسی و افزودن', { variant: 'secondary', icon: 'upload', disabled: true });
     let parsedRows = [];
@@ -12947,6 +13439,10 @@ input.runner-answer { min-height: 48px; }
           D.button('خروجی CSV', { variant: 'ghost', icon: 'download', onclick: () => {
             D.downloadFile('xdars-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
             D.toast('فهرست دانش‌آموزان آماده شد.');
+          } }),
+          D.button('خروجی JSON', { variant: 'ghost', icon: 'download', onclick: () => {
+            D.downloadFile('xdars-students.json', JSON.stringify(CM.Service.studentsJson(filters), null, 2), 'application/json');
+            D.toast('فهرست دانش‌آموزان به‌صورت JSON آماده شد.');
           } })
         ]
       ));
@@ -16434,11 +16930,39 @@ input.runner-answer { min-height: 48px; }
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها *', controls.options));
         if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
+          // Numbered from ۱ for the teacher; the stored key stays zero-based so
+          // «گزینه ۲» is always the second option in the bank, the exam and the
+          // grading record.
+          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const refreshCorrect = () => {
+            const options = splitLines(controls.options.value);
+            const previous = Number(controls.correct.value);
+            controls.correct.textContent = '';
+            if (!options.length) {
+              const empty = document.createElement('option');
+              empty.value = '0';
+              empty.textContent = 'ابتدا گزینه‌ها را وارد کنید';
+              controls.correct.appendChild(empty);
+              return;
+            }
+            options.forEach((option, index) => {
+              const node = document.createElement('option');
+              node.value = String(index);
+              node.textContent = 'گزینه ' + U.faNum(index + 1) + (option ? ' — ' + option.slice(0, 40) : '');
+              if (index === previous) node.selected = true;
+              controls.correct.appendChild(node);
+            });
+            if (!Number.isInteger(previous) || previous < 0 || previous >= options.length) {
+              controls.correct.value = '0';
+            }
+          };
+          controls.options.addEventListener('input', refreshCorrect);
+          refreshCorrect();
+          dynamic.appendChild(D.field('گزینه صحیح *', controls.correct, 'شماره گزینه‌ها از ۱ شروع می‌شود.'));
         } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
+          const chosen = (data.correctIndexes || []).map((index) => index + 1).join(', ');
+          controls.correct = D.input({ value: chosen, placeholder: 'مثلاً 1, 3', dir: 'ltr' });
+          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما) *', controls.correct));
         }
       } else if (type === 'tf') {
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
@@ -16464,10 +16988,12 @@ input.runner-answer { min-height: 48px; }
         payload.options = splitLines(controls.options.value);
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
         else {
+          // The teacher types ۱-based numbers; the stored key is zero-based.
           payload.correctIndexes = String(controls.correct.value)
             .split(/[,،]/)
             .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
+            .filter((value) => Number.isInteger(value) && value >= 1)
+            .map((value) => value - 1);
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
@@ -16501,9 +17027,14 @@ input.runner-answer { min-height: 48px; }
 
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // A new question starts on the teacher's last saved grade/subject, or the
+    // grade of their profile; editing keeps the question's own classification.
+    const seeds = question
+      ? { grade: data.grade || '', subject: data.subject || '' }
+      : CM.teacherDefaults.taxonomyDefaults();
     const taxonomy = CM.taxonomyFields.create({
       catalog: catalog,
-      values: { grade: data.grade || '', subject: data.subject || '', chapter: data.chapter || '', topic: data.topic || '' },
+      values: { grade: seeds.grade, subject: seeds.subject, chapter: data.chapter || '', topic: data.topic || '' },
       client: client(),
       requireGradeSubject: true
     });
@@ -16576,6 +17107,8 @@ input.runner-answer { min-height: 48px; }
         const wantPublish = publish.checked;
         if (wantPublish && saved.publishStatus !== 'published') await client().post('/questions/' + saved.id + '/publish');
         if (!wantPublish && saved.publishStatus === 'published') await client().post('/questions/' + saved.id + '/unpublish');
+        // The next question form starts on this grade/subject.
+        CM.teacherDefaults.rememberTaxonomy(body.grade, body.subject);
         D.toast(question ? 'سؤال به‌روزرسانی شد.' : 'سؤال در بانک ذخیره شد.', 'success');
         m.close();
         if (onSaved) onSaved();
@@ -21139,7 +21672,10 @@ input.runner-answer { min-height: 48px; }
 
   function openClassForm(klass) {
     const name = D.input({ value: klass ? klass.name : '', placeholder: 'مثلاً ششم ب' });
-    const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), klass ? klass.grade : 'ششم');
+    // A new class starts on the grade from the teacher's own profile.
+    const profileGrade = CM.teacherDefaults.grade(state().session);
+    const initialGrade = klass ? klass.grade : S.GRADES.indexOf(profileGrade) >= 0 ? profileGrade : 'ششم';
+    const grade = D.select(S.GRADES.map((value) => ({ value: value, label: value })), initialGrade);
     const subject = D.input({ value: klass ? klass.subject || '' : '', placeholder: 'درس اصلی (اختیاری)' });
     const m = D.modal({
       title: klass ? 'ویرایش کلاس' : 'کلاس جدید',
@@ -21252,8 +21788,18 @@ input.runner-answer { min-height: 48px; }
   }
 
   function openStudentForm(student, classes) {
+    // A student always belongs to a class, so the form cannot open before one
+    // exists — the same rule the server enforces.
+    if (!classes.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ ثبت دانش‌آموز بدون کلاس ممکن نیست.', 'error');
+      return;
+    }
     const name = D.input({ value: student ? student.fullName : '', placeholder: 'نام و نام خانوادگی' });
+    // The teacher's own default class preselects a new student; an existing
+    // student always opens on their real class.
+    const defaultClassId = student ? student.classId || '' : CM.teacherDefaults.resolveClass(classes, state().session);
     const nationalCode = D.input({
+      value: student ? student.nationalCode || '' : '',
       placeholder: 'کد ملی ۱۰ رقمی',
       dir: 'ltr',
       inputmode: 'numeric',
@@ -21262,15 +21808,17 @@ input.runner-answer { min-height: 48px; }
       spellcheck: 'false'
     });
     const password = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
+    // No «بدون کلاس» entry: the class is part of the account, not an optional
+    // label, and the server refuses a student without one.
     const classSelect = D.select(
-      [{ value: '', label: 'بدون کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      student ? student.classId || '' : ''
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      defaultClassId || classes[0].id
     );
     const status = D.select([{ value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }], student ? student.status : 'active');
     const m = D.modal({
       title: student ? 'ویرایش دانش‌آموز' : 'دانش‌آموز جدید',
       subtitle: student
-        ? 'کد ملی، هویت سراسری دانش‌آموز است و فقط ماسک‌شده نمایش داده می‌شود؛ رمز قابل مشاهده نیست و فقط بازنشانی می‌شود.'
+        ? 'کد ملی هویت سراسری دانش‌آموز است؛ تغییر آن شناسه داخلی و سوابق آزمون را تغییر نمی‌دهد. رمز قابل مشاهده نیست و فقط بازنشانی می‌شود.'
         : 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ یک حساب سراسری برای همه معلمان.',
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
@@ -21282,39 +21830,48 @@ input.runner-answer { min-height: 48px; }
               name.focus();
               return;
             }
-            if (!student) {
-              const code = normalizeNationalCode(nationalCode.value);
-              if (code.length !== 10) {
-                D.toast('کد ملی باید ۱۰ رقم باشد.', 'error');
-                nationalCode.focus();
-                return;
-              }
-              if (String(password.value || '').length < PASSWORD_MIN) {
-                D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
-                password.focus();
-                return;
-              }
+            const code = normalizeNationalCode(nationalCode.value);
+            if (!code) {
+              D.toast('کد ملی را وارد کنید.', 'error');
+              nationalCode.focus();
+              return;
+            }
+            if (!CM.teacherDefaults.isValidNationalCode(code)) {
+              D.toast('کد ملی وارد‌شده معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.', 'error');
+              nationalCode.focus();
+              return;
+            }
+            if (!student && String(password.value || '').length < PASSWORD_MIN) {
+              D.toast('رمز عبور باید حداقل ۶ نویسه باشد.', 'error');
+              password.focus();
+              return;
+            }
+            if (!classSelect.value) {
+              D.toast('انتخاب کلاس الزامی است.', 'error');
+              classSelect.focus();
+              return;
             }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value || null };
+              const payload = { fullName: name.value.trim(), classId: classSelect.value, nationalCode: code };
               if (student) {
                 payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
+                CM.teacherDefaults.persist(client(), payload.classId, state().session);
                 D.toast('حساب دانش‌آموز به‌روزرسانی شد.', 'success');
                 m.close();
                 refresh('students');
                 return;
               }
-              payload.nationalCode = normalizeNationalCode(nationalCode.value);
               payload.password = password.value;
               const created = await client().post(wsPath('/students'), payload);
+              CM.teacherDefaults.persist(client(), payload.classId, state().session);
               m.close();
               const done = D.modal({ title: 'حساب دانش‌آموز ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done.close() })] });
               D.append(done.body, [
-                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
+                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCode || created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
                 h('p', {
                   class: 'muted',
-                  text: 'کد ملی فقط به‌صورت ماسک‌شده نمایش داده می‌شود و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
+                  text: 'کد ملی هویت سراسری دانش‌آموز است و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
                 })
               ]);
               refresh('students');
@@ -21329,7 +21886,11 @@ input.runner-answer { min-height: 48px; }
         ? h(
             'div',
             { class: 'form-grid' },
-            D.field('کد ملی ثبت‌شده', h('span', { class: 'mono', text: student.nationalCodeMasked || 'ثبت‌نشده' })),
+            D.field(
+              'کد ملی *',
+              nationalCode,
+              'ویرایش کد ملی، هویت سراسری حساب را تغییر می‌دهد؛ شناسه داخلی و سوابق آزمون و نمره دست‌نخورده می‌ماند.'
+            ),
             D.field('وضعیت حساب', status)
           )
         : h(
@@ -21338,7 +21899,7 @@ input.runner-answer { min-height: 48px; }
             D.field('کد ملی *', nationalCode, '۱۰ رقم؛ هویت سراسری دانش‌آموز و یکتا در کل سامانه.'),
             D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
           ),
-      D.field('کلاس', classSelect)
+      D.field('کلاس *', classSelect, 'دانش‌آموز همیشه در یک کلاس ثبت می‌شود؛ آزمون و بازی کلاس‌محور از همین کلاس استفاده می‌کند.')
     ].filter(Boolean));
   }
 
@@ -21346,7 +21907,7 @@ input.runner-answer { min-height: 48px; }
     const password = D.input({ type: 'password', placeholder: 'رمز عبور جدید', dir: 'ltr', autocomplete: 'new-password' });
     const m = D.modal({
       title: 'بازنشانی رمز عبور',
-      subtitle: 'دانش‌آموز: ' + student.fullName + ' — کد ملی: ' + (student.nationalCodeMasked || 'ثبت‌نشده'),
+      subtitle: 'دانش‌آموز: ' + student.fullName + ' — کد ملی: ' + (student.nationalCode || student.nationalCodeMasked || 'ثبت‌نشده'),
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ثبت رمز جدید', {
@@ -21385,11 +21946,11 @@ input.runner-answer { min-height: 48px; }
       if (!ok) return;
     }
     ctx().withBusy(null, async () => {
-      await client().patch('/students/' + student.id, {
-        fullName: student.fullName,
-        classId: student.classId || null,
-        status: next
-      });
+      const payload = { fullName: student.fullName, status: next };
+      // An account created before the class rule may still have no class; it is
+      // left untouched here so a status change never demands a class silently.
+      if (student.classId) payload.classId = student.classId;
+      await client().patch('/students/' + student.id, payload);
       D.toast(next === 'active' ? 'حساب دانش‌آموز فعال شد.' : 'حساب غیرفعال شد و دسترسی او بسته شد.', 'success');
       refresh('students');
     })();
@@ -21419,7 +21980,10 @@ input.runner-answer { min-height: 48px; }
       D.toast('ابتدا یک کلاس بسازید.', 'error');
       return;
     }
-    const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0].id);
+    const classSelect = D.select(
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      CM.teacherDefaults.resolveClass(classes, state().session) || classes[0].id
+    );
     const file = D.input({ type: 'file', accept: '.csv,text/csv' });
     const defaultPassword = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
     const preview = h('div', { class: 'notice', text: 'ستون‌های لازم: «کد دانش‌آموزی، نام، نام خانوادگی، کد ملی»؛ «رمز عبور» اختیاری است و در نبود آن رمز پیش‌فرض اعمال می‌شود. ردیف عنوان اختیاری است.' });
@@ -21556,10 +22120,42 @@ input.runner-answer { min-height: 48px; }
     ]);
   }
 
+  /**
+   * Removes the student from THIS teacher's workspace only. The global account,
+   * the other teachers' memberships and every exam/answer/grade record stay;
+   * the teacher is told that before the destructive action is confirmed.
+   */
+  async function removeStudentFromWorkspace(student) {
+    const ok = await D.confirmDialog({
+      title: 'حذف دانش‌آموز از فضای کاری',
+      message: 'دانش‌آموز «' + student.fullName + '» از فهرست و کلاس‌های شما حذف شود؟',
+      detail:
+        'حساب اصلی دانش‌آموز حذف نمی‌شود؛ ارتباط او با معلمان دیگر و آزمون‌ها و نمراتش دست‌نخورده می‌ماند. سوابق مربوط به شما بایگانی می‌شود.',
+      danger: true,
+      confirmText: 'حذف از فضای کاری'
+    });
+    if (!ok) return;
+    ctx().withBusy(null, async () => {
+      try {
+        await client().del('/students/' + student.id);
+        D.toast('دانش‌آموز از فضای کاری شما حذف شد؛ حساب اصلی و سوابق دیگر معلمان حفظ شد.', 'success');
+        refresh('students');
+      } catch (error) {
+        D.toast((error && error.message) || 'حذف دانش‌آموز ممکن نشد.', 'error');
+      }
+    })();
+  }
+
   async function renderStudents(body) {
     const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
-    const filter = D.select([{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))), '');
+    // The teacher's grade/class preference preselects the filter; choosing
+    // another class is always allowed and becomes the new default.
+    const defaultClassId = CM.teacherDefaults.resolveClass(classes, state().session);
+    const filter = D.select(
+      [{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+      defaultClassId
+    );
     const tableHost = h('div');
 
     function drawTable() {
@@ -21574,7 +22170,13 @@ input.runner-answer { min-height: 48px; }
                   render: (row) =>
                     h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
                 },
-                { title: 'کد ملی', render: (row) => h('span', { class: 'mono', text: row.nationalCodeMasked || 'ثبت‌نشده' }) },
+                {
+                  title: 'کد ملی',
+                  // The full code is visible to the teacher who may manage this
+                  // student; the API returns it only on an authorized workspace
+                  // read, never on a public or student response.
+                  render: (row) => h('span', { class: 'mono', dir: 'ltr', text: row.nationalCode || row.nationalCodeMasked || 'ثبت‌نشده' })
+                },
                 { title: 'کلاس', render: (row) => classMap.get(row.classId) || '—' },
                 {
                   title: 'وضعیت',
@@ -21593,6 +22195,11 @@ input.runner-answer { min-height: 48px; }
                         variant: 'ghost',
                         small: true,
                         onclick: () => toggleStudentStatus(row)
+                      }),
+                      D.button('حذف از فضای کاری', {
+                        variant: 'ghost',
+                        small: true,
+                        onclick: () => removeStudentFromWorkspace(row)
                       })
                     )
                 }
@@ -21603,14 +22210,87 @@ input.runner-answer { min-height: 48px; }
       );
     }
 
-    filter.addEventListener('change', drawTable);
+    filter.addEventListener('change', () => {
+      CM.teacherDefaults.persist(client(), filter.value || null, state().session);
+      drawTable();
+    });
+
+    /**
+     * Student export for the server workspace. Both formats carry the same
+     * columns as the offline workspace and only the masked national code: the
+     * full code stays in the authorized list view and never reaches a file, a
+     * log or a URL.
+     */
+    function openStudentExport() {
+      const scope = D.select(
+        [{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+        filter.value || ''
+      );
+      const rowsForExport = () => students.filter((row) => !scope.value || row.classId === scope.value);
+      const statusLabel = (row) => (row.status === 'active' ? 'فعال' : 'غیرفعال');
+      const fileRows = () =>
+        [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']].concat(
+          rowsForExport().map((row) => [
+            row.code || '',
+            row.fullName || '',
+            row.nationalCodeMasked || '',
+            classMap.get(row.classId) || '',
+            statusLabel(row),
+            row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : ''
+          ])
+        );
+      const jsonRows = () =>
+        rowsForExport().map((row) => ({
+          studentCode: row.code || '',
+          fullName: row.fullName || '',
+          nationalCodeMasked: row.nationalCodeMasked || '',
+          className: classMap.get(row.classId) || '',
+          status: statusLabel(row),
+          lastLoginAt: row.lastLoginAt || null
+        }));
+      const fileName = (extension) => {
+        const label = (scope.value && classMap.get(scope.value)) || 'all';
+        const safe = String(label).replace(/[^\w\u0600-\u06FF-]+/g, '-');
+        return 'xdars-students-' + safe + '-' + new Date().toISOString().slice(0, 10) + '.' + extension;
+      };
+      const download = (extension) => {
+        const rows = rowsForExport();
+        if (!rows.length) {
+          D.toast('دانش‌آموزی برای خروجی وجود ندارد.', 'error');
+          return;
+        }
+        if (extension === 'csv') {
+          D.downloadFile(fileName('csv'), toCsv(fileRows()), 'text/csv');
+        } else {
+          D.downloadFile(fileName('json'), JSON.stringify(jsonRows(), null, 2), 'application/json');
+        }
+        D.toast(U.faNum(rows.length) + ' دانش‌آموز در فایل ' + extension.toUpperCase() + ' ذخیره شد.', 'success');
+      };
+      const m = D.modal({
+        title: 'خروجی فهرست دانش‌آموزان',
+        subtitle: 'فایل CSV برای Excel و فایل JSON برای پشتیبان‌گیری؛ هر دو از همین فهرست ساخته می‌شوند.',
+        footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })],
+        wide: false
+      });
+      D.append(m.body, [
+        D.field('دامنه خروجی', scope, 'خروجی کل دانش‌آموزان مجاز یا فقط یک کلاس.'),
+        h(
+          'div',
+          { class: 'btn-row' },
+          D.button('دانلود CSV', { icon: 'download', onclick: () => download('csv') }),
+          D.button('دانلود JSON', { variant: 'secondary', icon: 'download', onclick: () => download('json') })
+        ),
+        ctx().infoBox('رمز عبور، توکن و کد ملی کامل هرگز در خروجی نوشته نمی‌شود؛ کد ملی فقط ماسک‌شده می‌آید.')
+      ]);
+    }
     const pendingHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری درخواست‌های عضویت…' }));
     const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
-      ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی فقط ماسک‌شده نمایش داده می‌شود.', [
+      ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی دانش‌آموزان تحت دسترسی شما کامل نمایش داده می‌شود.', [
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
         D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
         D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
+        D.button('خروجی CSV / JSON', { variant: 'secondary', icon: 'download', onclick: () => openStudentExport() }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
       ]),
       pendingHost,
@@ -21676,7 +22356,7 @@ input.runner-answer { min-height: 48px; }
   function openInviteForm(classes, done) {
     const classSelect = D.select(
       [{ value: '', label: 'همه کلاس‌های فضای کاری' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      ''
+      CM.teacherDefaults.resolveClass(classes, state().session)
     );
     const hours = D.input({ type: 'number', min: '1', max: '720', value: '72', dir: 'ltr' });
     const maxUses = D.input({ type: 'number', min: '1', max: '500', value: '1', dir: 'ltr' });
@@ -21793,11 +22473,39 @@ input.runner-answer { min-height: 48px; }
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها', controls.options));
         if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
+          // Options are numbered from ۱ for the teacher while the stored key
+          // stays a zero-based index, so choosing «گزینه ۲» always records the
+          // second line — the same rule the offline form and the grader use.
+          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const refreshCorrect = () => {
+            const options = splitLines(controls.options.value);
+            const previous = Number(controls.correct.value);
+            controls.correct.textContent = '';
+            if (!options.length) {
+              const empty = document.createElement('option');
+              empty.value = '0';
+              empty.textContent = 'ابتدا گزینه‌ها را وارد کنید';
+              controls.correct.appendChild(empty);
+              return;
+            }
+            options.forEach((option, index) => {
+              const node = document.createElement('option');
+              node.value = String(index);
+              node.textContent = 'گزینه ' + U.faNum(index + 1) + (option ? ' — ' + option.slice(0, 40) : '');
+              if (index === previous) node.selected = true;
+              controls.correct.appendChild(node);
+            });
+            if (!Number.isInteger(previous) || previous < 0 || previous >= options.length) {
+              controls.correct.value = '0';
+            }
+          };
+          controls.options.addEventListener('input', refreshCorrect);
+          refreshCorrect();
+          dynamic.appendChild(D.field('گزینه صحیح', controls.correct, 'شماره گزینه‌ها از ۱ شروع می‌شود.'));
         } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
+          const chosen = (data.correctIndexes || []).map((index) => index + 1).join(', ');
+          controls.correct = D.input({ value: chosen, placeholder: 'مثلاً 1, 3', dir: 'ltr' });
+          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما)', controls.correct));
         }
       } else if (type === 'tf') {
         controls.correct = D.select(
@@ -21835,10 +22543,12 @@ input.runner-answer { min-height: 48px; }
         payload.options = splitLines(controls.options.value);
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
         else {
+          // The teacher types ۱-based numbers; the stored key is zero-based.
           payload.correctIndexes = String(controls.correct.value)
             .split(/[,،]/)
             .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
+            .filter((value) => Number.isInteger(value) && value >= 1)
+            .map((value) => value - 1);
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
@@ -22331,7 +23041,10 @@ input.runner-answer { min-height: 48px; }
     // The exam's own grade/subject pre-fill the question picker and narrow the
     // initial list to the right part of the bank.
     const gradeNames = (catalog.grades || []).filter((row) => row.active !== false).map((row) => row.name);
-    const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), data.grade || gradeNames[0] || 'ششم');
+    // The exam starts on the teacher's own grade when the catalog knows it.
+    const teacherGrade = CM.teacherDefaults.grade(state().session);
+    const initialGrade = data.grade || (gradeNames.indexOf(teacherGrade) >= 0 ? teacherGrade : gradeNames[0]) || 'ششم';
+    const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), initialGrade);
     const subjectSelect = D.select([], '');
     function fillSubjects(preferred) {
       const names = CM.taxonomyFields.subjectNames(catalog, gradeSelect.value);
@@ -22922,7 +23635,10 @@ input.runner-answer { min-height: 48px; }
       [{ value: 'class', label: 'کلاس' }, { value: 'student', label: 'دانش‌آموز' }],
       'class'
     );
-    const classSelect = D.select(classes.map((row) => ({ value: row.id, label: row.name })), classes[0] ? classes[0].id : '');
+    const classSelect = D.select(
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      CM.teacherDefaults.resolveClass(classes, state().session) || (classes[0] ? classes[0].id : '')
+    );
     const studentSelect = D.select(
       students.map((row) => ({ value: row.id, label: row.fullName + ' (' + row.code + ')' })),
       students[0] ? students[0].id : ''
@@ -23064,7 +23780,13 @@ input.runner-answer { min-height: 48px; }
   async function renderGrading(body) {
     const exams = await client().get(wsPath('/exams'));
     const candidates = exams.filter((exam) => exam.status !== 'draft' || exam.attemptCount > 0);
-    const select = D.select(candidates.map((exam) => ({ value: exam.id, label: exam.title })), candidates[0] ? candidates[0].id : '');
+    // The teacher's grade comes first, so the report opens on their own exams;
+    // every other exam stays selectable.
+    const teacherGrade = CM.teacherDefaults.grade(state().session);
+    const ordered = teacherGrade
+      ? candidates.slice().sort((a, b) => (b.grade === teacherGrade ? 1 : 0) - (a.grade === teacherGrade ? 1 : 0))
+      : candidates;
+    const select = D.select(ordered.map((exam) => ({ value: exam.id, label: exam.title })), ordered[0] ? ordered[0].id : '');
     const tableHost = h('div');
     const reportHost = h('div');
     const toolbar = h('div', { class: 'inline' });
@@ -23333,6 +24055,8 @@ input.runner-answer { min-height: 48px; }
   async function renderSettings(body) {
     const [workspace, members] = await Promise.all([client().get('/workspaces/' + workspaceId()), client().get(wsPath('/members'))]);
     state().workspace = workspace;
+    // The teacher's own profile stays editable after the first completion.
+    const profileHost = h('div', { class: 'card' });
 
     const settings = workspace.settings || {};
     const grading = Object.assign({}, S.defaultGradingSettings(), settings.grading || {});
@@ -23496,7 +24220,8 @@ input.runner-answer { min-height: 48px; }
     });
 
     ctx().setView(body, [
-      ctx().pageHead('تنظیمات و پشتیبان', 'مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
+      ctx().pageHead('تنظیمات و پشتیبان', 'پروفایل من، مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
+      profileHost,
       h(
         'div',
         { class: 'card' },
@@ -23562,6 +24287,7 @@ input.runner-answer { min-height: 48px; }
         h('div', { class: 'form-grid' }, D.field('فایل پشتیبان', importInput), h('div', { class: 'btn-row' }, importButton))
       )
     ]);
+    CM.teacherProfile.renderCard(profileHost, state().session, () => refresh('settings'));
   }
 
   CM.serverTeacher = { render: render, views: VIEWS };
@@ -24265,6 +24991,494 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== src/ui/auth-screen.js ==== */
+/*
+ * Presentation-only building blocks for the sign-in screen.
+ *
+ * Nothing in this module talks to the API, keeps a session or decides who may
+ * sign in: server.js owns every request, error message and the enterSession
+ * hand-off. These helpers only assemble the two-column brand/form shell, the
+ * labelled fields, the password reveal control, the role switch and the submit
+ * button, so both sign-in paths share one visual language.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const h = D.h;
+
+  const POINTS = [
+    { icon: 'shield', text: 'نشست امن؛ رمزها فقط هش‌شده روی سرور نگهداری می‌شوند' },
+    { icon: 'users', text: 'فضای کاری جداگانه برای معلم و دانش‌آموز' },
+    { icon: 'chart', text: 'طراحی آزمون، اجرا، تصحیح و گزارش در یک جا' }
+  ];
+
+  function brandPanel(options) {
+    const o = options || {};
+    const points = o.points === false ? [] : o.points || POINTS;
+    return h(
+      'aside',
+      { class: 'auth-brand-panel' },
+      h('span', { class: 'auth-shape auth-shape-a', 'aria-hidden': 'true' }),
+      h('span', { class: 'auth-shape auth-shape-b', 'aria-hidden': 'true' }),
+      h('span', { class: 'auth-shape auth-shape-c', 'aria-hidden': 'true' }),
+      h(
+        'div',
+        { class: 'auth-brand-inner' },
+        h('div', { class: 'auth-brand-logo' }, D.logo('auth-brand-img', 36)),
+        h(
+          'div',
+          { class: 'auth-brand-copy' },
+          h('p', { class: 'auth-eyebrow', text: o.eyebrow || 'سامانه آزمون هوشمند' }),
+          h('h1', { class: 'auth-brand-title', text: o.title || 'ایکس درس' }),
+          h('p', {
+            class: 'auth-brand-text',
+            text: o.text || 'آزمون‌ها را طراحی کنید، به کلاس تخصیص دهید و نتیجه را همان‌جا ببینید — با یک ورود ساده و امن.'
+          })
+        ),
+        points.length
+          ? h(
+              'ul',
+              { class: 'auth-points' },
+              points.map((point) =>
+                h(
+                  'li',
+                  null,
+                  h('span', { class: 'auth-point-ico', 'aria-hidden': 'true' }, D.icon(point.icon, 16)),
+                  h('span', { text: point.text })
+                )
+              )
+            )
+          : null,
+        h(
+          'div',
+          { class: 'auth-brand-foot' },
+          D.icon('lock', 14),
+          h('span', { text: 'دسترسی امن با نشست سروری' })
+        )
+      )
+    );
+  }
+
+  /** The full screen: brand panel beside the form panel, one column on phones. */
+  function shell(options) {
+    const o = options || {};
+    return h(
+      'div',
+      { class: 'auth-shell' },
+      h(
+        'div',
+        { class: 'auth-stage' },
+        brandPanel(o.brand),
+        h('section', { class: 'auth-form-panel' }, h('div', { class: 'auth-form-inner' }, o.content))
+      )
+    );
+  }
+
+  /** Connection check: the brand mark and a spinner, never a blank page. */
+  function boot(message) {
+    return h(
+      'div',
+      { class: 'auth-boot', role: 'status' },
+      h(
+        'div',
+        { class: 'auth-boot-card' },
+        D.logo('auth-boot-logo', 42),
+        h('span', { class: 'auth-boot-spinner', 'aria-hidden': 'true' }),
+        h('p', { text: message || 'در حال اتصال…' })
+      )
+    );
+  }
+
+  function head(title, subtitle, eyebrow) {
+    return h(
+      'header',
+      { class: 'auth-form-head' },
+      h('p', { class: 'auth-form-eyebrow', text: eyebrow || 'Xdars' }),
+      h('h1', { class: 'auth-form-title', text: title }),
+      subtitle ? h('p', { class: 'auth-form-sub', text: subtitle }) : null
+    );
+  }
+
+  /**
+   * A labelled field with an optional leading icon. The returned element also
+   * exposes the error slot's own helpers so a form can mark just the field that
+   * failed without touching the markup.
+   */
+  function field(labelText, control, options) {
+    const o = options || {};
+    const box = h(
+      'div',
+      { class: 'auth-input' + (o.icon ? ' has-icon' : '') },
+      o.icon ? h('span', { class: 'auth-input-icon', 'aria-hidden': 'true' }, D.icon(o.icon, 17)) : null,
+      control
+    );
+    return h(
+      'label',
+      { class: 'auth-field' },
+      h('span', { class: 'auth-field-label', text: labelText }),
+      box,
+      o.hint ? h('span', { class: 'auth-field-hint', text: o.hint }) : null
+    );
+  }
+
+  /**
+   * Click-to-reveal control for one password input. The existing press-and-hold
+   * helper in dom.js stays untouched for the other forms; this one is a toggle
+   * with an explicit pressed state for screen readers.
+   */
+  function passwordReveal(inputEl) {
+    let visible = false;
+    const button = h('button', {
+      type: 'button',
+      class: 'auth-pw-btn',
+      'aria-label': 'نمایش رمز عبور',
+      'aria-pressed': 'false',
+      title: 'نمایش رمز عبور'
+    });
+    function paint() {
+      inputEl.type = visible ? 'text' : 'password';
+      button.setAttribute('aria-pressed', visible ? 'true' : 'false');
+      button.setAttribute('aria-label', visible ? 'مخفی‌کردن رمز عبور' : 'نمایش رمز عبور');
+      button.title = visible ? 'مخفی‌کردن رمز عبور' : 'نمایش رمز عبور';
+      button.classList.toggle('is-on', visible);
+      button.textContent = '';
+      button.appendChild(D.icon(visible ? 'eyeOff' : 'eye', 18));
+    }
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      visible = !visible;
+      paint();
+      inputEl.focus();
+    });
+    paint();
+    return h('div', { class: 'auth-pw' }, inputEl, button);
+  }
+
+  /** The primary submit control; the spinner comes from the .is-busy class. */
+  function submitButton(labelText, options) {
+    const button = D.button(labelText, Object.assign({ type: 'submit' }, options || {}));
+    button.classList.add('auth-submit');
+    return button;
+  }
+
+  /**
+   * Segmented switch used for the teacher/student role and the login/register
+   * mode. It re-renders the whole screen, so it is a group of toggle buttons
+   * (`aria-pressed`), never an ARIA tablist: tabs would promise a tabpanel and
+   * arrow-key navigation that do not exist, and every control here is already a
+   * real, tabbable button. The group carries a name, because a bare "group" in a
+   * screen reader says nothing about what the two buttons choose between.
+   */
+  function segmented(items, activeId, onChange, className, label) {
+    const wrap = h('div', { class: className || 'auth-seg', role: 'group', 'aria-label': label || null });
+    (items || []).forEach((item) => {
+      const on = item.id === activeId;
+      wrap.appendChild(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'auth-seg-btn' + (on ? ' is-active' : ''),
+            'aria-pressed': on ? 'true' : 'false',
+            onclick: () => {
+              if (!on && onChange) onChange(item.id);
+            }
+          },
+          item.icon ? D.icon(item.icon, 16) : null,
+          h('span', { text: item.label })
+        )
+      );
+    });
+    return wrap;
+  }
+
+  /**
+   * The screen a teacher sees right after registering. Public registration
+   * creates a `pending` account and issues no session, so there is nothing to
+   * enter: this confirms the request, names the address it was made with and
+   * offers the only useful next step — back to sign-in. It is pure markup and
+   * starts no request, so nothing is retried or polled while the person waits.
+   */
+  function pending(options) {
+    const o = options || {};
+    const SUPPORT_ID = '@xdars_ir';
+    const SUPPORT_URL = 'https://t.me/xdars_ir';
+    return shell({
+      brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+      content: [
+        head('حساب شما در انتظار تأیید است', 'درخواست شما ثبت شده و منتظر تأیید مدیر است.', 'پنل معلم'),
+        h(
+          'div',
+          { class: 'auth-pending', role: 'status' },
+          h('span', { class: 'auth-pending-ico', 'aria-hidden': 'true' }, D.icon('clock', 20)),
+          h('p', {
+            class: 'auth-pending-msg',
+            text: 'درخواست ثبت‌نام شما با موفقیت دریافت شد و در انتظار تأیید مدیر است.'
+          }),
+          h('p', {
+            class: 'auth-pending-msg',
+            text: 'در صورت طولانی شدن زمان تأیید، برای پیگیری درخواست خود از طریق تلگرام با پشتیبانی Xdars در ارتباط باشید.'
+          }),
+          o.email
+            ? h(
+                'p',
+                { class: 'auth-pending-email' },
+                h('span', { class: 'auth-pending-label', text: 'ایمیل ثبت‌شده: ' }),
+                h('span', { dir: 'ltr', text: o.email })
+              )
+            : null,
+          h(
+            'div',
+            { class: 'auth-pending-support' },
+            h('span', { class: 'auth-pending-support-label', text: 'پشتیبانی تلگرام' }),
+            h(
+              'a',
+              {
+                class: 'auth-pending-link',
+                href: SUPPORT_URL,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                dir: 'ltr',
+                'aria-label': 'گفت‌وگو با پشتیبانی Xdars در تلگرام'
+              },
+              SUPPORT_ID
+            ),
+            h(
+              'a',
+              { class: 'auth-pending-link auth-pending-link-url', href: SUPPORT_URL, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr' },
+              SUPPORT_URL
+            )
+          ),
+          h('p', {
+            class: 'auth-pending-hint',
+            text: 'پس از تأیید، با همین ایمیل و گذرواژه وارد شوید؛ نیازی به ثبت‌نام دوباره نیست.'
+          })
+        ),
+        h('div', { class: 'auth-actions' }, D.button('بازگشت به صفحه ورود', { variant: 'primary', onclick: o.onBack }))
+      ]
+    });
+  }
+
+  /** Form-level message slot: the server's own text, announced immediately. */
+  function errorSlot() {
+    // `role="alert"` is already assertive; an extra `aria-live="polite"` here
+    // would contradict it and can make the same message announced twice.
+    const el = h('div', { class: 'auth-error', role: 'alert' });
+    el.show = function (message) {
+      el.textContent = '';
+      el.appendChild(D.icon('warning', 16));
+      el.appendChild(h('span', { text: message }));
+      el.classList.add('is-visible');
+    };
+    el.clear = function () {
+      el.textContent = '';
+      el.classList.remove('is-visible');
+    };
+    return el;
+  }
+
+  CM.authScreen = {
+    shell: shell,
+    boot: boot,
+    head: head,
+    pending: pending,
+    field: field,
+    passwordReveal: passwordReveal,
+    submitButton: submitButton,
+    segmented: segmented,
+    errorSlot: errorSlot
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== src/ui/teacher-profile.js ==== */
+/*
+ * Teacher profile — the mandatory first-login completion screen and the
+ * editable profile card in settings.
+ *
+ * The API is the control: it refuses every workspace route until the profile is
+ * complete and re-validates the national code, its uniqueness and the phone.
+ * These forms only make the failure readable in Persian before it is sent.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const h = D.h;
+  const U = CM.util;
+
+  const GRADES = (CM.schema && CM.schema.GRADES) || [];
+
+  function defaults() {
+    return CM.teacherDefaults;
+  }
+
+  function client() {
+    return CM.server && CM.server.state ? CM.server.state.client : null;
+  }
+
+  /** Reads the form and returns the payload plus the first field that failed. */
+  function readFields(fields) {
+    const firstName = String(fields.firstName.value || '').trim();
+    const lastName = String(fields.lastName.value || '').trim();
+    const nationalCode = defaults().normalizeDigits(fields.nationalCode.value);
+    const phone = defaults().normalizePhone(fields.phone.value);
+    const grade = fields.grade.value || '';
+
+    if (firstName.length < 2) return { problem: 'نام را کامل وارد کنید.', field: fields.firstName };
+    if (lastName.length < 2) return { problem: 'نام خانوادگی را کامل وارد کنید.', field: fields.lastName };
+    if (!defaults().isValidNationalCode(nationalCode)) {
+      return { problem: 'کد ملی وارد‌شده معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.', field: fields.nationalCode };
+    }
+    if (!defaults().isValidPhone(phone)) {
+      return { problem: 'شماره تماس معتبر نیست؛ مانند ۰۹۱۲۳۴۵۶۷۸۹.', field: fields.phone };
+    }
+    return { payload: { firstName, lastName, nationalCode, phone, grade } };
+  }
+
+  function buildFields(profile) {
+    const p = profile || {};
+    return {
+      firstName: D.input({ value: p.firstName || '', placeholder: 'نام', autocomplete: 'given-name' }),
+      lastName: D.input({ value: p.lastName || '', placeholder: 'نام خانوادگی', autocomplete: 'family-name' }),
+      nationalCode: D.input({
+        value: p.nationalCode || '',
+        placeholder: 'کد ملی ۱۰ رقمی',
+        dir: 'ltr',
+        inputmode: 'numeric',
+        maxlength: '14',
+        autocomplete: 'off',
+        spellcheck: 'false'
+      }),
+      phone: D.input({
+        value: p.phone || '',
+        placeholder: '۰۹۱۲۳۴۵۶۷۸۹',
+        dir: 'ltr',
+        inputmode: 'tel',
+        maxlength: '16',
+        autocomplete: 'tel'
+      }),
+      grade: D.select(
+        [{ value: '', label: 'انتخاب نشده' }].concat(GRADES.map((value) => ({ value, label: value }))),
+        p.grade || ''
+      )
+    };
+  }
+
+  function fieldsMarkup(fields) {
+    return [
+      h('div', { class: 'form-grid' }, D.field('نام *', fields.firstName), D.field('نام خانوادگی *', fields.lastName)),
+      h(
+        'div',
+        { class: 'form-grid' },
+        D.field('کد ملی *', fields.nationalCode, '۱۰ رقم؛ هویت حساب شما و یکتا در کل سامانه.'),
+        D.field('شماره تماس *', fields.phone, 'شماره موبایل ۱۱ رقمی؛ برای ارتباط مدیر با شما.')
+      ),
+      D.field('پایه تحصیلی', fields.grade, 'اختیاری؛ پایه‌ای که معمولاً تدریس می‌کنید به‌صورت پیش‌فرض انتخاب می‌شود.')
+    ];
+  }
+
+  function submit(clientInstance, fields, errorHost, button, onSaved) {
+    return CM.serverCtx.withBusy(button, async () => {
+      errorHost.clear();
+      [fields.firstName, fields.lastName, fields.nationalCode, fields.phone].forEach((input) =>
+        input.removeAttribute('aria-invalid')
+      );
+      const result = readFields(fields);
+      if (result.problem) {
+        errorHost.show(result.problem);
+        if (result.field) {
+          result.field.setAttribute('aria-invalid', 'true');
+          result.field.focus();
+        }
+        return;
+      }
+      try {
+        const saved = await clientInstance.patch('/auth/me/profile', result.payload);
+        if (saved && saved.user && CM.server && CM.server.state.session) CM.server.state.session.user = saved.user;
+        if (saved && saved.profile && CM.server && CM.server.state.session) CM.server.state.session.profile = saved.profile;
+        D.toast('اطلاعات پروفایل ذخیره شد.', 'success');
+        if (onSaved) onSaved(saved && saved.profile);
+      } catch (error) {
+        errorHost.show((error && error.message) || 'ذخیره پروفایل انجام نشد.');
+      }
+    });
+  }
+
+  /**
+   * The blocking screen a teacher sees before the panel opens. It replaces the
+   * whole page, so no workspace control is reachable until the API accepts the
+   * profile.
+   */
+  function renderGate(me, onDone) {
+    const A = CM.authScreen;
+    const ctx = CM.serverCtx;
+    const profile = (me && me.profile) || {};
+    const fields = buildFields(profile);
+    const errorHost = A.errorSlot();
+    const button = A.submitButton('ذخیره و ورود به پنل');
+    const form = h(
+      'form',
+      { class: 'auth-form', onsubmit: submit(client(), fields, errorHost, button, () => onDone && onDone()) },
+      h('div', { class: 'auth-profile-fields' }, fieldsMarkup(fields)),
+      errorHost,
+      button
+    );
+    ctx.setView(
+      ctx.app(),
+      A.shell({
+        brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+        content: [
+          A.head(
+            'تکمیل پروفایل معلم',
+            'برای ورود به پنل، پیش از هر کار دیگری اطلاعات خود را کامل کنید.',
+            'گام اول ورود'
+          ),
+          h(
+            'div',
+            { class: 'notice notice-info' },
+            h('span', { text: 'این اطلاعات به حساب احراز‌هویت‌شده خودتان متصل می‌شود و فقط یک‌بار لازم است.' })
+          ),
+          form
+        ]
+      })
+    );
+  }
+
+  /** The editable profile card shown in «تنظیمات و پشتیبان». */
+  function renderCard(host, me, onSaved) {
+    const ctx = CM.serverCtx;
+    const profile = (me && me.profile) || {};
+    const fields = buildFields(profile);
+    const errorHost = CM.authScreen.errorSlot();
+    const button = D.button('ذخیره پروفایل', {
+      onclick: () =>
+        submit(client(), fields, errorHost, button, (saved) => {
+          if (onSaved) onSaved(saved);
+        })()
+    });
+    ctx.setView(host, [
+      h('div', { class: 'card-head' }, h('h3', { text: 'پروفایل من' }), D.badge(profile.complete ? 'کامل' : 'ناقص', profile.complete ? 'green' : 'orange')),
+      h('p', {
+        class: 'muted small',
+        text: 'نام، نام خانوادگی، کد ملی و شماره تماس شما؛ پایه تحصیلی برای انتخاب پیش‌فرض صفحات استفاده می‌شود.'
+      }),
+      h('div', { class: 'auth-profile-fields' }, fieldsMarkup(fields)),
+      errorHost,
+      h('div', { class: 'btn-row' }, button)
+    ]);
+  }
+
+  CM.teacherProfile = {
+    renderGate: renderGate,
+    renderCard: renderCard
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== src/ui/server.js ==== */
 /*
  * Server mode: real authentication and server-backed exam workflows.
@@ -24386,6 +25600,11 @@ input.runner-answer { min-height: 48px; }
         D.toast('نشست شما منقضی شد. دوباره وارد شوید.', 'error');
         renderAuth(wasStudent ? 'student-login' : 'teacher-login');
       }
+      // The API refused a workspace route because the profile is incomplete:
+      // answer with the completion form instead of a bare permission error.
+      if (event.type === 'profile-incomplete' && state.session && state.session.kind === 'user') {
+        showProfileGate();
+      }
     });
     renderChecking();
     const healthy = await state.client.health();
@@ -24400,40 +25619,25 @@ input.runner-answer { min-height: 48px; }
   }
 
   function renderChecking() {
-    setView(
-      app(),
-      h(
-        'div',
-        { class: 'boot-screen', role: 'status' },
-        D.logo('auth-logo', 48),
-        h('p', { text: 'در حال اتصال به سرور ایکس درس…' })
-      )
-    );
+    setView(app(), CM.authScreen.boot('در حال اتصال به سرور ایکس درس…'));
   }
 
   function renderOffline() {
     state.mode = 'offline';
+    const A = CM.authScreen;
     setView(
       app(),
-      h(
-        'div',
-        { class: 'auth-screen' },
-        h(
-          'div',
-          { class: 'card auth-card' },
-          h('div', { class: 'card-head' }, h('h2', { text: 'سرور در دسترس نیست' })),
-          h(
-            'p',
-            { class: 'muted' },
-            h('span', {
-              text:
-                'اتصال به API برقرار نشد. آدرس سرور را در تنظیمات (CMEC_API_BASE) بررسی کنید و مطمئن شوید سرویس API و پایگاه داده اجرا شده‌اند.'
-            })
+      A.shell({
+        content: [
+          A.head(
+            'سرور در دسترس نیست',
+            'اتصال به API برقرار نشد. آدرس سرور را در تنظیمات (CMEC_API_BASE) بررسی کنید و مطمئن شوید سرویس API و پایگاه داده اجرا شده‌اند.',
+            'وضعیت اتصال'
           ),
           infoBox('این پیام یعنی برنامه در حالت سرور اجرا نشده است؛ ورود امن بدون سرور ممکن نیست.'),
           h(
             'div',
-            { class: 'btn-row' },
+            { class: 'auth-actions' },
             D.button('تلاش دوباره', {
               onclick: withBusy(null, async () => {
                 state.busy = true;
@@ -24457,9 +25661,9 @@ input.runner-answer { min-height: 48px; }
               onclick: () => confirmDemo()
             })
           ),
-          h('p', { class: 'muted small', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
-        )
-      )
+          h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
+        ]
+      })
     );
   }
 
@@ -24484,173 +25688,218 @@ input.runner-answer { min-height: 48px; }
 
   // ------------------------------------------------------------------ auth
 
+  /**
+   * The outcome of a successful teacher registration. The API creates the
+   * account as `pending` and issues no session, so there is nothing to enter
+   * yet: reading /auth/me here would answer 401 and read as a failed sign-up.
+   */
+  function renderPending(result, email) {
+    state.mode = 'auth';
+    state.session = null;
+    setView(
+      app(),
+      CM.authScreen.pending({
+        email: (result && result.user && result.user.email) || email || '',
+        message: (result && result.message) || '',
+        onBack: () => renderAuth('teacher-login')
+      })
+    );
+  }
+
+  /**
+   * One sign-in screen for both roles. The role switch at the top of the form
+   * only re-renders this function: teacher sign-in, teacher registration and
+   * student sign-in keep the exact same requests, payloads, digit normalisation
+   * and enterSession hand-off as before — only their presentation changed.
+   */
   function renderAuth(tab) {
     state.mode = 'auth';
     state.session = null;
-    const active = tab || 'teacher-login';
-    // The student portal is its own screen: simple, standalone and never mixed
-    // with teacher sign-in.
-    if (active === 'student-login') return renderStudentLogin();
-    const errorHost = h('div');
-    const panel = h('div');
+    const A = CM.authScreen;
+    const active = tab === 'student-login' || tab === 'teacher-register' ? tab : 'teacher-login';
+    const isStudent = active === 'student-login';
+    const isRegister = active === 'teacher-register';
+    const errorHost = A.errorSlot();
+    const fields = [];
 
-    function show(name) {
-      renderAuth(name);
+    function go(next) {
+      renderAuth(next);
     }
 
-    function submit(button, fn) {
+    function clearState() {
+      errorHost.clear();
+      fields.forEach((field) => field.removeAttribute('aria-invalid'));
+    }
+
+    /** Shows the server's own message and marks the fields it refers to. */
+    function fail(message, invalid) {
+      errorHost.show(message);
+      (invalid || fields).forEach((field) => field.setAttribute('aria-invalid', 'true'));
+    }
+
+    function guarded(button, fn) {
       return withBusy(button, async () => {
-        errorHost.textContent = '';
+        clearState();
         try {
           await fn();
         } catch (error) {
-          errorHost.appendChild(errorBox(error.message));
-          throw error;
+          fail((error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.');
         }
       });
     }
 
-    if (active === 'teacher-login' || active === 'teacher-register') {
-      const isRegister = active === 'teacher-register';
-      const name = D.input({ placeholder: 'نام و نام خانوادگی' });
-      const email = D.input({ type: 'email', placeholder: 'you@example.com', autocomplete: 'username' });
-      const password = D.input({ type: 'password', placeholder: 'حداقل ۸ نویسه', autocomplete: isRegister ? 'new-password' : 'current-password' });
+    /**
+     * The form's own checks, in Persian. The API re-validates everything; these
+     * only stop an obviously incomplete form from being sent, so the person
+     * reads a Persian message instead of the validator's English text.
+     */
+    const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    function teacherForm() {
+      const name = D.input({ placeholder: 'نام و نام خانوادگی', autocomplete: 'name' });
+      const email = D.input({ type: 'email', placeholder: 'you@example.com', autocomplete: 'username', dir: 'ltr', spellcheck: 'false' });
+      const password = D.input({ type: 'password', placeholder: 'حداقل ۸ نویسه', autocomplete: isRegister ? 'new-password' : 'current-password', dir: 'ltr' });
       const workspaceName = D.input({ placeholder: 'نام آموزشگاه یا فضای کاری' });
-      const button = D.button(isRegister ? 'ساخت حساب معلم' : 'ورود معلم', { type: 'submit' });
-      const form = h(
+      const button = A.submitButton(isRegister ? 'ساخت حساب معلم' : 'ورود معلم');
+      fields.push.apply(fields, isRegister ? [name, email, password, workspaceName] : [email, password]);
+      return h(
         'form',
         {
-          class: 'form-grid',
-          onsubmit: submit(button, async () => {
+          class: 'auth-form',
+          onsubmit: guarded(button, async () => {
+            const emailValue = email.value.trim();
+            const passwordValue = password.value;
+            if (isRegister && name.value.trim().length < 2) return fail('نام معلم را کامل وارد کنید.', [name]);
+            if (!EMAIL.test(emailValue)) return fail('ایمیل معتبر وارد کنید.', [email]);
+            if (isRegister && passwordValue.length < 8) return fail('گذرواژه باید حداقل ۸ نویسه باشد.', [password]);
+            if (!passwordValue) return fail('گذرواژه را وارد کنید.', [password]);
             const result = isRegister
               ? await state.client.post('/auth/teacher/register', {
                   name: name.value.trim(),
-                  email: email.value.trim(),
-                  password: password.value,
+                  email: emailValue,
+                  password: passwordValue,
                   workspaceName: workspaceName.value.trim() || name.value.trim()
                 })
-              : await state.client.post('/auth/teacher/login', { email: email.value.trim(), password: password.value });
+              : await state.client.post('/auth/teacher/login', { email: emailValue, password: passwordValue });
+            // Registration creates a pending account and no session: /auth/me
+            // would answer 401 and turn a successful sign-up into an error.
+            if (isRegister && result && result.pending) return renderPending(result, emailValue);
             state.workspace = result.workspace || null;
             state.workspaceId = result.workspace ? result.workspace.id : null;
             enterSession(await state.client.get('/auth/me'));
           })
         },
-        isRegister ? label('نام معلم', name) : null,
-        label('ایمیل', email),
-        label('گذرواژه', password),
-        isRegister ? label('نام فضای کاری', workspaceName) : null,
+        isRegister ? A.field('نام معلم', name, { icon: 'users' }) : null,
+        A.field('ایمیل', email, { icon: 'mail' }),
+        A.field('گذرواژه', A.passwordReveal(password), {
+          icon: 'lock',
+          hint: isRegister ? 'حداقل ۸ نویسه؛ ترکیبی از حرف و رقم.' : null
+        }),
+        isRegister ? A.field('نام فضای کاری', workspaceName, { icon: 'school', hint: 'اگر خالی بماند، نام شما ثبت می‌شود.' }) : null,
         errorHost,
-        h('div', { class: 'btn-row' }, button)
+        button
       );
-      panel.appendChild(form);
     }
 
-    setView(
-      app(),
-      h(
-        'div',
-        { class: 'auth-screen' },
-        h(
-          'div',
-          { class: 'card auth-card' },
-          h(
-            'div',
-            { class: 'auth-brand' },
-            D.logo('auth-logo', 54)
-          ),
-          h(
-            'div',
-            { class: 'tabs', role: 'tablist' },
-            h('button', { class: 'tab' + (active === 'teacher-login' ? ' active' : ''), type: 'button', onclick: () => show('teacher-login') }, h('span', { text: 'ورود معلم' })),
-            h('button', { class: 'tab' + (active === 'teacher-register' ? ' active' : ''), type: 'button', onclick: () => show('teacher-register') }, h('span', { text: 'ثبت‌نام معلم' }))
-          ),
-          panel,
-          h(
-            'div',
-            { class: 'auth-switch' },
-            h('span', { class: 'muted small', text: 'دانش‌آموز هستید؟' }),
-            D.button('ورود دانش‌آموز', { variant: 'secondary', small: true, onclick: () => renderAuth('student-login') })
-          ),
-          h(
-            'p',
-            { class: 'muted small' },
-            'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند. ',
-            h('a', { href: '#', text: 'نسخه نمایشی محلی', onclick: (event) => { event.preventDefault(); confirmDemo(); } })
-          )
-        )
-      )
-    );
-  }
+    function studentForm() {
+      const nationalCode = D.input({
+        placeholder: 'کد ملی ۱۰ رقمی',
+        inputmode: 'numeric',
+        autocomplete: 'username',
+        autocapitalize: 'none',
+        spellcheck: 'false',
+        maxlength: '14',
+        dir: 'ltr'
+      });
+      const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
+      const button = A.submitButton('ورود به ایکس درس');
+      fields.push(nationalCode, password);
+      return h(
+        'form',
+        {
+          class: 'auth-form',
+          onsubmit: withBusy(button, async () => {
+            clearState();
+            const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
+            if (code.length !== 10 || !password.value) {
+              fail('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.', [nationalCode].concat(password.value ? [] : [password]));
+              return;
+            }
+            try {
+              await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
+              await enterSession(await state.client.get('/auth/me'));
+            } catch (error) {
+              fail((error && error.message) || 'ورود انجام نشد. دوباره تلاش کنید.');
+            }
+          })
+        },
+        A.field('کد ملی', nationalCode, { icon: 'users', hint: '۱۰ رقم، بدون خط تیره.' }),
+        A.field('رمز عبور', A.passwordReveal(password), { icon: 'lock' }),
+        errorHost,
+        button
+      );
+    }
 
-  /**
-   * The student sign-in screen. It is deliberately separate from the teacher
-   * card: one purpose, two fields, Persian and RTL, and it always lands the
-   * student in the student environment (the role comes from the server).
-   */
-  function renderStudentLogin() {
-    state.mode = 'auth';
-    state.session = null;
-    const nationalCode = D.input({
-      placeholder: 'کد ملی ۱۰ رقمی',
-      inputmode: 'numeric',
-      autocomplete: 'username',
-      autocapitalize: 'none',
-      spellcheck: 'false',
-      maxlength: '14',
-      dir: 'ltr'
-    });
-    const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
-    const errorHost = h('div');
-    const button = D.button('ورود به ایکس درس', { type: 'submit' });
-    const form = h(
-      'form',
-      {
-        class: 'form-grid student-auth-form',
-        onsubmit: withBusy(button, async () => {
-          errorHost.textContent = '';
-          const code = String(nationalCode.value || '').replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/\D/g, '');
-          if (code.length !== 10 || !password.value) {
-            errorHost.appendChild(errorBox('کد ملی ۱۰ رقمی و رمز عبور را وارد کنید.'));
-            return;
-          }
-          try {
-            await state.client.post('/auth/student/login', { nationalCode: code, password: password.value });
-            await enterSession(await state.client.get('/auth/me'));
-          } catch (error) {
-            errorHost.appendChild(errorBox(error.message || 'ورود انجام نشد. دوباره تلاش کنید.'));
-          }
-        })
-      },
-      label('کد ملی', nationalCode),
-      label('رمز عبور', D.passwordToggle(password)),
-      errorHost,
-      h('div', { class: 'btn-row' }, button)
+    const roleSwitch = A.segmented(
+      [
+        { id: 'teacher-login', label: 'معلم', icon: 'school' },
+        { id: 'student-login', label: 'دانش‌آموز', icon: 'student' }
+      ],
+      isStudent ? 'student-login' : 'teacher-login',
+      go,
+      'auth-role-switch',
+      'نقش کاربر'
     );
+
+    const modeSwitch = isStudent
+      ? null
+      : A.segmented(
+          [
+            { id: 'teacher-login', label: 'ورود' },
+            { id: 'teacher-register', label: 'ثبت‌نام' }
+          ],
+          active,
+          go,
+          'auth-seg',
+          'ورود یا ثبت‌نام'
+        );
+
+    const foot = isStudent
+      ? h(
+          'div',
+          { class: 'auth-form-foot' },
+          h('p', { text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
+          h('p', { text: 'اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
+        )
+      : h(
+          'div',
+          { class: 'auth-form-foot' },
+          h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
+          isRegister
+            ? null
+            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
+          h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
+        );
 
     setView(
       app(),
-      h(
-        'div',
-        { class: 'auth-screen auth-screen-student' },
-        h(
-          'div',
-          { class: 'card auth-card student-auth-card' },
-          h(
-            'div',
-            { class: 'student-auth-head' },
-            D.logo('auth-logo auth-logo-lg', 56),
-            h('h1', { text: 'ورود دانش‌آموز' }),
-            h('p', { class: 'muted', text: 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.' })
+      A.shell({
+        content: [
+          A.head(
+            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'ساخت حساب معلم' : 'ورود به حساب',
+            isStudent
+              ? 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.'
+              : isRegister
+                ? 'حساب معلم بسازید و فضای کاری آموزشگاه را راه بیندازید.'
+                : 'برای ادامه، وارد حساب معلم خود شوید.',
+            isStudent ? 'پنل دانش‌آموز' : 'پنل معلم'
           ),
-          form,
-          h('p', { class: 'muted small student-auth-help', text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند. اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' }),
-          h(
-            'div',
-            { class: 'auth-switch' },
-            D.button('بازگشت به ورود معلم', { variant: 'ghost', small: true, onclick: () => renderAuth('teacher-login') })
-          )
-        )
-      )
+          roleSwitch,
+          modeSwitch,
+          isStudent ? studentForm() : teacherForm(),
+          foot
+        ]
+      })
     );
   }
 
@@ -24673,6 +25922,12 @@ input.runner-answer { min-height: 48px; }
       return CM.superAdmin.render();
     }
     state.mode = 'teacher';
+    // A teacher whose own profile is incomplete sees only the completion form;
+    // the API enforces the same rule on every workspace route.
+    if (me.profile && me.profile.complete === false) {
+      showProfileGate();
+      return;
+    }
     const workspaces = await state.client.get('/workspaces');
     state.workspace = workspaces[0] || null;
     state.workspaceId = state.workspace ? state.workspace.id : null;
@@ -24681,6 +25936,22 @@ input.runner-answer { min-height: 48px; }
       return;
     }
     return renderTeacher('overview');
+  }
+
+  /**
+   * The blocking profile screen. Saving it re-reads the session and enters the
+   * panel; a failure keeps the person on the form with the server's message.
+   */
+  function showProfileGate() {
+    const me = state.session;
+    if (!me || me.kind !== 'user') return;
+    CM.teacherProfile.renderGate(me, async () => {
+      try {
+        enterSession(await state.client.get('/auth/me'));
+      } catch (error) {
+        D.toast((error && error.message) || 'بارگذاری پنل ممکن نشد.', 'error');
+      }
+    });
   }
 
   // --------------------------------------------------------------- teacher
