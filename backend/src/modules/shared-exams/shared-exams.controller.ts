@@ -403,35 +403,52 @@ export class SharedExamsController {
     if (!source || source.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
     if (source.workspaceId === workspaceId) throw errors.conflict('این آزمون از فضای کاری شما منتشر شده است.');
 
-    const existing = await this.currentCopy(workspaceId, id);
-    if (existing) {
-      const count = await this.links.count({ where: { examId: existing.id } });
-      return {
-        examId: existing.id,
-        title: existing.title,
-        status: existing.status,
-        questionCount: count,
-        alreadyImported: true
-      };
-    }
+    // The entry is locked before this workspace's copies are read, exactly as a
+    // publication locks it. Two concurrent imports of the same entry therefore
+    // serialise into one copy, and an import that starts just before a new
+    // version is published either waits and receives that version or commits
+    // first and is seen by the publication's notice scan.
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      await tx.query('SELECT id FROM shared_exams WHERE id = $1 FOR UPDATE', [source.id]);
+      const entry = await tx.getRepository(SharedExam).findOne({ where: { id } });
+      if (!entry || entry.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
 
-    // A fresh receipt gets the newest published version; older versions stay
-    // available only to the teachers who already received them.
-    const version = await this.latestVersion(source.id);
-    const snapshot: any = (version && version.snapshot) || source.snapshot || {};
-    const questions: any[] = Array.isArray(snapshot.questions) ? snapshot.questions : [];
-    if (!questions.length) throw errors.validation('این آزمون سؤالی ندارد.');
+      const existing = await this.currentCopy(workspaceId, id, tx);
+      if (existing) {
+        const count = await tx.getRepository(ExamQuestion).count({ where: { examId: existing.id } });
+        return {
+          existing: {
+            examId: existing.id,
+            title: existing.title,
+            status: existing.status,
+            questionCount: count,
+            alreadyImported: true
+          },
+          created: null as Exam | null,
+          questions: [] as any[]
+        };
+      }
 
-    const created = await this.dataSource.transaction((tx) =>
-      copyExamFromSnapshot(tx, snapshot, {
+      // A fresh receipt gets the newest published version; older versions stay
+      // available only to the teachers who already received them.
+      const version = await this.latestVersion(source.id, tx);
+      const snapshot: any = (version && version.snapshot) || entry.snapshot || {};
+      const questions: any[] = Array.isArray(snapshot.questions) ? snapshot.questions : [];
+      if (!questions.length) throw errors.validation('این آزمون سؤالی ندارد.');
+
+      const created = await copyExamFromSnapshot(tx, snapshot, {
         workspaceId,
         userId: user,
         sharedExamId: source.id,
         versionId: version ? version.id : null,
-        versionNumber: version ? version.version : Number(source.currentVersion) || 1,
+        versionNumber: version ? version.version : Number(entry.currentVersion) || 1,
         previousExamId: null
-      })
-    );
+      });
+      return { existing: null, created, questions };
+    });
+    if (outcome.existing) return outcome.existing;
+    const created = outcome.created!;
+    const questions = outcome.questions;
 
     await this.audit.record({
       workspaceId,
@@ -653,18 +670,21 @@ export class SharedExamsController {
     }
   }
 
-  private latestVersion(sharedExamId: string) {
-    return this.versions.findOne({ where: { sharedExamId }, order: { version: 'DESC' } });
+  private latestVersion(sharedExamId: string, tx?: EntityManager) {
+    const repo = tx ? tx.getRepository(SharedExamVersion) : this.versions;
+    return repo.findOne({ where: { sharedExamId }, order: { version: 'DESC' } });
   }
 
   /**
    * The copy of a bank exam this workspace currently holds: the newest received
    * copy that still exists and is not archived. Older copies are history.
    */
-  private async currentCopy(workspaceId: string, sharedExamId: string): Promise<Exam | null> {
-    const rows = await this.imports.find({ where: { workspaceId, sharedExamId }, order: { createdAt: 'DESC' } });
+  private async currentCopy(workspaceId: string, sharedExamId: string, tx?: EntityManager): Promise<Exam | null> {
+    const importRepo = tx ? tx.getRepository(SharedExamImport) : this.imports;
+    const examRepo = tx ? tx.getRepository(Exam) : this.exams;
+    const rows = await importRepo.find({ where: { workspaceId, sharedExamId }, order: { createdAt: 'DESC' } });
     for (const row of rows) {
-      const exam = await this.exams.findOne({ where: { id: row.examId } });
+      const exam = await examRepo.findOne({ where: { id: row.examId } });
       if (exam && exam.status !== 'archived') return exam;
     }
     return null;
