@@ -282,11 +282,14 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
   await t.test('a received copy publishes to its own students', async () => {
     const classroom = await helpers.api(ctx, 'POST', `/workspaces/${receiver.workspaceId}/classes`, { name: 'کلاس دریافت‌کننده' }, receiver.token);
     assert.equal(classroom.status, 201);
+    // The production sign-in contract is national code + password; the legacy
+    // teacher-chosen username is a migration flag this suite never turns on.
+    const studentNationalCode = helpers.fixtureNationalCode(770001);
     const student = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${receiver.workspaceId}/students`,
-      { fullName: 'دانش‌آموز دریافت‌کننده', classId: classroom.body.id, username: helpers.uniqueUsername('bank'), password: 'Student123' },
+      { fullName: 'دانش‌آموز دریافت‌کننده', classId: classroom.body.id, nationalCode: studentNationalCode, password: 'Student123' },
       receiver.token
     );
     assert.equal(student.status, 201, JSON.stringify(student.body));
@@ -305,7 +308,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     );
     assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
 
-    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { username: student.body.username, password: 'Student123' });
+    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode: studentNationalCode, password: 'Student123' });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     studentToken = login.body.accessToken;
     const start = await helpers.api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, studentToken);
