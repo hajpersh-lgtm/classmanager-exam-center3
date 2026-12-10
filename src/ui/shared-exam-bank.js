@@ -190,6 +190,53 @@
     ]);
   }
 
+  /**
+   * The page-head shortcut: pick one of this workspace's exams first, then open
+   * the publication form for it, instead of dropping the teacher on the exam
+   * list without context.
+   */
+  async function openPublishPicker(onDone) {
+    let exams;
+    try {
+      exams = await client().get(wsPath('/exams'));
+    } catch (error) {
+      D.toast(error.message, 'error');
+      return;
+    }
+    if (!Array.isArray(exams) || !exams.length) {
+      D.toast('هنوز آزمونی نساخته‌اید. ابتدا از بخش «آزمون‌ها» یک آزمون بسازید.', 'error');
+      return;
+    }
+    const m = D.modal({
+      title: 'انتشار آزمون در بانک همکاران',
+      subtitle: 'آزمونی را که می‌خواهید در بانک منتشر کنید انتخاب کنید؛ سپس مشخصات بانک را تأیید می‌کنید.',
+      wide: true,
+      footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    D.append(m.body, [
+      D.dataTable({
+        columns: [
+          { title: 'آزمون', render: (row) => row.title },
+          { title: 'وضعیت', render: (row) => D.badge(examStatusLabel(row.status), examStatusTone(row.status)) },
+          { title: 'سؤال', render: (row) => U.faNum((row.questions || []).length) },
+          {
+            title: '',
+            render: (row) =>
+              D.button('انتخاب و انتشار', {
+                small: true,
+                icon: 'upload',
+                onclick: () => {
+                  m.close();
+                  openPublish(row, onDone);
+                }
+              })
+          }
+        ],
+        rows: exams
+      })
+    ]);
+  }
+
   // ------------------------------------------------------------------- page
 
   function render(body) {
@@ -563,7 +610,7 @@
 
     ctx().setView(body, [
       ctx().pageHead('بانک آزمون همکاران', 'آزمون‌های منتشرشده معلمان Xdars؛ پیش‌نمایش بگیرید و نسخه مستقل خودتان را دریافت کنید.', [
-        D.button('انتشار آزمون من', { icon: 'upload', onclick: () => ctx().renderTeacher('exams') })
+        D.button('انتشار آزمون من', { icon: 'upload', onclick: () => openPublishPicker(() => show('mine')) })
       ]),
       tabsEl,
       content

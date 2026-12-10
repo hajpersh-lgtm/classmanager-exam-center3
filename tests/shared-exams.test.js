@@ -72,6 +72,17 @@ test('the page is registered in the teacher shell and loads before it', () => {
   assert.match(teacher, /CM\.sharedExamBank\.openPublish\(row/);
 });
 
+test('the page-head publish button opens the form instead of the exam list', () => {
+  const ui = read('src/ui/shared-exam-bank.js');
+  const button = ui.split('\n').find((line) => line.includes("D.button('انتشار آزمون من'"));
+  assert.ok(button, 'the page-head button exists');
+  assert.equal(button.includes("renderTeacher('exams')"), false, 'it must not navigate to the exam list');
+  assert.match(button, /openPublishPicker\(/);
+  // The picker reads this workspace's exams and hands the chosen one to the form.
+  assert.match(ui, /client\(\)\.get\(wsPath\('\/exams'\)\)/);
+  assert.match(ui, /openPublish\(row, onDone\)/);
+});
+
 test('the bank page talks only to the bank endpoints', () => {
   const ui = read('src/ui/shared-exam-bank.js');
   assert.match(ui, /client\(\)\.get\(\s*'\/shared-exams'/);
