@@ -13,6 +13,11 @@ import { Client } from 'pg';
  * publishes to its own students, and withdrawing or deleting the source never
  * changes a copy or an existing student record.
  */
+// The identity fixtures encrypt and HMAC the national code, so the keys have to
+// exist before the helpers load. CI supplies no deployment secrets.
+process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'shared-bank-national-code-hmac-key-2026';
+process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'shared-bank-national-code-encryption-key-2026';
+
 const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:55432/cmec_test';
 const DB_NAME = `cmec_shared_${process.pid}_${randomBytes(3).toString('hex')}_test`;
 
