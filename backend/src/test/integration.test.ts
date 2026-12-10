@@ -219,7 +219,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Duplicate User', username: state.student.username.toUpperCase(), password: 'Student789' },
+      { fullName: 'Duplicate User', classId: cls.body.id, username: state.student.username.toUpperCase(), password: 'Student789' },
       state.teacher.accessToken
     );
     assert.equal(dupUsername.status, 409, 'usernames are unique regardless of case');
@@ -228,7 +228,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Duplicate', code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
+      { fullName: 'Duplicate', classId: cls.body.id, code: student.body.code, username: uniqueUsername('code'), password: 'Student789' },
       state.teacher.accessToken
     );
     assert.equal(dupCode.status, 409, 'student codes are unique inside the workspace');
@@ -237,10 +237,93 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'No Credentials' },
+      { fullName: 'No Credentials', classId: cls.body.id },
       state.teacher.accessToken
     );
     assert.equal(missingCredentials.status, 422, 'the teacher must choose the credentials');
+  });
+
+  await t.test('a student is always registered in a class', async () => {
+    // Own workspaces keep the shared fixture counts of the other tests intact.
+    const multi = await registerApprovedTeacher({
+      name: 'Multi Class',
+      email: uniqueEmail('class-multi'),
+      password: 'Secret12345',
+      workspaceName: 'Multi Class Workspace'
+    });
+    const multiA = await api(ctx, 'POST', `/workspaces/${multi.workspace.id}/classes`, { name: 'Multi A' }, multi.accessToken);
+    await api(ctx, 'POST', `/workspaces/${multi.workspace.id}/classes`, { name: 'Multi B' }, multi.accessToken);
+    assert.equal(multiA.status, 201);
+    const base = `/workspaces/${multi.workspace.id}/students`;
+
+    // Two classes mean the teacher has to choose one.
+    const missing = await api(
+      ctx,
+      'POST',
+      base,
+      { fullName: 'No Class Student', username: uniqueUsername('noclass'), password: 'Student123' },
+      multi.accessToken
+    );
+    assert.equal(missing.status, 422, 'a request without a class is refused');
+    assert.match(missing.body.error.message, /کلاس/);
+
+    // A class id from another workspace is never accepted, even when it exists.
+    const foreignClass = await api(
+      ctx,
+      'POST',
+      base,
+      { fullName: 'Foreign Class Student', classId: state.classA.id, username: uniqueUsername('foreignclass'), password: 'Student123' },
+      multi.accessToken
+    );
+    assert.equal(foreignClass.status, 422, 'a class of another workspace is rejected');
+
+    // Bulk import applies the same rule row by row.
+    const bulk = await api(
+      ctx,
+      'POST',
+      `${base}/import`,
+      {
+        students: [
+          { fullName: 'Bulk With Class', nationalCode: '0499370899', password: 'Student123', classId: multiA.body.id, code: 'BULK-1' },
+          { fullName: 'Bulk No Class', nationalCode: '0084575948', password: 'Student123', code: 'BULK-2' }
+        ]
+      },
+      multi.accessToken
+    );
+    assert.equal(bulk.body.created, 1, JSON.stringify(bulk.body));
+    assert.equal(bulk.body.errors.length, 1, 'the row without a class is reported, not created');
+    assert.match(bulk.body.errors[0].message, /کلاس/);
+    assert.equal(bulk.body.students[0].classId, multiA.body.id);
+
+    // With exactly one class the server infers it instead of asking.
+    const single = await registerApprovedTeacher({
+      name: 'Single Class',
+      email: uniqueEmail('class-single'),
+      password: 'Secret12345',
+      workspaceName: 'Single Class Workspace'
+    });
+    const onlyClass = await api(ctx, 'POST', `/workspaces/${single.workspace.id}/classes`, { name: 'Only Class' }, single.accessToken);
+    const solo = await api(
+      ctx,
+      'POST',
+      `/workspaces/${single.workspace.id}/students`,
+      { fullName: 'Solo Student', username: uniqueUsername('solo'), password: 'Student123' },
+      single.accessToken
+    );
+    assert.equal(solo.status, 201, JSON.stringify(solo.body));
+    assert.equal(solo.body.classId, onlyClass.body.id, 'the only class of the workspace is assigned');
+
+    // Editing may replace the class but never clear it.
+    const cleared = await api(
+      ctx,
+      'PATCH',
+      `/students/${solo.body.id}`,
+      { fullName: 'Solo Student', classId: null },
+      single.accessToken
+    );
+    assert.equal(cleared.status, 422, 'a student cannot be left without a class');
+    const afterClear = await api(ctx, 'GET', `/workspaces/${single.workspace.id}/students`, undefined, single.accessToken);
+    assert.equal(afterClear.body.find((row: any) => row.id === solo.body.id).classId, onlyClass.body.id, 'the class is unchanged');
   });
 
   await t.test('validation rejects fields the DTO does not declare', async () => {
@@ -1073,6 +1156,65 @@ test('Xdars API — integration', async (t) => {
     state.allTypes = { examId: exam.body.id, attemptId };
   });
 
+  await t.test('the correct option is stored, displayed and graded as the same option', async () => {
+    const options = ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار'];
+    const created = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/questions`,
+      { type: 'mcq', text: 'گزینه دوم درست است', options, correct: 1, points: 2 },
+      state.teacher.accessToken
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.correct, 1);
+    assert.equal(created.body.options[created.body.correct], 'گزینه دو', 'the stored index points at the second option');
+
+    // An index the question does not have is refused, never stored silently.
+    const outOfRange = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/questions`,
+      { type: 'mcq', text: 'شماره گزینه بیرون از محدوده', options, correct: 4, points: 1 },
+      state.teacher.accessToken
+    );
+    assert.equal(outOfRange.status, 422);
+
+    const exam = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/exams`,
+      { title: 'Option Index', durationMinutes: 30, questions: [{ questionId: created.body.id, points: 2 }] },
+      state.teacher.accessToken
+    );
+    await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
+    const assignment = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/assignments`,
+      { examId: exam.body.id, classId: state.classA.id },
+      state.teacher.accessToken
+    );
+    const start = await api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, state.studentToken);
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    const attemptId = start.body.attempt.id;
+    const snapshot = start.body.attempt.exam.questions[0];
+    assert.equal(snapshot.correct, undefined, 'the answer key never reaches the student');
+    assert.deepEqual(snapshot.options, options, 'the student sees the options in the authored order');
+
+    const answered = await api(
+      ctx,
+      'PUT',
+      `/student/attempts/${attemptId}/answers/${snapshot.id}`,
+      { answer: 1 },
+      state.studentToken
+    );
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, state.studentToken);
+    const sheet = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
+    assert.equal(sheet.status, 200);
+    assert.equal(sheet.body.score, 2, 'answering the second option earns the full mark');
+  });
+
   await t.test('a finalized sheet can be reopened, corrected and finalized again', async () => {
     const attemptId = state.allTypes.attemptId;
     const before = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
@@ -1212,8 +1354,13 @@ test('Xdars API — integration', async (t) => {
     // invitation: their legacy `students.workspace_id` still points elsewhere,
     // so the previous export missed them and their membership entirely.
     const nationalCode = validNationalCode(314159);
+    // Every student needs a class, so the owning workspace gets one first.
+    const otherClass = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/classes`, { name: 'Other Class' }, state.other.accessToken);
+    assert.equal(otherClass.status, 201, JSON.stringify(otherClass.body));
+    state.otherClass = otherClass.body;
     const created = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
       fullName: 'Enrollment Only',
+      classId: otherClass.body.id,
       nationalCode,
       password: 'Student123'
     }, state.other.accessToken);
@@ -1265,6 +1412,7 @@ test('Xdars API — integration', async (t) => {
     for (const status of ['pending', 'rejected', 'removed']) {
       const student = await api(ctx, 'POST', `/workspaces/${state.other.workspace.id}/students`, {
         fullName: `Member ${status}`,
+        classId: state.otherClass.id,
         username: uniqueUsername(status),
         password: 'Student123'
       }, state.other.accessToken);
@@ -3461,7 +3609,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'National Code Student', nationalCode, password: 'Student123' },
+      { fullName: 'National Code Student', classId: state.classA.id, nationalCode, password: 'Student123' },
       state.teacher.accessToken
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3606,12 +3754,14 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Second Workspace'
     });
     state.secondTeacher = other;
+    const secondClass = await api(ctx, 'POST', `/workspaces/${other.workspace.id}/classes`, { name: 'Second Class' }, other.accessToken);
+    assert.equal(secondClass.status, 201);
 
     const duplicate = await api(
       ctx,
       'POST',
       `/workspaces/${other.workspace.id}/students`,
-      { fullName: 'Impostor', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      { fullName: 'Impostor', classId: secondClass.body.id, nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
       other.accessToken
     );
     assert.equal(duplicate.status, 409);
@@ -3646,7 +3796,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${workspaceB}/students`,
-      { fullName: 'National Code Student', nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
+      { fullName: 'National Code Student', classId: cls.body.id, nationalCode: state.ncStudent.nationalCode, password: 'Student123' },
       teacherB.accessToken
     );
     assert.equal(direct.status, 409, 'a national code alone never attaches an account');
@@ -4209,7 +4359,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Identity Student', nationalCode: code, password: 'Student123' },
+      { fullName: 'Identity Student', classId: state.classA.id, nationalCode: code, password: 'Student123' },
       teacher.accessToken
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));

@@ -595,6 +595,12 @@
   }
 
   function openStudentForm(student, classes) {
+    // A student always belongs to a class, so the form cannot open before one
+    // exists — the same rule the server enforces.
+    if (!classes.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ ثبت دانش‌آموز بدون کلاس ممکن نیست.', 'error');
+      return;
+    }
     const name = D.input({ value: student ? student.fullName : '', placeholder: 'نام و نام خانوادگی' });
     // The teacher's own default class preselects a new student; an existing
     // student always opens on their real class.
@@ -609,9 +615,11 @@
       spellcheck: 'false'
     });
     const password = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
+    // No «بدون کلاس» entry: the class is part of the account, not an optional
+    // label, and the server refuses a student without one.
     const classSelect = D.select(
-      [{ value: '', label: 'بدون کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      defaultClassId
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      defaultClassId || classes[0].id
     );
     const status = D.select([{ value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }], student ? student.status : 'active');
     const m = D.modal({
@@ -645,8 +653,13 @@
               password.focus();
               return;
             }
+            if (!classSelect.value) {
+              D.toast('انتخاب کلاس الزامی است.', 'error');
+              classSelect.focus();
+              return;
+            }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value || null, nationalCode: code };
+              const payload = { fullName: name.value.trim(), classId: classSelect.value, nationalCode: code };
               if (student) {
                 payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
@@ -693,7 +706,7 @@
             D.field('کد ملی *', nationalCode, '۱۰ رقم؛ هویت سراسری دانش‌آموز و یکتا در کل سامانه.'),
             D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
           ),
-      D.field('کلاس', classSelect)
+      D.field('کلاس *', classSelect, 'دانش‌آموز همیشه در یک کلاس ثبت می‌شود؛ آزمون و بازی کلاس‌محور از همین کلاس استفاده می‌کند.')
     ].filter(Boolean));
   }
 
@@ -740,11 +753,11 @@
       if (!ok) return;
     }
     ctx().withBusy(null, async () => {
-      await client().patch('/students/' + student.id, {
-        fullName: student.fullName,
-        classId: student.classId || null,
-        status: next
-      });
+      const payload = { fullName: student.fullName, status: next };
+      // An account created before the class rule may still have no class; it is
+      // left untouched here so a status change never demands a class silently.
+      if (student.classId) payload.classId = student.classId;
+      await client().patch('/students/' + student.id, payload);
       D.toast(next === 'active' ? 'حساب دانش‌آموز فعال شد.' : 'حساب غیرفعال شد و دسترسی او بسته شد.', 'success');
       refresh('students');
     })();
@@ -1008,6 +1021,75 @@
       CM.teacherDefaults.persist(client(), filter.value || null, state().session);
       drawTable();
     });
+
+    /**
+     * Student export for the server workspace. Both formats carry the same
+     * columns as the offline workspace and only the masked national code: the
+     * full code stays in the authorized list view and never reaches a file, a
+     * log or a URL.
+     */
+    function openStudentExport() {
+      const scope = D.select(
+        [{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+        filter.value || ''
+      );
+      const rowsForExport = () => students.filter((row) => !scope.value || row.classId === scope.value);
+      const statusLabel = (row) => (row.status === 'active' ? 'فعال' : 'غیرفعال');
+      const fileRows = () =>
+        [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']].concat(
+          rowsForExport().map((row) => [
+            row.code || '',
+            row.fullName || '',
+            row.nationalCodeMasked || '',
+            classMap.get(row.classId) || '',
+            statusLabel(row),
+            row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : ''
+          ])
+        );
+      const jsonRows = () =>
+        rowsForExport().map((row) => ({
+          studentCode: row.code || '',
+          fullName: row.fullName || '',
+          nationalCodeMasked: row.nationalCodeMasked || '',
+          className: classMap.get(row.classId) || '',
+          status: statusLabel(row),
+          lastLoginAt: row.lastLoginAt || null
+        }));
+      const fileName = (extension) => {
+        const label = (scope.value && classMap.get(scope.value)) || 'all';
+        const safe = String(label).replace(/[^\w\u0600-\u06FF-]+/g, '-');
+        return 'xdars-students-' + safe + '-' + new Date().toISOString().slice(0, 10) + '.' + extension;
+      };
+      const download = (extension) => {
+        const rows = rowsForExport();
+        if (!rows.length) {
+          D.toast('دانش‌آموزی برای خروجی وجود ندارد.', 'error');
+          return;
+        }
+        if (extension === 'csv') {
+          D.downloadFile(fileName('csv'), toCsv(fileRows()), 'text/csv');
+        } else {
+          D.downloadFile(fileName('json'), JSON.stringify(jsonRows(), null, 2), 'application/json');
+        }
+        D.toast(U.faNum(rows.length) + ' دانش‌آموز در فایل ' + extension.toUpperCase() + ' ذخیره شد.', 'success');
+      };
+      const m = D.modal({
+        title: 'خروجی فهرست دانش‌آموزان',
+        subtitle: 'فایل CSV برای Excel و فایل JSON برای پشتیبان‌گیری؛ هر دو از همین فهرست ساخته می‌شوند.',
+        footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })],
+        wide: false
+      });
+      D.append(m.body, [
+        D.field('دامنه خروجی', scope, 'خروجی کل دانش‌آموزان مجاز یا فقط یک کلاس.'),
+        h(
+          'div',
+          { class: 'btn-row' },
+          D.button('دانلود CSV', { icon: 'download', onclick: () => download('csv') }),
+          D.button('دانلود JSON', { variant: 'secondary', icon: 'download', onclick: () => download('json') })
+        ),
+        ctx().infoBox('رمز عبور، توکن و کد ملی کامل هرگز در خروجی نوشته نمی‌شود؛ کد ملی فقط ماسک‌شده می‌آید.')
+      ]);
+    }
     const pendingHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری درخواست‌های عضویت…' }));
     const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
@@ -1015,6 +1097,7 @@
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
         D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
         D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
+        D.button('خروجی CSV / JSON', { variant: 'secondary', icon: 'download', onclick: () => openStudentExport() }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
       ]),
       pendingHost,
@@ -1197,11 +1280,39 @@
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها', controls.options));
         if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
+          // Options are numbered from ۱ for the teacher while the stored key
+          // stays a zero-based index, so choosing «گزینه ۲» always records the
+          // second line — the same rule the offline form and the grader use.
+          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const refreshCorrect = () => {
+            const options = splitLines(controls.options.value);
+            const previous = Number(controls.correct.value);
+            controls.correct.textContent = '';
+            if (!options.length) {
+              const empty = document.createElement('option');
+              empty.value = '0';
+              empty.textContent = 'ابتدا گزینه‌ها را وارد کنید';
+              controls.correct.appendChild(empty);
+              return;
+            }
+            options.forEach((option, index) => {
+              const node = document.createElement('option');
+              node.value = String(index);
+              node.textContent = 'گزینه ' + U.faNum(index + 1) + (option ? ' — ' + option.slice(0, 40) : '');
+              if (index === previous) node.selected = true;
+              controls.correct.appendChild(node);
+            });
+            if (!Number.isInteger(previous) || previous < 0 || previous >= options.length) {
+              controls.correct.value = '0';
+            }
+          };
+          controls.options.addEventListener('input', refreshCorrect);
+          refreshCorrect();
+          dynamic.appendChild(D.field('گزینه صحیح', controls.correct, 'شماره گزینه‌ها از ۱ شروع می‌شود.'));
         } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
+          const chosen = (data.correctIndexes || []).map((index) => index + 1).join(', ');
+          controls.correct = D.input({ value: chosen, placeholder: 'مثلاً 1, 3', dir: 'ltr' });
+          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما)', controls.correct));
         }
       } else if (type === 'tf') {
         controls.correct = D.select(
@@ -1239,10 +1350,12 @@
         payload.options = splitLines(controls.options.value);
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
         else {
+          // The teacher types ۱-based numbers; the stored key is zero-based.
           payload.correctIndexes = String(controls.correct.value)
             .split(/[,،]/)
             .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
+            .filter((value) => Number.isInteger(value) && value >= 1)
+            .map((value) => value - 1);
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);

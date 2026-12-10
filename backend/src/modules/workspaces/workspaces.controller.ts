@@ -391,7 +391,10 @@ export class WorkspacesController {
   async createStudent(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: StudentDto) {
     const userId = teacherOnly(principal);
     await this.access.requireManager(userId, id);
-    if (dto.classId) await this.assertClass(id, dto.classId);
+    // A student always belongs to a class: the offline workspace has required
+    // one for a long time and the server enforces the same rule, so no account
+    // is created that a class-targeted exam or game can never reach.
+    const classId = await this.resolveStudentClass(id, dto.classId);
 
     // A national code makes the account global; otherwise the legacy
     // teacher-chosen username identifies it. The password is always required
@@ -422,7 +425,7 @@ export class WorkspacesController {
     const student = await this.dataSource.transaction(async (tx) => {
       const saved = await tx.save(Student, {
         workspaceId: id,
-        classId: dto.classId || null,
+        classId,
         code,
         username,
         fullName: dto.fullName.trim(),
@@ -440,7 +443,7 @@ export class WorkspacesController {
       await tx.save(StudentEnrollment, {
         studentId: saved.id,
         workspaceId: id,
-        classId: dto.classId || null,
+        classId,
         localCode: code,
         status: 'active',
         approvedAt: new Date()
@@ -456,7 +459,12 @@ export class WorkspacesController {
     const userId = teacherOnly(principal);
     const { student: row, enrollment } = await this.studentMembership(userId, studentId);
     const workspaceId = enrollment ? enrollment.workspaceId : row.workspaceId!;
-    if (dto.classId) await this.assertClass(workspaceId, dto.classId);
+    // A class is required and may only be replaced by another class of the same
+    // workspace; clearing it is refused so the invariant cannot be undone.
+    if (dto.classId !== undefined) {
+      if (!dto.classId) throw errors.validation('انتخاب کلاس الزامی است؛ دانش‌آموز بدون کلاس ذخیره نمی‌شود.');
+      await this.assertClass(workspaceId, dto.classId);
+    }
 
     const patch: any = {
       fullName: dto.fullName.trim(),
@@ -621,13 +629,14 @@ export class WorkspacesController {
         issues.push({ row: index + 1, message: err?.message || 'کد ملی یا رمز عبور معتبر نیست.' });
         continue;
       }
-      if (row.classId) {
-        try {
-          await this.assertClass(id, row.classId);
-        } catch (err: any) {
-          issues.push({ row: index + 1, message: 'کلاس معتبر نیست.' });
-          continue;
-        }
+      // Bulk import obeys the same rule as a single create: the row needs a
+      // class, or the workspace must have exactly one so it can be inferred.
+      let classId: string;
+      try {
+        classId = await this.resolveStudentClass(id, row.classId);
+      } catch (err: any) {
+        issues.push({ row: index + 1, message: err?.message || 'کلاس معتبر نیست.' });
+        continue;
       }
       const code = String(row.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
       const exists = await this.enrollments.findOne({ where: { workspaceId: id, localCode: code } });
@@ -638,7 +647,7 @@ export class WorkspacesController {
       const student = await this.dataSource.transaction(async (tx) => {
         const saved = await tx.save(Student, {
           workspaceId: id,
-          classId: row.classId || null,
+          classId,
           code,
           username: null,
           fullName,
@@ -656,7 +665,7 @@ export class WorkspacesController {
         await tx.save(StudentEnrollment, {
           studentId: saved.id,
           workspaceId: id,
-          classId: row.classId || null,
+          classId,
           localCode: code,
           status: 'active',
           approvedAt: new Date()
@@ -681,6 +690,23 @@ export class WorkspacesController {
   private async assertClass(workspaceId: string, classId: string) {
     const row = await this.classes.findOne({ where: { id: classId, workspaceId } });
     if (!row) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+  }
+
+  /**
+   * Every student belongs to a class. A teacher with a single active class gets
+   * it inferred, so the common case needs no choice; with several classes the
+   * request must name one, and with none the teacher is asked to create a class
+   * first. The chosen class always has to belong to the same workspace.
+   */
+  private async resolveStudentClass(workspaceId: string, classId?: string | null): Promise<string> {
+    if (classId) {
+      await this.assertClass(workspaceId, classId);
+      return classId;
+    }
+    const active = await this.classes.find({ where: { workspaceId, status: 'active' }, order: { createdAt: 'ASC' } });
+    if (active.length === 1) return active[0].id;
+    if (!active.length) throw errors.validation('ابتدا یک کلاس بسازید؛ ثبت دانش‌آموز بدون کلاس ممکن نیست.');
+    throw errors.validation('انتخاب کلاس الزامی است.');
   }
 
   /** Usernames are global: two students anywhere can never share one. */

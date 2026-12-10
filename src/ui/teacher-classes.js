@@ -296,6 +296,10 @@
           D.button('خروجی CSV', { variant: 'ghost', icon: 'download', onclick: () => {
             D.downloadFile('xdars-students.csv', CM.Service.studentsCsv(filters), 'text/csv');
             D.toast('فهرست دانش‌آموزان آماده شد.');
+          } }),
+          D.button('خروجی JSON', { variant: 'ghost', icon: 'download', onclick: () => {
+            D.downloadFile('xdars-students.json', JSON.stringify(CM.Service.studentsJson(filters), null, 2), 'application/json');
+            D.toast('فهرست دانش‌آموزان به‌صورت JSON آماده شد.');
           } })
         ]
       ));

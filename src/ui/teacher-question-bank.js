@@ -235,11 +235,39 @@
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها *', controls.options));
         if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
+          // Numbered from ۱ for the teacher; the stored key stays zero-based so
+          // «گزینه ۲» is always the second option in the bank, the exam and the
+          // grading record.
+          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const refreshCorrect = () => {
+            const options = splitLines(controls.options.value);
+            const previous = Number(controls.correct.value);
+            controls.correct.textContent = '';
+            if (!options.length) {
+              const empty = document.createElement('option');
+              empty.value = '0';
+              empty.textContent = 'ابتدا گزینه‌ها را وارد کنید';
+              controls.correct.appendChild(empty);
+              return;
+            }
+            options.forEach((option, index) => {
+              const node = document.createElement('option');
+              node.value = String(index);
+              node.textContent = 'گزینه ' + U.faNum(index + 1) + (option ? ' — ' + option.slice(0, 40) : '');
+              if (index === previous) node.selected = true;
+              controls.correct.appendChild(node);
+            });
+            if (!Number.isInteger(previous) || previous < 0 || previous >= options.length) {
+              controls.correct.value = '0';
+            }
+          };
+          controls.options.addEventListener('input', refreshCorrect);
+          refreshCorrect();
+          dynamic.appendChild(D.field('گزینه صحیح *', controls.correct, 'شماره گزینه‌ها از ۱ شروع می‌شود.'));
         } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
+          const chosen = (data.correctIndexes || []).map((index) => index + 1).join(', ');
+          controls.correct = D.input({ value: chosen, placeholder: 'مثلاً 1, 3', dir: 'ltr' });
+          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما) *', controls.correct));
         }
       } else if (type === 'tf') {
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
@@ -265,10 +293,12 @@
         payload.options = splitLines(controls.options.value);
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
         else {
+          // The teacher types ۱-based numbers; the stored key is zero-based.
           payload.correctIndexes = String(controls.correct.value)
             .split(/[,،]/)
             .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
+            .filter((value) => Number.isInteger(value) && value >= 1)
+            .map((value) => value - 1);
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);

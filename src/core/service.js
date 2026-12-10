@@ -382,6 +382,24 @@
   }
 
   /**
+   * The JSON twin of studentsCsv: the same columns, so the offline workspace
+   * and the server workspace export interchangeable files. The offline store
+   * keeps no credential in the student record, and the national code column is
+   * the teacher's own local copy — never a hash, salt or token.
+   */
+  function studentsJson(filters) {
+    return listStudents(filters).map((s) => ({
+      studentCode: s.studentCode,
+      firstName: s.firstName,
+      lastName: s.lastName,
+      fullName: s.fullName,
+      nationalCode: s.nationalCode || '',
+      classes: s.classNames.slice(),
+      status: S.STUDENT_STATUS[s.status] || s.status
+    }));
+  }
+
+  /**
    * Iranian national code, shared by the online import screen and the CSV
    * parser: Persian/Arabic digits and separators are normalized first, then the
    * ten-digit check-digit rule decides.
@@ -1913,6 +1931,7 @@
     applyStudentPin,
     importStudents,
     studentsCsv,
+    studentsJson,
     parseStudentsCsv,
     normalizeNationalCode,
     isValidNationalCode,
