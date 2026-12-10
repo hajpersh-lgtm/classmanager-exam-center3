@@ -234,13 +234,18 @@
       if (type === 'mcq' || type === 'multi') {
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها *', controls.options));
-        if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
-        } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
-        }
+        controls.correct = CM.taxonomyFields.correctPicker(
+          type,
+          controls.options,
+          type === 'mcq' ? data.correct : data.correctIndexes || []
+        );
+        dynamic.appendChild(
+          D.field(
+            'پاسخ صحیح',
+            controls.correct.node,
+            'گزینه‌ها از ۱ شماره‌گذاری شده‌اند؛ همان گزینه‌ای که انتخاب می‌کنید ذخیره و تصحیح می‌شود.'
+          )
+        );
       } else if (type === 'tf') {
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
         dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
@@ -263,13 +268,8 @@
       const payload = {};
       if (type === 'mcq' || type === 'multi') {
         payload.options = splitLines(controls.options.value);
-        if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
-        else {
-          payload.correctIndexes = String(controls.correct.value)
-            .split(/[,،]/)
-            .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
-        }
+        if (type === 'mcq') payload.correct = Number(controls.correct.value()) || 0;
+        else payload.correctIndexes = controls.correct.value();
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {

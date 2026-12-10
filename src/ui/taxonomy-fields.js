@@ -547,6 +547,75 @@
     refresh();
   }
 
+
+  /**
+   * The correct-answer picker for a multiple-choice question.
+   *
+   * The old form asked for a zero-based number, so a teacher who typed «2»
+   * meaning the second option actually stored index 2 — the third option. That
+   * is the reported «the second option is chosen but the third is marked
+   * correct» bug. The teacher now ticks an option labelled from ۱, and the
+   * value handed to the payload is the 0-based index storage and grading use.
+   */
+  function correctPicker(type, optionsBox, initial) {
+    const U = CM.util || {};
+    const multi = type === 'multi';
+    const group = 'correct-option-' + (counter += 1);
+    let single = Number.isInteger(Number(initial)) && Number(initial) >= 0 ? Number(initial) : 0;
+    const selected = new Set(
+      (Array.isArray(initial) ? initial : [])
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value >= 0)
+    );
+    const host = h('div', { class: 'chip-grid' });
+
+    function lines() {
+      return String(optionsBox.value || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+
+    function paint() {
+      host.innerHTML = '';
+      const list = lines();
+      if (!list.length) {
+        host.appendChild(h('p', { class: 'muted small', text: 'ابتدا گزینه‌ها را در کادر بالا بنویسید.' }));
+        return;
+      }
+      list.forEach((option, index) => {
+        const input = D.input({ type: multi ? 'checkbox' : 'radio', name: group, value: String(index) });
+        input.checked = multi ? selected.has(index) : single === index;
+        input.addEventListener('change', () => {
+          if (multi) {
+            if (input.checked) selected.add(index);
+            else selected.delete(index);
+          } else {
+            single = index;
+          }
+          paint();
+        });
+        host.appendChild(
+          h(
+            'label',
+            { class: 'chip' + (input.checked ? ' is-on' : '') },
+            input,
+            h('span', { text: (U.faNum ? U.faNum(index + 1) : String(index + 1)) + '. ' + option })
+          )
+        );
+      });
+    }
+
+    optionsBox.addEventListener('input', paint);
+    paint();
+
+    return {
+      node: host,
+      /** The stored answer: a 0-based index (mcq) or sorted indexes (multi). */
+      value: () => (multi ? Array.from(selected).sort((a, b) => a - b) : single)
+    };
+  }
+
   CM.taxonomyFields = {
     load,
     invalidate,
@@ -555,6 +624,7 @@
     gradeNames,
     subjectNames,
     chapterNames,
-    topicNames
+    topicNames,
+    correctPicker
   };
 })(typeof window !== 'undefined' ? window : globalThis);

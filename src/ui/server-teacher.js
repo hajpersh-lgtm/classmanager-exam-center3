@@ -609,9 +609,11 @@
       spellcheck: 'false'
     });
     const password = D.input({ type: 'password', placeholder: 'حداقل ۶ نویسه', dir: 'ltr', autocomplete: 'new-password' });
+    // A student always belongs to a class: the teacher's default class is
+    // preselected, and a single class is preselected automatically.
     const classSelect = D.select(
-      [{ value: '', label: 'بدون کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      defaultClassId
+      [{ value: '', label: 'انتخاب کلاس' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
+      defaultClassId || (classes.length === 1 ? classes[0].id : '')
     );
     const status = D.select([{ value: 'active', label: 'فعال' }, { value: 'inactive', label: 'غیرفعال' }], student ? student.status : 'active');
     const m = D.modal({
@@ -638,6 +640,11 @@
             if (!CM.teacherDefaults.isValidNationalCode(code)) {
               D.toast('کد ملی وارد‌شده معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.', 'error');
               nationalCode.focus();
+              return;
+            }
+            if (!classSelect.value) {
+              D.toast('کلاس دانش‌آموز را انتخاب کنید.', 'error');
+              classSelect.focus();
               return;
             }
             if (!student && String(password.value || '').length < PASSWORD_MIN) {
@@ -693,7 +700,8 @@
             D.field('کد ملی *', nationalCode, '۱۰ رقم؛ هویت سراسری دانش‌آموز و یکتا در کل سامانه.'),
             D.field('رمز عبور اولیه *', D.passwordToggle(password), 'حداقل ۶ نویسه؛ دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.')
           ),
-      D.field('کلاس', classSelect)
+      D.field('کلاس *', classSelect, 'هر دانش‌آموز باید در یک کلاس ثبت شود.'),
+      student ? studentPhotoSection(student) : null
     ].filter(Boolean));
   }
 
@@ -940,6 +948,135 @@
     })();
   }
 
+  /**
+   * The student's profile picture: the standard prompt to copy and the upload.
+   * The picture is tied to the global student identity, so a teacher who later
+   * adds the same student sees it again — and only a teacher who teaches the
+   * student can read it.
+   */
+  function studentPhotoSection(student) {
+    const preview = h('div', { class: 'student-photo-preview' });
+    const prompt = h('pre', { class: 'student-prompt', text: 'در حال بارگذاری…' });
+    const file = D.input({ type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+    const remove = D.button('حذف عکس', {
+      variant: 'ghost',
+      small: true,
+      onclick: () =>
+        ctx().withBusy(remove, async () => {
+          try {
+            await client().del('/students/' + student.id + '/photo');
+            D.toast('عکس دانش‌آموز حذف شد.', 'success');
+            paint();
+          } catch (error) {
+            D.toast((error && error.message) || 'حذف عکس ممکن نشد.', 'error');
+          }
+        })()
+    });
+    const copy = D.button('کپی پرامپت', {
+      variant: 'ghost',
+      small: true,
+      onclick: () => {
+        const text = prompt.textContent || '';
+        if (!text) return;
+        if (root.navigator && root.navigator.clipboard) {
+          root.navigator.clipboard.writeText(text).then(
+            () => D.toast('پرامپت کپی شد.', 'success'),
+            () => D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'error')
+          );
+        } else {
+          D.toast('کپی خودکار در این مرورگر ممکن نیست؛ متن را دستی انتخاب کنید.', 'error');
+        }
+      }
+    });
+
+    async function paint() {
+      try {
+        const meta = await client().get('/students/' + student.id + '/photo/meta');
+        preview.innerHTML = '';
+        if (meta.hasPhoto) {
+          const img = h('img', { src: '/api/v1/students/' + student.id + '/photo?v=' + Date.now(), alt: student.fullName });
+          img.addEventListener('error', () => {
+            preview.innerHTML = '';
+            preview.appendChild(h('span', { class: 'muted small', text: 'نمایش ممکن نشد' }));
+          });
+          preview.appendChild(img);
+        } else {
+          preview.appendChild(h('span', { class: 'muted small', text: 'بدون عکس' }));
+        }
+        prompt.textContent = meta.prompt || '';
+        remove.disabled = !meta.hasPhoto;
+      } catch (error) {
+        prompt.textContent = (error && error.message) || 'بارگذاری اطلاعات عکس ممکن نشد.';
+      }
+    }
+
+    file.addEventListener('change', () => {
+      const picked = file.files && file.files[0];
+      if (!picked) return;
+      if (picked.size > 2 * 1024 * 1024) {
+        D.toast('حجم عکس باید کمتر از ۲ مگابایت باشد.', 'error');
+        file.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () =>
+        ctx().withBusy(file, async () => {
+          try {
+            await client().put('/students/' + student.id + '/photo', {
+              dataUrl: String(reader.result || ''),
+              variant: 'original'
+            });
+            D.toast('عکس دانش‌آموز ذخیره شد.', 'success');
+            paint();
+          } catch (error) {
+            D.toast((error && error.message) || 'ذخیره عکس ممکن نشد.', 'error');
+          }
+        })();
+      reader.readAsDataURL(picked);
+    });
+
+    paint();
+    return h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'عکس پروفایل دانش‌آموز' }), D.badge('اختیاری', 'gray')),
+      h(
+        'div',
+        { class: 'avatar-row' },
+        preview,
+        h(
+          'div',
+          { class: 'avatar-actions' },
+          h('p', {
+            class: 'muted small',
+            text: 'پرامپت استاندارد را در ابزار تصویر خود اجرا کنید، سپس نسخه آماده را اینجا بارگذاری کنید.'
+          }),
+          file,
+          h('div', { class: 'btn-row' }, copy, remove)
+        )
+      ),
+      prompt
+    );
+  }
+
+  /** Downloads the filtered student list; the file never contains a password. */
+  function exportStudents(classId) {
+    return ctx().withBusy(null, async () => {
+      try {
+        const path = wsPath('/students/export') + (classId ? '?classId=' + encodeURIComponent(classId) : '');
+        const result = await client().get(path);
+        if (!result || !result.count) {
+          D.toast('برای این فیلتر دانش‌آموزی وجود ندارد.', 'error');
+          return;
+        }
+        D.downloadFile(result.filename || 'students.csv', result.content || '', result.contentType || 'text/csv');
+        D.toast(U.faNum(result.count) + ' دانش‌آموز در فایل خروجی قرار گرفت.', 'success');
+      } catch (error) {
+        D.toast((error && error.message) || 'خروجی گرفتن ممکن نشد.', 'error');
+      }
+    })();
+  }
+
   async function renderStudents(body) {
     const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
@@ -1012,6 +1149,7 @@
     const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
       ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی دانش‌آموزان تحت دسترسی شما کامل نمایش داده می‌شود.', [
+        D.button('خروجی فهرست', { variant: 'secondary', onclick: () => exportStudents(filter.value) }),
         D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
         D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
         D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
@@ -1196,13 +1334,18 @@
       if (type === 'mcq' || type === 'multi') {
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
         dynamic.appendChild(D.field('گزینه‌ها', controls.options));
-        if (type === 'mcq') {
-          controls.correct = D.input({ type: 'number', min: '0', value: String(data.correct == null ? 0 : data.correct) });
-          dynamic.appendChild(D.field('شماره گزینه صحیح (از صفر)', controls.correct));
-        } else {
-          controls.correct = D.input({ value: (data.correctIndexes || []).join(', '), placeholder: 'مثلاً 0, 2' });
-          dynamic.appendChild(D.field('شماره گزینه‌های صحیح (با کاما)', controls.correct));
-        }
+        controls.correct = CM.taxonomyFields.correctPicker(
+          type,
+          controls.options,
+          type === 'mcq' ? data.correct : data.correctIndexes || []
+        );
+        dynamic.appendChild(
+          D.field(
+            'پاسخ صحیح',
+            controls.correct.node,
+            'گزینه‌ها از ۱ شماره‌گذاری شده‌اند؛ همان گزینه‌ای که انتخاب می‌کنید ذخیره و تصحیح می‌شود.'
+          )
+        );
       } else if (type === 'tf') {
         controls.correct = D.select(
           [{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
@@ -1237,13 +1380,8 @@
       };
       if (type === 'mcq' || type === 'multi') {
         payload.options = splitLines(controls.options.value);
-        if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
-        else {
-          payload.correctIndexes = String(controls.correct.value)
-            .split(/[,،]/)
-            .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 0);
-        }
+        if (type === 'mcq') payload.correct = Number(controls.correct.value()) || 0;
+        else payload.correctIndexes = controls.correct.value();
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
