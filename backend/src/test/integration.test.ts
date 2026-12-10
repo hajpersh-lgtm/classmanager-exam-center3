@@ -1945,6 +1945,232 @@ test('Xdars API — integration', async (t) => {
     }
   });
 
+  await t.test('exam bank: a published template is browsable, importable and never rewrites the source', async () => {
+    const question = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/questions`,
+      { type: 'mcq', text: 'کدام کسر بزرگ‌تر است؟', options: ['۱/۲', '۱/۳'], correct: 0, points: 2 },
+      state.teacher.accessToken
+    );
+    assert.equal(question.status, 201, JSON.stringify(question.body));
+
+    const exam = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/exams`,
+      {
+        title: 'آزمون بانک همکاران',
+        durationMinutes: 25,
+        questions: [{ questionId: question.body.id, points: 2 }]
+      },
+      state.teacher.accessToken
+    );
+    assert.equal(exam.status, 201, JSON.stringify(exam.body));
+    state.bankExam = exam.body;
+
+    const published = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/shared-exams`,
+      { examId: exam.body.id, note: 'نسخه نخست' },
+      state.teacher.accessToken
+    );
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+    assert.equal(published.body.currentVersion, 1);
+    assert.equal(published.body.questionCount, 1);
+    assert.equal(published.body.totalScore, 2);
+    state.sharedExam = published.body;
+
+    const source = await api(ctx, 'GET', `/exams/${exam.body.id}`, undefined, state.teacher.accessToken);
+    assert.equal(source.body.questions.length, 1, 'publishing never rewrites the source exam');
+
+    const bank = await api(
+      ctx,
+      'GET',
+      `/shared-exams?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(bank.status, 200, JSON.stringify(bank.body));
+    const row = bank.body.find((item: any) => item.id === published.body.id);
+    assert.ok(row, 'the template is listed in the colleague bank');
+    assert.equal(row.mine, false);
+    assert.equal(row.imported, false);
+    assert.equal(row.ownerUserId, state.teacher.user.id, 'the designer is exposed, private data is not');
+
+    const imported = await api(
+      ctx,
+      'POST',
+      `/shared-exams/${row.id}/import`,
+      { workspaceId: state.other.workspace.id },
+      state.other.accessToken
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.version, 1);
+    assert.equal(imported.body.workspaceId, state.other.workspace.id);
+    state.sharedCopy = imported.body;
+
+    const copied = await api(ctx, 'GET', `/workspaces/${state.other.workspace.id}/exams`, undefined, state.other.accessToken);
+    const draft = copied.body.find((item: any) => item.id === imported.body.examId);
+    assert.ok(draft, 'the import creates a real exam in the receiver workspace');
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.questions.length, 1);
+
+    const again = await api(
+      ctx,
+      'POST',
+      `/shared-exams/${row.id}/import`,
+      { workspaceId: state.other.workspace.id },
+      state.other.accessToken
+    );
+    assert.equal(again.status, 409, 'importing the same template twice is refused');
+
+    const flagged = await api(
+      ctx,
+      'GET',
+      `/shared-exams?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(flagged.body.find((item: any) => item.id === row.id).imported, true);
+
+    state.bankExam = exam.body;
+    state.bankQuestion = question.body;
+  });
+
+  await t.test('exam bank: a new version is offered, never forced on the receiver', async () => {
+    const extra = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/questions`,
+      { type: 'mcq', text: 'حاصل ۳×۴ چند است؟', options: ['۷', '۱۲'], correct: 1, points: 3 },
+      state.teacher.accessToken
+    );
+    assert.equal(extra.status, 201, JSON.stringify(extra.body));
+
+    const updated = await api(
+      ctx,
+      'PATCH',
+      `/exams/${state.bankExam.id}`,
+      {
+        questions: [
+          { questionId: state.bankQuestion.id, points: 2 },
+          { questionId: extra.body.id, points: 3 }
+        ]
+      },
+      state.teacher.accessToken
+    );
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+
+    const version = await api(
+      ctx,
+      'POST',
+      `/shared-exams/${state.sharedExam.id}/versions`,
+      { workspaceId: state.workspaceId, examId: state.bankExam.id, note: 'سؤال دوم اضافه شد' },
+      state.teacher.accessToken
+    );
+    assert.equal(version.status, 201, JSON.stringify(version.body));
+    assert.equal(version.body.currentVersion, 2);
+    assert.equal(version.body.questionCount, 2);
+
+    const copies = await api(
+      ctx,
+      'GET',
+      `/workspaces/${state.other.workspace.id}/shared-exam-copies`,
+      undefined,
+      state.other.accessToken
+    );
+    const copy = copies.body.find((item: any) => item.id === state.sharedCopy.id);
+    assert.ok(copy, 'the receiver still holds their copy');
+    assert.equal(copy.pendingVersion, 2, 'the new version is only offered');
+    assert.equal(copy.version, 1, 'the held version stays until the receiver decides');
+
+    const before = await api(ctx, 'GET', `/exams/${state.sharedCopy.examId}`, undefined, state.other.accessToken);
+    assert.equal(before.body.questions.length, 1, 'nothing changed before the decision');
+
+    const accepted = await api(
+      ctx,
+      'POST',
+      `/shared-exam-copies/${state.sharedCopy.id}/accept`,
+      {},
+      state.other.accessToken
+    );
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+    assert.equal(accepted.body.replaced, true, 'an untouched draft is updated in place');
+
+    const after = await api(ctx, 'GET', `/exams/${state.sharedCopy.examId}`, undefined, state.other.accessToken);
+    assert.equal(after.body.questions.length, 2);
+  });
+
+  await t.test('exam bank: an exact repeat is reported and a withdrawal leaves the bank', async () => {
+    const republish = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.other.workspace.id}/shared-exams`,
+      { examId: state.sharedCopy.examId },
+      state.other.accessToken
+    );
+    assert.equal(republish.status, 201, JSON.stringify(republish.body));
+    assert.equal(republish.body.status, 'withdrawn', 'an exact repeat never enters the public bank twice');
+    assert.equal(republish.body.duplicateOf, state.sharedExam.id);
+
+    const queue = await api(ctx, 'GET', '/admin/content-duplicates?kind=exam', undefined, state.superToken);
+    assert.equal(queue.status, 200, JSON.stringify(queue.body));
+    const report = queue.body.find((item: any) => item.duplicateId === republish.body.id);
+    assert.ok(report, 'the duplicate reaches the administrator queue');
+    assert.equal(report.reason, 'exact');
+
+    const detail = await api(ctx, 'GET', `/admin/content-duplicates/${report.id}`, undefined, state.superToken);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.canonical.kind, 'shared_exam');
+
+    const dismissed = await api(
+      ctx,
+      'POST',
+      `/admin/content-duplicates/${report.id}/resolve`,
+      { action: 'dismiss' },
+      state.superToken
+    );
+    assert.equal(dismissed.status, 201, JSON.stringify(dismissed.body));
+    assert.equal(dismissed.body.status, 'dismissed');
+
+    const foreign = await api(ctx, 'POST', `/shared-exams/${state.sharedExam.id}/withdraw`, {}, state.other.accessToken);
+    assert.equal(foreign.status, 403, 'only the designer can withdraw the template');
+
+    const withdrawn = await api(
+      ctx,
+      'POST',
+      `/shared-exams/${state.sharedExam.id}/withdraw`,
+      {},
+      state.teacher.accessToken
+    );
+    assert.equal(withdrawn.status, 201, JSON.stringify(withdrawn.body));
+
+    const bank = await api(
+      ctx,
+      'GET',
+      `/shared-exams?workspaceId=${state.other.workspace.id}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(
+      bank.body.some((item: any) => item.id === state.sharedExam.id),
+      false,
+      'a withdrawn template leaves the public bank'
+    );
+
+    const receiverCopy = await api(
+      ctx,
+      'GET',
+      `/exams/${state.sharedCopy.examId}`,
+      undefined,
+      state.other.accessToken
+    );
+    assert.equal(receiverCopy.status, 200, 'the receiver keeps the copy they already imported');
+  });
+
   await t.test('taxonomy: catalog, dependent lists and topic dedupe', async () => {
     const catalog = await api(ctx, 'GET', '/taxonomy', undefined, state.teacher.accessToken);
     assert.equal(catalog.status, 200);

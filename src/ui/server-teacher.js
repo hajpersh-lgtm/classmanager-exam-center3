@@ -33,7 +33,8 @@
       items: [
         ['questions', 'بانک سؤال', 'bank'],
         ['import', 'ورود از CMQ', 'upload'],
-        ['exams', 'آزمون‌ها', 'exam']
+        ['exams', 'آزمون‌ها', 'exam'],
+        ['exam-bank', 'بانک آزمون همکاران', 'users']
       ]
     },
     {
@@ -390,6 +391,7 @@
     if (view === 'questions') return CM.teacherQuestionBank.render(body);
     if (view === 'import') return renderImport(body);
     if (view === 'exams') return renderExams(body);
+    if (view === 'exam-bank') return CM.colleagueExamBank.render(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
     if (view === 'games') return CM.gameBank.render(body);
@@ -2389,11 +2391,20 @@
           })
         );
       }
+      // A published template is a frozen snapshot, so sharing it never changes
+      // the exam a colleague already imported.
+      if ((row.questions || []).length) {
+        buttons.push(
+          D.button('بانک همکاران', {
+            variant: 'ghost',
+            small: true,
+            icon: 'users',
+            onclick: () => CM.colleagueExamBank.openPublish(row, () => refresh('exams'))
+          })
+        );
+      }
       buttons.push(
         D.button('تکثیر', {
-          variant: 'ghost',
-          small: true,
-          icon: 'copy',
           onclick: () =>
             ctx().withBusy(null, async () => {
               await client().post('/exams/' + row.id + '/duplicate');

@@ -89,22 +89,6 @@ export class SharedExamsController {
     return this.bank.versionContent(userId, id, Number(version)).catch(bankError);
   }
 
-  @Post('shared-exams/:id/versions')
-  async publishVersion(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query() body: any) {
-    const userId = teacherOnly(principal);
-    if (!isUuid(id)) throw errors.notFound('آزمون اشتراکی پیدا نشد.');
-    const result = await this.bank.addVersion(userId, id, body || {}).catch(bankError);
-    await this.audit.record({
-      workspaceId: result.workspaceId,
-      actorUserId: userId,
-      action: 'shared_exam.version_published',
-      entity: 'shared_exam',
-      entityId: id,
-      metadata: { version: result.currentVersion }
-    });
-    return result;
-  }
-
   @Post('shared-exams/:id/withdraw')
   async withdraw(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const userId = teacherOnly(principal);

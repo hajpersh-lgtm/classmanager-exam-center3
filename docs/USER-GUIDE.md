@@ -92,6 +92,27 @@ cannot be deleted; an exam with submissions is archived instead of deleted.
 
 Averages are calculated only from fully graded submissions; when there are none, “—” is shown.
 
+## Colleague exam bank
+
+**بانک آزمون همکاران** shares complete exams between teachers without ever rewriting what a
+colleague already owns.
+
+- **Publishing.** In **آزمونها**, press **بانک همکاران** on an exam with questions. A frozen
+  version is published with its own title, description, grade, subject and duration. Editing the
+  exam afterwards does not change what colleagues received.
+- **Browsing.** The bank lists published templates with the designer’s profile, question count,
+  score, duration and import count, and filters by grade, subject and text.
+- **Importing.** **دریافت در فضای کاری** creates an independent draft exam in your workspace.
+  Importing the same template twice is refused.
+- **New versions.** The designer publishes the next version from **آزمونهای منتشرشده من**.
+  Receivers choose **اعمال نسخه جدید** or **نگهداشتن نسخه فعلی**. A draft nobody has taken is
+  updated in place; a published exam, or one with attempts, is never overwritten.
+- **Withdrawal.** **خروج از بانک** removes the template from the public bank. Exams colleagues
+  already imported stay in their workspaces.
+
+An exact repeat never enters the public bank twice: it is recorded and shown to the platform
+admin under **محتوای تکراری**, who decides whether it stays.
+
 ## Student portal
 
 Open **پنل دانشآموز** (top bar). The student signs in with the school code, plus the PIN if

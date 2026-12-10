@@ -20,8 +20,17 @@
     { id: 'overview', label: 'نمای کلی' },
     { id: 'teachers', label: 'معلمان' },
     { id: 'questions', label: 'بانک سؤال' },
+    { id: 'duplicates', label: 'محتوای تکراری' },
     { id: 'students', label: 'دانش‌آموزان' }
   ];
+
+  const DUPLICATE_KINDS = { question: 'سؤال', exam: 'آزمون', game: 'بازی' };
+
+  const DUPLICATE_STATUS = {
+    reported: { label: 'در انتظار بازبینی', tone: 'orange' },
+    auto_removed: { label: 'خارج‌شده از بانک', tone: 'red' },
+    dismissed: { label: 'تأییدشده', tone: 'gray' }
+  };
 
   const TEACHER_STATUS = {
     pending: { label: 'در انتظار تأیید', tone: 'orange' },
@@ -95,6 +104,7 @@
     try {
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'questions') return await renderQuestions(body);
+      if (state().adminTab === 'duplicates') return await renderDuplicates(body);
       if (state().adminTab === 'students') return await renderStudents(body);
       return await renderOverview(body);
     } catch (error) {
@@ -628,6 +638,166 @@
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), countBadge),
         h('div', { class: 'toolbar' }, search),
+        host)
+    ]);
+    await draw();
+  }
+
+  // -------------------------------------------------------------- duplicates
+
+  function duplicateKindLabel(row) {
+    return DUPLICATE_KINDS[row.kind] || row.kind || '—';
+  }
+
+  function duplicateReason(row) {
+    if (row.reason === 'exact') return 'محتوای یکسان';
+    const percent = row.similarity == null ? null : Math.round(Number(row.similarity) * 100);
+    return percent == null ? 'شباهت زیاد' : 'شباهت ' + U.faNum(percent) + '٪';
+  }
+
+  function duplicateStatusBadge(row) {
+    const entry = DUPLICATE_STATUS[row.status] || { label: row.status || '—', tone: 'gray' };
+    return D.badge(entry.label, entry.tone);
+  }
+
+  /** One side of a duplicate decision, as a small key/value card. */
+  function duplicateSide(title, side) {
+    const card = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: title })));
+    if (!side) {
+      card.appendChild(h('p', { class: 'muted small', text: 'این طرف گزارش دیگر در دسترس نیست.' }));
+      return card;
+    }
+    const rows = [];
+    if (side.kind === 'question') rows.push(['متن', snippet(side.text, 220)]);
+    else rows.push(['عنوان', side.title || '—']);
+    rows.push(['پایه', side.grade || '—']);
+    rows.push(['درس', side.subject || '—']);
+    if (side.questionCount != null) rows.push(['سؤال', U.faNum(side.questionCount)]);
+    if (side.stages != null) rows.push(['مرحله', U.faNum(side.stages)]);
+    if (side.status) rows.push(['وضعیت', side.status]);
+    if (side.publishStatus) rows.push(['انتشار', side.publishStatus]);
+    if (side.workspaceId) rows.push(['فضای کاری', side.workspaceId]);
+    card.appendChild(h('div', { class: 'list' }, rows.map((row) =>
+      h('div', { class: 'inline', style: 'justify-content:space-between;gap:12px;padding:4px 0;align-items:flex-start' },
+        h('span', { class: 'muted small', text: row[0] }),
+        h('span', { style: 'text-align:left;word-break:break-word', text: String(row[1]) })
+      )
+    )));
+    if (side.kind === 'question' && side.options && side.options.length) {
+      card.appendChild(h('p', { class: 'muted small', text: 'گزینه‌ها: ' + side.options.join(' | ') }));
+    }
+    return card;
+  }
+
+  async function openDuplicate(row, reload) {
+    const modal = D.modal({
+      title: 'بازبینی محتوای تکراری',
+      subtitle: duplicateKindLabel(row) + ' · ' + duplicateReason(row),
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => modal.close() })]
+    });
+    D.append(modal.body, [h('div', { class: 'loading', text: 'در حال بارگذاری گزارش…' })]);
+    let detail;
+    try {
+      detail = await client().get('/admin/content-duplicates/' + row.id);
+    } catch (error) {
+      modal.body.textContent = '';
+      D.append(modal.body, [ctx().errorBox((error && error.message) || 'این گزارش بارگذاری نشد.')]);
+      return;
+    }
+    modal.body.textContent = '';
+    const owner = detail.owner || {};
+    D.append(modal.body, [
+      h('div', { class: 'chip-row' },
+        duplicateStatusBadge(detail),
+        D.badge(duplicateKindLabel(detail), 'gray'),
+        D.badge(duplicateReason(detail), detail.reason === 'exact' ? 'red' : 'orange'),
+        detail.createdAt ? D.badge('گزارش ' + U.formatDateTime(detail.createdAt), 'gray') : null),
+      h('p', { class: 'muted small', text: 'گزارش‌دهنده: ' + ([detail.owner && detail.owner.name, detail.owner && detail.owner.workspaceName].filter(Boolean).join(' · ') || 'نامشخص') }),
+      h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px' },
+        duplicateSide('نسخه اصلی', detail.canonical),
+        duplicateSide('نسخه تکراری', detail.duplicate))
+    ]);
+    if (detail.status !== 'reported') return;
+    const removeButton = D.button('خروج نسخه تکراری از بانک', {
+      variant: 'danger',
+      small: true,
+      onclick: () => resolveDuplicate(detail, 'remove', modal, reload)
+    });
+    const keepButton = D.button('نگه‌داشتن نسخه', {
+      variant: 'ghost',
+      small: true,
+      onclick: () => resolveDuplicate(detail, 'dismiss', modal, reload)
+    });
+    modal.footer.insertBefore(keepButton, modal.footer.firstChild);
+    modal.footer.insertBefore(removeButton, modal.footer.firstChild);
+  }
+
+  function resolveDuplicate(row, action, modal, reload) {
+    return act(null, async () => {
+      await client().post('/admin/content-duplicates/' + row.id + '/resolve', { action: action });
+      D.toast(action === 'remove' ? 'نسخه تکراری از بانک عمومی خارج شد.' : 'گزارش تأیید شد؛ محتوا در بانک می‌ماند.', 'success');
+      modal.close();
+      await reload();
+    });
+  }
+
+  async function renderDuplicates(body) {
+    const status = D.select([
+      { value: 'reported', label: 'در انتظار بازبینی' },
+      { value: 'auto_removed', label: 'خارج‌شده از بانک' },
+      { value: 'dismissed', label: 'تأییدشده' },
+      { value: '', label: 'همه' }
+    ], 'reported');
+    const kind = D.select([
+      { value: '', label: 'همه انواع' },
+      { value: 'question', label: 'سؤال' },
+      { value: 'exam', label: 'آزمون' },
+      { value: 'game', label: 'بازی' }
+    ], '');
+    const countBadge = D.badge('—', 'violet');
+    const host = h('div');
+
+    async function draw() {
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری گزارش‌ها…' }));
+      const params = new URLSearchParams();
+      if (status.value) params.set('status', status.value);
+      if (kind.value) params.set('kind', kind.value);
+      const rows = await client().get('/admin/content-duplicates?' + params.toString());
+      countBadge.textContent = U.faNum(rows.length) + ' گزارش';
+      host.textContent = '';
+      if (!rows.length) {
+        host.appendChild(D.emptyState('گزارشی با این فیلتر نیست.', 'محتوای یکسان یا بسیار شبیه هنگام انتشار شناسایی و گزارش می‌شود؛ هیچ محتوایی خودکار حذف نمی‌شود.'));
+        return;
+      }
+      host.appendChild(D.dataTable({
+        columns: [
+          { title: 'نوع', render: (row) => D.badge(duplicateKindLabel(row), 'gray') },
+          { title: 'دلیل', render: (row) => duplicateReason(row) },
+          {
+            title: 'گزارش‌دهنده',
+            render: (row) => row.owner
+              ? h('div', null,
+                  h('span', { text: row.owner.name || row.owner.workspaceName || '—' }),
+                  h('span', { class: 'sub', text: row.owner.workspaceName || '' }))
+              : '—'
+          },
+          { title: 'وضعیت', render: (row) => duplicateStatusBadge(row) },
+          { title: 'تاریخ', render: (row) => (row.createdAt ? U.formatDateTime(row.createdAt) : '—') },
+          { title: 'عملیات', render: (row) => D.button('بازبینی', { variant: 'ghost', small: true, onclick: () => openDuplicate(row, draw) }) }
+        ],
+        rows
+      }));
+    }
+
+    filterEvents([status, kind], () => draw().catch(fail));
+    ctx().setView(body, [
+      ctx().pageHead('محتوای تکراری', 'هر محتوای یکسان یا بسیار شبیه که هنگام انتشار شناسایی شده است؛ تصمیم نهایی با شماست.', [
+        D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
+      ]),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'گزارش‌ها' }), countBadge, status, kind),
         host)
     ]);
     await draw();
