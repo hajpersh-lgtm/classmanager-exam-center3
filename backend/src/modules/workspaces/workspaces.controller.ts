@@ -396,10 +396,12 @@ export class WorkspacesController {
     // it under an enrolled student would leave that student without a class,
     // the state the create/update/import paths refuse to produce.
     const enrolled = await this.enrollments.count({
-      where: { workspaceId: row.workspaceId, classId, status: 'active' }
+      // A deactivated membership still belongs to its class, so archiving the
+      // class would leave it pointing at an archived row.
+      where: { workspaceId: row.workspaceId, classId, status: In(['active', 'inactive']) }
     });
     if (enrolled > 0) {
-      throw errors.conflict('این کلاس دانش‌آموز فعال دارد؛ ابتدا دانش‌آموزان را به کلاس دیگری منتقل کنید.');
+      throw errors.conflict('این کلاس دانش‌آموز دارد؛ ابتدا دانش‌آموزان را به کلاس دیگری منتقل کنید.');
     }
     await this.classes.update({ id: classId }, { status: 'archived', updatedAt: new Date() });
     return { ok: true };
@@ -410,7 +412,9 @@ export class WorkspacesController {
   @Get('workspaces/:id/students')
   async listStudents(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query('classId') classId?: string) {
     await this.access.requireMember(teacherOnly(principal), id);
-    const where: any = { workspaceId: id, status: 'active' };
+    // A deactivated student keeps the membership and stays in the list so the
+    // teacher can turn the account back on; only a removed membership is gone.
+    const where: any = { workspaceId: id, status: In(['active', 'inactive']) };
     if (classId) where.classId = classId;
     const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
     if (!enrollments.length) return [];
@@ -562,8 +566,9 @@ export class WorkspacesController {
     if (dto.status !== undefined) {
       if (!['active', 'inactive'].includes(dto.status)) throw errors.validation('وضعیت حساب معتبر نیست.');
       if (dto.status === 'inactive') {
-        await this.deactivateMembership(row, enrollment);
-        return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), enrollment || undefined);
+        await this.deactivateStudentAccount(row, enrollment);
+        const fresh = enrollment ? await this.enrollments.findOne({ where: { id: enrollment.id } }) : null;
+        return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), fresh || undefined);
       }
       patch.status = 'active';
       if (enrollment) {
@@ -952,7 +957,11 @@ export class WorkspacesController {
     userId: string,
     studentId: string
   ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
-    return this.resolveStudentAccess(userId, studentId, (workspaceId) => this.access.requireManager(userId, workspaceId));
+    // A deactivated account keeps its membership row (`inactive`), so the same
+    // teacher can turn it back on; only a removed membership ends management.
+    return this.resolveStudentAccess(userId, studentId, ['active', 'inactive'], (workspaceId) =>
+      this.access.requireManager(userId, workspaceId)
+    );
   }
 
   /**
@@ -964,19 +973,25 @@ export class WorkspacesController {
     userId: string,
     studentId: string
   ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
-    return this.resolveStudentAccess(userId, studentId, (workspaceId) => this.access.requireMember(userId, workspaceId));
+    // A deactivated account stays readable for the workspace (the student
+    // cannot sign in, but the teacher still opens the profile to turn it back
+    // on); only a removed membership loses the photo and the profile.
+    return this.resolveStudentAccess(userId, studentId, ['active', 'inactive'], (workspaceId) =>
+      this.access.requireMember(userId, workspaceId)
+    );
   }
 
   private async resolveStudentAccess(
     userId: string,
     studentId: string,
+    statuses: string[],
     allow: (workspaceId: string) => Promise<unknown>
   ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
     const student = await this.students.findOne({ where: { id: studentId } });
     if (!student) throw errors.notFound('دانش‌آموز پیدا نشد.');
     const enrollments = await this.enrollments.find({ where: { studentId } });
     for (const enrollment of enrollments) {
-      if (enrollment.status !== 'active') continue;
+      if (!statuses.includes(enrollment.status)) continue;
       try {
         await allow(enrollment.workspaceId);
         return { student, enrollment };
@@ -989,6 +1004,23 @@ export class WorkspacesController {
       return { student, enrollment: null };
     }
     throw errors.forbidden('این دانش‌آموز عضو فضای کاری شما نیست.');
+  }
+
+  /**
+   * Turns an account off without cutting the membership: the row stays as
+   * `inactive`, so the same teacher can activate the student again, while every
+   * read (list, photo, profile) still requires an `active` membership. The
+   * global account is disabled only when no active membership is left, so a
+   * student shared with another teacher keeps working there.
+   */
+  private async deactivateStudentAccount(student: Student, enrollment: StudentEnrollment | null) {
+    if (enrollment) {
+      await this.enrollments.update({ id: enrollment.id }, { status: 'inactive', updatedAt: new Date() });
+    }
+    const remaining = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
+    if (remaining > 0) return;
+    await this.students.update({ id: student.id }, { status: 'inactive', updatedAt: new Date() });
+    await this.revokeStudentSessions(student.id);
   }
 
   /**

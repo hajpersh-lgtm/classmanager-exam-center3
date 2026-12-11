@@ -17,6 +17,7 @@ import { SharedExamBank1700000001500 } from './1700000001500-SharedExamBank';
 import { SharedExamVersioning1700000001600 } from './1700000001600-SharedExamVersioning';
 import { StudentPhotos1700000001700 } from './1700000001700-StudentPhotos';
 import { TeacherPublicProfile1700000001800 } from './1700000001800-TeacherPublicProfile';
+import { EnrollmentInactiveStatus1700000001900 } from './1700000001900-EnrollmentInactiveStatus';
 
 /**
  * The one migration registry.
@@ -45,5 +46,6 @@ export const MIGRATIONS = [
   SharedExamBank1700000001500,
   SharedExamVersioning1700000001600,
   StudentPhotos1700000001700,
-  TeacherPublicProfile1700000001800
+  TeacherPublicProfile1700000001800,
+  EnrollmentInactiveStatus1700000001900
 ];

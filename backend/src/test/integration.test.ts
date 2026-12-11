@@ -775,8 +775,21 @@ test('Xdars API — integration', async (t) => {
       { fullName: state.studentB.fullName, classId: state.studentB.classId || null, status: 'inactive' },
       state.teacher.accessToken
     );
-    assert.equal(disabled.status, 200);
+    assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
     assert.equal(disabled.body.status, 'inactive');
+
+    // The membership survives the deactivation, so the teacher still sees the
+    // student and can turn the account back on.
+    const listedWhileDisabled = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, state.teacher.accessToken);
+    const disabledRow = listedWhileDisabled.body.find((row: any) => row.id === state.studentB.id);
+    assert.ok(disabledRow, 'a deactivated student stays in the teacher list');
+    assert.equal(disabledRow.status, 'inactive');
+    assert.equal(disabledRow.classId, state.studentB.classId, 'the class is kept while the account is off');
+    assert.equal(
+      (await api(ctx, 'GET', `/students/${state.studentB.id}/profile`, undefined, state.teacher.accessToken)).status,
+      200,
+      'the teacher still opens the profile of a deactivated student'
+    );
 
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.studentBToken)).status, 401, 'open session is revoked');
 
@@ -3846,7 +3859,16 @@ test('Xdars API — integration', async (t) => {
   await t.test('a declined join request is visible as rejected and can be retried', async () => {
     const teacherB = state.secondTeacher;
     const workspaceB = teacherB.workspace.id;
-    const invite = await api(ctx, 'POST', `/workspaces/${workspaceB}/invites`, { maxUses: 3 }, teacherB.accessToken);
+    // A membership always lands in a class, so the invitation names one.
+    const cls = await api(ctx, 'POST', `/workspaces/${workspaceB}/classes`, { name: 'Retry Class' }, teacherB.accessToken);
+    assert.equal(cls.status, 201);
+    const invite = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/invites`,
+      { classId: cls.body.id, maxUses: 3 },
+      teacherB.accessToken
+    );
     assert.equal(invite.status, 201, JSON.stringify(invite.body));
 
     // state.student is a global student already active in workspace A.
@@ -3899,7 +3921,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/invites`,
-      { maxUses: 5 },
+      { classId: state.classA.id, maxUses: 5 },
       state.teacher.accessToken
     );
     assert.equal(invite.status, 201);
@@ -4435,7 +4457,16 @@ test('Xdars API — integration', async (t) => {
       workspaceName: 'Shared Workspace'
     });
     const workspaceB = teacherB.workspace.id;
-    const invite = await api(ctx, 'POST', `/workspaces/${workspaceB}/invites`, { maxUses: 1 }, teacherB.accessToken);
+    // The shared student joins a class, so the invitation must name one.
+    const cls = await api(ctx, 'POST', `/workspaces/${workspaceB}/classes`, { name: 'Shared Class' }, teacherB.accessToken);
+    assert.equal(cls.status, 201);
+    const invite = await api(
+      ctx,
+      'POST',
+      `/workspaces/${workspaceB}/invites`,
+      { classId: cls.body.id, maxUses: 1 },
+      teacherB.accessToken
+    );
     assert.equal(invite.status, 201, JSON.stringify(invite.body));
     const redeem = await api(
       ctx,

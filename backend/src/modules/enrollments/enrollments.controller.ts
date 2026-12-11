@@ -150,7 +150,7 @@ export class EnrollmentsController {
   ) {
     await this.access.requireManager(teacherId(principal), workspaceId);
     const where: any = { workspaceId };
-    if (status && ['active', 'pending', 'rejected', 'removed'].includes(status)) where.status = status;
+    if (status && ['active', 'pending', 'rejected', 'inactive', 'removed'].includes(status)) where.status = status;
     const rows = await this.enrollments.find({ where, order: { createdAt: 'DESC' }, take: 500 });
     if (!rows.length) return [];
     const students = await this.students.findByIds(Array.from(new Set(rows.map((row) => row.studentId))));

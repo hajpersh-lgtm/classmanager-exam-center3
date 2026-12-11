@@ -46,8 +46,30 @@ Login responses are rate limited (`429 RATE_LIMITED`) after N failures per accou
 | GET | `/workspaces` | Workspaces the caller belongs to. |
 | GET | `/workspaces/{id}/memberships` | Members and roles. |
 | GET | `/workspaces/{id}/classes` | Classes: `{ id, name, grade, subject, studentCount }`. |
-| GET | `/workspaces/{id}/students` | `{ id, fullName, studentCode, classIds, status }`. |
+| GET | `/workspaces/{id}/students` | Active members only: `{ id, workspaceId, classId, code, username, fullName, status, nationalCode, nationalCodeMasked, hasNationalCode, enrollmentId, hasPhoto, photoUpdatedAt }`. |
+| POST | `/workspaces/{id}/students` | `{ fullName, classId, password, username? \| nationalCode?, code? }`. A class is required; a taken national code (student or teacher) answers `409` without revealing the owner. |
+| PATCH | `/students/{id}` | Partial: `fullName, classId?, username?, nationalCode?, status?`. `classId` can never be cleared; `status` is `active`/`inactive`; a national-code change is refused for a shared identity unless the caller owns it. |
+| DELETE | `/students/{id}` | Removes only this membership (`removed`); the global account, attempts, answers, grades and games stay. |
+| POST | `/students/{id}/credentials/reset` | `{ password }`. Only the workspace that owns the identity; revokes every open student session. |
+| PUT | `/students/{id}/photo` | Manager only; `{ data: <base64> }`, re-validated from the bytes, stored privately as a square copy. |
+| GET | `/students/{id}/photo` | Any active member of the workspace; image bytes with `Cache-Control: private, no-store`. No public URL. |
+| DELETE | `/students/{id}/photo` | Manager only; removes the stored image. |
+| GET | `/students/{id}/profile` | Any active member: the student shape plus `className, workspaceName` and `academic: { attempts, submitted, graded, averagePercent, lastAttemptAt }`. |
 | GET | `/classes/{id}/students` | Roster for one class. |
+
+Membership lifecycle (`student_enrollments.status`): `pending` (join request, no access),
+`active` (the only state that grants access), `rejected` (declined request, may be retried with
+a fresh invite), `inactive` (account switched off by a teacher; the row survives so the same
+teacher can switch it back on), `removed` (membership cut; only a new invitation brings the
+student back).
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | `/workspaces/{id}/invites` | `{ classId?, expiresInHours?, maxUses? }`. A class is required: the given one, or the only active class; several classes without `classId` answer `422`. |
+| POST | `/student/enrollments/redeem` | `{ code }` — creates or revives the `pending` request in the invite's class. |
+| POST | `/workspaces/{id}/enrollments/{enrollmentId}/approve` | `{ classId? }`; the class rule is enforced again at approval. |
+| POST | `/workspaces/{id}/enrollments/{enrollmentId}/reject` | Declines the request (`rejected`). |
+| POST | `/workspaces/{id}/enrollments/{enrollmentId}/remove` | Cuts the membership (`removed`). |
 
 The examination module **consumes** these; it never creates a parallel identity system.
 `studentId` is the platform id and is the only student identifier used in exams, attempts
