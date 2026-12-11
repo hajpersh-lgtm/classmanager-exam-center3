@@ -44,15 +44,16 @@
 
   /**
    * A ready prompt the teacher can copy into any image tool. It asks only for
-   * quality, light and framing corrections — never a changed face, age or
-   * appearance — because the photo identifies a real student.
+   * framing, light, clothing and grooming corrections — never a changed face,
+   * age or identity — because the photo identifies a real student.
    */
   const STANDARD_PROMPT = [
-    'این تصویر دانش‌آموز را برای پروفایل آموزشی استاندارد کن:',
-    'پس‌زمینهٔ ساده و روشن، نور یکنواخت و بدون سایهٔ شدید،',
-    'چهرهٔ کامل و رو به دوربین، برش مربعی با مرکزیت چهره،',
-    'خروجی با کیفیت بالا و بدون نوشته، فیلتر یا تغییر چهره.',
-    'ظاهر واقعی، سن و ویژگی‌های چهره نباید تغییر کند؛ فقط کیفیت، نور و کادر اصلاح شود.'
+    'این تصویر را به یک پرترهٔ رسمی دانش‌آموز تبدیل کن:',
+    'چهرهٔ کامل و رو به دوربین، با برش مربعی و مرکزیت چهره.',
+    'لباس سفید، ساده و آراسته؛ برای دختران حجاب کامل و مناسب مطابق ضوابط جمهوری اسلامی ایران.',
+    'موی سر مرتب و آراسته و پس‌زمینهٔ یکدست، روشن و تمیز، بدون نوشته یا لوگو.',
+    'هویت واقعی دانش‌آموز را دقیقاً حفظ کن: چهره، ویژگی‌ها، سن و ظاهر او نباید تغییر کند.',
+    'هرگز چهره را زیباتر، بازسازی یا جایگزین نکن و تغییر چهره نده؛ فقط کیفیت، نور، کادر و آراستگی را اصلاح کن.'
   ].join('\n');
 
   /** Mirrors the server contract so an obvious mistake never leaves the page. */

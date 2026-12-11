@@ -55,7 +55,17 @@ test('student photo — consent and standardization prompt are present and never
   assert.match(P.CONSENT_TEXT, /رضایت/);
   assert.match(P.CONSENT_TEXT, /خصوصی/);
   assert.match(P.CONSENT_TEXT, /نشانی عمومی ندارد/);
+  // The ready-to-use prompt asks for the school portrait without ever changing
+  // who the student is: framing, white clothing, grooming, clean background and
+  // (for girls) full hijab, while the real face stays untouched.
+  assert.match(P.STANDARD_PROMPT, /رو به دوربین/);
+  assert.match(P.STANDARD_PROMPT, /لباس سفید/);
+  assert.match(P.STANDARD_PROMPT, /حجاب کامل/);
+  assert.match(P.STANDARD_PROMPT, /موی سر مرتب/);
+  assert.match(P.STANDARD_PROMPT, /پس‌زمینهٔ یکدست/);
+  assert.match(P.STANDARD_PROMPT, /هویت واقعی/);
   assert.match(P.STANDARD_PROMPT, /تغییر چهره/);
+  assert.match(P.STANDARD_PROMPT, /بازسازی/);
   assert.match(P.STANDARD_PROMPT, /برش مربعی/);
   // The prompt is copyable text only: no request, no key, no endpoint.
   assert.ok(!/api|http|fetch|key/i.test(P.STANDARD_PROMPT));

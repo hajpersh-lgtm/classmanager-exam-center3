@@ -683,7 +683,10 @@
     });
   }
 
-  function openStudentPhoto(student) {
+  function openStudentPhoto(student, options) {
+    // An assistant may open the photo read-only; the server keeps writes with
+    // the owner/teacher roles, so the controls match that rule.
+    const readOnly = !!(options && options.readOnly);
     const rules = CM.studentPhoto;
     let prepared = null;
     const preview = h('div', { class: 'photo-preview' }, student.hasPhoto
@@ -698,7 +701,7 @@
       subtitle: 'عکس خصوصی است و فقط برای معلمان همین فضای کاری نمایش داده می‌شود؛ نشانی عمومی ندارد.',
       footer: [
         D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
-        student.hasPhoto
+        !readOnly && student.hasPhoto
           ? D.button('حذف عکس', {
               variant: 'ghost',
               onclick: async () => {
@@ -718,25 +721,27 @@
               }
             })
           : null,
-        D.button(student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس', {
-          onclick: () => {
-            if (!prepared) {
-              D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
-              return;
-            }
-            if (!consent.checked) {
-              D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
-              consent.focus();
-              return;
-            }
-            ctx().withBusy(null, async () => {
-              await client().put('/students/' + student.id + '/photo', prepared);
-              D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
-              m.close();
-              refresh('students');
-            })();
-          }
-        })
+        readOnly
+          ? null
+          : D.button(student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس', {
+              onclick: () => {
+                if (!prepared) {
+                  D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
+                  return;
+                }
+                if (!consent.checked) {
+                  D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
+                  consent.focus();
+                  return;
+                }
+                ctx().withBusy(null, async () => {
+                  await client().put('/students/' + student.id + '/photo', prepared);
+                  D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
+                  m.close();
+                  refresh('students');
+                })();
+              }
+            })
       ].filter(Boolean)
     });
 
@@ -763,8 +768,12 @@
 
     D.append(m.body, [
       h('div', { class: 'photo-row' }, preview, h('div', { class: 'photo-side' },
-        D.field('انتخاب تصویر (JPEG، PNG یا WebP تا ۵ مگابایت)', file, 'تصویر اصلی بدون تغییر نگه داشته می‌شود و نسخه استاندارد مربعی ۵۱۲ پیکسلی کنار آن ذخیره می‌شود.'),
-        h('label', { class: 'check-row' }, consent, h('span', { text: rules.CONSENT_TEXT }))
+        readOnly
+          ? h('p', { class: 'muted small', text: 'شما اجازهٔ مشاهده دارید؛ تغییر یا حذف عکس فقط توسط مالک یا معلم فضای کاری انجام می‌شود.' })
+          : [
+              D.field('انتخاب تصویر (JPEG، PNG یا WebP تا ۵ مگابایت)', file, 'تصویر اصلی بدون تغییر نگه داشته می‌شود و نسخه استاندارد مربعی ۵۱۲ پیکسلی کنار آن ذخیره می‌شود.'),
+              h('label', { class: 'check-row' }, consent, h('span', { text: rules.CONSENT_TEXT }))
+            ]
       )),
       h('div', { class: 'card-head' }, h('h3', { text: 'پرامپت استانداردسازی عکس' }),
         D.button('کپی پرامپت', {
@@ -784,6 +793,82 @@
       D.notice('این پرامپت فقط متن راهنماست و در برنامه اجرا نمی‌شود؛ پردازش تصویر با هوش مصنوعی در این نسخه انجام نمی‌شود.', 'info'),
       prompt
     ]);
+  }
+
+  /**
+   * The student profile: identity, photograph, class membership and the
+   * academic summary the server keeps for this workspace. The photo bytes stay
+   * behind the authenticated image route; this view reads the profile record,
+   * so a teacher of another workspace is refused by the server.
+   */
+  function openStudentProfile(student, classes) {
+    const manager = ['owner', 'teacher'].includes((state().workspace || {}).role);
+    const bodyHost = h('div', { class: 'loading', text: 'در حال بارگذاری پروفایل…' });
+    const m = D.modal({
+      title: 'پروفایل دانش‌آموز',
+      subtitle: 'اطلاعات هویتی و تحصیلی دانش‌آموز در فضای کاری شما',
+      wide: true,
+      footer: [
+        D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
+        manager
+          ? D.button('ویرایش', { variant: 'secondary', onclick: () => { m.close(); openStudentForm(student, classes); } })
+          : null,
+        manager
+          ? D.button(student.hasPhoto ? 'مدیریت عکس' : 'افزودن عکس', { variant: 'secondary', icon: 'upload', onclick: () => { m.close(); openStudentPhoto(student); } })
+          : null
+      ].filter(Boolean)
+    });
+    m.body.appendChild(bodyHost);
+
+    ctx().withBusy(null, async () => {
+      try {
+        const profile = await client().get('/students/' + student.id + '/profile');
+        const academic = profile.academic || {};
+        const average = academic.averagePercent != null ? U.faNum(academic.averagePercent) + '٪' : '—';
+        const stat = (label, value) =>
+          h('div', { class: 'stat-card' },
+            h('div', { class: 'stat-body' },
+              h('span', { class: 'stat-label', text: label }),
+              h('span', { class: 'stat-value', text: value })
+            ));
+        const details = h('dl', { class: 'kv' },
+          h('dt', { text: 'کد ملی' }), h('dd', { class: 'mono', dir: 'ltr', text: profile.nationalCode || profile.nationalCodeMasked || 'ثبت‌نشده' }),
+          h('dt', { text: 'کد دانش‌آموزی' }), h('dd', { class: 'mono', dir: 'ltr', text: profile.code || '—' }),
+          h('dt', { text: 'کلاس' }), h('dd', { text: profile.className || '—' }),
+          h('dt', { text: 'وضعیت' }), h('dd', null, D.badge(profile.status === 'active' ? 'فعال' : 'غیرفعال', profile.status === 'active' ? 'green' : 'gray')),
+          h('dt', { text: 'آخرین ورود' }), h('dd', { text: profile.lastLoginAt ? U.formatDateTime(profile.lastLoginAt) : '—' })
+        );
+        bodyHost.classList.remove('loading');
+        bodyHost.textContent = '';
+        D.append(bodyHost, [
+          h('div', { class: 'photo-row' },
+            h('div', { class: 'photo-preview' },
+              profile.hasPhoto
+                ? h('img', { src: studentPhotoUrl(profile, 'standardized'), alt: 'عکس ' + profile.fullName })
+                : h('span', { class: 'photo-preview-empty', text: 'بدون عکس' })
+            ),
+            h('div', { class: 'photo-side' },
+              h('h3', { text: profile.fullName }),
+              h('p', { class: 'muted small', text: 'فضای کاری: ' + (profile.workspaceName || '—') }),
+              details,
+              manager
+                ? D.button(profile.hasPhoto ? 'مدیریت عکس' : 'افزودن عکس', { variant: 'secondary', small: true, icon: 'upload', onclick: () => { m.close(); openStudentPhoto(profile); } })
+                : D.button('مشاهده عکس', { variant: 'secondary', small: true, icon: 'eye', onclick: () => { m.close(); openStudentPhoto(profile, { readOnly: true }); } })
+            )
+          ),
+          h('div', { class: 'stat-grid' },
+            stat('آزمون‌ها', U.faNum(academic.attempts || 0)),
+            stat('ارسال‌شده', U.faNum(academic.submitted || 0)),
+            stat('تصحیح‌شده', U.faNum(academic.graded || 0)),
+            stat('میانگین', average)
+          ),
+          ctx().infoBox('عکس و اطلاعات هویتی فقط برای اعضای مجاز همین فضای کاری نمایش داده می‌شود؛ کد ملی کامل در فایل خروجی نوشته نمی‌شود.')
+        ]);
+      } catch (error) {
+        bodyHost.textContent = '';
+        bodyHost.appendChild(D.notice((error && error.message) || 'بارگذاری پروفایل ممکن نشد.', 'error'));
+      }
+    })();
   }
 
   function openStudentForm(student, classes) {
@@ -1148,6 +1233,9 @@
   async function renderStudents(body) {
     const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
+    // Viewing a profile or a photo is a member action; changing identity,
+    // credentials or membership stays with the owner/teacher roles.
+    const manager = ['owner', 'teacher'].includes((state().workspace || {}).role);
     // The teacher's grade/class preference preselects the filter; choosing
     // another class is always allowed and becomes the new default.
     const defaultClassId = CM.teacherDefaults.resolveClass(classes, state().session);
@@ -1168,8 +1256,13 @@
                   title: 'نام',
                   render: (row) =>
                     h(
-                      'div',
-                      { class: 'student-cell' },
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'student-cell student-cell-link',
+                        title: 'نمایش پروفایل ' + row.fullName,
+                        onclick: () => openStudentProfile(row, classes)
+                      },
                       studentAvatar(row),
                       h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
                     )
@@ -1193,19 +1286,24 @@
                     h(
                       'div',
                       { class: 'inline' },
-                      D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openStudentForm(row, classes) }),
-                      D.button('عکس', { variant: 'ghost', small: true, onclick: () => openStudentPhoto(row) }),
-                      D.button('بازنشانی رمز', { variant: 'ghost', small: true, onclick: () => openResetPassword(row) }),
-                      D.button(row.status === 'active' ? 'غیرفعال' : 'فعال', {
-                        variant: 'ghost',
-                        small: true,
-                        onclick: () => toggleStudentStatus(row)
-                      }),
-                      D.button('حذف از فضای کاری', {
-                        variant: 'ghost',
-                        small: true,
-                        onclick: () => removeStudentFromWorkspace(row)
-                      })
+                      D.button('پروفایل', { variant: 'ghost', small: true, icon: 'eye', onclick: () => openStudentProfile(row, classes) }),
+                      manager ? D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openStudentForm(row, classes) }) : null,
+                      manager ? D.button('عکس', { variant: 'ghost', small: true, onclick: () => openStudentPhoto(row) }) : null,
+                      manager ? D.button('بازنشانی رمز', { variant: 'ghost', small: true, onclick: () => openResetPassword(row) }) : null,
+                      manager
+                        ? D.button(row.status === 'active' ? 'غیرفعال' : 'فعال', {
+                            variant: 'ghost',
+                            small: true,
+                            onclick: () => toggleStudentStatus(row)
+                          })
+                        : null,
+                      manager
+                        ? D.button('حذف از فضای کاری', {
+                            variant: 'ghost',
+                            small: true,
+                            onclick: () => removeStudentFromWorkspace(row)
+                          })
+                        : null
                     )
                 }
               ],
@@ -1292,12 +1390,12 @@
     const invitesHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری دعوت‌نامه‌ها…' }));
     ctx().setView(body, [
       ctx().pageHead('دانش‌آموزان', 'دانش‌آموز با کد ملی و رمز عبور وارد می‌شود؛ کد ملی دانش‌آموزان تحت دسترسی شما کامل نمایش داده می‌شود.', [
-        D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }),
-        D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }),
-        D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }),
+        manager ? D.button('دانش‌آموز جدید', { icon: 'plus', onclick: () => openStudentForm(null, classes) }) : null,
+        manager ? D.button('کد دعوت', { variant: 'secondary', icon: 'plus', onclick: () => openInviteForm(classes, () => loadInvites(invitesHost, classes)) }) : null,
+        manager ? D.button('ورود از CSV', { variant: 'secondary', icon: 'upload', onclick: () => openImportCsv(classes) }) : null,
         D.button('خروجی CSV / JSON', { variant: 'secondary', icon: 'download', onclick: () => openStudentExport() }),
         D.button('مدیریت کلاس‌ها', { variant: 'secondary', icon: 'school', onclick: () => refresh('classes') })
-      ]),
+      ].filter(Boolean)),
       pendingHost,
       invitesHost,
       h(
@@ -1308,7 +1406,7 @@
       )
     ]);
     drawTable();
-    loadPending(pendingHost).catch((error) => ctx().setView(pendingHost, [ctx().errorBox(error.message || 'بارگذاری درخواست‌ها ممکن نشد.')]));
+    loadPending(pendingHost, classes).catch((error) => ctx().setView(pendingHost, [ctx().errorBox(error.message || 'بارگذاری درخواست‌ها ممکن نشد.')]));
     loadInvites(invitesHost, classes).catch((error) => ctx().setView(invitesHost, [ctx().errorBox(error.message || 'بارگذاری دعوت‌نامه‌ها ممکن نشد.')]));
   }
 
@@ -1359,9 +1457,15 @@
   }
 
   function openInviteForm(classes, done) {
+    // An invite always targets a class: the approved membership needs one, and
+    // the server refuses to create a class-less invite.
+    if (!classes.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ دعوت دانش‌آموز بدون کلاس ممکن نیست.', 'error');
+      return;
+    }
     const classSelect = D.select(
-      [{ value: '', label: 'همه کلاس‌های فضای کاری' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
-      CM.teacherDefaults.resolveClass(classes, state().session)
+      classes.map((row) => ({ value: row.id, label: row.name })),
+      CM.teacherDefaults.resolveClass(classes, state().session) || classes[0].id
     );
     const hours = D.input({ type: 'number', min: '1', max: '720', value: '72', dir: 'ltr' });
     const maxUses = D.input({ type: 'number', min: '1', max: '500', value: '1', dir: 'ltr' });
@@ -1371,29 +1475,36 @@
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ساخت کد', {
-          onclick: ctx().withBusy(null, async () => {
-            try {
-              const created = await client().post(wsPath('/invites'), {
-                classId: classSelect.value || null,
-                expiresInHours: Number(hours.value) || 72,
-                maxUses: Number(maxUses.value) || 1
-              });
-              m.close();
-              const done2 = D.modal({ title: 'کد دعوت ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done2.close() })] });
-              D.append(done2.body, [
-                ctx().infoBox('کد دعوت: ' + created.code),
-                h('p', { class: 'muted small', text: 'این کد را به دانش‌آموز بدهید. او با حساب خودش وارد می‌شود و درخواست عضویتش برای تأیید شما نمایش داده می‌شود.' })
-              ]);
-              await done();
-            } catch (error) {
-              D.toast(error.message || 'ساخت کد دعوت ممکن نشد.', 'error');
+          onclick: () => {
+            if (!classSelect.value) {
+              D.toast('انتخاب کلاس الزامی است.', 'error');
+              classSelect.focus();
+              return;
             }
-          })
+            ctx().withBusy(null, async () => {
+              try {
+                const created = await client().post(wsPath('/invites'), {
+                  classId: classSelect.value,
+                  expiresInHours: Number(hours.value) || 72,
+                  maxUses: Number(maxUses.value) || 1
+                });
+                m.close();
+                const done2 = D.modal({ title: 'کد دعوت ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done2.close() })] });
+                D.append(done2.body, [
+                  ctx().infoBox('کد دعوت: ' + created.code),
+                  h('p', { class: 'muted small', text: 'این کد را به دانش‌آموز بدهید. او با حساب خودش وارد می‌شود و درخواست عضویتش برای تأیید شما نمایش داده می‌شود.' })
+                ]);
+                await done();
+              } catch (error) {
+                D.toast(error.message || 'ساخت کد دعوت ممکن نشد.', 'error');
+              }
+            })();
+          }
         })
       ]
     });
     D.append(m.body, [
-      D.field('کلاس', classSelect),
+      D.field('کلاس *', classSelect),
       h('div', { class: 'form-grid' },
         D.field('اعتبار (ساعت)', hours, 'پیش‌فرض ۷۲ ساعت؛ حداکثر ۷۲۰ ساعت.'),
         D.field('حداکثر استفاده', maxUses, 'پیش‌فرض یک‌بار.')),
@@ -1401,9 +1512,54 @@
     ]);
   }
 
+  /**
+   * Approves a pending request. The membership needs a class; an old request
+   * made before the class rule may carry none, so the teacher picks one when
+   * the workspace has several. With exactly one class the server infers it.
+   */
+  function approveEnrollment(row, classes, reload) {
+    const send = (classId) => {
+      ctx().withBusy(null, async () => {
+        try {
+          await client().post(wsPath('/enrollments/' + row.id + '/approve'), classId ? { classId } : {});
+          D.toast('عضویت دانش‌آموز تأیید شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast(error.message || 'تأیید ممکن نشد.', 'error');
+        }
+      })();
+    };
+    if (row.classId || classes.length === 1) return send(row.classId || classes[0].id);
+    if (!classes.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ عضویت دانش‌آموز بدون کلاس ممکن نیست.', 'error');
+      return;
+    }
+    const select = D.select(classes.map((item) => ({ value: item.id, label: item.name })), '');
+    const picker = D.modal({
+      title: 'انتخاب کلاس دانش‌آموز',
+      subtitle: 'این درخواست کلاس ندارد؛ برای فعال‌سازی عضویت یک کلاس انتخاب کنید.',
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => picker.close() }),
+        D.button('تأیید عضویت', {
+          onclick: () => {
+            if (!select.value) {
+              D.toast('انتخاب کلاس الزامی است.', 'error');
+              select.focus();
+              return;
+            }
+            picker.close();
+            send(select.value);
+          }
+        })
+      ]
+    });
+    D.append(picker.body, [D.field('کلاس *', select)]);
+  }
+
   /** Pending join requests created by a redeemed invitation. */
-  async function loadPending(host) {
+  async function loadPending(host, classes) {
     const rows = await client().get(wsPath('/enrollments') + '?status=pending');
+    const reload = () => loadPending(host, classes);
     ctx().setView(host, [
       h('div', { class: 'card-head' },
         h('h3', { text: 'درخواست‌های عضویت' }),
@@ -1426,15 +1582,7 @@
                     variant: 'secondary',
                     small: true,
                     icon: 'check',
-                    onclick: ctx().withBusy(null, async () => {
-                      try {
-                        await client().post(wsPath('/enrollments/' + row.id + '/approve'));
-                        D.toast('عضویت دانش‌آموز تأیید شد.', 'success');
-                        await loadPending(host);
-                      } catch (error) {
-                        D.toast(error.message || 'تأیید ممکن نشد.', 'error');
-                      }
-                    })
+                    onclick: () => approveEnrollment(row, classes || [], reload)
                   }),
                   D.button('رد', {
                     variant: 'ghost',
@@ -1443,7 +1591,7 @@
                       try {
                         await client().post(wsPath('/enrollments/' + row.id + '/reject'));
                         D.toast('درخواست عضویت رد شد؛ دانش‌آموز وضعیت «ردشده» را می‌بیند.', 'success');
-                        await loadPending(host);
+                        await reload();
                       } catch (error) {
                         D.toast(error.message || 'رد درخواست ممکن نشد.', 'error');
                       }

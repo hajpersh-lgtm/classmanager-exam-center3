@@ -219,7 +219,7 @@ export class StudentEnrollment {
   @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
   /** The student's code inside this workspace (unique there, not globally). */
   @Column({ name: 'local_code', type: 'varchar', length: 40, nullable: true }) localCode: string | null;
-  /** active | pending | rejected | removed */
+  /** active | pending | rejected | inactive | removed */
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'requested_at', ...ts, nullable: true }) requestedAt: Date | null;
   @Column({ name: 'approved_at', ...ts, nullable: true }) approvedAt: Date | null;

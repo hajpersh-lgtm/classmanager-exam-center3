@@ -392,6 +392,17 @@ export class WorkspacesController {
     const row = await this.classes.findOne({ where: { id: classId } });
     if (!row) throw errors.notFound('کلاس پیدا نشد.');
     await this.access.requireManager(teacherOnly(principal), row.workspaceId);
+    // A class may only be archived once it holds no active student: archiving
+    // it under an enrolled student would leave that student without a class,
+    // the state the create/update/import paths refuse to produce.
+    const enrolled = await this.enrollments.count({
+      // A deactivated membership still belongs to its class, so archiving the
+      // class would leave it pointing at an archived row.
+      where: { workspaceId: row.workspaceId, classId, status: In(['active', 'inactive']) }
+    });
+    if (enrolled > 0) {
+      throw errors.conflict('این کلاس دانش‌آموز دارد؛ ابتدا دانش‌آموزان را به کلاس دیگری منتقل کنید.');
+    }
     await this.classes.update({ id: classId }, { status: 'archived', updatedAt: new Date() });
     return { ok: true };
   }
@@ -401,7 +412,9 @@ export class WorkspacesController {
   @Get('workspaces/:id/students')
   async listStudents(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query('classId') classId?: string) {
     await this.access.requireMember(teacherOnly(principal), id);
-    const where: any = { workspaceId: id, status: 'active' };
+    // A deactivated student keeps the membership and stays in the list so the
+    // teacher can turn the account back on; only a removed membership is gone.
+    const where: any = { workspaceId: id, status: In(['active', 'inactive']) };
     if (classId) where.classId = classId;
     const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
     if (!enrollments.length) return [];
@@ -445,10 +458,13 @@ export class WorkspacesController {
 
     const hmac = nationalCode ? nationalCodeHmac(nationalCode) : null;
     if (hmac) {
-      const existing = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
       // Never auto-attach an existing person to a teacher who merely typed
       // their national code; that requires the student's own invite flow.
-      if (existing) throw errors.conflict('ثبت این دانش‌آموز ممکن نیست.');
+      // The code is a global identity, so a teacher account may hold it too:
+      // both tables are checked and the answer stays neutral either way.
+      const existing = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
+      const teacherAccount = existing ? null : await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
+      if (existing || teacherAccount) throw errors.conflict('ثبت این دانش‌آموز ممکن نیست.');
     }
 
     const code = (dto.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
@@ -550,8 +566,9 @@ export class WorkspacesController {
     if (dto.status !== undefined) {
       if (!['active', 'inactive'].includes(dto.status)) throw errors.validation('وضعیت حساب معتبر نیست.');
       if (dto.status === 'inactive') {
-        await this.deactivateMembership(row, enrollment);
-        return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), enrollment || undefined);
+        await this.deactivateStudentAccount(row, enrollment);
+        const fresh = enrollment ? await this.enrollments.findOne({ where: { id: enrollment.id } }) : null;
+        return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), fresh || undefined);
       }
       patch.status = 'active';
       if (enrollment) {
@@ -654,8 +671,12 @@ export class WorkspacesController {
         password = assertPassword(row.password);
         nationalCode = assertNationalCode(row.nationalCode);
         hmac = nationalCodeHmac(nationalCode);
-        if (await this.students.findOne({ where: { nationalCodeHmac: hmac } })) {
-          issues.push({ row: index + 1, message: 'این کد ملی قبلاً برای دانش‌آموزی ثبت شده است.' });
+        // A national code identifies one person across the whole platform, so a
+        // teacher account holding it blocks the row as well.
+        const studentClash = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
+        const teacherClash = studentClash ? null : await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
+        if (studentClash || teacherClash) {
+          issues.push({ row: index + 1, message: 'این کد ملی قبلاً برای حساب دیگری ثبت شده است.' });
           continue;
         }
       } catch (err: any) {
@@ -773,7 +794,9 @@ export class WorkspacesController {
   /**
    * The only reader of a stored photo. Access is the same workspace check the
    * student record uses, so a teacher of another workspace gets 403 and an
-   * anonymous request gets 401 — the image has no shareable public URL.
+   * anonymous request gets 401 — the image has no shareable public URL. A
+   * member of the workspace (including an assistant) may view the photo, while
+   * upload and delete remain manager-only.
    */
   @Get('students/:studentId/photo')
   async studentPhoto(
@@ -783,7 +806,7 @@ export class WorkspacesController {
     @Res() res: Response
   ) {
     const userId = teacherOnly(principal);
-    await this.studentMembership(userId, studentId);
+    await this.studentReadMembership(userId, studentId);
     const row = await this.photos.findOne({ where: { studentId } });
     if (!row) throw errors.notFound('برای این دانش‌آموز عکسی ثبت نشده است.');
     const original = String(variant || '') === 'original';
@@ -812,6 +835,48 @@ export class WorkspacesController {
       });
     }
     return { studentId, hasPhoto: false };
+  }
+
+  /**
+   * One student's profile for a teacher who may see them: the same identity
+   * shape as the list, plus the class name and a small academic summary built
+   * from the records already stored for this workspace. Read access is the
+   * workspace membership, so an assistant may open it while a teacher of
+   * another workspace gets 403.
+   */
+  @Get('students/:studentId/profile')
+  async studentProfile(@CurrentPrincipal() principal: Principal, @Param('studentId') studentId: string) {
+    const userId = teacherOnly(principal);
+    const { student, enrollment } = await this.studentReadMembership(userId, studentId);
+    const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId!;
+    const classId = enrollment ? enrollment.classId : student.classId;
+    const [photo, room, workspace, attempts] = await Promise.all([
+      this.photos.findOne({ where: { studentId }, select: ['studentId', 'updatedAt'] }),
+      classId ? this.classes.findOne({ where: { id: classId } }) : Promise.resolve(null),
+      this.workspaces.findOne({ where: { id: workspaceId } }),
+      this.attempts.find({ where: { studentId, workspaceId }, order: { startedAt: 'DESC' } })
+    ]);
+    const graded = attempts.length
+      ? await this.grading.find({ where: { workspaceId, attemptId: In(attempts.map((row) => row.id)) } })
+      : [];
+    const scored = graded.filter((row) => Number(row.maxScore) > 0);
+    const average = scored.length
+      ? Math.round(
+          (scored.reduce((sum, row) => sum + (Number(row.total) / Number(row.maxScore)) * 100, 0) / scored.length) * 10
+        ) / 10
+      : null;
+    return {
+      ...this.publicStudent(student, enrollment || undefined, photo || undefined),
+      className: room ? room.name : '',
+      workspaceName: workspace ? workspace.name : '',
+      academic: {
+        attempts: attempts.length,
+        submitted: attempts.filter((row) => row.status === 'submitted').length,
+        graded: graded.length,
+        averagePercent: average,
+        lastAttemptAt: attempts.length ? attempts[0].startedAt : null
+      }
+    };
   }
 
   private async assertClass(workspaceId: string, classId: string) {
@@ -882,28 +947,80 @@ export class WorkspacesController {
   /**
    * Resolves the membership a teacher is allowed to manage. A global student
    * may belong to several teachers, so access is proven per enrollment rather
-   * than from a single workspace id on the student row.
+   * than from a single workspace id on the student row. Only an `active`
+   * membership grants access: once a teacher removes the student, the row stays
+   * for history but no longer authorizes reads or writes. The legacy columns on
+   * the student row are honoured only for accounts that never had a membership
+   * row at all, so a removed teacher cannot fall back to them.
    */
   private async studentMembership(
     userId: string,
     studentId: string
   ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
+    // A deactivated account keeps its membership row (`inactive`), so the same
+    // teacher can turn it back on; only a removed membership ends management.
+    return this.resolveStudentAccess(userId, studentId, ['active', 'inactive'], (workspaceId) =>
+      this.access.requireManager(userId, workspaceId)
+    );
+  }
+
+  /**
+   * Read access for the photo and profile: every member of the workspace may
+   * view a student under their access, including an assistant, while changes
+   * stay with `studentMembership` (owner/teacher).
+   */
+  private async studentReadMembership(
+    userId: string,
+    studentId: string
+  ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
+    // A deactivated account stays readable for the workspace (the student
+    // cannot sign in, but the teacher still opens the profile to turn it back
+    // on); only a removed membership loses the photo and the profile.
+    return this.resolveStudentAccess(userId, studentId, ['active', 'inactive'], (workspaceId) =>
+      this.access.requireMember(userId, workspaceId)
+    );
+  }
+
+  private async resolveStudentAccess(
+    userId: string,
+    studentId: string,
+    statuses: string[],
+    allow: (workspaceId: string) => Promise<unknown>
+  ): Promise<{ student: Student; enrollment: StudentEnrollment | null }> {
     const student = await this.students.findOne({ where: { id: studentId } });
     if (!student) throw errors.notFound('دانش‌آموز پیدا نشد.');
     const enrollments = await this.enrollments.find({ where: { studentId } });
     for (const enrollment of enrollments) {
+      if (!statuses.includes(enrollment.status)) continue;
       try {
-        await this.access.requireManager(userId, enrollment.workspaceId);
+        await allow(enrollment.workspaceId);
         return { student, enrollment };
       } catch (error) {
         /* not this teacher's workspace; try the next membership */
       }
     }
-    if (student.workspaceId) {
-      await this.access.requireManager(userId, student.workspaceId);
+    if (!enrollments.length && student.workspaceId) {
+      await allow(student.workspaceId);
       return { student, enrollment: null };
     }
     throw errors.forbidden('این دانش‌آموز عضو فضای کاری شما نیست.');
+  }
+
+  /**
+   * Turns an account off without cutting the membership: the row stays as
+   * `inactive`, so the same teacher can activate the student again, while every
+   * read (list, photo, profile) still requires an `active` membership. The
+   * global account is disabled only when no active membership is left, so a
+   * student shared with another teacher keeps working there.
+   */
+  private async deactivateStudentAccount(student: Student, enrollment: StudentEnrollment | null) {
+    if (enrollment) {
+      await this.enrollments.update({ id: enrollment.id }, { status: 'inactive', updatedAt: new Date() });
+    }
+    const remaining = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
+    if (remaining > 0) return;
+    await this.students.update({ id: student.id }, { status: 'inactive', updatedAt: new Date() });
+    await this.revokeStudentSessions(student.id);
   }
 
   /**
@@ -914,9 +1031,13 @@ export class WorkspacesController {
   private async deactivateMembership(student: Student, enrollment: StudentEnrollment | null) {
     if (enrollment) {
       await this.enrollments.update({ id: enrollment.id }, { status: 'removed', updatedAt: new Date() });
-      const remaining = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
-      if (remaining > 0) return;
     }
+    // The global account is deactivated only when no active membership remains
+    // anywhere. A legacy account without an enrollment row may still be active
+    // for another teacher, and removing it from one workspace must never close
+    // every other teacher's access.
+    const remaining = await this.enrollments.count({ where: { studentId: student.id, status: 'active' } });
+    if (remaining > 0) return;
     await this.students.update({ id: student.id }, { status: 'inactive', updatedAt: new Date() });
     await this.revokeStudentSessions(student.id);
   }
