@@ -84,7 +84,9 @@
     arrowRight: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
     arrowLeft: '<path d="M19 12H5"/><path d="m11 18-6-6 6-6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-    shield: '<path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z"/><path d="m9 12 2 2 4-4"/>'
+    shield: '<path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z"/><path d="m9 12 2 2 4-4"/>',
+    bell: '<path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+    support: '<path d="M4 13a8 8 0 0 1 16 0"/><rect x="2" y="13" width="4" height="6" rx="2"/><rect x="18" y="13" width="4" height="6" rx="2"/><path d="M20 19a3 3 0 0 1-3 3h-3"/>'
   };
 
   function icon(name, size) {

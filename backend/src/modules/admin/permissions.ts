@@ -33,7 +33,11 @@ export const PERMISSIONS = {
   /** List and revoke account sessions. */
   SESSIONS_MANAGE: 'admin.sessions.manage',
   /** Manage global taxonomy and platform settings. */
-  SETTINGS_MANAGE: 'admin.settings.manage'
+  SETTINGS_MANAGE: 'admin.settings.manage',
+  /** Read, assign, reply to and resolve teacher support tickets. */
+  SUPPORT_MANAGE: 'admin.support.manage',
+  /** Publish platform-wide announcements to teachers or administrators. */
+  ANNOUNCEMENTS_MANAGE: 'admin.announcements.manage'
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -52,7 +56,9 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [PERMISSIONS.AUTH_EVENTS_VIEW]: 'مشاهدهٔ رویدادهای احراز هویت',
   [PERMISSIONS.AUDIT_VIEW]: 'مشاهدهٔ گزارش حسابرسی سامانه',
   [PERMISSIONS.SESSIONS_MANAGE]: 'مدیریت نشست‌های فعال کاربران',
-  [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه'
+  [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه',
+  [PERMISSIONS.SUPPORT_MANAGE]: 'رسیدگی به درخواست‌های پشتیبانی معلمان',
+  [PERMISSIONS.ANNOUNCEMENTS_MANAGE]: 'انتشار اطلاعیه‌های عمومی سامانه'
 };
 
 export function roleForUser(user: { isPlatformAdmin?: boolean } | null | undefined): string {

@@ -1169,6 +1169,102 @@ export class FeatureFlag {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+// ------------------------------------------------------- support & notifications
+//
+// Phase I-1. A support ticket is owned by the teacher who created it and by the
+// workspace it was raised in; the API filters every teacher read by
+// `created_by`, so one teacher can never reach another teacher's ticket. The
+// conversation, the validated image attachments and the append-only timeline
+// are separate tables so a message can be internal without hiding the ticket's
+// public history.
+
+/** open | in_progress | waiting_teacher | resolved | closed */
+@Entity('support_tickets')
+export class SupportTicket {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'created_by', type: 'uuid' }) createdBy: string;
+  @Column({ type: 'varchar', length: 40 }) category: string;
+  @Column({ type: 'varchar', length: 200 }) subject: string;
+  @Column({ type: 'varchar', length: 20, default: 'normal' }) priority: string;
+  @Column({ type: 'varchar', length: 30, default: 'open' }) status: string;
+  @Column({ name: 'assigned_to', type: 'uuid', nullable: true }) assignedTo: string | null;
+  @Column({ name: 'assigned_at', ...ts, nullable: true }) assignedAt: Date | null;
+  @Column({ name: 'last_message_at', ...ts }) lastMessageAt: Date;
+  @Column({ name: 'last_activity_at', ...ts }) lastActivityAt: Date;
+  @Column({ name: 'teacher_unread', type: 'boolean', default: false }) teacherUnread: boolean;
+  @Column({ name: 'closed_at', ...ts, nullable: true }) closedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** teacher | admin */
+@Entity('support_messages')
+export class SupportMessage {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'ticket_id', type: 'uuid' }) ticketId: string;
+  @Column({ name: 'author_user_id', type: 'uuid', nullable: true }) authorUserId: string | null;
+  @Column({ name: 'author_role', type: 'varchar', length: 20 }) authorRole: string;
+  @Column({ type: 'text' }) body: string;
+  @Column({ type: 'boolean', default: false }) internal: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('support_attachments')
+export class SupportAttachment {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'ticket_id', type: 'uuid' }) ticketId: string;
+  @Column({ name: 'message_id', type: 'uuid' }) messageId: string;
+  @Column({ name: 'uploaded_by', type: 'uuid', nullable: true }) uploadedBy: string | null;
+  @Column({ type: 'varchar', length: 200, default: '' }) filename: string;
+  @Column({ type: 'varchar', length: 60 }) mime: string;
+  @Column({ name: 'size_bytes', type: 'int' }) sizeBytes: number;
+  @Column({ type: 'bytea' }) data: Buffer;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** public | internal */
+@Entity('support_events')
+export class SupportEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'ticket_id', type: 'uuid' }) ticketId: string;
+  @Column({ type: 'varchar', length: 40 }) action: string;
+  @Column({ name: 'actor_user_id', type: 'uuid', nullable: true }) actorUserId: string | null;
+  @Column({ type: 'text', default: '' }) reason: string;
+  @Column({ name: 'from_status', type: 'varchar', length: 30, default: '' }) fromStatus: string;
+  @Column({ name: 'to_status', type: 'varchar', length: 30, default: '' }) toStatus: string;
+  @Column({ type: 'varchar', length: 20, default: 'public' }) visibility: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** support_reply | support_status | account_security | announcement */
+@Entity('notifications')
+export class Notification {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 40 }) kind: string;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text', default: '' }) body: string;
+  @Column({ type: 'varchar', length: 300, default: '' }) link: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @Column({ name: 'dedupe_key', type: 'varchar', length: 200, nullable: true }) dedupeKey: string | null;
+  @Column({ name: 'read_at', ...ts, nullable: true }) readAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** teachers | admins */
+@Entity('announcements')
+export class Announcement {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'text' }) body: string;
+  @Column({ type: 'varchar', length: 20, default: 'teachers' }) audience: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @Column({ name: 'recipient_count', type: 'int', default: 0 }) recipientCount: number;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -1224,5 +1320,11 @@ export const ENTITIES = [
   GradingRecord,
   PublishedResult,
   AuditEvent,
-  AuthEvent
+  AuthEvent,
+  SupportTicket,
+  SupportMessage,
+  SupportAttachment,
+  SupportEvent,
+  Notification,
+  Announcement
 ];

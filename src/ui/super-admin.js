@@ -21,6 +21,8 @@
   const TABS = [
     { id: 'overview', label: 'نمای کلی' },
     { id: 'reports', label: 'گزارش‌ها و تخلفات' },
+    { id: 'support', label: 'پشتیبانی' },
+    { id: 'announcements', label: 'اطلاعیه‌ها' },
     { id: 'teachers', label: 'معلمان' },
     { id: 'sharedExams', label: 'آزمون‌های اشتراکی' },
     { id: 'games', label: 'بازی‌ها' },
@@ -99,6 +101,10 @@
     page.appendChild(body);
     try {
       if (state().adminTab === 'reports') return await CM.superAdminReports.render(body, adminEnv());
+      // Phase I-1: the teacher support inbox and the platform announcement
+      // publisher live in their own module; the tab only routes to them.
+      if (state().adminTab === 'support') return await CM.superAdminSupport.render(body, adminEnv());
+      if (state().adminTab === 'announcements') return await CM.superAdminSupport.renderAnnouncements(body, adminEnv());
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'sharedExams') return await renderSharedExams(body);
       if (state().adminTab === 'games') return await renderGames(body);

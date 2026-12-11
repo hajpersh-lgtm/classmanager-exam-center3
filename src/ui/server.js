@@ -100,6 +100,18 @@
         'div',
         { class: 'inline' },
         h('span', { class: 'badge badge-green', text: 'متصل به سرور' }),
+        CM.notificationCenter
+          ? CM.notificationCenter.bell({
+              scope: 'admin',
+              onOpen: (item) => {
+                const target = CM.notificationCenter.target(item && item.link);
+                if (target.scope === 'admin' && target.ticketId && CM.superAdminSupport) {
+                  CM.superAdminSupport.open(target.ticketId);
+                  CM.superAdmin.render('support');
+                }
+              }
+            })
+          : null,
         D.button('خروج', { variant: 'ghost', small: true, onclick: withBusy(null, () => logout()) })
       )
     );

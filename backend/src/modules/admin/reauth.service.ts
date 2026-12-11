@@ -56,7 +56,9 @@ export const REAUTH_SCOPES = {
   /** Changing a sensitive platform setting or a feature flag. */
   PLATFORM_SETTINGS: 'platform.settings',
   /** Deactivating a curriculum taxonomy entry. */
-  TAXONOMY: 'taxonomy.manage'
+  TAXONOMY: 'taxonomy.manage',
+  /** Publishing a platform-wide announcement to teachers or administrators. */
+  ANNOUNCEMENT_PUBLISH: 'announcement.publish'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];
