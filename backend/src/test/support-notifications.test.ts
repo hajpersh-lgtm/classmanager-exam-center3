@@ -347,6 +347,44 @@ test('support centre & notification centre', async (t) => {
     assert.equal(rows[0].n, 1);
   });
 
+  await t.test('an admin reply keeps the attachment it was sent with', async () => {
+    const replyBody = 'تصویر خطا را دیدم، در حال بررسی است.';
+    const reply = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/support/tickets/${ticketId}/messages`,
+      { body: replyBody, attachments: [{ filename: 'admin-reply.png', data: PNG }] },
+      adminState.token
+    );
+    assert.equal(reply.status, 201, JSON.stringify(reply.body));
+
+    const detail = await helpers.api(ctx, 'GET', `/admin/support/tickets/${ticketId}`, undefined, adminState.token);
+    assert.equal(detail.status, 200);
+    const message = detail.body.messages.find((m: any) => m.body === replyBody);
+    assert.ok(message, 'the reply is stored');
+    assert.equal(message.internal, false, 'a reply is not an internal note');
+    assert.equal(message.attachments.length, 1, 'the attachment is persisted with the reply');
+    assert.equal(message.attachments[0].filename, 'admin-reply.png');
+    assert.equal(message.attachments[0].mime, 'image/png');
+
+    // The teacher sees the reply and can download its attachment.
+    const teacherView = await helpers.api(ctx, 'GET', `/support/tickets/${ticketId}`, undefined, alice.token);
+    assert.equal(teacherView.status, 200);
+    assert.ok(teacherView.body.item.messages.some((m: any) => m.body === replyBody));
+
+    const download = await fetch(
+      ctx.base + `/support/tickets/${ticketId}/attachments/${message.attachments[0].id}`,
+      { headers: { authorization: `Bearer ${alice.token}` } }
+    );
+    assert.equal(download.status, 200);
+    assert.equal(download.headers.get('content-type'), 'image/png');
+    assert.equal(
+      (await download.arrayBuffer()).byteLength,
+      Buffer.from(PNG.split(',')[1], 'base64').length,
+      'the stored bytes are the uploaded image'
+    );
+  });
+
   await t.test('status changes require a reason and notify the teacher', async () => {
     const noReason = await helpers.api(
       ctx,

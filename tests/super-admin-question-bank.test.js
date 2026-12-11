@@ -209,3 +209,25 @@ test('rejecting a question requires the reason and the scoped confirmation', asy
   assert.deepEqual(posts[1][2], { action: 'reject', reason: 'کیفیت پایین' });
   assert.equal(posts[1][3].headers['x-admin-reauth'], 'tok-q');
 });
+
+test('the archive chip sends a status filter instead of a scope the select cannot hold', async () => {
+  resetBody();
+  const archivedPage = directoryPage([questionRow({ status: 'archived' })], {
+    counts: { all: 1, official: 0, shared: 0, private: 0, archived: 1 }
+  });
+  const client = makeClient([directoryPage([questionRow()]), archivedPage, archivedPage]);
+  const host = renderHost();
+  await Q.render(host, { client, state: {} });
+
+  const chip = byClass(host, 'chip-btn').find((node) => node.textContent.includes('بایگانی'));
+  assert.ok(chip, 'the archive chip is drawn');
+  chip.click();
+  await settle();
+
+  const last = client.calls[client.calls.length - 1];
+  assert.match(last, /status=archived/, 'the archive chip filters by status');
+  assert.equal(/scope=/.test(last), false, 'the scope select has no archive option, so no scope is sent');
+
+  const activeChip = byClass(host, 'chip-btn').find((node) => node.textContent.includes('بایگانی'));
+  assert.equal(activeChip.getAttribute('aria-pressed'), 'true', 'the active chip is announced as pressed');
+});

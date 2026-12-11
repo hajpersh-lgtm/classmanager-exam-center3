@@ -337,6 +337,22 @@ test('student profile — membership, photo authorization, class rule and identi
   assert.equal(colleagueRow.nationalCode, undefined, 'a teacher who merely shares the student sees only the mask');
   assert.equal(colleagueRow.nationalCodeMasked, '***' + firstCode.slice(-4));
 
+  // Every workspace role gets the mask and nothing else: the assistant in the
+  // owning workspace included, even though the owner manages the identity.
+  const assistantList = await helpers.api(
+    ctx,
+    'GET',
+    `/workspaces/${owner.workspaceId}/students`,
+    undefined,
+    assistant.token
+  );
+  assert.equal(assistantList.status, 200, JSON.stringify(assistantList.body));
+  const assistantRow = (assistantList.body as any[]).find((row) => row.id === studentId);
+  assert.ok(assistantRow, 'the assistant sees the student on the owner roster');
+  assert.equal(assistantRow.nationalCode, undefined, 'an assistant sees only the mask');
+  assert.equal(assistantRow.nationalCodeMasked, '***' + firstCode.slice(-4));
+  assert.equal(JSON.stringify(assistantRow).includes(firstCode), false, 'the raw code is nowhere in the payload');
+
   // ------------------------------------------- removal keeps the global account
 
   const removed = await helpers.api(ctx, 'DELETE', `/students/${studentId}`, undefined, owner.token);
