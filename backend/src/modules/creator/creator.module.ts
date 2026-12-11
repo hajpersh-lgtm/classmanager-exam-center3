@@ -6,6 +6,7 @@ import {
   Game,
   TeacherProfile,
   TeacherProfilePhoto,
+  User,
   Workspace
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';

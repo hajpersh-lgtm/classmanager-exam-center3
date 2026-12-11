@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { Question, QuestionReport, User, Workspace } from '../../database/entities';
@@ -13,11 +13,23 @@ import { AuditService } from '../audit/audit.service';
 import { TaxonomyService } from '../taxonomy/taxonomy.service';
 import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
+import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+function ipOf(req: any): string {
+  return req?.ip || req?.socket?.remoteAddress || '';
+}
+
+/** The written reason every moderation decision must carry. */
+function requiredReason(value: unknown): string {
+  const note = String(value == null ? '' : value).trim().slice(0, 1000);
+  if (note.length < 3) throw errors.validation('ثبت دلیل این تصمیم الزامی است.');
+  return note;
 }
 
 @Controller()
@@ -32,6 +44,7 @@ export class QuestionsController {
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly admin: PlatformAdminService,
+    private readonly reauth: ReauthService,
     private readonly dedup: DedupService,
     private readonly dataSource: DataSource
   ) {}
@@ -476,14 +489,23 @@ export class QuestionsController {
   }
 
   @Post('questions/:id/moderate')
-  async moderate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+  async moderate(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() body: any,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    // The same scoped confirmation and written reason the moderation centre
+    // enforces: this legacy route may not be a way around them.
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const actor = admin.id;
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const action = String(body?.action || '');
     if (action !== 'reject' && action !== 'restore') throw errors.validation('عملیات بازبینی معتبر نیست.');
-    const note = String(body?.note || '').slice(0, 1000);
+    const note = requiredReason(body?.reason != null ? body.reason : body?.note);
     // The legacy queue and the unified centre settle together: the moderation
     // centre shows the same decision instead of a report that stays open.
     const unifiedStatus = action === 'reject' ? 'accepted' : 'rejected';
@@ -530,7 +552,9 @@ export class QuestionsController {
       actorUserId: actor,
       action: action === 'reject' ? 'question.moderated.rejected' : 'question.moderated.restored',
       entity: 'question',
-      entityId: id
+      entityId: id,
+      metadata: { reason: note },
+      ip: ipOf(req)
     });
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
   }
@@ -576,10 +600,22 @@ export class QuestionsController {
     return { ...this.view(row, true), owner: owners.get(row.workspaceId) || null };
   }
 
-  /** Edit any teacher's question. Published exam snapshots stay untouched. */
+  /**
+   * Edit any teacher's question. Published exam snapshots stay untouched.
+   *
+   * Rewriting another teacher's content is a destructive administrative act, so
+   * it needs the same scoped re-authentication as the moderation centre.
+   */
   @Patch('admin/questions/:id')
-  async adminUpdate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+  async adminUpdate(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() body: any,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), admin.id);
@@ -592,15 +628,22 @@ export class QuestionsController {
       actorUserId: admin.id,
       action: 'question.updated_by_admin',
       entity: 'question',
-      entityId: id
+      entityId: id,
+      ip: ipOf(req)
     });
     return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
   }
 
   /** Archive any teacher's question (soft delete; snapshots are independent). */
   @Delete('admin/questions/:id')
-  async adminArchive(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+  async adminArchive(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     await this.questions.update(
@@ -612,14 +655,21 @@ export class QuestionsController {
       actorUserId: admin.id,
       action: 'question.archived_by_admin',
       entity: 'question',
-      entityId: id
+      entityId: id,
+      ip: ipOf(req)
     });
     return { ok: true };
   }
 
   @Post('admin/questions/:id/share')
-  async adminShare(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+  async adminShare(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
@@ -642,14 +692,21 @@ export class QuestionsController {
       actorUserId: admin.id,
       action: 'question.published_by_admin',
       entity: 'question',
-      entityId: id
+      entityId: id,
+      ip: ipOf(req)
     });
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
   }
 
   @Post('admin/questions/:id/unshare')
-  async adminUnshare(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+  async adminUnshare(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     await this.questions.update(
@@ -661,15 +718,26 @@ export class QuestionsController {
       actorUserId: admin.id,
       action: 'question.unpublished_by_admin',
       entity: 'question',
-      entityId: id
+      entityId: id,
+      ip: ipOf(req)
     });
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
   }
 
-  /** Move a question to another teacher's bank; always audited. */
+  /**
+   * Move a question to another teacher's bank; always audited and, because it
+   * hands content to a different workspace, also re-authenticated.
+   */
   @Post('admin/questions/:id/owner')
-  async adminChangeOwner(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+  async adminChangeOwner(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() body: any,
+    @Req() req: any
+  ) {
     const admin = await this.admin.requirePermission(userId(principal), PERMISSIONS.CONTENT_MANAGE);
+    await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const workspaceId = String(body?.workspaceId || '').trim();
@@ -684,7 +752,8 @@ export class QuestionsController {
       action: 'question.owner_changed_by_admin',
       entity: 'question',
       entityId: id,
-      metadata: { from: previous, to: workspaceId }
+      metadata: { from: previous, to: workspaceId },
+      ip: ipOf(req)
     });
     const owners = await this.ownerInfo([workspaceId]);
     return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), owner: owners.get(workspaceId) || null };

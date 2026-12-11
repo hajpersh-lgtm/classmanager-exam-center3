@@ -47,7 +47,11 @@ export class AuthEventRetention implements OnApplicationBootstrap, OnModuleDestr
     this.timer = null;
   }
 
-  /** Prunes rows older than the retention window. Never throws. */
+  /**
+   * Prunes rows older than the retention window. Never throws: the callers are
+   * timer ticks that discard the promise, and Node's default unhandled-rejection
+   * policy would end the process on a single failed purge.
+   */
   async runOnce(now: Date = new Date()): Promise<RetentionOutcome> {
     if (this.running) return { skipped: true, deleted: 0, failed: false };
     this.running = true;
@@ -59,6 +63,9 @@ export class AuthEventRetention implements OnApplicationBootstrap, OnModuleDestr
         );
       }
       return { skipped: false, ...outcome };
+    } catch (error) {
+      this.logger.warn(`Auth event retention failed: ${(error as Error).message}`);
+      return { skipped: false, deleted: 0, failed: true };
     } finally {
       this.running = false;
     }

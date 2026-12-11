@@ -69,7 +69,11 @@ export class GameAdminService {
       qb.andWhere('g.resultMode = :resultMode', { resultMode });
     }
     const moderation = text(query?.moderation);
-    if (moderation === 'none') qb.andWhere("COALESCE(g.moderationStatus, '') = ''");
+    // `blocked` is the group the directory's «مسدودشده» chip counts: every game
+    // an administrator has taken out of the public bank.
+    if (moderation === 'blocked') {
+      qb.andWhere("g.moderation_status IN ('rejected', 'suspended', 'revoked')");
+    } else if (moderation === 'none') qb.andWhere("COALESCE(g.moderationStatus, '') = ''");
     else if (MODERATION.includes(moderation)) qb.andWhere('g.moderationStatus = :moderation', { moderation });
 
     const search = text(query?.q).toLowerCase();

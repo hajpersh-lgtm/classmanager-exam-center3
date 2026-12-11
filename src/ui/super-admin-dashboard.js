@@ -264,6 +264,39 @@
 
   // ------------------------------------------------------------- moderation
 
+  /**
+   * The legacy report queue settles through the same scoped confirmation the
+   * moderation centre uses: the server refuses a decision without a fresh
+   * password and a written reason, so the dialog collects both.
+   */
+  function moderationEnv() {
+    return CM.superAdminContent.normalizeEnv({
+      client: client(),
+      withBusy: ctx().withBusy,
+      errorBox: ctx().errorBox,
+      infoBox: ctx().infoBox,
+      setView: ctx().setView
+    });
+  }
+
+  function moderate(report, action, reload) {
+    const reject = action === 'reject';
+    return CM.superAdminContent.runModeration(moderationEnv(), {
+      scope: 'question.moderate',
+      path: '/questions/' + encodeURIComponent(report.questionId) + '/moderate',
+      action: action,
+      destructive: reject,
+      danger: reject,
+      title: reject ? 'رد سؤال گزارش‌شده' : 'بازگرداندن سؤال به بانک',
+      message: reject
+        ? 'سؤال از بانک اشتراکی خارج می‌شود و گزارش‌های باز آن بسته می‌شوند.'
+        : 'سؤال دوباره در بانک اشتراکی منتشر می‌شود و گزارش‌های باز آن بسته می‌شوند.',
+      confirmText: reject ? 'رد سؤال' : 'بازگرداندن',
+      successMessage: reject ? 'سؤال از بانک اشتراکی خارج شد.' : 'سؤال تأیید و منتشر شد.',
+      onDone: reload
+    });
+  }
+
   function reportCard(report, reload) {
     const question = report.question || {};
     return h('article', { class: 'admin-report' },
@@ -282,29 +315,13 @@
           variant: 'ghost',
           small: true,
           icon: 'x',
-          onclick: () => ctx().withBusy(null, async () => {
-            try {
-              await client().post('/questions/' + report.questionId + '/moderate', { action: 'reject', note: report.note || 'ردشده پس از بازبینی' });
-              D.toast('سؤال از بانک اشتراکی خارج شد.', 'success');
-              await reload();
-            } catch (error) {
-              D.toast((error && error.message) || 'عملیات انجام نشد.', 'error');
-            }
-          })()
+          onclick: () => moderate(report, 'reject', reload)
         }),
         D.button('بازگرداندن', {
           variant: 'secondary',
           small: true,
           icon: 'check',
-          onclick: () => ctx().withBusy(null, async () => {
-            try {
-              await client().post('/questions/' + report.questionId + '/moderate', { action: 'restore' });
-              D.toast('سؤال تأیید و منتشر شد.', 'success');
-              await reload();
-            } catch (error) {
-              D.toast((error && error.message) || 'عملیات انجام نشد.', 'error');
-            }
-          })()
+          onclick: () => moderate(report, 'restore', reload)
         })
       )
     );

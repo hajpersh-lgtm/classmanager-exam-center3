@@ -78,6 +78,10 @@ export function sanitizePath(raw: unknown): string {
   // and only a caller could turn it back into an identifier or a secret.
   value = value.replace(/%[0-9a-f]{2}/gi, '');
   value = value.replace(UUID, ':id');
+  // Capability tokens (backup downloads, game content) are long random strings
+  // that the digit/UUID rules above do not catch; a 32+ character run of token
+  // characters in a path is an identifier, never part of a route name.
+  value = value.replace(/[A-Za-z0-9_-]{32,}/g, ':token');
   value = value.replace(LONG_NUMBER, ':id');
   value = value.replace(/[^\x20-\x7e\u0600-\u06FF/:._-]/g, '');
   return value.slice(0, 160) || '/';

@@ -129,6 +129,7 @@
     const moderation = D.select(
       [
         { value: '', label: 'همه تصمیم‌ها' },
+        { value: 'blocked', label: 'مسدودشده (همه تصمیم‌های منفی)' },
         { value: 'none', label: 'بدون تصمیم' },
         { value: 'approved', label: 'تأییدشده' },
         { value: 'rejected', label: 'ردشده' },
@@ -152,9 +153,12 @@
       state.adminGameModeration = moderation.value;
       state.adminGameGrade = grade.value;
       state.adminGameSort = sort.value;
+      // «مسدودشده» is a moderation group, not a publication status: sending it
+      // as `status` made the backend ignore it and list every game.
+      const blocked = moderation.value === 'blocked';
       return {
         q: search.value,
-        status: status.value,
+        status: blocked ? '' : status.value,
         visibility: visibility.value,
         format: format.value,
         moderation: moderation.value,
@@ -172,15 +176,21 @@
         [['moderated', 'مسدودشده', counts.moderated || 0]]
       );
       entries.forEach((entry) => {
-        const active = (state.adminGameStatus || '') === entry[0];
+        const blocked = moderation.value === 'blocked';
+        const active = entry[0] === 'moderated' ? blocked : !blocked && status.value === entry[0];
         chips.appendChild(h('button', {
           type: 'button',
           class: 'chip-btn' + (active ? ' active' : ''),
           'aria-pressed': active ? 'true' : 'false',
           onclick: () => {
-            state.adminGameStatus = entry[0];
-            status.value = entry[0];
             page = 1;
+            if (entry[0] === 'moderated') {
+              status.value = '';
+              moderation.value = 'blocked';
+            } else {
+              status.value = entry[0];
+              if (moderation.value === 'blocked') moderation.value = '';
+            }
             draw().catch(S.fail);
           }
         }, h('span', { text: entry[1] }), h('span', { class: 'chip-count', text: U.faNum(entry[2] || 0) })));
@@ -410,6 +420,16 @@
           wide: true,
           footer: [D.button('بستن پیش‌نمایش', { variant: 'ghost', onclick: () => close() })]
         });
+        // One close() serves both branches: a native game has no frame and no
+        // message listener, so the holders must exist (and be checked) before
+        // the native branch returns.
+        let frame = null;
+        let onMessage = null;
+        function close() {
+          if (onMessage) root.removeEventListener('message', onMessage);
+          if (frame) frame.setAttribute('src', 'about:blank');
+          modal.close();
+        }
         if (preview.format !== 'html5') {
           const stages = (preview.content && preview.content.stages) || [];
           env.setView(modal.body, [
@@ -426,14 +446,14 @@
         const previewAttemptId = root.crypto && root.crypto.randomUUID
           ? root.crypto.randomUUID()
           : '00000000-0000-0000-0000-000000000000';
-        const frame = h('iframe', {
+        frame = h('iframe', {
           class: 'game-html5-frame',
           sandbox: 'allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads',
           title: 'پیش‌نمایش بازی',
           src: preview.contentUrl + '?nonce=' + encodeURIComponent(preview.nonce) + '&attemptId=' + encodeURIComponent(previewAttemptId)
         });
         const statusLine = h('div', { class: 'muted small', text: 'در انتظار پیام آماده‌شدن بازی…' });
-        function onMessage(event) {
+        onMessage = function (event) {
           if (event.source !== frame.contentWindow) return;
           const data = event.data;
           if (!data || typeof data !== 'object' || data.channel !== 'xdars-game' || data.version !== 1) return;
@@ -442,12 +462,7 @@
           if (data.type === 'game_progress') statusLine.textContent = 'پیشرفت: ' + U.faNum(Number((data.payload || {}).percent) || 0) + '٪';
           if (data.type === 'game_completed' || data.type === 'game_score') statusLine.textContent = 'بازی پیام پایان فرستاد.';
           if (data.type === 'game_error') statusLine.textContent = 'خطای بازی: ' + String((data.payload || {}).message || 'نامشخص');
-        }
-        function close() {
-          root.removeEventListener('message', onMessage);
-          frame.setAttribute('src', 'about:blank');
-          modal.close();
-        }
+        };
         root.addEventListener('message', onMessage);
         D.append(modal.body, [frame, statusLine]);
       }).catch((error) => S.fail(error));

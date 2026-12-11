@@ -161,9 +161,12 @@
       state.adminBankGrade = grade.value;
       state.adminBankSubject = subject.value.trim();
       state.adminBankSort = sort.value;
+      // «بایگانی» is a status, not an ownership scope: the scope select has no
+      // such option, so the chip used to clear itself and filter nothing.
+      const archived = status.value === 'archived';
       return {
         q: search.value,
-        scope: scope.value,
+        scope: archived ? '' : scope.value,
         status: status.value,
         type: type.value,
         grade: grade.value,
@@ -184,15 +187,21 @@
         ['archived', 'بایگانی', counts.archived || 0]
       ];
       entries.forEach((entry) => {
-        const active = (state.adminBankScope || '') === entry[0];
+        const archived = status.value === 'archived';
+        const active = entry[0] === 'archived' ? archived : !archived && scope.value === entry[0];
         chips.appendChild(h('button', {
           type: 'button',
           class: 'chip-btn' + (active ? ' active' : ''),
           'aria-pressed': active ? 'true' : 'false',
           onclick: () => {
-            state.adminBankScope = entry[0];
-            scope.value = entry[0];
             page = 1;
+            if (entry[0] === 'archived') {
+              scope.value = '';
+              status.value = 'archived';
+            } else {
+              scope.value = entry[0];
+              if (status.value === 'archived') status.value = '';
+            }
             draw().catch(S.fail);
           }
         }, h('span', { text: entry[1] }), h('span', { class: 'chip-count', text: U.faNum(entry[2] || 0) })));

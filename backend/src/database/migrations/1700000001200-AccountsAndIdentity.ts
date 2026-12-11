@@ -136,12 +136,17 @@ export class AccountsAndIdentity1700000001200 implements MigrationInterface {
     await q.query(`ALTER TABLE users DROP COLUMN IF EXISTS approved_at`);
     await q.query(`ALTER TABLE users DROP COLUMN IF EXISTS rejection_reason`);
 
-    // Restore the original status domains. Any row still in a state the old
-    // check does not allow must be resolved before rolling back.
+    // Restore the original status domains. The wider states this migration
+    // introduced cannot be represented by the old checks, so a rollback must
+    // normalise them first: otherwise the ALTER fails on the first pending or
+    // rejected teacher and the whole rollback is impossible. Neither mapping
+    // grants access — every mapped account stays unable to sign in.
+    await q.query(`UPDATE workspaces SET status = 'archived' WHERE status NOT IN ('active','archived')`);
     await q.query(`ALTER TABLE workspaces DROP CONSTRAINT IF EXISTS workspaces_status_check`);
     await q.query(
       `ALTER TABLE workspaces ADD CONSTRAINT workspaces_status_check CHECK (status IN ('active','archived'))`
     );
+    await q.query(`UPDATE users SET status = 'suspended' WHERE status NOT IN ('active','suspended')`);
     await q.query(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check`);
     await q.query(`ALTER TABLE users ADD CONSTRAINT users_status_check CHECK (status IN ('active','suspended'))`);
   }

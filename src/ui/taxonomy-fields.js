@@ -439,6 +439,49 @@
       footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
     });
 
+    /**
+     * Deactivation removes the entry from every teacher form, so the API asks
+     * for a fresh password and a written reason; activation is a plain change.
+     */
+    function toggle(path, row) {
+      if (row.active === false) {
+        return client
+          .patch(path, { active: true })
+          .then(() => refresh())
+          .catch((error) => D.toast(error.message, 'error'));
+      }
+      const reason = D.textarea({ rows: 3, placeholder: 'دلیل غیرفعال‌سازی (حداقل ۳ نویسه)' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      const problem = (message) =>
+        errorHost.appendChild(h('div', { class: 'notice notice-error', role: 'alert' }, h('span', { text: message })));
+      const confirm = D.button('غیرفعال‌سازی', {
+        variant: 'danger',
+        onclick: async () => {
+          errorHost.textContent = '';
+          const note = String(reason.value || '').trim();
+          if (note.length < 3) return problem('دلیل این عملیات را وارد کنید.');
+          if (!password.value) return problem('گذرواژه فعلی مدیر کل را وارد کنید.');
+          D.setBusy(confirm, true);
+          try {
+            const grant = await client.post('/admin/reauth', { password: password.value, scope: 'taxonomy' });
+            await client.patch(path, { active: false, reason: note }, { headers: { 'x-admin-reauth': grant && grant.token } });
+            modal.close();
+            await refresh();
+          } catch (error) {
+            problem((error && error.message) || 'عملیات انجام نشد.');
+            D.setBusy(confirm, false);
+          }
+        }
+      });
+      const modal = D.modal({
+        title: 'غیرفعال‌سازی دسته‌بندی',
+        subtitle: 'این مورد از فرم همه معلمان حذف می‌شود.',
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => modal.close() }), confirm]
+      });
+      D.append(modal.body, [D.field('دلیل غیرفعال‌سازی *', reason), D.field('گذرواژه فعلی مدیر کل', password), errorHost]);
+    }
+
     function rowLine(label, active, onToggle, extra) {
       return h(
         'div',
@@ -453,14 +496,7 @@
       const host = h('div', { class: 'selected-list' });
       catalog.grades.forEach((row) => {
         host.appendChild(
-          rowLine(row.name, row.active, async () => {
-            try {
-              await client.patch('/taxonomy/grades/' + row.id, { active: row.active === false });
-              await refresh();
-            } catch (error) {
-              D.toast(error.message, 'error');
-            }
-          }, row.level || '')
+          rowLine(row.name, row.active, () => toggle('/taxonomy/grades/' + row.id, row), row.level || '')
         );
       });
       return host;
@@ -474,14 +510,7 @@
           .map((link) => link.grade)
           .join('، ');
         host.appendChild(
-          rowLine(row.name, row.active, async () => {
-            try {
-              await client.patch('/taxonomy/subjects/' + row.id, { active: row.active === false });
-              await refresh();
-            } catch (error) {
-              D.toast(error.message, 'error');
-            }
-          }, grades || 'بدون پایه')
+          rowLine(row.name, row.active, () => toggle('/taxonomy/subjects/' + row.id, row), grades || 'بدون پایه')
         );
       });
       return host;
@@ -494,14 +523,7 @@
       if (!chapters.length) host.appendChild(h('p', { class: 'muted small', text: 'فصلی برای این درس ثبت نشده است.' }));
       chapters.forEach((row) => {
         host.appendChild(
-          rowLine(row.name, row.active, async () => {
-            try {
-              await client.patch('/taxonomy/chapters/' + row.id, { active: row.active === false });
-              await refresh();
-            } catch (error) {
-              D.toast(error.message, 'error');
-            }
-          }, row.grade ? 'پایه ' + row.grade : 'همه پایه‌ها')
+          rowLine(row.name, row.active, () => toggle('/taxonomy/chapters/' + row.id, row), row.grade ? 'پایه ' + row.grade : 'همه پایه‌ها')
         );
       });
       return host;

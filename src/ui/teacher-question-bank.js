@@ -1214,6 +1214,36 @@
       await load();
     }
 
+    /**
+     * A moderation decision needs the administrator's fresh password and a
+     * written reason; the server refuses the call without both, so the shared
+     * dialog collects them instead of posting straight from the button.
+     */
+    function moderate(report, action) {
+      const reject = action === 'reject';
+      const env = CM.superAdminContent.normalizeEnv({
+        client: client(),
+        withBusy: ctx().withBusy,
+        errorBox: ctx().errorBox,
+        infoBox: ctx().infoBox,
+        setView: ctx().setView
+      });
+      return CM.superAdminContent.runModeration(env, {
+        scope: 'question.moderate',
+        path: '/questions/' + encodeURIComponent(report.questionId) + '/moderate',
+        action: action,
+        destructive: reject,
+        danger: reject,
+        title: reject ? 'رد سؤال گزارش‌شده' : 'بازگرداندن سؤال به بانک',
+        message: reject
+          ? 'سؤال از بانک اشتراکی خارج می‌شود و گزارش‌های باز آن بسته می‌شوند.'
+          : 'سؤال دوباره در بانک اشتراکی منتشر می‌شود و گزارش‌های باز آن بسته می‌شوند.',
+        confirmText: reject ? 'رد سؤال' : 'بازگرداندن',
+        successMessage: reject ? 'سؤال از بانک اشتراکی خارج شد.' : 'سؤال تأیید و منتشر شد.',
+        onDone: () => show('moderation')
+      });
+    }
+
     async function showModeration() {
       const reports = await client().get('/questions/reports');
       const list = h('div', { class: 'bank-grid' });
@@ -1245,23 +1275,13 @@
                 variant: 'ghost',
                 small: true,
                 icon: 'x',
-                onclick: () =>
-                  ctx().withBusy(null, async () => {
-                    await client().post('/questions/' + report.questionId + '/moderate', { action: 'reject', note: report.note || 'ردشده پس از بازبینی' });
-                    D.toast('سؤال از بانک اشتراکی خارج شد.', 'success');
-                    show('moderation');
-                  })()
+                onclick: () => moderate(report, 'reject')
               }),
               D.button('بازگرداندن', {
                 variant: 'secondary',
                 small: true,
                 icon: 'check',
-                onclick: () =>
-                  ctx().withBusy(null, async () => {
-                    await client().post('/questions/' + report.questionId + '/moderate', { action: 'restore' });
-                    D.toast('سؤال تأیید و منتشر شد.', 'success');
-                    show('moderation');
-                  })()
+                onclick: () => moderate(report, 'restore')
               })
             )
           )

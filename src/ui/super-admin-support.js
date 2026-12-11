@@ -658,31 +658,31 @@
     );
   }
 
+  /**
+   * A rejected selection must fail the send, never post the message without
+   * the attachment the administrator picked: the caller shows the error and
+   * keeps the form so the file can be chosen again.
+   */
   function readFiles(input) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const files = input && input.files ? Array.prototype.slice.call(input.files) : [];
       if (!files.length) return resolve([]);
-      if (files.length > 3) {
-        D.toast('حداکثر ۳ تصویر می‌توانید پیوست کنید.', 'error');
-        return resolve([]);
-      }
+      if (files.length > 3) return reject(new Error('حداکثر ۳ تصویر می‌توانید پیوست کنید.'));
       const invalid = files.find((file) => !/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 5 * 1024 * 1024);
-      if (invalid) {
-        D.toast('فقط تصویر PNG، JPEG یا WebP تا ۵ مگابایت مجاز است.', 'error');
-        return resolve([]);
-      }
+      if (invalid) return reject(new Error('فقط تصویر PNG، JPEG یا WebP تا ۵ مگابایت مجاز است.'));
       const out = [];
       let remaining = files.length;
+      let failed = false;
       files.forEach((file) => {
         const reader = new root.FileReader();
         reader.onload = () => {
           out.push({ filename: file.name, data: String(reader.result || '') });
           remaining -= 1;
-          if (remaining === 0) resolve(out);
+          if (remaining === 0 && !failed) resolve(out);
         };
         reader.onerror = () => {
-          remaining -= 1;
-          if (remaining === 0) resolve(out);
+          failed = true;
+          reject(new Error('خواندن فایل پیوست ممکن نشد؛ فایل را دوباره انتخاب کنید.'));
         };
         reader.readAsDataURL(file);
       });
@@ -711,6 +711,7 @@
     render,
     renderAnnouncements,
     open,
+    readFiles,
     buildQuery,
     statusMeta,
     priorityMeta,
