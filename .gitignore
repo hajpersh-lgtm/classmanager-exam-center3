@@ -9,3 +9,6 @@ backend/dist/
 
 # Generated production frontend bundle (tools/build-frontend.mjs).
 public/
+
+# Runtime data written by the API, e.g. encrypted backup archives in var/backups.
+backend/var/
