@@ -242,3 +242,23 @@ test('the revocation dialog requires a reason and the scoped re-authentication',
   assert.deepEqual(posts[1][2], { action: 'revoke', reason: 'محتوای نامناسب' });
   assert.equal(posts[1][3].headers['x-admin-reauth'], 'tok-1');
 });
+
+test('the revoked chip filters by moderation instead of a publication status', async () => {
+  resetBody();
+  const revokedPage = directoryPage([examRow({ status: 'withdrawn', moderationStatus: 'revoked' })]);
+  const client = makeClient([directoryPage([examRow()]), revokedPage, revokedPage]);
+  const host = renderHost();
+  await B.render(host, { client, state: {} });
+
+  const chip = byClass(host, 'chip-btn').find((node) => node.textContent.includes('لغوشده توسط مدیر'));
+  assert.ok(chip, 'the revoked chip is drawn');
+  chip.click();
+  await settle();
+
+  const last = client.calls[client.calls.length - 1];
+  assert.match(last, /moderation=revoked/, 'the revoked chip is a moderation filter');
+  assert.equal(/status=/.test(last), false, 'no publication-status filter is sent with it');
+
+  const activeChip = byClass(host, 'chip-btn').find((node) => node.textContent.includes('لغوشده توسط مدیر'));
+  assert.equal(activeChip.getAttribute('aria-pressed'), 'true', 'the active chip is announced as pressed');
+});

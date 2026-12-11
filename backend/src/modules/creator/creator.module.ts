@@ -6,6 +6,7 @@ import {
   Game,
   TeacherProfile,
   TeacherProfilePhoto,
+  User,
   Workspace
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
@@ -21,6 +22,7 @@ import { PublicCreatorController } from './public-creator.controller';
       TeacherProfilePhoto,
       Exam,
       Game,
+      User,
       Workspace
     ]),
     AuditModule

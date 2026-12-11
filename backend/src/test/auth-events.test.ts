@@ -689,6 +689,35 @@ test('authentication events — recording, access control, filters and retention
     assert.equal(auditUnchanged[0].n, auditAfter[0].n);
   });
 
+  await t.test('a failed purge is reported instead of escaping as an unhandled rejection', async () => {
+    const retention = ctx.app.get(AuthEventRetention);
+    const original = (retention as any).events;
+    (retention as any).events = {
+      purgeExpired: async () => {
+        throw new Error('connection terminated unexpectedly');
+      }
+    };
+    try {
+      // The timer ticks discard this promise, so a throw here would end the
+      // process under Node's default unhandled-rejection policy.
+      const outcome = await retention.runOnce();
+      assert.deepEqual(outcome, { skipped: false, deleted: 0, failed: true });
+
+      // The in-flight lock is released even on failure, so the next tick runs
+      // instead of reporting `skipped` forever.
+      const next = await retention.runOnce();
+      assert.equal(next.skipped, false, 'the lock is released after a failure');
+      assert.equal(next.failed, true);
+    } finally {
+      (retention as any).events = original;
+    }
+
+    // With the real service back, retention keeps working.
+    const recovered = await retention.runOnce();
+    assert.equal(recovered.skipped, false);
+    assert.equal(recovered.failed, false);
+  });
+
   // --------------------------------------------------------------- rollback
 
   await t.test('the AuthEvents migration rolls back and re-applies', async () => {

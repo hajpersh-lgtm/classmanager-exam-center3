@@ -2064,17 +2064,49 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('question bank: a platform admin can reject and restore shared content', async () => {
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'question.moderate' },
+      state.superToken
+    );
+    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const headers = { 'x-admin-reauth': grant.body.token };
     {
       const queue = await api(ctx, 'GET', '/questions/reports', undefined, state.superToken);
       assert.equal(queue.status, 200, JSON.stringify(queue.body));
       assert.ok(queue.body.some((row: any) => row.questionId === state.bankQuestion.id));
 
+      // The legacy queue is not a way around the scoped confirmation: without
+      // a fresh password grant the decision is refused, exactly like the
+      // moderation centre.
+      const unconfirmed = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'reject', reason: 'نامناسب' },
+        state.superToken
+      );
+      assert.equal(unconfirmed.status, 403, 'moderation needs the scoped re-authentication');
+
+      const reasonless = await api(
+        ctx,
+        'POST',
+        `/questions/${state.bankQuestion.id}/moderate`,
+        { action: 'reject' },
+        state.superToken,
+        headers
+      );
+      assert.equal(reasonless.status, 422, 'a moderation decision must state its reason');
+
       const rejected = await api(
         ctx,
         'POST',
         `/questions/${state.bankQuestion.id}/moderate`,
-        { action: 'reject', note: 'نامناسب' },
-        state.superToken
+        { action: 'reject', reason: 'نامناسب' },
+        state.superToken,
+        headers
       );
       assert.equal(rejected.status, 201);
       assert.equal(rejected.body.publishStatus, 'rejected');
@@ -2091,8 +2123,9 @@ test('Xdars API — integration', async (t) => {
         ctx,
         'POST',
         `/questions/${state.bankQuestion.id}/moderate`,
-        { action: 'restore' },
-        state.superToken
+        { action: 'restore', reason: 'بازبینی دوباره و تأیید' },
+        state.superToken,
+        headers
       );
       assert.equal(restored.body.publishStatus, 'published');
       const visible = await api(
@@ -4089,12 +4122,34 @@ test('Xdars API — integration', async (t) => {
     assert.ok(row, 'every teacher question is visible to the administrator');
     assert.equal(row.owner.workspaceId, state.workspaceId);
 
+    // Rewriting, sharing and re-owning another teacher's content are scoped
+    // administrative acts: each one needs a fresh password grant.
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'question.moderate' },
+      state.superToken
+    );
+    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const adminHeaders = { 'x-admin-reauth': grant.body.token };
+
+    const unconfirmed = await api(
+      ctx,
+      'PATCH',
+      `/admin/questions/${created.body.id}`,
+      { text: 'بدون تأیید هویت' },
+      state.superToken
+    );
+    assert.equal(unconfirmed.status, 403, 'the legacy admin edit route needs re-authentication');
+
     const edited = await api(
       ctx,
       'PATCH',
       `/admin/questions/${created.body.id}`,
       { text: 'متن ویرایش‌شده توسط مدیر' },
-      state.superToken
+      state.superToken,
+      adminHeaders
     );
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
     assert.equal(edited.body.text, 'متن ویرایش‌شده توسط مدیر');
@@ -4106,14 +4161,14 @@ test('Xdars API — integration', async (t) => {
       'the published exam snapshot is independent of the bank question'
     );
 
-    const shared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/share`, {}, state.superToken);
+    const shared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/share`, {}, state.superToken, adminHeaders);
     assert.equal(shared.status, 201, JSON.stringify(shared.body));
     assert.equal(shared.body.visibility, 'shared');
-    const unshared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/unshare`, {}, state.superToken);
+    const unshared = await api(ctx, 'POST', `/admin/questions/${created.body.id}/unshare`, {}, state.superToken, adminHeaders);
     assert.equal(unshared.status, 201);
     assert.equal(unshared.body.visibility, 'private');
 
-    const archived = await api(ctx, 'DELETE', `/admin/questions/${created.body.id}`, undefined, state.superToken);
+    const archived = await api(ctx, 'DELETE', `/admin/questions/${created.body.id}`, undefined, state.superToken, adminHeaders);
     assert.equal(archived.status, 200);
     const snapshotArchived = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
     assert.equal(JSON.stringify(snapshotArchived[0].published_snapshot), frozenText, 'archiving never touches history');
@@ -4476,8 +4531,9 @@ test('Xdars API — integration', async (t) => {
     const list = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
     const row = list.body.find((item: any) => item.id === created.body.id);
     assert.ok(row, 'the student is listed for the authorized teacher');
-    assert.equal(row.nationalCode, code, 'the authorized teacher reads the full code');
+    assert.equal(row.nationalCode, undefined, 'the raw code never leaves the server');
     assert.equal(row.nationalCodeMasked, '***' + code.slice(-4));
+    assert.equal(row.hasNationalCode, true);
 
     const nextCode = validNationalCode(626262);
     const updated = await api(
@@ -4489,7 +4545,8 @@ test('Xdars API — integration', async (t) => {
     );
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
     assert.equal(updated.body.id, created.body.id, 'the internal id never changes');
-    assert.equal(updated.body.nationalCode, nextCode);
+    assert.equal(updated.body.nationalCode, undefined, 'the update response carries the mask only');
+    assert.equal(updated.body.nationalCodeMasked, '***' + nextCode.slice(-4));
 
     const dbRows = await ctx.dataSource.query(
       'SELECT id, national_code_hmac FROM students WHERE id = $1',
@@ -4517,8 +4574,8 @@ test('Xdars API — integration', async (t) => {
     assert.match(clash.body.error.message, /حساب دانش‌آموز دیگری/);
     const unchanged = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
     assert.equal(
-      unchanged.body.find((s: any) => s.id === created.body.id).nationalCode,
-      nextCode,
+      unchanged.body.find((s: any) => s.id === created.body.id).nationalCodeMasked,
+      '***' + nextCode.slice(-4),
       'a refused change leaves the stored code intact'
     );
 
@@ -4584,9 +4641,9 @@ test('Xdars API — integration', async (t) => {
     // The second teacher sees the student but cannot re-key the shared identity.
     const listB = await api(ctx, 'GET', `/workspaces/${workspaceB}/students`, undefined, teacherB.accessToken);
     assert.equal(
-      listB.body.find((s: any) => s.id === state.identityStudent.id).nationalCode,
-      state.identityStudent.nationalCode,
-      'the second teacher reads the full code of a student under their access'
+      listB.body.find((s: any) => s.id === state.identityStudent.id).nationalCodeMasked,
+      '***' + state.identityStudent.nationalCode.slice(-4),
+      'the second teacher sees only the mask of a shared student'
     );
     const foreign = await api(
       ctx,

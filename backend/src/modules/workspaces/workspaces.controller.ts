@@ -31,7 +31,6 @@ import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
 import {
   assertNationalCode,
-  decryptNationalCode,
   encryptNationalCode,
   lastFour,
   maskNationalCode,
@@ -728,10 +727,8 @@ export class WorkspacesController {
         });
         return saved;
       });
-      // The import summary never echoes the raw national code; the workspace
-      // student list is the authorized read surface for it.
-      const { nationalCode: _omitted, ...summary } = this.publicStudent(student);
-      created.push(summary);
+      // The import summary carries the same masked shape as every other read.
+      created.push(this.publicStudent(student));
     }
     await this.audit.record({
       workspaceId: id,
@@ -1055,10 +1052,10 @@ export class WorkspacesController {
       username: student.username,
       fullName: student.fullName,
       status: student.status,
-      // A teacher who is a member of the workspace may read the full code of
-      // the students under their access; the masked value stays for compact
-      // lists and every other surface.
-      nationalCode: decryptNationalCode(student.nationalCodeEnc),
+      // Only the mask leaves the server, exactly as docs/STUDENT-IDENTITY.md
+      // promises: a shared student's national code is never handed to another
+      // workspace's members, assistants included. Re-keying it stays a scoped,
+      // audited action on the identity owner's side.
       nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
       hasNationalCode: !!student.nationalCodeHmac,
       enrollmentId: enrollment ? enrollment.id : null,

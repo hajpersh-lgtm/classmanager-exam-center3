@@ -139,9 +139,12 @@
       state.adminSharedExamModeration = moderation.value;
       state.adminSharedExamGrade = grade.value;
       state.adminSharedExamSort = sort.value;
+      // «لغوشده توسط مدیر» is a moderation decision, not a publication status:
+      // sending it as `status` made the backend ignore the filter entirely.
+      const revoked = moderation.value === 'revoked';
       return {
         q: search.value,
-        status: status.value,
+        status: revoked ? '' : status.value,
         moderation: moderation.value,
         grade: grade.value,
         sort: sort.value,
@@ -157,15 +160,21 @@
         [['revoked', 'لغوشده توسط مدیر', counts.revoked || 0]]
       );
       entries.forEach((entry) => {
-        const active = (state.adminSharedExamStatus || '') === entry[0];
+        const revoked = moderation.value === 'revoked';
+        const active = entry[0] === 'revoked' ? revoked : !revoked && status.value === entry[0];
         chips.appendChild(h('button', {
           type: 'button',
           class: 'chip-btn' + (active ? ' active' : ''),
           'aria-pressed': active ? 'true' : 'false',
           onclick: () => {
-            state.adminSharedExamStatus = entry[0];
-            status.value = entry[0];
             page = 1;
+            if (entry[0] === 'revoked') {
+              status.value = '';
+              moderation.value = 'revoked';
+            } else {
+              status.value = entry[0];
+              if (moderation.value === 'revoked') moderation.value = '';
+            }
             draw().catch(S.fail);
           }
         }, h('span', { text: entry[1] }), h('span', { class: 'chip-count', text: U.faNum(entry[2] || 0) })));

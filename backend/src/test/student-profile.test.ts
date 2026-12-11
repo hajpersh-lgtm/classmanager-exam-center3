@@ -119,7 +119,10 @@ test('student profile — membership, photo authorization, class rule and identi
   );
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const studentId = created.body.id as string;
-  assert.equal(created.body.nationalCode, firstCode, 'the authorized teacher reads the full code');
+  // The raw national code never leaves the server (docs/STUDENT-IDENTITY.md):
+  // every workspace read, the creating teacher included, gets the mask only.
+  assert.equal(created.body.nationalCode, undefined, 'the raw national code never leaves the server');
+  assert.ok(!JSON.stringify(created.body).includes(firstCode), 'no field of the response carries the raw code');
   assert.equal(created.body.nationalCodeMasked, '***' + firstCode.slice(-4));
 
   const second = await helpers.api(
@@ -190,7 +193,8 @@ test('student profile — membership, photo authorization, class rule and identi
 
   const profile = await helpers.api(ctx, 'GET', `/students/${studentId}/profile`, undefined, owner.token);
   assert.equal(profile.status, 200, JSON.stringify(profile.body));
-  assert.equal(profile.body.nationalCode, firstCode);
+  assert.equal(profile.body.nationalCode, undefined, 'the profile carries the mask, not the code');
+  assert.equal(profile.body.nationalCodeMasked, '***' + firstCode.slice(-4));
   assert.equal(profile.body.className, 'کلاس اصلی');
   assert.ok(profile.body.academic && profile.body.academic.attempts === 0);
   assert.equal(
@@ -252,7 +256,8 @@ test('student profile — membership, photo authorization, class rule and identi
     owner.token
   );
   assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
-  assert.equal(corrected.body.nationalCode, thirdCode);
+  assert.equal(corrected.body.nationalCode, undefined, 'the update response carries the mask only');
+  assert.equal(corrected.body.nationalCodeMasked, '***' + thirdCode.slice(-4));
   const auditRow = await ctx.dataSource.query(
     `SELECT metadata FROM audit_events WHERE action = 'student.national_code.changed' AND entity_id = $1`,
     [secondId]
@@ -329,7 +334,24 @@ test('student profile — membership, photo authorization, class rule and identi
   );
   const colleagueRow = (colleagueList.body as any[]).find((row) => row.id === studentId);
   assert.ok(colleagueRow, 'the student is on the colleague roster');
-  assert.equal(colleagueRow.nationalCode, firstCode);
+  assert.equal(colleagueRow.nationalCode, undefined, 'a teacher who merely shares the student sees only the mask');
+  assert.equal(colleagueRow.nationalCodeMasked, '***' + firstCode.slice(-4));
+
+  // Every workspace role gets the mask and nothing else: the assistant in the
+  // owning workspace included, even though the owner manages the identity.
+  const assistantList = await helpers.api(
+    ctx,
+    'GET',
+    `/workspaces/${owner.workspaceId}/students`,
+    undefined,
+    assistant.token
+  );
+  assert.equal(assistantList.status, 200, JSON.stringify(assistantList.body));
+  const assistantRow = (assistantList.body as any[]).find((row) => row.id === studentId);
+  assert.ok(assistantRow, 'the assistant sees the student on the owner roster');
+  assert.equal(assistantRow.nationalCode, undefined, 'an assistant sees only the mask');
+  assert.equal(assistantRow.nationalCodeMasked, '***' + firstCode.slice(-4));
+  assert.equal(JSON.stringify(assistantRow).includes(firstCode), false, 'the raw code is nowhere in the payload');
 
   // ------------------------------------------- removal keeps the global account
 

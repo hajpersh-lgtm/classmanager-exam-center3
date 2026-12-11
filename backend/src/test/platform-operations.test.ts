@@ -645,6 +645,63 @@ test('phase H — AI operations, quotas, flags, settings and taxonomy', async (t
     assert.equal(duplicate.status, 409, JSON.stringify(duplicate.body));
   });
 
+  await t.test('the legacy taxonomy route enforces the same confirmation and audit as the admin screen', async () => {
+    const legacyName = `پایهٔ مسیر قدیمی ${Date.now()}`;
+    const created = await api(ctx, 'POST', '/taxonomy/grades', { name: legacyName }, state.token);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const legacyId = created.body.id as string;
+    assert.equal(await countAudit('admin.taxonomy.grade_created'), 2, 'the legacy create is audited too');
+
+    // A teacher may not write the catalog through this route either.
+    const teacherWrite = await api(ctx, 'POST', '/taxonomy/grades', { name: legacyName + ' teacher' }, teacher.token);
+    assert.equal(teacherWrite.status, 403, 'a teacher cannot write the catalog');
+
+    // Deactivating an entry removes it from every teacher form, so the legacy
+    // route may not be a way around the confirmation the admin screen enforces.
+    const noReauth = await api(
+      ctx,
+      'PATCH',
+      `/taxonomy/grades/${legacyId}`,
+      { active: false, reason: 'خروج از فرم‌ها' },
+      state.token
+    );
+    assert.equal(noReauth.status, 403, JSON.stringify(noReauth.body));
+    assert.equal(noReauth.body.error.code, 'REAUTH_REQUIRED');
+
+    const noReason = await api(
+      ctx,
+      'PATCH',
+      `/taxonomy/grades/${legacyId}`,
+      { active: false },
+      state.token,
+      { 'x-admin-reauth': taxonomyGrant }
+    );
+    assert.equal(noReason.status, 422, 'deactivation through the legacy route needs a reason');
+
+    const deactivated = await api(
+      ctx,
+      'PATCH',
+      `/taxonomy/grades/${legacyId}`,
+      { active: false, reason: 'خروج از فرم‌های ثبت سؤال' },
+      state.token,
+      { 'x-admin-reauth': taxonomyGrant }
+    );
+    assert.equal(deactivated.status, 200, JSON.stringify(deactivated.body));
+    assert.equal(deactivated.body.active, false);
+
+    const rows = await ctx.dataSource.query(
+      `SELECT metadata FROM audit_events
+        WHERE action = 'admin.taxonomy.grade_updated' AND entity_id = $1
+        ORDER BY created_at DESC`,
+      [legacyId]
+    );
+    assert.ok(rows.length >= 1, 'the legacy update is audited');
+    const metadata = typeof rows[0].metadata === 'string' ? JSON.parse(rows[0].metadata) : rows[0].metadata;
+    assert.equal(metadata.source, 'legacy_taxonomy_route');
+    assert.equal(metadata.active, false);
+    assert.equal(metadata.reason, 'خروج از فرم‌های ثبت سؤال');
+  });
+
   // ------------------------------------------------------- migration rollback
 
   await t.test('the platform operations migration rolls back and re-applies', async () => {

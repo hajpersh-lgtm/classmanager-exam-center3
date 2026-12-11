@@ -147,3 +147,44 @@ test('publishing without the required fields is refused in the UI', async () => 
     'nothing is posted while the form is invalid'
   );
 });
+
+test('a rejected attachment selection fails the send instead of posting without it', async () => {
+  const previous = globalThis.FileReader;
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = file.dataUrl;
+      setTimeout(() => {
+        if (this.onload) this.onload();
+      }, 0);
+    }
+  };
+  try {
+    // The form keeps the message and shows the error: a rejected selection used
+    // to resolve to [] and post the reply with no attachment at all.
+    await assert.rejects(
+      () => R.readFiles({ files: [{ type: 'text/plain', size: 10, name: 'note.txt' }] }),
+      /PNG/,
+      'a non-image selection is an error, not an empty attachment list'
+    );
+    await assert.rejects(
+      () =>
+        R.readFiles({
+          files: [1, 2, 3, 4].map((n) => ({
+            type: 'image/png',
+            size: 10,
+            name: `s${n}.png`,
+            dataUrl: 'data:image/png;base64,AAA'
+          }))
+        }),
+      /حداکثر ۳ تصویر/,
+      'more than three files is an error too'
+    );
+
+    const files = await R.readFiles({
+      files: [{ type: 'image/png', size: 10, name: 'screen.png', dataUrl: 'data:image/png;base64,AAA' }]
+    });
+    assert.deepEqual(files, [{ filename: 'screen.png', data: 'data:image/png;base64,AAA' }]);
+  } finally {
+    globalThis.FileReader = previous;
+  }
+});

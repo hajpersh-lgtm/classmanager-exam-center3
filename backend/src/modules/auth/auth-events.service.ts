@@ -350,12 +350,19 @@ export class AuthEventsService {
     }
     if (deleted > 0) {
       // The purge itself is observable: one audit row per run that changed data.
-      await this.audit.record({
-        action: 'auth.events.purged',
-        entity: 'auth_event',
-        entityId: '',
-        metadata: { deleted, retentionDays: days }
-      });
+      // Recording it must never turn a successful purge into a rejected job —
+      // the caller runs on a timer with no catch, so a rejection here would
+      // reach Node's unhandled-rejection handler and stop the API.
+      try {
+        await this.audit.record({
+          action: 'auth.events.purged',
+          entity: 'auth_event',
+          entityId: '',
+          metadata: { deleted, retentionDays: days }
+        });
+      } catch (error) {
+        this.logger.warn(`Auth event purge audit failed: ${(error as Error).message}`);
+      }
     }
     return { deleted, failed: false };
   }

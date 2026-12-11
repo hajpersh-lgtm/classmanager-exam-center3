@@ -218,3 +218,45 @@ test('suspending a game requires the reason and the scoped confirmation', async 
   assert.deepEqual(posts[1][2], { action: 'suspend', reason: 'تخلف محتوایی' });
   assert.equal(posts[1][3].headers['x-admin-reauth'], 'tok-game');
 });
+
+test('closing a native game preview does not crash the dialog', async () => {
+  resetBody();
+  const client = makeClient([
+    directoryPage([gameRow({ format: 'native' })]),
+    {
+      format: 'native',
+      title: 'بازی بومی',
+      instructions: 'راهنما',
+      content: { stages: [{ title: 'مرحله یک', type: 'mcq', points: 5 }] }
+    }
+  ]);
+  const host = renderHost();
+  await G.render(host, { client, state: {} });
+  buttons(host).find((button) => button.textContent.includes('پیش‌نمایش')).click();
+  await settle();
+  await settle();
+
+  const overlays = byClass(globalThis.document.body, 'modal-overlay');
+  const overlay = overlays[overlays.length - 1];
+  const close = buttons(overlay).find((button) => button.textContent.includes('بستن پیش‌نمایش'));
+  assert.ok(close, 'the close button exists');
+  // A native preview never creates an iframe; closing used to throw on the
+  // not-yet-initialised frame reference and leave the dialog stuck open.
+  close.click();
+  // The modal unmounts on its own 180ms exit timer, so wait past it.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(byClass(globalThis.document.body, 'modal-overlay').length, overlays.length - 1);
+});
+
+test('the blocked chip filters by moderation instead of a publication status', async () => {
+  resetBody();
+  const client = makeClient([directoryPage([gameRow()]), directoryPage([gameRow({ moderationStatus: 'rejected' })])]);
+  const host = renderHost();
+  await G.render(host, { client, state: {} });
+  buttons(host).find((button) => button.textContent.includes('مسدودشده')).click();
+  await settle();
+
+  const last = client.calls[client.calls.length - 1];
+  assert.match(last, /moderation=blocked/, 'the blocked group is a moderation filter');
+  assert.equal(/status=/.test(last), false, 'no publication-status filter is sent with it');
+});

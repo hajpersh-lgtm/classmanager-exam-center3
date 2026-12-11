@@ -640,4 +640,74 @@ test('super-admin shared content administration', async (t) => {
     await ctx.dataSource.runMigrations({ transaction: 'each' });
     assert.equal((await present()).length, 2, 'up restores them');
   });
+
+  // ------------------------------------------------------ content duplicates
+
+  await t.test('duplicate scan and dismiss need scoped re-authentication and are audited', async () => {
+    const countAudit = async (action: string) =>
+      Number(
+        (
+          await ctx.dataSource.query(`SELECT count(*)::int AS n FROM audit_events WHERE action = $1`, [action])
+        )[0].n
+      );
+
+    // Publishing an exact copy of an already shared question records a real
+    // finding, so the dismiss below acts on content the product produced.
+    const duplicateText = `حاصل ۷ + ۵ چند است؟ ${Date.now()}`;
+    const original = await createQuestion(designer, duplicateText);
+    const firstPublish = await helpers.api(ctx, 'POST', `/questions/${original.id}/publish`, {}, designer.token);
+    assert.equal(firstPublish.status, 201, JSON.stringify(firstPublish.body));
+    const copy = await createQuestion(receiver, duplicateText);
+    const published = await helpers.api(ctx, 'POST', `/questions/${copy.id}/publish`, {}, receiver.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.ok(published.body.duplicate, 'the copy is reported as a duplicate at publication');
+    const findings = await ctx.dataSource.query(
+      `SELECT id, kind, status FROM content_duplicates ORDER BY detected_at DESC`
+    );
+    assert.ok(findings.length >= 1, 'publishing an exact duplicate records a finding');
+    const findingId = findings[0].id as string;
+
+    // The route is behind the content permission, not only behind a session.
+    const teacherList = await helpers.api(ctx, 'GET', '/admin/content-duplicates', undefined, designer.token);
+    assert.equal(teacherList.status, 403, 'a teacher cannot read the duplicate findings');
+
+    const scannedBefore = await countAudit('admin.content_duplicates.scanned');
+    const scanNoReauth = await adminApi('POST', '/admin/content-duplicates/scan', {});
+    assert.equal(scanNoReauth.status, 403, JSON.stringify(scanNoReauth.body));
+    assert.equal(scanNoReauth.body.error.code, 'REAUTH_REQUIRED');
+    assert.equal(
+      await countAudit('admin.content_duplicates.scanned'),
+      scannedBefore,
+      'a refused scan writes no audit row'
+    );
+
+    // A confirmation issued for another operation does not unlock the scan.
+    const otherScope = await grant('exam.moderate');
+    const scanWrongScope = await adminApi('POST', '/admin/content-duplicates/scan', {}, { 'x-admin-reauth': otherScope });
+    assert.equal(scanWrongScope.status, 403, 'a confirmation for another operation is refused');
+
+    const questionGrant = await grant('question.moderate');
+    const scanned = await adminApi('POST', '/admin/content-duplicates/scan', {}, { 'x-admin-reauth': questionGrant });
+    assert.equal(scanned.status, 201, JSON.stringify(scanned.body));
+    assert.equal(typeof scanned.body.withdrawn, 'number');
+    assert.equal(await countAudit('admin.content_duplicates.scanned'), scannedBefore + 1);
+
+    // Dismissing a finding changes only its review status.
+    const dismissNoReauth = await adminApi('POST', `/admin/content-duplicates/${findingId}/dismiss`, {});
+    assert.equal(dismissNoReauth.status, 403, JSON.stringify(dismissNoReauth.body));
+    assert.equal(dismissNoReauth.body.error.code, 'REAUTH_REQUIRED');
+    assert.equal(await countAudit('admin.content_duplicates.dismissed'), 0);
+
+    const dismissed = await adminApi(
+      'POST',
+      `/admin/content-duplicates/${findingId}/dismiss`,
+      {},
+      { 'x-admin-reauth': questionGrant }
+    );
+    assert.equal(dismissed.status, 201, JSON.stringify(dismissed.body));
+    assert.equal(dismissed.body.status, 'dismissed');
+    assert.equal(await countAudit('admin.content_duplicates.dismissed'), 1);
+    const stored = await ctx.dataSource.query(`SELECT status FROM content_duplicates WHERE id = $1`, [findingId]);
+    assert.equal(stored[0].status, 'dismissed', 'the decision is persisted');
+  });
 });

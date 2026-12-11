@@ -850,7 +850,7 @@
               h('span', { class: 'stat-value', text: value })
             ));
         const details = h('dl', { class: 'kv' },
-          h('dt', { text: 'کد ملی' }), h('dd', { class: 'mono', dir: 'ltr', text: profile.nationalCode || profile.nationalCodeMasked || 'ثبت‌نشده' }),
+          h('dt', { text: 'کد ملی' }), h('dd', { class: 'mono', dir: 'ltr', text: profile.nationalCodeMasked || 'ثبت‌نشده' }),
           h('dt', { text: 'کد دانش‌آموزی' }), h('dd', { class: 'mono', dir: 'ltr', text: profile.code || '—' }),
           h('dt', { text: 'کلاس' }), h('dd', { text: profile.className || '—' }),
           h('dt', { text: 'وضعیت' }), h('dd', null, D.badge(profile.status === 'active' ? 'فعال' : 'غیرفعال', profile.status === 'active' ? 'green' : 'gray')),
@@ -900,9 +900,11 @@
     // The teacher's own default class preselects a new student; an existing
     // student always opens on their real class.
     const defaultClassId = student ? student.classId || '' : CM.teacherDefaults.resolveClass(classes, state().session);
+    // The API never returns the stored code, only its mask, so an existing
+    // student's field starts empty: leaving it empty keeps the current code.
     const nationalCode = D.input({
-      value: student ? student.nationalCode || '' : '',
-      placeholder: 'کد ملی ۱۰ رقمی',
+      value: '',
+      placeholder: student ? 'برای تغییر کد ملی، کد جدید را وارد کنید' : 'کد ملی ۱۰ رقمی',
       dir: 'ltr',
       inputmode: 'numeric',
       maxlength: '14',
@@ -933,12 +935,12 @@
               return;
             }
             const code = normalizeNationalCode(nationalCode.value);
-            if (!code) {
+            if (!code && !student) {
               D.toast('کد ملی را وارد کنید.', 'error');
               nationalCode.focus();
               return;
             }
-            if (!CM.teacherDefaults.isValidNationalCode(code)) {
+            if (code && !CM.teacherDefaults.isValidNationalCode(code)) {
               D.toast('کد ملی وارد‌شده معتبر نیست؛ ۱۰ رقم با رقم کنترلی درست لازم است.', 'error');
               nationalCode.focus();
               return;
@@ -954,7 +956,10 @@
               return;
             }
             ctx().withBusy(null, async () => {
-              const payload = { fullName: name.value.trim(), classId: classSelect.value, nationalCode: code };
+              // An empty field means "keep the current national code": the API
+              // only re-keys the identity when the key is present.
+              const payload = { fullName: name.value.trim(), classId: classSelect.value };
+              if (code) payload.nationalCode = code;
               if (student) {
                 payload.status = status.value;
                 await client().patch('/students/' + student.id, payload);
@@ -970,7 +975,7 @@
               m.close();
               const done = D.modal({ title: 'حساب دانش‌آموز ساخته شد', footer: [D.button('فهمیدم', { onclick: () => done.close() })] });
               D.append(done.body, [
-                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCode || created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
+                ctx().infoBox('کد ملی ثبت‌شده: ' + (created.nationalCodeMasked || '—') + ' — رمز عبور همان است که وارد کردید.'),
                 h('p', {
                   class: 'muted',
                   text: 'کد ملی هویت سراسری دانش‌آموز است و رمز فقط به‌صورت هش ذخیره می‌شود؛ در صورت فراموشی از «بازنشانی رمز» استفاده کنید.'
@@ -989,9 +994,9 @@
             'div',
             { class: 'form-grid' },
             D.field(
-              'کد ملی *',
+              'کد ملی',
               nationalCode,
-              'ویرایش کد ملی، هویت سراسری حساب را تغییر می‌دهد؛ شناسه داخلی و سوابق آزمون و نمره دست‌نخورده می‌ماند.'
+              'کد ملی فعلی فقط به‌صورت ماسک‌شده (' + (student.nationalCodeMasked || 'ثبت‌نشده') + ') نمایش داده می‌شود. برای تغییر، کد جدید را وارد کنید؛ خالی گذاشتن این فیلد کد فعلی را حفظ می‌کند.'
             ),
             D.field('وضعیت حساب', status)
           )

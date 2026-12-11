@@ -7,6 +7,7 @@ import {
   Game,
   TeacherProfile,
   TeacherProfilePhoto,
+  User,
   Workspace
 } from '../../database/entities';
 import { errors } from '../../common/errors';
@@ -79,8 +80,19 @@ export class CreatorService {
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(Game) private readonly games: Repository<Game>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
+    @InjectRepository(User) private readonly users: Repository<User>,
     private readonly audit: AuditService
   ) {}
+
+  /**
+   * The account status is the authority for a public page: suspending, rejecting
+   * or deleting a teacher must take their page offline even when the profile's
+   * own `public_enabled` flag was never flipped.
+   */
+  private async ownerIsActive(userId: string): Promise<boolean> {
+    const user = await this.users.findOne({ where: { id: userId }, select: ['id', 'status'] });
+    return !!user && user.status === 'active';
+  }
 
   async listOwn(userId: string) {
     const rows = await this.publications.find({ where: { ownerUserId: userId }, order: { updatedAt: 'DESC' } });
@@ -254,6 +266,7 @@ export class CreatorService {
     if (!slug) throw errors.notFound('صفحه عمومی پیدا نشد.');
     const profile = await this.profiles.findOne({ where: { publicSlug: slug } });
     if (!profile || profile.publicEnabled !== true) throw errors.notFound('صفحه عمومی پیدا نشد.');
+    if (!(await this.ownerIsActive(profile.userId))) throw errors.notFound('صفحه عمومی پیدا نشد.');
     const photo = await this.photos.findOne({ where: { userId: profile.userId }, select: ['userId'] });
     const items = await this.publications.find({
       where: { ownerUserId: profile.userId, status: 'published' },
@@ -272,6 +285,7 @@ export class CreatorService {
     if (!slug) return null;
     const profile = await this.profiles.findOne({ where: { publicSlug: slug } });
     if (!profile || profile.publicEnabled !== true) return null;
+    if (!(await this.ownerIsActive(profile.userId))) return null;
     return this.photos.findOne({ where: { userId: profile.userId } });
   }
 }

@@ -380,6 +380,29 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
   assert.equal(back.status, 200);
   assert.equal(back.body.items.length, 1);
 
+  // The account status is the authority for the public page: suspending or
+  // rejecting the teacher takes it offline even though `publicEnabled` stays
+  // true, and the answer must reveal nothing about the account.
+  await ctx.dataSource.query(`UPDATE users SET status = 'suspended' WHERE id = $1`, [owner.userId]);
+  const suspendedPage = await helpers.api(ctx, 'GET', `/public/creators/${slug}`);
+  assert.equal(suspendedPage.status, 404, 'a suspended teacher has no public page');
+  assert.equal(JSON.stringify(suspendedPage.body).includes('خانم کریمی'), false, 'the answer reveals nothing');
+  const suspendedAvatar = await fetch(ctx.base + `/public/creators/${slug}/avatar`);
+  assert.equal(suspendedAvatar.status, 404, 'the avatar is not readable while the account is suspended');
+
+  await ctx.dataSource.query(`UPDATE users SET status = 'rejected' WHERE id = $1`, [owner.userId]);
+  assert.equal(
+    (await helpers.api(ctx, 'GET', `/public/creators/${slug}`)).status,
+    404,
+    'a rejected teacher has no public page'
+  );
+
+  // Reactivating the account brings the page back; the profile was never touched.
+  await ctx.dataSource.query(`UPDATE users SET status = 'active' WHERE id = $1`, [owner.userId]);
+  const restoredPage = await helpers.api(ctx, 'GET', `/public/creators/${slug}`);
+  assert.equal(restoredPage.status, 200, 'reactivating the account restores the page');
+  assert.equal(restoredPage.body.items.length, 1);
+
   // Deleting the avatar removes it from the public page as well.
   const removed = await helpers.api(ctx, 'DELETE', '/auth/me/avatar', undefined, owner.token);
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
