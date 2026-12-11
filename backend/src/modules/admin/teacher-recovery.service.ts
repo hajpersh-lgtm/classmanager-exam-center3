@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
+import { AuthEventsService } from '../auth/auth-events.service';
 import { hashSecret, randomToken, sha256, verifySecret } from '../auth/password';
 import { PlatformAdminService } from './admin.service';
 
@@ -66,7 +67,8 @@ export class TeacherRecoveryService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
-    private readonly admin: PlatformAdminService
+    private readonly admin: PlatformAdminService,
+    private readonly events: AuthEventsService
   ) {}
 
   /**
@@ -241,6 +243,16 @@ export class TeacherRecoveryService {
       entityId: userId,
       metadata: { reason: 'teacher.password.reset', count: spent.sessionsRevoked },
       ip: meta.ip || ''
+    });
+    // The account's own security history: a reset ended these sessions.
+    await this.events.record({
+      userId,
+      eventType: 'session.revoked',
+      outcome: 'success',
+      reason: 'password.reset',
+      ip: meta.ip || '',
+      userAgent: meta.userAgent,
+      metadata: { count: spent.sessionsRevoked }
     });
 
     return { ok: true };

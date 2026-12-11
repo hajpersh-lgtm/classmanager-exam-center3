@@ -21,6 +21,7 @@
     'admin.workspaces.manage': 'مدیریت فضاهای کاری و مدارس',
     'admin.content.manage': 'مدیریت محتوای اشتراکی',
     'admin.reports.manage': 'رسیدگی به گزارش‌ها و تخلفات',
+    'admin.auth_events.view': 'مشاهدهٔ رویدادهای احراز هویت',
     'admin.settings.manage': 'مدیریت تنظیمات عمومی سامانه'
   };
 

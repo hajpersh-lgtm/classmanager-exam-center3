@@ -20,7 +20,8 @@
     { id: 'overview', label: 'نمای کلی' },
     { id: 'teachers', label: 'معلمان' },
     { id: 'questions', label: 'بانک سؤال' },
-    { id: 'students', label: 'دانش‌آموزان' }
+    { id: 'students', label: 'دانش‌آموزان' },
+    { id: 'authEvents', label: 'رویدادهای امنیتی' }
   ];
 
   const TEACHER_STATUS = {
@@ -96,6 +97,8 @@
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'questions') return await renderQuestions(body);
       if (state().adminTab === 'students') return await renderStudents(body);
+      // The authentication log lives in its own module; the tab only routes.
+      if (state().adminTab === 'authEvents') return await CM.superAdminAuthEvents.render(body);
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);

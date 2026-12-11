@@ -20,6 +20,23 @@ function resolveTokenCleanupMinutes(): number {
   return Number.isFinite(value) && value >= 0 ? value : 15;
 }
 /**
+ * How long authentication events are kept. The floor is one day: a value of
+ * zero would silently turn the security log off instead of shortening it.
+ */
+function resolveAuthEventRetentionDays(): number {
+  const raw = process.env.AUTH_EVENT_RETENTION_DAYS;
+  if (raw === undefined || raw.trim() === '') return 90;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 1 ? Math.trunc(value) : 90;
+}
+/** Minutes between retention runs; `0` disables the periodic job. */
+function resolveAuthEventCleanupMinutes(): number {
+  const raw = process.env.AUTH_EVENT_CLEANUP_MINUTES;
+  if (raw === undefined || raw.trim() === '') return 60;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : 60;
+}
+/**
  * A Passenger/cPanel application receives a Unix socket path in `PORT`; a normal
  * process receives a TCP port. Anything else is a configuration error, not a
  * value to guess around, so `assertConfig()` refuses it (see `portProblem`).
@@ -76,7 +93,11 @@ export const config = {
   get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
   version: APP_VERSION,
   apiVersion: 'v1',
-  gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes()
+  gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes(),
+  /** Authentication events are kept this many days, then pruned. */
+  authEventRetentionDays: resolveAuthEventRetentionDays(),
+  /** Retention runs every N minutes; `0` disables the periodic job. */
+  authEventCleanupMinutes: resolveAuthEventCleanupMinutes()
 };
 export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
 

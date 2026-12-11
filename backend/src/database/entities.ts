@@ -703,6 +703,31 @@ export class TeacherRecoveryToken {
   @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
 }
 
+/**
+ * One authentication event: a sign-in attempt, a sign-out, an expired session
+ * or a session revoked by a security operation.
+ *
+ * Kept apart from `AuditEvent`: audit rows describe administrative actions and
+ * are permanent, while these rows are pruned after a bounded retention window.
+ * No secret has a column here — the writing service stores only the event type,
+ * its outcome, an internal reason code, the request address/agent and a small
+ * metadata object of primitive values.
+ */
+@Entity('auth_events')
+export class AuthEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid', nullable: true }) userId: string | null;
+  @Column({ name: 'student_id', type: 'uuid', nullable: true }) studentId: string | null;
+  @Column({ name: 'event_type', type: 'varchar', length: 40 }) eventType: string;
+  @Column({ type: 'varchar', length: 16, default: 'success' }) outcome: string;
+  /** Internal code only (`invalid_credentials`, `refresh_expired`, …). */
+  @Column({ type: 'varchar', length: 60, default: '' }) reason: string;
+  @Column({ type: 'varchar', length: 64, default: '' }) ip: string;
+  @Column({ name: 'user_agent', type: 'varchar', length: 400, default: '' }) userAgent: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 @Entity('audit_events')
 export class AuditEvent {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -1072,5 +1097,6 @@ export const ENTITIES = [
   ExamAnswer,
   GradingRecord,
   PublishedResult,
-  AuditEvent
+  AuditEvent,
+  AuthEvent
 ];

@@ -730,10 +730,13 @@ test('admin foundation — reauth, pagination, export, analytics and last login'
 
     const usersBefore = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users');
 
-    // Newer migrations are registered after this one (teacher recovery), so
-    // reaching this migration's `down` means rolling the newer ones back first.
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    // Newer migrations are registered after this one, so reaching this
+    // migration's `down` means rolling the newer ones back first. The loop is
+    // bounded, so a `down` that fails to drop the column fails the assertion
+    // below instead of spinning.
+    for (let attempt = 0; attempt < 10 && (await column()).length > 0; attempt += 1) {
+      await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    }
     assert.equal((await column()).length, 0, 'down drops last_login_at');
     assert.equal((await reauthTable()).length, 0, 'down drops the reauth grants table');
     const usersAfterDown = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users');
