@@ -221,13 +221,15 @@ export class PlatformAdminService {
     const status = this.teacherStatusFilter(query);
     if (status) qb.andWhere('u.status = :status', { status });
     const parsed = parsePagination(query, {
+      // The profile join makes TypeORM resolve order keys through the entity
+      // metadata, so these are property paths rather than raw column names.
       sortable: {
         name: 'u.name',
         email: 'u.email',
         status: 'u.status',
-        createdAt: 'u.created_at',
-        approvedAt: 'u.approved_at',
-        lastLoginAt: 'u.last_login_at'
+        createdAt: 'u.createdAt',
+        approvedAt: 'u.approvedAt',
+        lastLoginAt: 'u.lastLoginAt'
       },
       defaultSort: 'createdAt',
       defaultOrder: 'DESC',

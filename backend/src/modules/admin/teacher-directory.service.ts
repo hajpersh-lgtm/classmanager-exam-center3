@@ -254,7 +254,14 @@ export class TeacherDirectoryService {
    */
   async update(actorId: string, teacherId: string, input: Record<string, unknown>, meta: Meta = {}) {
     const user = await this.requireTeacher(actorId, teacherId);
-    const body = input && typeof input === 'object' ? input : {};
+    // A validated DTO instance carries every declared field as an own property,
+    // even when the request omitted it, so an omitted field would look like an
+    // empty string and blank stored data. Only defined values count as sent.
+    const source = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+    const body: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== undefined && value !== null) body[key] = value;
+    }
     const keys = Object.keys(body);
     if (!keys.length) throw errors.validation('هیچ فیلدی برای ویرایش ارسال نشده است.');
     const unexpected = keys.filter((key) => !(TEACHER_PROFILE_ALLOWLIST as readonly string[]).includes(key));
