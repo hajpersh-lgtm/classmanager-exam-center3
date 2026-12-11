@@ -290,7 +290,7 @@
             } catch (error) {
               D.toast((error && error.message) || 'عملیات انجام نشد.', 'error');
             }
-          })
+          })()
         }),
         D.button('بازگرداندن', {
           variant: 'secondary',
@@ -304,7 +304,7 @@
             } catch (error) {
               D.toast((error && error.message) || 'عملیات انجام نشد.', 'error');
             }
-          })
+          })()
         })
       )
     );

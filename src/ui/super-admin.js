@@ -149,12 +149,14 @@
               try {
                 const grant = await client().post('/admin/reauth', { password: password.value, scope: scope });
                 const token = grant && grant.token;
-                m.close();
+                // Resolve before closing: close() fires onClose, which would
+                // otherwise settle the promise with null and skip the action.
                 finish(token);
+                m.close();
               } catch (error) {
                 errorHost.appendChild(ctx().errorBox((error && error.message) || 'تأیید هویت انجام نشد.'));
               }
-            })
+            })()
           })
         ]
       });
@@ -295,7 +297,7 @@
             } catch (error) {
               fail(error);
             }
-          })
+          })()
         }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
@@ -504,7 +506,7 @@
             } catch (error) {
               fail(error);
             }
-          })
+          })()
         }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
@@ -760,7 +762,7 @@
             } catch (error) {
               fail(error);
             }
-          })
+          })()
         }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
