@@ -13,7 +13,12 @@ import {
   type HealthCheck,
   type HealthReport
 } from '../modules/health/health.service';
-import { clearOperationalErrors, recentOperationalErrors } from '../modules/health/error-buffer';
+import {
+  clearOperationalErrors,
+  recentOperationalErrors,
+  recordOperationalError,
+  sanitizePath
+} from '../modules/health/error-buffer';
 
 /**
  * Super Admin — operational health centre (Phase I-2).
@@ -35,6 +40,16 @@ process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'heal
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'health-monitoring-encryption-key-2026-ab';
 const BOOTSTRAP_SECRET = 'health-monitoring-bootstrap-secret-2026-very-long';
 process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
+/**
+ * The state tests below stub the DataSource, but the `configuration` check
+ * reads the real process environment. CI sets only DATABASE_URL_TEST, so
+ * without this the check correctly reports the database URL as missing and the
+ * whole report becomes `unavailable` — the exact failure the three state tests
+ * used to hit. These tests never open a connection; the integration test
+ * replaces this value with its own throwaway database.
+ */
+process.env.DATABASE_URL =
+  process.env.DATABASE_URL || process.env.DATABASE_URL_TEST || 'postgres://cmec@localhost:5432/cmec_test';
 
 const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://******@localhost:55432/cmec_test';
 const DB_NAME = `cmec_health_${process.pid}_${randomBytes(3).toString('hex')}_test`;
@@ -243,6 +258,63 @@ test('a server-side error is sampled without its message or query string', () =>
   clearOperationalErrors();
 });
 
+test('sanitizePath redacts national IDs, phone numbers and encoded identifiers', () => {
+  // A plain ten-digit national ID in the path.
+  assert.equal(
+    sanitizePath('/api/v1/students/0012345678/answers?token=secret'),
+    '/api/v1/students/:id/answers'
+  );
+  // An eleven-digit phone-like value.
+  assert.equal(sanitizePath('/api/v1/parents/09123456789'), '/api/v1/parents/:id');
+  // Percent-encoded digits must be decoded before the numeric redaction.
+  assert.equal(
+    sanitizePath('/api/v1/students/%30%30%31%32%33%34%35%36%37%38/answers'),
+    '/api/v1/students/:id/answers'
+  );
+  // Double encoding cannot smuggle the identifier past the redaction either.
+  assert.equal(
+    sanitizePath('/api/v1/students/%2530%2530%2531%2532%2533%2534%2535%2536%2537%2538'),
+    '/api/v1/students/:id'
+  );
+  // An encoded query separator is stripped after decoding, not before.
+  assert.equal(sanitizePath('/api/v1/exams/42%3Ftoken%3Dsecret'), '/api/v1/exams/42');
+  // Even a delimiter encoded more than twice cannot smuggle parameters in.
+  assert.equal(sanitizePath('/api/v1/exams/42%253Ftoken%253Dsecret'), '/api/v1/exams/42');
+  assert.equal(sanitizePath('/api/v1/exams/42%25253Ftoken%25253Dsecret'), '/api/v1/exams/42');
+  // An identifier embedded in a longer segment keeps the segment readable.
+  assert.equal(sanitizePath('/api/v1/receipts/INV-123456789'), '/api/v1/receipts/INV-:id');
+  // UUIDs, query strings, fragments and an absolute URL's host never survive.
+  assert.equal(
+    sanitizePath('/api/v1/support/tickets/6f1e0b1e-7c1a-4c62-9f2b-2f6a1c0d9e11?token=secret#frag'),
+    '/api/v1/support/tickets/:id'
+  );
+  assert.equal(
+    sanitizePath('https://internal.example.com/api/v1/students/1234567890'),
+    '/api/v1/students/:id'
+  );
+  // Normal route names stay readable.
+  assert.equal(sanitizePath('/api/v1/admin/health/incidents?status=open'), '/api/v1/admin/health/incidents');
+  assert.equal(sanitizePath('/api/v1/exams/42/results'), '/api/v1/exams/42/results');
+});
+
+test('an operational-error sample never carries an identifier, a token or a query string', () => {
+  clearOperationalErrors();
+  recordOperationalError({
+    method: 'POST',
+    path: '/api/v1/students/0012345678/answers?token=super-secret&nationalCode=0012345678#frag',
+    status: 500,
+    code: 'INTERNAL'
+  });
+  const samples = recentOperationalErrors(5);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].path, '/api/v1/students/:id/answers');
+  const serialized = JSON.stringify(samples);
+  for (const secret of ['0012345678', 'super-secret', 'nationalCode', 'frag', '%30']) {
+    assert.equal(serialized.includes(secret), false, `the sample must not carry "${secret}"`);
+  }
+  clearOperationalErrors();
+});
+
 // ------------------------------------------------------------- integration
 
 test('health centre: public surface, authorization, incidents and recovery', async (t) => {
@@ -386,6 +458,29 @@ test('health centre: public surface, authorization, incidents and recovery', asy
     assert.equal(serialized.includes(process.env.NATIONAL_CODE_ENC_KEY!), false);
     assert.equal(serialized.includes('postgres://'), false);
     assert.equal(serialized.includes('password'), false);
+  });
+
+  await t.test('the admin report never carries a national ID or a query-string secret', async () => {
+    recordOperationalError({
+      method: 'POST',
+      path: '/api/v1/students/0012345678/answers?token=report-super-secret#frag',
+      status: 500,
+      code: 'INTERNAL'
+    });
+    const response = await helpers.api(ctx, 'GET', '/admin/health', undefined, adminState.token);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.ok(Array.isArray(response.body.recentErrors));
+    assert.ok(response.body.recentErrors.length >= 1, 'the recorded error is listed');
+    const serialized = JSON.stringify(response.body);
+    for (const secret of ['0012345678', 'report-super-secret', 'frag']) {
+      assert.equal(serialized.includes(secret), false, `the report must not carry "${secret}"`);
+    }
+    assert.equal(
+      response.body.recentErrors.some((sample: any) => sample.path === '/api/v1/students/:id/answers'),
+      true,
+      'the route shape stays useful to the operator'
+    );
+    clearOperationalErrors();
   });
 
   await t.test('the dashboard read is cached; the explicit refresh is a fresh probe', async () => {

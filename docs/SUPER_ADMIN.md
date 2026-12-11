@@ -179,7 +179,10 @@ append-only evidence.
 - **Public surface** — `/api/v1/health`, `/health/live`, `/health/ready` and the
   compatibility alias `/health/db` answer liveness and readiness only. None of
   them returns a component list, a latency table, a migration count, a host
-  name, a database message or a stack trace.
+  name, a database message or a stack trace. `/api/v1/health` is the documented
+  exception: it also returns the release identity (`version`, `deployedCommit`,
+  `time`) because the cPanel deploy agent proves a release is live from that
+  commit value; `/health/live` and `/health/ready` answer `{status}` only.
 - **Detailed diagnostics** — `GET /api/v1/admin/health` (`admin.health.view`)
   returns the per-component status (`healthy` / `degraded` / `unavailable`),
   latency, check timestamp, last success, uptime, the migration count and a

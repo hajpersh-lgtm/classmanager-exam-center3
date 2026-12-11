@@ -157,10 +157,16 @@ The container stops if either nginx or the API exits, rather than serving a half
 | `/api/v1/health/db` | Compatibility alias of readiness (`200`/`503`, no diagnostics) |
 | `/health` | Unversioned liveness endpoint |
 
-None of these public paths returns a diagnostic. The per-component report, latency,
-uptime, recent operational errors and the incident history live behind Super Admin
-authorization at `/api/v1/admin/health` (cached, with an explicit rate-limited
-`POST /admin/health/refresh`).
+None of these public paths returns a diagnostic. `/api/v1/health` is the one
+documented exception: besides `status` it returns the release identity
+(`application`, `version`, `apiVersion`, `deployedCommit`, `time`) because the
+cPanel deploy agent proves a release is live by comparing `deployedCommit` with the
+commit it just wrote (see `deploy/cpanel/agent/apply-release.mjs`). It still
+exposes no secret, no host name, no database detail and no internal diagnostic, and
+`/health/live` and `/health/ready` answer `{status}` only. The per-component report,
+latency, uptime, recent operational errors and the incident history live behind
+Super Admin authorization at `/api/v1/admin/health` (cached, with an explicit
+rate-limited `POST /admin/health/refresh`).
 
 The image's built-in `HEALTHCHECK` calls `/api/v1/health/ready` through nginx, so it verifies
 the proxy, the API and the database together. Point platform health checks at the same path.

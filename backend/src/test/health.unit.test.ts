@@ -10,9 +10,13 @@ import { HealthController, readDeployedCommit } from '../modules/health/health.c
  *
  * Phase I-2 split it: `/health` and `/health/live` are liveness, `/health/ready`
  * (and the `/health/db` compatibility alias) are readiness, and neither returns
- * a diagnostic. The detailed report lives behind Super Admin authorization in
- * the health centre, so nothing here may answer with a migration count, a
- * latency table or a database message.
+ * a diagnostic. `/health` is the one documented exception: it also carries the
+ * release identity (`version`, `apiVersion`, `deployedCommit`, `time`) because
+ * the cPanel deploy agent proves a release is live by comparing
+ * `deployedCommit` with the commit it just wrote. It still exposes no secret, no
+ * host, no database detail and no internal diagnostic. The detailed report
+ * lives behind Super Admin authorization in the health centre, so nothing here
+ * may answer with a migration count, a latency table or a database message.
  */
 
 function fakeResponse() {
@@ -88,4 +92,37 @@ test('health reports the deployed commit field the deploy agent checks', () => {
   // The public liveness body carries no per-component detail.
   assert.equal('checks' in body, false);
   assert.equal('uptimeSeconds' in body, false);
+});
+
+/**
+ * The documented metadata exception: release identity only. This is the guard
+ * that keeps a future diagnostic from being added to the unauthenticated route
+ * — the deploy agent's contract needs `deployedCommit`, not the health report.
+ */
+test('the public /health metadata exception exposes no secret, host or diagnostic', () => {
+  const body = controllerWith(true).health();
+  assert.deepEqual(
+    Object.keys(body).sort(),
+    ['apiVersion', 'application', 'deployedCommit', 'status', 'time', 'version'],
+    'only release identity is public'
+  );
+  for (const value of Object.values(body)) {
+    assert.ok(value === null || ['string', 'number'].includes(typeof value), 'every field is a scalar');
+  }
+  const serialized = JSON.stringify(body);
+  for (const forbidden of [
+    'postgres://',
+    'password',
+    'DATABASE_URL',
+    'checks',
+    'latencyMs',
+    'migrations',
+    'recentErrors',
+    'uptimeSeconds',
+    'incidents',
+    'stack',
+    'host'
+  ]) {
+    assert.equal(serialized.includes(forbidden), false, `the public body must not carry "${forbidden}"`);
+  }
 });
