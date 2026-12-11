@@ -595,15 +595,45 @@ test('super-admin shared content administration', async (t) => {
     assert.deepEqual(after[0], baseline[0]);
   });
 
-  await t.test('the moderation migration is reversible', async () => {
+  await t.test('the moderation migration refuses destructive rollback with decisions and is reversible when empty', async () => {
     const present = () =>
       ctx.dataSource.query(
-        `SELECT column_name FROM information_schema.columns
+        `SELECT table_name, column_name FROM information_schema.columns
           WHERE table_name IN ('shared_exams', 'games') AND column_name = 'moderation_status'`
       );
     assert.equal((await present()).length, 2);
+
+    // Real moderation decisions must survive a rollback attempt unchanged.
+    const before = await ctx.dataSource.query(
+      `SELECT 'shared_exams' AS source, id, moderation_status, moderation_reason, moderated_by, moderated_at
+         FROM shared_exams WHERE moderation_status <> '' OR moderation_reason <> '' OR moderated_by IS NOT NULL OR moderated_at IS NOT NULL
+       UNION ALL
+       SELECT 'games' AS source, id, moderation_status, moderation_reason, moderated_by, moderated_at
+         FROM games WHERE moderation_status <> '' OR moderation_reason <> '' OR moderated_by IS NOT NULL OR moderated_at IS NOT NULL
+       ORDER BY source, id`
+    );
+    assert.ok(before.length > 0, 'fixtures must contain moderation decisions');
+    await assert.rejects(
+      () => ctx.dataSource.undoLastMigration({ transaction: 'each' }),
+      /Refusing to roll back ContentModeration: moderation decisions exist/,
+      'down must refuse to erase current moderation decisions'
+    );
+    assert.equal((await present()).length, 2, 'a refused rollback leaves the schema intact');
+    const after = await ctx.dataSource.query(
+      `SELECT 'shared_exams' AS source, id, moderation_status, moderation_reason, moderated_by, moderated_at
+         FROM shared_exams WHERE moderation_status <> '' OR moderation_reason <> '' OR moderated_by IS NOT NULL OR moderated_at IS NOT NULL
+       UNION ALL
+       SELECT 'games' AS source, id, moderation_status, moderation_reason, moderated_by, moderated_at
+         FROM games WHERE moderation_status <> '' OR moderation_reason <> '' OR moderated_by IS NOT NULL OR moderated_at IS NOT NULL
+       ORDER BY source, id`
+    );
+    assert.deepEqual(after, before, 'a refused rollback preserves every moderation decision');
+
+    // Isolate the destructive round-trip to this throwaway test database only.
+    await ctx.dataSource.query(`UPDATE shared_exams SET moderation_status = '', moderation_reason = '', moderated_by = NULL, moderated_at = NULL`);
+    await ctx.dataSource.query(`UPDATE games SET moderation_status = '', moderation_reason = '', moderated_by = NULL, moderated_at = NULL`);
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });
-    assert.equal((await present()).length, 0, 'down removes exactly the added columns');
+    assert.equal((await present()).length, 0, 'down removes exactly the added columns when no decision exists');
     await ctx.dataSource.runMigrations({ transaction: 'each' });
     assert.equal((await present()).length, 2, 'up restores them');
   });
