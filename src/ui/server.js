@@ -621,12 +621,26 @@
         role: 'tab',
         'aria-selected': state.studentTab === 'games' ? 'true' : 'false',
         onclick: () => renderStudent('games')
-      }, h('span', { text: 'بازی‌های من' }))
+      }, h('span', { text: 'بازی‌های من' })),
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state.studentTab === 'security' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'security' ? 'true' : 'false',
+        onclick: () => renderStudent('security')
+      }, h('span', { text: 'امنیت حساب' }))
     );
     body.appendChild(tabs);
-    body.appendChild(studentWorkspaceBar(me));
+    // The workspace switcher belongs to exams and games; the security history
+    // is the student's own account, not a teacher's workspace.
+    if (state.studentTab !== 'security') body.appendChild(studentWorkspaceBar(me));
     const pane = h('div', { class: 'student-pane' });
     body.appendChild(pane);
+    if (state.studentTab === 'security') {
+      CM.accountSecurity.render({ host: pane, client: state.client, scope: 'student' })
+        .catch((error) => setView(pane, errorBox((error && error.message) || 'دریافت تاریخچهٔ امنیتی ممکن نشد.')));
+      return;
+    }
     if (state.studentTab === 'games') {
       CM.gamePlayer.renderStudentGames({
         host: pane,

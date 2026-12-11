@@ -138,6 +138,36 @@ test('authentication events — recording, access control, filters and retention
       [action]
     );
 
+  /** A teacher workspace with one imported student who has signed in once. */
+  async function createStudentAccount(name: string, codeIndex: number) {
+    const teacher = await createTeacher(name);
+    const teacherLogin = await login(teacher.email, teacher.password);
+    assert.equal(teacherLogin.status, 201, JSON.stringify(teacherLogin.body));
+    const nationalCode = helpers.fixtureNationalCode(codeIndex);
+    const password = 'StudentSecret2026';
+    const classroom = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${teacher.workspaceId}/classes`,
+      { name: 'کلاس ' + name, grade: 'ششم' },
+      teacherLogin.body.accessToken
+    );
+    assert.equal(classroom.status, 201, JSON.stringify(classroom.body));
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${teacher.workspaceId}/students/import`,
+      { students: [{ fullName: 'دانش‌آموز ' + name, nationalCode, password, classId: classroom.body.id }] },
+      teacherLogin.body.accessToken
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const studentId = imported.body.students[0].id as string;
+    const session = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode, password });
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    state.tokens.push(session.body.accessToken, session.body.refreshToken);
+    return { teacher, studentId, nationalCode, token: session.body.accessToken as string };
+  }
+
   await t.test('bootstrap creates the super admin', async () => {
     await bootstrapAdmin();
     const me = await helpers.api(ctx, 'GET', '/auth/me', undefined, state.token);
@@ -378,6 +408,119 @@ test('authentication events — recording, access control, filters and retention
     );
     assert.equal(widened.status, 200);
     assert.equal(widened.body.total, own.body.total, 'the identity always comes from the session');
+  });
+
+  await t.test('a student reads only their own history, never another account’s', async () => {
+    const mine = await createStudentAccount('Auth Events Student Mine', 920001);
+    const other = await createStudentAccount('Auth Events Student Other', 920002);
+
+    // A second sign-in gives the first student more than one row to page over.
+    const again = await helpers.api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: mine.nationalCode,
+      password: 'StudentSecret2026'
+    });
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+
+    const anonymous = await helpers.api(ctx, 'GET', '/auth/events');
+    assert.equal(anonymous.status, 401, JSON.stringify(anonymous.body));
+
+    const own = await helpers.api(ctx, 'GET', '/auth/events?pageSize=50', undefined, mine.token);
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    const counted = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM auth_events WHERE student_id = $1`, [
+      mine.studentId
+    ]);
+    assert.equal(own.body.total, counted[0].n, 'the total is exactly this student’s rows');
+    assert.ok(own.body.items.length >= 2);
+    assert.ok(own.body.items.every((item: any) => item.eventType === 'login.success'));
+
+    const otherCount = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM auth_events WHERE student_id = $1`, [
+      other.studentId
+    ]);
+    assert.equal(Number(otherCount[0].n), 1, 'the other student has a history of their own');
+    assert.notEqual(own.body.total, Number(otherCount[0].n), 'the two histories are not the same set');
+
+    // No query parameter reaches another account, student or teacher.
+    const widened = await helpers.api(
+      ctx,
+      'GET',
+      `/auth/events?studentId=${other.studentId}&userId=${other.teacher.id}&pageSize=50`,
+      undefined,
+      mine.token
+    );
+    assert.equal(widened.status, 200);
+    assert.equal(widened.body.total, own.body.total, 'the identity always comes from the session');
+  });
+
+  await t.test('the personal history pages with the documented page/pageSize contract', async () => {
+    const teacher = await createTeacher('Auth Events Paging');
+    let token = '';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await helpers.resetAuthLimits(ctx);
+      const session = await login(teacher.email, teacher.password);
+      assert.equal(session.status, 201, JSON.stringify(session.body));
+      token = session.body.accessToken;
+      state.tokens.push(token);
+    }
+    const counted = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM auth_events WHERE user_id = $1`, [
+      teacher.id
+    ]);
+    const total = Number(counted[0].n);
+    assert.ok(total >= 3);
+
+    const first = await helpers.api(ctx, 'GET', '/auth/events?page=1&pageSize=2', undefined, token);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.page, 1);
+    assert.equal(first.body.pageSize, 2);
+    assert.equal(first.body.items.length, 2);
+    assert.equal(first.body.total, total);
+    assert.equal(first.body.totalPages, Math.max(1, Math.ceil(total / 2)));
+
+    const second = await helpers.api(ctx, 'GET', '/auth/events?page=2&pageSize=2', undefined, token);
+    assert.equal(second.status, 200);
+    assert.equal(second.body.page, 2);
+    assert.notEqual(second.body.items[0].id, first.body.items[0].id, 'the second page is a different slice');
+
+    const capped = await helpers.api(ctx, 'GET', '/auth/events?page=1&pageSize=500', undefined, token);
+    assert.equal(capped.status, 200);
+    assert.equal(capped.body.pageSize, 50, 'the server enforces the row cap');
+    assert.ok(capped.body.items.length <= 50);
+
+    const invalid = await helpers.api(ctx, 'GET', '/auth/events?page=0&pageSize=-4', undefined, token);
+    assert.equal(invalid.status, 200);
+    assert.equal(invalid.body.page, 1, 'an invalid page falls back to the first one');
+    assert.equal(invalid.body.pageSize, 20, 'an invalid page size falls back to the default');
+  });
+
+  await t.test('an account with no recorded events gets an empty page, not an error', async () => {
+    const teacher = await createTeacher('Auth Events Empty');
+    const session = await login(teacher.email, teacher.password);
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    // Remove only the rows this test just created for its own account.
+    await ctx.dataSource.query('DELETE FROM auth_events WHERE user_id = $1', [teacher.id]);
+
+    const empty = await helpers.api(ctx, 'GET', '/auth/events', undefined, session.body.accessToken);
+    assert.equal(empty.status, 200, JSON.stringify(empty.body));
+    assert.deepEqual(empty.body.items, []);
+    assert.equal(empty.body.total, 0);
+    assert.equal(empty.body.page, 1);
+    assert.equal(empty.body.totalPages, 1, 'an empty history still reports one page');
+  });
+
+  await t.test('the personal row exposes only non-sensitive fields', async () => {
+    const teacher = await createTeacher('Auth Events Payload');
+    const session = await login(teacher.email, teacher.password);
+    assert.equal(session.status, 201, JSON.stringify(session.body));
+    const own = await helpers.api(ctx, 'GET', '/auth/events?pageSize=50', undefined, session.body.accessToken);
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.ok(own.body.items.length >= 1);
+
+    const allowed = ['createdAt', 'eventType', 'id', 'ip', 'outcome', 'reason', 'userAgent'];
+    for (const item of own.body.items) {
+      assert.deepEqual(Object.keys(item).sort(), allowed, 'a personal row carries no account id and no metadata');
+    }
+    const text = JSON.stringify(own.body);
+    assert.equal(text.includes(teacher.password), false, 'no password reaches the personal list');
+    assert.equal(text.includes(teacher.email), false, 'the list does not repeat the account identity');
   });
 
   await t.test('only the super admin can read the platform log', async () => {

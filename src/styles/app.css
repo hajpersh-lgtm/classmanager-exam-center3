@@ -1983,3 +1983,41 @@ input.runner-answer { min-height: 48px; }
   .analytics-question-score { text-align: start; }
   .analytics-question-stats { gap: 4px 10px; }
 }
+
+/* ==========================================================================
+   Account security — personal authentication history (teacher + student).
+   A read-only timeline: each row is one recorded event, the whole row is the
+   button that opens its details. Everything wraps inside the row, so a long
+   address or device string can never widen the page on a phone.
+   ========================================================================== */
+.security-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.security-event { border-bottom: 1px solid var(--line); }
+.security-event:last-child { border-bottom: 0; }
+.security-event-btn {
+  display: flex; align-items: flex-start; gap: 12px; width: 100%;
+  padding: 12px 6px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.security-event-btn:hover { background: var(--brand-50); }
+.security-event-btn:focus-visible { outline: 3px solid #c4b0fb; outline-offset: -2px; }
+.security-dot {
+  display: grid; place-items: center; flex: 0 0 auto;
+  width: 34px; height: 34px; border-radius: 50%;
+  background: #f3f1f8; color: var(--muted); border: 1px solid var(--line);
+}
+.security-dot.tone-green { background: var(--green-soft); color: var(--green); border-color: #cdeee1; }
+.security-dot.tone-red { background: var(--red-soft); color: var(--red); border-color: #ffd9e0; }
+.security-dot.tone-orange { background: var(--orange-soft); color: var(--orange); border-color: #f6e3bd; }
+.security-dot.tone-gray { background: #f3f1f8; color: var(--muted); }
+.security-body { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.security-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm); }
+.security-title b { font-weight: var(--weight-semibold); }
+.security-meta { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: var(--text-xs); color: var(--muted); min-width: 0; }
+.security-meta > span { overflow-wrap: anywhere; }
+.security-reason { font-size: var(--text-xs); color: var(--orange); overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .security-event-btn { gap: 9px; padding: 10px 2px; }
+  .security-dot { width: 30px; height: 30px; }
+  .security-meta { gap: 2px 10px; }
+}

@@ -55,7 +55,10 @@
     },
     {
       name: 'سیستم',
-      items: [['settings', 'تنظیمات و پشتیبان', 'settings']]
+      items: [
+        ['settings', 'تنظیمات و پشتیبان', 'settings'],
+        ['security', 'امنیت حساب', 'shield']
+      ]
     }
   ];
   const VIEWS = NAV_GROUPS.reduce((all, group) => all.concat(group.items), []);
@@ -400,6 +403,7 @@
     if (view === 'game-assignments') return CM.gameAssignments.render(body);
     if (view === 'game-reports') return CM.gameAssignments.renderReports(body);
     if (view === 'settings') return renderSettings(body);
+    if (view === 'security') return CM.accountSecurity.render({ host: body, client: client(), scope: 'teacher' });
     return renderOverview(body);
   }
 
