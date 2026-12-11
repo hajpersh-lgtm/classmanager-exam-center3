@@ -393,7 +393,9 @@ test('student sign-in keeps its endpoint, its normalised code and its session re
 });
 
 test('the sign-in module loads before the screen that uses it', () => {
-  const scripts = [...indexHtml.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
+  // index.html lists root-absolute paths (`/src/…`) so a nested route such as
+  // /c/<slug> still resolves every module; compare them without the leading slash.
+  const scripts = [...indexHtml.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1].replace(/^\//, ''));
   assert.ok(scripts.indexOf('src/ui/auth-screen.js') !== -1, 'auth-screen.js is loaded');
   assert.ok(
     scripts.indexOf('src/ui/auth-screen.js') < scripts.indexOf('src/ui/server.js'),

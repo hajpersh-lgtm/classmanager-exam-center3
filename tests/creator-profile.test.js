@@ -89,3 +89,18 @@ test('creator profile — the page is RTL and has a real mobile breakpoint', () 
   assert.match(css, /\.public-card h3\s*\{[^}]*overflow-wrap:\s*anywhere/);
   assert.match(css, /\.public-bio p\s*\{[^}]*overflow-wrap:\s*anywhere/);
 });
+
+test('creator profile — the public page loads its assets from the site root', () => {
+  // /c/<slug> is a nested route: a relative `src/…` reference would resolve to
+  // /c/src/… and 404, leaving the public page on its boot screen forever.
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
+  assert.ok(scripts.length > 0);
+  for (const src of scripts) assert.ok(src.startsWith('/'), src + ' must be root-absolute');
+  const links = [...html.matchAll(/<(?:link|script)[^>]+(?:href|src)="([^"]+)"/g)].map((match) => match[1]);
+  for (const href of links) assert.ok(href.startsWith('/'), href + ' must be root-absolute');
+
+  const build = fs.readFileSync(path.join(root, 'tools', 'build-frontend.mjs'), 'utf8');
+  assert.match(build, /<script src="\/assets\/app\.js"><\/script>/, 'the built page must reference the bundle from the root');
+});
