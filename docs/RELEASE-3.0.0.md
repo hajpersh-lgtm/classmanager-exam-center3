@@ -30,10 +30,12 @@ drop-in restart:
 
 | Artifact | Size | Built from |
 | --- | --- | --- |
-| `dist/Xdars_v3.0.0.html` | 1655 KB, 55 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.0.zip` | 310 files | `node tools/package-release.mjs` on this commit |
+| `dist/Xdars_v3.0.0.html` | 1881 KB, 66 inlined modules | `node build.mjs` on this commit |
+| `dist/xdars-3.0.0.zip` | 371 files | `node tools/package-release.mjs` on this commit |
 
-Both are produced from the same checkout. `build.mjs` and `package-release.mjs` refuse to run
+Both are produced from the same checkout and were rebuilt together for the global
+student, class and relationship management change, so the ZIP carries the same
+standalone HTML as `dist/`. `build.mjs` and `package-release.mjs` refuse to run
 when `package.json`, `src/core/version.js` and `backend/src/version.ts` disagree, and the ZIP
 refuses any `Xdars_v*.html` that is not the current version.
 
