@@ -382,6 +382,9 @@ test('security and audit center — audit explorer, immutability and sessions', 
     const before = await countAudit();
     assert.ok(before > 0);
 
+    // Revert every migration newer than AuditImmutability first, so the undo
+    // below exercises this migration's own down() regardless of chain length.
+    await helpers.undoMigrationsNewerThan(ctx.dataSource, 'AuditImmutability1700000002900');
     await ctx.dataSource.undoLastMigration();
     const afterDown = await countAudit();
     assert.equal(afterDown, before, 'down must not delete audit rows');

@@ -728,11 +728,11 @@ test('authentication events — recording, access control, filters and retention
       ctx.dataSource.query(
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'shared_exams' AND column_name = 'moderation_status'"
       );
-    // The audit-immutability migration is the newest one, and the reports
-    // centre migration is newer than this one, so the chain is stepped past
-    // both before this migration's own rollback is exercised.
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    // Step the chain back past every migration newer than ContentModeration
+    // (CentralReports, AuditImmutability, PlatformOperations, ...) so this test
+    // never hardcodes how many additive migrations happen to follow it, then
+    // revert ContentModeration itself.
+    await helpers.undoMigrationsNewerThan(ctx.dataSource, 'ContentModeration1700000002700');
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     assert.equal((await moderationColumn()).length, 0, 'the content-moderation columns are removed');
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });

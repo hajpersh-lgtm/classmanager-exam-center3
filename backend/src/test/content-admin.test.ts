@@ -613,11 +613,9 @@ test('super-admin shared content administration', async (t) => {
        ORDER BY source, id`
     );
     assert.ok(before.length > 0, 'fixtures must contain moderation decisions');
-    // The audit-immutability and reports-centre migrations are newer than this
-    // one, so the chain is stepped past both before this migration's own
-    // rollback is exercised.
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    // Step past every migration newer than ContentModeration so the refusal
+    // below exercises this migration's own down(), not a newer one.
+    await helpers.undoMigrationsNewerThan(ctx.dataSource, 'ContentModeration1700000002700');
     await assert.rejects(
       () => ctx.dataSource.undoLastMigration({ transaction: 'each' }),
       /Refusing to roll back ContentModeration: moderation decisions exist/,
