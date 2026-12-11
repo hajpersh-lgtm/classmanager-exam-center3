@@ -34,9 +34,13 @@ require(path.join(repoRoot, 'src', 'core', 'curriculum.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'dedup.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const gameEngine = require(path.join(repoRoot, 'src', 'core', 'game-engine.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const sharedGames = require(path.join(repoRoot, 'src', 'core', 'shared-games.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const html5Package = require(path.join(repoRoot, 'src', 'core', 'html5-package.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -47,6 +51,8 @@ const CM = (globalThis as any).CM;
 export const shared = {
   grading,
   gameEngine,
+  sharedGames,
+  dedup: CM.dedup,
   html5Package,
   html5Prompt,
   util: CM.util,

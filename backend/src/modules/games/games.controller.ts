@@ -62,6 +62,43 @@ export class GamesController {
     return this.games.setSharing(teacherId(principal), id, body?.shared === true);
   }
 
+  // ------------------------------------------------------- shared game bank
+
+  /** Public preview of a bank game: metadata, provenance and frozen content. */
+  @Get('games/shared/:id/preview')
+  previewShared(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    return this.games.previewSharedGame(teacherId(principal), id);
+  }
+
+  /** Takes the newest published version into the workspace as its own copy. */
+  @Post('workspaces/:workspaceId/games/from-shared/:id')
+  importShared(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+    return this.games.importSharedGame(teacherId(principal), workspaceId, id);
+  }
+
+  @Get('games/:id/versions')
+  versions(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    return this.games.listGameVersions(teacherId(principal), id);
+  }
+
+  /** The receiver's own decisions about newer bank versions. */
+  @Get('workspaces/:workspaceId/game-updates')
+  updates(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
+    return this.games.listGameUpdates(teacherId(principal), workspaceId);
+  }
+
+  @Post('workspaces/:workspaceId/game-updates/:id/accept')
+  @HttpCode(200)
+  acceptUpdate(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+    return this.games.acceptGameUpdate(teacherId(principal), workspaceId, id);
+  }
+
+  @Post('workspaces/:workspaceId/game-updates/:id/decline')
+  @HttpCode(200)
+  declineUpdate(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+    return this.games.declineGameUpdate(teacherId(principal), workspaceId, id);
+  }
+
   // ------------------------------------------------------------- assignments
 
   @Get('workspaces/:workspaceId/game-assignments')

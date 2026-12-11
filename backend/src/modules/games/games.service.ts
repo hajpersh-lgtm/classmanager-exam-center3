@@ -1,7 +1,20 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
-import { ClassRoom, Game, GameAssignment, GameAttempt, GamePackage, Student, WorkspaceGame } from '../../database/entities';
+import {
+  ClassRoom,
+  Game,
+  GameAssignment,
+  GameAttempt,
+  GameImport,
+  GamePackage,
+  GameUpdate,
+  GameVersion,
+  Student,
+  TeacherProfile,
+  User,
+  WorkspaceGame
+} from '../../database/entities';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
@@ -10,6 +23,7 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 import { contextFor, eligibleFor, studentContexts, workspaceStudentIds } from '../auth/student-identity';
 import { randomToken } from '../auth/password';
 import { GamePackagesService } from './game-packages.service';
+import { DedupService } from '../dedup/dedup.service';
 
 const G = shared.gameEngine;
 const U = shared.util;
@@ -71,7 +85,13 @@ export class GamesService {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(WorkspaceGame) private readonly legacyGames: Repository<WorkspaceGame>,
     @InjectRepository(GamePackage) private readonly packages: Repository<GamePackage>,
-    private readonly packageService: GamePackagesService
+    @InjectRepository(GameVersion) private readonly versions: Repository<GameVersion>,
+    @InjectRepository(GameImport) private readonly gameImports: Repository<GameImport>,
+    @InjectRepository(GameUpdate) private readonly gameUpdates: Repository<GameUpdate>,
+    @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
+    @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly packageService: GamePackagesService,
+    private readonly dedup: DedupService
   ) {}
 
   // ------------------------------------------------------------------- bank
@@ -83,13 +103,21 @@ export class GamesService {
     if (scope === 'mine') {
       qb.where('g.workspaceId = :workspaceId', { workspaceId });
     } else if (scope === 'shared') {
-      qb.where('g.visibility = :shared', { shared: 'shared' }).andWhere('g.status = :published', { published: 'published' });
+      // A copy withdrawn as an exact duplicate stays owned and usable by its
+      // owner, but it is no longer part of the public bank.
+      qb.where('g.visibility = :shared', { shared: 'shared' })
+        .andWhere('g.status = :published', { published: 'published' })
+        .andWhere('g.publicationState = :active', { active: 'active' });
     } else {
-      qb.where('(g.workspaceId = :workspaceId OR (g.visibility = :shared AND g.status = :published))', {
-        workspaceId,
-        shared: 'shared',
-        published: 'published'
-      });
+      qb.where(
+        '(g.workspaceId = :workspaceId OR (g.visibility = :shared AND g.status = :published AND g.publicationState = :active))',
+        {
+          workspaceId,
+          shared: 'shared',
+          published: 'published',
+          active: 'active'
+        }
+      );
     }
 
     const status = text(query?.status, 20);
@@ -123,6 +151,18 @@ export class GamesService {
 
     const rows = await qb.orderBy('g.updatedAt', 'DESC').take(300).getMany();
     const list = rows.map((row) => this.gameView(row, userId));
+    // The public bank shows the designer's display name only — never a user id,
+    // an email or any other account data. One batched lookup per page.
+    const owners = Array.from(
+      new Set(rows.filter((row) => row.visibility === 'shared' && row.ownerUserId).map((row) => String(row.ownerUserId)))
+    );
+    if (owners.length) {
+      const names = await this.designerNames(owners);
+      rows.forEach((row, index) => {
+        if (row.visibility !== 'shared') return;
+        list[index].designerName = names.get(String(row.ownerUserId)) || row.originDesignerName || '';
+      });
+    }
     // A plain workspace list (no `scope`) also carries the legacy metadata-only
     // records the offline client stores, so existing clients keep working. The
     // scoped bank queries the server UI uses return real games only.
@@ -442,12 +482,68 @@ export class GamesService {
       const stages = ((row.content || {}) as any).stages;
       if (!Array.isArray(stages) || !stages.length) throw errors.validation('بازی بدون مرحله قابل انتشار نیست.');
     }
+    const designerName = await this.designerName(userId);
+    const hash = this.dedup.gameHash(row);
     await this.games.update(
       { id },
-      { status: 'published', publishedVersion: row.version, publishedAt: new Date(), updatedAt: new Date() }
+      {
+        status: 'published',
+        publishedVersion: row.version,
+        publishedAt: new Date(),
+        updatedAt: new Date(),
+        contentHash: hash,
+        // A new publication starts public; the duplicate check below decides
+        // whether it may stay in the public bank.
+        publicationState: 'active',
+        canonicalGameId: null
+      }
     );
-    await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'game.published', entity: 'game', entityId: id });
-    return this.gameView(await this.games.findOneOrFail({ where: { id } }), userId, { content: true });
+    const published = await this.games.findOneOrFail({ where: { id } });
+    // Freeze this version: one immutable row per published version, and every
+    // teacher who already took an earlier version gets one notice of this one.
+    const version = await this.publishGameVersion(published, userId, designerName);
+    const dedup = await this.dedup.inspect({
+      kind: 'game',
+      hash,
+      text: this.gameText(published),
+      excludeId: id,
+      grade: published.grade,
+      subject: published.subject,
+      ownerUserId: userId,
+      workspaceId: published.workspaceId,
+      detectedBy: userId
+    });
+    let duplicate: { canonicalId: string; canonicalTitle: string } | null = null;
+    if (dedup.exact) {
+      await this.games.update(
+        { id },
+        { publicationState: 'duplicate', canonicalGameId: dedup.exact.id, updatedAt: new Date() }
+      );
+      duplicate = { canonicalId: dedup.exact.id, canonicalTitle: dedup.exact.title };
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: userId,
+        action: 'game.duplicate_withdrawn',
+        entity: 'game',
+        entityId: id,
+        metadata: { canonicalId: dedup.exact.id }
+      });
+    }
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: userId,
+      action: 'game.published',
+      entity: 'game',
+      entityId: id,
+      metadata: { version: version.version, versionCreated: version.created, notified: version.notified }
+    });
+    return Object.assign(this.gameView(await this.games.findOneOrFail({ where: { id } }), userId, { content: true }), {
+      versionCreated: version.created,
+      currentVersion: version.version,
+      notifiedWorkspaces: version.notified,
+      duplicate,
+      similar: dedup.similar.map((item) => ({ id: item.id, title: item.title, score: Number(item.score.toFixed(3)) }))
+    });
   }
 
   async setSharing(userId: string, id: string, shared: boolean) {
@@ -457,15 +553,254 @@ export class GamesService {
     if (shared && row.status !== 'published') {
       throw errors.validation('فقط بازی منتشرشده را می‌توان با بانک اشتراکی به اشتراک گذاشت.');
     }
-    await this.games.update({ id }, { visibility: shared ? 'shared' : 'private', updatedAt: new Date() });
+    if (!shared) {
+      await this.games.update({ id }, { visibility: 'private', updatedAt: new Date() });
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: userId,
+        action: 'game.unshared',
+        entity: 'game',
+        entityId: id
+      });
+      return this.gameView(await this.games.findOneOrFail({ where: { id } }), userId);
+    }
+    const designerName = await this.designerName(userId);
+    const hash = this.dedup.gameHash(row);
+    await this.games.update(
+      { id },
+      { visibility: 'shared', sharedAt: new Date(), contentHash: hash, updatedAt: new Date() }
+    );
+    const sharedRow = await this.games.findOneOrFail({ where: { id } });
+    // A game published before versioning existed still gets its first frozen
+    // version when it enters the bank, so a receiver always has something exact
+    // to take.
+    const version = await this.publishGameVersion(sharedRow, userId, designerName);
+    const dedup = await this.dedup.inspect({
+      kind: 'game',
+      hash,
+      text: this.gameText(sharedRow),
+      excludeId: id,
+      grade: sharedRow.grade,
+      subject: sharedRow.subject,
+      ownerUserId: userId,
+      workspaceId: sharedRow.workspaceId,
+      detectedBy: userId
+    });
+    let duplicate: { canonicalId: string; canonicalTitle: string } | null = null;
+    if (dedup.exact) {
+      await this.games.update(
+        { id },
+        { publicationState: 'duplicate', canonicalGameId: dedup.exact.id, updatedAt: new Date() }
+      );
+      duplicate = { canonicalId: dedup.exact.id, canonicalTitle: dedup.exact.title };
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: userId,
+        action: 'game.duplicate_withdrawn',
+        entity: 'game',
+        entityId: id,
+        metadata: { canonicalId: dedup.exact.id }
+      });
+    }
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: userId,
-      action: shared ? 'game.shared' : 'game.unshared',
+      action: 'game.shared',
       entity: 'game',
-      entityId: id
+      entityId: id,
+      metadata: { version: version.version }
     });
-    return this.gameView(await this.games.findOneOrFail({ where: { id } }), userId);
+    return Object.assign(this.gameView(await this.games.findOneOrFail({ where: { id } }), userId), {
+      currentVersion: version.version,
+      duplicate,
+      similar: dedup.similar.map((item) => ({ id: item.id, title: item.title, score: Number(item.score.toFixed(3)) }))
+    });
+  }
+
+  // ------------------------------------------------------- shared game bank
+
+  /** The public preview: metadata, provenance and the frozen content. */
+  async previewSharedGame(userId: string, id: string) {
+    const row = await this.games.findOne({ where: { id } });
+    if (!row || row.visibility !== 'shared' || row.status !== 'published' || row.publicationState !== 'active') {
+      throw errors.notFound('بازی اشتراکی پیدا نشد.');
+    }
+    const version = await this.versions.findOne({ where: { gameId: id }, order: { version: 'DESC' } });
+    const designerName = row.ownerUserId ? (await this.designerNames([row.ownerUserId])).get(row.ownerUserId) || '' : '';
+    return Object.assign(this.gameView(row, userId, { content: true }), {
+      designerName,
+      designer: { name: designerName },
+      currentVersion: version ? version.version : Number(row.publishedVersion) || 1,
+      publishedVersionAt: version ? iso(version.publishedAt) : iso(row.publishedAt)
+    });
+  }
+
+  /**
+   * Takes a published version into the teacher's own workspace as an
+   * independent copy: new rows, new ids, no shared mutable state with the
+   * designer's game. The original keeps its name on the copy as provenance.
+   */
+  async importSharedGame(userId: string, workspaceId: string, id: string) {
+    await this.access.requireManager(userId, workspaceId);
+    if (!isUuid(id)) throw errors.validation('بازی انتخاب‌شده معتبر نیست.');
+    const source = await this.games.findOne({ where: { id } });
+    if (!source || source.visibility !== 'shared' || source.status !== 'published' || source.publicationState !== 'active') {
+      throw errors.notFound('بازی اشتراکی پیدا نشد.');
+    }
+    const latest = await this.versions.findOne({ where: { gameId: id }, order: { version: 'DESC' } });
+    if (!latest) throw errors.validation('نسخهٔ منتشرشدهٔ این بازی پیدا نشد.');
+
+    const existing = await this.gameImports.findOne({
+      where: { workspaceId, gameId: id },
+      order: { createdAt: 'DESC' }
+    });
+    if (existing) {
+      const current = await this.games.findOne({ where: { id: existing.copyGameId } });
+      if (current && current.status !== 'archived') {
+        return Object.assign(this.gameView(current, userId, { content: true }), {
+          alreadyImported: true,
+          version: existing.versionNumber
+        });
+      }
+    }
+
+    const copy = await this.copyFromVersion(latest, {
+      workspaceId,
+      userId,
+      originGameId: source.id,
+      previousGameId: null
+    });
+    // The receipt: it makes a repeated import idempotent and it is how a later
+    // version of the original reaches this copy's owner.
+    await this.gameImports.save({
+      gameId: source.id,
+      versionId: latest.id,
+      versionNumber: latest.version,
+      workspaceId,
+      copyGameId: copy.id,
+      previousGameId: null,
+      designerName: latest.designerName
+    });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: 'game.imported_shared',
+      entity: 'game',
+      entityId: copy.id,
+      metadata: { sourceGameId: source.id, version: latest.version }
+    });
+    return Object.assign(this.gameView(copy, userId, { content: true }), {
+      alreadyImported: false,
+      version: latest.version
+    });
+  }
+
+  /** The notices waiting for this workspace; a receiver decides each alone. */
+  async listGameUpdates(userId: string, workspaceId: string) {
+    await this.access.requireMember(userId, workspaceId);
+    const rows = await this.gameUpdates.find({
+      where: { workspaceId },
+      order: { createdAt: 'DESC' },
+      take: 100
+    });
+    return {
+      items: rows.map((row) => this.gameUpdateView(row)),
+      pendingCount: rows.filter((row) => row.status === 'pending').length
+    };
+  }
+
+  /** Version history of a bank game, for its own designer. */
+  async listGameVersions(userId: string, id: string) {
+    const row = await this.games.findOne({ where: { id } });
+    if (!row) throw errors.notFound('بازی پیدا نشد.');
+    await this.access.requireManager(userId, row.workspaceId);
+    const versions = await this.versions.find({ where: { gameId: id }, order: { version: 'DESC' } });
+    return {
+      gameId: id,
+      title: row.title,
+      currentVersion: versions.length ? versions[0].version : Number(row.publishedVersion) || 0,
+      items: versions.map((version) => ({
+        id: version.id,
+        version: version.version,
+        title: version.title,
+        status: version.status,
+        stageCount: Array.isArray((version.snapshot as any)?.content?.stages)
+          ? (version.snapshot as any).content.stages.length
+          : 0,
+        publishedAt: iso(version.publishedAt)
+      }))
+    };
+  }
+
+  /**
+   * Accepting an update builds a new copy from the frozen version and keeps the
+   * previous copy untouched: its assignments, attempts, scores and reports keep
+   * pointing at exactly what the students played.
+   */
+  async acceptGameUpdate(userId: string, workspaceId: string, updateId: string) {
+    await this.access.requireManager(userId, workspaceId);
+    const notice = await this.gameUpdates.findOne({ where: { id: updateId } });
+    if (!notice || notice.workspaceId !== workspaceId) throw errors.notFound('به‌روزرسانی پیدا نشد.');
+    if (notice.status === 'accepted') {
+      return { ok: true, alreadyAccepted: true, gameId: notice.successorGameId };
+    }
+    if (notice.status === 'declined') throw errors.conflict('این به‌روزرسانی قبلاً رد شده است.');
+    const previous = await this.games.findOne({ where: { id: notice.copyGameId } });
+    if (!previous) throw errors.notFound('نسخهٔ دریافت‌شده پیدا نشد.');
+    const version = await this.versions.findOne({ where: { id: notice.versionId } });
+    if (!version) throw errors.notFound('نسخهٔ تازه پیدا نشد.');
+
+    const successor = await this.copyFromVersion(version, {
+      workspaceId,
+      userId,
+      originGameId: notice.gameId,
+      previousGameId: previous.id
+    });
+    await this.gameUpdates.update(
+      { id: updateId },
+      { status: 'accepted', decidedBy: userId, decidedAt: new Date(), successorGameId: successor.id }
+    );
+    await this.gameImports.save({
+      gameId: notice.gameId,
+      versionId: version.id,
+      versionNumber: version.version,
+      workspaceId,
+      copyGameId: successor.id,
+      previousGameId: previous.id,
+      designerName: version.designerName
+    });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: 'game.update_accepted',
+      entity: 'game',
+      entityId: successor.id,
+      metadata: { previousGameId: previous.id, version: version.version, sourceGameId: notice.gameId }
+    });
+    return {
+      ok: true,
+      gameId: successor.id,
+      previousGameId: previous.id,
+      version: version.version,
+      title: successor.title
+    };
+  }
+
+  async declineGameUpdate(userId: string, workspaceId: string, updateId: string) {
+    await this.access.requireMember(userId, workspaceId);
+    const notice = await this.gameUpdates.findOne({ where: { id: updateId } });
+    if (!notice || notice.workspaceId !== workspaceId) throw errors.notFound('به‌روزرسانی پیدا نشد.');
+    if (notice.status !== 'pending') return { ok: true, status: notice.status };
+    await this.gameUpdates.update({ id: updateId }, { status: 'declined', decidedBy: userId, decidedAt: new Date() });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: userId,
+      action: 'game.update_declined',
+      entity: 'game',
+      entityId: notice.copyGameId,
+      metadata: { version: notice.toVersion, sourceGameId: notice.gameId }
+    });
+    return { ok: true, status: 'declined' };
   }
 
   // ------------------------------------------------------------- assignments
@@ -477,7 +812,7 @@ export class GamesService {
     const game = await this.games.findOne({ where: { id: gameId } });
     if (!game) throw errors.validation('بازی انتخاب‌شده پیدا نشد.');
     if (game.workspaceId !== workspaceId) {
-      if (!(game.visibility === 'shared' && game.status === 'published')) {
+      if (!(game.visibility === 'shared' && game.status === 'published' && game.publicationState === 'active')) {
         throw errors.forbidden('این بازی در دسترس فضای کاری شما نیست.');
       }
     }
@@ -1210,6 +1545,211 @@ export class GamesService {
 
   // ------------------------------------------------------------------ internals
 
+  /** The immutable content a receiver of this version gets. */
+  private gameSnapshot(row: Game) {
+    return {
+      title: row.title,
+      description: row.description,
+      grade: row.grade,
+      subject: row.subject,
+      chapter: row.chapter,
+      topic: row.topic,
+      gameType: row.gameType,
+      difficulty: row.difficulty,
+      instructions: row.instructions,
+      estimatedMinutes: row.estimatedMinutes,
+      coverImage: row.coverImage,
+      format: row.format === 'html5' ? 'html5' : 'native',
+      resultMode: row.resultMode || 'server_verified',
+      packageId: row.packageId || null,
+      content: U.deepClone(row.content || { stages: [] }),
+      settings: U.deepClone(row.settings || {})
+    };
+  }
+
+  /**
+   * Freezes one published version and notifies the teachers who already hold an
+   * older one. Idempotent: re-publishing the same version creates nothing and
+   * notifies nobody twice.
+   */
+  private async publishGameVersion(row: Game, userId: string, designerName: string) {
+    const versionNumber = Math.max(1, Number(row.version) || 1);
+    const existing = await this.versions.findOne({ where: { gameId: row.id, version: versionNumber } });
+    if (existing) return { row: existing, version: existing.version, created: false, notified: 0 };
+    const version = await this.versions.save({
+      gameId: row.id,
+      version: versionNumber,
+      snapshot: this.gameSnapshot(row) as any,
+      contentHash: this.dedup.gameHash(row),
+      title: row.title,
+      description: row.description,
+      grade: row.grade,
+      subject: row.subject,
+      chapter: row.chapter,
+      topic: row.topic,
+      gameType: row.gameType,
+      format: row.format === 'html5' ? 'html5' : 'native',
+      resultMode: row.resultMode || 'server_verified',
+      difficulty: row.difficulty,
+      designerName,
+      status: 'published',
+      publishedBy: userId,
+      publishedAt: new Date()
+    });
+    const notified = await this.notifyGameImporters(row, version, designerName);
+    return { row: version, version: version.version, created: true, notified };
+  }
+
+  /** One pending notice per received copy that still holds an older version. */
+  private async notifyGameImporters(source: Game, version: GameVersion, designerName: string): Promise<number> {
+    const receipts = await this.gameImports.find({
+      where: { gameId: source.id },
+      order: { createdAt: 'DESC' }
+    });
+    const seen = new Set<string>();
+    let notified = 0;
+    for (const receipt of receipts) {
+      if (seen.has(receipt.copyGameId)) continue;
+      seen.add(receipt.copyGameId);
+      if (receipt.versionNumber >= version.version) continue;
+      const copy = await this.games.findOne({ where: { id: receipt.copyGameId } });
+      if (!copy || copy.status === 'archived') continue;
+      const result = await this.gameUpdates
+        .createQueryBuilder()
+        .insert()
+        .values(
+          this.gameUpdates.create({
+            gameId: source.id,
+            versionId: version.id,
+            workspaceId: receipt.workspaceId,
+            copyGameId: receipt.copyGameId,
+            fromVersion: receipt.versionNumber,
+            toVersion: version.version,
+            gameTitle: version.title,
+            designerName,
+            status: 'pending'
+          })
+        )
+        .orIgnore()
+        .execute();
+      if (result.identifiers.length) notified += 1;
+    }
+    return notified;
+  }
+
+  /** Builds an independent copy of a frozen version in the receiving workspace. */
+  private async copyFromVersion(
+    version: GameVersion,
+    input: { workspaceId: string; userId: string; originGameId: string; previousGameId: string | null }
+  ): Promise<Game> {
+    const snapshot: any = version.snapshot || {};
+    let packageId: string | null = null;
+    if (snapshot.format === 'html5' && snapshot.packageId) {
+      // The package bytes belong to the designer's workspace; the copy gets its
+      // own package rows so neither side can change the other's game.
+      packageId = await this.copyPackage(String(snapshot.packageId), input.workspaceId, input.userId);
+    }
+    const row = await this.games.save({
+      workspaceId: input.workspaceId,
+      ownerUserId: input.userId,
+      title: text(snapshot.title || version.title, 200),
+      description: text(snapshot.description != null ? snapshot.description : version.description, 4000),
+      grade: text(snapshot.grade || version.grade, 60),
+      subject: text(snapshot.subject || version.subject, 120),
+      chapter: text(snapshot.chapter || version.chapter, 160),
+      topic: text(snapshot.topic || version.topic, 160),
+      gameType: text(snapshot.gameType || version.gameType, 30),
+      format: snapshot.format === 'html5' ? 'html5' : 'native',
+      resultMode: snapshot.resultMode || version.resultMode || 'server_verified',
+      packageId,
+      difficulty: text(snapshot.difficulty || version.difficulty || 'متوسط', 20),
+      instructions: text(snapshot.instructions || '', 4000),
+      estimatedMinutes: Math.max(0, Math.round(num(snapshot.estimatedMinutes, 0))),
+      coverImage: text(snapshot.coverImage || '', 900000),
+      visibility: 'private',
+      status: 'draft',
+      content: U.deepClone(snapshot.content || { stages: [] }),
+      settings: U.deepClone(snapshot.settings || {}),
+      version: 1,
+      publishedVersion: null,
+      publishedAt: null,
+      originGameId: input.originGameId,
+      originDesignerName: text(version.designerName, 160),
+      originVersion: version.version,
+      supersedesGameId: input.previousGameId,
+      createdBy: input.userId
+    });
+    return row;
+  }
+
+  /** Duplicates an uploaded package (metadata + bytes) into another workspace. */
+  private async copyPackage(sourceId: string, workspaceId: string, userId: string): Promise<string | null> {
+    const source = await this.packages.findOne({ where: { id: sourceId } });
+    if (!source) return null;
+    const inserted: Array<{ id: string }> = await this.dataSource.query(
+      `INSERT INTO game_packages
+         (workspace_id, owner_user_id, game_id, version, original_name, kind, entry_path, size_bytes, file_count, manifest, validation, status)
+       SELECT $1, $2, NULL, version, original_name, kind, entry_path, size_bytes, file_count, manifest, validation, 'validated'
+       FROM game_packages WHERE id = $3
+       RETURNING id`,
+      [workspaceId, userId, sourceId]
+    );
+    const copyId = inserted[0] && inserted[0].id;
+    if (!copyId) return null;
+    await this.dataSource.query(
+      `INSERT INTO game_package_files (package_id, path, content_type, size_bytes, content)
+       SELECT $1, path, content_type, size_bytes, content FROM game_package_files WHERE package_id = $2`,
+      [copyId, sourceId]
+    );
+    return copyId;
+  }
+
+  private gameText(row: Game): string {
+    return [row.title, row.description, row.subject, row.topic, row.instructions].filter(Boolean).join(' ');
+  }
+
+  private gameUpdateView(row: GameUpdate) {
+    return {
+      id: row.id,
+      gameId: row.gameId,
+      copyGameId: row.copyGameId,
+      fromVersion: row.fromVersion,
+      toVersion: row.toVersion,
+      gameTitle: row.gameTitle,
+      designerName: row.designerName,
+      status: row.status,
+      statusLabel: shared.sharedGames.updateStatusLabel(row.status),
+      statusTone: shared.sharedGames.updateStatusTone(row.status),
+      notice: shared.sharedGames.updateNotice(row),
+      decidedAt: iso(row.decidedAt),
+      successorGameId: row.successorGameId,
+      createdAt: iso(row.createdAt)
+    };
+  }
+
+  /** The designer's display name: the only designer data the bank may show. */
+  private async designerName(userId: string): Promise<string> {
+    const names = await this.designerNames([userId]);
+    return names.get(userId) || 'معلم';
+  }
+
+  private async designerNames(userIds: string[]): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(userIds.filter((id) => isUuid(id))));
+    const out = new Map<string, string>();
+    if (!ids.length) return out;
+    const profiles = await this.profiles.find({ where: { userId: In(ids) } });
+    profiles.forEach((profile) => {
+      const name = [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim();
+      if (name) out.set(profile.userId, name.slice(0, 160));
+    });
+    const missing = ids.filter((id) => !out.has(id));
+    if (missing.length) {
+      const users = await this.users.find({ where: { id: In(missing) } });
+      users.forEach((user) => out.set(user.id, String(user.name || 'معلم').slice(0, 160)));
+    }
+    return out;
+  }
+
   private assertOwner(userId: string, game: Game) {
     if (game.ownerUserId !== userId) throw errors.forbidden('فقط سازندهٔ این بازی می‌تواند آن را تغییر دهد.');
   }
@@ -1221,7 +1761,14 @@ export class GamesService {
       await this.access.requireMember(userId, game.workspaceId);
       return game;
     } catch (error) {
-      if ((error as any)?.code === 'FORBIDDEN' && game.visibility === 'shared' && game.status === 'published') return game;
+      if (
+        (error as any)?.code === 'FORBIDDEN' &&
+        game.visibility === 'shared' &&
+        game.status === 'published' &&
+        game.publicationState === 'active'
+      ) {
+        return game;
+      }
       throw error;
     }
   }
@@ -1260,6 +1807,15 @@ export class GamesService {
       isHtml5: row.format === 'html5',
       isOwner: row.ownerUserId === userId,
       isShared: row.visibility === 'shared',
+      /** active | duplicate — a duplicate is hidden from the public bank. */
+      publicationState: row.publicationState || 'active',
+      canonicalGameId: row.canonicalGameId || null,
+      /** Provenance of a received copy; empty on an original game. */
+      originGameId: row.originGameId || null,
+      originDesignerName: row.originDesignerName || '',
+      originVersion: Number(row.originVersion) || 0,
+      supersedesGameId: row.supersedesGameId || null,
+      sharedAt: iso(row.sharedAt),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt)
     };

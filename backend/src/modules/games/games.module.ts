@@ -6,13 +6,19 @@ import {
   GameAssignment,
   GameAttempt,
   GameContentToken,
+  GameImport,
   GamePackage,
   GamePackageFile,
+  GameUpdate,
+  GameVersion,
   Student,
+  TeacherProfile,
+  User,
   WorkspaceGame
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
+import { DedupModule } from '../dedup/dedup.module';
 import { GamesController } from './games.controller';
 import { GameContentController, GamePackagesController } from './game-packages.controller';
 import { GamePackagesService } from './game-packages.service';
@@ -31,10 +37,16 @@ import { GamesService } from './games.service';
       GameContentToken,
       ClassRoom,
       Student,
-      WorkspaceGame
+      WorkspaceGame,
+      GameVersion,
+      GameImport,
+      GameUpdate,
+      TeacherProfile,
+      User
     ]),
     AuditModule,
-    WorkspacesModule
+    WorkspacesModule,
+    DedupModule
   ],
   controllers: [GamesController, StudentGamesController, GamePackagesController, GameContentController],
   providers: [GamesService, GamePackagesService, GameContentTokenCleanup],

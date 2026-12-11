@@ -5,6 +5,7 @@ import { AdminModule } from '../admin/admin.module';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { TaxonomyModule } from '../taxonomy/taxonomy.module';
+import { DedupModule } from '../dedup/dedup.module';
 import { QuestionsController } from './questions.controller';
 
 @Module({
@@ -13,7 +14,8 @@ import { QuestionsController } from './questions.controller';
     AuditModule,
     AdminModule,
     WorkspacesModule,
-    TaxonomyModule
+    TaxonomyModule,
+    DedupModule
   ],
   controllers: [QuestionsController]
 })

@@ -20,6 +20,7 @@ import { TeacherPublicProfile1700000001800 } from './1700000001800-TeacherPublic
 import { EnrollmentInactiveStatus1700000001900 } from './1700000001900-EnrollmentInactiveStatus';
 import { CurriculumFields1700000002000 } from './1700000002000-CurriculumFields';
 import { CurriculumFieldSubjectsBranch1700000002100 } from './1700000002100-CurriculumFieldSubjectsBranch';
+import { SharedGameBankDedup1700000002200 } from './1700000002200-SharedGameBankDedup';
 
 /**
  * The one migration registry.
@@ -51,5 +52,6 @@ export const MIGRATIONS = [
   TeacherPublicProfile1700000001800,
   EnrollmentInactiveStatus1700000001900,
   CurriculumFields1700000002000,
-  CurriculumFieldSubjectsBranch1700000002100
+  CurriculumFieldSubjectsBranch1700000002100,
+  SharedGameBankDedup1700000002200
 ];

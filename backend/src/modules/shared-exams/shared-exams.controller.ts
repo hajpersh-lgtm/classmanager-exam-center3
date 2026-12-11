@@ -1,6 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHash } from 'node:crypto';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
   Exam,
@@ -22,7 +21,9 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
 import { copyExamFromSnapshot } from './copy';
+import { examContentHash as contentHash } from './hash';
 import { diffVersions, metaOfVersion } from './version-diff';
+import { DedupService } from '../dedup/dedup.service';
 
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -32,52 +33,8 @@ function actor(principal: Principal): string {
 /** The three difficulty values the question bank already uses. */
 const DIFFICULTIES = ['آسان', 'متوسط', 'دشوار'];
 
-/** Stable JSON: the same content always hashes the same, whatever its key order. */
-function stableStringify(value: any): string {
-  if (value === null || value === undefined) return 'null';
-  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
-  if (typeof value === 'object') {
-    return (
-      '{' +
-      Object.keys(value)
-        .sort()
-        .map((key) => JSON.stringify(key) + ':' + stableStringify(value[key]))
-        .join(',') +
-      '}'
-    );
-  }
-  return JSON.stringify(value);
-}
-
-/**
- * Fingerprint of one publication: the frozen content plus the bank metadata a
- * teacher reads. `publishedAt` is deliberately excluded — publishing the same
- * content twice must be recognised as a duplicate, not as a new version.
- */
-function contentHash(snapshot: any, meta: any): string {
-  const content = {
-    questions: (snapshot && snapshot.questions) || [],
-    title: (snapshot && snapshot.title) || '',
-    description: (snapshot && snapshot.description) || '',
-    type: (snapshot && snapshot.type) || '',
-    durationMinutes: Number((snapshot && snapshot.durationMinutes) || 0),
-    settings: (snapshot && snapshot.settings) || {},
-    gradingSettings: (snapshot && snapshot.gradingSettings) || {},
-    totalScore: Number((snapshot && snapshot.totalScore) || 0),
-    meta: {
-      title: meta.title || '',
-      description: meta.description || '',
-      grade: meta.grade || '',
-      field: meta.field || '',
-      subject: meta.subject || '',
-      chapter: meta.chapter || '',
-      topic: meta.topic || '',
-      examType: meta.examType || '',
-      difficulty: meta.difficulty || ''
-    }
-  };
-  return createHash('sha256').update(stableStringify(content)).digest('hex');
-}
+// The publication fingerprint lives in ./hash so the publish path and the
+// duplicate scan can never disagree about what "same content" means.
 
 
 /**
@@ -106,7 +63,8 @@ export class SharedExamsController {
     @InjectRepository(ExamQuestion) private readonly links: Repository<ExamQuestion>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
-    @InjectRepository(User) private readonly users: Repository<User>
+    @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly dedup: DedupService
   ) {}
 
   // ------------------------------------------------------------------- browse
@@ -115,7 +73,12 @@ export class SharedExamsController {
   @Get('shared-exams')
   async list(@CurrentPrincipal() principal: Principal, @Query() query: Record<string, string>) {
     const user = actor(principal);
-    const qb = this.bank.createQueryBuilder('s').where("s.status = 'published'");
+    // A duplicate copy leaves the public listing on its own; its owner still
+    // sees it in the workspace views and keeps every version it published.
+    const qb = this.bank
+      .createQueryBuilder('s')
+      .where("s.status = 'published'")
+      .andWhere("s.publication_state = 'active'");
     this.applyFilters(qb, query);
     const total = await qb.getCount();
     const { page, pageSize } = this.paging(query);
@@ -139,8 +102,11 @@ export class SharedExamsController {
     const user = actor(principal);
     const row = await this.bank.findOne({ where: { id } });
     if (!row || row.status === 'removed') throw errors.notFound('آزمون بانک پیدا نشد.');
-    // A withdrawn entry is no longer public; only its own workspace may review it.
-    if (row.status !== 'published') await this.access.requireManager(user, row.workspaceId);
+    // A withdrawn or duplicate entry is no longer public; only its own workspace
+    // may review it.
+    if (row.status !== 'published' || row.publicationState !== 'active') {
+      await this.access.requireManager(user, row.workspaceId);
+    }
     const flags = await this.flags([row], query?.workspaceId, user);
     const counts = await this.importCounts([row.id]);
     const snapshot: any = row.snapshot || {};
@@ -239,6 +205,11 @@ export class SharedExamsController {
           status: 'published',
           publishedAt: now,
           currentVersion: versionNumber,
+          contentHash: hash,
+          // A new version is a fresh publication: it starts public and the
+          // duplicate check below decides whether it may stay there.
+          publicationState: 'active',
+          canonicalSharedExamId: null,
           designerUserId: user,
           designerName,
           updatedAt: now
@@ -251,6 +222,37 @@ export class SharedExamsController {
     });
 
     const saved = await this.bank.findOneOrFail({ where: { id: outcome.entryId } });
+    // Duplicate detection runs on every publication, including one whose
+    // content was published before this feature existed. An exact duplicate is
+    // withdrawn from the public bank without an administrator's approval and
+    // keeps a reference to the original; a similar pair is only reported.
+    const dedup = await this.dedup.inspect({
+      kind: 'exam',
+      hash,
+      text: [saved.title, saved.description, saved.subject, saved.topic].filter(Boolean).join(' '),
+      excludeId: saved.id,
+      grade: saved.grade,
+      subject: saved.subject,
+      ownerUserId: user,
+      workspaceId,
+      detectedBy: user
+    });
+    let duplicate: { canonicalId: string; canonicalTitle: string } | null = null;
+    if (dedup.exact) {
+      await this.bank.update(
+        { id: saved.id },
+        { publicationState: 'duplicate', canonicalSharedExamId: dedup.exact.id, updatedAt: new Date() }
+      );
+      duplicate = { canonicalId: dedup.exact.id, canonicalTitle: dedup.exact.title };
+      await this.audit.record({
+        workspaceId,
+        actorUserId: user,
+        action: 'exam.duplicate_withdrawn',
+        entity: 'shared_exam',
+        entityId: saved.id,
+        metadata: { canonicalId: dedup.exact.id }
+      });
+    }
     await this.audit.record({
       workspaceId,
       actorUserId: user,
@@ -267,7 +269,9 @@ export class SharedExamsController {
       version: outcome.version,
       currentVersion: outcome.version,
       versionCreated: outcome.created,
-      notifiedWorkspaces: outcome.notified
+      notifiedWorkspaces: outcome.notified,
+      duplicate,
+      similar: dedup.similar.map((row) => ({ id: row.id, title: row.title, score: Number(row.score.toFixed(3)) }))
     });
   }
 
@@ -557,6 +561,9 @@ export class SharedExamsController {
       designer: { name: row.designerName || '' },
       imported: flags.imported.has(row.id),
       mine: flags.mine.has(row.id),
+      /** active | duplicate — a duplicate is hidden from the public bank. */
+      publicationState: row.publicationState || 'active',
+      canonicalSharedExamId: row.canonicalSharedExamId || null,
       importCount
     };
   }
@@ -801,7 +808,7 @@ export class SharedExamsController {
   /** The filter choices the bank actually contains, so no empty option is offered. */
   private async filterOptions() {
     const rows = await this.bank.find({
-      where: { status: 'published' },
+      where: { status: 'published', publicationState: 'active' },
       select: ['grade', 'field', 'subject', 'chapter', 'difficulty']
     });
     const unique = (values: string[]) => Array.from(new Set(values.filter(Boolean))).sort();
