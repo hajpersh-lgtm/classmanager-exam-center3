@@ -109,7 +109,9 @@
       post: (path, body, options) => request('POST', path, body === undefined ? {} : body, options),
       put: (path, body, options) => request('PUT', path, body, options),
       patch: (path, body, options) => request('PATCH', path, body, options),
-      del: (path, options) => request('DELETE', path, undefined, options),
+      // A destructive admin action may carry a required reason in the body;
+      // the third argument keeps existing `del(path, options)` calls intact.
+      del: (path, options, body) => request('DELETE', path, body, options),
       /**
        * Downloads a server-generated CSV as a Blob. Unlike a bare link, this
        * surfaces an API error (for example a lost session) as a normal error

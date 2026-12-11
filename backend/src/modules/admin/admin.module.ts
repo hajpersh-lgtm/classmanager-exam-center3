@@ -2,10 +2,16 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   AdminReauthGrant,
+  AuditEvent,
   ClassRoom,
+  Exam,
+  Game,
+  Question,
   RefreshSession,
+  SharedExam,
   Student,
   StudentEnrollment,
+  TeacherProfile,
   User,
   Workspace
 } from '../../database/entities';
@@ -17,16 +23,47 @@ import { CsvExportService } from './csv-export.service';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
 import { ReauthService } from './reauth.service';
+import { TeacherDirectoryService } from './teacher-directory.service';
 import { TeacherRecoveryController } from './teacher-recovery.controller';
 import { TeacherRecoveryService } from './teacher-recovery.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Workspace, ClassRoom, Student, StudentEnrollment, RefreshSession, AdminReauthGrant]),
+    TypeOrmModule.forFeature([
+      User,
+      Workspace,
+      ClassRoom,
+      Student,
+      StudentEnrollment,
+      RefreshSession,
+      AdminReauthGrant,
+      TeacherProfile,
+      Question,
+      Exam,
+      Game,
+      SharedExam,
+      AuditEvent
+    ]),
     AuditModule
   ],
   controllers: [AdminController, AdminAuthEventsController, TeacherRecoveryController],
-  providers: [PlatformAdminService, PermissionsGuard, ReauthService, TeacherRecoveryService, CsvExportService, AdminAnalyticsService],
-  exports: [PlatformAdminService, PermissionsGuard, ReauthService, TeacherRecoveryService, CsvExportService, AdminAnalyticsService]
+  providers: [
+    PlatformAdminService,
+    PermissionsGuard,
+    ReauthService,
+    TeacherRecoveryService,
+    TeacherDirectoryService,
+    CsvExportService,
+    AdminAnalyticsService
+  ],
+  exports: [
+    PlatformAdminService,
+    PermissionsGuard,
+    ReauthService,
+    TeacherRecoveryService,
+    TeacherDirectoryService,
+    CsvExportService,
+    AdminAnalyticsService
+  ]
 })
 export class AdminModule {}
