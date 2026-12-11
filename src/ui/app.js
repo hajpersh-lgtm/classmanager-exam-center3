@@ -47,6 +47,13 @@
       CM.publicCreator.render(publicSlug);
       return;
     }
+    // The teacher recovery page is anonymous too: it renders from its own
+    // public reset route and never boots the authenticated workspace.
+    const recoveryToken = CM.teacherRecovery && CM.teacherRecovery.tokenFromLocation(root);
+    if (recoveryToken !== null) {
+      CM.teacherRecovery.render(recoveryToken);
+      return;
+    }
     CM.auth = CM.createAuth(root);
     CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
     CM.store.init();

@@ -22,6 +22,7 @@ import { CurriculumFields1700000002000 } from './1700000002000-CurriculumFields'
 import { CurriculumFieldSubjectsBranch1700000002100 } from './1700000002100-CurriculumFieldSubjectsBranch';
 import { SharedGameBankDedup1700000002200 } from './1700000002200-SharedGameBankDedup';
 import { AdminFoundation1700000002300 } from './1700000002300-AdminFoundation';
+import { TeacherRecovery1700000002400 } from './1700000002400-TeacherRecovery';
 
 /**
  * The one migration registry.
@@ -55,5 +56,6 @@ export const MIGRATIONS = [
   CurriculumFields1700000002000,
   CurriculumFieldSubjectsBranch1700000002100,
   SharedGameBankDedup1700000002200,
-  AdminFoundation1700000002300
+  AdminFoundation1700000002300,
+  TeacherRecovery1700000002400
 ];

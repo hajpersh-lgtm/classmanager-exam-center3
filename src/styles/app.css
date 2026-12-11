@@ -566,6 +566,16 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .small { font-size: 11px; }
 .tiny { font-size: 10px; }
 .mono { font-variant-numeric: tabular-nums; }
+
+/* A one-time recovery code or link is machine-generated, so it reads
+   left-to-right in a monospaced face even on the RTL page. */
+.recovery-code {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: .2px;
+}
 .spacer { flex: 1; }
 .divider { height: 1px; background: var(--line); margin: 16px 0; border: 0; }
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12px; }

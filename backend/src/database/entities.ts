@@ -684,6 +684,25 @@ export class AdminReauthGrant {
   @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
 }
 
+/**
+ * A one-time teacher password-recovery token, issued by the platform admin.
+ *
+ * Only the SHA-256 hash of the token is stored. `used_at` marks a spent token
+ * and `revoked_at` retires one superseded by a newer issue, so a token can
+ * never be replayed and a leaked database row cannot reset a password.
+ */
+@Entity('teacher_recovery_tokens')
+export class TeacherRecoveryToken {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 40 }) purpose: string;
+  @Column({ name: 'token_hash', type: 'varchar', length: 64 }) tokenHash: string;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'used_at', ...ts, nullable: true }) usedAt: Date | null;
+  @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
+}
+
 @Entity('audit_events')
 export class AuditEvent {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -1028,6 +1047,7 @@ export const ENTITIES = [
   StudentPhoto,
   StudentInvite,
   RefreshSession,
+  TeacherRecoveryToken,
   TaxonomyGrade,
   TaxonomySubject,
   TaxonomyGradeSubject,

@@ -26,7 +26,9 @@ import crypto from 'node:crypto';
  */
 export const REAUTH_SCOPES = {
   TEACHER_SUSPEND: 'teacher.suspend',
-  TEACHER_DELETE: 'teacher.delete'
+  TEACHER_DELETE: 'teacher.delete',
+  /** Issuing a one-time password-recovery token for a teacher account. */
+  TEACHER_RECOVERY: 'teacher.recovery'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];

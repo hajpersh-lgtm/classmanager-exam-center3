@@ -112,10 +112,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   try {
-    // The public creator page is a client route: /c/<slug> is served the same
-    // page as / (the SPA renders it without a session). Production nginx and the
-    // single-process static layer already fall back to index.html.
-    if (/^\/c\/[^/]+\/?$/.test(String(req.url || '').split('?')[0])) {
+    // Public client routes that are served the same page as / and rendered by
+    // the SPA without a session: a creator page (/c/<slug>) and the teacher
+    // password-recovery page (/reset?token=…). Production nginx and the
+    // single-process static layer already fall back to index.html for any
+    // client route, so the preview matches what is deployed.
+    if (/^\/(?:c\/[^/]+|reset)\/?$/.test(String(req.url || '').split('?')[0])) {
       target = path.join(root, 'index.html');
     }
     if (fs.existsSync(target) && fs.statSync(target).isDirectory()) target = path.join(target, 'index.html');

@@ -42,6 +42,13 @@ export const errors = {
   ) => new ApiError('REAUTH_REQUIRED', message, HttpStatus.FORBIDDEN),
   conflict: (message = 'این عملیات با وضعیت فعلی سازگار نیست.', details?: unknown) =>
     new ApiError('CONFLICT', message, HttpStatus.CONFLICT, details),
+  /**
+   * A teacher password-recovery token is unknown, expired, spent or revoked.
+   * One generic message and code for every case, so the public route never
+   * reveals whether a token or an account exists.
+   */
+  recoveryInvalid: (message = 'این پیوند بازیابی معتبر نیست یا منقضی شده است.') =>
+    new ApiError('RECOVERY_INVALID', message, HttpStatus.BAD_REQUEST),
   validation: (message = 'اطلاعات ارسال‌شده معتبر نیست.', details?: unknown) =>
     new ApiError('VALIDATION_FAILED', message, HttpStatus.UNPROCESSABLE_ENTITY, details),
   expired: (message = 'زمان این آزمون به پایان رسیده است.') =>

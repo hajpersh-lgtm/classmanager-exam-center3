@@ -16,14 +16,16 @@ import { CsvExportService } from './csv-export.service';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
 import { ReauthService } from './reauth.service';
+import { TeacherRecoveryController } from './teacher-recovery.controller';
+import { TeacherRecoveryService } from './teacher-recovery.service';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, Workspace, ClassRoom, Student, StudentEnrollment, RefreshSession, AdminReauthGrant]),
     AuditModule
   ],
-  controllers: [AdminController],
-  providers: [PlatformAdminService, PermissionsGuard, ReauthService, CsvExportService, AdminAnalyticsService],
-  exports: [PlatformAdminService, PermissionsGuard, ReauthService, CsvExportService, AdminAnalyticsService]
+  controllers: [AdminController, TeacherRecoveryController],
+  providers: [PlatformAdminService, PermissionsGuard, ReauthService, TeacherRecoveryService, CsvExportService, AdminAnalyticsService],
+  exports: [PlatformAdminService, PermissionsGuard, ReauthService, TeacherRecoveryService, CsvExportService, AdminAnalyticsService]
 })
 export class AdminModule {}
