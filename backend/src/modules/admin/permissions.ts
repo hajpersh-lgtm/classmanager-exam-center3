@@ -37,7 +37,9 @@ export const PERMISSIONS = {
   /** Read, assign, reply to and resolve teacher support tickets. */
   SUPPORT_MANAGE: 'admin.support.manage',
   /** Publish platform-wide announcements to teachers or administrators. */
-  ANNOUNCEMENTS_MANAGE: 'admin.announcements.manage'
+  ANNOUNCEMENTS_MANAGE: 'admin.announcements.manage',
+  /** Read the operational health centre, its diagnostics and incidents. */
+  HEALTH_VIEW: 'admin.health.view'
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -58,7 +60,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [PERMISSIONS.SESSIONS_MANAGE]: 'مدیریت نشست‌های فعال کاربران',
   [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه',
   [PERMISSIONS.SUPPORT_MANAGE]: 'رسیدگی به درخواست‌های پشتیبانی معلمان',
-  [PERMISSIONS.ANNOUNCEMENTS_MANAGE]: 'انتشار اطلاعیه‌های عمومی سامانه'
+  [PERMISSIONS.ANNOUNCEMENTS_MANAGE]: 'انتشار اطلاعیه‌های عمومی سامانه',
+  [PERMISSIONS.HEALTH_VIEW]: 'مشاهدهٔ مرکز سلامت و رخدادهای عملیاتی'
 };
 
 export function roleForUser(user: { isPlatformAdmin?: boolean } | null | undefined): string {

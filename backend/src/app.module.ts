@@ -23,7 +23,7 @@ import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
 import { CreatorModule } from './modules/creator/creator.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { SupportModule } from './modules/support/support.module';
-import { HealthController } from './modules/health/health.controller';
+import { HealthModule } from './modules/health/health.module';
 
 @Module({
   imports: [
@@ -57,8 +57,9 @@ import { HealthController } from './modules/health/health.controller';
     AnalyticsModule,
     DataModule,
     DedupModule,
-    AiModule
-  ],
-  controllers: [HealthController]
+    AiModule,
+    // Public liveness/readiness plus the Super Admin health centre.
+    HealthModule
+  ]
 })
 export class AppModule {}

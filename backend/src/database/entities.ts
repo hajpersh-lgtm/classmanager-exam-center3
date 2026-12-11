@@ -1265,6 +1265,31 @@ export class Announcement {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+/**
+ * One operational health incident (a component was degraded or unavailable).
+ *
+ * Deliberately separate from `audit_events`: an incident is mutable — it is
+ * resolved when the component recovers and its occurrence counter grows —
+ * while the security audit trail is append-only. The database allows one open
+ * incident per component (partial unique index), so repeated probes of the same
+ * failure update that row instead of writing one incident per check.
+ */
+@Entity('health_incidents')
+export class HealthIncident {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 40 }) component: string;
+  /** degraded | unavailable */
+  @Column({ type: 'varchar', length: 20 }) severity: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) signature: string;
+  @Column({ type: 'text', default: '' }) detail: string;
+  @Column({ type: 'int', default: 1 }) occurrences: number;
+  @Column({ name: 'started_at', ...ts }) startedAt: Date;
+  @Column({ name: 'last_seen_at', ...ts }) lastSeenAt: Date;
+  @Column({ name: 'resolved_at', ...ts, nullable: true }) resolvedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -1326,5 +1351,6 @@ export const ENTITIES = [
   SupportAttachment,
   SupportEvent,
   Notification,
-  Announcement
+  Announcement,
+  HealthIncident
 ];

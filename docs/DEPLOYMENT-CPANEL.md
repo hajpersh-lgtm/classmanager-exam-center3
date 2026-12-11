@@ -343,8 +343,8 @@ API. Migrations are one explicit operation per release, from `docs/MIGRATION.md`
    fresh database, `AccountsAndIdentity1700000001200` and
    `EnrollmentDecision1700000001300` last.
 7. **Start the application** and check `https://exam.xdars.ir/api/v1/health/ready`
-   (expect `{"status":"ok","database":"connected"}`) and `/api/v1/health/db`
-   (migration count).
+   (expect `{"status":"ok"}`) and `/api/v1/health` (expect `deployedCommit` to
+   name the release you just applied).
 
 Each migration runs in its own transaction (`transaction: 'each'`): a failed run stops at
 the failing migration and rolls **that** migration back completely — no half-built tables
@@ -432,13 +432,17 @@ unaffected. Keep the secret out of Git, the document root, logs and screenshots.
 
 | Path | Meaning |
 | --- | --- |
-| `/api/v1/health` | liveness — the API process answers |
-| `/api/v1/health/ready` | readiness — `200` only while PostgreSQL answers `SELECT 1` |
-| `/api/v1/health/db` | detail — database status and the number of applied migrations; **`503`** with `{"status":"error","database":"unavailable"}` while PostgreSQL is unreachable, `200` only when it answers |
-| `/health` | unversioned liveness |
+| `/api/v1/health` | liveness plus release identity (`version`, `deployedCommit`) — the deploy agent's commit probe; no diagnostics |
+| `/api/v1/health/live` | liveness only — `{"status":"ok"}`, no dependency is touched |
+| `/api/v1/health/ready` | readiness — `200` with `{"status":"ok"}` only while PostgreSQL answers `SELECT 1`, `503` otherwise |
+| `/api/v1/health/db` | compatibility alias of readiness — the same `200`/`503` contract, no diagnostics |
+| `/health` | unversioned liveness (`{"status":"ok","version":"…"}`) |
 
-Both probes are honest: `/ready` and `/db` answer `503` while `SELECT 1` fails, so a
-monitor cannot read a dead database as healthy. Point an uptime monitor at
+`/api/v1/health` is the only public route that returns metadata, and only because
+`apply-release.mjs` requires `deployedCommit` to equal the release commit it just
+wrote. It exposes no secret, host name, database detail or diagnostic. Both probes
+are honest: `/ready` and `/db` answer `503` while `SELECT 1` fails, so a monitor
+cannot read a dead database as healthy. Point an uptime monitor at
 `/api/v1/health/ready` and alert on a non-`200`. Crash handling is cPanel's: the
 application mode is Production and Passenger restarts the process; a crash loop is visible
 in `~/logs` and in the application's stderr log. Set `NODE_ENV=production` so an
@@ -574,7 +578,7 @@ In order, on the host:
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
 5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
 6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — fourteen migrations (§8).
-7. Application started; `/api/v1/health/ready` is `200` and `/health/db` reports 14 migrations (§10).
+7. Application started; `/api/v1/health/ready` is `200` and `/api/v1/health` reports the released commit (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
 9. First sign-in forces the password change; `GET /api/v1/admin/overview` then answers `200` (§9.3).
 10. `SUPER_ADMIN_BOOTSTRAP_SECRET` removed and the application restarted (§9.4).

@@ -4136,11 +4136,16 @@ test('Xdars API — integration', async (t) => {
   await t.test('health endpoint reports the database connection', async () => {
     const health = await api(ctx, 'GET', '/health/db');
     assert.equal(health.body.status, 'ok');
-    assert.equal(health.body.database, 'connected');
+    // Phase I-2: the public probe answers readiness only; the per-component
+    // diagnostics live behind Super Admin authorization.
+    assert.equal('database' in health.body, false);
 
     const ready = await api(ctx, 'GET', '/health/ready');
     assert.equal(ready.status, 200);
     assert.equal(ready.body.status, 'ok');
+
+    const denied = await api(ctx, 'GET', '/admin/health', undefined, state.teacher.accessToken);
+    assert.equal(denied.status, 403, 'a teacher cannot read the detailed diagnostics');
   });
 
   await t.test('a teacher who does not own a shared student cannot reset the global password', async () => {

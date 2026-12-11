@@ -33,6 +33,7 @@
     { id: 'audit', label: 'گزارش حسابرسی' },
     { id: 'sessions', label: 'نشست‌های فعال' },
     { id: 'ai', label: 'عملیات هوش مصنوعی' },
+    { id: 'health', label: 'مرکز سلامت' },
     { id: 'features', label: 'قابلیت‌ها' },
     { id: 'settings', label: 'تنظیمات سامانه' },
     { id: 'taxonomy', label: 'برنامهٔ درسی' }
@@ -120,6 +121,8 @@
       // Phase H: AI operations, flags, platform settings and curriculum taxonomy
       // live in their own modules; the tab only routes to them.
       if (state().adminTab === 'ai') return await CM.superAdminAi.render(body);
+      // Phase I-2: the operational health centre lives in its own module.
+      if (state().adminTab === 'health') return await CM.superAdminHealth.render(body, adminEnv());
       if (state().adminTab === 'features') return await CM.superAdminPlatform.render(body, { view: 'flags' });
       if (state().adminTab === 'settings') return await CM.superAdminPlatform.render(body, { view: 'settings' });
       if (state().adminTab === 'taxonomy') return await CM.superAdminTaxonomy.render(body);
