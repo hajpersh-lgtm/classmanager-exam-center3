@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   AdminReauthGrant,
+  Announcement,
   AuditEvent,
   ClassRoom,
   ContentDuplicate,
@@ -22,10 +23,13 @@ import {
   Workspace
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { FeaturesModule } from '../features/features.module';
 import { GamesModule } from '../games/games.module';
 import { SettingsModule } from '../settings/settings.module';
 import { AdminController } from './admin.controller';
+import { AdminAnnouncementsController } from './announcements-admin.controller';
+import { AnnouncementsAdminService } from './announcements-admin.service';
 import { AdminAuditController } from './audit-admin.controller';
 import { AdminAuthEventsController } from './auth-events.controller';
 import { AdminSessionsController } from './session-admin.controller';
@@ -75,15 +79,18 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
       ContentDuplicate,
       ContentReport,
       ContentReportEvent,
+      Announcement,
       AuditEvent
     ]),
     AuditModule,
+    NotificationsModule,
     FeaturesModule,
     SettingsModule,
     GamesModule
   ],
   controllers: [
     AdminController,
+    AdminAnnouncementsController,
     AdminPlatformSettingsController,
     AdminFeatureFlagsController,
     AdminAuditController,
@@ -112,7 +119,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     SharedExamAdminService,
     GameAdminService,
     QuestionBankAdminService,
-    ReportsAdminService
+    ReportsAdminService,
+    AnnouncementsAdminService
   ],
   exports: [
     PlatformAdminService,
@@ -127,7 +135,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     SharedExamAdminService,
     GameAdminService,
     QuestionBankAdminService,
-    ReportsAdminService
+    ReportsAdminService,
+    AnnouncementsAdminService
   ]
 })
 export class AdminModule {}

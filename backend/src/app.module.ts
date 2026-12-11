@@ -21,6 +21,8 @@ import { FeaturesModule } from './modules/features/features.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
 import { CreatorModule } from './modules/creator/creator.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { SupportModule } from './modules/support/support.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -41,6 +43,8 @@ import { HealthController } from './modules/health/health.controller';
     FeaturesModule,
     SettingsModule,
     AdminModule,
+    NotificationsModule,
+    SupportModule,
     EnrollmentsModule,
     CreatorModule,
     WorkspacesModule,

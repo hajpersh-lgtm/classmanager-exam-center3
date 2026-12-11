@@ -17,6 +17,7 @@ import { errors } from '../../common/errors';
 import { PageResult, pageResult, parsePagination } from '../../common/pagination';
 import { AuditService } from '../audit/audit.service';
 import { AuthEventsService } from '../auth/auth-events.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { hashSecret } from '../auth/password';
 import { publicUser } from '../auth/public-user';
 
@@ -64,7 +65,8 @@ export class PlatformAdminService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     private readonly audit: AuditService,
-    private readonly events: AuthEventsService
+    private readonly events: AuthEventsService,
+    private readonly notifications: NotificationsService
   ) {}
 
   /** The role without throwing; used where an admin may optionally override. */
@@ -298,15 +300,27 @@ export class PlatformAdminService {
   async approveTeacher(actorId: string, teacherId: string, meta: Meta) {
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل تأیید نیست.');
+    const changedAt = new Date();
     await this.dataSource.transaction(async (tx) => {
       await tx.update(User, { id: user.id }, {
         status: 'active',
         rejectionReason: '',
-        approvedAt: new Date(),
+        approvedAt: changedAt,
         approvedBy: actorId,
-        updatedAt: new Date()
+        updatedAt: changedAt
       });
-      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: new Date() });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: changedAt });
+      // Account security event: the teacher's own inbox learns the decision.
+      await this.notifications.notify(
+        {
+          userId: user.id,
+          kind: 'account_security',
+          title: 'حساب معلم شما تأیید شد',
+          body: 'اکنون می‌توانید وارد فضای کاری خود شوید.',
+          dedupeKey: `account:approved:${user.id}:${changedAt.toISOString()}`
+        },
+        tx
+      );
     });
     await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.approved', entity: 'user', entityId: user.id, ip: meta.ip });
     return { ok: true, status: 'active' };
@@ -335,9 +349,20 @@ export class PlatformAdminService {
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     if (user.isPlatformAdmin) throw errors.forbidden();
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل تعلیق نیست.');
+    const changedAt = new Date();
     await this.dataSource.transaction(async (tx) => {
-      await tx.update(User, { id: user.id }, { status: 'suspended', updatedAt: new Date() });
-      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'suspended', updatedAt: new Date() });
+      await tx.update(User, { id: user.id }, { status: 'suspended', updatedAt: changedAt });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'suspended', updatedAt: changedAt });
+      await this.notifications.notify(
+        {
+          userId: user.id,
+          kind: 'account_security',
+          title: 'حساب معلم شما تعلیق شد',
+          body: 'برای پیگیری با پشتیبانی سامانه در تماس باشید.',
+          dedupeKey: `account:suspended:${user.id}:${changedAt.toISOString()}`
+        },
+        tx
+      );
     });
     const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
     await this.recordSessionRevocation(user.id, 'admin.suspended', revoked, meta);
@@ -356,9 +381,20 @@ export class PlatformAdminService {
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل فعال‌سازی نیست.');
     const note = String(reason == null ? '' : reason).trim().slice(0, 500);
+    const changedAt = new Date();
     await this.dataSource.transaction(async (tx) => {
-      await tx.update(User, { id: user.id }, { status: 'active', updatedAt: new Date() });
-      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: new Date() });
+      await tx.update(User, { id: user.id }, { status: 'active', updatedAt: changedAt });
+      if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: changedAt });
+      await this.notifications.notify(
+        {
+          userId: user.id,
+          kind: 'account_security',
+          title: 'حساب معلم شما دوباره فعال شد',
+          body: 'می‌توانید دوباره وارد فضای کاری خود شوید.',
+          dedupeKey: `account:reactivated:${user.id}:${changedAt.toISOString()}`
+        },
+        tx
+      );
     });
     await this.audit.record({
       actorUserId: actorId,

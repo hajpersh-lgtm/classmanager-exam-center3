@@ -56,6 +56,7 @@
     {
       name: 'سیستم',
       items: [
+        ['support', 'پشتیبانی', 'support'],
         ['settings', 'تنظیمات و پشتیبان', 'settings'],
         ['security', 'امنیت حساب', 'shield']
       ]
@@ -264,6 +265,16 @@
         'div',
         { class: 'topbar-actions' },
         h('span', { class: 'workspace-chip' }, D.icon('school', 14), workspace.name || 'فضای کاری من'),
+        CM.notificationCenter
+          ? CM.notificationCenter.bell({
+              scope: 'teacher',
+              onOpen: (item) => {
+                const target = CM.notificationCenter.target(item && item.link);
+                if (target.scope === 'teacher' && target.ticketId) CM.supportCenter.open(target.ticketId);
+                else refresh('support');
+              }
+            })
+          : null,
         D.button('خروج', { variant: 'ghost', small: true, onclick: () => ctx().logout() }),
         h('div', { class: 'avatar', title: name, text: String(name).trim().charAt(0) || 'م' })
       )
@@ -402,6 +413,7 @@
     if (view === 'games') return CM.gameBank.render(body);
     if (view === 'game-assignments') return CM.gameAssignments.render(body);
     if (view === 'game-reports') return CM.gameAssignments.renderReports(body);
+    if (view === 'support') return CM.supportCenter.render(body);
     if (view === 'settings') return renderSettings(body);
     if (view === 'security') return CM.accountSecurity.render({ host: body, client: client(), scope: 'teacher' });
     return renderOverview(body);

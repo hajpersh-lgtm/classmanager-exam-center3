@@ -33,6 +33,23 @@ export const PHOTO_BODY_LIMIT = '14mb';
  */
 export const AVATAR_BODY_LIMIT = '8mb';
 
+/**
+ * A support message may carry up to three validated images (5 MB each before
+ * base64), so ticket creation and message routes get their own larger limit.
+ */
+export const SUPPORT_BODY_LIMIT = '24mb';
+
+/** POST /api/v1/support/tickets — the ticket plus its first message. */
+const SUPPORT_TICKET_CREATE = /^\/api\/v1\/support\/tickets\/?$/;
+
+/** POST /api/v1/(admin/)support/tickets/:id/messages — a reply with attachments. */
+const SUPPORT_MESSAGE_UPLOAD = /^\/api\/v1\/(?:admin\/)?support\/tickets\/[^/]+\/messages\/?$/;
+
+export function isSupportUpload(path: string | undefined): boolean {
+  const clean = String(path || '').split('?')[0];
+  return SUPPORT_TICKET_CREATE.test(clean) || SUPPORT_MESSAGE_UPLOAD.test(clean);
+}
+
 /** POST /api/v1/workspaces/:workspaceId/game-packages — the only raw-body route. */
 const GAME_PACKAGE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/game-packages\/?$/;
 
@@ -81,6 +98,13 @@ export function installBodyParsers(app: INestApplication): void {
   const photoJson = express.json({ limit: PHOTO_BODY_LIMIT });
   app.use((req: any, res: any, next: any) => {
     if (isStudentPhotoUpload(req.path)) return photoJson(req, res, next);
+    return next();
+  });
+  // Support tickets and replies can carry a few validated images; every other
+  // JSON route keeps the general limit.
+  const supportJson = express.json({ limit: SUPPORT_BODY_LIMIT });
+  app.use((req: any, res: any, next: any) => {
+    if (isSupportUpload(req.path)) return supportJson(req, res, next);
     return next();
   });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
