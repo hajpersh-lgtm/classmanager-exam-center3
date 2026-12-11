@@ -207,6 +207,10 @@ export class Student {
   /** Last four digits, the only part any list or export may show. */
   @Column({ name: 'national_code_last4', type: 'varchar', length: 4, nullable: true }) nationalCodeLast4: string | null;
   @Column({ name: 'last_login_at', ...ts, nullable: true }) lastLoginAt: Date | null;
+  /** Set by an administrative suspension; the identity row itself is never deleted. */
+  @Column({ name: 'suspended_at', ...ts, nullable: true }) suspendedAt: Date | null;
+  @Column({ name: 'suspended_by', type: 'uuid', nullable: true }) suspendedBy: string | null;
+  @Column({ name: 'suspension_reason', type: 'text', default: '' }) suspensionReason: string;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -228,6 +232,17 @@ export class StudentEnrollment {
   @Column({ type: 'varchar', length: 20, default: 'active' }) status: string;
   @Column({ name: 'requested_at', ...ts, nullable: true }) requestedAt: Date | null;
   @Column({ name: 'approved_at', ...ts, nullable: true }) approvedAt: Date | null;
+  /** The administrator who approved or rejected the request. */
+  @Column({ name: 'decided_by', type: 'uuid', nullable: true }) decidedBy: string | null;
+  @Column({ name: 'decided_at', ...ts, nullable: true }) decidedAt: Date | null;
+  @Column({ name: 'decision_reason', type: 'text', default: '' }) decisionReason: string;
+  /** Provenance of an administrative revocation; the row is never deleted. */
+  @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
+  @Column({ name: 'revoked_by', type: 'uuid', nullable: true }) revokedBy: string | null;
+  @Column({ name: 'revoked_scope', type: 'varchar', length: 20, nullable: true }) revokedScope: string | null;
+  @Column({ name: 'revoke_reason', type: 'text', default: '' }) revokeReason: string;
+  @Column({ name: 'restored_at', ...ts, nullable: true }) restoredAt: Date | null;
+  @Column({ name: 'restored_by', type: 'uuid', nullable: true }) restoredBy: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

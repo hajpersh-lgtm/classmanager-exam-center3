@@ -310,15 +310,9 @@ export class AdminController {
     return this.admin.deleteTeacher(principal.userId, id, dto.reason, meta(req));
   }
 
-  // ------------------------------------------------------------- students
-
-  @UseGuards(SessionGuard, PermissionsGuard)
-  @RequirePermissions(PERMISSIONS.STUDENTS_MANAGE)
-  @Get('students')
-  async students(@CurrentPrincipal() principal: Principal, @Query() query: Record<string, string>) {
-    if (principal.kind !== 'user') throw errors.forbidden();
-    return this.admin.listStudents(principal.userId, query);
-  }
+  // The student directory, profile, relationships and class management live in
+  // their own controllers (student-admin.controller.ts / class-admin.controller.ts)
+  // so this file stays the teacher-and-platform surface.
 }
 
 function meta(req: any) {

@@ -21,6 +21,7 @@
     { id: 'teachers', label: 'معلمان' },
     { id: 'questions', label: 'بانک سؤال' },
     { id: 'students', label: 'دانش‌آموزان' },
+    { id: 'classes', label: 'کلاس‌ها' },
     { id: 'authEvents', label: 'رویدادهای امنیتی' }
   ];
 
@@ -89,6 +90,7 @@
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'questions') return await renderQuestions(body);
       if (state().adminTab === 'students') return await renderStudents(body);
+      if (state().adminTab === 'classes') return await renderClasses(body);
       // The authentication log lives in its own module; the tab only routes.
       if (state().adminTab === 'authEvents') return await CM.superAdminAuthEvents.render(body);
       return await renderOverview(body);
@@ -423,107 +425,36 @@
 
   // --------------------------------------------------------------- students
 
-  const STUDENT_SORT = [
-    { value: 'createdAt:desc', label: 'تازه‌ترین' },
-    { value: 'fullName:asc', label: 'نام (الفبا)' },
-    { value: 'lastLoginAt:desc', label: 'آخرین ورود' }
-  ];
-
+  /**
+   * The global student directory, profile and relationship management live in
+   * their own module (super-admin-students.js). This tab only supplies the
+   * environment: the API client, the shared tab state and shell helpers.
+   */
   async function renderStudents(body) {
-    const search = D.input({ placeholder: 'نام یا کد ملی ۱۰ رقمی' });
-    const status = D.select([
-      { value: '', label: 'همه وضعیت‌ها' },
-      { value: 'active', label: 'فعال' },
-      { value: 'inactive', label: 'غیرفعال' }
-    ], state().adminStudentStatus || '');
-    const sort = D.select(STUDENT_SORT, state().adminStudentSort || 'createdAt:desc');
-    const countBadge = D.badge('—', 'violet');
-    const host = h('div');
-    let page = 1;
-
-    function buildParams() {
-      const params = new URLSearchParams();
-      if (search.value.trim()) params.set('q', search.value.trim());
-      if (status.value) params.set('status', status.value);
-      const parts = sort.value.split(':');
-      params.set('sort', parts[0]);
-      params.set('order', parts[1]);
-      params.set('page', String(page));
-      params.set('pageSize', '20');
-      return params;
-    }
-
-    async function draw() {
-      state().adminStudentStatus = status.value;
-      state().adminStudentSort = sort.value;
-      host.textContent = '';
-      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری دانش‌آموزان…' }));
-      const result = await client().get('/admin/students?' + buildParams().toString());
-      const rows = (result && result.items) || [];
-      if (page > (result.totalPages || 1)) {
-        page = result.totalPages || 1;
-        return draw();
-      }
-      countBadge.textContent = U.faNum(result.total || 0) + ' دانش‌آموز';
-      host.textContent = '';
-      if (!rows.length) {
-        host.appendChild(D.emptyState('دانش‌آموزی پیدا نشد.', 'جست‌وجو با نام یا کد ملی انجام می‌شود؛ کد ملی همیشه ماسک‌شده نمایش داده می‌شود.'));
-        return;
-      }
-      host.appendChild(D.dataTable({
-        columns: [
-          { title: 'نام', render: (row) => h('span', { class: 'row-title', text: row.fullName }) },
-          { title: 'کد ملی', render: (row) => h('span', { class: 'mono', text: row.nationalCodeMasked || 'ثبت‌نشده' }) },
-          { title: 'وضعیت', render: (row) => D.badge(row.status === 'active' ? 'فعال' : 'غیرفعال', row.status === 'active' ? 'green' : 'gray') },
-          { title: 'عضویت‌ها', render: (row) => U.faNum(row.enrollmentCount || 0) + ' فضای کاری' },
-          { title: 'آخرین ورود', render: (row) => (row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : '—') }
-        ],
-        rows
-      }));
-      if ((result.totalPages || 1) > 1) {
-        host.appendChild(D.pager({
-          page: result.page || page,
-          totalPages: result.totalPages || 1,
-          onChange: (next) => {
-            page = next;
-            draw().catch(fail);
-          }
-        }));
-      }
-    }
-
-    search.addEventListener('change', () => {
-      page = 1;
-      draw().catch(fail);
+    return CM.superAdminStudents.render(body, {
+      client: client(),
+      state: state(),
+      setView: ctx().setView,
+      pageHead: ctx().pageHead,
+      errorBox: ctx().errorBox,
+      infoBox: ctx().infoBox,
+      withBusy: ctx().withBusy
     });
-    filterEvents([status, sort], () => {
-      page = 1;
-      draw().catch(fail);
+  }
+
+  // ---------------------------------------------------------------- classes
+
+  /** The class directory and roster live in super-admin-classes.js. */
+  async function renderClasses(body) {
+    return CM.superAdminClasses.render(body, {
+      client: client(),
+      state: state(),
+      setView: ctx().setView,
+      pageHead: ctx().pageHead,
+      errorBox: ctx().errorBox,
+      infoBox: ctx().infoBox,
+      withBusy: ctx().withBusy
     });
-    ctx().setView(body, [
-      ctx().pageHead('دانش‌آموزان', 'هویت سراسری دانش‌آموزان؛ کد ملی هرگز به‌صورت کامل نمایش داده نمی‌شود.', [
-        D.button('خروجی CSV', {
-          variant: 'ghost',
-          icon: 'download',
-          onclick: () => ctx().withBusy(null, async () => {
-            try {
-              const params = new URLSearchParams();
-              if (search.value.trim()) params.set('q', search.value.trim());
-              if (status.value) params.set('status', status.value);
-              await downloadCsv('/admin/export/students.csv' + (params.toString() ? '?' + params.toString() : ''), 'students.csv');
-            } catch (error) {
-              fail(error);
-            }
-          })()
-        }),
-        D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
-      ]),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), countBadge, status, sort),
-        h('div', { class: 'toolbar' }, search),
-        host)
-    ]);
-    await draw();
   }
 
   // ------------------------------------------------------- forced password

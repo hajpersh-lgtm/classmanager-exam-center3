@@ -2059,6 +2059,17 @@ input.runner-answer { min-height: 48px; }
 }
 .admin-history-meta > span { overflow-wrap: anywhere; }
 .admin-history-reason { font-size: var(--text-xs); color: var(--orange); overflow-wrap: anywhere; }
+/* Super-admin student & class directories (Phase 5). */
+.student-search-row { gap: 8px; }
+.student-search-row .input { flex: 1 1 180px; min-width: 0; }
+.student-status-chips, .class-status-chips { margin: 0 0 10px; }
+.student-status-chips .chip-btn, .class-status-chips .chip-btn { display: inline-flex; align-items: center; gap: 6px; }
+.student-status-chips .chip-count, .class-status-chips .chip-count { font-variant-numeric: tabular-nums; color: var(--muted); }
+.student-status-chips .chip-btn.active .chip-count, .class-status-chips .chip-btn.active .chip-count { color: var(--blue-strong); }
+.plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plain-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; overflow-wrap: anywhere; }
+.membership-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.membership-columns h4 { margin: 0 0 8px; font-size: var(--text-sm); }
 
 @media (max-width: 640px) {
   .teacher-detail-grid { grid-template-columns: minmax(0, 1fr); }

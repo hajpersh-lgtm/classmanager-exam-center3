@@ -30,7 +30,17 @@ export const REAUTH_SCOPES = {
   /** Editing a teacher's profile fields (name, email, school information). */
   TEACHER_PROFILE: 'teacher.profile',
   /** Issuing a one-time password-recovery token for a teacher account. */
-  TEACHER_RECOVERY: 'teacher.recovery'
+  TEACHER_RECOVERY: 'teacher.recovery',
+  /** Suspending or reactivating a global student account. */
+  STUDENT_SUSPEND: 'student.suspend',
+  /** Approving, rejecting, revoking, restoring or moving a membership. */
+  STUDENT_RELATIONSHIP: 'student.relationship',
+  /** Editing a student's display name. */
+  STUDENT_PROFILE: 'student.profile',
+  /** Correcting the global national-code identity of a student. */
+  STUDENT_IDENTITY: 'student.identity',
+  /** Archiving or reactivating a class. */
+  CLASS_STATUS: 'class.status'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];
