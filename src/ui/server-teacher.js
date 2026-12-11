@@ -41,7 +41,8 @@
       name: 'اجرا و سنجش',
       items: [
         ['assignments', 'تخصیص‌ها', 'assignment'],
-        ['grading', 'نتایج و تصحیح', 'reports']
+        ['grading', 'نتایج و تصحیح', 'reports'],
+        ['analytics', 'تحلیل آزمون', 'chart']
       ]
     },
     {
@@ -394,6 +395,7 @@
     if (view === 'exam-bank') return CM.sharedExamBank.render(body);
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
+    if (view === 'analytics') return CM.analyticsPage.render(body);
     if (view === 'games') return CM.gameBank.render(body);
     if (view === 'game-assignments') return CM.gameAssignments.render(body);
     if (view === 'game-reports') return CM.gameAssignments.renderReports(body);

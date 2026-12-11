@@ -13,6 +13,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'jalali.js',
   'schema.js',
   'scoring.js',
+  'analytics.js',
   'curriculum.js',
   'taxonomy.js',
   'shared-exams.js',
