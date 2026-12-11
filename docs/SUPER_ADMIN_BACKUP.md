@@ -79,6 +79,26 @@ What keeps this durable and safe:
 - No external storage service is involved: no object store, no network file system, nothing that
   has to be reachable for a backup to run.
 
+### Verified with a real volume
+
+The wiring above was exercised end to end on the development stack (Node 22, PostgreSQL 16) with
+`BACKUP_DIR=/var/lib/xdars-backups` mounted from a named volume:
+
+- a manual backup completed and verified — 1,626,435 bytes, directory mode `0700 root:root`,
+  archive mode `0600`;
+- the API container was removed and recreated: the archive's SHA-256 was **identical** afterwards,
+  so the bytes live on the volume and not in the container;
+- the same backup was re-read through the API, re-verified, and restored
+  (`restore status=completed`) from that archive after the recreation;
+- `GET /var/lib/xdars-backups/<file>` and `GET /<file>` on the public entry point both answered
+  `404`, and the download route answered `401` without a session;
+- deleting the backup removed its archive from the volume.
+
+In a Base44-managed development environment the same two lines belong in the shared Compose file
+(`BACKUP_DIR=/var/lib/xdars-backups` on the API plus `xdars_backups:/var/lib/xdars-backups` and the
+top-level `xdars_backups:` volume). Until that is applied there, the dev API falls back to
+`<cwd>/var/backups`, which sits inside the bind-mounted source tree and is not a durable volume.
+
 ## What an archive contains
 
 Every table in the `public` schema, row by row, including `bytea` binary assets such as
