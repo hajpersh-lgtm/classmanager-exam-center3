@@ -13,6 +13,7 @@ import {
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
+import { DedupModule } from '../dedup/dedup.module';
 import { SharedExamsController } from './shared-exams.controller';
 import { SharedExamUpdatesController } from './shared-exam-updates.controller';
 
@@ -30,7 +31,8 @@ import { SharedExamUpdatesController } from './shared-exam-updates.controller';
       User
     ]),
     AuditModule,
-    WorkspacesModule
+    WorkspacesModule,
+    DedupModule
   ],
   controllers: [SharedExamsController, SharedExamUpdatesController]
 })

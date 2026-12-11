@@ -4658,6 +4658,179 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== /src/core/dedup.js ==== */
+/*
+ * Content duplicate detection — pure helpers.
+ *
+ * One rule set for questions, exams and games. The server owns every decision
+ * (which row is canonical, what is withdrawn, what is only reported); this
+ * module only normalizes text, canonicalizes content and measures similarity,
+ * so the exact same rules are used by the API, the standalone build and the
+ * tests.
+ *
+ * Two levels exist and they never mix:
+ *   exact   — the canonical JSON of the content is byte-identical. The newer
+ *             copy is withdrawn from the public bank automatically.
+ *   similar — the token sets overlap at or above SIMILAR_THRESHOLD. Nothing is
+ *             withdrawn; the pair is reported to an administrator.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  /** At or above this token overlap a pair is reported as probably duplicate. */
+  const SIMILAR_THRESHOLD = 0.8;
+  /** Below this the pair is not even worth a report. */
+  const REPORT_THRESHOLD = 0.6;
+  /** How many public rows of one kind are compared for similarity. */
+  const MAX_CANDIDATES = 200;
+
+  const KINDS = ['question', 'exam', 'game'];
+  const KIND_LABELS = { question: 'سؤال', exam: 'آزمون', game: 'بازی' };
+  const MATCH_LABELS = { exact: 'تکراری دقیق', similar: 'مشابه' };
+  const METRIC_LABELS = { 'sha256-canonical-json': 'هش محتوای کانونی', 'token-jaccard': 'هم‌پوشانی واژه‌ها' };
+  const STATUS_LABELS = {
+    auto_withdrawn: 'از بانک عمومی خارج شد',
+    reported: 'در انتظار بررسی ادمین',
+    dismissed: 'بررسی و رد شد'
+  };
+  const STATUS_TONES = { auto_withdrawn: 'orange', reported: 'violet', dismissed: 'gray' };
+
+  const ARABIC_FORMS = [
+    [/[\u0623\u0625\u0622]/g, '\u0627'], // أ إ آ → ا
+    [/\u064A/g, '\u06CC'], // ي → ی
+    [/\u0643/g, '\u06A9'], // ك → ک
+    [/\u0629/g, '\u0647'], // ة → ه
+    [/[\u064B-\u0652\u0670]/g, ''], // diacritics
+    [/\u0640/g, ''] // tatweel
+  ];
+
+  /** Text form used for comparison: no Arabic/Persian spelling noise. */
+  function normalize(value) {
+    let text = String(value == null ? '' : value);
+    if (typeof text.normalize === 'function') text = text.normalize('NFKC');
+    text = text.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+    ARABIC_FORMS.forEach(([pattern, replacement]) => {
+      text = text.replace(pattern, replacement);
+    });
+    return text
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  function tokens(value) {
+    const clean = normalize(value);
+    return clean ? clean.split(' ') : [];
+  }
+
+  /** Deep, key-sorted, normalized copy: equal content → equal JSON. */
+  function canonicalize(value) {
+    if (Array.isArray(value)) return value.map(canonicalize);
+    if (value && typeof value === 'object') {
+      const out = {};
+      Object.keys(value)
+        .sort()
+        .forEach((key) => {
+          if (value[key] !== undefined && value[key] !== null) out[key] = canonicalize(value[key]);
+        });
+      return out;
+    }
+    if (typeof value === 'string') return normalize(value);
+    return value;
+  }
+
+  function canonicalJson(value) {
+    return JSON.stringify(canonicalize(value));
+  }
+
+  /** Jaccard overlap of the two token sets, 0…1. */
+  function similarity(left, right) {
+    const a = new Set(tokens(left));
+    const b = new Set(tokens(right));
+    if (!a.size || !b.size) return 0;
+    let shared = 0;
+    a.forEach((token) => {
+      if (b.has(token)) shared += 1;
+    });
+    return shared / (a.size + b.size - shared);
+  }
+
+  /** The pair class for a similarity score, or '' when nothing is reported. */
+  function classifySimilarity(score) {
+    const value = Number(score) || 0;
+    if (value >= SIMILAR_THRESHOLD) return 'similar';
+    if (value >= REPORT_THRESHOLD) return 'near';
+    return '';
+  }
+
+  function kindLabel(kind) {
+    return KIND_LABELS[kind] || String(kind || '');
+  }
+
+  function matchLabel(match) {
+    return MATCH_LABELS[match] || String(match || '');
+  }
+
+  function metricLabel(metric) {
+    return METRIC_LABELS[metric] || String(metric || '');
+  }
+
+  function statusLabel(status) {
+    return STATUS_LABELS[status] || String(status || '');
+  }
+
+  function statusTone(status) {
+    return STATUS_TONES[status] || 'gray';
+  }
+
+  /** One sentence an administrator reads in the audit list. */
+  function findingSentence(finding) {
+    const row = finding || {};
+    const score = Math.round((Number(row.score) || 0) * 100);
+    if (row.matchType === 'exact') {
+      return kindLabel(row.kind) + ' «' + (row.duplicateTitle || '') + '» با «' + (row.canonicalTitle || '') + '» یکسان است.';
+    }
+    return (
+      kindLabel(row.kind) +
+      ' «' +
+      (row.duplicateTitle || '') +
+      '» با «' +
+      (row.canonicalTitle || '') +
+      '» حدود ' +
+      score +
+      '٪ هم‌پوشانی دارد.'
+    );
+  }
+
+  CM.dedup = {
+    KINDS,
+    KIND_LABELS,
+    MATCH_LABELS,
+    STATUS_LABELS,
+    SIMILAR_THRESHOLD,
+    REPORT_THRESHOLD,
+    MAX_CANDIDATES,
+    normalize,
+    tokens,
+    canonicalize,
+    canonicalJson,
+    similarity,
+    classifySimilarity,
+    kindLabel,
+    matchLabel,
+    metricLabel,
+    statusLabel,
+    statusTone,
+    findingSentence
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.dedup;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== /src/core/storage.js ==== */
 /*
  * Storage adapters. The application never touches localStorage directly:
@@ -6164,6 +6337,108 @@ input.runner-answer { min-height: 48px; }
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.gameEngine;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/core/shared-games.js ==== */
+/*
+ * Shared game bank («بانک بازی همکاران») — pure helpers.
+ *
+ * The server owns publication, ownership, copying and every access decision;
+ * this module only shapes the query string and the labels the browser shows,
+ * so the filters and the provenance/update wording are testable without a DOM.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  const FILTER_KEYS = ['search', 'scope', 'grade', 'subject', 'chapter', 'topic', 'type', 'format', 'sort', 'page', 'pageSize'];
+  const UPDATE_STATUS_LABELS = { pending: 'در انتظار تصمیم', accepted: 'به‌روزرسانی شد', declined: 'رد شد' };
+  const UPDATE_STATUS_TONES = { pending: 'orange', accepted: 'green', declined: 'gray' };
+
+  function text(value, max) {
+    const clean = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    return max ? clean.slice(0, max) : clean;
+  }
+
+  /** Persian digits, the same form the rest of the interface shows. */
+  function faNum(value) {
+    return CM.util && typeof CM.util.faNum === 'function' ? CM.util.faNum(value) : String(value);
+  }
+
+  /** Drops empty filters, so a cleared box never becomes `?grade=`. */
+  function buildQuery(filters) {
+    const data = filters || {};
+    const parts = [];
+    FILTER_KEYS.forEach((key) => {
+      const value = text(data[key], 160);
+      if (!value) return;
+      parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(value));
+    });
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+
+  function typeLabel(type) {
+    const engine = CM.gameEngine;
+    if (engine && typeof engine.typeLabel === 'function') return engine.typeLabel(type);
+    return type === 'html5' ? 'بازی HTML5' : String(type || '');
+  }
+
+  function versionLabel(version) {
+    const n = Math.max(0, Math.floor(Number(version) || 0));
+    return n ? 'نسخهٔ ' + faNum(n) : '';
+  }
+
+  /** Provenance line of a received copy: who wrote it and which version came. */
+  function originLabel(game) {
+    const row = game || {};
+    if (!row.originGameId) return '';
+    const designer = text(row.originDesignerName, 120) || 'همکار';
+    const version = versionLabel(row.originVersion);
+    return 'دریافت‌شده از ' + designer + (version ? ' — ' + version : '');
+  }
+
+  function updateStatusLabel(status) {
+    return UPDATE_STATUS_LABELS[status] || String(status || '');
+  }
+
+  function updateStatusTone(status) {
+    return UPDATE_STATUS_TONES[status] || 'gray';
+  }
+
+  function updateNotice(update) {
+    const row = update || {};
+    return (
+      'نسخهٔ ' +
+      faNum(Number(row.toVersion) || 0) +
+      ' بازی «' +
+      text(row.gameTitle, 160) +
+      '» منتشر شد' +
+      (row.designerName ? ' — ' + text(row.designerName, 120) : '') +
+      '.'
+    );
+  }
+
+  function duplicateNotice(game) {
+    const row = game || {};
+    if (row.publicationState !== 'duplicate') return '';
+    return 'این محتوا با نسخهٔ اصلی یکسان است و از فهرست عمومی خارج شده؛ نسخهٔ اصلی و سوابق آن حفظ می‌شوند.';
+  }
+
+  CM.sharedGames = {
+    FILTER_KEYS,
+    buildQuery,
+    typeLabel,
+    versionLabel,
+    originLabel,
+    updateStatusLabel,
+    updateStatusTone,
+    updateNotice,
+    duplicateNotice
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = CM.sharedGames;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -22538,6 +22813,7 @@ input.runner-answer { min-height: 48px; }
   const D = CM.dom;
   const U = CM.util;
   const G = CM.gameEngine;
+  const SG = CM.sharedGames;
   const h = D.h;
 
   const filters = {
@@ -22545,6 +22821,7 @@ input.runner-answer { min-height: 48px; }
     scope: 'all',
     grade: '',
     subject: '',
+    topic: '',
     type: '',
     format: '',
     difficulty: '',
@@ -22648,6 +22925,144 @@ input.runner-answer { min-height: 48px; }
         }
       });
     }).catch((error) => D.toast(error.message, 'error'));
+  }
+
+  // -------------------------------------------------------- shared game bank
+
+  /** Preview of a bank game: metadata and provenance, plus a real playthrough. */
+  function previewShared(game) {
+    client().get('/games/shared/' + game.id + '/preview').then((detail) => {
+      const designer = (detail.designer && detail.designer.name) || detail.designerName || 'همکار';
+      if (detail.format === 'html5') {
+        const modal = D.modal({
+          title: 'پیش‌نمایش: ' + detail.title,
+          subtitle: 'بازی HTML5 — پس از دریافت، بستهٔ بازی مستقل در فضای کاری شما ساخته می‌شود.',
+          footer: [
+            D.button('بستن', { variant: 'ghost', onclick: () => modal.close() }),
+            D.button('دریافت بازی', { icon: 'download', onclick: () => { modal.close(); receiveGame(detail); } })
+          ]
+        });
+        D.append(modal.body, [
+          h('p', { class: 'muted', text: 'سازنده: ' + designer }),
+          h('p', { class: 'muted small', text: [detail.typeLabel, detail.subject || null, detail.grade || null, detail.difficulty].filter(Boolean).join(' · ') }),
+          detail.description ? h('p', { text: detail.description }) : null,
+          detail.instructions ? D.notice(detail.instructions, 'info') : null
+        ]);
+        return;
+      }
+      const snapshot = G.buildSnapshot({
+        id: detail.id,
+        type: detail.type,
+        title: detail.title,
+        description: detail.description,
+        instructions: detail.instructions,
+        grade: detail.grade,
+        subject: detail.subject,
+        difficulty: detail.difficulty,
+        settings: detail.settings || {},
+        content: detail.content || { stages: [] }
+      });
+      const saved = {};
+      const attempt = {
+        id: 'preview_' + Date.now(),
+        attemptNumber: 1,
+        startedAt: new Date().toISOString(),
+        expiresAt: null,
+        remainingSeconds: snapshot.settings.timeLimitSeconds > 0 ? snapshot.settings.timeLimitSeconds : null,
+        game: G.toStudentSnapshot(snapshot),
+        answers: {}
+      };
+      const stub = {
+        put: async (path, body) => {
+          Object.assign(saved, body.answers || {});
+          return { answers: saved };
+        },
+        post: async () => ({ duplicate: false, expired: false, status: 'submitted', result: G.gradeAttempt(snapshot, saved) })
+      };
+      const modal = D.modal({
+        title: 'پیش‌نمایش: ' + detail.title,
+        subtitle: 'سازنده: ' + designer + (detail.currentVersion ? ' — ' + SG.versionLabel(detail.currentVersion) : ''),
+        wide: true,
+        footer: [
+          D.button('بستن پیش‌نمایش', { variant: 'ghost', onclick: () => modal.close() }),
+          D.button('دریافت بازی', { icon: 'download', onclick: () => { modal.close(); receiveGame(detail); } })
+        ]
+      });
+      const host = h('div', { class: 'game-preview' });
+      modal.body.appendChild(host);
+      CM.gamePlayer.mount({
+        host: host,
+        attempt: attempt,
+        client: stub,
+        onExit: () => modal.close(),
+        onFinished: () => {
+          D.toast('پیش‌نمایش پایان یافت. برای استفاده در کلاس، بازی را دریافت کنید.', 'info');
+        }
+      });
+    }).catch((error) => D.toast(error.message, 'error'));
+  }
+
+  /** Takes an independent copy of the newest published version. */
+  function receiveGame(game) {
+    return CM.serverCtx.withBusy(null, async () => {
+      try {
+        const copy = await client().post('/workspaces/' + workspaceId() + '/games/from-shared/' + game.id);
+        D.toast(copy.alreadyImported ? 'این بازی از قبل در کتابخانهٔ شما هست.' : 'بازی در کتابخانهٔ شما ساخته شد.', 'success');
+        CM.serverCtx.renderTeacher('games');
+      } catch (error) {
+        D.toast(error.message || 'دریافت بازی انجام نشد.', 'error');
+      }
+    })();
+  }
+
+  function decideUpdate(update, action) {
+    return CM.serverCtx.withBusy(null, async () => {
+      try {
+        if (action === 'accept') {
+          const ok = await D.confirmDialog({
+            title: 'به‌روزرسانی بازی',
+            message: SG.updateNotice(update) + ' نسخهٔ تازه در کتابخانهٔ شما ساخته می‌شود و نسخهٔ فعلی با تخصیص‌ها و نتایجش دست‌نخورده می‌ماند.',
+            confirmText: 'به‌روزرسانی کن'
+          });
+          if (!ok) return;
+          await client().post('/workspaces/' + workspaceId() + '/game-updates/' + update.id + '/accept');
+          D.toast('نسخهٔ تازه ساخته شد.', 'success');
+        } else {
+          await client().post('/workspaces/' + workspaceId() + '/game-updates/' + update.id + '/decline');
+          D.toast('به‌روزرسانی رد شد.', 'success');
+        }
+        CM.serverCtx.renderTeacher('games');
+      } catch (error) {
+        D.toast(error.message || 'عملیات انجام نشد.', 'error');
+      }
+    })();
+  }
+
+  function updatesCard(updates) {
+    const pending = (updates.items || []).filter((row) => row.status === 'pending');
+    if (!pending.length) return null;
+    const list = h('div', { class: 'update-list' });
+    pending.forEach((update) => {
+      list.appendChild(h('div', { class: 'card update-card' },
+        h('div', { class: 'update-head' },
+          h('h4', { text: update.gameTitle }),
+          D.badge(SG.updateStatusLabel(update.status), SG.updateStatusTone(update.status))
+        ),
+        h('p', { class: 'muted small', text: SG.updateNotice(update) }),
+        h('div', { class: 'btn-row' },
+          D.button('به‌روزرسانی کن', { small: true, icon: 'check', onclick: () => decideUpdate(update, 'accept') }),
+          D.button('رد کن', { variant: 'ghost', small: true, onclick: () => decideUpdate(update, 'decline') })
+        )
+      ));
+    });
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'نسخه‌های تازهٔ بازی‌های دریافتی' }),
+        D.badge(U.faNum(pending.length) + ' در انتظار', 'orange')
+      ),
+      h('p', { class: 'muted small', text: 'به‌روزرسانی فقط با تأیید شما انجام می‌شود؛ تخصیص‌ها و نتایج قبلی تغییر نمی‌کنند.' }),
+      list
+    );
   }
 
   // ------------------------------------------------------------- assigning
@@ -22761,20 +23176,21 @@ input.runner-answer { min-height: 48px; }
   async function render(body) {
     CM.serverCtx.setView(body, [h('div', { class: 'loading', text: 'در حال بارگذاری بانک بازی…' })]);
     try {
-      const [catalog, classes, students, games] = await Promise.all([
+      const [catalog, classes, students, games, updates] = await Promise.all([
         loadCatalog(),
         client().get('/workspaces/' + workspaceId() + '/classes'),
         client().get('/workspaces/' + workspaceId() + '/students'),
-        client().get('/workspaces/' + workspaceId() + '/games' + queryString())
+        client().get('/workspaces/' + workspaceId() + '/games' + queryString()),
+        client().get('/workspaces/' + workspaceId() + '/game-updates')
       ]);
-      draw(body, { catalog: catalog, classes: classes, students: students, games: games });
+      draw(body, { catalog: catalog, classes: classes, students: students, games: games, updates: updates });
     } catch (error) {
       CM.serverCtx.setView(body, [CM.serverCtx.errorBox(error.message)]);
     }
   }
 
   function draw(body, data) {
-    const { catalog, classes, students, games } = data;
+    const { catalog, classes, students, games, updates } = data;
     const gradeNames = CM.taxonomyFields.gradeNames(catalog);
     const subjectNames = (catalog.subjects || []).filter((row) => row.active !== false).map((row) => row.name);
 
@@ -22797,6 +23213,15 @@ input.runner-answer { min-height: 48px; }
     gradeSelect.addEventListener('change', () => { filters.grade = gradeSelect.value; render(body); });
     const subjectSelect = D.select([{ value: '', label: 'همهٔ درس‌ها' }].concat(subjectNames.map((name) => ({ value: name, label: name }))), filters.subject);
     subjectSelect.addEventListener('change', () => { filters.subject = subjectSelect.value; render(body); });
+    const topicInput = D.input({ value: filters.topic, placeholder: 'موضوع یا مبحث…', 'aria-label': 'فیلتر موضوع' });
+    let topicTimer = null;
+    topicInput.addEventListener('input', () => {
+      clearTimeout(topicTimer);
+      topicTimer = setTimeout(() => {
+        filters.topic = topicInput.value.trim();
+        render(body);
+      }, 350);
+    });
     const typeSelect = D.select([{ value: '', label: 'همهٔ انواع بازی' }]
       .concat(G.GAME_TYPE_ORDER.map((id) => ({ value: id, label: G.typeLabel(id) })))
       .concat([{ value: 'html5', label: G.FORMAT_LABELS.html5 }]), filters.type);
@@ -22838,20 +23263,25 @@ input.runner-answer { min-height: 48px; }
     });
 
     const children = [
-      CM.serverCtx.pageHead('بانک بازی‌های آموزشی', 'بازی بومی بسازید یا بازی HTML5 آماده را بارگذاری و تخصیص دهید.', [uploadButton, createButton, promptButton]),
+      CM.serverCtx.pageHead('بانک بازی‌های آموزشی', 'بازی بومی بسازید یا بازی HTML5 آماده را بارگذاری و تخصیص دهید.', [uploadButton, createButton, promptButton])
+    ];
+    const updateCard = updatesCard(updates);
+    if (updateCard) children.push(updateCard);
+    children.push(
       h('div', { class: 'card game-filters' },
         h('div', { class: 'filter-grid' },
           D.field('جستجو', searchInput),
           D.field('دامنه', scopeSelect),
           D.field('پایه', gradeSelect),
           D.field('درس', subjectSelect),
+          D.field('موضوع', topicInput),
           D.field('نوع بازی', typeSelect),
           D.field('فرمت', formatSelect),
           D.field('سطح', difficultySelect),
           D.field('وضعیت', statusSelect)
         )
       )
-    ];
+    );
 
     if (!games.length) {
       children.push(D.emptyState('بازی‌ای با این فیلترها پیدا نشد.', 'فیلترها را تغییر دهید یا نخستین بازی خود را بسازید.', createButton));
@@ -22862,7 +23292,7 @@ input.runner-answer { min-height: 48px; }
     const grid = h('div', { class: 'game-bank-grid' });
     games.forEach((game) => {
       const actions = [];
-      actions.push(D.button('پیش‌نمایش', { variant: 'ghost', small: true, icon: 'eye', onclick: () => previewGame(game) }));
+      actions.push(D.button('پیش‌نمایش', { variant: 'ghost', small: true, icon: 'eye', onclick: () => (game.isShared && !game.isOwner ? previewShared(game) : previewGame(game)) }));
       if (game.isOwner) {
         actions.push(D.button('ویرایش', { variant: 'secondary', small: true, icon: 'edit', onclick: () => {
           if (game.format === 'html5') {
@@ -22882,9 +23312,17 @@ input.runner-answer { min-height: 48px; }
         if (game.status === 'draft') {
           actions.push(D.button('انتشار', { small: true, icon: 'publish', onclick: () => act(game, 'publish') }));
         }
+        if (game.status === 'published' && game.version > (game.publishedVersion || 0)) {
+          // A newer edit is published as a new frozen version; receivers are
+          // notified and decide for themselves.
+          actions.push(D.button('انتشار نسخهٔ ' + U.faNum(game.version), { small: true, icon: 'publish', onclick: () => act(game, 'publish') }));
+        }
         if (game.status === 'published') {
           actions.push(D.button(game.isShared ? 'حذف از بانک اشتراکی' : 'اشتراک در بانک', { variant: 'ghost', small: true, icon: 'users', onclick: () => act(game, 'share') }));
         }
+      }
+      if (!game.isOwner && game.isShared && game.status === 'published' && game.publicationState !== 'duplicate') {
+        actions.push(D.button('دریافت بازی', { small: true, icon: 'download', onclick: () => receiveGame(game) }));
       }
       actions.push(D.button('تکثیر', { variant: 'ghost', small: true, icon: 'copy', onclick: () => act(game, 'duplicate') }));
       if (game.status === 'published') {
@@ -22900,6 +23338,8 @@ input.runner-answer { min-height: 48px; }
           h('div', { class: 'inline' },
             statusBadge(game),
             game.isShared ? D.badge('اشتراکی', 'violet') : null,
+            game.publicationState === 'duplicate' ? D.badge('تکراری — خارج از بانک عمومی', 'orange') : null,
+            game.originGameId ? D.badge('دریافت‌شده', 'gray') : null,
             game.format === 'html5' ? D.badge('HTML5', 'violet') : null,
             game.format === 'html5'
               ? D.badge(game.resultMode === 'self_reported' ? 'امتیاز خودگزارش‌شده' : 'بدون امتیاز', game.resultMode === 'self_reported' ? 'orange' : 'gray')
@@ -22908,11 +23348,18 @@ input.runner-answer { min-height: 48px; }
         ),
         h('p', { class: 'muted small', text: [game.typeLabel, game.subject || null, game.grade || null, game.difficulty].filter(Boolean).join(' · ') }),
         game.description ? h('p', { class: 'game-card-description', text: game.description }) : null,
+        game.isShared && !game.isOwner && game.designerName
+          ? h('p', { class: 'muted small', text: 'سازنده: ' + game.designerName })
+          : null,
+        game.originGameId
+          ? h('p', { class: 'muted small', text: SG.originLabel(game) })
+          : null,
+        SG.duplicateNotice(game) ? D.notice(SG.duplicateNotice(game), 'warn') : null,
         h('div', { class: 'game-card-stats' },
           game.format === 'html5' ? h('span', { text: 'بازی HTML5 بارگذاری‌شده' }) : h('span', { text: U.faNum(game.stageCount) + ' مرحله' }),
           game.format === 'html5' ? null : h('span', { text: U.faNum(game.totalPoints) + ' امتیاز' }),
           game.estimatedMinutes ? h('span', { text: U.faNum(game.estimatedMinutes) + ' دقیقه' }) : null,
-          h('span', { text: game.isOwner ? 'ساختهٔ شما' : 'بانک اشتراکی' })
+          h('span', { text: game.isOwner ? 'ساختهٔ شما' : game.designerName ? 'سازنده: ' + game.designerName : 'بانک اشتراکی' })
         ),
         h('div', { class: 'btn-row game-card-actions' }, actions)
       ));

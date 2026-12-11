@@ -14,6 +14,7 @@ import { SharedExamsModule } from './modules/shared-exams/shared-exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
 import { DataModule } from './modules/data/data.module';
 import { AiModule } from './modules/ai/ai.module';
+import { DedupModule } from './modules/dedup/dedup.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
 import { CreatorModule } from './modules/creator/creator.module';
@@ -45,6 +46,7 @@ import { HealthController } from './modules/health/health.controller';
     SharedExamsModule,
     AttemptsModule,
     DataModule,
+    DedupModule,
     AiModule
   ],
   controllers: [HealthController]

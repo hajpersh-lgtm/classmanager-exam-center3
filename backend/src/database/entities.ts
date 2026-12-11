@@ -396,6 +396,12 @@ export class Question {
   /** Set on a personal copy that was imported from the shared bank. */
   @Column({ name: 'source_question_id', type: 'uuid', nullable: true }) sourceQuestionId: string | null;
   @Column({ name: 'bank_version', type: 'int', default: 1 }) bankVersion: number;
+  /** Hash of the question's own content; equal hashes mean the same question. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  /** active | duplicate — a duplicate stays owned but leaves the public bank. */
+  @Column({ name: 'publication_state', type: 'varchar', length: 20, default: 'active' }) publicationState: string;
+  /** The original this question duplicates, when one was found. */
+  @Column({ name: 'canonical_question_id', type: 'uuid', nullable: true }) canonicalQuestionId: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -479,6 +485,11 @@ export class SharedExam {
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
   /** The newest published version; the row itself always mirrors it. */
   @Column({ name: 'current_version', type: 'int', default: 1 }) currentVersion: number;
+  /** Hash of the published content; equal hashes mean the same exam. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  /** active | duplicate — a duplicate leaves the public bank but keeps its versions. */
+  @Column({ name: 'publication_state', type: 'varchar', length: 20, default: 'active' }) publicationState: string;
+  @Column({ name: 'canonical_shared_exam_id', type: 'uuid', nullable: true }) canonicalSharedExamId: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -699,6 +710,18 @@ export class Game {
   @Column({ name: 'published_version', type: 'int', nullable: true }) publishedVersion: number | null;
   @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  /** Hash of the game's own content (not its title); equal hashes mean the same game. */
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  /** active | duplicate — a duplicate leaves the public bank and keeps its history. */
+  @Column({ name: 'publication_state', type: 'varchar', length: 20, default: 'active' }) publicationState: string;
+  @Column({ name: 'canonical_game_id', type: 'uuid', nullable: true }) canonicalGameId: string | null;
+  /** Provenance of a copy received from the bank; null on an original game. */
+  @Column({ name: 'origin_game_id', type: 'uuid', nullable: true }) originGameId: string | null;
+  @Column({ name: 'origin_designer_name', type: 'varchar', length: 160, default: '' }) originDesignerName: string;
+  @Column({ name: 'origin_version', type: 'int', default: 0 }) originVersion: number;
+  /** The received copy this one replaced after accepting a newer bank version. */
+  @Column({ name: 'supersedes_game_id', type: 'uuid', nullable: true }) supersedesGameId: string | null;
+  @Column({ name: 'shared_at', ...ts, nullable: true }) sharedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -812,6 +835,105 @@ export class GameContentToken {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+// ------------------------------------------------------- shared game bank
+//
+// The game bank freezes one immutable row per published version, exactly like
+// the exam bank. A teacher who receives a copy owns an independent game row;
+// the version row keeps saying what the copy originally came from, so a later
+// publish by the designer can never change a received copy or its history.
+
+@Entity('game_versions')
+@Unique('game_versions_uq', ['gameId', 'version'])
+export class GameVersion {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'game_id', type: 'uuid' }) gameId: string;
+  @Column({ type: 'int' }) version: number;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) snapshot: Record<string, unknown>;
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, default: '' }) contentHash: string;
+  @Column({ type: 'varchar', length: 200, default: '' }) title: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 160, default: '' }) topic: string;
+  @Column({ name: 'game_type', type: 'varchar', length: 30, default: '' }) gameType: string;
+  @Column({ type: 'varchar', length: 20, default: 'native' }) format: string;
+  @Column({ name: 'result_mode', type: 'varchar', length: 20, default: 'server_verified' }) resultMode: string;
+  @Column({ type: 'varchar', length: 20, default: '' }) difficulty: string;
+  @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
+  @Column({ type: 'varchar', length: 20, default: 'published' }) status: string;
+  @Column({ name: 'published_by', type: 'uuid', nullable: true }) publishedBy: string | null;
+  @Column({ name: 'published_at', ...ts, default: () => 'now()' }) publishedAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** The receipt of one received copy: which version, by whom, into which workspace. */
+@Entity('game_imports')
+export class GameImport {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'game_id', type: 'uuid' }) gameId: string;
+  @Column({ name: 'version_id', type: 'uuid' }) versionId: string;
+  @Column({ name: 'version_number', type: 'int', default: 1 }) versionNumber: number;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'copy_game_id', type: 'uuid' }) copyGameId: string;
+  @Column({ name: 'previous_game_id', type: 'uuid', nullable: true }) previousGameId: string | null;
+  @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** A newer bank version waiting for the receiving teacher's own decision. */
+@Entity('game_updates')
+@Unique('game_updates_version_copy_uq', ['versionId', 'copyGameId'])
+export class GameUpdate {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'game_id', type: 'uuid' }) gameId: string;
+  @Column({ name: 'version_id', type: 'uuid' }) versionId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'copy_game_id', type: 'uuid' }) copyGameId: string;
+  @Column({ name: 'from_version', type: 'int', default: 0 }) fromVersion: number;
+  @Column({ name: 'to_version', type: 'int' }) toVersion: number;
+  @Column({ name: 'game_title', type: 'varchar', length: 200, default: '' }) gameTitle: string;
+  @Column({ name: 'designer_name', type: 'varchar', length: 160, default: '' }) designerName: string;
+  /** pending | accepted | declined */
+  @Column({ type: 'varchar', length: 20, default: 'pending' }) status: string;
+  @Column({ name: 'decided_by', type: 'uuid', nullable: true }) decidedBy: string | null;
+  @Column({ name: 'decided_at', ...ts, nullable: true }) decidedAt: Date | null;
+  @Column({ name: 'successor_game_id', type: 'uuid', nullable: true }) successorGameId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/**
+ * One auditable duplicate finding for any content kind.
+ *
+ * Nothing is deleted or merged: `canonical_id` is the original kept public,
+ * `duplicate_id` is the newer row that was withdrawn (`auto_withdrawn`) or is
+ * only reported for review (`reported`). The row names the metric, the score
+ * and the moment, so the decision can be audited later.
+ */
+@Entity('content_duplicates')
+@Unique('content_duplicates_pair_uq', ['kind', 'canonicalId', 'duplicateId', 'matchType'])
+export class ContentDuplicate {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  /** question | exam | game */
+  @Column({ type: 'varchar', length: 20 }) kind: string;
+  @Column({ name: 'canonical_id', type: 'uuid' }) canonicalId: string;
+  @Column({ name: 'duplicate_id', type: 'uuid' }) duplicateId: string;
+  /** exact | similar */
+  @Column({ name: 'match_type', type: 'varchar', length: 20 }) matchType: string;
+  @Column({ type: 'varchar', length: 40, default: '' }) metric: string;
+  @Column({ type: 'numeric', default: 0 }) score: string;
+  /** auto_withdrawn | reported | dismissed */
+  @Column({ type: 'varchar', length: 20, default: 'reported' }) status: string;
+  @Column({ name: 'canonical_title', type: 'varchar', length: 200, default: '' }) canonicalTitle: string;
+  @Column({ name: 'duplicate_title', type: 'varchar', length: 200, default: '' }) duplicateTitle: string;
+  @Column({ name: 'canonical_owner_user_id', type: 'uuid', nullable: true }) canonicalOwnerUserId: string | null;
+  @Column({ name: 'duplicate_owner_user_id', type: 'uuid', nullable: true }) duplicateOwnerUserId: string | null;
+  @Column({ name: 'workspace_id', type: 'uuid', nullable: true }) workspaceId: string | null;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) details: Record<string, unknown>;
+  @Column({ name: 'detected_by', type: 'uuid', nullable: true }) detectedBy: string | null;
+  @CreateDateColumn({ name: 'detected_at', ...ts }) detectedAt: Date;
+}
+
 // ----------------------------------------------------------------- AI usage
 //
 // Provider-independent usage accounting for the central AI gateway. Records
@@ -900,6 +1022,10 @@ export const ENTITIES = [
   SharedExamVersion,
   SharedExamUpdate,
   SharedExamImport,
+  GameVersion,
+  GameImport,
+  GameUpdate,
+  ContentDuplicate,
   ExamAssignment,
   ExamAttempt,
   ExamAnswer,

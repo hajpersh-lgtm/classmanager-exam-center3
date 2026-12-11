@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { TaxonomyService } from '../taxonomy/taxonomy.service';
 import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
+import { DedupService } from '../dedup/dedup.service';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -29,7 +30,8 @@ export class QuestionsController {
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
-    private readonly admin: PlatformAdminService
+    private readonly admin: PlatformAdminService,
+    private readonly dedup: DedupService
   ) {}
 
   // ------------------------------------------------------------ personal bank
@@ -220,7 +222,9 @@ export class QuestionsController {
       .createQueryBuilder('q')
       .where("q.status = 'active'")
       .andWhere("q.visibility = 'shared'")
-      .andWhere("q.publish_status = 'published'");
+      .andWhere("q.publish_status = 'published'")
+      // A duplicate copy leaves the public bank on its own; its owner keeps it.
+      .andWhere("q.publication_state = 'active'");
     this.applyFilters(qb, query);
     const imported = await this.importedSourceIds(query?.workspaceId, userId(principal));
     // List payloads stay light: inline images are only returned by the detail
@@ -248,7 +252,13 @@ export class QuestionsController {
   async getShared(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query() query: Record<string, string>) {
     userId(principal);
     const row = await this.questions.findOne({ where: { id } });
-    if (!row || row.status !== 'active' || row.visibility !== 'shared' || row.publishStatus !== 'published') {
+    if (
+      !row ||
+      row.status !== 'active' ||
+      row.visibility !== 'shared' ||
+      row.publishStatus !== 'published' ||
+      row.publicationState !== 'active'
+    ) {
       throw errors.notFound('سؤال اشتراکی پیدا نشد.');
     }
     const imported = await this.importedSourceIds(query?.workspaceId, userId(principal));
@@ -261,7 +271,13 @@ export class QuestionsController {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
     const source = await this.questions.findOne({ where: { id } });
-    if (!source || source.status !== 'active' || source.visibility !== 'shared' || source.publishStatus !== 'published') {
+    if (
+      !source ||
+      source.status !== 'active' ||
+      source.visibility !== 'shared' ||
+      source.publishStatus !== 'published' ||
+      source.publicationState !== 'active'
+    ) {
       throw errors.notFound('سؤال اشتراکی پیدا نشد.');
     }
     const existing = await this.questions.findOne({ where: { workspaceId, sourceQuestionId: id, status: 'active' } });
@@ -304,6 +320,9 @@ export class QuestionsController {
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
+    // The content fingerprint is what duplicate detection compares: the same
+    // text, options and answer is the same question, whatever its filing.
+    const hash = this.dedup.questionHash(row.payload);
     await this.questions.update(
       { id },
       {
@@ -312,11 +331,45 @@ export class QuestionsController {
         sharedAt: new Date(),
         sharedBy: actor,
         moderationNote: '',
+        contentHash: hash,
+        publicationState: 'active',
+        canonicalQuestionId: null,
         updatedAt: new Date()
       }
     );
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: actor, action: 'question.published', entity: 'question', entityId: id });
-    return this.view(await this.questions.findOneOrFail({ where: { id } }));
+    const payload: any = row.payload || {};
+    const dedup = await this.dedup.inspect({
+      kind: 'question',
+      hash,
+      text: row.searchText || String(payload.text || ''),
+      excludeId: id,
+      grade: String(payload.grade || ''),
+      subject: String(payload.subject || ''),
+      ownerUserId: actor,
+      workspaceId: row.workspaceId,
+      detectedBy: actor
+    });
+    let duplicate: { canonicalId: string; canonicalTitle: string } | null = null;
+    if (dedup.exact) {
+      await this.questions.update(
+        { id },
+        { publicationState: 'duplicate', canonicalQuestionId: dedup.exact.id, updatedAt: new Date() }
+      );
+      duplicate = { canonicalId: dedup.exact.id, canonicalTitle: dedup.exact.title };
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: actor,
+        action: 'question.duplicate_withdrawn',
+        entity: 'question',
+        entityId: id,
+        metadata: { canonicalId: dedup.exact.id }
+      });
+    }
+    return Object.assign(this.view(await this.questions.findOneOrFail({ where: { id } })), {
+      duplicate,
+      similar: dedup.similar.map((item) => ({ id: item.id, title: item.title, score: Number(item.score.toFixed(3)) }))
+    });
   }
 
   @Post('questions/:id/unpublish')
@@ -786,7 +839,10 @@ export class QuestionsController {
       sharedAt: row.sharedAt,
       reportCount: row.reportCount || 0,
       sourceQuestionId: row.sourceQuestionId,
-      bankVersion: row.bankVersion || 1
+      bankVersion: row.bankVersion || 1,
+      /** active | duplicate — a duplicate is hidden from the shared bank. */
+      publicationState: row.publicationState || 'active',
+      canonicalQuestionId: row.canonicalQuestionId || null
     };
     if (!includeAssets) delete out.assets;
     return out;
