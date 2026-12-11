@@ -24,6 +24,7 @@ import { CreatorModule } from './modules/creator/creator.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { SupportModule } from './modules/support/support.module';
 import { HealthModule } from './modules/health/health.module';
+import { BackupModule } from './modules/backup/backup.module';
 
 @Module({
   imports: [
@@ -59,7 +60,9 @@ import { HealthModule } from './modules/health/health.module';
     DedupModule,
     AiModule,
     // Public liveness/readiness plus the Super Admin health centre.
-    HealthModule
+    HealthModule,
+    // Encrypted full backups, integrity verification and safe restoration.
+    BackupModule
   ]
 })
 export class AppModule {}

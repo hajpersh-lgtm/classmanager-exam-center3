@@ -31,6 +31,7 @@ import { AuditImmutability1700000002900 } from './1700000002900-AuditImmutabilit
 import { PlatformOperations1700000003000 } from './1700000003000-PlatformOperations';
 import { SupportNotifications1700000003100 } from './1700000003100-SupportNotifications';
 import { HealthMonitoring1700000003200 } from './1700000003200-HealthMonitoring';
+import { BackupRestore1700000003300 } from './1700000003300-BackupRestore';
 
 /**
  * The one migration registry.
@@ -73,5 +74,6 @@ export const MIGRATIONS = [
   AuditImmutability1700000002900,
   PlatformOperations1700000003000,
   SupportNotifications1700000003100,
-  HealthMonitoring1700000003200
+  HealthMonitoring1700000003200,
+  BackupRestore1700000003300
 ];

@@ -39,7 +39,21 @@ export const PERMISSIONS = {
   /** Publish platform-wide announcements to teachers or administrators. */
   ANNOUNCEMENTS_MANAGE: 'admin.announcements.manage',
   /** Read the operational health centre, its diagnostics and incidents. */
-  HEALTH_VIEW: 'admin.health.view'
+  HEALTH_VIEW: 'admin.health.view',
+  /** Read the backup centre, its history and metadata. */
+  BACKUP_VIEW: 'admin.backup.view',
+  /** Create a new full backup. */
+  BACKUP_CREATE: 'admin.backup.create',
+  /** Run integrity verification on an existing backup. */
+  BACKUP_VERIFY: 'admin.backup.verify',
+  /** Issue a short-lived download link for a verified backup. */
+  BACKUP_DOWNLOAD: 'admin.backup.download',
+  /** Restore a verified backup (also needs scoped re-authentication). */
+  BACKUP_RESTORE: 'admin.backup.restore',
+  /** Delete a backup and its archive. */
+  BACKUP_DELETE: 'admin.backup.delete',
+  /** Change retention policy and the automatic backup schedule. */
+  BACKUP_SETTINGS: 'admin.backup.settings'
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -61,7 +75,14 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه',
   [PERMISSIONS.SUPPORT_MANAGE]: 'رسیدگی به درخواست‌های پشتیبانی معلمان',
   [PERMISSIONS.ANNOUNCEMENTS_MANAGE]: 'انتشار اطلاعیه‌های عمومی سامانه',
-  [PERMISSIONS.HEALTH_VIEW]: 'مشاهدهٔ مرکز سلامت و رخدادهای عملیاتی'
+  [PERMISSIONS.HEALTH_VIEW]: 'مشاهدهٔ مرکز سلامت و رخدادهای عملیاتی',
+  [PERMISSIONS.BACKUP_VIEW]: 'مشاهدهٔ پشتیبان‌ها و تاریخچهٔ بازیابی',
+  [PERMISSIONS.BACKUP_CREATE]: 'ایجاد پشتیبان کامل',
+  [PERMISSIONS.BACKUP_VERIFY]: 'بررسی صحت و یکپارچگی پشتیبان',
+  [PERMISSIONS.BACKUP_DOWNLOAD]: 'دریافت پشتیبان از طریق پیوند کوتاه‌مدت',
+  [PERMISSIONS.BACKUP_RESTORE]: 'بازیابی داده از پشتیبان',
+  [PERMISSIONS.BACKUP_DELETE]: 'حذف پشتیبان',
+  [PERMISSIONS.BACKUP_SETTINGS]: 'تنظیم نگهداری و زمان‌بندی پشتیبان‌گیری'
 };
 
 export function roleForUser(user: { isPlatformAdmin?: boolean } | null | undefined): string {

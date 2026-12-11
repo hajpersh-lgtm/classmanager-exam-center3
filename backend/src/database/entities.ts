@@ -1290,6 +1290,109 @@ export class HealthIncident {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+// ------------------------------------------------------- backup & restore
+//
+// Phase I-3. The encrypted archive is a file on disk; these rows are the
+// control plane: lifecycle, manifest, checksums and the restore pipeline. They
+// are deliberately outside the backup's own data scope, so restoring the
+// application never rewrites the backup history it is restoring from.
+
+/** full | safety */
+@Entity('backup_records')
+export class BackupRecord {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 20, default: 'full' }) kind: string;
+  /** manual | scheduled | pre_restore */
+  @Column({ type: 'varchar', length: 20, default: 'manual' }) trigger: string;
+  /** queued | running | completed | failed | verifying | corrupted */
+  @Column({ type: 'varchar', length: 20, default: 'queued' }) status: string;
+  @Column({ type: 'varchar', length: 40, default: 'queued' }) stage: string;
+  @Column({ type: 'int', default: 0 }) progress: number;
+  @Column({ name: 'file_name', type: 'varchar', length: 120, default: '' }) fileName: string;
+  @Column({ name: 'file_size', type: 'bigint', default: 0 }) fileSize: string;
+  @Column({ name: 'file_checksum', type: 'varchar', length: 64, default: '' }) fileChecksum: string;
+  @Column({ name: 'plaintext_checksum', type: 'varchar', length: 64, default: '' }) plaintextChecksum: string;
+  // TypeORM migration timestamps exceed int4, so the schema version is bigint.
+  @Column({
+    name: 'schema_version',
+    type: 'bigint',
+    default: 0,
+    transformer: { to: (value: number) => value, from: (value: string) => Number(value) }
+  })
+  schemaVersion: number;
+  @Column({ name: 'app_version', type: 'varchar', length: 40, default: '' }) appVersion: string;
+  @Column({ type: 'varchar', length: 40, default: 'postgresql' }) engine: string;
+  @Column({ name: 'engine_version', type: 'varchar', length: 40, default: '' }) engineVersion: string;
+  @Column({ type: 'varchar', length: 40, default: 'xdars-backup' }) format: string;
+  @Column({ name: 'format_version', type: 'int', default: 1 }) formatVersion: number;
+  @Column({ type: 'varchar', length: 40, default: 'aes-256-gcm' }) encryption: string;
+  @Column({ name: 'key_id', type: 'varchar', length: 32, default: '' }) keyId: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) manifest: Record<string, unknown>;
+  @Column({ name: 'table_counts', type: 'jsonb', default: () => "'{}'::jsonb" }) tableCounts: Record<string, number>;
+  @Column({ name: 'error_code', type: 'varchar', length: 60, default: '' }) errorCode: string;
+  @Column({ name: 'error_message', type: 'text', default: '' }) errorMessage: string;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'started_at', ...ts, nullable: true }) startedAt: Date | null;
+  @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  @Column({ name: 'verified_at', ...ts, nullable: true }) verifiedAt: Date | null;
+  /** Set by a verification request; the runner consumes it and clears it. */
+  @Column({ name: 'verify_requested_at', ...ts, nullable: true }) verifyRequestedAt: Date | null;
+  @Column({ name: 'heartbeat_at', ...ts, nullable: true }) heartbeatAt: Date | null;
+  @Column({ name: 'expires_at', ...ts, nullable: true }) expiresAt: Date | null;
+  @Column({ name: 'deleted_at', ...ts, nullable: true }) deletedAt: Date | null;
+  @Column({ name: 'download_count', type: 'int', default: 0 }) downloadCount: number;
+}
+
+/** queued | running | validating | completed | failed | rolled_back */
+@Entity('backup_restore_jobs')
+export class BackupRestoreJob {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'backup_id', type: 'uuid' }) backupId: string;
+  @Column({ name: 'safety_backup_id', type: 'uuid', nullable: true }) safetyBackupId: string | null;
+  @Column({ type: 'varchar', length: 20, default: 'queued' }) status: string;
+  @Column({ type: 'varchar', length: 40, default: 'queued' }) stage: string;
+  @Column({ type: 'int', default: 0 }) progress: number;
+  @Column({ type: 'text', default: '' }) reason: string;
+  @Column({ name: 'actor_user_id', type: 'uuid', nullable: true }) actorUserId: string | null;
+  /** The initiating admin's own session, preserved through the cutover. */
+  @Column({ name: 'actor_session_id', type: 'uuid', nullable: true }) actorSessionId: string | null;
+  @Column({ name: 'target_environment', type: 'varchar', length: 40, default: '' }) targetEnvironment: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) validation: Record<string, unknown>;
+  @Column({ name: 'error_code', type: 'varchar', length: 60, default: '' }) errorCode: string;
+  @Column({ name: 'error_message', type: 'text', default: '' }) errorMessage: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'started_at', ...ts, nullable: true }) startedAt: Date | null;
+  @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  @Column({ name: 'heartbeat_at', ...ts, nullable: true }) heartbeatAt: Date | null;
+  /** Set inside the cutover transaction; its presence proves the commit happened. */
+  @Column({ name: 'cutover_committed_at', ...ts, nullable: true }) cutoverCommittedAt: Date | null;
+}
+
+@Entity('backup_download_tokens')
+export class BackupDownloadToken {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'backup_id', type: 'uuid' }) backupId: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ name: 'token_hash', type: 'varchar', length: 64 }) tokenHash: string;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @Column({ name: 'used_at', ...ts, nullable: true }) usedAt: Date | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('backup_settings')
+export class BackupSetting {
+  @PrimaryColumn({ type: 'varchar', length: 20, default: 'default' }) id: string;
+  @Column({ name: 'retention_days', type: 'int', default: 14 }) retentionDays: number;
+  @Column({ name: 'keep_minimum', type: 'int', default: 3 }) keepMinimum: number;
+  @Column({ name: 'schedule_enabled', type: 'boolean', default: false }) scheduleEnabled: boolean;
+  @Column({ name: 'schedule_interval_hours', type: 'int', default: 24 }) scheduleIntervalHours: number;
+  @Column({ name: 'last_scheduled_at', ...ts, nullable: true }) lastScheduledAt: Date | null;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -1352,5 +1455,9 @@ export const ENTITIES = [
   SupportEvent,
   Notification,
   Announcement,
-  HealthIncident
+  HealthIncident,
+  BackupRecord,
+  BackupRestoreJob,
+  BackupDownloadToken,
+  BackupSetting
 ];
