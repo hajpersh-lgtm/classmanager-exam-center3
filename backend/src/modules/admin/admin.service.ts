@@ -13,6 +13,7 @@ import {
 } from '../../database/entities';
 import { config } from '../../config';
 import { errors } from '../../common/errors';
+import { PageResult, pageResult, parsePagination } from '../../common/pagination';
 import { AuditService } from '../audit/audit.service';
 import { hashSecret } from '../auth/password';
 import { publicUser } from '../auth/public-user';
@@ -146,9 +147,15 @@ export class PlatformAdminService {
 
   /**
    * Every teacher account with the state the administrator needs to decide.
-   * Password hashes and session material never leave the database.
+   * Password hashes and session material never leave the database. The list is
+   * paginated and sortable through the shared admin contract, so a large
+   * installation never loads the whole user table into one response.
    */
-  async listTeachers(userId: string, query: { status?: string; q?: string }) {
+  async listTeachers(
+    userId: string,
+    query: { status?: string; q?: string; page?: string; pageSize?: string; sort?: string; order?: string },
+    options: { maxPageSize?: number } = {}
+  ): Promise<PageResult<any>> {
     await this.requireSuperAdmin(userId);
     const qb = this.users.createQueryBuilder('u').where('u.is_platform_admin = false');
     const status = this.teacherStatusFilter(query);
@@ -159,7 +166,21 @@ export class PlatformAdminService {
         search: `%${search.toLowerCase()}%`
       });
     }
-    const users = await qb.orderBy('u.created_at', 'DESC').take(500).getMany();
+    const parsed = parsePagination(query, {
+      sortable: {
+        name: 'u.name',
+        email: 'u.email',
+        status: 'u.status',
+        createdAt: 'u.created_at',
+        approvedAt: 'u.approved_at',
+        lastLoginAt: 'u.last_login_at'
+      },
+      defaultSort: 'createdAt',
+      defaultOrder: 'DESC',
+      maxPageSize: options.maxPageSize
+    });
+    const total = await qb.clone().getCount();
+    const users = await qb.orderBy(parsed.column, parsed.order).skip(parsed.skip).take(parsed.take).getMany();
     const workspaces = users.length
       ? await this.dataSource.getRepository(Workspace).find({ where: { ownerUserId: In(users.map((row) => row.id)) } })
       : [];
@@ -176,7 +197,7 @@ export class PlatformAdminService {
     const studentCount = new Map<string, number>();
     for (const row of enrollmentRows) studentCount.set(row.workspaceId, (studentCount.get(row.workspaceId) || 0) + 1);
 
-    return users.map((user) => {
+    const items = users.map((user) => {
       const workspace = workspaceByOwner.get(user.id) || null;
       return {
         id: user.id,
@@ -186,6 +207,7 @@ export class PlatformAdminService {
         rejectionReason: user.rejectionReason || '',
         createdAt: user.createdAt,
         approvedAt: user.approvedAt,
+        lastLoginAt: user.lastLoginAt,
         workspace: workspace
           ? { id: workspace.id, name: workspace.name, slug: workspace.slug, status: workspace.status }
           : null,
@@ -195,6 +217,7 @@ export class PlatformAdminService {
         }
       };
     });
+    return pageResult(items, total, parsed);
   }
 
   private async requireTeacher(userId: string, teacherId: string): Promise<{ user: User; workspace: Workspace | null }> {
@@ -288,7 +311,11 @@ export class PlatformAdminService {
    * national code is answered by its HMAC, so the raw value is never compared
    * or returned.
    */
-  async listStudents(userId: string, query: { q?: string; status?: string }) {
+  async listStudents(
+    userId: string,
+    query: { q?: string; status?: string; page?: string; pageSize?: string; sort?: string; order?: string },
+    options: { maxPageSize?: number } = {}
+  ): Promise<PageResult<any>> {
     await this.requireSuperAdmin(userId);
     const qb = this.dataSource.getRepository(Student).createQueryBuilder('s');
     const status = String(query?.status || '').trim();
@@ -300,7 +327,19 @@ export class PlatformAdminService {
       const text = String(query?.q || '').trim();
       if (text) qb.andWhere('s.full_name LIKE :text', { text: `%${text}%` });
     }
-    const students = await qb.orderBy('s.created_at', 'DESC').take(500).getMany();
+    const parsed = parsePagination(query, {
+      sortable: {
+        fullName: 's.full_name',
+        status: 's.status',
+        createdAt: 's.created_at',
+        lastLoginAt: 's.last_login_at'
+      },
+      defaultSort: 'createdAt',
+      defaultOrder: 'DESC',
+      maxPageSize: options.maxPageSize
+    });
+    const total = await qb.clone().getCount();
+    const students = await qb.orderBy(parsed.column, parsed.order).skip(parsed.skip).take(parsed.take).getMany();
     const enrollments = students.length
       ? await this.dataSource
           .getRepository(StudentEnrollment)
@@ -308,7 +347,7 @@ export class PlatformAdminService {
       : [];
     const byStudent = new Map<string, number>();
     for (const row of enrollments) byStudent.set(row.studentId, (byStudent.get(row.studentId) || 0) + 1);
-    return students.map((student) => ({
+    const items = students.map((student) => ({
       id: student.id,
       fullName: student.fullName,
       status: student.status,
@@ -318,6 +357,7 @@ export class PlatformAdminService {
       lastLoginAt: student.lastLoginAt,
       createdAt: student.createdAt
     }));
+    return pageResult(items, total, parsed);
   }
 
   /** Read-only status for the controlled admin landing page. */

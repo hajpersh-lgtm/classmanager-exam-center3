@@ -6,6 +6,7 @@ import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
+import { pageResult, parsePagination } from '../../common/pagination';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
@@ -499,10 +500,21 @@ export class QuestionsController {
     if (['private', 'shared'].includes(visibility)) qb.andWhere('q.visibility = :visibility', { visibility });
     const text = shared.taxonomy.normalizeTopic(query?.q || '');
     if (text) qb.andWhere('q.search_text LIKE :search', { search: `%${text}%` });
-    qb.orderBy('q.updated_at', 'DESC').take(200);
-    const rows = await qb.getMany();
+    const parsed = parsePagination(query, {
+      sortable: {
+        updatedAt: 'q.updated_at',
+        createdAt: 'q.created_at',
+        status: 'q.status',
+        reportCount: 'q.report_count'
+      },
+      defaultSort: 'updatedAt',
+      defaultOrder: 'DESC'
+    });
+    const total = await qb.clone().getCount();
+    const rows = await qb.orderBy(parsed.column, parsed.order).skip(parsed.skip).take(parsed.take).getMany();
     const owners = await this.ownerInfo(rows.map((row) => row.workspaceId));
-    return rows.map((row) => ({ ...this.view(row, false), owner: owners.get(row.workspaceId) || null }));
+    const items = rows.map((row) => ({ ...this.view(row, false), owner: owners.get(row.workspaceId) || null }));
+    return pageResult(items, total, parsed);
   }
 
   @Get('admin/questions/:id')

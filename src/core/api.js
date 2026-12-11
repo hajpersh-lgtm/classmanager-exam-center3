@@ -30,6 +30,7 @@
     CONFLICT: 'این عملیات با وضعیت فعلی سازگار نیست.',
     VALIDATION_FAILED: 'اطلاعات ارسال‌شده معتبر نیست.',
     EXPIRED: 'زمان آزمون به پایان رسیده است.',
+    REAUTH_REQUIRED: 'برای این عملیات حساس، گذرواژه مدیر کل را دوباره تأیید کنید.',
     RATE_LIMITED: 'تلاش‌های بیش از حد. کمی بعد دوباره امتحان کنید.',
     NETWORK: 'اتصال به سرور برقرار نیست. تنظیمات سرور را بررسی کنید.'
   };
@@ -51,9 +52,9 @@
       });
     }
 
-    async function request(method, path, body) {
+    async function request(method, path, body, options) {
       if (!fetchImpl) throw new Error(MESSAGES.NETWORK);
-      const headers = { Accept: 'application/json' };
+      const headers = Object.assign({ Accept: 'application/json' }, (options && options.headers) || {});
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       if (method !== 'GET' && method !== 'HEAD') {
         // The readable cookie is the primary source; the token returned by
@@ -104,11 +105,50 @@
 
     return {
       base: base,
-      get: (path) => request('GET', path),
-      post: (path, body) => request('POST', path, body === undefined ? {} : body),
-      put: (path, body) => request('PUT', path, body),
-      patch: (path, body) => request('PATCH', path, body),
-      del: (path) => request('DELETE', path),
+      get: (path, options) => request('GET', path, undefined, options),
+      post: (path, body, options) => request('POST', path, body === undefined ? {} : body, options),
+      put: (path, body, options) => request('PUT', path, body, options),
+      patch: (path, body, options) => request('PATCH', path, body, options),
+      del: (path, options) => request('DELETE', path, undefined, options),
+      /**
+       * Downloads a server-generated CSV as a Blob. Unlike a bare link, this
+       * surfaces an API error (for example a lost session) as a normal error
+       * object instead of saving an HTML error page as a .csv file.
+       */
+      download: async (path) => {
+        if (!fetchImpl) throw new Error(MESSAGES.NETWORK);
+        let response;
+        try {
+          response = await fetchImpl(base + path, {
+            method: 'GET',
+            headers: { Accept: 'text/csv' },
+            credentials: 'include'
+          });
+        } catch (err) {
+          const error = new Error(MESSAGES.NETWORK);
+          error.code = 'NETWORK';
+          throw error;
+        }
+        if (!response.ok) {
+          let payload = null;
+          try {
+            payload = JSON.parse(await response.text());
+          } catch (err) {
+            payload = null;
+          }
+          const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
+          const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || 'دریافت فایل انجام نشد.';
+          const error = new Error(message);
+          error.code = code;
+          error.status = response.status;
+          if (response.status === 401) notify({ type: 'unauthorized' });
+          throw error;
+        }
+        const blob = await response.blob();
+        const disposition = response.headers && response.headers.get ? response.headers.get('content-disposition') || '' : '';
+        const match = /filename="?([^";]+)"?/.exec(disposition);
+        return { blob: blob, filename: match ? match[1] : 'export.csv' };
+      },
       on: (fn) => {
         listeners.add(fn);
         return () => listeners.delete(fn);

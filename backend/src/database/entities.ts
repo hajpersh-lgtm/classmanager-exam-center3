@@ -28,6 +28,11 @@ export class User {
   @Column({ name: 'approved_at', ...ts, nullable: true }) approvedAt: Date | null;
   @Column({ name: 'approved_by', type: 'uuid', nullable: true }) approvedBy: string | null;
   @Column({ name: 'deleted_at', ...ts, nullable: true }) deletedAt: Date | null;
+  /**
+   * The last successful sign-in, in UTC. NULL means no sign-in has been recorded
+   * since the column was added — never a guessed or back-filled value.
+   */
+  @Column({ name: 'last_login_at', ...ts, nullable: true }) lastLoginAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -661,6 +666,22 @@ export class PublishedResult {
    */
   @Column({ name: 'withdrawn_at', ...ts, nullable: true }) withdrawnAt: Date | null;
   @Column({ type: 'jsonb' }) payload: Record<string, unknown>;
+}
+
+/**
+ * A short-lived re-authentication confirmation for one administrator and one
+ * sensitive operation scope. Only the token hash is stored; the raw token is
+ * returned once to the browser and never persisted or logged.
+ */
+@Entity('admin_reauth_grants')
+export class AdminReauthGrant {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 80 }) scope: string;
+  @Column({ name: 'token_hash', type: 'varchar', length: 64 }) tokenHash: string;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'revoked_at', ...ts, nullable: true }) revokedAt: Date | null;
 }
 
 @Entity('audit_events')
