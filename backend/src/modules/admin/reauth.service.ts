@@ -58,7 +58,13 @@ export const REAUTH_SCOPES = {
   /** Deactivating a curriculum taxonomy entry. */
   TAXONOMY: 'taxonomy.manage',
   /** Publishing a platform-wide announcement to teachers or administrators. */
-  ANNOUNCEMENT_PUBLISH: 'announcement.publish'
+  ANNOUNCEMENT_PUBLISH: 'announcement.publish',
+  /** Restoring application data from a verified backup. */
+  BACKUP_RESTORE: 'backup.restore',
+  /** Deleting a backup archive. */
+  BACKUP_DELETE: 'backup.delete',
+  /** Changing retention policy or the automatic backup schedule. */
+  BACKUP_SETTINGS: 'backup.settings'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];

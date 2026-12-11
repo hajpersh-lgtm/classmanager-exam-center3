@@ -34,6 +34,7 @@
     { id: 'sessions', label: 'نشست‌های فعال' },
     { id: 'ai', label: 'عملیات هوش مصنوعی' },
     { id: 'health', label: 'مرکز سلامت' },
+    { id: 'backups', label: 'پشتیبان‌گیری و بازیابی' },
     { id: 'features', label: 'قابلیت‌ها' },
     { id: 'settings', label: 'تنظیمات سامانه' },
     { id: 'taxonomy', label: 'برنامهٔ درسی' }
@@ -123,6 +124,8 @@
       if (state().adminTab === 'ai') return await CM.superAdminAi.render(body);
       // Phase I-2: the operational health centre lives in its own module.
       if (state().adminTab === 'health') return await CM.superAdminHealth.render(body, adminEnv());
+      // Phase I-3: encrypted backups, integrity verification and safe restore.
+      if (state().adminTab === 'backups') return await CM.superAdminBackup.render(body, adminEnv());
       if (state().adminTab === 'features') return await CM.superAdminPlatform.render(body, { view: 'flags' });
       if (state().adminTab === 'settings') return await CM.superAdminPlatform.render(body, { view: 'settings' });
       if (state().adminTab === 'taxonomy') return await CM.superAdminTaxonomy.render(body);

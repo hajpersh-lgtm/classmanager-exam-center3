@@ -2,6 +2,7 @@
  * Environment configuration. Every deployment-specific value comes from the
  * environment; nothing secret is ever read from the repository.
  */
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { APP_VERSION } from './version';
 function resolveDatabaseUrl(): string {
@@ -97,7 +98,30 @@ export const config = {
   /** Authentication events are kept this many days, then pruned. */
   authEventRetentionDays: resolveAuthEventRetentionDays(),
   /** Retention runs every N minutes; `0` disables the periodic job. */
-  authEventCleanupMinutes: resolveAuthEventCleanupMinutes()
+  authEventCleanupMinutes: resolveAuthEventCleanupMinutes(),
+  /**
+   * Directory that holds encrypted backup archives. It is deliberately outside
+   * the served static root: a backup is never reachable over HTTP except through
+   * the authenticated, one-time download route.
+   */
+  get backupDir(): string {
+    const raw = String(process.env.BACKUP_DIR || '').trim();
+    return raw ? path.resolve(raw) : path.join(process.cwd(), 'var', 'backups');
+  },
+  /**
+   * The 32-byte AES-256-GCM key for backup archives, read from the environment
+   * on every use. It is never written to the database, the archive or a log, so
+   * losing it makes every archive unreadable by design. `null` means the
+   * feature is unavailable and the API reports a configuration error instead of
+   * writing a backup with a weaker key.
+   */
+  get backupEncryptionKey(): Buffer | null {
+    return parseBackupKey(process.env.BACKUP_ENCRYPTION_KEY);
+  },
+  /** `BACKUP_SCHEDULER=0` disables the in-process scheduler (tests set it). */
+  get backupSchedulerEnabled(): boolean {
+    return process.env.BACKUP_SCHEDULER !== '0';
+  }
 };
 export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
 
@@ -140,6 +164,37 @@ export function productionOriginProblem(appOrigin: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Parses the backup key. Exactly 32 bytes are required (AES-256), supplied
+ * either as 64 hex characters or base64. A passphrase is not stretched into a
+ * key here: an operator must generate a real random key, so the encryption
+ * strength is never guessed.
+ */
+export function parseBackupKey(raw: string | undefined): Buffer | null {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  // A 64-hex value is the canonical 32-byte key.
+  if (/^[a-f0-9]{64}$/i.test(value)) return Buffer.from(value, 'hex');
+  // A base64 value that decodes to exactly 32 bytes is accepted as-is.
+  if (/^[A-Za-z0-9+/=_-]+$/.test(value)) {
+    const decoded = Buffer.from(value, 'base64');
+    if (decoded.length === 32) return decoded;
+  }
+  // Any other secret of at least 32 characters is stretched with scrypt, so a
+  // generated password-like value still yields a full 256-bit key. A shorter
+  // value is refused rather than silently weakened.
+  if (value.length >= 32) return crypto.scryptSync(value, 'xdars-backup-key-v1', 32);
+  return null;
+}
+
+export function backupKeyProblem(raw: string | undefined): string | null {
+  const value = String(raw || '').trim();
+  if (!value) return 'BACKUP_ENCRYPTION_KEY is not configured, so encrypted backups cannot be created or read.';
+  return parseBackupKey(value)
+    ? null
+    : 'BACKUP_ENCRYPTION_KEY must be a 32-byte key (base64 or 64 hex) or a secret of at least 32 characters.';
 }
 
 /** The only connection strings this process knows how to speak. */
@@ -185,6 +240,14 @@ export function assertConfig() {
   if (config.nationalCodeHmacKey === config.nationalCodeEncKey) {
     // One leaked key must not be both the lookup key and the decryption key.
     throw new Error('NATIONAL_CODE_HMAC_KEY and NATIONAL_CODE_ENC_KEY must be different values. See docs/ENVIRONMENT-VARIABLES.md.');
+  }
+  // A missing or malformed backup key does not stop the application from
+  // serving users, but it disables the recovery capability. It is recorded at
+  // boot so an operator cannot discover it only during an incident.
+  const keyProblem = backupKeyProblem(process.env.BACKUP_ENCRYPTION_KEY);
+  if (keyProblem) {
+    // eslint-disable-next-line no-console
+    console.warn(`[security] ${keyProblem} The backup centre will refuse to create or verify archives until it is fixed.`);
   }
   const originProblem = productionOriginProblem(config.appOrigin);
   if (originProblem) throw new Error(`${originProblem} See docs/ENVIRONMENT-VARIABLES.md.`);

@@ -111,10 +111,20 @@ jobs:
         run: npm test
 
   docker:
-    name: Docker image build
+    name: Docker image and persistent-volume configuration
     runs-on: ubuntu-latest
     needs: [frontend, backend]
     steps:
       - uses: actions/checkout@v4
       - name: Build production image
         run: docker build -t xdars:ci .
+      - name: Validate production Compose backup storage
+        run: |
+          set -eu
+          touch .env.production
+          docker compose -f compose.production.yaml config --format json > /tmp/xdars-compose.json
+          jq -e '
+            .services.app.environment.BACKUP_DIR == "/var/lib/xdars-backups"
+            and any(.services.app.volumes[]; .type == "volume" and .target == "/var/lib/xdars-backups")
+            and .volumes.backup_archives.name == "xdars-backup-archives"
+          ' /tmp/xdars-compose.json

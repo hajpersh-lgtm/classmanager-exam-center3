@@ -137,7 +137,9 @@ function makeClient(responses) {
     get: async (requestPath) => { calls.push(requestPath); return next(); },
     post: async (requestPath, body, options) => { calls.push(['POST', requestPath, body, options]); return next(); },
     patch: async (requestPath, body, options) => { calls.push(['PATCH', requestPath, body, options]); return next(); },
-    del: async (requestPath, options, body) => { calls.push(['DELETE', requestPath, body, options]); return next(); }
+    put: async (requestPath, body, options) => { calls.push(['PUT', requestPath, body, options]); return next(); },
+    del: async (requestPath, options, body) => { calls.push(['DELETE', requestPath, body, options]); return next(); },
+    download: async (requestPath) => { calls.push(['DOWNLOAD', requestPath]); return next(); }
   };
 }
 

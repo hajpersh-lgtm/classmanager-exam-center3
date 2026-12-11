@@ -63,6 +63,7 @@ const CATEGORY_PREFIXES: Array<{ category: AuditCategory; prefix: string }> = [
   { category: 'settings', prefix: 'admin.taxonomy' },
   { category: 'settings', prefix: 'admin.workspace' },
   { category: 'settings', prefix: 'admin.ai' },
+  { category: 'settings', prefix: 'admin.backup' },
   { category: 'settings', prefix: 'settings.' },
   { category: 'settings', prefix: 'taxonomy.' },
   { category: 'settings', prefix: 'workspace.' }
