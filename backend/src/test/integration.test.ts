@@ -2098,7 +2098,7 @@ test('Xdars API — integration', async (t) => {
         state.superToken,
         headers
       );
-      assert.equal(reasonless.status, 400, 'a moderation decision must state its reason');
+      assert.equal(reasonless.status, 422, 'a moderation decision must state its reason');
 
       const rejected = await api(
         ctx,
@@ -4531,8 +4531,9 @@ test('Xdars API — integration', async (t) => {
     const list = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
     const row = list.body.find((item: any) => item.id === created.body.id);
     assert.ok(row, 'the student is listed for the authorized teacher');
-    assert.equal(row.nationalCode, code, 'the authorized teacher reads the full code');
+    assert.equal(row.nationalCode, undefined, 'the raw code never leaves the server');
     assert.equal(row.nationalCodeMasked, '***' + code.slice(-4));
+    assert.equal(row.hasNationalCode, true);
 
     const nextCode = validNationalCode(626262);
     const updated = await api(
@@ -4544,7 +4545,8 @@ test('Xdars API — integration', async (t) => {
     );
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
     assert.equal(updated.body.id, created.body.id, 'the internal id never changes');
-    assert.equal(updated.body.nationalCode, nextCode);
+    assert.equal(updated.body.nationalCode, undefined, 'the update response carries the mask only');
+    assert.equal(updated.body.nationalCodeMasked, '***' + nextCode.slice(-4));
 
     const dbRows = await ctx.dataSource.query(
       'SELECT id, national_code_hmac FROM students WHERE id = $1',
@@ -4572,8 +4574,8 @@ test('Xdars API — integration', async (t) => {
     assert.match(clash.body.error.message, /حساب دانش‌آموز دیگری/);
     const unchanged = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, teacher.accessToken);
     assert.equal(
-      unchanged.body.find((s: any) => s.id === created.body.id).nationalCode,
-      nextCode,
+      unchanged.body.find((s: any) => s.id === created.body.id).nationalCodeMasked,
+      '***' + nextCode.slice(-4),
       'a refused change leaves the stored code intact'
     );
 
@@ -4639,9 +4641,9 @@ test('Xdars API — integration', async (t) => {
     // The second teacher sees the student but cannot re-key the shared identity.
     const listB = await api(ctx, 'GET', `/workspaces/${workspaceB}/students`, undefined, teacherB.accessToken);
     assert.equal(
-      listB.body.find((s: any) => s.id === state.identityStudent.id).nationalCode,
-      state.identityStudent.nationalCode,
-      'the second teacher reads the full code of a student under their access'
+      listB.body.find((s: any) => s.id === state.identityStudent.id).nationalCodeMasked,
+      '***' + state.identityStudent.nationalCode.slice(-4),
+      'the second teacher sees only the mask of a shared student'
     );
     const foreign = await api(
       ctx,

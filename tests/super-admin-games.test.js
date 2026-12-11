@@ -243,7 +243,8 @@ test('closing a native game preview does not crash the dialog', async () => {
   // A native preview never creates an iframe; closing used to throw on the
   // not-yet-initialised frame reference and leave the dialog stuck open.
   close.click();
-  await settle();
+  // The modal unmounts on its own 180ms exit timer, so wait past it.
+  await new Promise((resolve) => setTimeout(resolve, 250));
   assert.equal(byClass(globalThis.document.body, 'modal-overlay').length, overlays.length - 1);
 });
 

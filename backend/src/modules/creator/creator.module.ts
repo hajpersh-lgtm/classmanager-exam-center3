@@ -22,6 +22,7 @@ import { PublicCreatorController } from './public-creator.controller';
       TeacherProfilePhoto,
       Exam,
       Game,
+      User,
       Workspace
     ]),
     AuditModule
