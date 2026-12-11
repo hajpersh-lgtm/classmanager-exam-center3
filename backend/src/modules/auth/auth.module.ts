@@ -14,6 +14,8 @@ import {
 import { AuditModule } from '../audit/audit.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { AuthEventsService } from './auth-events.service';
+import { AuthEventRetention } from './auth-events-retention.service';
 import { SessionGuard } from './session.guard';
 
 @Global()
@@ -33,7 +35,9 @@ import { SessionGuard } from './session.guard';
     AuditModule
   ],
   controllers: [AuthController],
-  providers: [AuthService, SessionGuard],
-  exports: [AuthService, SessionGuard]
+  // `AuthEventsService` is global like the rest of this module: the admin
+  // panel, the recovery service and the moderation actions all record events.
+  providers: [AuthService, AuthEventsService, AuthEventRetention, SessionGuard],
+  exports: [AuthService, AuthEventsService, AuthEventRetention, SessionGuard]
 })
 export class AuthModule {}

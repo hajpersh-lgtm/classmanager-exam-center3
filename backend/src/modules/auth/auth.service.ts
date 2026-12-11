@@ -16,6 +16,7 @@ import {
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
+import { AuthEventsService } from './auth-events.service';
 import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
@@ -84,7 +85,8 @@ export class AuthService {
     @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
     @InjectRepository(TeacherProfilePhoto) private readonly profilePhotos: Repository<TeacherProfilePhoto>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly events: AuthEventsService
   ) {}
 
   private async hasProfilePhoto(userId: string): Promise<boolean> {
@@ -499,33 +501,75 @@ export class AuthService {
     };
   }
 
+  /**
+   * Records a refused sign-in.
+   *
+   * The account id is attached only when the caller already proved ownership of
+   * it (a wrong password is recorded without any identity), so the log itself
+   * never becomes a way to tell whether an address or code exists.
+   */
+  private async recordLoginFailure(
+    reason: string,
+    meta: Meta,
+    ids: { userId?: string; studentId?: string } = {}
+  ): Promise<void> {
+    await this.events.record({
+      userId: ids.userId,
+      studentId: ids.studentId,
+      eventType: 'login.failed',
+      outcome: 'failure',
+      reason,
+      ip: meta.ip,
+      userAgent: meta.userAgent
+    });
+  }
+
   async loginTeacher(input: { email: string; password: string }, meta: Meta) {
     const email = String(input.email || '').trim().toLowerCase();
     const user = await this.users.createQueryBuilder('u').where('lower(u.email) = :email', { email }).getOne();
     // An unknown address is verified against a dummy hash, so the response time
     // never reveals whether the email is registered.
     const ok = verifySecret(input.password || '', user ? user.passwordHash : DUMMY_PASSWORD_HASH);
-    if (!ok || !user) throw errors.unauthorized('ایمیل یا گذرواژه نادرست است.');
+    if (!ok || !user) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw errors.unauthorized('ایمیل یا گذرواژه نادرست است.');
+    }
 
     // The account state is revealed only after the password proves ownership.
     if (user.status === 'pending') {
+      await this.recordLoginFailure('account_pending', meta, { userId: user.id });
       throw errors.forbidden('حساب شما هنوز تأیید نشده است. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.');
     }
     if (user.status === 'rejected') {
+      await this.recordLoginFailure('account_rejected', meta, { userId: user.id });
       throw errors.forbidden(
         user.rejectionReason
           ? `درخواست حساب شما رد شده است. دلیل: ${user.rejectionReason}`
           : 'درخواست حساب شما رد شده است.'
       );
     }
-    if (user.status === 'suspended') throw errors.forbidden('حساب شما به‌طور موقت تعلیق شده است.');
-    if (user.status !== 'active') throw errors.forbidden('این حساب غیرفعال است.');
+    if (user.status === 'suspended') {
+      await this.recordLoginFailure('account_suspended', meta, { userId: user.id });
+      throw errors.forbidden('حساب شما به‌طور موقت تعلیق شده است.');
+    }
+    if (user.status !== 'active') {
+      await this.recordLoginFailure('account_inactive', meta, { userId: user.id });
+      throw errors.forbidden('این حساب غیرفعال است.');
+    }
 
     const session = await this.issue(user.id, null, null, meta);
     // Recorded only after every check passed: a failed or refused sign-in never
     // touches this value, and existing accounts start at NULL.
     await this.users.update({ id: user.id }, { lastLoginAt: new Date() });
     await this.audit.record({ actorUserId: user.id, action: 'auth.teacher.login', entity: 'user', entityId: user.id, ip: meta.ip });
+    await this.events.record({
+      userId: user.id,
+      eventType: 'login.success',
+      outcome: 'success',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { method: 'password' }
+    });
     const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id, status: 'active' } });
     return { user: publicUser(user), workspace: workspace || null, ...session };
   }
@@ -543,11 +587,15 @@ export class AuthService {
     }
     if (input.username != null || input.password != null) {
       if (!config.studentLegacyLogin) {
+        await this.recordLoginFailure('method_disabled', meta);
         throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
       }
       return this.loginStudentByUsername(input.username, input.password, meta);
     }
-    if (!config.studentLegacyLogin) throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
+    if (!config.studentLegacyLogin) {
+      await this.recordLoginFailure('method_disabled', meta);
+      throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
+    }
     return this.loginStudentLegacy(input.workspace || '', input.code || '', input.pin || '', meta);
   }
 
@@ -555,21 +603,32 @@ export class AuthService {
   private async loginStudentByNationalCode(nationalCodeInput: unknown, passwordInput: unknown, meta: Meta) {
     const generic = errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
     const password = String(passwordInput == null ? '' : passwordInput);
-    if (!password) throw generic;
+    if (!password) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
     let code: string;
     try {
       code = assertNationalCode(nationalCodeInput);
     } catch (error) {
       // An invalid code and a wrong password answer identically.
+      await this.recordLoginFailure('invalid_credentials', meta);
       throw generic;
     }
 
     const student = await findStudentByNationalCode(this.dataSource, code);
-    if (!student) throw generic;
+    if (!student) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
     const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(password, credential.passwordHash)) throw generic;
+    if (!credential || !verifySecret(password, credential.passwordHash)) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     if (student.status !== 'active') {
+      await this.recordLoginFailure('account_inactive', meta, { studentId: student.id });
       throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
     }
 
@@ -581,6 +640,14 @@ export class AuthService {
       entity: 'student',
       entityId: student.id,
       ip: meta.ip
+    });
+    await this.events.record({
+      studentId: student.id,
+      eventType: 'login.success',
+      outcome: 'success',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { method: 'national_code' }
     });
     return this.studentSession(student, session);
   }
@@ -594,18 +661,28 @@ export class AuthService {
     const generic = errors.unauthorized('نام کاربری یا رمز عبور نادرست است.');
     const username = normalizeUsername(usernameInput);
     const password = String(passwordInput == null ? '' : passwordInput);
-    if (!username || !password) throw generic;
+    if (!username || !password) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     const student = await this.students
       .createQueryBuilder('s')
       .where('lower(s.username) = :username', { username })
       .getOne();
-    if (!student) throw generic;
+    if (!student) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(password, credential.passwordHash)) throw generic;
+    if (!credential || !verifySecret(password, credential.passwordHash)) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     if (student.status !== 'active') {
+      await this.recordLoginFailure('account_inactive', meta, { studentId: student.id });
       throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
     }
 
@@ -620,6 +697,14 @@ export class AuthService {
       metadata: { method: 'username' },
       ip: meta.ip
     });
+    await this.events.record({
+      studentId: student.id,
+      eventType: 'login.success',
+      outcome: 'success',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { method: 'username' }
+    });
     return this.studentSession(student, session);
   }
 
@@ -630,14 +715,23 @@ export class AuthService {
       where: [{ slug: workspaceKey.toLowerCase() }, { slug: workspaceKey }]
     });
     const generic = errors.unauthorized('کد دانش‌آموزی یا رمز ورود نادرست است.');
-    if (!workspace || workspace.status !== 'active') throw generic;
+    if (!workspace || workspace.status !== 'active') {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     const student = await this.students.findOne({
       where: { workspaceId: workspace.id, code: String(codeInput || '').trim().toUpperCase() }
     });
-    if (!student || student.status !== 'active') throw generic;
+    if (!student || student.status !== 'active') {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
     const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(String(pinInput || ''), credential.passwordHash)) throw generic;
+    if (!credential || !verifySecret(String(pinInput || ''), credential.passwordHash)) {
+      await this.recordLoginFailure('invalid_credentials', meta);
+      throw generic;
+    }
 
     const session = await this.issue(null, student.id, null, meta);
     await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
@@ -648,6 +742,14 @@ export class AuthService {
       entity: 'student',
       entityId: student.id,
       ip: meta.ip
+    });
+    await this.events.record({
+      studentId: student.id,
+      eventType: 'login.success',
+      outcome: 'success',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { method: 'legacy' }
     });
     return this.studentSession(student, session);
   }
@@ -703,28 +805,82 @@ export class AuthService {
   async refresh(refreshToken: string, meta: Meta) {
     if (!refreshToken) throw errors.unauthorized();
     const session = await this.sessions.findOne({ where: { refreshHash: sha256(refreshToken) } });
-    if (!session) throw errors.unauthorized('نشست شما معتبر نیست. دوباره وارد شوید.');
+    if (!session) {
+      await this.events.record({
+        eventType: 'session.expired',
+        outcome: 'failure',
+        reason: 'unknown_token',
+        ip: meta.ip,
+        userAgent: meta.userAgent
+      });
+      throw errors.unauthorized('نشست شما معتبر نیست. دوباره وارد شوید.');
+    }
 
     if (session.revokedAt) {
       // A rotated/revoked refresh token came back: assume theft, kill the family.
       await this.sessions.update({ familyId: session.familyId }, { revokedAt: new Date() });
+      await this.events.record({
+        userId: session.userId,
+        studentId: session.studentId,
+        eventType: 'session.revoked',
+        outcome: 'failure',
+        reason: 'refresh_reuse',
+        ip: meta.ip,
+        userAgent: meta.userAgent
+      });
       throw errors.unauthorized('نشست شما باطل شده است. دوباره وارد شوید.');
     }
-    if (session.refreshExpiresAt.getTime() <= Date.now()) throw errors.unauthorized('نشست شما منقضی شده است.');
+    if (session.refreshExpiresAt.getTime() <= Date.now()) {
+      // The architecture expires a session through its refresh token; that is
+      // the moment an expiry becomes a real, actionable security event.
+      await this.events.record({
+        userId: session.userId,
+        studentId: session.studentId,
+        eventType: 'session.expired',
+        outcome: 'failure',
+        reason: 'refresh_expired',
+        ip: meta.ip,
+        userAgent: meta.userAgent
+      });
+      throw errors.unauthorized('نشست شما منقضی شده است.');
+    }
 
     await this.sessions.update({ id: session.id }, { revokedAt: new Date(), lastUsedAt: new Date() });
     const issued = await this.issue(session.userId, session.studentId, session.familyId, meta, session.id);
     return issued;
   }
 
-  async logout(sessionId: string) {
+  async logout(principal: { userId?: string; studentId?: string }, sessionId: string, meta: Meta = {}) {
     if (sessionId) await this.sessions.update({ id: sessionId }, { revokedAt: new Date() });
+    await this.events.record({
+      userId: principal.userId,
+      studentId: principal.studentId,
+      eventType: 'logout',
+      outcome: 'success',
+      ip: meta.ip,
+      userAgent: meta.userAgent
+    });
     return { ok: true };
   }
 
-  async logoutEverywhere(principal: { userId?: string; studentId?: string }) {
-    if (principal.userId) await this.sessions.update({ userId: principal.userId }, { revokedAt: new Date() });
-    if (principal.studentId) await this.sessions.update({ studentId: principal.studentId }, { revokedAt: new Date() });
+  async logoutEverywhere(principal: { userId?: string; studentId?: string }, meta: Meta = {}) {
+    let revoked = 0;
+    if (principal.userId) {
+      revoked = (await this.sessions.update({ userId: principal.userId }, { revokedAt: new Date() })).affected || 0;
+    }
+    if (principal.studentId) {
+      revoked = (await this.sessions.update({ studentId: principal.studentId }, { revokedAt: new Date() })).affected || 0;
+    }
+    await this.events.record({
+      userId: principal.userId,
+      studentId: principal.studentId,
+      eventType: 'session.revoked',
+      outcome: 'success',
+      reason: 'logout_all',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { count: revoked }
+    });
     return { ok: true };
   }
 
@@ -750,10 +906,11 @@ export class AuthService {
     );
     // Keep the session that performed the change (so a forced first-login
     // change does not immediately sign the user out) and revoke every other one.
+    let revoked = 0;
     if (sessionId) {
-      await this.sessions.update({ userId, id: Not(sessionId) }, { revokedAt: new Date() });
+      revoked = (await this.sessions.update({ userId, id: Not(sessionId) }, { revokedAt: new Date() })).affected || 0;
     } else {
-      await this.sessions.update({ userId }, { revokedAt: new Date() });
+      revoked = (await this.sessions.update({ userId }, { revokedAt: new Date() })).affected || 0;
     }
     // A password change invalidates any outstanding re-authentication
     // confirmation, so a grant issued under the old password cannot be reused.
@@ -762,6 +919,15 @@ export class AuthService {
       [userId]
     );
     await this.audit.record({ actorUserId: userId, action: 'auth.password.changed', entity: 'user', entityId: userId, ip: meta.ip });
+    await this.events.record({
+      userId,
+      eventType: 'session.revoked',
+      outcome: 'success',
+      reason: 'password.changed',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { count: revoked }
+    });
     return { ok: true };
   }
 
@@ -783,10 +949,11 @@ export class AuthService {
       { passwordHash: hashSecret(newPassword), mustChange: false, updatedAt: new Date() }
     );
     // Keep the session that made the change, revoke every other one.
+    let revoked = 0;
     if (sessionId) {
-      await this.sessions.update({ studentId, id: Not(sessionId) }, { revokedAt: new Date() });
+      revoked = (await this.sessions.update({ studentId, id: Not(sessionId) }, { revokedAt: new Date() })).affected || 0;
     } else {
-      await this.sessions.update({ studentId }, { revokedAt: new Date() });
+      revoked = (await this.sessions.update({ studentId }, { revokedAt: new Date() })).affected || 0;
     }
     await this.audit.record({
       actorStudentId: studentId,
@@ -794,6 +961,15 @@ export class AuthService {
       entity: 'student',
       entityId: studentId,
       ip: meta.ip
+    });
+    await this.events.record({
+      studentId,
+      eventType: 'session.revoked',
+      outcome: 'success',
+      reason: 'password.changed',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { count: revoked }
     });
     return { ok: true };
   }

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Patch, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { IsArray, IsBoolean, IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
@@ -7,6 +7,7 @@ import { errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
+import { AuthEventsService } from './auth-events.service';
 import { createAccountLimiter, createAuthLimiter, createRefreshLimiter, DbRateLimiter } from './rate-limit';
 import { nationalCodeHmac } from './national-code';
 import { randomToken } from './password';
@@ -99,6 +100,11 @@ function meta(req: any) {
   return { ip: req.ip || req.socket?.remoteAddress || '', userAgent: req.headers['user-agent'] || '' };
 }
 
+/** The account identity a session-scoped authentication event belongs to. */
+function identityOf(principal: Principal): { userId?: string; studentId?: string } {
+  return principal.kind === 'user' ? { userId: principal.userId } : { studentId: principal.studentId };
+}
+
 /**
  * The sign-in identity of a student request. A national code is keyed by its
  * HMAC (never the raw value), so Persian/Arabic digits, spaces and separators
@@ -130,6 +136,7 @@ export class AuthController {
 
   constructor(
     private readonly auth: AuthService,
+    private readonly events: AuthEventsService,
     dataSource: DataSource
   ) {
     this.limiter = createAuthLimiter(dataSource);
@@ -144,14 +151,35 @@ export class AuthController {
     return this.finish(res, result);
   }
 
+  /**
+   * A throttled attempt is still a refused sign-in, so it is recorded as one.
+   * The reason is an internal code and carries no identity.
+   */
+  private async recordRateLimited(scope: string, m: { ip?: string; userAgent?: string }) {
+    await this.events.record({
+      eventType: 'login.failed',
+      outcome: 'failure',
+      reason: 'rate_limited',
+      ip: m.ip,
+      userAgent: m.userAgent,
+      metadata: { scope }
+    });
+  }
+
   @Post('teacher/login')
   async teacherLogin(@Body() dto: TeacherLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    const m = meta(req);
     const email = String(dto.email || '').trim().toLowerCase();
-    const key = `teacher:${meta(req).ip}:${email}`;
+    const key = `teacher:${m.ip}:${email}`;
     const accountKey = `teacher:acct:${email}`;
-    await this.limiter.hit(key);
-    await this.accountLimiter.hit(accountKey);
-    const result = await this.auth.loginTeacher(dto, meta(req));
+    try {
+      await this.limiter.hit(key);
+      await this.accountLimiter.hit(accountKey);
+    } catch (error) {
+      await this.recordRateLimited('teacher', m);
+      throw error;
+    }
+    const result = await this.auth.loginTeacher(dto, m);
     await this.limiter.reset(key);
     await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);
@@ -159,11 +187,17 @@ export class AuthController {
 
   @Post('student/login')
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const key = studentLoginRateLimitKey(meta(req).ip, dto);
+    const m = meta(req);
+    const key = studentLoginRateLimitKey(m.ip || '', dto);
     const accountKey = studentAccountRateLimitKey(dto);
-    await this.limiter.hit(key);
-    await this.accountLimiter.hit(accountKey);
-    const result = await this.auth.loginStudent(dto, meta(req));
+    try {
+      await this.limiter.hit(key);
+      await this.accountLimiter.hit(accountKey);
+    } catch (error) {
+      await this.recordRateLimited('student', m);
+      throw error;
+    }
+    const result = await this.auth.loginStudent(dto, m);
     await this.limiter.reset(key);
     await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);
@@ -187,18 +221,33 @@ export class AuthController {
 
   @UseGuards(SessionGuard)
   @Post('logout')
-  async logout(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
-    await this.auth.logout(principal.sessionId);
+  async logout(@CurrentPrincipal() principal: Principal, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    await this.auth.logout(identityOf(principal), principal.sessionId, meta(req));
     this.clearCookies(res);
     return { ok: true };
   }
 
   @UseGuards(SessionGuard)
   @Post('logout-all')
-  async logoutAll(@CurrentPrincipal() principal: Principal, @Res({ passthrough: true }) res: Response) {
-    await this.auth.logoutEverywhere({ userId: principal.kind === 'user' ? principal.userId : undefined, studentId: principal.kind === 'student' ? principal.studentId : undefined });
+  async logoutAll(@CurrentPrincipal() principal: Principal, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    await this.auth.logoutEverywhere(identityOf(principal), meta(req));
     this.clearCookies(res);
     return { ok: true };
+  }
+
+  /**
+   * The signed-in account's own authentication history (sign-ins, sign-outs,
+   * expired/revoked sessions). The identity comes from the session, so a caller
+   * can only ever read rows that carry their own id.
+   */
+  @UseGuards(SessionGuard)
+  @Get('events')
+  async myEvents(
+    @CurrentPrincipal() principal: Principal,
+    @Query('page') page: string,
+    @Query('pageSize') pageSize: string
+  ) {
+    return this.events.forUser(identityOf(principal), { page, pageSize });
   }
 
   @UseGuards(SessionGuard)

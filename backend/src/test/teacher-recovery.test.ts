@@ -437,7 +437,12 @@ test('teacher password recovery — issue, reset, security and migration', async
 
     const usersBefore = await ctx.dataSource.query('SELECT count(*)::int AS n FROM users');
 
-    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    // A newer migration may be registered after this one, so roll back until
+    // this migration's own table is gone (bounded, so a broken `down` fails the
+    // assertion instead of spinning).
+    for (let attempt = 0; attempt < 10 && (await table()).length > 0; attempt += 1) {
+      await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    }
     assert.equal((await table()).length, 0, 'down drops the recovery table and its indexes');
 
     await ctx.dataSource.runMigrations({ transaction: 'each' });

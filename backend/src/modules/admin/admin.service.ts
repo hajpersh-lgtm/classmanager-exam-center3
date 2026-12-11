@@ -15,6 +15,7 @@ import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { PageResult, pageResult, parsePagination } from '../../common/pagination';
 import { AuditService } from '../audit/audit.service';
+import { AuthEventsService } from '../auth/auth-events.service';
 import { hashSecret } from '../auth/password';
 import { publicUser } from '../auth/public-user';
 import { maskNationalCode, nationalCodeHmac, normalizeNationalCode } from '../auth/national-code';
@@ -50,7 +51,8 @@ export class PlatformAdminService {
     private readonly dataSource: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly events: AuthEventsService
   ) {}
 
   /** The role without throwing; used where an admin may optionally override. */
@@ -136,6 +138,23 @@ export class PlatformAdminService {
     });
 
     return { ok: true, user: publicUser(created) };
+  }
+
+  /**
+   * Writes the account's own authentication history for a moderation action
+   * that ended its sessions. The administrative trail stays in `audit_events`;
+   * this row is what the account itself can see, and it carries no free text.
+   */
+  private async recordSessionRevocation(userId: string, reason: string, count: number, meta: Meta) {
+    await this.events.record({
+      userId,
+      eventType: 'session.revoked',
+      outcome: 'success',
+      reason,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      metadata: { count }
+    });
   }
 
   // ------------------------------------------------------------- teachers
@@ -254,7 +273,8 @@ export class PlatformAdminService {
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل رد نیست.');
     const note = String(reason || '').trim().slice(0, 500);
     await this.users.update({ id: user.id }, { status: 'rejected', rejectionReason: note, updatedAt: new Date() });
-    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
+    await this.recordSessionRevocation(user.id, 'admin.rejected', revoked, meta);
     await this.audit.record({
       actorUserId: actorId,
       action: 'admin.teacher.rejected',
@@ -273,7 +293,8 @@ export class PlatformAdminService {
       await tx.update(User, { id: user.id }, { status: 'suspended', updatedAt: new Date() });
       if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'suspended', updatedAt: new Date() });
     });
-    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
+    await this.recordSessionRevocation(user.id, 'admin.suspended', revoked, meta);
     await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.suspended', entity: 'user', entityId: user.id, ip: meta.ip });
     return { ok: true, status: 'suspended' };
   }
@@ -299,7 +320,8 @@ export class PlatformAdminService {
       await tx.update(User, { id: user.id }, { status: 'deleted', deletedAt: new Date(), updatedAt: new Date() });
       if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'archived', updatedAt: new Date() });
     });
-    await this.sessions.update({ userId: user.id }, { revokedAt: new Date() });
+    const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
+    await this.recordSessionRevocation(user.id, 'admin.deleted', revoked, meta);
     await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.deleted', entity: 'user', entityId: user.id, ip: meta.ip });
     return { ok: true, status: 'deleted', dataPreserved: true };
   }

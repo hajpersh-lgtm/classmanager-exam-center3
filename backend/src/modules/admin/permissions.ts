@@ -26,6 +26,8 @@ export const PERMISSIONS = {
   CONTENT_MANAGE: 'admin.content.manage',
   /** Review question reports and moderation queues. */
   REPORTS_MANAGE: 'admin.reports.manage',
+  /** Read the authentication event log (sign-ins, failures, revocations). */
+  AUTH_EVENTS_VIEW: 'admin.auth_events.view',
   /** Manage global taxonomy and platform settings. */
   SETTINGS_MANAGE: 'admin.settings.manage'
 } as const;
@@ -43,6 +45,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [PERMISSIONS.WORKSPACES_MANAGE]: 'مدیریت فضاهای کاری و مدارس',
   [PERMISSIONS.CONTENT_MANAGE]: 'مدیریت محتوای اشتراکی',
   [PERMISSIONS.REPORTS_MANAGE]: 'رسیدگی به گزارش‌ها و تخلفات',
+  [PERMISSIONS.AUTH_EVENTS_VIEW]: 'مشاهدهٔ رویدادهای احراز هویت',
   [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه'
 };
 
