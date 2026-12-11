@@ -38,13 +38,18 @@
     return h('div', { class: 'notice notice-' + tone }, D.icon(icon, 16), h('span', { text: text }));
   }
 
-  /** The page when the link carries no usable code at all. */
+  /**
+   * The content when the link carries no usable code at all. It returns the
+   * content only: `paint()` puts it inside the one shell, and wrapping it here
+   * as well nested a whole auth screen inside another (two cards, two brand
+   * rows, an inner panel 100vh tall inside the outer one).
+   */
   function invalid() {
-    return shell([
+    return [
       CM.authScreen.head('پیوند بازیابی معتبر نیست', 'کد بازیابی نادرست، منقضی یا قبلاً استفاده شده است.', 'پنل معلم'),
       notice('warn', 'warning', 'برای دریافت کد تازه با مدیر سامانه تماس بگیرید.'),
       h('div', { class: 'auth-actions' }, D.button('بازگشت به صفحه ورود', { variant: 'primary', onclick: goToLogin }))
-    ]);
+    ];
   }
 
   function render(token) {
