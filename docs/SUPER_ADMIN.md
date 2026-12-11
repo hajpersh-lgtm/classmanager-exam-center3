@@ -126,8 +126,12 @@ session of the account (access and refresh token) is revoked.
 
 ## 5. UI scope
 
-This milestone deliberately ships a **small, read-only landing page** (identity,
-granted permissions, platform counts, and the existing question-report queue).
-The full central management panel is intentionally not built yet. The role,
-permission catalog and server guards are the foundation it will use after the
-ClassManager integration.
+The panel currently has four real tabs — platform overview, teacher accounts,
+the global question bank and the student directory. Every number and action is
+served by the API; there is no mock data or placeholder button.
+
+The full audit of what exists, what is partial and what is missing (12 modules),
+the security findings and the proposed PR breakdown live in
+[`SUPER_ADMIN_AUDIT.md`](./SUPER_ADMIN_AUDIT.md). The role, permission catalog
+and server guards described above are the foundation the remaining modules use;
+no new admin route may bypass them.
