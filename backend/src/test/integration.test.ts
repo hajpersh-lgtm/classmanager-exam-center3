@@ -657,6 +657,7 @@ test('Xdars API — integration', async (t) => {
     assert.equal(newLogin.status, 201);
     assert.equal(newLogin.body.user.mustChangePassword, false);
     state.superToken = newLogin.body.accessToken;
+    state.superAdmin.password = 'BrandNewSuperSecret123!';
   });
 
   await t.test('super admin password changes require at least twelve characters', async () => {
@@ -701,6 +702,7 @@ test('Xdars API — integration', async (t) => {
       (await api(ctx, 'POST', '/auth/teacher/login', { email: state.superAdmin.email, password: twelveCharacterPassword })).status,
       201
     );
+    state.superAdmin.password = twelveCharacterPassword;
   });
 
   await t.test('ordinary accounts keep the eight-character password policy', async () => {
@@ -3453,7 +3455,7 @@ test('Xdars API — integration', async (t) => {
     const pendingList = await api(ctx, 'GET', '/admin/teachers?status=pending', undefined, state.superToken);
     assert.equal(pendingList.status, 200, JSON.stringify(pendingList.body));
     assert.ok(
-      pendingList.body.some((row: any) => row.id === teacherId),
+      pendingList.body.items.some((row: any) => row.id === teacherId),
       'the request is in the administrator queue'
     );
 
@@ -3544,7 +3546,22 @@ test('Xdars API — integration', async (t) => {
     });
     assert.equal((await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status, 200);
 
-    const suspended = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/suspend`, {}, state.superToken);
+    // Suspension is a sensitive operation: the server refuses it until the
+    // administrator confirms the current password for this exact scope.
+    const unconfirmed = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/suspend`, {}, state.superToken);
+    assert.equal(unconfirmed.status, 403, JSON.stringify(unconfirmed.body));
+    assert.equal(unconfirmed.body.error.code, 'REAUTH_REQUIRED');
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'teacher.suspend' },
+      state.superToken
+    );
+    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const suspended = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/suspend`, {}, state.superToken, {
+      'x-admin-reauth': grant.body.token
+    });
     assert.equal(suspended.status, 201, JSON.stringify(suspended.body));
     assert.equal(
       (await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status,
@@ -3582,7 +3599,20 @@ test('Xdars API — integration', async (t) => {
     );
     assert.equal(student.status, 201);
 
-    const removed = await api(ctx, 'DELETE', `/admin/teachers/${teacher.user.id}`, undefined, state.superToken);
+    const refused = await api(ctx, 'DELETE', `/admin/teachers/${teacher.user.id}`, undefined, state.superToken);
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.code, 'REAUTH_REQUIRED');
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'teacher.delete' },
+      state.superToken
+    );
+    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const removed = await api(ctx, 'DELETE', `/admin/teachers/${teacher.user.id}`, undefined, state.superToken, {
+      'x-admin-reauth': grant.body.token
+    });
     assert.equal(removed.status, 200, JSON.stringify(removed.body));
     assert.equal(removed.body.status, 'deleted');
     assert.equal(removed.body.dataPreserved, true);
@@ -4013,7 +4043,7 @@ test('Xdars API — integration', async (t) => {
 
     const listed = await api(ctx, 'GET', '/admin/questions?status=active', undefined, state.superToken);
     assert.equal(listed.status, 200, JSON.stringify(listed.body));
-    const row = listed.body.find((item: any) => item.id === created.body.id);
+    const row = listed.body.items.find((item: any) => item.id === created.body.id);
     assert.ok(row, 'every teacher question is visible to the administrator');
     assert.equal(row.owner.workspaceId, state.workspaceId);
 

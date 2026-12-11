@@ -104,131 +104,133 @@
 
   // --------------------------------------------------------------- overview
 
+  /**
+   * The operational dashboard lives in its own module; this tab only supplies
+   * the navigation callback so a stat card or alert can open the matching tab.
+   */
   async function renderOverview(page) {
-    const overview = await client().get('/admin/overview');
-    const user = overview.user || me().user || {};
-    const stats = overview.stats || {};
-    const moderationHost = h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال بارگذاری گزارش‌ها…' }));
-
-    ctx().setView(page, [
-      ctx().pageHead('وضعیت مدیر کل', 'حساب شما مالک سطح مدیریتی کل سامانه ایکس درس است؛ نقش از سرور خوانده می‌شود.'),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'هویت و نقش' }), D.badge('مدیر کل سامانه', 'violet')),
-        h('div', { class: 'admin-identity' },
-          h('div', null, h('strong', { text: user.name || 'مدیر کل' }), h('div', { class: 'muted small', text: user.email || '' })),
-          h('div', { class: 'inline' },
-            D.badge(user.status === 'active' ? 'حساب فعال' : user.status || '—', user.status === 'active' ? 'green' : 'red'),
-            D.badge('مستقل از فضای کاری', 'orange')
-          )
-        ),
-        h('p', { class: 'muted small', text: 'نقش مدیر کل از حساب ذخیره‌شده در سرور خوانده می‌شود و با عضویت در فضای کاری یا مقدارهای ارسالی مرورگر تغییر نمی‌کند.' })
-      ),
-      h('div', { class: 'stat-grid' },
-        D.statCard('معلمان', U.faNum(stats.teachers == null ? 0 : stats.teachers), 'حساب‌های معلم', 'users'),
-        D.statCard('در انتظار تأیید', U.faNum(stats.pendingTeachers == null ? 0 : stats.pendingTeachers), 'درخواست ثبت‌نام معلم', 'clock', 'orange'),
-        D.statCard('دانش‌آموزان', U.faNum(stats.students == null ? 0 : stats.students), 'هویت‌های سراسری', 'student'),
-        D.statCard('فضاهای کاری', U.faNum(stats.workspaces == null ? 0 : stats.workspaces), 'مدارس و فضای معلمان', 'school', 'violet'),
-        D.statCard('سؤال اشتراکی', U.faNum(stats.sharedQuestions == null ? 0 : stats.sharedQuestions), 'منتشرشده در بانک مشترک', 'bank'),
-        D.statCard('گزارش باز', U.faNum(stats.pendingReports == null ? 0 : stats.pendingReports), 'در انتظار بازبینی', 'warning', 'orange')
-      ),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'مجوزهای مدیریتی' }), D.badge(U.faNum((overview.permissions || []).length) + ' مجوز', 'violet')),
-        h('p', { class: 'muted small', text: 'این مجوزها در سرور تعیین می‌شوند. مخفی‌کردن دکمه در مرورگر جای کنترل دسترسی را نمی‌گیرد.' }),
-        permissionList(overview)
-      ),
-      moderationHost
-    ]);
-
-    await loadModeration(moderationHost);
-  }
-
-  function permissionList(overview) {
-    const labels = overview.permissionLabels || CM.admin.PERMISSION_LABELS;
-    const list = h('ul', { class: 'admin-permissions' });
-    (overview.permissions || []).forEach((permission) => {
-      list.appendChild(h('li', null, D.icon('check', 16), h('span', { text: labels[permission] || permission })));
-    });
-    return list;
-  }
-
-  async function loadModeration(host) {
-    try {
-      const reports = await client().get('/questions/reports');
-      if (!reports.length) {
-        ctx().setView(host, [
-          h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' }), D.badge('مدیر کل', 'violet')),
-          D.emptyState('گزارشی در انتظار بازبینی نیست.', 'گزارش‌های جدید معلمان اینجا نمایش داده می‌شوند.')
-        ]);
-        return;
+    await CM.superAdminDashboard.render(page, {
+      openTab: (tab, filter) => {
+        if (tab === 'teachers' && filter) state().adminTeacherFilter = filter;
+        return render(tab);
       }
-      const list = h('div', { class: 'admin-report-list' });
-      reports.forEach((report) => list.appendChild(reportCard(report, host)));
-      ctx().setView(host, [
-        h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' }), D.badge(U.faNum(reports.length) + ' گزارش', 'orange')),
-        list
+    });
+  }
+
+  // ----------------------------------------------------------------- reauth
+
+  /**
+   * Asks for the current super-admin password and exchanges it for a
+   * short-lived, operation-scoped confirmation token.
+   */
+  function askReauth(scope, title) {
+    return new Promise((resolve) => {
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      let settled = false;
+      function finish(token) {
+        if (settled) return;
+        settled = true;
+        resolve(token || null);
+      }
+      const m = D.modal({
+        title: title || 'تأیید هویت مدیر کل',
+        subtitle: 'این عملیات حساس است و تأیید دوبارهٔ گذرواژه می‌خواهد.',
+        onClose: () => finish(null),
+        footer: [
+          D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+          D.button('تأیید', {
+            onclick: () => ctx().withBusy(null, async () => {
+              errorHost.textContent = '';
+              if (!password.value) {
+                errorHost.appendChild(ctx().errorBox('گذرواژه را وارد کنید.'));
+                return;
+              }
+              try {
+                const grant = await client().post('/admin/reauth', { password: password.value, scope: scope });
+                const token = grant && grant.token;
+                // Resolve before closing: close() fires onClose, which would
+                // otherwise settle the promise with null and skip the action.
+                finish(token);
+                m.close();
+              } catch (error) {
+                errorHost.appendChild(ctx().errorBox((error && error.message) || 'تأیید هویت انجام نشد.'));
+              }
+            })()
+          })
+        ]
+      });
+      D.append(m.body, [
+        ctx().infoBox('تأیید فقط برای همین عملیات و چند دقیقه معتبر است و در گزارش مدیریتی ثبت می‌شود.'),
+        D.field('گذرواژه فعلی مدیر کل', password),
+        errorHost
       ]);
+    });
+  }
+
+  async function withReauth(scope, title, run) {
+    const token = await askReauth(scope, title);
+    if (!token) return;
+    try {
+      await run(token);
     } catch (error) {
-      ctx().setView(host, [
-        h('div', { class: 'card-head' }, h('h3', { text: 'بازبینی محتوای اشتراکی' })),
-        ctx().errorBox((error && error.message) || 'بارگذاری گزارش‌ها ممکن نشد.')
-      ]);
+      if (error && error.code === 'REAUTH_REQUIRED') {
+        D.toast('تأیید هویت منقضی شده است؛ دوباره تلاش کنید.', 'error');
+      } else {
+        fail(error);
+      }
     }
   }
 
-  function reportCard(report, host) {
-    const question = report.question || {};
-    return h('article', { class: 'admin-report' },
-      h('div', { class: 'admin-report-head' },
-        h('strong', { text: snippet(question.text || 'سؤال حذف‌شده', 160) }),
-        report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green')
-      ),
-      h('div', { class: 'chip-row' },
-        D.badge('دلیل: ' + (report.reason || '—'), 'orange'),
-        question.subject ? h('span', { class: 'chip', text: question.subject }) : null,
-        question.grade ? h('span', { class: 'chip', text: 'پایه ' + question.grade }) : null
-      ),
-      report.note ? h('p', { class: 'muted small', text: report.note }) : null,
-      h('div', { class: 'btn-row' },
-        D.button('رد سؤال', {
-          variant: 'ghost',
-          small: true,
-          icon: 'x',
-          onclick: act(null, async () => {
-            await client().post('/questions/' + report.questionId + '/moderate', { action: 'reject', note: report.note || 'ردشده پس از بازبینی' });
-            D.toast('سؤال از بانک اشتراکی خارج شد.', 'success');
-            await loadModeration(host);
-          })
-        }),
-        D.button('بازگرداندن', {
-          variant: 'secondary',
-          small: true,
-          icon: 'check',
-          onclick: act(null, async () => {
-            await client().post('/questions/' + report.questionId + '/moderate', { action: 'restore' });
-            D.toast('سؤال تأیید و منتشر شد.', 'success');
-            await loadModeration(host);
-          })
-        })
-      )
-    );
+  /** Downloads a CSV the API generated and triggers the browser save dialog. */
+  async function downloadCsv(path, filename) {
+    const result = await client().download(path);
+    const url = root.URL.createObjectURL(result.blob);
+    const link = h('a', { href: url, download: result.filename || filename || 'export.csv', style: { display: 'none' } });
+    root.document.body.appendChild(link);
+    link.click();
+    root.document.body.removeChild(link);
+    setTimeout(() => root.URL.revokeObjectURL(url), 1000);
   }
 
   // --------------------------------------------------------------- teachers
+
+  const TEACHER_SORT = [
+    { value: 'createdAt:desc', label: 'جدیدترین' },
+    { value: 'name:asc', label: 'نام (الفبا)' },
+    { value: 'status:asc', label: 'وضعیت' },
+    { value: 'lastLoginAt:desc', label: 'آخرین ورود' }
+  ];
 
   async function renderTeachers(body) {
     const filter = D.select(
       [{ value: '', label: 'همه وضعیت‌ها' }].concat(Object.keys(TEACHER_STATUS).map((key) => ({ value: key, label: TEACHER_STATUS[key].label }))),
       state().adminTeacherFilter || ''
     );
+    const sort = D.select(TEACHER_SORT, state().adminTeacherSort || 'createdAt:desc');
     const countBadge = D.badge('—', 'violet');
     const host = h('div');
+    let page = 1;
 
     async function draw() {
       state().adminTeacherFilter = filter.value;
+      state().adminTeacherSort = sort.value;
       host.textContent = '';
       host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری معلمان…' }));
-      const rows = await client().get('/admin/teachers' + (filter.value ? '?status=' + encodeURIComponent(filter.value) : ''));
-      countBadge.textContent = U.faNum(rows.length) + ' معلم';
+      const params = new URLSearchParams();
+      if (filter.value) params.set('status', filter.value);
+      const parts = sort.value.split(':');
+      params.set('sort', parts[0]);
+      params.set('order', parts[1]);
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+      const result = await client().get('/admin/teachers?' + params.toString());
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' معلم';
       host.textContent = '';
       if (!rows.length) {
         host.appendChild(D.emptyState('معلمی با این وضعیت پیدا نشد.', 'درخواست‌های ثبت‌نام معلمان جدید اینجا نمایش داده می‌شوند.'));
@@ -259,19 +261,48 @@
               : '—'
           },
           { title: 'تاریخ ثبت', render: (row) => (row.createdAt ? U.formatDateTime(row.createdAt) : '—') },
+          { title: 'آخرین ورود', render: (row) => (row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : '—') },
           { title: 'عملیات', render: (row) => teacherActions(row, draw) }
         ],
         rows
       }));
+      if ((result.totalPages || 1) > 1) {
+        host.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch(fail);
+          }
+        }));
+      }
     }
 
-    filter.addEventListener('change', () => draw().catch(fail));
+    filter.addEventListener('change', () => {
+      page = 1;
+      draw().catch(fail);
+    });
+    sort.addEventListener('change', () => {
+      page = 1;
+      draw().catch(fail);
+    });
     ctx().setView(body, [
       ctx().pageHead('معلمان', 'درخواست‌های ثبت‌نام را تأیید یا رد کنید و وضعیت هر معلم را مدیریت کنید.', [
+        D.button('خروجی CSV', {
+          variant: 'ghost',
+          icon: 'download',
+          onclick: () => ctx().withBusy(null, async () => {
+            try {
+              await downloadCsv('/admin/export/teachers.csv' + (filter.value ? '?status=' + encodeURIComponent(filter.value) : ''), 'teachers.csv');
+            } catch (error) {
+              fail(error);
+            }
+          })()
+        }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست معلمان' }), countBadge, filter),
+        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست معلمان' }), countBadge, filter, sort),
         host)
     ]);
     await draw();
@@ -296,8 +327,8 @@
       wrap.appendChild(D.button('تعلیق', {
         variant: 'ghost',
         small: true,
-        onclick: act(null, async () => {
-          await client().post('/admin/teachers/' + row.id + '/suspend');
+        onclick: () => withReauth('teacher.suspend', 'تأیید تعلیق معلم', async (token) => {
+          await client().post('/admin/teachers/' + row.id + '/suspend', {}, { headers: { 'x-admin-reauth': token } });
           D.toast('حساب معلم تعلیق شد و نشست‌هایش بسته شد.', 'success');
           await reload();
         })
@@ -352,16 +383,20 @@
       confirmText: 'حذف امن'
     });
     if (!ok) return;
-    try {
-      await client().del('/admin/teachers/' + row.id);
+    await withReauth('teacher.delete', 'تأیید حذف امن معلم', async (token) => {
+      await client().del('/admin/teachers/' + row.id, { headers: { 'x-admin-reauth': token } });
       D.toast('حساب معلم حذف شد؛ داده آموزشی حفظ شد.', 'success');
       await reload();
-    } catch (error) {
-      fail(error);
-    }
+    });
   }
 
   // -------------------------------------------------------------- questions
+
+  const QUESTION_SORT = [
+    { value: 'updatedAt:desc', label: 'آخرین تغییر' },
+    { value: 'createdAt:desc', label: 'تازه‌ترین' },
+    { value: 'reportCount:desc', label: 'بیشترین گزارش' }
+  ];
 
   async function renderQuestions(body) {
     const search = D.input({ placeholder: 'جست‌وجو در متن سؤال' });
@@ -375,20 +410,33 @@
       { value: 'archived', label: 'بایگانی‌شده' },
       { value: 'all', label: 'همه' }
     ], state().adminQuestionStatus || 'active');
+    const sort = D.select(QUESTION_SORT, state().adminQuestionSort || 'updatedAt:desc');
     const countBadge = D.badge('—', 'violet');
     const host = h('div');
+    let page = 1;
 
     async function draw() {
       state().adminQuestionVisibility = visibility.value;
       state().adminQuestionStatus = status.value;
+      state().adminQuestionSort = sort.value;
       host.textContent = '';
       host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری بانک سؤال…' }));
       const params = new URLSearchParams();
       params.set('status', status.value);
       if (visibility.value) params.set('visibility', visibility.value);
       if (search.value.trim()) params.set('q', search.value.trim());
-      const rows = await client().get('/admin/questions?' + params.toString());
-      countBadge.textContent = U.faNum(rows.length) + ' سؤال';
+      const parts = sort.value.split(':');
+      params.set('sort', parts[0]);
+      params.set('order', parts[1]);
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+      const result = await client().get('/admin/questions?' + params.toString());
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' سؤال';
       host.textContent = '';
       if (!rows.length) {
         host.appendChild(D.emptyState('سؤالی با این فیلتر پیدا نشد.', 'همه سؤال‌های شخصی و اشتراکی معلمان اینجا نمایش داده می‌شوند.'));
@@ -423,16 +471,47 @@
         ],
         rows
       }));
+      if ((result.totalPages || 1) > 1) {
+        host.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch(fail);
+          }
+        }));
+      }
     }
 
-    filterEvents([visibility, status], () => draw().catch(fail));
-    search.addEventListener('change', () => draw().catch(fail));
+    filterEvents([visibility, status, sort], () => {
+      page = 1;
+      draw().catch(fail);
+    });
+    search.addEventListener('change', () => {
+      page = 1;
+      draw().catch(fail);
+    });
     ctx().setView(body, [
       ctx().pageHead('بانک سؤال', 'همه سؤال‌های شخصی و اشتراکی معلمان؛ هر تغییر با ردپای مدیریتی ثبت می‌شود.', [
+        D.button('خروجی CSV', {
+          variant: 'ghost',
+          icon: 'download',
+          onclick: () => ctx().withBusy(null, async () => {
+            try {
+              const params = new URLSearchParams();
+              params.set('status', status.value);
+              if (visibility.value) params.set('visibility', visibility.value);
+              if (search.value.trim()) params.set('q', search.value.trim());
+              await downloadCsv('/admin/export/questions.csv?' + params.toString(), 'questions.csv');
+            } catch (error) {
+              fail(error);
+            }
+          })()
+        }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'سؤال‌ها' }), countBadge, visibility, status),
+        h('div', { class: 'card-head' }, h('h3', { text: 'سؤال‌ها' }), countBadge, visibility, status, sort),
         h('div', { class: 'toolbar' }, search),
         host)
     ]);
@@ -564,7 +643,8 @@
     const host = h('div', { class: 'loading', text: 'در حال بارگذاری فضای کاری‌ها…' });
     const m = D.modal({ title: 'انتقال مالکیت سؤال', subtitle: snippet(row.text, 70), footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() })] });
     m.body.appendChild(host);
-    client().get('/admin/teachers').then((teachers) => {
+    client().get('/admin/teachers?pageSize=100').then((result) => {
+      const teachers = (result && result.items) || [];
       const options = teachers
         .filter((teacher) => teacher.workspace && teacher.status !== 'deleted')
         .map((teacher) => ({ value: teacher.workspace.id, label: teacher.name + ' — ' + teacher.workspace.name }));
@@ -591,18 +671,48 @@
 
   // --------------------------------------------------------------- students
 
+  const STUDENT_SORT = [
+    { value: 'createdAt:desc', label: 'تازه‌ترین' },
+    { value: 'fullName:asc', label: 'نام (الفبا)' },
+    { value: 'lastLoginAt:desc', label: 'آخرین ورود' }
+  ];
+
   async function renderStudents(body) {
     const search = D.input({ placeholder: 'نام یا کد ملی ۱۰ رقمی' });
+    const status = D.select([
+      { value: '', label: 'همه وضعیت‌ها' },
+      { value: 'active', label: 'فعال' },
+      { value: 'inactive', label: 'غیرفعال' }
+    ], state().adminStudentStatus || '');
+    const sort = D.select(STUDENT_SORT, state().adminStudentSort || 'createdAt:desc');
     const countBadge = D.badge('—', 'violet');
     const host = h('div');
+    let page = 1;
 
-    async function draw() {
-      host.textContent = '';
-      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری دانش‌آموزان…' }));
+    function buildParams() {
       const params = new URLSearchParams();
       if (search.value.trim()) params.set('q', search.value.trim());
-      const rows = await client().get('/admin/students' + (params.toString() ? '?' + params.toString() : ''));
-      countBadge.textContent = U.faNum(rows.length) + ' دانش‌آموز';
+      if (status.value) params.set('status', status.value);
+      const parts = sort.value.split(':');
+      params.set('sort', parts[0]);
+      params.set('order', parts[1]);
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+      return params;
+    }
+
+    async function draw() {
+      state().adminStudentStatus = status.value;
+      state().adminStudentSort = sort.value;
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری دانش‌آموزان…' }));
+      const result = await client().get('/admin/students?' + buildParams().toString());
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' دانش‌آموز';
       host.textContent = '';
       if (!rows.length) {
         host.appendChild(D.emptyState('دانش‌آموزی پیدا نشد.', 'جست‌وجو با نام یا کد ملی انجام می‌شود؛ کد ملی همیشه ماسک‌شده نمایش داده می‌شود.'));
@@ -618,15 +728,46 @@
         ],
         rows
       }));
+      if ((result.totalPages || 1) > 1) {
+        host.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch(fail);
+          }
+        }));
+      }
     }
 
-    search.addEventListener('change', () => draw().catch(fail));
+    search.addEventListener('change', () => {
+      page = 1;
+      draw().catch(fail);
+    });
+    filterEvents([status, sort], () => {
+      page = 1;
+      draw().catch(fail);
+    });
     ctx().setView(body, [
       ctx().pageHead('دانش‌آموزان', 'هویت سراسری دانش‌آموزان؛ کد ملی هرگز به‌صورت کامل نمایش داده نمی‌شود.', [
+        D.button('خروجی CSV', {
+          variant: 'ghost',
+          icon: 'download',
+          onclick: () => ctx().withBusy(null, async () => {
+            try {
+              const params = new URLSearchParams();
+              if (search.value.trim()) params.set('q', search.value.trim());
+              if (status.value) params.set('status', status.value);
+              await downloadCsv('/admin/export/students.csv' + (params.toString() ? '?' + params.toString() : ''), 'students.csv');
+            } catch (error) {
+              fail(error);
+            }
+          })()
+        }),
         D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
       ]),
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), countBadge),
+        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), countBadge, status, sort),
         h('div', { class: 'toolbar' }, search),
         host)
     ]);

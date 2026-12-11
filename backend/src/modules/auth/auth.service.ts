@@ -522,6 +522,9 @@ export class AuthService {
     if (user.status !== 'active') throw errors.forbidden('این حساب غیرفعال است.');
 
     const session = await this.issue(user.id, null, null, meta);
+    // Recorded only after every check passed: a failed or refused sign-in never
+    // touches this value, and existing accounts start at NULL.
+    await this.users.update({ id: user.id }, { lastLoginAt: new Date() });
     await this.audit.record({ actorUserId: user.id, action: 'auth.teacher.login', entity: 'user', entityId: user.id, ip: meta.ip });
     const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id, status: 'active' } });
     return { user: publicUser(user), workspace: workspace || null, ...session };
@@ -752,6 +755,12 @@ export class AuthService {
     } else {
       await this.sessions.update({ userId }, { revokedAt: new Date() });
     }
+    // A password change invalidates any outstanding re-authentication
+    // confirmation, so a grant issued under the old password cannot be reused.
+    await this.dataSource.query(
+      `UPDATE admin_reauth_grants SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
     await this.audit.record({ actorUserId: userId, action: 'auth.password.changed', entity: 'user', entityId: userId, ip: meta.ip });
     return { ok: true };
   }

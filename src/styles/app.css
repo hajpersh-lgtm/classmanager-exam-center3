@@ -1878,6 +1878,76 @@ input.runner-answer { min-height: 48px; }
 .analytics-suggestion p { margin: 6px 0 0; line-height: 1.8; }
 .analytics-action { color: var(--brand-700); font-weight: var(--weight-medium); }
 
+/* ---------------------------------------------- super admin dashboard ---
+   The operational overview: clickable stat cards, alert strip, SVG trend
+   charts, activity feed and the compact identity card. Everything is built
+   from existing tokens, so the dashboard keeps the Xdars visual identity. */
+.stat-card.stat-clickable { cursor: pointer; }
+.stat-card.stat-clickable:focus-visible { outline: 2px solid var(--brand-600); outline-offset: 2px; }
+.stat-card.stat-clickable:hover .stat-value { color: var(--brand-700); }
+
+.dash-alerts { display: grid; gap: 8px; margin-bottom: 14px; }
+.dash-alert {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-lg); background: #fff;
+}
+.dash-alert.clickable { cursor: pointer; }
+.dash-alert.clickable:hover { border-color: var(--brand-200); box-shadow: var(--shadow-sm); }
+.dash-alert.tone-orange { border-color: #f6e3bd; background: var(--orange-soft); }
+.dash-alert.tone-red { border-color: #f6d2d9; background: var(--red-soft); }
+.dash-alert.tone-violet { border-color: var(--brand-200); background: var(--violet-soft); }
+.dash-alert.tone-green { border-color: #cdeee1; background: var(--green-soft); }
+.dash-alert-icon {
+  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px;
+  background: #fff; color: var(--brand-700); flex: 0 0 auto;
+}
+.dash-alert-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.dash-alert-body strong { font-size: var(--text-sm); }
+.dash-alert-go { color: var(--brand-700); font-weight: var(--weight-semibold); font-size: var(--text-xs); white-space: nowrap; }
+.dash-alert-empty {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 14px;
+  border: 1px solid #cdeee1; background: var(--green-soft); color: var(--green);
+  border-radius: var(--radius-lg); font-size: var(--text-sm);
+}
+
+.dash-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 18px 0 10px; }
+.dash-section-head h2 { margin: 0; font-size: var(--text-lg); }
+.dash-range { margin: 0; }
+.dash-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-bottom: 16px; }
+.dash-chart { margin-bottom: 0; }
+.dash-chart .chart-svg { width: 100%; height: auto; display: block; }
+.dash-chart-total {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line);
+}
+.dash-chart-total strong { font-size: var(--text-lg); }
+
+.activity-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.activity-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.activity-item:last-child { border-bottom: 0; }
+.activity-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; flex: 0 0 auto; background: #b8b0c9; }
+.activity-dot.tone-green { background: var(--green); }
+.activity-dot.tone-orange { background: var(--orange); }
+.activity-dot.tone-red { background: var(--red); }
+.activity-dot.tone-violet { background: var(--brand-600); }
+.activity-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.activity-body strong { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.activity-meta { font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
+.activity-time { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; }
+
+.dash-identity .admin-identity { margin-bottom: 10px; }
+.dash-permissions { margin: 10px 0; }
+.dash-permissions summary { cursor: pointer; font-size: var(--text-sm); color: var(--brand-700); font-weight: var(--weight-medium); }
+.dash-permissions .admin-permissions { margin-top: 8px; }
+.dash-footnote { margin-top: 14px; }
+
+@media (max-width: 640px) {
+  .activity-item { flex-wrap: wrap; }
+  .activity-time { width: 100%; padding-inline-start: 19px; }
+  .dash-alert { flex-wrap: wrap; }
+  .dash-alert-go { width: 100%; text-align: end; }
+}
+
 @media (max-width: 760px) {
   .analytics-head { flex-direction: column; align-items: stretch; }
   /* Four tabs do not fit on one phone row; wrapping keeps every label whole

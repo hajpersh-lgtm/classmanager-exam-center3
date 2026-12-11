@@ -33,6 +33,13 @@ export const errors = {
   passwordChangeRequired: (
     message = 'پیش از استفاده از بخش مدیریت، گذرواژه اولیه خود را تغییر دهید.'
   ) => new ApiError('PASSWORD_CHANGE_REQUIRED', message, HttpStatus.FORBIDDEN),
+  /**
+   * A sensitive operation needs a fresh password confirmation. The code lets
+   * the panel ask for the password again instead of showing a generic error.
+   */
+  reauthRequired: (
+    message = 'برای این عملیات حساس، گذرواژه مدیر کل را دوباره تأیید کنید.'
+  ) => new ApiError('REAUTH_REQUIRED', message, HttpStatus.FORBIDDEN),
   conflict: (message = 'این عملیات با وضعیت فعلی سازگار نیست.', details?: unknown) =>
     new ApiError('CONFLICT', message, HttpStatus.CONFLICT, details),
   validation: (message = 'اطلاعات ارسال‌شده معتبر نیست.', details?: unknown) =>
