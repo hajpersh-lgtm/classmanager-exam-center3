@@ -19,7 +19,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthEventsService } from '../auth/auth-events.service';
 import { hashSecret } from '../auth/password';
 import { publicUser } from '../auth/public-user';
-import { maskNationalCode, nationalCodeHmac, normalizeNationalCode } from '../auth/national-code';
+
 import {
   PERMISSION_LABELS,
   Permission,
@@ -396,60 +396,10 @@ export class PlatformAdminService {
   }
 
   // ------------------------------------------------------------- students
-
-  /**
-   * Global student directory with a masked national code. A search by a full
-   * national code is answered by its HMAC, so the raw value is never compared
-   * or returned.
-   */
-  async listStudents(
-    userId: string,
-    query: { q?: string; status?: string; page?: string; pageSize?: string; sort?: string; order?: string },
-    options: { maxPageSize?: number } = {}
-  ): Promise<PageResult<any>> {
-    await this.requireSuperAdmin(userId);
-    const qb = this.dataSource.getRepository(Student).createQueryBuilder('s');
-    const status = String(query?.status || '').trim();
-    if (['active', 'inactive'].includes(status)) qb.andWhere('s.status = :status', { status });
-    const search = normalizeNationalCode(query?.q || '');
-    if (/^\d{10}$/.test(search)) {
-      qb.andWhere('s.national_code_hmac = :hmac', { hmac: nationalCodeHmac(search) });
-    } else {
-      const text = String(query?.q || '').trim();
-      if (text) qb.andWhere('s.full_name LIKE :text', { text: `%${text}%` });
-    }
-    const parsed = parsePagination(query, {
-      sortable: {
-        fullName: 's.full_name',
-        status: 's.status',
-        createdAt: 's.created_at',
-        lastLoginAt: 's.last_login_at'
-      },
-      defaultSort: 'createdAt',
-      defaultOrder: 'DESC',
-      maxPageSize: options.maxPageSize
-    });
-    const total = await qb.clone().getCount();
-    const students = await qb.orderBy(parsed.column, parsed.order).skip(parsed.skip).take(parsed.take).getMany();
-    const enrollments = students.length
-      ? await this.dataSource
-          .getRepository(StudentEnrollment)
-          .find({ where: { studentId: In(students.map((row) => row.id)), status: 'active' } })
-      : [];
-    const byStudent = new Map<string, number>();
-    for (const row of enrollments) byStudent.set(row.studentId, (byStudent.get(row.studentId) || 0) + 1);
-    const items = students.map((student) => ({
-      id: student.id,
-      fullName: student.fullName,
-      status: student.status,
-      nationalCodeMasked: maskNationalCode(student.nationalCodeLast4),
-      hasNationalCode: !!student.nationalCodeHmac,
-      enrollmentCount: byStudent.get(student.id) || 0,
-      lastLoginAt: student.lastLoginAt,
-      createdAt: student.createdAt
-    }));
-    return pageResult(items, total, parsed);
-  }
+  //
+  // The global student directory lives in `StudentAdminService`: it needs
+  // membership-aware filters, status counts and provenance that would blur this
+  // service's teacher-and-platform role.
 
   /** Read-only status for the controlled admin landing page. */
   async overview(userId: string) {

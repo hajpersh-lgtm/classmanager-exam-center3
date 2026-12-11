@@ -24,6 +24,7 @@ import { SharedGameBankDedup1700000002200 } from './1700000002200-SharedGameBank
 import { AdminFoundation1700000002300 } from './1700000002300-AdminFoundation';
 import { TeacherRecovery1700000002400 } from './1700000002400-TeacherRecovery';
 import { AuthEvents1700000002500 } from './1700000002500-AuthEvents';
+import { StudentManagement1700000002600 } from './1700000002600-StudentManagement';
 
 /**
  * The one migration registry.
@@ -59,5 +60,6 @@ export const MIGRATIONS = [
   SharedGameBankDedup1700000002200,
   AdminFoundation1700000002300,
   TeacherRecovery1700000002400,
-  AuthEvents1700000002500
+  AuthEvents1700000002500,
+  StudentManagement1700000002600
 ];

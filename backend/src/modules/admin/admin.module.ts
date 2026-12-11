@@ -18,11 +18,15 @@ import {
 import { AuditModule } from '../audit/audit.module';
 import { AdminController } from './admin.controller';
 import { AdminAuthEventsController } from './auth-events.controller';
+import { AdminClassesController } from './class-admin.controller';
+import { AdminStudentsController } from './student-admin.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
+import { ClassAdminService } from './class-admin.service';
 import { CsvExportService } from './csv-export.service';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
 import { ReauthService } from './reauth.service';
+import { StudentAdminService } from './student-admin.service';
 import { TeacherDirectoryService } from './teacher-directory.service';
 import { TeacherRecoveryController } from './teacher-recovery.controller';
 import { TeacherRecoveryService } from './teacher-recovery.service';
@@ -46,13 +50,21 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     ]),
     AuditModule
   ],
-  controllers: [AdminController, AdminAuthEventsController, TeacherRecoveryController],
+  controllers: [
+    AdminController,
+    AdminAuthEventsController,
+    TeacherRecoveryController,
+    AdminStudentsController,
+    AdminClassesController
+  ],
   providers: [
     PlatformAdminService,
     PermissionsGuard,
     ReauthService,
     TeacherRecoveryService,
     TeacherDirectoryService,
+    StudentAdminService,
+    ClassAdminService,
     CsvExportService,
     AdminAnalyticsService
   ],
@@ -62,6 +74,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     ReauthService,
     TeacherRecoveryService,
     TeacherDirectoryService,
+    StudentAdminService,
+    ClassAdminService,
     CsvExportService,
     AdminAnalyticsService
   ]

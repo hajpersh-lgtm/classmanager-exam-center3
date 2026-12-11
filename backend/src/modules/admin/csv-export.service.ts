@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { shared } from '../../shared/engine';
 import { EXPORT_MAX_ROWS } from '../../common/pagination';
 import { PlatformAdminService } from './admin.service';
+import { StudentAdminService } from './student-admin.service';
 import { PERMISSIONS } from './permissions';
 
 /**
@@ -68,6 +69,7 @@ export class CsvExportService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly admin: PlatformAdminService,
+    private readonly studentDirectory: StudentAdminService,
     private readonly audit: AuditService
   ) {}
 
@@ -119,7 +121,9 @@ export class CsvExportService {
   }
 
   async students(actorId: string, query: Record<string, string>): Promise<CsvExportResult> {
-    const page = await this.admin.listStudents(actorId, { ...query, page: '1', pageSize: String(CSV_MAX_ROWS) }, { maxPageSize: CSV_MAX_ROWS });
+    // The same membership-aware directory the panel uses, so the export can
+    // never show a wider set than the screen the administrator is looking at.
+    const page = await this.studentDirectory.directory(actorId, { ...query, page: '1', pageSize: String(CSV_MAX_ROWS) }, { maxPageSize: CSV_MAX_ROWS });
     const built = buildCsv(
       [
         { key: 'id', label: 'شناسه' },

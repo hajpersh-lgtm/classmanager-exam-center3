@@ -716,11 +716,21 @@ test('authentication events — recording, access control, filters and retention
     }
 
     const auditBefore = await ctx.dataSource.query('SELECT count(*)::int AS n FROM audit_events');
+    // AuthEvents is no longer the newest migration (StudentManagement follows
+    // it), so the rollback first unwinds that newer, additive migration and then
+    // AuthEvents itself. Both steps are exercised, not skipped.
+    const column = async () =>
+      ctx.dataSource.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'student_enrollments' AND column_name = 'decided_by'"
+      );
+    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
+    assert.equal((await column()).length, 0, 'the student-management columns are removed');
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     assert.equal((await table()).length, 0, 'down drops the event table');
 
     await ctx.dataSource.runMigrations({ transaction: 'each' });
     assert.equal((await table()).length, 1, 'the migration re-applies');
+    assert.equal((await column()).length, 1, 'the student-management columns re-apply');
     const reapplied = await indexes();
     assert.ok(reapplied.includes('auth_events_failure_idx'));
 
