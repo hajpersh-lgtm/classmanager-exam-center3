@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Headers, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { IsEmail, IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { DataSource } from 'typeorm';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -11,6 +11,7 @@ import { CsvExportResult, CsvExportService } from './csv-export.service';
 import { REAUTH_SCOPES, REAUTH_SCOPES_LIST, ReauthScope, ReauthService } from './reauth.service';
 import { PermissionsGuard, RequirePermissions } from './admin.guard';
 import { PERMISSIONS } from './permissions';
+import { TeacherDirectoryService } from './teacher-directory.service';
 import { TeacherRecoveryService } from './teacher-recovery.service';
 
 class BootstrapSuperAdminDto {
@@ -21,8 +22,37 @@ class BootstrapSuperAdminDto {
   @IsOptional() @IsString() @Length(2, 160) name?: string;
 }
 
-class RejectTeacherDto {
+/**
+ * A destructive account decision always carries a reason.
+ *
+ * The field is optional on the DTO on purpose: body validation runs before the
+ * handler, and a sensitive route must answer REAUTH_REQUIRED before it says
+ * anything about the payload. The service therefore enforces the required
+ * reason *after* the scoped re-authentication has been verified, so an
+ * unconfirmed request can never probe the validation rules. The length cap and
+ * the whitelist still keep an unexpected payload out of the handler.
+ */
+class ReasonDto {
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+class OptionalReasonDto {
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+/**
+ * The restricted teacher profile edit. Only these non-security fields exist on
+ * the DTO, and the global ValidationPipe rejects any other key, so a role,
+ * status, ownership or platform-admin field cannot even reach the handler.
+ */
+class UpdateTeacherDto {
+  @IsOptional() @IsString() @Length(2, 160) name?: string;
+  @IsOptional() @IsEmail() @MaxLength(255) email?: string;
+  @IsOptional() @IsString() @MaxLength(120) displayName?: string;
+  @IsOptional() @IsString() @MaxLength(160) schoolName?: string;
+  @IsOptional() @IsString() @MaxLength(60) province?: string;
+  @IsOptional() @IsString() @MaxLength(80) city?: string;
+  @IsOptional() @IsString() @MaxLength(120) jobTitle?: string;
 }
 
 class ReauthDto {
@@ -42,6 +72,7 @@ export class AdminController {
     private readonly csv: CsvExportService,
     private readonly reauth: ReauthService,
     private readonly recovery: TeacherRecoveryService,
+    private readonly directory: TeacherDirectoryService,
     dataSource: DataSource
   ) {
     this.bootstrapLimiter = new DbRateLimiter(dataSource, 10, 15 * 60 * 1000);
@@ -159,6 +190,43 @@ export class AdminController {
     return this.admin.listTeachers(principal.userId, query);
   }
 
+  /** One teacher's profile, real content counts and security summary. */
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.USERS_VIEW)
+  @Get('teachers/:id')
+  async teacherDetail(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.directory.detail(principal.userId, id);
+  }
+
+  /** The account's administrative trail: filtered, paginated, read-only. */
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.USERS_VIEW)
+  @Get('teachers/:id/history')
+  async teacherHistory(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query() query: Record<string, string>) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.directory.history(principal.userId, id, query);
+  }
+
+  /**
+   * Restricted profile edit. A profile change is a sensitive administrative
+   * action, so it needs a fresh scoped re-authentication confirmation.
+   */
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Patch('teachers/:id')
+  async updateTeacher(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: UpdateTeacherDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_PROFILE, reauthToken);
+    return this.directory.update(principal.userId, id, dto as Record<string, unknown>, meta(req));
+  }
+
   @UseGuards(SessionGuard, PermissionsGuard)
   @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
   @Post('teachers/:id/approve')
@@ -170,9 +238,9 @@ export class AdminController {
   @UseGuards(SessionGuard, PermissionsGuard)
   @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
   @Post('teachers/:id/reject')
-  async reject(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: RejectTeacherDto, @Req() req: any) {
+  async reject(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: ReasonDto, @Req() req: any) {
     if (principal.kind !== 'user') throw errors.forbidden();
-    return this.admin.rejectTeacher(principal.userId, id, dto.reason || '', meta(req));
+    return this.admin.rejectTeacher(principal.userId, id, dto.reason, meta(req));
   }
 
   @UseGuards(SessionGuard, PermissionsGuard)
@@ -182,13 +250,14 @@ export class AdminController {
     @CurrentPrincipal() principal: Principal,
     @Param('id') id: string,
     @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: ReasonDto,
     @Req() req: any
   ) {
     if (principal.kind !== 'user') throw errors.forbidden();
     // Suspension is destructive (it ends every open session), so it needs a
-    // fresh password confirmation for this exact operation.
+    // fresh password confirmation for this exact operation and a written reason.
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_SUSPEND, reauthToken);
-    return this.admin.suspendTeacher(principal.userId, id, meta(req));
+    return this.admin.suspendTeacher(principal.userId, id, dto.reason, meta(req));
   }
 
   /**
@@ -214,9 +283,14 @@ export class AdminController {
   @UseGuards(SessionGuard, PermissionsGuard)
   @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
   @Post('teachers/:id/reactivate')
-  async reactivate(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
+  async reactivate(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: OptionalReasonDto,
+    @Req() req: any
+  ) {
     if (principal.kind !== 'user') throw errors.forbidden();
-    return this.admin.reactivateTeacher(principal.userId, id, meta(req));
+    return this.admin.reactivateTeacher(principal.userId, id, meta(req), dto.reason || '');
   }
 
   @UseGuards(SessionGuard, PermissionsGuard)
@@ -226,11 +300,14 @@ export class AdminController {
     @CurrentPrincipal() principal: Principal,
     @Param('id') id: string,
     @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: ReasonDto,
     @Req() req: any
   ) {
     if (principal.kind !== 'user') throw errors.forbidden();
+    // Soft deletion is irreversible from the panel, so it needs a fresh
+    // confirmation and a written reason recorded in the audit trail.
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_DELETE, reauthToken);
-    return this.admin.deleteTeacher(principal.userId, id, meta(req));
+    return this.admin.deleteTeacher(principal.userId, id, dto.reason, meta(req));
   }
 
   // ------------------------------------------------------------- students

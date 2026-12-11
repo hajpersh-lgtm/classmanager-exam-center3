@@ -297,7 +297,9 @@ const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const indexHtml = read('index.html');
 const appSource = read('src/ui/app.js');
-const adminSource = read('src/ui/super-admin.js');
+// The teacher-management screens live in their own module after Phase 4;
+// the admin-flow assertions read both files so they follow the code.
+const adminSource = read('src/ui/super-admin.js') + '\n' + read('src/ui/super-admin-teachers.js');
 
 test('the page is loaded before the app boots', () => {
   const script = indexHtml.indexOf('/src/ui/teacher-recovery.js');
@@ -361,10 +363,10 @@ test('the early capture script is published separately and keeps its place in <h
 });
 
 test('the admin flow asks for the scoped confirmation and sends it with the request', () => {
-  assert.match(adminSource, /withReauth\('teacher\.recovery'/);
+  assert.match(adminSource, /withReauth\(env, 'teacher\.recovery'/);
   assert.match(
     adminSource,
-    /client\(\)\.post\('\/admin\/teachers\/' \+ row\.id \+ '\/recovery', \{\}, \{ headers: \{ 'x-admin-reauth': token \} \}\)/
+    /env\.client\.post\('\/admin\/teachers\/' \+ row\.id \+ '\/recovery', \{\}, \{ headers: \{ 'x-admin-reauth': token \} \}\)/
   );
 });
 

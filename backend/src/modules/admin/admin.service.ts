@@ -8,6 +8,7 @@ import {
   RefreshSession,
   Student,
   StudentEnrollment,
+  TeacherProfile,
   User,
   Workspace
 } from '../../database/entities';
@@ -38,6 +39,17 @@ export interface BootstrapInput {
 interface Meta {
   ip?: string;
   userAgent?: string;
+}
+
+/**
+ * A destructive account decision must say why. The reason is written to the
+ * administrative audit trail only; the account's own auth history keeps a
+ * short reason code instead, so no free text is ever exposed to the teacher.
+ */
+function requiredReason(value: unknown): string {
+  const note = String(value == null ? '' : value).trim().slice(0, 500);
+  if (note.length < 3) throw errors.validation('ثبت دلیل این عملیات الزامی است.');
+  return note;
 }
 
 /**
@@ -174,25 +186,50 @@ export class PlatformAdminService {
     userId: string,
     query: { status?: string; q?: string; page?: string; pageSize?: string; sort?: string; order?: string },
     options: { maxPageSize?: number } = {}
-  ): Promise<PageResult<any>> {
+  ): Promise<PageResult<any> & { counts: Record<string, number> }> {
     await this.requireSuperAdmin(userId);
-    const qb = this.users.createQueryBuilder('u').where('u.is_platform_admin = false');
+    // The profile join carries the identifiers a directory search may use:
+    // the teacher's chosen username, display name and school.
+    const base = this.users
+      .createQueryBuilder('u')
+      .leftJoin(TeacherProfile, 'tp', 'tp.user_id = u.id')
+      .where('u.is_platform_admin = false');
+    const search = String(query?.q || '').trim().toLowerCase();
+    if (search) {
+      base.andWhere(
+        '(lower(u.name) LIKE :search OR lower(u.email) LIKE :search OR lower(tp.username) LIKE :search OR lower(tp.display_name) LIKE :search OR lower(tp.school_name) LIKE :search)',
+        { search: `%${search}%` }
+      );
+    }
+
+    // Summary counts for the directory header. They respect the search text but
+    // not the status filter, so a filtered view still shows the whole picture.
+    const countRows = await base
+      .clone()
+      .select('u.status', 'status')
+      .addSelect('COUNT(*)::int', 'n')
+      .groupBy('u.status')
+      .getRawMany();
+    const counts: Record<string, number> = { all: 0, pending: 0, active: 0, rejected: 0, suspended: 0, deleted: 0 };
+    for (const row of countRows) {
+      const value = Number(row.n) || 0;
+      counts[row.status] = value;
+      counts.all += value;
+    }
+
+    const qb = base.clone();
     const status = this.teacherStatusFilter(query);
     if (status) qb.andWhere('u.status = :status', { status });
-    const search = String(query?.q || '').trim();
-    if (search) {
-      qb.andWhere('(lower(u.name) LIKE :search OR lower(u.email) LIKE :search)', {
-        search: `%${search.toLowerCase()}%`
-      });
-    }
     const parsed = parsePagination(query, {
+      // The profile join makes TypeORM resolve order keys through the entity
+      // metadata, so these are property paths rather than raw column names.
       sortable: {
         name: 'u.name',
         email: 'u.email',
         status: 'u.status',
-        createdAt: 'u.created_at',
-        approvedAt: 'u.approved_at',
-        lastLoginAt: 'u.last_login_at'
+        createdAt: 'u.createdAt',
+        approvedAt: 'u.approvedAt',
+        lastLoginAt: 'u.lastLoginAt'
       },
       defaultSort: 'createdAt',
       defaultOrder: 'DESC',
@@ -200,6 +237,10 @@ export class PlatformAdminService {
     });
     const total = await qb.clone().getCount();
     const users = await qb.orderBy(parsed.column, parsed.order).skip(parsed.skip).take(parsed.take).getMany();
+    const profiles = users.length
+      ? await this.dataSource.getRepository(TeacherProfile).find({ where: { userId: In(users.map((row) => row.id)) } })
+      : [];
+    const profileByUser = new Map(profiles.map((row) => [row.userId, row]));
     const workspaces = users.length
       ? await this.dataSource.getRepository(Workspace).find({ where: { ownerUserId: In(users.map((row) => row.id)) } })
       : [];
@@ -218,10 +259,13 @@ export class PlatformAdminService {
 
     const items = users.map((user) => {
       const workspace = workspaceByOwner.get(user.id) || null;
+      const profile = profileByUser.get(user.id) || null;
       return {
         id: user.id,
         name: user.name,
         email: user.email,
+        username: profile ? profile.username || '' : '',
+        schoolName: profile ? profile.schoolName || '' : '',
         status: user.status,
         rejectionReason: user.rejectionReason || '',
         createdAt: user.createdAt,
@@ -236,7 +280,7 @@ export class PlatformAdminService {
         }
       };
     });
-    return pageResult(items, total, parsed);
+    return Object.assign(pageResult(items, total, parsed), { counts });
   }
 
   private async requireTeacher(userId: string, teacherId: string): Promise<{ user: User; workspace: Workspace | null }> {
@@ -271,7 +315,7 @@ export class PlatformAdminService {
   async rejectTeacher(actorId: string, teacherId: string, reason: string, meta: Meta) {
     const { user } = await this.requireTeacher(actorId, teacherId);
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل رد نیست.');
-    const note = String(reason || '').trim().slice(0, 500);
+    const note = requiredReason(reason);
     await this.users.update({ id: user.id }, { status: 'rejected', rejectionReason: note, updatedAt: new Date() });
     const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
     await this.recordSessionRevocation(user.id, 'admin.rejected', revoked, meta);
@@ -286,27 +330,44 @@ export class PlatformAdminService {
     return { ok: true, status: 'rejected' };
   }
 
-  async suspendTeacher(actorId: string, teacherId: string, meta: Meta) {
+  async suspendTeacher(actorId: string, teacherId: string, reason: string | undefined, meta: Meta) {
+    const note = requiredReason(reason);
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     if (user.isPlatformAdmin) throw errors.forbidden();
+    if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل تعلیق نیست.');
     await this.dataSource.transaction(async (tx) => {
       await tx.update(User, { id: user.id }, { status: 'suspended', updatedAt: new Date() });
       if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'suspended', updatedAt: new Date() });
     });
     const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
     await this.recordSessionRevocation(user.id, 'admin.suspended', revoked, meta);
-    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.suspended', entity: 'user', entityId: user.id, ip: meta.ip });
+    await this.audit.record({
+      actorUserId: actorId,
+      action: 'admin.teacher.suspended',
+      entity: 'user',
+      entityId: user.id,
+      metadata: { reason: note },
+      ip: meta.ip
+    });
     return { ok: true, status: 'suspended' };
   }
 
-  async reactivateTeacher(actorId: string, teacherId: string, meta: Meta) {
+  async reactivateTeacher(actorId: string, teacherId: string, meta: Meta, reason?: string) {
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     if (user.status === 'deleted') throw errors.conflict('حساب حذف‌شده قابل فعال‌سازی نیست.');
+    const note = String(reason == null ? '' : reason).trim().slice(0, 500);
     await this.dataSource.transaction(async (tx) => {
       await tx.update(User, { id: user.id }, { status: 'active', updatedAt: new Date() });
       if (workspace) await tx.update(Workspace, { id: workspace.id }, { status: 'active', updatedAt: new Date() });
     });
-    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.reactivated', entity: 'user', entityId: user.id, ip: meta.ip });
+    await this.audit.record({
+      actorUserId: actorId,
+      action: 'admin.teacher.reactivated',
+      entity: 'user',
+      entityId: user.id,
+      metadata: note ? { reason: note } : {},
+      ip: meta.ip
+    });
     return { ok: true, status: 'active' };
   }
 
@@ -314,7 +375,8 @@ export class PlatformAdminService {
    * Soft delete by default: access ends, but classes, students, exams,
    * answer sheets, grades, games and reports stay exactly where they are.
    */
-  async deleteTeacher(actorId: string, teacherId: string, meta: Meta) {
+  async deleteTeacher(actorId: string, teacherId: string, reason: string | undefined, meta: Meta) {
+    const note = requiredReason(reason);
     const { user, workspace } = await this.requireTeacher(actorId, teacherId);
     await this.dataSource.transaction(async (tx) => {
       await tx.update(User, { id: user.id }, { status: 'deleted', deletedAt: new Date(), updatedAt: new Date() });
@@ -322,7 +384,14 @@ export class PlatformAdminService {
     });
     const revoked = (await this.sessions.update({ userId: user.id }, { revokedAt: new Date() })).affected || 0;
     await this.recordSessionRevocation(user.id, 'admin.deleted', revoked, meta);
-    await this.audit.record({ actorUserId: actorId, action: 'admin.teacher.deleted', entity: 'user', entityId: user.id, ip: meta.ip });
+    await this.audit.record({
+      actorUserId: actorId,
+      action: 'admin.teacher.deleted',
+      entity: 'user',
+      entityId: user.id,
+      metadata: { reason: note },
+      ip: meta.ip
+    });
     return { ok: true, status: 'deleted', dataPreserved: true };
   }
 

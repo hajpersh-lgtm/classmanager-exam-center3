@@ -3559,9 +3559,14 @@ test('Xdars API — integration', async (t) => {
       state.superToken
     );
     assert.equal(grant.status, 201, JSON.stringify(grant.body));
-    const suspended = await api(ctx, 'POST', `/admin/teachers/${teacher.user.id}/suspend`, {}, state.superToken, {
-      'x-admin-reauth': grant.body.token
-    });
+    const suspended = await api(
+      ctx,
+      'POST',
+      `/admin/teachers/${teacher.user.id}/suspend`,
+      { reason: 'دلیل آزمایشی تعلیق' },
+      state.superToken,
+      { 'x-admin-reauth': grant.body.token }
+    );
     assert.equal(suspended.status, 201, JSON.stringify(suspended.body));
     assert.equal(
       (await api(ctx, 'GET', '/workspaces', undefined, teacher.accessToken)).status,
@@ -3610,9 +3615,14 @@ test('Xdars API — integration', async (t) => {
       state.superToken
     );
     assert.equal(grant.status, 201, JSON.stringify(grant.body));
-    const removed = await api(ctx, 'DELETE', `/admin/teachers/${teacher.user.id}`, undefined, state.superToken, {
-      'x-admin-reauth': grant.body.token
-    });
+    const removed = await api(
+      ctx,
+      'DELETE',
+      `/admin/teachers/${teacher.user.id}`,
+      { reason: 'دلیل آزمایشی حذف' },
+      state.superToken,
+      { 'x-admin-reauth': grant.body.token }
+    );
     assert.equal(removed.status, 200, JSON.stringify(removed.body));
     assert.equal(removed.body.status, 'deleted');
     assert.equal(removed.body.dataPreserved, true);

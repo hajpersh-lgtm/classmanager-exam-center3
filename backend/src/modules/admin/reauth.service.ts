@@ -27,6 +27,8 @@ import crypto from 'node:crypto';
 export const REAUTH_SCOPES = {
   TEACHER_SUSPEND: 'teacher.suspend',
   TEACHER_DELETE: 'teacher.delete',
+  /** Editing a teacher's profile fields (name, email, school information). */
+  TEACHER_PROFILE: 'teacher.profile',
   /** Issuing a one-time password-recovery token for a teacher account. */
   TEACHER_RECOVERY: 'teacher.recovery'
 } as const;

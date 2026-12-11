@@ -246,9 +246,14 @@ test('admin foundation — reauth, pagination, export, analytics and last login'
       state.token
     );
     assert.equal(grant.status, 201);
-    const suspended = await helpers.api(ctx, 'POST', `/admin/teachers/${teacher.id}/suspend`, {}, state.token, {
-      'x-admin-reauth': grant.body.token
-    });
+    const suspended = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/teachers/${teacher.id}/suspend`,
+      { reason: 'دلیل آزمایشی تعلیق' },
+      state.token,
+      { 'x-admin-reauth': grant.body.token }
+    );
     assert.equal(suspended.status, 201, JSON.stringify(suspended.body));
     assert.equal(suspended.body.status, 'suspended');
   });
