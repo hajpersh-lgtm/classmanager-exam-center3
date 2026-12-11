@@ -24,7 +24,9 @@ import {
 import { AuditModule } from '../audit/audit.module';
 import { GamesModule } from '../games/games.module';
 import { AdminController } from './admin.controller';
+import { AdminAuditController } from './audit-admin.controller';
 import { AdminAuthEventsController } from './auth-events.controller';
+import { AdminSessionsController } from './session-admin.controller';
 import { AdminClassesController } from './class-admin.controller';
 import { AdminGamesController } from './game-admin.controller';
 import { AdminQuestionBankController } from './question-bank-admin.controller';
@@ -32,6 +34,7 @@ import { AdminReportsController } from './reports-admin.controller';
 import { AdminSharedExamsController } from './shared-exam-admin.controller';
 import { AdminStudentsController } from './student-admin.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
+import { AuditAdminService } from './audit-admin.service';
 import { ClassAdminService } from './class-admin.service';
 import { CsvExportService } from './csv-export.service';
 import { GameAdminService } from './game-admin.service';
@@ -40,6 +43,7 @@ import { PlatformAdminService } from './admin.service';
 import { QuestionBankAdminService } from './question-bank-admin.service';
 import { ReportsAdminService } from './reports-admin.service';
 import { ReauthService } from './reauth.service';
+import { SessionAdminService } from './session-admin.service';
 import { SharedExamAdminService } from './shared-exam-admin.service';
 import { StudentAdminService } from './student-admin.service';
 import { TeacherDirectoryService } from './teacher-directory.service';
@@ -74,7 +78,9 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
   ],
   controllers: [
     AdminController,
+    AdminAuditController,
     AdminAuthEventsController,
+    AdminSessionsController,
     TeacherRecoveryController,
     AdminStudentsController,
     AdminClassesController,
@@ -93,6 +99,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     ClassAdminService,
     CsvExportService,
     AdminAnalyticsService,
+    AuditAdminService,
+    SessionAdminService,
     SharedExamAdminService,
     GameAdminService,
     QuestionBankAdminService,
