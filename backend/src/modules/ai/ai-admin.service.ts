@@ -417,25 +417,53 @@ export class AiAdminService {
   /** Sets or clears the per-teacher daily limit. Re-auth and reason are enforced by the controller. */
   async setLimit(actorUserId: string, userId: string, dailyLimit: number | null, reason: unknown, ip: string) {
     const note = requiredReason(reason);
-    await this.requireUser(userId);
-    const previousLimit = await this.quota.limitFor(userId);
-    await this.quota.setLimit(userId, dailyLimit);
-    const newLimit = await this.quota.limitFor(userId);
-    await this.audit.record({
-      actorUserId,
-      action: 'admin.ai_quota.updated',
-      entity: 'user',
-      entityId: userId,
-      metadata: {
-        teacherId: userId,
-        previousLimit,
-        newLimit,
-        overrideCleared: dailyLimit === null,
-        reason: note
-      },
-      ip
+
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      // Locking the teacher row serialises concurrent limit changes for one
+      // account, so `previousLimit` and the audit row describe the same state.
+      const locked: any[] = await tx.query(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, [userId]);
+      if (!locked.length) throw errors.notFound('کاربر موردنظر پیدا نشد.');
+
+      const current: any[] = await tx.query(
+        `SELECT daily_limit FROM ai_teacher_limits WHERE user_id = $1`,
+        [userId]
+      );
+      const previousLimit = current.length ? Number(current[0].daily_limit) : getAiConfig().dailyRequestLimit;
+
+      if (dailyLimit === null) {
+        await tx.query(`DELETE FROM ai_teacher_limits WHERE user_id = $1`, [userId]);
+      } else {
+        await tx.query(
+          `INSERT INTO ai_teacher_limits (user_id, daily_limit)
+           VALUES ($1, $2)
+           ON CONFLICT (user_id) DO UPDATE SET daily_limit = $2, updated_at = now()`,
+          [userId, dailyLimit]
+        );
+      }
+      const newLimit = dailyLimit === null ? getAiConfig().dailyRequestLimit : dailyLimit;
+
+      await this.audit.record(
+        {
+          actorUserId,
+          action: 'admin.ai_quota.updated',
+          entity: 'user',
+          entityId: userId,
+          metadata: {
+            teacherId: userId,
+            previousLimit,
+            newLimit,
+            overrideCleared: dailyLimit === null,
+            reason: note
+          },
+          ip
+        },
+        tx
+      );
+
+      return { previousLimit, newLimit };
     });
-    return { userId, dailyLimit, previousLimit, newLimit };
+
+    return { userId, dailyLimit, previousLimit: outcome.previousLimit, newLimit: outcome.newLimit };
   }
 
   /**
@@ -452,6 +480,14 @@ export class AiAdminService {
     const period = new Date().toISOString().slice(0, 10);
 
     const result = await this.dataSource.transaction(async (tx) => {
+      // Create today's counter row if the teacher has not used AI yet, so the
+      // FOR UPDATE below always locks a real row instead of nothing.
+      await tx.query(
+        `INSERT INTO ai_usage_counters (user_id, period, used)
+         VALUES ($1, $2, 0)
+         ON CONFLICT (user_id, period) DO NOTHING`,
+        [userId, period]
+      );
       const locked: any[] = await tx.query(
         `SELECT used FROM ai_usage_counters WHERE user_id = $1 AND period = $2 FOR UPDATE`,
         [userId, period]
@@ -460,9 +496,8 @@ export class AiAdminService {
       const nextUsed = previousUsed + amount;
       if (nextUsed < 0) throw errors.validation('سهمیهٔ مصرف‌شده نمی‌تواند منفی شود.');
       await tx.query(
-        `INSERT INTO ai_usage_counters (user_id, period, used)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, period) DO UPDATE SET used = $3, updated_at = now()`,
+        `UPDATE ai_usage_counters SET used = $3, updated_at = now()
+          WHERE user_id = $1 AND period = $2`,
         [userId, period, nextUsed]
       );
       await tx.query(
@@ -470,24 +505,27 @@ export class AiAdminService {
          VALUES ($1, $2, $3, 'adjustment', $4, $5)`,
         [userId, period, amount, note, actorUserId]
       );
+      await this.audit.record(
+        {
+          actorUserId,
+          action: 'admin.ai_quota.adjusted',
+          entity: 'user',
+          entityId: userId,
+          metadata: {
+            teacherId: userId,
+            period,
+            delta: amount,
+            previousUsed,
+            used: nextUsed,
+            reason: note
+          },
+          ip
+        },
+        tx
+      );
       return { previousUsed, used: nextUsed };
     });
 
-    await this.audit.record({
-      actorUserId,
-      action: 'admin.ai_quota.adjusted',
-      entity: 'user',
-      entityId: userId,
-      metadata: {
-        teacherId: userId,
-        period,
-        delta: amount,
-        previousUsed: result.previousUsed,
-        used: result.used,
-        reason: note
-      },
-      ip
-    });
     return { userId, period, delta: amount, previousUsed: result.previousUsed, used: result.used };
   }
 
@@ -532,27 +570,31 @@ export class AiAdminService {
            VALUES ($1, $2, -1, 'refund', $3, $4, $5)`,
           [event.user_id, event.period, note, eventId, actorUserId]
         );
-        return { userId: event.user_id, period: event.period, used: Number(updated[0].used) };
+        const result = { userId: event.user_id, period: event.period, used: Number(updated[0].used) };
+        await this.audit.record(
+          {
+            actorUserId,
+            action: 'admin.ai_quota.refunded',
+            entity: 'ai_usage_event',
+            entityId: eventId,
+            metadata: {
+              teacherId: result.userId,
+              eventId,
+              period: result.period,
+              used: result.used,
+              reason: note
+            },
+            ip
+          },
+          tx
+        );
+        return result;
       });
     } catch (error: any) {
       if (error?.code === '23505') throw errors.conflict('این درخواست قبلاً بازپرداخت شده است.');
       throw error;
     }
 
-    await this.audit.record({
-      actorUserId,
-      action: 'admin.ai_quota.refunded',
-      entity: 'ai_usage_event',
-      entityId: eventId,
-      metadata: {
-        teacherId: outcome.userId,
-        eventId,
-        period: outcome.period,
-        used: outcome.used,
-        reason: note
-      },
-      ip
-    });
     return { eventId, ...outcome };
   }
 }
