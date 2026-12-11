@@ -348,6 +348,26 @@
     FIELD_SUBJECTS[row.name] = perGrade;
   });
 
+  /**
+   * The authoritative per-field subject list, keyed by the pair
+   * (شاخه, رشته). A رشته name may exist in two شاخه‌ها — «طراحی و دوخت»,
+   * «معماری داخلی» and «نقاشی» are both فنی و حرفه‌ای and کاردانش — and each
+   * branch teaches its own framework title («دانش فنی پایه» vs «دانش فنی»).
+   * FIELD_SUBJECTS above is keyed by name only and therefore keeps whichever
+   * branch was written last; it stays exported because migration
+   * 1700000002000 already reads it, and the branch-aware rows below are what
+   * every catalog, filter and the corrective migration use.
+   */
+  const FIELD_SUBJECT_ROWS = [];
+  FIELDS.forEach((row) => {
+    const specialised = THEORETICAL[row.name] || vocationalSubjects(row.name, row.branch);
+    SECONDARY_GRADES.forEach((grade) => {
+      (GENERAL[grade] || []).concat(specialised[grade] || []).forEach((subject, position) => {
+        FIELD_SUBJECT_ROWS.push({ branch: row.branch, field: row.name, grade: grade, subject: subject, position: position });
+      });
+    });
+  });
+
   // ------------------------------------------------- دروس پایه اول تا نهم
   const ELEMENTARY = {
     'اول': ['فارسی', 'ریاضی', 'علوم', 'هدیه‌های آسمان', 'تربیت بدنی', 'هنر'],
@@ -400,6 +420,7 @@
     SECONDARY_GRADES: SECONDARY_GRADES,
     FIELDS: FIELDS,
     FIELD_SUBJECTS: FIELD_SUBJECTS,
+    FIELD_SUBJECT_ROWS: FIELD_SUBJECT_ROWS,
     GRADE_SUBJECTS: GRADE_SUBJECTS,
     GENERAL: GENERAL,
     TOPICS: TOPICS

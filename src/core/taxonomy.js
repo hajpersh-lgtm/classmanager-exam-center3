@@ -223,6 +223,9 @@
   const FIELDS = (CURRICULUM.FIELDS || []).slice();
   const SECONDARY_GRADES = (CURRICULUM.SECONDARY_GRADES || ['دهم', 'یازدهم', 'دوازدهم']).slice();
   const FIELD_SUBJECTS = CURRICULUM.FIELD_SUBJECTS || {};
+  // (شاخه, رشته) → subjects. Authoritative when present; the name-keyed map
+  // above is only the legacy fallback for an older curriculum module.
+  const FIELD_SUBJECT_ROWS = (CURRICULUM.FIELD_SUBJECT_ROWS || []).slice();
 
   (function mergeCurriculum() {
     const addSubject = (name) => {
@@ -236,12 +239,16 @@
         if (existing.indexOf(name) < 0) existing.push(name);
       });
     });
-    Object.keys(FIELD_SUBJECTS).forEach((fieldName) => {
-      const perGrade = FIELD_SUBJECTS[fieldName] || {};
-      Object.keys(perGrade).forEach((grade) => {
-        (perGrade[grade] || []).forEach(addSubject);
+    if (FIELD_SUBJECT_ROWS.length) {
+      FIELD_SUBJECT_ROWS.forEach((row) => addSubject(row.subject));
+    } else {
+      Object.keys(FIELD_SUBJECTS).forEach((fieldName) => {
+        const perGrade = FIELD_SUBJECTS[fieldName] || {};
+        Object.keys(perGrade).forEach((grade) => {
+          (perGrade[grade] || []).forEach(addSubject);
+        });
       });
-    });
+    }
     Object.keys(CURRICULUM.TOPICS || {}).forEach((subject) => {
       addSubject(subject);
       const list = CURRICULUM.TOPICS[subject] || [];
@@ -362,21 +369,33 @@
     });
     // Grades 10–12 split into شاخه/رشته: the field carries its own subject list.
     const fieldSubjects = [];
-    Object.keys(FIELD_SUBJECTS).forEach((fieldName) => {
-      const fieldRow = FIELDS.find((row) => row.name === fieldName);
-      const perGrade = FIELD_SUBJECTS[fieldName] || {};
-      Object.keys(perGrade).forEach((grade) => {
-        (perGrade[grade] || []).forEach((name, index) => {
-          fieldSubjects.push({
-            branch: fieldRow ? fieldRow.branch : '',
-            field: fieldName,
-            grade: grade,
-            subject: name,
-            position: index
+    if (FIELD_SUBJECT_ROWS.length) {
+      FIELD_SUBJECT_ROWS.forEach((row) => {
+        fieldSubjects.push({
+          branch: row.branch,
+          field: row.field,
+          grade: row.grade,
+          subject: row.subject,
+          position: row.position
+        });
+      });
+    } else {
+      Object.keys(FIELD_SUBJECTS).forEach((fieldName) => {
+        const fieldRow = FIELDS.find((row) => row.name === fieldName);
+        const perGrade = FIELD_SUBJECTS[fieldName] || {};
+        Object.keys(perGrade).forEach((grade) => {
+          (perGrade[grade] || []).forEach((name, index) => {
+            fieldSubjects.push({
+              branch: fieldRow ? fieldRow.branch : '',
+              field: fieldName,
+              grade: grade,
+              subject: name,
+              position: index
+            });
           });
         });
       });
-    });
+    }
     return {
       grades: data.grades || GRADES,
       subjects: (data.subjects || SUBJECTS).map((row) => (typeof row === 'string' ? { name: row } : row)),
@@ -451,23 +470,35 @@
       .map((row) => row.name);
   }
 
-  /** The subjects a field teaches in one grade, in curriculum order. */
-  function subjectsForField(grade, fieldName, source) {
+  /**
+   * The subjects a field teaches in one grade, in curriculum order. A رشته
+   * name can exist in two شاخه‌ها with different framework subjects, so pass
+   * the branch to keep the two lists apart; without it the name matches both.
+   */
+  function subjectsForField(grade, fieldName, source, branch) {
     const c = source || catalog();
     if (!grade || !fieldName) return [];
+    const wanted = branch ? String(branch).trim() : '';
     return (c.fieldSubjects || [])
-      .filter((row) => row.grade === grade && row.field === fieldName)
+      .filter((row) => row.grade === grade && row.field === fieldName && (!wanted || row.branch === wanted))
       .slice()
       .sort((a, b) => Number(a.position || 0) - Number(b.position || 0))
       .map((row) => row.subject)
       .filter((name, index, list) => list.indexOf(name) === index);
   }
 
-  /** The branch a field belongs to. */
-  function branchOfField(fieldName, source) {
+  /**
+   * The branch a field belongs to. A name shared by two branches is ambiguous,
+   * so the caller's current branch wins when that branch offers the field;
+   * otherwise the first match is returned.
+   */
+  function branchOfField(fieldName, source, preferredBranch) {
     const c = source || catalog();
-    const row = (c.fields || []).find((item) => item.name === fieldName);
-    return row ? row.branch : '';
+    const rows = (c.fields || []).filter((item) => item.name === fieldName);
+    if (!rows.length) return '';
+    const preferred = preferredBranch ? String(preferredBranch).trim() : '';
+    const inPreferred = preferred ? rows.find((row) => row.branch === preferred) : null;
+    return (inPreferred || rows[0]).branch;
   }
 
   function chaptersFor(subject, grade, source) {
@@ -564,6 +595,7 @@
     BRANCHES,
     FIELDS,
     FIELD_SUBJECTS,
+    FIELD_SUBJECT_ROWS,
     SECONDARY_GRADES,
     SEED,
     catalog,

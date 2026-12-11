@@ -154,7 +154,7 @@
   // --------------------------------------------------------------- filters
 
   function hasFilters(values) {
-    return ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].some(
+    return ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].some(
       (key) => String(values[key] || '').trim() !== ''
     );
   }
@@ -238,10 +238,14 @@
           // Numbered from ۱ for the teacher; the stored key stays zero-based so
           // «گزینه ۲» is always the second option in the bank, the exam and the
           // grading record.
-          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const initialCorrect = Number.isInteger(Number(data.correct)) ? Number(data.correct) : 0;
+          controls.correct = D.select([], String(initialCorrect));
           const refreshCorrect = () => {
             const options = splitLines(controls.options.value);
-            const previous = Number(controls.correct.value);
+            // Before the first render the <select> has no options, so its value
+            // is ''; fall back to the stored index instead of collapsing to the
+            // first option, which would silently overwrite the answer key.
+            const previous = controls.correct.options.length ? Number(controls.correct.value) : initialCorrect;
             controls.correct.textContent = '';
             if (!options.length) {
               const empty = document.createElement('option');

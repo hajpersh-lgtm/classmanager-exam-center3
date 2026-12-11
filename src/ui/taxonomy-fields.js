@@ -67,13 +67,13 @@
    * Subjects of a grade. A grade with fields (دهم تا دوازدهم) needs its field
    * first: the list is exactly that field's official subjects.
    */
-  function subjectNames(catalog, grade, field) {
+  function subjectNames(catalog, grade, field, branch) {
     const c = catalog || T.catalog();
     if (grade && branchNames(c, grade).length) {
       // With a field: exactly that field's official subjects. Without one
       // (a legacy screen or an old question) the union keeps every subject.
       if (field) {
-        const fromField = T.subjectsForField(grade, field, c);
+        const fromField = T.subjectsForField(grade, field, c, branch);
         if (fromField.length) return fromField;
       }
       return T.subjectsForGrade(grade, c);
@@ -194,7 +194,7 @@
     }
 
     function validSubjects() {
-      return subjectNames(catalog, values.grade, values.field);
+      return subjectNames(catalog, values.grade, values.field, values.branch);
     }
 
     function validChapters() {
@@ -226,12 +226,12 @@
         // field that actually teaches its subject instead of dropping it.
         if (!values.field && values.subject) {
           const inferred = fields.find(
-            (name) => T.subjectsForField(values.grade, name, catalog).indexOf(values.subject) >= 0
+            (name) => T.subjectsForField(values.grade, name, catalog, values.branch).indexOf(values.subject) >= 0
           );
           if (inferred) values.field = inferred;
         }
         if (values.field) {
-          values.branch = T.branchOfField(values.field, catalog) || values.branch;
+          values.branch = T.branchOfField(values.field, catalog, values.branch) || values.branch;
         }
         if (!values.field) {
           values.subject = '';

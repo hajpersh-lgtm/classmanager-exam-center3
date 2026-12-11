@@ -102,6 +102,21 @@ test('curriculum — classification carries the branch and field keys', () => {
   assert.equal(keys.chapterKey, '3', 'a numeric chapter is normalized like any other value');
 });
 
+test('curriculum — a field name shared by two branches stays two distinct fields', () => {
+  const catalog = T.catalog();
+  const branchesOf = (name) => catalog.fields.filter((row) => row.name === name).map((row) => row.branch);
+  ['طراحی و دوخت', 'معماری داخلی', 'نقاشی'].forEach((name) => {
+    const branches = branchesOf(name);
+    assert.equal(branches.length, 2, name + ' is offered by both شاخه‌ها');
+    assert.notEqual(branches[0], branches[1], name + ' must not be collapsed into one branch');
+  });
+  // The same name resolves to its own شاخه and is never dropped from either list.
+  assert.ok(T.fieldsForGrade('دهم', 'فنی و حرفه‌ای').includes('طراحی و دوخت'));
+  assert.ok(T.fieldsForGrade('دهم', 'کاردانش').includes('طراحی و دوخت'));
+  assert.equal(T.branchOfField('طراحی و دوخت', catalog, 'فنی و حرفه‌ای'), 'فنی و حرفه‌ای');
+  assert.equal(T.branchOfField('طراحی و دوخت', catalog, 'کاردانش'), 'کاردانش');
+});
+
 test('curriculum — a question keeps its field and numeric chapter in the bank', () => {
   setup();
   const saved = CM.Service.saveQuestion({
