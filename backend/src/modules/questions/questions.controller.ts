@@ -507,23 +507,23 @@ export class QuestionsController {
           { status: 'dismissed', resolvedBy: actor, resolvedAt: new Date() }
         );
       }
-      const affected = await tx.query(
-        `UPDATE content_reports
-            SET status = $2, decision = $2, decision_reason = $3,
-                resolved_by = $4, resolved_at = now(), updated_at = now()
-          WHERE entity_type = 'question' AND entity_id = $1
-            AND legacy_id IS NOT NULL AND status IN ('open', 'under_review')
-          RETURNING id`,
-        [id, unifiedStatus, note, actor]
+      // The decision and its timeline event are one statement: the driver's
+      // UPDATE … RETURNING result shape is never interpreted in JavaScript, so
+      // the event can not end up with a missing report id.
+      await tx.query(
+        `WITH settled AS (
+           UPDATE content_reports
+              SET status = $2, decision = $2, decision_reason = $3,
+                  resolved_by = $4, resolved_at = now(), updated_at = now()
+            WHERE entity_type = 'question' AND entity_id = $1
+              AND legacy_id IS NOT NULL AND status IN ('open', 'under_review')
+           RETURNING id
+         )
+         INSERT INTO content_report_events
+           (report_id, action, actor_user_id, reason, from_status, to_status, metadata)
+         SELECT id, $2, $4, $3, 'open', $2, $5::jsonb FROM settled`,
+        [id, unifiedStatus, note, actor, JSON.stringify({ source: 'legacy_question_moderate' })]
       );
-      for (const report of affected) {
-        await tx.query(
-          `INSERT INTO content_report_events
-             (report_id, action, actor_user_id, reason, from_status, to_status, metadata)
-           VALUES ($1, $2, $3, $4, 'open', $2, $5::jsonb)`,
-          [report.id, unifiedStatus, actor, note, JSON.stringify({ source: 'legacy_question_moderate' })]
-        );
-      }
     });
     await this.audit.record({
       workspaceId: row.workspaceId,

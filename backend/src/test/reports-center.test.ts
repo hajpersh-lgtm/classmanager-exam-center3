@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 import { buildDataSource } from '../database/data-source';
-import {
-  backfillQuestionReports,
-  CentralReports1700000002800
-} from '../database/migrations/1700000002800-CentralReports';
+import { CentralReports1700000002800 } from '../database/migrations/1700000002800-CentralReports';
+import { backfillQuestionReports } from '../database/backfills/central-reports';
 
 /**
  * Super Admin — central reports & moderation centre.

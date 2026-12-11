@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { backfillQuestionReports } from '../backfills/central-reports';
 
 /**
  * Database schema version 28 — the central reports & moderation center.
@@ -28,53 +29,6 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * them loses no report history; anything created or decided in the centre is
  * refused instead of erased.
  */
-export const CONTENT_REPORT_ENTITY_TYPES = ['question', 'shared_exam', 'game'] as const;
-export const CONTENT_REPORT_STATUSES = ['open', 'under_review', 'accepted', 'rejected', 'referred', 'resolved'] as const;
-export const CONTENT_REPORT_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
-
-/**
- * Backfills every legacy question report that does not yet have a unified row.
- *
- * Exported so the integration suite can prove the statement is idempotent
- * against a real database: running it twice must insert zero the second time.
- * The `NOT EXISTS` guard and the unique index on `legacy_id` are independent
- * protections; either alone prevents a duplicate.
- */
-export async function backfillQuestionReports(q: Pick<QueryRunner, 'query'>): Promise<number> {
-  const rows = await q.query(`
-    INSERT INTO content_reports
-      (entity_type, entity_id, category, severity, description, evidence,
-       reporter_user_id, reporter_workspace_id, reporter_anonymous,
-       status, resolved_by, resolved_at, legacy_source, legacy_id, created_at, updated_at)
-    SELECT 'question',
-           qr.question_id,
-           'content',
-           'medium',
-           qr.note,
-           jsonb_build_object('legacyReason', qr.reason),
-           qr.reporter_user_id,
-           qr.workspace_id,
-           false,
-           CASE qr.status
-             WHEN 'resolved' THEN 'resolved'
-             WHEN 'dismissed' THEN 'rejected'
-             ELSE 'open'
-           END,
-           qr.resolved_by,
-           qr.resolved_at,
-           'question_report',
-           qr.id,
-           qr.created_at,
-           COALESCE(qr.resolved_at, qr.created_at)
-      FROM question_reports qr
-     WHERE NOT EXISTS (
-       SELECT 1 FROM content_reports cr WHERE cr.legacy_id = qr.id
-     )
-    ON CONFLICT DO NOTHING
-    RETURNING id
-  `);
-  return Array.isArray(rows) ? rows.length : 0;
-}
 
 export class CentralReports1700000002800 implements MigrationInterface {
   name = 'CentralReports1700000002800';

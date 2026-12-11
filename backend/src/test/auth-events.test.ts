@@ -728,6 +728,9 @@ test('authentication events — recording, access control, filters and retention
       ctx.dataSource.query(
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'shared_exams' AND column_name = 'moderation_status'"
       );
+    // The reports centre migration is newer than this one, so the chain is
+    // stepped past it before this migration's own rollback is exercised.
+    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     assert.equal((await moderationColumn()).length, 0, 'the content-moderation columns are removed');
     await ctx.dataSource.undoLastMigration({ transaction: 'each' });
