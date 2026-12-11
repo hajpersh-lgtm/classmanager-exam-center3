@@ -6,6 +6,10 @@
 <meta name="theme-color" content="#2c1760">
 <meta name="description" content="Xdars (ایکس درس) — سامانه مدیریت آزمون، تخصیص، اجرا، تصحیح و گزارش برای معلمان و دانش‌آموزان">
 <title>Xdars — سامانه آزمون آنلاین</title>
+<!-- The one-time recovery token travels in the URL fragment and must be read
+     and stripped before anything else loads. This file stays separate from the
+     bundle (tools/build-frontend.mjs emits it as its own early asset). -->
+<script src="/src/ui/recovery-token.js" data-early-recovery></script>
 <link rel="icon" type="image/png" sizes="64x64" href="/src/assets/xdars-icon-64.png">
 <link rel="apple-touch-icon" href="/src/assets/xdars-icon-192.png">
 <link rel="stylesheet" href="/src/styles/app.css">
@@ -73,6 +77,7 @@
 <script src="/src/ui/super-admin-dashboard.js"></script>
 <script src="/src/ui/super-admin.js"></script>
 <script src="/src/ui/auth-screen.js"></script>
+<script src="/src/ui/teacher-recovery.js"></script>
 <script src="/src/ui/teacher-profile.js"></script>
 <script src="/src/ui/teacher-public-profile.js"></script>
 <script src="/src/ui/public-creator.js"></script>

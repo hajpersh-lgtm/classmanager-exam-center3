@@ -19,7 +19,13 @@ const root = process.cwd();
 const htmlPath = path.join(root, 'index.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
 const apiBaseAttribute = buildApiBaseAttribute(process.env);
-const sources = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
+// A `data-early-recovery` script must run before the page loads anything else
+// (it strips the recovery token from the URL fragment), so it is published as
+// its own small asset and keeps its place in <head> instead of being folded
+// into the bundle that runs at the end of <body>.
+const earlySources = [...html.matchAll(/<script src="([^"]+)" data-early-recovery><\/script>/g)].map((match) => match[1]);
+const bundledHtml = html.replace(/<script src="[^"]+" data-early-recovery><\/script>\s*/g, '');
+const sources = [...bundledHtml.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
 if (!sources.length) throw new Error('No frontend scripts found in index.html');
 const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
@@ -48,13 +54,37 @@ const minified = await minify(bundle, {
 });
 if (!minified.code) throw new Error('Terser produced no output for public/assets/app.js');
 fs.writeFileSync(path.join(assetDir, 'app.js'), minified.code, 'utf8');
+const earlyAssets = [];
+for (const source of earlySources) {
+  const absolute = path.join(root, source);
+  if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);
+  const code = fs.readFileSync(absolute, 'utf8');
+  if (code.includes('</script>')) throw new Error('Unsafe closing script tag in ' + source);
+  const early = await minify(code, {
+    compress: { toplevel: false },
+    mangle: { toplevel: false },
+    format: { comments: false },
+    sourceMap: false
+  });
+  if (!early.code) throw new Error('Terser produced no output for ' + source);
+  const name = path.basename(source);
+  fs.writeFileSync(path.join(assetDir, name), early.code, 'utf8');
+  earlyAssets.push({ source, name });
+}
 // The public page references only the combined asset, never the source modules.
 // `data-api-base` is added only when the build targets a separate API origin.
-const publicHtml = html
+let publicHtml = html
   .replace(/<script src="[^"]+"><\/script>\s*/g, '')
   // Root-absolute so a nested route (/c/<slug>) still resolves the bundle.
   .replace('</body>', '<script src="/assets/app.js"></script>\n</body>')
   .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + apiBaseAttribute + '>');
+// The early asset keeps its own tag in <head>, ahead of every other resource.
+for (const asset of earlyAssets) {
+  publicHtml = publicHtml.replace(
+    '<script src="' + asset.source + '" data-early-recovery></script>',
+    '<script src="/assets/' + asset.name + '"></script>'
+  );
+}
 fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
 const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });

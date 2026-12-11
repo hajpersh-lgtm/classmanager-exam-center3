@@ -11,6 +11,7 @@ import { CsvExportResult, CsvExportService } from './csv-export.service';
 import { REAUTH_SCOPES, REAUTH_SCOPES_LIST, ReauthScope, ReauthService } from './reauth.service';
 import { PermissionsGuard, RequirePermissions } from './admin.guard';
 import { PERMISSIONS } from './permissions';
+import { TeacherRecoveryService } from './teacher-recovery.service';
 
 class BootstrapSuperAdminDto {
   @IsEmail() email: string;
@@ -40,6 +41,7 @@ export class AdminController {
     private readonly analytics: AdminAnalyticsService,
     private readonly csv: CsvExportService,
     private readonly reauth: ReauthService,
+    private readonly recovery: TeacherRecoveryService,
     dataSource: DataSource
   ) {
     this.bootstrapLimiter = new DbRateLimiter(dataSource, 10, 15 * 60 * 1000);
@@ -187,6 +189,26 @@ export class AdminController {
     // fresh password confirmation for this exact operation.
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_SUSPEND, reauthToken);
     return this.admin.suspendTeacher(principal.userId, id, meta(req));
+  }
+
+  /**
+   * Issues a one-time teacher password-recovery token. The plaintext token is
+   * returned exactly once and only its hash is stored; the teacher spends it on
+   * the public reset page. A credential operation, so it needs a fresh scoped
+   * re-authentication confirmation.
+   */
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Post('teachers/:id/recovery')
+  async issueRecovery(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_RECOVERY, reauthToken);
+    return this.recovery.issue(principal.userId, id, meta(req));
   }
 
   @UseGuards(SessionGuard, PermissionsGuard)

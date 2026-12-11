@@ -334,6 +334,14 @@
         })
       }));
     }
+    if (row.status === 'active' || row.status === 'suspended') {
+      wrap.appendChild(D.button('بازیابی گذرواژه', {
+        variant: 'ghost',
+        small: true,
+        icon: 'lock',
+        onclick: () => recoverTeacher(row, reload)
+      }));
+    }
     if (row.status === 'suspended' || row.status === 'rejected') {
       wrap.appendChild(D.button('فعال‌سازی', {
         variant: 'secondary',
@@ -388,6 +396,79 @@
       D.toast('حساب معلم حذف شد؛ داده آموزشی حفظ شد.', 'success');
       await reload();
     });
+  }
+
+  // ------------------------------------------------------ teacher recovery
+
+  /** Clipboard copy with a visible fallback when the browser refuses. */
+  function copyText(text, done) {
+    if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+      root.navigator.clipboard.writeText(text).then(done, () => {
+        D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'error');
+      });
+      return;
+    }
+    D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'error');
+  }
+
+  /**
+   * Password recovery for a teacher who lost their password: a confirmation,
+   * the super admin's scoped re-authentication, then the one-time token.
+   */
+  async function recoverTeacher(row, reload) {
+    const ok = await D.confirmDialog({
+      title: 'ساخت کد بازیابی گذرواژه',
+      message: 'برای «' + row.name + '» یک کد بازیابی یکبارمصرف ساخته شود؟',
+      detail:
+        'کد تا ۳۰ دقیقه اعتبار دارد و فقط یکبار قابل استفاده است. معلم با آن گذرواژه تازه انتخاب می‌کند و همهٔ نشست‌های بازش بسته می‌شود.',
+      confirmText: 'ساخت کد بازیابی'
+    });
+    if (!ok) return;
+    await withReauth('teacher.recovery', 'تأیید ساخت کد بازیابی', async (token) => {
+      const result = await client().post('/admin/teachers/' + row.id + '/recovery', {}, { headers: { 'x-admin-reauth': token } });
+      showRecoveryToken(row, result);
+      await reload();
+    });
+  }
+
+  /**
+   * Shows the plaintext token exactly once. It lives only in this dialog's
+   * closure and is wiped when the dialog closes — it is never written to page
+   * state, so closing or navigating away discards it for good.
+   */
+  function showRecoveryToken(row, result) {
+    const code = String((result && result.token) || '');
+    // The token goes in the URL fragment: a fragment is never sent to a server,
+    // never appears in a Referer header and never reaches an access log.
+    const link = root.location.origin + '/reset#token=' + encodeURIComponent(code);
+    const codeField = D.input({ value: code, readonly: true, dir: 'ltr', spellcheck: 'false', class: 'input recovery-code' });
+    const linkField = D.input({ value: link, readonly: true, dir: 'ltr', spellcheck: 'false', class: 'input recovery-code' });
+    const m = D.modal({
+      title: 'کد بازیابی گذرواژه',
+      subtitle: row.name + ' — ' + row.email,
+      onClose: () => {
+        // The token must not survive in the DOM after the dialog is dismissed.
+        codeField.value = '';
+        linkField.value = '';
+      },
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    D.append(m.body, [
+      h('div', { class: 'notice notice-warn' },
+        D.icon('warning', 16),
+        h('span', { text: 'این کد فقط همین یک‌بار نمایش داده می‌شود. آن را در جای امنی نگه دارید و از مسیری امن به معلم برسانید.' })),
+      D.field('کد بازیابی', h('div', { class: 'inline' },
+        codeField,
+        D.button('کپی', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(code, () => D.toast('کد بازیابی کپی شد.', 'success')) })
+      ), 'یکبارمصرف و تا ۳۰ دقیقه معتبر است.'),
+      D.field('نشانی صفحه بازیابی', h('div', { class: 'inline' },
+        linkField,
+        D.button('کپی', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(link, () => D.toast('نشانی بازیابی کپی شد.', 'success')) })
+      ), 'معلم با این نشانی صفحهٔ ساخت گذرواژهٔ تازه را باز می‌کند.'),
+      result && result.expiresAt
+        ? h('p', { class: 'small muted', text: 'اعتبار تا ' + U.formatDateTime(result.expiresAt) })
+        : null
+    ]);
   }
 
   // -------------------------------------------------------------- questions

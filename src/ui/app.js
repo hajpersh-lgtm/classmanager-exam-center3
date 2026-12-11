@@ -47,6 +47,15 @@
       CM.publicCreator.render(publicSlug);
       return;
     }
+    // The teacher recovery page is anonymous too: it renders from its own
+    // public reset route and never boots the authenticated workspace. The
+    // one-time token was captured from the URL fragment and the fragment was
+    // stripped by recovery-token.js before this script ran.
+    const recovery = CM.recoveryToken;
+    if (CM.teacherRecovery && recovery && recovery.isResetRoute()) {
+      CM.teacherRecovery.render(recovery.token());
+      return;
+    }
     CM.auth = CM.createAuth(root);
     CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
     CM.store.init();

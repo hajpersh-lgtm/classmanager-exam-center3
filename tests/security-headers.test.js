@@ -94,7 +94,7 @@ test('the production build never publishes source maps or source modules', () =>
   assert.match(build, /sourceMap: false/);
   assert.equal(build.includes('sourceMappingURL'), false);
   // The public page is derived from index.html and loads the single bundle.
-  assert.match(build, /const publicHtml = html/);
+  assert.match(build, /publicHtml = html/);
   assert.match(build, /assets\/app\.js/);
   assert.match(build, /fs\.cpSync\(path\.join\(root, 'src', 'styles'\)/);
 });

@@ -135,3 +135,36 @@ the security findings and the proposed PR breakdown live in
 [`SUPER_ADMIN_AUDIT.md`](./SUPER_ADMIN_AUDIT.md). The role, permission catalog
 and server guards described above are the foundation the remaining modules use;
 no new admin route may bypass them.
+
+## 6. Teacher password recovery
+
+There is no email or SMS provider in this installation, so a teacher who loses
+their password is helped by the super admin directly.
+
+- `POST /api/v1/admin/teachers/:id/recovery` — `SessionGuard` +
+  `PermissionsGuard` (`admin.teachers.manage`) **and** a fresh
+  `x-admin-reauth` confirmation for the `teacher.recovery` scope. The response
+  carries the plaintext token exactly once.
+- `POST /api/v1/auth/teacher/recovery/reset` — public and anonymous. The token
+  is the only credential; the route validates its hash, purpose, expiry and
+  unused state, then writes the new password and spends the token inside one
+  transaction, so a concurrent replay cannot also succeed.
+
+Only `sha256(token)` is stored (`teacher_recovery_tokens`). A token is
+purpose-bound (`teacher.password_reset`), valid for 30 minutes, single use, and
+issuing a new one revokes the previous outstanding token of that account. A
+successful reset applies the ordinary teacher password floor (8 characters and
+different from the current password), clears `must_change_password` — the
+teacher chose the password — and revokes every refresh session of the account.
+
+The public route answers one generic `RECOVERY_INVALID` error for an unknown,
+expired, spent or revoked token, so it never discloses whether a token or an
+account exists. Issued, reset and rejected attempts are audited as
+`admin.teacher.recovery.issued`, `admin.teacher.recovery.reset` /
+`auth.teacher.password.reset` and `admin.teacher.recovery.failed`; neither the
+token nor the password ever reaches the audit log. The teacher spends the token
+on the public `/reset#token=…` page: the token travels in the URL fragment, which
+a browser never sends to a server and never puts in a `Referer` header, so it
+cannot reach an access log. The page reads the fragment and removes it with
+`history.replaceState` before rendering, then sends the token only in the POST
+body. Every page response already carries `Referrer-Policy: no-referrer`.

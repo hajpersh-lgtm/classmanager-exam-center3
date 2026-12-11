@@ -566,6 +566,16 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .small { font-size: 11px; }
 .tiny { font-size: 10px; }
 .mono { font-variant-numeric: tabular-nums; }
+
+/* A one-time recovery code or link is machine-generated, so it reads
+   left-to-right in a monospaced face even on the RTL page. */
+.recovery-code {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: .2px;
+}
 .spacer { flex: 1; }
 .divider { height: 1px; background: var(--line); margin: 16px 0; border: 0; }
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12px; }
@@ -1412,6 +1422,16 @@ input.runner-answer { min-height: 48px; }
 /* ---- form panel ---- */
 .auth-form-panel { padding: clamp(24px, 3vw, 44px); display: grid; align-content: center; }
 .auth-form-inner { width: 100%; max-width: 396px; margin: 0 auto; }
+
+/* Compact one-card variant, used by the public password-recovery page: the card
+   is as wide as its own form instead of the wide two-column sign-in stage, so
+   the fields fill it and the height follows the content. */
+.auth-shell-compact .auth-stage { width: min(560px, 100%); grid-template-columns: minmax(0, 1fr); }
+.auth-shell-compact .auth-form-panel { padding: clamp(22px, 4vw, 34px); }
+.auth-shell-compact .auth-form-inner { max-width: none; }
+.auth-compact-brand { display: inline-flex; align-items: center; gap: 9px; margin-bottom: 16px; }
+.auth-compact-logo { display: block; height: 26px; width: auto; }
+.auth-compact-name { font-size: 13px; font-weight: var(--weight-bold); color: var(--brand-700); }
 .auth-form-head { animation: auth-fade 0.4s 0.06s both; }
 .auth-form-eyebrow {
   font-size: 10.5px; font-weight: var(--weight-bold);
@@ -1476,8 +1496,8 @@ input.runner-answer { min-height: 48px; }
 .auth-field-hint { display: block; margin-top: 6px; font-size: 10.5px; color: var(--muted-2); }
 
 /* password reveal */
-.auth-pw { position: relative; display: flex; width: 100%; }
-.auth-pw .input { width: 100%; padding-inline-end: 48px; }
+.auth-pw { position: relative; display: flex; width: 100%; min-width: 0; }
+.auth-pw .input { width: 100%; min-width: 0; padding-inline-end: 48px; }
 .auth-pw-btn {
   position: absolute; inset-inline-end: 5px; top: 50%; transform: translateY(-50%);
   width: 38px; height: 38px; display: grid; place-items: center;
@@ -1503,6 +1523,11 @@ input.runner-answer { min-height: 48px; }
   100% { transform: none; }
 }
 .auth-form { display: block; }
+/* Recovery form: one rhythm between the heading, the fields, the error line and
+   the submit button, at every width. */
+.recovery-form { margin-top: 18px; }
+.recovery-form .auth-field { margin-bottom: 16px; }
+.recovery-form .auth-error { margin-bottom: 14px; }
 .auth-submit {
   width: 100%; height: 48px; margin-top: 6px; border-radius: 12px;
   font-size: 13.5px; letter-spacing: 0.01em;
