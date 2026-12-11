@@ -1,8 +1,12 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AiTeacherLimit, AiUsageCounter, AiUsageEvent } from '../../database/entities';
+import { AiQuotaAdjustment, AiTeacherLimit, AiUsageCounter, AiUsageEvent } from '../../database/entities';
 import { AdminModule } from '../admin/admin.module';
 import { AuditModule } from '../audit/audit.module';
+import { FeaturesModule } from '../features/features.module';
+import { SettingsModule } from '../settings/settings.module';
+import { AiAdminController } from './ai-admin.controller';
+import { AiAdminService } from './ai-admin.service';
 import { AiController } from './ai.controller';
 import { AiGatewayService } from './ai-gateway.service';
 import { AiQuotaService } from './ai-quota.service';
@@ -10,11 +14,18 @@ import { AiUsageService } from './ai-usage.service';
 import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/registry';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([AiUsageEvent, AiUsageCounter, AiTeacherLimit]), AdminModule, AuditModule],
-  controllers: [AiController],
+  imports: [
+    TypeOrmModule.forFeature([AiUsageEvent, AiUsageCounter, AiTeacherLimit, AiQuotaAdjustment]),
+    AdminModule,
+    AuditModule,
+    FeaturesModule,
+    SettingsModule
+  ],
+  controllers: [AiController, AiAdminController],
   providers: [
     AiQuotaService,
     AiUsageService,
+    AiAdminService,
     AiGatewayService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }
   ],

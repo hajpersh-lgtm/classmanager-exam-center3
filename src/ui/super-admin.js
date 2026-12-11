@@ -29,7 +29,11 @@
     { id: 'classes', label: 'کلاس‌ها' },
     { id: 'authEvents', label: 'رویدادهای امنیتی' },
     { id: 'audit', label: 'گزارش حسابرسی' },
-    { id: 'sessions', label: 'نشست‌های فعال' }
+    { id: 'sessions', label: 'نشست‌های فعال' },
+    { id: 'ai', label: 'عملیات هوش مصنوعی' },
+    { id: 'features', label: 'قابلیت‌ها' },
+    { id: 'settings', label: 'تنظیمات سامانه' },
+    { id: 'taxonomy', label: 'برنامهٔ درسی' }
   ];
 
   function ctx() {
@@ -107,6 +111,12 @@
       // modules; the tab only routes.
       if (state().adminTab === 'audit') return await CM.superAdminAudit.render(body);
       if (state().adminTab === 'sessions') return await CM.superAdminSessions.render(body);
+      // Phase H: AI operations, flags, platform settings and curriculum taxonomy
+      // live in their own modules; the tab only routes to them.
+      if (state().adminTab === 'ai') return await CM.superAdminAi.render(body);
+      if (state().adminTab === 'features') return await CM.superAdminPlatform.render(body, { view: 'flags' });
+      if (state().adminTab === 'settings') return await CM.superAdminPlatform.render(body, { view: 'settings' });
+      if (state().adminTab === 'taxonomy') return await CM.superAdminTaxonomy.render(body);
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);

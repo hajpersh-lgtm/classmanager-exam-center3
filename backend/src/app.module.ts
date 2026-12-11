@@ -17,6 +17,8 @@ import { AiModule } from './modules/ai/ai.module';
 import { DedupModule } from './modules/dedup/dedup.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { FeaturesModule } from './modules/features/features.module';
+import { SettingsModule } from './modules/settings/settings.module';
 import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
 import { CreatorModule } from './modules/creator/creator.module';
 import { HealthController } from './modules/health/health.controller';
@@ -36,6 +38,8 @@ import { HealthController } from './modules/health/health.controller';
     }),
     AuditModule,
     AuthModule,
+    FeaturesModule,
+    SettingsModule,
     AdminModule,
     EnrollmentsModule,
     CreatorModule,

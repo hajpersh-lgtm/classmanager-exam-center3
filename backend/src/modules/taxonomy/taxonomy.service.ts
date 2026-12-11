@@ -437,6 +437,76 @@ export class TaxonomyService {
     return this.chapters.findOneOrFail({ where: { id } });
   }
 
+  async createTopic(body: any) {
+    const name = this.assertName(body?.name, 'نام مبحث', 160);
+    const subject = body?.subjectId ? await this.subjects.findOne({ where: { id: String(body.subjectId) } }) : null;
+    const normalized = tax.normalizeTopic(name);
+    if (!normalized) throw errors.validation('نام مبحث معتبر نیست.');
+    const existing = await this.topics.findOne({ where: { normalized } });
+    if (existing && (existing.subjectId || null) === (subject ? subject.id : null)) {
+      throw errors.conflict('این مبحث قبلاً ثبت شده است.');
+    }
+    return this.topics.save({
+      subjectId: subject ? subject.id : null,
+      name,
+      normalized,
+      createdBy: body?.createdBy ? String(body.createdBy) : null,
+      active: true
+    });
+  }
+
+  async updateTopic(id: string, body: any) {
+    const row = await this.topics.findOne({ where: { id } });
+    if (!row) throw errors.notFound('مبحث پیدا نشد.');
+    const patch: Partial<TaxonomyTopic> = {};
+    if (body?.name != null) {
+      const name = this.assertName(body.name, 'نام مبحث', 160);
+      const normalized = tax.normalizeTopic(name);
+      if (!normalized) throw errors.validation('نام مبحث معتبر نیست.');
+      if (normalized !== row.normalized) {
+        const clash = await this.topics.findOne({ where: { normalized } });
+        if (clash && clash.id !== row.id && (clash.subjectId || null) === (row.subjectId || null)) {
+          throw errors.conflict('مبحثی با این نام وجود دارد.');
+        }
+        await this.rewriteQuestionField('topic', row.name, name);
+        patch.name = name;
+        patch.normalized = normalized;
+      }
+    }
+    if (body?.active != null) patch.active = body.active === true;
+    await this.topics.update({ id }, patch);
+    return this.topics.findOneOrFail({ where: { id } });
+  }
+
+  async createField(body: any) {
+    const name = this.assertName(body?.name, 'نام رشته', 120);
+    const branch = String(body?.branch || '').trim().slice(0, 60);
+    const existing = await this.resolveField(name, branch);
+    if (existing) throw errors.conflict('این رشته در همین شاخه قبلاً ثبت شده است.');
+    const position = Number.isFinite(Number(body?.position)) ? Number(body.position) : 900;
+    return this.fields.save({ name, branch, position, active: true });
+  }
+
+  async updateField(id: string, body: any) {
+    const row = await this.fields.findOne({ where: { id } });
+    if (!row) throw errors.notFound('رشته پیدا نشد.');
+    const patch: Partial<TaxonomyField> = {};
+    if (body?.name != null) {
+      const name = this.assertName(body.name, 'نام رشته', 120);
+      if (name !== row.name) {
+        const clash = await this.resolveField(name, row.branch);
+        if (clash && clash.id !== row.id) throw errors.conflict('رشته‌ای با این نام در این شاخه وجود دارد.');
+        await this.rewriteQuestionField('field', row.name, name);
+        patch.name = name;
+      }
+    }
+    if (body?.branch != null) patch.branch = String(body.branch).trim().slice(0, 60);
+    if (body?.position != null && Number.isFinite(Number(body.position))) patch.position = Number(body.position);
+    if (body?.active != null) patch.active = body.active === true;
+    await this.fields.update({ id }, patch);
+    return this.fields.findOneOrFail({ where: { id } });
+  }
+
   /**
    * Renaming a catalog entry rewrites the matching questions too, so a rename
    * never orphans old questions. Only exact old values are touched.

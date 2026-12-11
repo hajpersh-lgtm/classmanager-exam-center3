@@ -50,7 +50,13 @@ export const REAUTH_SCOPES = {
   /** Reviewing a content report and deciding on the reported content. */
   REPORT_MANAGE: 'report.manage',
   /** Revoking an active session or every session of an account. */
-  SESSION_REVOKE: 'session.revoke'
+  SESSION_REVOKE: 'session.revoke',
+  /** Changing a teacher's AI quota limit, granting quota or issuing a refund. */
+  AI_QUOTA: 'ai.quota',
+  /** Changing a sensitive platform setting or a feature flag. */
+  PLATFORM_SETTINGS: 'platform.settings',
+  /** Deactivating a curriculum taxonomy entry. */
+  TAXONOMY: 'taxonomy.manage'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];

@@ -22,7 +22,9 @@ import {
   Workspace
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { FeaturesModule } from '../features/features.module';
 import { GamesModule } from '../games/games.module';
+import { SettingsModule } from '../settings/settings.module';
 import { AdminController } from './admin.controller';
 import { AdminAuditController } from './audit-admin.controller';
 import { AdminAuthEventsController } from './auth-events.controller';
@@ -35,7 +37,9 @@ import { AdminSharedExamsController } from './shared-exam-admin.controller';
 import { AdminStudentsController } from './student-admin.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
 import { AuditAdminService } from './audit-admin.service';
+import { AdminFeatureFlagsController } from './feature-flags-admin.controller';
 import { ClassAdminService } from './class-admin.service';
+import { AdminPlatformSettingsController } from './platform-settings-admin.controller';
 import { CsvExportService } from './csv-export.service';
 import { GameAdminService } from './game-admin.service';
 import { PermissionsGuard } from './admin.guard';
@@ -74,10 +78,14 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
       AuditEvent
     ]),
     AuditModule,
+    FeaturesModule,
+    SettingsModule,
     GamesModule
   ],
   controllers: [
     AdminController,
+    AdminPlatformSettingsController,
+    AdminFeatureFlagsController,
     AdminAuditController,
     AdminAuthEventsController,
     AdminSessionsController,
