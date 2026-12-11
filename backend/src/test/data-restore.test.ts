@@ -12,8 +12,11 @@ import { Client } from 'pg';
  * restore is the server's own import endpoint. Nothing is mocked, so the
  * assertions read what the database and the grading endpoints actually return.
  */
-process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'restore-national-code-hmac-2026';
-process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'restore-national-code-encryption-2026';
+// Both keys are set unconditionally (like the integration suite): the server
+// validates the HMAC key length, and a short inherited value would fail here
+// instead of exercising the restore.
+process.env.NATIONAL_CODE_HMAC_KEY = 'restore-national-code-hmac-key-2026';
+process.env.NATIONAL_CODE_ENC_KEY = 'restore-national-code-encryption-key-2026';
 // Fixture students sign in with a username, which the controlled migration
 // window still allows; the suite needs a working student session, not the
 // national-code login itself.
