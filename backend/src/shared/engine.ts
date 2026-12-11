@@ -27,6 +27,7 @@ const repoRoot = resolveRepoRoot();
 require(path.join(repoRoot, 'src', 'core', 'util.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'scoring.js'));
+require(path.join(repoRoot, 'src', 'core', 'analytics.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -58,6 +59,7 @@ export const shared = {
   util: CM.util,
   schema: CM.schema,
   scoring: CM.scoring,
+  analytics: CM.analytics,
   curriculum: CM.curriculum,
   taxonomy: CM.taxonomy,
   repoRoot
