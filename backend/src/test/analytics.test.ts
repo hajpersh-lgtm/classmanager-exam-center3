@@ -14,6 +14,11 @@ import { Client } from 'pg';
  * student's own previous exam, the teaching plan only suggests measured
  * weaknesses, and a teacher can never read another workspace's analytics.
  */
+// The fixtures sign students in with the teacher-chosen username, so the
+// transitional legacy sign-in must be on — the same flag integration.test.ts
+// sets. Without it the student login answers 401 on a CI runner that has no
+// STUDENT_LEGACY_LOGIN in its environment.
+process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'analytics-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'analytics-national-code-encryption-key-2026';
 
