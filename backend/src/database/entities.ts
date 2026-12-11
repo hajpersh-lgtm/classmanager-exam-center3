@@ -440,6 +440,54 @@ export class QuestionReport {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+/**
+ * Unified report about shared content (question, shared exam or game).
+ *
+ * The subject is a polymorphic `(entityType, entityId)` pair; no FK is possible
+ * across three tables, so the moderation centre resolves it at read time.
+ * `legacyId` keeps a real FK to the legacy question report it mirrors/derives
+ * from, and a unique index on it guarantees the backfill never duplicates.
+ */
+@Entity('content_reports')
+export class ContentReport {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'entity_type', type: 'varchar', length: 40 }) entityType: string;
+  @Column({ name: 'entity_id', type: 'uuid' }) entityId: string;
+  @Column({ type: 'varchar', length: 40, default: 'content' }) category: string;
+  @Column({ type: 'varchar', length: 20, default: 'medium' }) severity: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) evidence: Record<string, unknown>;
+  @Column({ name: 'reporter_user_id', type: 'uuid', nullable: true }) reporterUserId: string | null;
+  @Column({ name: 'reporter_workspace_id', type: 'uuid', nullable: true }) reporterWorkspaceId: string | null;
+  @Column({ name: 'reporter_anonymous', type: 'boolean', default: false }) reporterAnonymous: boolean;
+  @Column({ name: 'reporter_ip', type: 'varchar', length: 64, default: '' }) reporterIp: string;
+  @Column({ type: 'varchar', length: 20, default: 'open' }) status: string;
+  @Column({ name: 'assigned_to', type: 'uuid', nullable: true }) assignedTo: string | null;
+  @Column({ name: 'assigned_at', ...ts, nullable: true }) assignedAt: Date | null;
+  @Column({ type: 'varchar', length: 20, default: '' }) decision: string;
+  @Column({ name: 'decision_reason', type: 'text', default: '' }) decisionReason: string;
+  @Column({ name: 'resolved_by', type: 'uuid', nullable: true }) resolvedBy: string | null;
+  @Column({ name: 'resolved_at', ...ts, nullable: true }) resolvedAt: Date | null;
+  @Column({ name: 'legacy_source', type: 'varchar', length: 40, default: '' }) legacySource: string;
+  @Column({ name: 'legacy_id', type: 'uuid', nullable: true }) legacyId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** Immutable audit trail of one report: assignment, review, decisions. */
+@Entity('content_report_events')
+export class ContentReportEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'report_id', type: 'uuid' }) reportId: string;
+  @Column({ type: 'varchar', length: 40 }) action: string;
+  @Column({ name: 'actor_user_id', type: 'uuid', nullable: true }) actorUserId: string | null;
+  @Column({ type: 'text', default: '' }) reason: string;
+  @Column({ name: 'from_status', type: 'varchar', length: 20, default: '' }) fromStatus: string;
+  @Column({ name: 'to_status', type: 'varchar', length: 20, default: '' }) toStatus: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 @Entity('exams')
 export class Exam {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -1111,6 +1159,8 @@ export const ENTITIES = [
   TaxonomyFieldSubject,
   Question,
   QuestionReport,
+  ContentReport,
+  ContentReportEvent,
   Exam,
   ExamQuestion,
   SharedExam,

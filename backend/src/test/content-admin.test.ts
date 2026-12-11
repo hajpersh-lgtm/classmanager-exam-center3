@@ -613,6 +613,9 @@ test('super-admin shared content administration', async (t) => {
        ORDER BY source, id`
     );
     assert.ok(before.length > 0, 'fixtures must contain moderation decisions');
+    // The reports centre migration is newer than this one, so the chain is
+    // stepped past it before this migration's own rollback is exercised.
+    await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     await assert.rejects(
       () => ctx.dataSource.undoLastMigration({ transaction: 'each' }),
       /Refusing to roll back ContentModeration: moderation decisions exist/,

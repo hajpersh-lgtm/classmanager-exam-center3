@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { AuditEvent, ContentDuplicate, Question } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { pageResult, parsePagination } from '../../common/pagination';
@@ -176,52 +176,9 @@ export class QuestionBankAdminService {
   // ------------------------------------------------------------- moderation
 
   async moderate(userId: string, id: string, action: string, reason: unknown, meta: Meta = {}) {
-    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
-    if (!ACTIONS.includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
-    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
-
-    const outcome = await this.dataSource.transaction(async (tx) => {
-      const locked = await tx.query('SELECT * FROM questions WHERE id = $1 FOR UPDATE', [id]);
-      const row = Array.isArray(locked) ? locked[0] : null;
-      if (!row) throw errors.notFound('سؤال پیدا نشد.');
-      const previous = { visibility: row.visibility, publishStatus: row.publish_status };
-
-      if (action === 'approve' || action === 'restore' || action === 'reject') {
-        // Only a question the teacher already shared may be moderated. A
-        // private question is never silently promoted to the official bank.
-        if (row.visibility !== 'shared') {
-          throw errors.conflict('سؤال شخصی معلم به بانک رسمی منتقل نمی‌شود؛ فقط سؤال اشتراکی قابل بازبینی است.');
-        }
-        if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل بازبینی نیست.');
-      }
-
-      if (action === 'approve' || action === 'restore') {
-        if (previous.publishStatus === 'published') throw errors.conflict('این سؤال از قبل در بانک رسمی منتشر شده است.');
-        await tx.query(
-          `UPDATE questions
-              SET publish_status = 'published', moderation_note = '', updated_at = now()
-            WHERE id = $1`,
-          [id]
-        );
-      } else if (action === 'reject') {
-        await tx.query(
-          `UPDATE questions
-              SET publish_status = 'rejected', moderation_note = $2, updated_at = now()
-            WHERE id = $1`,
-          [id, note]
-        );
-      } else {
-        // revoke: withdraw from the shared bank without deleting the question.
-        await tx.query(
-          `UPDATE questions
-              SET visibility = 'private', publish_status = 'private', shared_at = NULL,
-                  moderation_note = $2, updated_at = now()
-            WHERE id = $1`,
-          [id, note]
-        );
-      }
-      return { previous, workspaceId: row.workspace_id as string };
-    });
+    const outcome = await this.dataSource.transaction((tx) =>
+      this.moderateInTransaction(tx, userId, id, action, reason)
+    );
 
     await this.audit.record({
       workspaceId: outcome.workspaceId,
@@ -230,13 +187,71 @@ export class QuestionBankAdminService {
       entity: 'question',
       entityId: id,
       metadata: {
-        reason: note,
+        reason: outcome.note,
         previousVisibility: outcome.previous.visibility,
         previousPublishStatus: outcome.previous.publishStatus
       },
       ip: meta.ip || ''
     });
     return this.detail(userId, id);
+  }
+
+  /**
+   * The database half of a moderation decision. The caller owns the
+   * transaction, so the reports centre can change a report and the reported
+   * question atomically. Permission and state validation still happen here.
+   */
+  async moderateInTransaction(
+    tx: EntityManager,
+    userId: string,
+    id: string,
+    action: string,
+    reason: unknown
+  ): Promise<{ note: string; previous: { visibility: string; publishStatus: string }; workspaceId: string }> {
+    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
+    if (!ACTIONS.includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
+    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
+
+    const locked = await tx.query('SELECT * FROM questions WHERE id = $1 FOR UPDATE', [id]);
+    const row = Array.isArray(locked) ? locked[0] : null;
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    const previous = { visibility: row.visibility, publishStatus: row.publish_status };
+
+    if (action === 'approve' || action === 'restore' || action === 'reject') {
+      // Only a question the teacher already shared may be moderated. A
+      // private question is never silently promoted to the official bank.
+      if (row.visibility !== 'shared') {
+        throw errors.conflict('سؤال شخصی معلم به بانک رسمی منتقل نمی‌شود؛ فقط سؤال اشتراکی قابل بازبینی است.');
+      }
+      if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل بازبینی نیست.');
+    }
+
+    if (action === 'approve' || action === 'restore') {
+      if (previous.publishStatus === 'published') throw errors.conflict('این سؤال از قبل در بانک رسمی منتشر شده است.');
+      await tx.query(
+        `UPDATE questions
+            SET publish_status = 'published', moderation_note = '', updated_at = now()
+          WHERE id = $1`,
+        [id]
+      );
+    } else if (action === 'reject') {
+      await tx.query(
+        `UPDATE questions
+            SET publish_status = 'rejected', moderation_note = $2, updated_at = now()
+          WHERE id = $1`,
+        [id, note]
+      );
+    } else {
+      // revoke: withdraw from the shared bank without deleting the question.
+      await tx.query(
+        `UPDATE questions
+            SET visibility = 'private', publish_status = 'private', shared_at = NULL,
+                moderation_note = $2, updated_at = now()
+          WHERE id = $1`,
+        [id, note]
+      );
+    }
+    return { note, previous, workspaceId: row.workspace_id as string };
   }
 
   // ---------------------------------------------------------------- helpers

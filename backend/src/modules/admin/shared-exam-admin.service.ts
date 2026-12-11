@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { SharedExam, SharedExamVersion } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { pageResult, parsePagination } from '../../common/pagination';
@@ -194,43 +194,9 @@ export class SharedExamAdminService {
   // ------------------------------------------------------------- moderation
 
   async moderate(userId: string, id: string, action: string, reason: unknown, meta: Meta = {}) {
-    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
-    if (!['revoke', 'restore'].includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
-    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
-
-    const outcome = await this.dataSource.transaction(async (tx) => {
-      const locked = await tx.query('SELECT * FROM shared_exams WHERE id = $1 FOR UPDATE', [id]);
-      const row = Array.isArray(locked) ? locked[0] : null;
-      if (!row) throw errors.notFound('آزمون بانک پیدا نشد.');
-      const previous = { status: row.status, moderationStatus: row.moderation_status || '' };
-
-      if (action === 'revoke') {
-        if (row.status === 'removed') throw errors.conflict('آزمون حذف‌شده توسط سازنده قابل لغو انتشار نیست.');
-        await tx.query(
-          `UPDATE shared_exams
-              SET status = 'withdrawn', moderation_status = 'revoked', moderation_reason = $2,
-                  moderated_by = $3, moderated_at = now(), updated_at = now()
-            WHERE id = $1`,
-          [id, note, userId]
-        );
-      } else {
-        if (row.publication_state !== 'active') {
-          throw errors.conflict('نسخهٔ تکراری بانک قابل بازگردانی نیست؛ ابتدا وضعیت تکرار را بررسی کنید.');
-        }
-        if (row.status === 'removed') throw errors.conflict('آزمون حذف‌شده توسط سازنده قابل بازگردانی نیست.');
-        if (!['revoked', 'suspended', 'rejected'].includes(previous.moderationStatus)) {
-          throw errors.conflict('این آزمون مسدود نیست و نیازی به بازگردانی ندارد.');
-        }
-        await tx.query(
-          `UPDATE shared_exams
-              SET status = 'published', moderation_status = 'approved', moderation_reason = $2,
-                  moderated_by = $3, moderated_at = now(), updated_at = now()
-            WHERE id = $1`,
-          [id, note, userId]
-        );
-      }
-      return { previous, workspaceId: row.workspace_id as string, title: row.title as string };
-    });
+    const outcome = await this.dataSource.transaction((tx) =>
+      this.moderateInTransaction(tx, userId, id, action, reason)
+    );
 
     await this.audit.record({
       workspaceId: outcome.workspaceId,
@@ -239,7 +205,7 @@ export class SharedExamAdminService {
       entity: 'shared_exam',
       entityId: id,
       metadata: {
-        reason: note,
+        reason: outcome.note,
         previousStatus: outcome.previous.status,
         previousModeration: outcome.previous.moderationStatus,
         status: action === 'revoke' ? 'withdrawn' : 'published'
@@ -247,6 +213,54 @@ export class SharedExamAdminService {
       ip: meta.ip || ''
     });
     return this.detail(userId, id);
+  }
+
+  /**
+   * The database half of a moderation decision, so the reports centre can
+   * revoke/restore an exam and settle the report in one transaction.
+   */
+  async moderateInTransaction(
+    tx: EntityManager,
+    userId: string,
+    id: string,
+    action: string,
+    reason: unknown
+  ): Promise<{ note: string; previous: { status: string; moderationStatus: string }; workspaceId: string; title: string }> {
+    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
+    if (!['revoke', 'restore'].includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
+    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
+
+    const locked = await tx.query('SELECT * FROM shared_exams WHERE id = $1 FOR UPDATE', [id]);
+    const row = Array.isArray(locked) ? locked[0] : null;
+    if (!row) throw errors.notFound('آزمون بانک پیدا نشد.');
+    const previous = { status: row.status, moderationStatus: row.moderation_status || '' };
+
+    if (action === 'revoke') {
+      if (row.status === 'removed') throw errors.conflict('آزمون حذف‌شده توسط سازنده قابل لغو انتشار نیست.');
+      await tx.query(
+        `UPDATE shared_exams
+            SET status = 'withdrawn', moderation_status = 'revoked', moderation_reason = $2,
+                moderated_by = $3, moderated_at = now(), updated_at = now()
+          WHERE id = $1`,
+        [id, note, userId]
+      );
+    } else {
+      if (row.publication_state !== 'active') {
+        throw errors.conflict('نسخهٔ تکراری بانک قابل بازگردانی نیست؛ ابتدا وضعیت تکرار را بررسی کنید.');
+      }
+      if (row.status === 'removed') throw errors.conflict('آزمون حذف‌شده توسط سازنده قابل بازگردانی نیست.');
+      if (!['revoked', 'suspended', 'rejected'].includes(previous.moderationStatus)) {
+        throw errors.conflict('این آزمون مسدود نیست و نیازی به بازگردانی ندارد.');
+      }
+      await tx.query(
+        `UPDATE shared_exams
+            SET status = 'published', moderation_status = 'approved', moderation_reason = $2,
+                moderated_by = $3, moderated_at = now(), updated_at = now()
+          WHERE id = $1`,
+        [id, note, userId]
+      );
+    }
+    return { note, previous, workspaceId: row.workspace_id as string, title: row.title as string };
   }
 
   // ---------------------------------------------------------------- helpers

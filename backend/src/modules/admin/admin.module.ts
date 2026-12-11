@@ -5,6 +5,8 @@ import {
   AuditEvent,
   ClassRoom,
   ContentDuplicate,
+  ContentReport,
+  ContentReportEvent,
   Exam,
   Game,
   GamePackage,
@@ -26,6 +28,7 @@ import { AdminAuthEventsController } from './auth-events.controller';
 import { AdminClassesController } from './class-admin.controller';
 import { AdminGamesController } from './game-admin.controller';
 import { AdminQuestionBankController } from './question-bank-admin.controller';
+import { AdminReportsController } from './reports-admin.controller';
 import { AdminSharedExamsController } from './shared-exam-admin.controller';
 import { AdminStudentsController } from './student-admin.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
@@ -35,6 +38,7 @@ import { GameAdminService } from './game-admin.service';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
 import { QuestionBankAdminService } from './question-bank-admin.service';
+import { ReportsAdminService } from './reports-admin.service';
 import { ReauthService } from './reauth.service';
 import { SharedExamAdminService } from './shared-exam-admin.service';
 import { StudentAdminService } from './student-admin.service';
@@ -61,6 +65,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
       GameVersion,
       GamePackage,
       ContentDuplicate,
+      ContentReport,
+      ContentReportEvent,
       AuditEvent
     ]),
     AuditModule,
@@ -74,7 +80,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     AdminClassesController,
     AdminSharedExamsController,
     AdminGamesController,
-    AdminQuestionBankController
+    AdminQuestionBankController,
+    AdminReportsController
   ],
   providers: [
     PlatformAdminService,
@@ -88,7 +95,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     AdminAnalyticsService,
     SharedExamAdminService,
     GameAdminService,
-    QuestionBankAdminService
+    QuestionBankAdminService,
+    ReportsAdminService
   ],
   exports: [
     PlatformAdminService,
@@ -102,7 +110,8 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     AdminAnalyticsService,
     SharedExamAdminService,
     GameAdminService,
-    QuestionBankAdminService
+    QuestionBankAdminService,
+    ReportsAdminService
   ]
 })
 export class AdminModule {}

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -32,7 +32,8 @@ export class QuestionsController {
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly admin: PlatformAdminService,
-    private readonly dedup: DedupService
+    private readonly dedup: DedupService,
+    private readonly dataSource: DataSource
   ) {}
 
   // ------------------------------------------------------------ personal bank
@@ -397,17 +398,41 @@ export class QuestionsController {
     if (row.visibility !== 'shared' || row.publishStatus !== 'published') {
       throw errors.validation('فقط سؤال‌های منتشرشده در بانک اشتراکی قابل گزارش هستند.');
     }
-    const existing = await this.reports.findOne({ where: { questionId: id, reporterUserId: actor } });
-    if (existing) return { ok: true, alreadyReported: true, reportCount: row.reportCount || 0 };
-    await this.reports.save({
-      questionId: id,
-      reporterUserId: actor,
-      workspaceId: null,
-      reason: String(body?.reason || '').slice(0, 60),
-      note: String(body?.note || '').slice(0, 1000),
-      status: 'open'
+    const reason = String(body?.reason || '').slice(0, 60);
+    const note = String(body?.note || '').slice(0, 1000);
+
+    // The legacy row and its unified mirror commit together, so the moderation
+    // centre never misses a report and the legacy API keeps answering the same.
+    const outcome = await this.dataSource.transaction(async (tx) => {
+      const existing = await tx.getRepository(QuestionReport).findOne({
+        where: { questionId: id, reporterUserId: actor }
+      });
+      if (existing) return { alreadyReported: true };
+      const saved = await tx.getRepository(QuestionReport).save({
+        questionId: id,
+        reporterUserId: actor,
+        workspaceId: null,
+        reason,
+        note,
+        status: 'open'
+      });
+      await tx.query(
+        `INSERT INTO content_reports
+           (entity_type, entity_id, category, severity, description, evidence,
+            reporter_user_id, reporter_workspace_id, reporter_anonymous,
+            status, legacy_source, legacy_id)
+         VALUES ('question', $1, 'content', 'medium', $2, $3::jsonb, $4, NULL, false,
+                 'open', 'question_report_live', $5)
+         ON CONFLICT DO NOTHING`,
+        [id, note, JSON.stringify({ legacyReason: reason }), actor, saved.id]
+      );
+      await tx.getRepository(Question).increment({ id }, 'reportCount', 1);
+      return { alreadyReported: false };
     });
-    await this.questions.increment({ id }, 'reportCount', 1);
+
+    if (outcome.alreadyReported) {
+      return { ok: true, alreadyReported: true, reportCount: row.reportCount || 0 };
+    }
     await this.audit.record({ actorUserId: actor, action: 'question.reported', entity: 'question', entityId: id });
     const updated = await this.questions.findOneOrFail({ where: { id } });
     return { ok: true, alreadyReported: false, reportCount: updated.reportCount || 0 };
@@ -459,22 +484,47 @@ export class QuestionsController {
     const action = String(body?.action || '');
     if (action !== 'reject' && action !== 'restore') throw errors.validation('عملیات بازبینی معتبر نیست.');
     const note = String(body?.note || '').slice(0, 1000);
-    if (action === 'reject') {
-      await this.questions.update({ id }, { publishStatus: 'rejected', moderationNote: note, updatedAt: new Date() });
-      await this.reports.update(
-        { questionId: id, status: 'open' },
-        { status: 'resolved', resolvedBy: actor, resolvedAt: new Date() }
+    // The legacy queue and the unified centre settle together: the moderation
+    // centre shows the same decision instead of a report that stays open.
+    const unifiedStatus = action === 'reject' ? 'accepted' : 'rejected';
+    await this.dataSource.transaction(async (tx) => {
+      if (action === 'reject') {
+        await tx.getRepository(Question).update(
+          { id },
+          { publishStatus: 'rejected', moderationNote: note, updatedAt: new Date() }
+        );
+        await tx.getRepository(QuestionReport).update(
+          { questionId: id, status: 'open' },
+          { status: 'resolved', resolvedBy: actor, resolvedAt: new Date() }
+        );
+      } else {
+        await tx.getRepository(Question).update(
+          { id },
+          { visibility: 'shared', publishStatus: 'published', moderationNote: '', updatedAt: new Date() }
+        );
+        await tx.getRepository(QuestionReport).update(
+          { questionId: id, status: 'open' },
+          { status: 'dismissed', resolvedBy: actor, resolvedAt: new Date() }
+        );
+      }
+      // The decision and its timeline event are one statement: the driver's
+      // UPDATE … RETURNING result shape is never interpreted in JavaScript, so
+      // the event can not end up with a missing report id.
+      await tx.query(
+        `WITH settled AS (
+           UPDATE content_reports
+              SET status = $2, decision = $2, decision_reason = $3,
+                  resolved_by = $4, resolved_at = now(), updated_at = now()
+            WHERE entity_type = 'question' AND entity_id = $1
+              AND legacy_id IS NOT NULL AND status IN ('open', 'under_review')
+           RETURNING id
+         )
+         INSERT INTO content_report_events
+           (report_id, action, actor_user_id, reason, from_status, to_status, metadata)
+         SELECT id, $2, $4, $3, 'open', $2, $5::jsonb FROM settled`,
+        [id, unifiedStatus, note, actor, JSON.stringify({ source: 'legacy_question_moderate' })]
       );
-    } else {
-      await this.questions.update(
-        { id },
-        { visibility: 'shared', publishStatus: 'published', moderationNote: '', updatedAt: new Date() }
-      );
-      await this.reports.update(
-        { questionId: id, status: 'open' },
-        { status: 'dismissed', resolvedBy: actor, resolvedAt: new Date() }
-      );
-    }
+    });
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: actor,

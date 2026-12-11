@@ -46,7 +46,9 @@ export const REAUTH_SCOPES = {
   /** Approving, rejecting, suspending, re-enabling or revoking a shared game. */
   GAME_MODERATE: 'game.moderate',
   /** Approving, rejecting, withdrawing or restoring a question-bank entry. */
-  QUESTION_MODERATE: 'question.moderate'
+  QUESTION_MODERATE: 'question.moderate',
+  /** Reviewing a content report and deciding on the reported content. */
+  REPORT_MANAGE: 'report.manage'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];
