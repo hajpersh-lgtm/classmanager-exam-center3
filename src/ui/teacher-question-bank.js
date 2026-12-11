@@ -802,7 +802,14 @@
     function init(cat) {
       catalog = cat;
       filters = createFilters(catalog, {
-        values: { grade: exam.grade || '', subject: exam.subject || '', chapter: '', topic: '' },
+        values: {
+          grade: exam.grade || '',
+          branch: exam.branch || '',
+          field: exam.field || '',
+          subject: exam.subject || '',
+          chapter: '',
+          topic: ''
+        },
         onChange: () => {
           view.page = 1;
           if (view.ready) load();

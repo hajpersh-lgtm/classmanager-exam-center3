@@ -18,6 +18,7 @@ import { SharedExamVersioning1700000001600 } from './1700000001600-SharedExamVer
 import { StudentPhotos1700000001700 } from './1700000001700-StudentPhotos';
 import { TeacherPublicProfile1700000001800 } from './1700000001800-TeacherPublicProfile';
 import { EnrollmentInactiveStatus1700000001900 } from './1700000001900-EnrollmentInactiveStatus';
+import { CurriculumFields1700000002000 } from './1700000002000-CurriculumFields';
 
 /**
  * The one migration registry.
@@ -47,5 +48,6 @@ export const MIGRATIONS = [
   SharedExamVersioning1700000001600,
   StudentPhotos1700000001700,
   TeacherPublicProfile1700000001800,
-  EnrollmentInactiveStatus1700000001900
+  EnrollmentInactiveStatus1700000001900,
+  CurriculumFields1700000002000
 ];

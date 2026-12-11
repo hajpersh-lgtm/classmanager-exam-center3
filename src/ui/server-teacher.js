@@ -1607,11 +1607,35 @@
 
   // -------------------------------------------------------------- questions
 
-  function openQuestionForm(question) {
+  async function openQuestionForm(question) {
     const data = question || {};
+    let catalog;
+    try {
+      catalog = await CM.taxonomyFields.load(client());
+    } catch (error) {
+      catalog = CM.taxonomy.catalog();
+      D.toast('فهرست دسته‌بندی‌ها از سرور دریافت نشد؛ فهرست استاندارد نمایش داده می‌شود.', 'error');
+    }
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
-    const subject = D.input({ value: data.subject || '', placeholder: 'درس' });
+    // A new question starts on the teacher's profile grade and last subject;
+    // editing keeps the question's own classification.
+    const seeds = question
+      ? {
+          grade: data.grade || '',
+          branch: data.branch || '',
+          field: data.field || '',
+          subject: data.subject || '',
+          chapter: data.chapter || '',
+          topic: data.topic || ''
+        }
+      : CM.teacherDefaults.taxonomyDefaults(state().session);
+    const taxonomy = CM.taxonomyFields.create({
+      catalog: catalog,
+      values: seeds,
+      client: client(),
+      requireGradeSubject: true
+    });
     const difficulty = D.select(S.DIFFICULTIES.map((value) => ({ value: value, label: value })), data.difficulty || 'آسان');
     const explanation = D.textarea({ rows: 2, value: data.explanation || '', placeholder: 'توضیح پاسخ (اختیاری)' });
     const dynamic = h('div', { class: 'form-grid' });
@@ -1629,10 +1653,15 @@
           // Options are numbered from ۱ for the teacher while the stored key
           // stays a zero-based index, so choosing «گزینه ۲» always records the
           // second line — the same rule the offline form and the grader use.
-          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          // The select starts empty (its options are built from the textarea),
+          // so the stored zero-based key is remembered here instead of read
+          // back from an option-less select — otherwise editing any question
+          // silently moved the correct answer to the first option.
+          let correctIndex = Number.isInteger(data.correct) && data.correct >= 0 ? data.correct : 0;
+          controls.correct = D.select([], '');
           const refreshCorrect = () => {
             const options = splitLines(controls.options.value);
-            const previous = Number(controls.correct.value);
+            const previous = correctIndex;
             controls.correct.textContent = '';
             if (!options.length) {
               const empty = document.createElement('option');
@@ -1650,9 +1679,15 @@
             });
             if (!Number.isInteger(previous) || previous < 0 || previous >= options.length) {
               controls.correct.value = '0';
+              correctIndex = 0;
+            } else {
+              controls.correct.value = String(previous);
             }
           };
           controls.options.addEventListener('input', refreshCorrect);
+          controls.correct.addEventListener('change', () => {
+            correctIndex = Number(controls.correct.value) || 0;
+          });
           refreshCorrect();
           dynamic.appendChild(D.field('گزینه صحیح', controls.correct, 'شماره گزینه‌ها از ۱ شروع می‌شود.'));
         } else {
@@ -1685,10 +1720,16 @@
 
     function values() {
       const type = typeSelect.value;
+      const taxonomyValues = taxonomy.values();
       const payload = {
         type: type,
         text: text.value.trim(),
-        subject: subject.value.trim(),
+        grade: taxonomyValues.grade,
+        branch: taxonomyValues.branch,
+        field: taxonomyValues.field,
+        subject: taxonomyValues.subject,
+        chapter: taxonomyValues.chapter,
+        topic: taxonomyValues.topic,
         difficulty: difficulty.value,
         explanation: explanation.value.trim()
       };
@@ -1697,11 +1738,17 @@
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
         else {
           // The teacher types ۱-based numbers; the stored key is zero-based.
+          const seen = new Set();
           payload.correctIndexes = String(controls.correct.value)
-            .split(/[,،]/)
+            .split(/[,،\s]+/)
             .map((part) => Number(part.trim()))
-            .filter((value) => Number.isInteger(value) && value >= 1)
-            .map((value) => value - 1);
+            .filter((value) => Number.isInteger(value) && value >= 1 && value <= payload.options.length)
+            .map((value) => value - 1)
+            .filter((value) => {
+              if (seen.has(value)) return false;
+              seen.add(value);
+              return true;
+            });
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
@@ -1736,9 +1783,19 @@
               D.toast('متن سؤال الزامی است.', 'error');
               return;
             }
+            if (!payload.grade) {
+              D.toast('پایه تحصیلی را انتخاب کنید.', 'error');
+              return;
+            }
+            if (!payload.subject) {
+              D.toast(payload.field ? 'درس را انتخاب کنید.' : 'شاخه و رشته را انتخاب کنید.', 'error');
+              return;
+            }
             ctx().withBusy(null, async () => {
               if (question) await client().patch('/questions/' + question.id, payload);
               else await client().post(wsPath('/questions'), payload);
+              // The next new question starts on this grade/subject.
+              CM.teacherDefaults.rememberTaxonomy(payload.grade, payload.subject);
               D.toast(question ? 'سؤال به‌روزرسانی شد.' : 'سؤال ذخیره شد.', 'success');
               m.close();
               refresh('questions');
@@ -1747,12 +1804,17 @@
         })
       ]
     });
+    const assetCount = Array.isArray(data.assets) ? data.assets.length : 0;
     D.append(m.body, [
       D.field('نوع سؤال', typeSelect),
-      D.field('متن سؤال *', text),
-      h('div', { class: 'form-grid' }, D.field('درس', subject), D.field('سطح', difficulty)),
+      D.field('متن سؤال *', text, 'متن آزاد است؛ فرمول را با نمادهای استاندارد یا LaTeX بنویسید.'),
+      taxonomy.el,
+      D.field('سطح', difficulty),
       dynamic,
-      D.field('توضیح پاسخ', explanation)
+      D.field('توضیح پاسخ', explanation),
+      assetCount
+        ? D.notice(U.faNum(assetCount) + ' تصویر از بسته CMQ به این سؤال وابسته است و با ذخیره تغییرات حفظ می‌شود.', 'info')
+        : null
     ]);
   }
 
@@ -1776,6 +1838,7 @@
               columns: [
                 { title: 'متن', render: (row) => String(row.text || '').slice(0, 90) },
                 { title: 'نوع', render: (row) => typeLabel(row.type) },
+                { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
                 { title: 'سطح', render: (row) => row.difficulty || '—' },
                 {
@@ -2198,9 +2261,41 @@
     const teacherGrade = CM.teacherDefaults.grade(state().session);
     const initialGrade = data.grade || (gradeNames.indexOf(teacherGrade) >= 0 ? teacherGrade : gradeNames[0]) || 'ششم';
     const gradeSelect = D.select(gradeNames.map((name) => ({ value: name, label: name })), initialGrade);
-    const subjectSelect = D.select([], '');
+    // دهم تا دوازدهم split into شاخه/رشته before the subject list.
+    const branchSelect = D.select([], '');
+    const fieldSelect = D.select([], '');
+    const branchField = D.field('شاخه تحصیلی', branchSelect);
+    const fieldField = D.field('رشته تحصیلی', fieldSelect);
+    function fillSelectNames(select, names, selected, placeholder) {
+      select.textContent = '';
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = placeholder || '— همه —';
+      select.appendChild(empty);
+      names.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        if (name === selected) option.selected = true;
+        select.appendChild(option);
+      });
+    }
+    function fillFields(preferredBranch, preferredField) {
+      const branches = CM.taxonomyFields.branchNames(catalog, gradeSelect.value);
+      branchField.style.display = branches.length ? '' : 'none';
+      fieldField.style.display = branches.length ? '' : 'none';
+      fillSelectNames(branchSelect, branches, preferredBranch || '', '— انتخاب شاخه —');
+      const fields = CM.taxonomyFields.fieldNames(catalog, gradeSelect.value, branchSelect.value);
+      fillSelectNames(
+        fieldSelect,
+        fields,
+        preferredField || '',
+        branchSelect.value ? '— انتخاب رشته —' : '— ابتدا شاخه —'
+      );
+      fieldSelect.disabled = !branchSelect.value;
+    }
     function fillSubjects(preferred) {
-      const names = CM.taxonomyFields.subjectNames(catalog, gradeSelect.value);
+      const names = CM.taxonomyFields.subjectNames(catalog, gradeSelect.value, fieldSelect.value);
       const list = names.length ? names : (catalog.subjects || []).map((row) => row.name);
       const current = preferred != null ? preferred : subjectSelect.value || '';
       subjectSelect.textContent = '';
@@ -2224,8 +2319,17 @@
       }
       if (!subjectSelect.value && list.length) subjectSelect.value = list[0];
     }
+    fillFields(data.branch || '', data.field || '');
     fillSubjects(data.subject || '');
-    gradeSelect.addEventListener('change', () => fillSubjects(''));
+    gradeSelect.addEventListener('change', () => {
+      fillFields('', '');
+      fillSubjects('');
+    });
+    branchSelect.addEventListener('change', () => {
+      fillFields(branchSelect.value, '');
+      fillSubjects('');
+    });
+    fieldSelect.addEventListener('change', () => fillSubjects(''));
 
     const chosenHost = h('div', { class: 'list' });
     const addFromBankButton = D.button('افزودن از بانک سؤال', {
@@ -2233,7 +2337,12 @@
       icon: 'bank',
       onclick: () =>
         CM.teacherQuestionBank.openPicker({
-          exam: { grade: gradeSelect.value, subject: subjectSelect.value },
+          exam: {
+            grade: gradeSelect.value,
+            branch: branchSelect.value,
+            field: fieldSelect.value,
+            subject: subjectSelect.value
+          },
           selectedIds: chosen.map((row) => row.questionId),
           onAddMany: (rows) => {
             let added = 0;
@@ -2526,6 +2635,7 @@
     D.append(m.body, [
       D.field('عنوان آزمون *', title),
       h('div', { class: 'form-grid' }, D.field('پایه تحصیلی', gradeSelect), D.field('درس', subjectSelect)),
+      h('div', { class: 'form-grid' }, branchField, fieldField),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
       h(
@@ -3245,45 +3355,77 @@
     });
 
     // subjects -------------------------------------------------------------
-    const subjectInput = D.input({ placeholder: 'نام درس جدید…' });
+    // One source: the shared taxonomy catalog the question bank reads too.
+    // Teachers pick a grade (and, for دهم تا دوازدهم, شاخه و رشته) and see the
+    // official subjects; the catalog itself is edited by the platform admin.
+    let subjectCatalog = null;
+    try {
+      subjectCatalog = await CM.taxonomyFields.load(client());
+    } catch (error) {
+      subjectCatalog = CM.taxonomy.catalog();
+    }
+    const subjectGrade = D.select(
+      CM.taxonomyFields.gradeNames(subjectCatalog).map((name) => ({ value: name, label: name })),
+      CM.teacherDefaults.grade(state().session) || 'ششم'
+    );
+    const subjectBranch = D.select([], '');
+    const subjectField = D.select([], '');
     const subjectHost = h('div', { class: 'chip-row', style: { marginBottom: '10px' } });
-    function subjectList() {
-      return Array.isArray(settings.subjects) ? settings.subjects.slice() : [];
-    }
-    function saveSubjects(next) {
-      ctx().withBusy(null, async () => {
-        const updated = await client().patch('/workspaces/' + workspaceId(), { subjects: next });
-        state().workspace = updated;
-        D.toast('درس‌ها ذخیره شد.', 'success');
-        refresh('settings');
-      })();
-    }
-    function drawSubjects() {
-      subjectHost.textContent = '';
-      const list = subjectList();
-      if (!list.length) subjectHost.appendChild(h('span', { class: 'muted small', text: 'درسی ثبت نشده است.' }));
-      list.forEach((subject) => {
-        subjectHost.appendChild(
-          h(
-            'span',
-            { class: 'chip' },
-            h('span', { text: subject.name }),
-            D.iconButton('x', 'حذف درس', () => saveSubjects(list.filter((row) => row.id !== subject.id)))
-          )
-        );
+    const subjectCount = D.badge('', 'gray');
+    const branchField = D.field('شاخه تحصیلی', subjectBranch);
+    const fieldField = D.field('رشته تحصیلی', subjectField);
+
+    function fillSelect(select, names, selected, placeholder) {
+      select.textContent = '';
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = placeholder || '— همه —';
+      select.appendChild(empty);
+      names.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        if (name === selected) option.selected = true;
+        select.appendChild(option);
       });
     }
-    const addSubject = D.button('افزودن درس', {
-      variant: 'secondary',
-      icon: 'plus',
-      onclick: () => {
-        const value = subjectInput.value.trim();
-        if (!value) return D.toast('نام درس را وارد کنید.', 'error');
-        const list = subjectList();
-        if (list.some((row) => row.name === value)) return D.toast('این درس قبلاً ثبت شده است.', 'error');
-        saveSubjects(list.concat([{ id: 'subj_' + Date.now().toString(36), name: value }]));
+
+    function drawSubjects() {
+      const grade = subjectGrade.value;
+      const branches = CM.taxonomyFields.branchNames(subjectCatalog, grade);
+      branchField.style.display = branches.length ? '' : 'none';
+      fieldField.style.display = branches.length ? '' : 'none';
+      if (branches.length) {
+        fillSelect(subjectBranch, branches, subjectBranch.value, '— انتخاب شاخه —');
+        const fields = CM.taxonomyFields.fieldNames(subjectCatalog, grade, subjectBranch.value);
+        fillSelect(subjectField, fields, subjectField.value, subjectBranch.value ? '— انتخاب رشته —' : '— ابتدا شاخه —');
+        subjectField.disabled = !subjectBranch.value;
       }
+      const names = CM.taxonomyFields.subjectNames(subjectCatalog, grade, subjectField.value);
+      subjectHost.textContent = '';
+      if (!names.length) {
+        subjectHost.appendChild(
+          h('span', {
+            class: 'muted small',
+            text: branches.length ? 'رشته را انتخاب کنید تا درس‌های رسمی آن نمایش داده شود.' : 'درسی ثبت نشده است.'
+          })
+        );
+      }
+      names.forEach((name) => {
+        subjectHost.appendChild(h('span', { class: 'chip' }, h('span', { text: name })));
+      });
+      subjectCount.textContent = U.faNum(names.length) + ' درس';
+    }
+    subjectGrade.addEventListener('change', () => {
+      subjectBranch.value = '';
+      subjectField.value = '';
+      drawSubjects();
     });
+    subjectBranch.addEventListener('change', () => {
+      subjectField.value = '';
+      drawSubjects();
+    });
+    subjectField.addEventListener('change', drawSubjects);
     drawSubjects();
 
     // auto-grading rules ---------------------------------------------------
@@ -3401,10 +3543,10 @@
       h(
         'div',
         { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'درس‌ها' })),
-        h('p', { class: 'muted small', text: 'درس‌های فضای کاری برای دسته‌بندی سؤال‌ها و آزمون‌ها استفاده می‌شوند. درسی که در بانک سؤال استفاده شده باشد حذف نمی‌شود.' }),
-        subjectHost,
-        h('div', { class: 'inline' }, subjectInput, addSubject)
+        h('div', { class: 'card-head' }, h('h3', { text: 'درس‌ها' }), subjectCount),
+        h('p', { class: 'muted small', text: 'همین فهرست مشترک در تنظیمات و بانک سؤال استفاده می‌شود. برای پایه‌های دهم تا دوازدهم نخست شاخه و رشته را انتخاب کنید. افزودن یا ویرایش درس‌ها از «مدیریت دسته‌بندی‌ها» توسط مدیر سامانه انجام می‌شود.' }),
+        h('div', { class: 'form-grid' }, D.field('پایه تحصیلی', subjectGrade), branchField, fieldField),
+        subjectHost
       ),
       h(
         'div',

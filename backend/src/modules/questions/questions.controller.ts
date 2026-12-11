@@ -609,6 +609,8 @@ export class QuestionsController {
     if (text) qb.andWhere('q.search_text LIKE :search', { search: `%${text}%` });
     const fields: Array<[string, string]> = [
       ['grade', 'gradeKey'],
+      ['branch', 'branchKey'],
+      ['field', 'fieldKey'],
       ['subject', 'subjectKey'],
       ['chapter', 'chapterKey'],
       ['topic', 'topicKey'],
@@ -803,6 +805,8 @@ export class QuestionsController {
       text: payload.text || '',
       subject: payload.subject || '',
       grade: payload.grade || '',
+      branch: payload.branch || '',
+      field: payload.field || '',
       chapter: payload.chapter || '',
       topic: payload.topic || '',
       skill: payload.skill || '',

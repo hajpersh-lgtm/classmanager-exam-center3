@@ -538,6 +538,8 @@
         // spelled "رياضي" still matches "ریاضی".
         if (f.subject && key(q.subject) !== key(f.subject)) return false;
         if (f.grade && key(q.grade) !== key(f.grade)) return false;
+        if (f.branch && key(q.branch) !== key(f.branch)) return false;
+        if (f.field && key(q.field) !== key(f.field)) return false;
         if (f.chapter && key(q.chapter) !== key(f.chapter)) return false;
         if (f.topic && key(q.topic) !== key(f.topic)) return false;
         if (f.type && q.type !== f.type) return false;

@@ -109,9 +109,12 @@
    */
   function taxonomyDefaults(me) {
     const p = profile(me);
+    // The profile's first taught subject seeds a brand-new question; a subject
+    // the teacher actually saved last wins over it.
+    const taught = Array.isArray(p.teachingSubjects) ? p.teachingSubjects.filter(Boolean) : [];
     return {
       grade: rememberedGrade || (p && p.grade) || '',
-      subject: rememberedSubject || ''
+      subject: rememberedSubject || taught[0] || ''
     };
   }
 
