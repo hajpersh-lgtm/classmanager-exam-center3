@@ -184,7 +184,7 @@
       small: true,
       icon: 'refresh',
       onclick: () => {
-        tax.setValues({ grade: '', subject: '', chapter: '', topic: '' });
+        tax.setValues({ grade: '', branch: '', field: '', subject: '', chapter: '', topic: '' });
         search.value = '';
         type.value = '';
         difficulty.value = '';
@@ -335,11 +335,18 @@
     // A new question starts on the teacher's last saved grade/subject, or the
     // grade of their profile; editing keeps the question's own classification.
     const seeds = question
-      ? { grade: data.grade || '', subject: data.subject || '' }
+      ? { grade: data.grade || '', branch: data.branch || '', field: data.field || '', subject: data.subject || '' }
       : CM.teacherDefaults.taxonomyDefaults();
     const taxonomy = CM.taxonomyFields.create({
       catalog: catalog,
-      values: { grade: seeds.grade, subject: seeds.subject, chapter: data.chapter || '', topic: data.topic || '' },
+      values: {
+        grade: seeds.grade,
+        branch: seeds.branch || '',
+        field: seeds.field || '',
+        subject: seeds.subject,
+        chapter: data.chapter || '',
+        topic: data.topic || ''
+      },
       client: client(),
       requireGradeSubject: true
     });
@@ -375,6 +382,8 @@
           type: type,
           text: text.value.trim(),
           grade: t.grade,
+          branch: t.branch,
+          field: t.field,
           subject: t.subject,
           chapter: t.chapter,
           topic: t.topic,
@@ -710,7 +719,7 @@
       params.set('page', String(view.page));
       params.set('pageSize', String(PAGE_SIZE));
       params.set('sort', view.sort);
-      ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+      ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
         const value = String(values[key] || '').trim();
         if (value) params.set(key, value);
       });
@@ -928,7 +937,7 @@
         params.set('page', String(view.page));
         params.set('pageSize', String(PAGE_SIZE));
         params.set('sort', view.sort);
-        ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+        ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
           const value = String(values[key] || '').trim();
           if (value) params.set(key, value);
         });
@@ -1103,7 +1112,7 @@
         params.set('page', String(view.page));
         params.set('pageSize', String(PAGE_SIZE));
         params.set('sort', view.sort);
-        ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+        ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
           const value = String(values[key] || '').trim();
           if (value) params.set(key, value);
         });
