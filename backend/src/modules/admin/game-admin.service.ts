@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { Game, GamePackage, GameVersion } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { pageResult, parsePagination } from '../../common/pagination';
@@ -260,47 +260,9 @@ export class GameAdminService {
   // ------------------------------------------------------------- moderation
 
   async moderate(userId: string, id: string, action: string, reason: unknown, meta: Meta = {}) {
-    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
-    if (!ACTIONS.includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
-    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
-
-    const outcome = await this.dataSource.transaction(async (tx) => {
-      const locked = await tx.query('SELECT * FROM games WHERE id = $1 FOR UPDATE', [id]);
-      const row = Array.isArray(locked) ? locked[0] : null;
-      if (!row) throw errors.notFound('بازی پیدا نشد.');
-      const previous = row.moderation_status || '';
-
-      if (row.status !== 'published' || row.visibility !== 'shared') {
-        throw errors.conflict('این بازی در بانک اشتراکی منتشر نشده است و بازبینی مدیریتی روی آن معنا ندارد.');
-      }
-
-      let next = '';
-      if (action === 'reject') next = 'rejected';
-      else if (action === 'suspend') next = 'suspended';
-      else if (action === 'revoke') next = 'revoked';
-      else if (action === 'approve' || action === 'reenable') {
-        if (action === 'approve' && previous === 'approved') {
-          throw errors.conflict('این بازی از قبل تأیید شده است.');
-        }
-        if (action === 'reenable' && !['suspended', 'revoked'].includes(previous)) {
-          throw errors.conflict('این بازی تعلیق یا لغو نشده است تا دوباره فعال شود.');
-        }
-        if (action === 'approve' && previous === 'suspended') {
-          throw errors.conflict('بازی تعلیق‌شده با «فعال‌سازی مجدد» بازگردانده می‌شود.');
-        }
-        this.assertPublishable(row);
-        next = 'approved';
-      }
-
-      await tx.query(
-        `UPDATE games
-            SET moderation_status = $2, moderation_reason = $3,
-                moderated_by = $4, moderated_at = now(), updated_at = now()
-          WHERE id = $1`,
-        [id, next, note, userId]
-      );
-      return { previous, next, workspaceId: row.workspace_id as string };
-    });
+    const outcome = await this.dataSource.transaction((tx) =>
+      this.moderateInTransaction(tx, userId, id, action, reason)
+    );
 
     await this.audit.record({
       workspaceId: outcome.workspaceId,
@@ -308,10 +270,62 @@ export class GameAdminService {
       action: `admin.game.${action}`,
       entity: 'game',
       entityId: id,
-      metadata: { reason: note, previousModeration: outcome.previous, moderationStatus: outcome.next },
+      metadata: { reason: outcome.note, previousModeration: outcome.previous, moderationStatus: outcome.next },
       ip: meta.ip || ''
     });
     return this.detail(userId, id);
+  }
+
+  /**
+   * The database half of a moderation decision, so the reports centre can
+   * moderate a game and settle the report in one transaction.
+   */
+  async moderateInTransaction(
+    tx: EntityManager,
+    userId: string,
+    id: string,
+    action: string,
+    reason: unknown
+  ): Promise<{ note: string; previous: string; next: string; workspaceId: string }> {
+    await this.admin.requirePermission(userId, PERMISSIONS.CONTENT_MANAGE);
+    if (!ACTIONS.includes(action)) throw errors.validation('عملیات بازبینی معتبر نیست.');
+    const note = DESTRUCTIVE.includes(action) ? requiredReason(reason) : text(reason).slice(0, 500);
+
+    const locked = await tx.query('SELECT * FROM games WHERE id = $1 FOR UPDATE', [id]);
+    const row = Array.isArray(locked) ? locked[0] : null;
+    if (!row) throw errors.notFound('بازی پیدا نشد.');
+    const previous = row.moderation_status || '';
+
+    if (row.status !== 'published' || row.visibility !== 'shared') {
+      throw errors.conflict('این بازی در بانک اشتراکی منتشر نشده است و بازبینی مدیریتی روی آن معنا ندارد.');
+    }
+
+    let next = '';
+    if (action === 'reject') next = 'rejected';
+    else if (action === 'suspend') next = 'suspended';
+    else if (action === 'revoke') next = 'revoked';
+    else if (action === 'approve' || action === 'reenable') {
+      if (action === 'approve' && previous === 'approved') {
+        throw errors.conflict('این بازی از قبل تأیید شده است.');
+      }
+      if (action === 'reenable' && !['suspended', 'revoked'].includes(previous)) {
+        throw errors.conflict('این بازی تعلیق یا لغو نشده است تا دوباره فعال شود.');
+      }
+      if (action === 'approve' && previous === 'suspended') {
+        throw errors.conflict('بازی تعلیق‌شده با «فعال‌سازی مجدد» بازگردانده می‌شود.');
+      }
+      this.assertPublishable(row);
+      next = 'approved';
+    }
+
+    await tx.query(
+      `UPDATE games
+          SET moderation_status = $2, moderation_reason = $3,
+              moderated_by = $4, moderated_at = now(), updated_at = now()
+        WHERE id = $1`,
+      [id, next, note, userId]
+    );
+    return { note, previous, next, workspaceId: row.workspace_id as string };
   }
 
   // ---------------------------------------------------------------- helpers

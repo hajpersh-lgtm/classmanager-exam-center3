@@ -26,6 +26,7 @@ import { TeacherRecovery1700000002400 } from './1700000002400-TeacherRecovery';
 import { AuthEvents1700000002500 } from './1700000002500-AuthEvents';
 import { StudentManagement1700000002600 } from './1700000002600-StudentManagement';
 import { ContentModeration1700000002700 } from './1700000002700-ContentModeration';
+import { CentralReports1700000002800 } from './1700000002800-CentralReports';
 
 /**
  * The one migration registry.
@@ -63,5 +64,6 @@ export const MIGRATIONS = [
   TeacherRecovery1700000002400,
   AuthEvents1700000002500,
   StudentManagement1700000002600,
-  ContentModeration1700000002700
+  ContentModeration1700000002700,
+  CentralReports1700000002800
 ];

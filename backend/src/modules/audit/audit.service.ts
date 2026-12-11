@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { AuditEvent } from '../../database/entities';
 
 export interface AuditInput {
@@ -18,8 +18,14 @@ export interface AuditInput {
 export class AuditService {
   constructor(@InjectRepository(AuditEvent) private readonly events: Repository<AuditEvent>) {}
 
-  async record(input: AuditInput): Promise<void> {
-    await this.events.insert({
+  /**
+   * Writes one audit row. An optional manager lets a caller record the event in
+   * the same transaction as the change it describes, so a failed operation can
+   * never leave an audit row for a decision that did not commit.
+   */
+  async record(input: AuditInput, manager?: EntityManager): Promise<void> {
+    const target = manager ? manager.getRepository(AuditEvent) : this.events;
+    await target.insert({
       workspaceId: input.workspaceId ?? null,
       actorUserId: input.actorUserId ?? null,
       actorStudentId: input.actorStudentId ?? null,

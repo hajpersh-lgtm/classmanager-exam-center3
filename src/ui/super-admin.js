@@ -20,6 +20,7 @@
 
   const TABS = [
     { id: 'overview', label: 'نمای کلی' },
+    { id: 'reports', label: 'گزارش‌ها و تخلفات' },
     { id: 'teachers', label: 'معلمان' },
     { id: 'sharedExams', label: 'آزمون‌های اشتراکی' },
     { id: 'games', label: 'بازی‌ها' },
@@ -91,6 +92,7 @@
     const body = h('div');
     page.appendChild(body);
     try {
+      if (state().adminTab === 'reports') return await CM.superAdminReports.render(body, adminEnv());
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'sharedExams') return await renderSharedExams(body);
       if (state().adminTab === 'games') return await renderGames(body);
