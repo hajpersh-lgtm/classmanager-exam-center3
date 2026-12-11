@@ -1,0 +1,25 @@
+name: xdars
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xdars:3.0.0
+    container_name: xdars
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      BACKUP_DIR: /var/lib/xdars-backups
+    ports:
+      - "3000:3000"
+    volumes:
+      - backup_archives:/var/lib/xdars-backups
+
+# Deliberately separate from PostgreSQL: DATABASE_URL points to the managed
+# database. Recreating this app container must never remove backup archives.
+volumes:
+  backup_archives:
+    name: xdars-backup-archives
