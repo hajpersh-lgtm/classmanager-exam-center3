@@ -163,7 +163,7 @@ function shortText(value: unknown, limit: number): string {
 
 function reasonOf(metadata: Record<string, unknown> | null | undefined): string {
   const reason = metadata && typeof metadata.reason === 'string' ? metadata.reason : '';
-  return reason.trim().slice(0, 500);
+  return redactText(reason.trim().slice(0, 500));
 }
 
 function mapRow(row: any, includeMetadata: boolean) {
