@@ -53,6 +53,8 @@
     const q = opts.question || null;
     const state = {
       type: q ? q.type : 'mcq',
+      // Formula sources survive editing; the form shows them one per line.
+      formulas: q && Array.isArray(q.formulas) ? q.formulas.slice() : [],
       options: q && q.options && q.options.length ? q.options.slice() : ['', '', '', ''],
       correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
       correctIndexes: q && Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [],
@@ -91,6 +93,11 @@
     const tags = D.input({ value: q && q.tags ? q.tags.join('، ') : '', placeholder: 'با ویرگول جدا کنید' });
     const explanation = D.textarea({ value: q ? q.explanation || '' : '', rows: 2, placeholder: 'توضیح پاسخ برای معلم (اختیاری)' });
     const mediaUrl = D.input({ value: q ? q.mediaUrl || '' : '', placeholder: 'نشانی تصویر با https:// (اختیاری)', dir: 'ltr' });
+    const formulas = D.textarea({ value: state.formulas.join('\n'), rows: 2, placeholder: 'هر فرمول LaTeX در یک خط (اختیاری)' });
+    formulas.setAttribute('dir', 'ltr');
+    formulas.addEventListener('input', () => {
+      state.formulas = formulas.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    });
     const typeArea = h('div');
     const errorHost = h('div');
 
@@ -298,6 +305,7 @@
               tags: tags.value,
               explanation: explanation.value,
               mediaUrl: mediaUrl.value,
+              formulas: state.formulas,
               options: state.options,
               correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
               correctIndexes: state.correctIndexes,
@@ -342,6 +350,7 @@
         D.field('برچسب‌ها', tags)
       ),
       D.field('نشانی تصویر سؤال', mediaUrl, 'تصویر از نشانی امن https بارگذاری می‌شود؛ فایل محلی در نسخه مستقل ذخیره نمی‌شود.'),
+      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی حفظ می‌شود و در بانک، آزمون و پنل دانش‌آموز نمایش داده می‌شود.'),
       D.field('توضیح پاسخ', explanation)
     ]);
   }
@@ -360,6 +369,7 @@
     (exam.questions || []).forEach((q, index) => {
       const block = h('div', { class: 'question-preview' });
       block.appendChild(h('h4', { text: U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)' }));
+      block.appendChild(D.formulas(q));
       if (q.mediaUrl) {
         block.appendChild(h('img', {
           src: q.mediaUrl,
@@ -631,6 +641,7 @@
             h('span', { class: 'q-num', text: U.faNum(index + 1) }),
             h('div', { class: 'q-main' },
               h('b', { text: q.text }),
+              D.formulas(q),
               h('small', { text: typeLabel(q.type) + ' · ' + (q.difficulty || '—') + (q.sourceQuestionId ? ' · از بانک (نسخه ' + U.faNum(q.sourceVersion || 1) + ')' : ' · سؤال اختصاصی آزمون') }),
               h('span', { class: 'answer-key', text: answerKeyText(q) })
             ),
@@ -1220,6 +1231,7 @@
             check,
             h('div', null,
               h('span', { class: 'row-title', text: q.text }),
+              D.formulas(q),
               h('span', { class: 'sub', text: answerKeyText(q) }),
               h('span', { class: 'sub', text: 'نسخه ' + U.faNum(q.version || 1) + ' · ' + U.formatDateTime(q.updatedAt) })
             ),

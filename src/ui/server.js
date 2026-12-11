@@ -843,6 +843,7 @@
           }))
       ));
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
+      body.appendChild(D.formulas(question));
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 

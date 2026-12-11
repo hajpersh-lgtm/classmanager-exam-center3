@@ -30,7 +30,11 @@
     maxTitle: 160,
     maxName: 80,
     maxRecords: 50000,
-    maxImportBytes: 25 * 1024 * 1024
+    maxImportBytes: 25 * 1024 * 1024,
+    // A question carries a bounded set of LaTeX formula sources (the CMQ
+    // contract); each one is stored as written and typeset by the renderer.
+    maxFormulas: 20,
+    maxFormulaLength: 500
   };
 
   const QUESTION_TYPES = {
@@ -166,6 +170,20 @@
     );
   }
 
+  /**
+   * Formula sources (LaTeX) travel with the question exactly as the package
+   * states them. They are bounded here and never interpreted: the renderer
+   * receives the same string the teacher can edit and export. A CMQ entry may
+   * be a plain string or an object with a `latex` field.
+   */
+  function normalizeFormulas(input) {
+    const list = Array.isArray(input) ? input : [];
+    return list
+      .map((entry) => U.safeText(typeof entry === 'string' ? entry : (entry && entry.latex) || '', LIMITS.maxFormulaLength))
+      .filter((entry) => entry.length > 0)
+      .slice(0, LIMITS.maxFormulas);
+  }
+
   /** Unique, in-range option indexes for a multiple-select answer key. */
   function normalizeCorrectIndexes(input, optionCount) {
     const list = Array.isArray(input) ? input : (input == null || input === '' ? [] : [input]);
@@ -228,6 +246,7 @@
         : String(data.tags || '').split(/[,،]/).map((t) => U.safeText(t, 40)).filter(Boolean),
       explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
       mediaUrl: U.safeText(data.mediaUrl || '', 500),
+      formulas: normalizeFormulas(data.formulas),
       options: [],
       correct: null,
       correctIndexes: [],
@@ -356,6 +375,9 @@
       tags: base.tags,
       explanation: base.explanation,
       mediaUrl: base.mediaUrl,
+      // A published snapshot keeps the formula sources it was published with;
+      // a later bank edit never reaches a frozen exam.
+      formulas: base.formulas,
       options: base.options,
       correct: base.correct,
       correctIndexes: base.correctIndexes,
@@ -549,6 +571,7 @@
     emptyState,
     newId,
     normalizePoints,
+    normalizeFormulas,
     normalizeQuestionDraft,
     validateQuestionDraft,
     normalizeExamQuestion,

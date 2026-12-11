@@ -358,6 +358,7 @@
           ? h('ol', { class: 'preview-list' }, detail.preview.questions.map((question) =>
               h('li', null,
                 h('span', { text: question.text || '—' }),
+                D.formulas(question),
                 h('span', { class: 'sub', text: (question.type || '') + ' · ' + U.faNum(question.points) + ' نمره' })
               )
             ))

@@ -73,7 +73,10 @@ export class DedupService {
       tolerance: p.tolerance === undefined ? 0 : p.tolerance,
       acceptedAnswers: p.acceptedAnswers || [],
       explanation: p.explanation || '',
-      mediaUrl: p.mediaUrl || ''
+      mediaUrl: p.mediaUrl || '',
+      // Two questions whose only difference is the formula source are not the
+      // same question, so the formula list is part of the content identity.
+      formulas: p.formulas || []
     });
   }
 

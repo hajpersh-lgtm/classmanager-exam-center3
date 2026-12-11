@@ -1012,6 +1012,9 @@ export class QuestionsController {
       acceptedAnswers: payload.acceptedAnswers || [],
       explanation: payload.explanation || '',
       mediaUrl: payload.mediaUrl || '',
+      // Formula sources are part of the academic content a shared bank reader
+      // needs; they are typeset by the bundled offline renderer.
+      formulas: Array.isArray(payload.formulas) ? payload.formulas : [],
       ...(includeAssets ? { assets: payload.assets || [] } : {}),
       sharedAt: row.sharedAt,
       reportCount: row.reportCount || 0,

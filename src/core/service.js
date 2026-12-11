@@ -881,6 +881,9 @@
     // the question image too.
     if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
     if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
+    // The student must read the same formulas the teacher published; the
+    // sources are not an answer key, so they travel in the student projection.
+    if (Array.isArray(q.formulas) && q.formulas.length) out.formulas = q.formulas.slice();
     return out;
   }
 

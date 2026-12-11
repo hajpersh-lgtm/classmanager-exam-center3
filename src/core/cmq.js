@@ -644,10 +644,9 @@
       warnings.push(issue('ASSET_LIMIT', 'تعداد تصاویر سؤال بیش از حد مجاز است؛ بقیه نادیده گرفته شد.', 'warn'));
     }
 
-    const formulas = (Array.isArray(q.formulas) ? q.formulas : [])
-      .map((f) => U.safeText(typeof f === 'string' ? f : (f && f.latex) || '', 500))
-      .filter(Boolean)
-      .slice(0, 20);
+    // Bounded, normalized by the shared schema so the offline review, the
+    // server payload and the bank all carry exactly the same sources.
+    const formulas = CM.schema.normalizeFormulas(q.formulas);
 
     const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
     if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است.', 'warn'));
@@ -1121,7 +1120,7 @@
       difficulty: CM.schema.DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : '',
       explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
       page: null,
-      formulas: [],
+      formulas: CM.schema.normalizeFormulas(data.formulas),
       assets: [],
       provenance: 'teacher_confirmed',
       confidence: { overall: null, text: null, options: null, answer: null, score: null, image: null },
@@ -1186,6 +1185,9 @@
       const list = Array.isArray(p.acceptedAnswers) ? p.acceptedAnswers : String(p.acceptedAnswers).split(/\r?\n|\|/);
       next.acceptedAnswers = list.map((a) => U.safeText(a, 300)).filter(Boolean);
     }
+    // Formula sources stay editable during review; they are bounded by the
+    // shared schema and never parsed here.
+    if (p.formulas != null) next.formulas = CM.schema.normalizeFormulas(p.formulas);
     if (Object.prototype.hasOwnProperty.call(p, 'points')) {
       const scored = CM.scoring.readScore(p.points);
       next.points = scored.state === 'ok' ? scored.value : null;

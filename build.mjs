@@ -22,7 +22,10 @@ let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 html = html.replace(/<link rel="stylesheet" href="([^"]+)">/g, (match, href) => {
   const cssPath = path.join(root, href);
   // Locally bundled fonts become data URIs so the standalone file needs no server.
-  const css = fs.readFileSync(cssPath, 'utf8').replace(/url\("([^"]+\.woff2)"\)/g, (ref, rel) => {
+  // Locally bundled fonts become data URIs so the standalone file needs no
+  // server. Quoted and unquoted url() forms both occur: app.css quotes its
+  // fonts, the vendored KaTeX stylesheet does not.
+  const css = fs.readFileSync(cssPath, 'utf8').replace(/url\((["']?)([^"')]+\.woff2)\1\)/g, (ref, quote, rel) => {
     const font = fs.readFileSync(path.join(path.dirname(cssPath), rel));
     return 'url("data:font/woff2;base64,' + font.toString('base64') + '")';
   });

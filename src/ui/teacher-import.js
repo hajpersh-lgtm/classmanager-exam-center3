@@ -319,7 +319,7 @@
     }
     if ((q.formulas || []).length) {
       const box = h('div', { class: 'cmq-source-block' }, h('b', { text: 'فرمول‌ها (LaTeX)' }));
-      q.formulas.forEach((formula) => box.appendChild(h('code', { class: 'cmq-formula', dir: 'ltr', text: formula })));
+      CM.math.appendFormulas(box, q.formulas);
       panel.appendChild(box);
     }
     const warnings = (q.warnings || []).concat((q.extractorWarnings || []).map((message) => ({ message: message, severity: 'warn' })));
@@ -487,6 +487,22 @@
     typeSelect.addEventListener('change', syncTypeBlocks);
     syncTypeBlocks();
 
+    // The package's formula sources stay editable and are typeset right here by
+    // the bundled offline renderer; an unsupported formula keeps its source.
+    const formulas = D.textarea({
+      rows: Math.min(4, Math.max(2, (q.formulas || []).length)),
+      value: (q.formulas || []).join('\n'),
+      placeholder: 'هر فرمول LaTeX در یک خط (اختیاری)'
+    });
+    formulas.setAttribute('dir', 'ltr');
+    const formulaPreview = h('div', { class: 'cmq-formula-preview' });
+    const paintFormulas = () => {
+      formulaPreview.textContent = '';
+      CM.math.appendFormulas(formulaPreview, formulas.value.split(/\r?\n/).filter((line) => line.trim()));
+    };
+    formulas.addEventListener('input', paintFormulas);
+    paintFormulas();
+
     const fields = h('div', { class: 'cmq-fields' },
       D.field('متن سؤال', text),
       h('div', { class: 'cmq-field-row' },
@@ -501,7 +517,9 @@
       matchingBlock,
       numericBlock,
       h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
-      D.field('توضیح / معیار تصحیح', explanation)
+      D.field('توضیح / معیار تصحیح', explanation),
+      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
+      formulaPreview
     );
     if (q.type === 'unsupported') {
       fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
@@ -523,7 +541,8 @@
           subject: subject.value,
           topic: topic.value,
           difficulty: difficulty.value,
-          explanation: explanation.value
+          explanation: explanation.value,
+          formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
         };
         if (type === 'mcq') {
           patch.options = optionLines(options.value);
