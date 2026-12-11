@@ -81,6 +81,26 @@ function importStudent(row: any, workspaceId: string) {
   };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A backup is untrusted input, so an answer row may only carry the shape the
+ * answer sheet stores: two server ids and a JSON value. The row's own id is
+ * deliberately dropped — the database mints it, so a crafted file can never
+ * collide with (or overwrite) another workspace's answer row.
+ */
+function importAnswer(row: any) {
+  const attemptId = typeof row?.attemptId === 'string' ? row.attemptId : '';
+  const questionId = typeof row?.questionId === 'string' ? row.questionId : '';
+  if (!UUID_PATTERN.test(attemptId) || !UUID_PATTERN.test(questionId)) return null;
+  const answer = row?.answer === undefined ? null : row.answer;
+  // `answer` is jsonb: a scalar, a list (multi/matching) or null (flag only).
+  if (answer !== null && typeof answer !== 'object' && typeof answer !== 'string' && typeof answer !== 'number' && typeof answer !== 'boolean') {
+    return null;
+  }
+  return { attemptId, questionId, answer, flagged: row?.flagged === true };
+}
+
 function importEnrollment(row: any, workspaceId: string) {
   const status = String(row?.status ?? 'active');
   if (!ENROLLMENT_STATUSES.includes(status)) {
@@ -196,7 +216,7 @@ export class DataController {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
     }
 
-    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, grading: 0, results: 0, rejected: 0 };
+    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, answers: 0, grading: 0, results: 0, rejected: 0 };
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
@@ -353,6 +373,77 @@ export class DataController {
           .orIgnore()
           .execute();
         summary.results += result.identifiers.length;
+      }
+
+      // Student answers are the grading evidence: an attempt without them looks
+      // restored but its sheet is empty, and a resumed or re-graded paper loses
+      // everything the student wrote. The export has always carried them; the
+      // import used to drop them. A backup made before this fix simply has no
+      // `answers` key, which is a no-op here and never deletes anything.
+      const candidates: { attemptId: string; questionId: string; answer: unknown; flagged: boolean }[] = [];
+      const seen = new Set<string>();
+      for (const row of rows(payload.answers)) {
+        const answer = importAnswer(row);
+        if (!answer) {
+          summary.rejected += 1;
+          continue;
+        }
+        const key = `${answer.attemptId}:${answer.questionId}`;
+        // One answer per (attempt, question) is the sheet's own invariant; a
+        // duplicate inside the file is skipped instead of aborting the import.
+        if (seen.has(key)) {
+          summary.rejected += 1;
+          continue;
+        }
+        seen.add(key);
+        candidates.push(answer);
+      }
+      if (candidates.length) {
+        // Ownership is read back from the database after the inserts above, so
+        // an id that already belongs to another workspace (and was therefore
+        // not inserted here) can never receive an answer.
+        const ownedAttempts = await tx.find(ExamAttempt, {
+          where: { workspaceId, id: In(Array.from(new Set(candidates.map((row) => row.attemptId)))) },
+          select: ['id', 'snapshot']
+        });
+        const snapshotQuestions = new Map<string, Set<string>>(
+          ownedAttempts.map((attempt) => {
+            const snapshot: any = attempt.snapshot || {};
+            return [attempt.id, new Set((snapshot.questions || []).map((question: any) => String(question?.id ?? '')))];
+          })
+        );
+        const ownedQuestions = new Set(
+          (
+            await tx.find(Question, {
+              where: { workspaceId, id: In(Array.from(new Set(candidates.map((row) => row.questionId)))) },
+              select: ['id']
+            })
+          ).map((question) => question.id)
+        );
+        const allowed = candidates.filter((row) => {
+          const snapshot = snapshotQuestions.get(row.attemptId);
+          // A question may have left the bank after the exam was taken; the
+          // attempt's immutable snapshot still names it, and the answer belongs
+          // to that snapshot question either way.
+          return !!snapshot && (ownedQuestions.has(row.questionId) || snapshot.has(row.questionId));
+        });
+        summary.rejected += candidates.length - allowed.length;
+        // Bounded batches keep a large backup from becoming one huge statement;
+        // the unique (attempt, question) constraint makes re-import idempotent
+        // and leaves an answer already on the server untouched.
+        for (let index = 0; index < allowed.length; index += 500) {
+          const result = await tx
+            .createQueryBuilder()
+            .insert()
+            .into(ExamAnswer)
+            .values(allowed.slice(index, index + 500))
+            .orIgnore()
+            // Only rows the conflict clause let through come back, so the
+            // summary reports what this import actually restored.
+            .returning(['id'])
+            .execute();
+          summary.answers += Array.isArray(result.raw) ? result.raw.length : result.identifiers.length;
+        }
       }
     });
 

@@ -37,6 +37,16 @@ Version 1 files (no `enrollments`) still import; they simply restore no membersh
 - Import is idempotent (a second run adds no rows) and runs in a single transaction: a failure
   leaves nothing behind.
 - Import requires manager access to the target workspace; export requires membership.
+- `answers` — the student answer sheet — is restored with its attempt and question: a row is
+  accepted only for an attempt that belongs to this workspace (or arrived in the same file) and
+  a question that is in the workspace bank or in that attempt's snapshot. A row naming another
+  workspace's attempt is skipped and counted in `rejected`, so a crafted file cannot leak data
+  between workspaces.
+- One answer per (attempt, question) is enforced by the sheet's own unique constraint, so a
+  duplicate in the file is skipped and a re-import never duplicates a row.
+- An answer already on the server is never overwritten: a merge restore keeps the local sheet.
+- A backup made before the answer sheet was restored (no `answers` key) still imports; it simply
+  restores no answers and never deletes an existing one.
 - The supported restore target is a fresh installation or the same workspace. Importing into a
   different existing workspace reuses rows by id, so class/exam references keep pointing at
   the rows that already exist.
