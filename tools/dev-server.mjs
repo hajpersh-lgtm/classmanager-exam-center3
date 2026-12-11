@@ -114,7 +114,8 @@ const server = http.createServer((req, res) => {
   try {
     // Public client routes that are served the same page as / and rendered by
     // the SPA without a session: a creator page (/c/<slug>) and the teacher
-    // password-recovery page (/reset?token=…). Production nginx and the
+    // password-recovery page (/reset#token=…; the fragment never reaches the
+    // server, so only the path is matched). Production nginx and the
     // single-process static layer already fall back to index.html for any
     // client route, so the preview matches what is deployed.
     if (/^\/(?:c\/[^/]+|reset)\/?$/.test(String(req.url || '').split('?')[0])) {

@@ -1,32 +1,21 @@
 /*
- * The public teacher password-recovery page (`/reset?token=…`).
+ * The public teacher password-recovery page (`/reset#token=…`).
  *
  * A teacher who lost their password receives a one-time recovery code from the
  * platform administrator and spends it here to choose a new password. The page
  * is anonymous — it starts no session and calls only the public reset route,
- * which validates the token hash server-side. Nothing about the token is kept
- * in page state once the request is sent.
+ * which validates the token hash server-side.
+ *
+ * The token arrives in the URL fragment and was already read and stripped from
+ * the address bar by recovery-token.js before this page rendered. It is sent
+ * only in the POST body of the reset request, and every reference to it is
+ * dropped once the reset succeeds.
  */
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
   const D = CM.dom;
   const h = D.h;
-
-  /**
-   * The recovery token of a `/reset` route, `''` when the route has none, or
-   * `null` when this is a different route (so app.js can boot normally).
-   */
-  function tokenFromLocation(win) {
-    const w = win || root;
-    const path = String((w.location && w.location.pathname) || '/').replace(/\/+$/, '') || '/';
-    if (path !== '/reset') return null;
-    try {
-      return new URLSearchParams((w.location && w.location.search) || '').get('token') || '';
-    } catch (error) {
-      return '';
-    }
-  }
 
   function shell(content) {
     return CM.authScreen.shell({
@@ -68,13 +57,22 @@
     }
 
     const errorHost = A.errorSlot();
-    const code = D.input({ value: token, dir: 'ltr', spellcheck: 'false', autocomplete: 'off', class: 'input recovery-code', placeholder: 'کد بازیابی' });
+    const code = D.input({ dir: 'ltr', spellcheck: 'false', autocomplete: 'off', class: 'input recovery-code', placeholder: 'کد بازیابی' });
+    // The live value, not the `value` attribute: the token stays out of the
+    // serialized markup and lives only in this input and the capture closure.
+    code.value = token;
     const password = D.input({ type: 'password', dir: 'ltr', autocomplete: 'new-password', placeholder: 'حداقل ۸ نویسه' });
     const confirm = D.input({ type: 'password', dir: 'ltr', autocomplete: 'new-password', placeholder: 'تکرار گذرواژه جدید' });
     const submit = A.submitButton('ثبت گذرواژه تازه');
     let busy = false;
 
     function success() {
+      // The token is spent: wipe the input and the in-memory copy before the
+      // success screen replaces the form.
+      code.value = '';
+      password.value = '';
+      confirm.value = '';
+      if (CM.recoveryToken) CM.recoveryToken.clear();
       paint([
         A.head('گذرواژه تغییر کرد', 'اکنون با گذرواژهٔ تازه وارد شوید.', 'پنل معلم'),
         notice('ok', 'check', 'گذرواژهٔ حساب شما به‌روزرسانی شد و همهٔ نشست‌های قبلی بسته شدند.'),
@@ -124,5 +122,5 @@
     ]);
   }
 
-  CM.teacherRecovery = { tokenFromLocation: tokenFromLocation, render: render };
+  CM.teacherRecovery = { render: render };
 })(typeof window !== 'undefined' ? window : globalThis);

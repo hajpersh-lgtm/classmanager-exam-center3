@@ -438,7 +438,9 @@
    */
   function showRecoveryToken(row, result) {
     const code = String((result && result.token) || '');
-    const link = root.location.origin + '/reset?token=' + encodeURIComponent(code);
+    // The token goes in the URL fragment: a fragment is never sent to a server,
+    // never appears in a Referer header and never reaches an access log.
+    const link = root.location.origin + '/reset#token=' + encodeURIComponent(code);
     const codeField = D.input({ value: code, readonly: true, dir: 'ltr', spellcheck: 'false', class: 'input recovery-code' });
     const linkField = D.input({ value: link, readonly: true, dir: 'ltr', spellcheck: 'false', class: 'input recovery-code' });
     const m = D.modal({

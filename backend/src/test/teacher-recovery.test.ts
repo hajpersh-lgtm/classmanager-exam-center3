@@ -164,6 +164,26 @@ test('teacher password recovery — issue, reset, security and migration', async
     assert.equal(failed[0].metadata.includes('not-a-real-token-value'), false, 'the token never reaches the audit log');
   });
 
+  await t.test('a token is accepted only in the POST body, never in the URL', async () => {
+    const teacher = await createTeacher('Recovery Url Transport');
+    const issued = await issue(teacher.id);
+    const inQuery = `/auth/teacher/recovery/reset?token=${encodeURIComponent(issued.token)}`;
+
+    // The reset route is POST-only: a link with the token in the query string
+    // is not a way to spend it.
+    const viaGet = await helpers.api(ctx, 'GET', inQuery);
+    assert.equal(viaGet.status, 404, JSON.stringify(viaGet.body));
+
+    // A POST that carries the token only in the query string has no body
+    // token, so it is refused — and the token stays unspent.
+    const viaQuery = await helpers.api(ctx, 'POST', inQuery, {});
+    assert.equal(viaQuery.status, 400, JSON.stringify(viaQuery.body));
+
+    const done = await reset(issued.token, 'BodyOnlyPass123');
+    assert.equal(done.status, 201, JSON.stringify(done.body));
+    assert.equal((await login(teacher.email, 'BodyOnlyPass123')).status, 201);
+  });
+
   await t.test('issuing requires a session, the role and a scoped re-auth', async () => {
     const teacher = await createTeacher('Recovery Auth');
 

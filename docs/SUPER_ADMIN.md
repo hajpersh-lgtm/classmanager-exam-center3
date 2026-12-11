@@ -163,4 +163,8 @@ account exists. Issued, reset and rejected attempts are audited as
 `admin.teacher.recovery.issued`, `admin.teacher.recovery.reset` /
 `auth.teacher.password.reset` and `admin.teacher.recovery.failed`; neither the
 token nor the password ever reaches the audit log. The teacher spends the token
-on the public `/reset?token=…` page.
+on the public `/reset#token=…` page: the token travels in the URL fragment, which
+a browser never sends to a server and never puts in a `Referer` header, so it
+cannot reach an access log. The page reads the fragment and removes it with
+`history.replaceState` before rendering, then sends the token only in the POST
+body. Every page response already carries `Referrer-Policy: no-referrer`.
