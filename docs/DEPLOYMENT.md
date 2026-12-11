@@ -151,10 +151,16 @@ The container stops if either nginx or the API exits, rather than serving a half
 
 | Path | Meaning |
 | --- | --- |
-| `/api/v1/health` | Liveness: API process is responding |
+| `/api/v1/health` | Liveness: API process is responding, plus version and deployed commit |
+| `/api/v1/health/live` | Liveness only: no dependency is touched |
 | `/api/v1/health/ready` | Readiness: `200` only while PostgreSQL is reachable, `503` otherwise |
-| `/api/v1/health/db` | Detail: database status and applied migration count |
+| `/api/v1/health/db` | Compatibility alias of readiness (`200`/`503`, no diagnostics) |
 | `/health` | Unversioned liveness endpoint |
+
+None of these public paths returns a diagnostic. The per-component report, latency,
+uptime, recent operational errors and the incident history live behind Super Admin
+authorization at `/api/v1/admin/health` (cached, with an explicit rate-limited
+`POST /admin/health/refresh`).
 
 The image's built-in `HEALTHCHECK` calls `/api/v1/health/ready` through nginx, so it verifies
 the proxy, the API and the database together. Point platform health checks at the same path.

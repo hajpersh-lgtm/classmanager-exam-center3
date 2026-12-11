@@ -32,6 +32,7 @@ Permissions are defined in `backend/src/modules/admin/permissions.ts`:
 | `admin.content.manage` | Publish / reject / restore shared content |
 | `admin.reports.manage` | Review question reports and moderation queues |
 | `admin.settings.manage` | Manage global taxonomy and platform settings |
+| `admin.health.view` | Read the operational health centre and its incident history |
 
 `super_admin` currently holds all of them; teachers and students hold none.
 `GET /api/v1/auth/me` returns `role`, `permissions` and `mustChangePassword` for
@@ -168,3 +169,33 @@ a browser never sends to a server and never puts in a `Referer` header, so it
 cannot reach an access log. The page reads the fragment and removes it with
 `history.replaceState` before rendering, then sends the token only in the POST
 body. Every page response already carries `Referrer-Policy: no-referrer`.
+
+## 7. Health centre (Phase I-2)
+
+Operational monitoring is split from the security audit trail on purpose: an
+incident is resolved when a component recovers, while an audit event is
+append-only evidence.
+
+- **Public surface** — `/api/v1/health`, `/health/live`, `/health/ready` and the
+  compatibility alias `/health/db` answer liveness and readiness only. None of
+  them returns a component list, a latency table, a migration count, a host
+  name, a database message or a stack trace.
+- **Detailed diagnostics** — `GET /api/v1/admin/health` (`admin.health.view`)
+  returns the per-component status (`healthy` / `degraded` / `unavailable`),
+  latency, check timestamp, last success, uptime, the migration count and a
+  bounded list of recent 5xx errors (route shape, status and code only — never a
+  message, a payload or a query string).
+- **Caching and limits** — a full evaluation is cached for ten seconds and
+  concurrent reads share one probe, so health checking cannot become the load
+  that takes the service down. `POST /admin/health/refresh` forces a probe and is
+  rate limited per administrator.
+- **Incident history** — `GET /admin/health/incidents` filters by component and
+  open/resolved and paginates. `health_incidents` allows one open incident per
+  component (partial unique index), so repeated probes of the same failure
+  increment `occurrences` instead of writing a row each time; recovery sets
+  `resolved_at`, and a later failure opens a new episode. Failures observed while
+  the database itself is unreachable are buffered in memory and written as a
+  closed episode once it answers again.
+- **Thresholds** — a database slower than 400 ms or a temporary-file write slower
+  than 300 ms is `degraded`; an unreachable dependency is `unavailable`; pending
+  or unapplied migrations degrade the schema check.

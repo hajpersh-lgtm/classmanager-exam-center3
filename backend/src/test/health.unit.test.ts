@@ -6,9 +6,13 @@ import path from 'node:path';
 import { HealthController, readDeployedCommit } from '../modules/health/health.controller';
 
 /**
- * `/health/db` is the detail probe an uptime monitor reads next to
- * `/health/ready`. It used to answer 200 while PostgreSQL was unreachable,
- * which made a dead database look healthy, so both branches are covered here.
+ * The public health surface.
+ *
+ * Phase I-2 split it: `/health` and `/health/live` are liveness, `/health/ready`
+ * (and the `/health/db` compatibility alias) are readiness, and neither returns
+ * a diagnostic. The detailed report lives behind Super Admin authorization in
+ * the health centre, so nothing here may answer with a migration count, a
+ * latency table or a database message.
  */
 
 function fakeResponse() {
@@ -20,26 +24,42 @@ function fakeResponse() {
   return res;
 }
 
-test('health/db answers 503 while the database is unreachable', async () => {
-  const controller = new HealthController({
-    query: async () => {
-      throw new Error('connect ECONNREFUSED 127.0.0.1:5432');
-    }
+function controllerWith(ready: boolean) {
+  return new HealthController({
+    readiness: async () => ({ ready, checkedAt: new Date().toISOString() })
   } as any);
+}
+
+test('health/ready answers 503 while the database is unreachable', async () => {
   const res = fakeResponse();
-  const body = await controller.database(res);
+  const body = await controllerWith(false).ready(res);
   assert.equal(res.statusCode, 503, 'an unreachable database must not report 200');
-  assert.deepEqual(body, { status: 'error', database: 'unavailable' });
+  assert.deepEqual(body, { status: 'error' });
 });
 
-test('health/db answers 200 with the migration count while the database is reachable', async () => {
-  const controller = new HealthController({
-    query: async (sql: string) => (/migrations/.test(sql) ? [{ migrations: 14 }] : [{ '?column?': 1 }])
-  } as any);
+test('health/ready answers 200 while the database is reachable', async () => {
   const res = fakeResponse();
-  const body = await controller.database(res);
+  const body = await controllerWith(true).ready(res);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(body, { status: 'ok', database: 'connected', migrations: 14 });
+  assert.deepEqual(body, { status: 'ok' });
+});
+
+test('health/db keeps the readiness contract but returns no diagnostics', async () => {
+  const res = fakeResponse();
+  const body = await controllerWith(true).database(res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(body, { status: 'ok' }, 'the migration count is no longer public');
+  assert.equal('migrations' in body, false);
+
+  const failing = fakeResponse();
+  const failed = await controllerWith(false).database(failing);
+  assert.equal(failing.statusCode, 503);
+  assert.deepEqual(failed, { status: 'error' });
+});
+
+test('liveness answers without touching a dependency', () => {
+  const body = controllerWith(false).live();
+  assert.deepEqual(body, { status: 'ok' });
 });
 
 /**
@@ -62,8 +82,10 @@ test('the deployed commit is read from the application root, and only when it is
 });
 
 test('health reports the deployed commit field the deploy agent checks', () => {
-  const controller = new HealthController({ query: async () => [] } as any);
-  const body = controller.health();
+  const body = controllerWith(true).health();
   assert.ok('deployedCommit' in body, 'the deploy agent needs this field to prove a release is live');
   assert.equal(body.status, 'ok');
+  // The public liveness body carries no per-component detail.
+  assert.equal('checks' in body, false);
+  assert.equal('uptimeSeconds' in body, false);
 });

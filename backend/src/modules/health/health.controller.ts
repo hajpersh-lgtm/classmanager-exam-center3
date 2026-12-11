@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Controller, Get, Res } from '@nestjs/common';
 import { Response } from 'express';
-import { DataSource } from 'typeorm';
 import { config } from '../../config';
+import { HealthService } from './health.service';
 
 /**
  * The commit this process was started from, read once at boot.
@@ -27,9 +27,26 @@ export function readDeployedCommit(root: string): string | null {
 
 const DEPLOYED_COMMIT = readDeployedCommit(config.repoRoot);
 
+/**
+ * The public health surface.
+ *
+ * These routes are unauthenticated — a load balancer, the container
+ * HEALTHCHECK, nginx and the deploy agent all read them — so they answer with
+ * the bare minimum and nothing else:
+ *
+ *   GET /health       liveness + the version/commit a release is verified with
+ *   GET /health/live  liveness only: the process is answering
+ *   GET /health/ready readiness: 200 only while PostgreSQL is reachable
+ *   GET /health/db    compatibility alias of readiness for existing monitors
+ *
+ * The detailed per-component diagnostics, the incident history and the recent
+ * errors live behind Super Admin authorization in `HealthAdminController`;
+ * they are never served here. No route on this controller returns a database
+ * message, a host name, an environment value or a stack trace.
+ */
 @Controller('health')
 export class HealthController {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(private readonly service: HealthService) {}
 
   @Get()
   health() {
@@ -43,28 +60,30 @@ export class HealthController {
     };
   }
 
+  /** Liveness: no dependency is touched, so a slow database never restarts a healthy process. */
+  @Get('live')
+  live() {
+    return { status: 'ok' };
+  }
+
   /** Readiness probe: 200 only while PostgreSQL is reachable, 503 otherwise. */
   @Get('ready')
   async ready(@Res({ passthrough: true }) res: Response) {
-    try {
-      await this.dataSource.query('SELECT 1');
-      return { status: 'ok', database: 'connected' };
-    } catch {
-      res.status(503);
-      return { status: 'error', database: 'unavailable' };
-    }
+    return this.readinessAnswer(res);
   }
 
-  /** Detail probe: a database it cannot reach is a 503, never a 200. */
+  /** Compatibility alias kept for the monitors that already poll it. */
   @Get('db')
   async database(@Res({ passthrough: true }) res: Response) {
-    try {
-      await this.dataSource.query('SELECT 1');
-      const rows = await this.dataSource.query('SELECT count(*)::int AS migrations FROM migrations');
-      return { status: 'ok', database: 'connected', migrations: rows[0]?.migrations ?? 0 };
-    } catch {
+    return this.readinessAnswer(res);
+  }
+
+  private async readinessAnswer(res: Response) {
+    const readiness = await this.service.readiness();
+    if (!readiness.ready) {
       res.status(503);
-      return { status: 'error', database: 'unavailable' };
+      return { status: 'error' };
     }
+    return { status: 'ok' };
   }
 }

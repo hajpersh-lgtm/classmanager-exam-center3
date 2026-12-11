@@ -1,4 +1,5 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { recordOperationalError } from '../modules/health/error-buffer';
 
 /**
  * Every failure leaves the API in the same shape:
@@ -64,6 +65,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse();
+    const req = ctx.getRequest();
 
     if (exception instanceof ApiError) {
       return res.status(exception.status).json({
@@ -77,6 +79,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const message =
         typeof body === 'string' ? body : Array.isArray(body?.message) ? body.message.join('، ') : body?.message || 'خطا در پردازش درخواست.';
       const code = status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'REQUEST_FAILED';
+      // A server-side failure is kept for the health centre. Only the route
+      // shape, status and code are stored — never the message or the payload.
+      if (status >= 500) {
+        recordOperationalError({ method: req?.method, path: req?.originalUrl || req?.url, status, code });
+      }
       return res.status(status).json({ error: { code, message } });
     }
 
@@ -112,6 +119,12 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
 
     this.logger.error((exception as any)?.message || String(exception));
+    recordOperationalError({
+      method: req?.method,
+      path: req?.originalUrl || req?.url,
+      status: HttpStatus.INTERNAL_SERVER_ERROR,
+      code: 'INTERNAL'
+    });
     return res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       error: { code: 'INTERNAL', message: 'خطای داخلی سرور. لطفاً دوباره تلاش کنید.' }
     });
