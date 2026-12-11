@@ -66,17 +66,40 @@
     );
   }
 
-  /** The full screen: brand panel beside the form panel, one column on phones. */
+  /**
+   * The full screen: brand panel beside the form panel, one column on phones.
+   * `compact: true` drops the brand panel and sizes one narrow card to its own
+   * content — the shape a single short form (the password-recovery page) needs,
+   * instead of the wide two-column sign-in stage.
+   */
   function shell(options) {
     const o = options || {};
+    const compact = o.compact === true;
+    const brand = o.brand || {};
     return h(
       'div',
-      { class: 'auth-shell' },
+      { class: 'auth-shell' + (compact ? ' auth-shell-compact' : '') },
       h(
         'div',
         { class: 'auth-stage' },
-        brandPanel(o.brand),
-        h('section', { class: 'auth-form-panel' }, h('div', { class: 'auth-form-inner' }, o.content))
+        compact ? null : brandPanel(o.brand),
+        h(
+          'section',
+          { class: 'auth-form-panel' },
+          h(
+            'div',
+            { class: 'auth-form-inner' },
+            compact
+              ? h(
+                  'div',
+                  { class: 'auth-compact-brand' },
+                  D.logo('auth-compact-logo', 26),
+                  h('span', { class: 'auth-compact-name', text: brand.title || 'ایکس درس' })
+                )
+              : null,
+            o.content
+          )
+        )
       )
     );
   }
@@ -110,12 +133,16 @@
    * A labelled field with an optional leading icon. The returned element also
    * exposes the error slot's own helpers so a form can mark just the field that
    * failed without touching the markup.
+   *
+   * `dir` belongs on the box, not only on the control: the icon and the reveal
+   * button are placed with logical properties, so a `dir="ltr"` control inside
+   * an RTL box would put them on the side the input's padding does not reserve.
    */
   function field(labelText, control, options) {
     const o = options || {};
     const box = h(
       'div',
-      { class: 'auth-input' + (o.icon ? ' has-icon' : '') },
+      { class: 'auth-input' + (o.icon ? ' has-icon' : ''), dir: o.dir || null },
       o.icon ? h('span', { class: 'auth-input-icon', 'aria-hidden': 'true' }, D.icon(o.icon, 17)) : null,
       control
     );

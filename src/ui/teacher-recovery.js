@@ -17,9 +17,15 @@
   const D = CM.dom;
   const h = D.h;
 
+  /**
+   * One short form on its own page: the compact card keeps the panel as wide as
+   * the form instead of the two-column sign-in stage, which left the fields
+   * narrow inside a wide card.
+   */
   function shell(content) {
     return CM.authScreen.shell({
       brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+      compact: true,
       content: content
     });
   }
@@ -83,7 +89,7 @@
     const form = h(
       'form',
       {
-        class: 'auth-form',
+        class: 'auth-form recovery-form',
         onsubmit: async (event) => {
           event.preventDefault();
           if (busy) return;
@@ -107,9 +113,9 @@
           }
         }
       },
-      A.field('کد بازیابی', code, { icon: 'lock', hint: 'همان کدی که مدیر سامانه به شما داده است.' }),
-      A.field('گذرواژه جدید', A.passwordReveal(password), { icon: 'lock', hint: 'حداقل ۸ نویسه؛ با گذرواژهٔ قبلی متفاوت باشد.' }),
-      A.field('تکرار گذرواژه جدید', A.passwordReveal(confirm), { icon: 'lock' }),
+      A.field('کد بازیابی', code, { icon: 'lock', dir: 'ltr', hint: 'همان کدی که مدیر سامانه به شما داده است.' }),
+      A.field('گذرواژه جدید', A.passwordReveal(password), { icon: 'lock', dir: 'ltr', hint: 'حداقل ۸ نویسه؛ با گذرواژهٔ قبلی متفاوت باشد.' }),
+      A.field('تکرار گذرواژه جدید', A.passwordReveal(confirm), { icon: 'lock', dir: 'ltr' }),
       errorHost,
       submit
     );
