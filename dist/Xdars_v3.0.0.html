@@ -2107,6 +2107,35 @@ input.runner-answer { min-height: 48px; }
 .timeline li:last-child { border-bottom: 0; }
 .question-text { font-size: var(--text-sm); line-height: 2; margin: 0 0 10px; overflow-wrap: anywhere; }
 
+/* Super-admin audit explorer and session manager. */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.audit-detail-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  margin-bottom: 16px;
+}
+.audit-kv {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+}
+.audit-kv-label { font-size: 11px; color: var(--muted); }
+.audit-kv-value { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.audit-meta-title { font-size: var(--text-sm); margin: 0 0 8px; }
+.audit-meta {
+  display: flex; flex-direction: column; border: 1px solid var(--line);
+  border-radius: 12px; background: #fff; overflow: hidden;
+}
+.audit-meta-row {
+  display: grid; grid-template-columns: minmax(120px, 1fr) 2fr; gap: 10px;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12px;
+}
+.audit-meta-row:last-child { border-bottom: 0; }
+.audit-meta-key { color: var(--muted); overflow-wrap: anywhere; }
+.audit-meta-value { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .audit-meta-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
 </style>
 </head>
 <body>
@@ -29958,6 +29987,568 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== /src/ui/super-admin-audit.js ==== */
+/*
+ * Server mode — super admin: platform-wide audit explorer.
+ *
+ * Read-only view over `/admin/audit-events`. Every row is a permanent
+ * administrative fact: the API cannot update or delete one, and the database
+ * itself refuses it. This module only filters, formats and draws rows.
+ *
+ * Nothing here is a control over data: filters and paging are query strings,
+ * and the detail view renders the API's already-redacted metadata.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  const CATEGORY_LABELS = {
+    authentication: 'احراز هویت',
+    account: 'مدیریت حساب',
+    content: 'مدیریت محتوا',
+    settings: 'تنظیمات سامانه',
+    other: 'سایر'
+  };
+
+  const CATEGORY_TONES = {
+    authentication: 'violet',
+    account: 'green',
+    content: 'orange',
+    settings: 'gray',
+    other: 'gray'
+  };
+
+  /** Known action codes → readable Persian. An unknown code is shown raw. */
+  const ACTION_LABELS = {
+    'admin.bootstrap.created': 'ایجاد حساب مدیر کل',
+    'admin.reauth.granted': 'تأیید هویت مدیر کل',
+    'admin.reauth.failed': 'تأیید هویت ناموفق مدیر کل',
+    'admin.teacher.approved': 'تأیید حساب معلم',
+    'admin.teacher.rejected': 'رد حساب معلم',
+    'admin.teacher.suspended': 'تعلیق حساب معلم',
+    'admin.teacher.reactivated': 'فعال‌سازی مجدد معلم',
+    'admin.teacher.deleted': 'حذف حساب معلم',
+    'admin.teacher.profile_updated': 'ویرایش پروفایل معلم',
+    'admin.teacher.recovery.issued': 'صدور کد بازیابی معلم',
+    'admin.teacher.recovery.reset': 'بازنشانی گذرواژهٔ معلم',
+    'admin.teacher.recovery.failed': 'تلاش ناموفق بازیابی معلم',
+    'admin.student.suspended': 'تعلیق حساب دانش‌آموز',
+    'admin.student.reactivated': 'فعال‌سازی مجدد دانش‌آموز',
+    'admin.student.profile_updated': 'ویرایش پروفایل دانش‌آموز',
+    'admin.student.national_code_changed': 'اصلاح کد ملی دانش‌آموز',
+    'admin.student.photo_viewed': 'مشاهدهٔ عکس دانش‌آموز',
+    'admin.student.relationship.approved': 'تأیید عضویت دانش‌آموز',
+    'admin.student.relationship.rejected': 'رد عضویت دانش‌آموز',
+    'admin.student.relationship.revoked': 'لغو عضویت دانش‌آموز',
+    'admin.student.relationship.restored': 'بازگردانی عضویت دانش‌آموز',
+    'admin.student.relationship.moved': 'جابه‌جایی دانش‌آموز',
+    'admin.class.status_changed': 'تغییر وضعیت کلاس',
+    'admin.report.content_action': 'اقدام روی محتوای گزارش‌شده',
+    'admin.session.revoked': 'ابطال یک نشست توسط مدیر',
+    'admin.session.revoked_all': 'ابطال همهٔ نشست‌های یک حساب',
+    'admin.ai_quota.updated': 'به‌روزرسانی سهمیهٔ هوش مصنوعی',
+    'auth.password.changed': 'تغییر گذرواژهٔ مدیر',
+    'auth.student.password.changed': 'تغییر گذرواژهٔ دانش‌آموز',
+    'auth.teacher.login': 'ورود معلم',
+    'auth.student.login': 'ورود دانش‌آموز',
+    'auth.teacher.registered': 'ثبت‌نام معلم',
+    'auth.teacher.password.reset': 'بازنشانی گذرواژهٔ معلم',
+    'auth.sessions.revoked': 'ابطال نشست‌ها',
+    'auth.events.purged': 'پاکسازی رویدادهای احراز هویت',
+    'exam.published': 'انتشار آزمون',
+    'exam.created': 'ایجاد آزمون',
+    'exam.deleted': 'حذف آزمون',
+    'game.published': 'انتشار بازی',
+    'question.published_by_admin': 'انتشار سؤال توسط مدیر',
+    'question.unpublished_by_admin': 'لغو انتشار سؤال توسط مدیر',
+    'question.archived_by_admin': 'بایگانی سؤال توسط مدیر',
+    'question.owner_changed_by_admin': 'تغییر مالک سؤال',
+    'workspace.exported': 'خروجی گرفتن از فضای کاری',
+    'workspace.imported': 'بازیابی فضای کاری'
+  };
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function actionLabel(action) {
+    return ACTION_LABELS[action] || action || '—';
+  }
+
+  function snippet(text, length) {
+    const value = String(text || '').replace(/\s+/g, ' ').trim();
+    const limit = length || 90;
+    return value.length > limit ? value.slice(0, limit - 1) + '…' : value || '—';
+  }
+
+  function actorText(actor) {
+    if (!actor) return 'سامانه / ناشناس';
+    if (actor.kind === 'student') return actor.name || 'دانش‌آموز';
+    return [actor.name, actor.email].filter(Boolean).join(' — ') || 'مدیر';
+  }
+
+  function formatMeta(value) {
+    if (value == null) return '—';
+    if (typeof value === 'string') return value || '—';
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return String(value);
+    }
+  }
+
+  function kv(label, value) {
+    return h('div', { class: 'audit-kv' },
+      h('span', { class: 'audit-kv-label', text: label }),
+      typeof value === 'string' ? h('span', { class: 'audit-kv-value', text: value }) : value);
+  }
+
+  function metadataBlock(metadata) {
+    const keys = Object.keys(metadata || {});
+    if (!keys.length) return h('p', { class: 'small muted', text: 'فرادادهٔ اضافه‌ای برای این رویداد ثبت نشده است.' });
+    return h('div', { class: 'audit-meta' }, keys.map((key) =>
+      h('div', { class: 'audit-meta-row' },
+        h('span', { class: 'audit-meta-key', dir: 'ltr', text: key }),
+        h('span', { class: 'audit-meta-value', text: formatMeta(metadata[key]) })
+      )
+    ));
+  }
+
+  // ---------------------------------------------------------------- detail
+
+  async function openDetail(row) {
+    const m = D.modal({
+      title: 'جزئیات رویداد حسابرسی',
+      subtitle: 'این رکورد فقط‌خواندنی و تغییرناپذیر است.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
+    });
+    m.body.textContent = '';
+    m.body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری جزئیات…' }));
+    try {
+      const event = await client().get('/admin/audit-events/' + encodeURIComponent(row.id));
+      m.body.textContent = '';
+      D.append(m.body, [
+        h('div', { class: 'audit-detail-grid' },
+          kv('زمان', event.createdAt ? U.formatDateTime(event.createdAt) : '—'),
+          kv('دسته', D.badge(CATEGORY_LABELS[event.category] || event.category, CATEGORY_TONES[event.category])),
+          kv('اقدام', h('span', null,
+            h('strong', { text: actionLabel(event.action) }),
+            h('div', { class: 'small muted', dir: 'ltr', text: event.action || '—' }))),
+          kv('کاربر عامل', actorText(event.actor)),
+          kv('هدف', h('span', null,
+            h('strong', { text: event.entity || '—' }),
+            event.entityId ? h('div', { class: 'small muted', dir: 'ltr', text: event.entityId }) : null)),
+          kv('نشانی IP', h('span', { class: 'mono', dir: 'ltr', text: event.ip || '—' })),
+          kv('فضای کاری', h('span', { class: 'mono', dir: 'ltr', text: event.workspaceId || '—' })),
+          kv('دلیل ثبت‌شده', event.reason || '—')
+        ),
+        h('h3', { class: 'audit-meta-title', text: 'فرادادهٔ امن' }),
+        metadataBlock(event.metadata),
+        h('div', { class: 'notice notice-info' },
+          h('span', { text: 'رمزها، توکن‌ها و کدهای ملی در این نمایش پوشانده شده‌اند؛ رکورد اصلی در پایگاه داده تغییرناپذیر است.' }))
+      ]);
+    } catch (error) {
+      m.body.textContent = '';
+      m.body.appendChild(ctx().errorBox((error && error.message) || 'دریافت جزئیات رویداد ممکن نشد.'));
+    }
+  }
+
+  // ------------------------------------------------------------------ page
+
+  async function render(body) {
+    const search = D.input({ class: 'input search-input', placeholder: 'جست‌وجوی اقدام، هدف یا کاربر' });
+    const category = D.select(
+      [{ value: '', label: 'همهٔ دسته‌ها' }].concat(Object.keys(CATEGORY_LABELS).map((key) => ({
+        value: key,
+        label: CATEGORY_LABELS[key]
+      }))),
+      ''
+    );
+    const action = D.select([{ value: '', label: 'همهٔ اقدام‌ها' }], '');
+    const entity = D.select([{ value: '', label: 'همهٔ انواع هدف' }], '');
+    const from = D.input({ type: 'date', dir: 'ltr', title: 'از تاریخ' });
+    const to = D.input({ type: 'date', dir: 'ltr', title: 'تا تاریخ' });
+    const countBadge = D.badge('—', 'violet');
+    const host = h('div');
+    let page = 1;
+
+    async function loadFacets() {
+      try {
+        const facets = await client().get('/admin/audit-events/facets');
+        (facets.actions || []).forEach((item) => {
+          const option = root.document.createElement('option');
+          option.value = item.value;
+          option.textContent = actionLabel(item.value) + ' (' + U.faNum(item.count) + ')';
+          action.appendChild(option);
+        });
+        (facets.entities || []).forEach((item) => {
+          const option = root.document.createElement('option');
+          option.value = item.value;
+          option.textContent = item.value + ' (' + U.faNum(item.count) + ')';
+          entity.appendChild(option);
+        });
+      } catch (error) {
+        // Filters still work without the facet lists; only the dropdowns are
+        // shorter. The list itself reports its own failure.
+      }
+    }
+
+    async function draw() {
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری گزارش حسابرسی…' }));
+      const params = new URLSearchParams();
+      if (search.value.trim()) params.set('q', search.value.trim());
+      if (category.value) params.set('category', category.value);
+      if (action.value) params.set('action', action.value);
+      if (entity.value) params.set('entity', entity.value);
+      if (from.value) params.set('from', from.value);
+      if (to.value) params.set('to', to.value);
+      params.set('page', String(page));
+      params.set('pageSize', '25');
+      const result = await client().get('/admin/audit-events?' + params.toString());
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' رویداد';
+      host.textContent = '';
+      if (!rows.length) {
+        host.appendChild(D.emptyState('رویدادی با این فیلتر پیدا نشد.', 'بازهٔ زمانی یا دسته را تغییر دهید.'));
+        return;
+      }
+      host.appendChild(D.dataTable({
+        columns: [
+          { title: 'زمان', render: (row) => (row.createdAt ? U.formatDateTime(row.createdAt) : '—') },
+          { title: 'دسته', render: (row) => D.badge(CATEGORY_LABELS[row.category] || row.category, CATEGORY_TONES[row.category]) },
+          {
+            title: 'اقدام',
+            render: (row) => h('div', null,
+              h('div', { text: actionLabel(row.action) }),
+              h('span', { class: 'small muted', dir: 'ltr', text: row.action || '' }))
+          },
+          {
+            title: 'هدف',
+            render: (row) => (row.entity
+              ? h('div', null,
+                  h('div', { text: row.entity }),
+                  row.entityId ? h('span', { class: 'small muted', dir: 'ltr', text: snippet(row.entityId, 26) }) : null)
+              : '—')
+          },
+          { title: 'کاربر عامل', render: (row) => h('span', { class: 'small', text: snippet(actorText(row.actor), 40) }) },
+          { title: 'IP', render: (row) => h('span', { class: 'mono small', dir: 'ltr', text: row.ip || '—' }) },
+          {
+            title: 'جزئیات',
+            render: (row) => D.button('جزئیات', {
+              variant: 'ghost',
+              small: true,
+              icon: 'eye',
+              onclick: () => openDetail(row)
+            })
+          }
+        ],
+        rows
+      }));
+      if ((result.totalPages || 1) > 1) {
+        host.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch((error) => D.toast((error && error.message) || 'بارگذاری گزارش ممکن نشد.', 'error'));
+          }
+        }));
+      }
+    }
+
+    function reload() {
+      page = 1;
+      draw().catch((error) => D.toast((error && error.message) || 'بارگذاری گزارش ممکن نشد.', 'error'));
+    }
+
+    [category, action, entity, from, to].forEach((control) => control.addEventListener('change', reload));
+    search.addEventListener('change', reload);
+
+    ctx().setView(body, [
+      ctx().pageHead(
+        'گزارش حسابرسی',
+        'همهٔ رویدادهای مدیریتی سامانه؛ جست‌وجو و فیلتر، بدون امکان ویرایش یا حذف.',
+        [D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => reload() })]
+      ),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'رویدادهای سامانه' }), countBadge),
+        h('div', { class: 'filters' }, search, category, action, entity, from, to),
+        host)
+    ]);
+
+    await loadFacets();
+    await draw();
+  }
+
+  CM.superAdminAudit = { render: render };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/super-admin-sessions.js ==== */
+/*
+ * Server mode — super admin: active sessions.
+ *
+ * Lists the live rows of `refresh_sessions` and revokes them. A revocation is
+ * a server-side fact (the guard re-reads the row on every request), so the
+ * device is signed out immediately — nothing here merely hides a row.
+ *
+ * The API never returns an access or refresh hash, and neither does this view.
+ * Every destructive action asks for a written reason and a fresh password
+ * confirmation; the server re-checks both.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  const REAUTH_SCOPE = 'session.revoke';
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function snippet(text, length) {
+    const value = String(text || '').replace(/\s+/g, ' ').trim();
+    const limit = length || 90;
+    return value.length > limit ? value.slice(0, limit - 1) + '…' : value || '—';
+  }
+
+  function roleBadge(account) {
+    if (account.role === 'super_admin') return D.badge('مدیر کل', 'violet');
+    if (account.role === 'student') return D.badge('دانش‌آموز', 'gray');
+    return D.badge('معلم', 'green');
+  }
+
+  /**
+   * One confirmation dialog for both revocations: a required reason plus the
+   * current super-admin password, exchanged for a short-lived scoped token.
+   */
+  function confirmRevoke(options) {
+    return new Promise((resolve) => {
+      const reason = D.textarea({ placeholder: 'مثلاً: گزارش دسترسی مشکوک یا دستگاه گم‌شده' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      let settled = false;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        resolve(!!ok);
+      }
+      const confirm = D.button(options.confirmText || 'ابطال', {
+        variant: 'danger',
+        onclick: () =>
+          ctx().withBusy(confirm, async () => {
+            errorHost.textContent = '';
+            const note = reason.value.trim();
+            if (note.length < 3) {
+              errorHost.appendChild(ctx().errorBox('دلیل ابطال را بنویسید (حداقل ۳ نویسه).'));
+              return;
+            }
+            if (!password.value) {
+              errorHost.appendChild(ctx().errorBox('گذرواژهٔ فعلی مدیر کل را وارد کنید.'));
+              return;
+            }
+            try {
+              const grant = await client().post('/admin/reauth', { password: password.value, scope: REAUTH_SCOPE });
+              await client().post(options.path, { reason: note }, { headers: { 'x-admin-reauth': grant && grant.token } });
+              finish(true);
+              m.close();
+              D.toast(options.successMessage || 'نشست باطل شد.', 'success');
+            } catch (error) {
+              errorHost.appendChild(ctx().errorBox((error && error.message) || 'ابطال نشست انجام نشد.'));
+            }
+          })
+      });
+      const m = D.modal({
+        title: options.title || 'ابطال نشست',
+        subtitle: 'این عملیات حساس است و تأیید دوبارهٔ گذرواژه می‌خواهد.',
+        onClose: () => finish(false),
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+      });
+      D.append(m.body, [
+        h('div', { class: 'notice notice-warn' }, h('span', { text: options.message })),
+        D.field('دلیل ابطال (در گزارش حسابرسی ثبت می‌شود) *', reason),
+        D.field('گذرواژهٔ فعلی مدیر کل', password),
+        ctx().infoBox('تأیید فقط برای همین عملیات و چند دقیقه معتبر است. ابطال بلافاصله روی سرور اعمال می‌شود.'),
+        errorHost
+      ]);
+    });
+  }
+
+  // ------------------------------------------------------------------ page
+
+  async function render(body) {
+    const search = D.input({ class: 'input search-input', placeholder: 'جست‌وجوی نام یا ایمیل حساب' });
+    const kind = D.select(
+      [{ value: '', label: 'همهٔ حساب‌ها' }, { value: 'user', label: 'معلمان و مدیران' }, { value: 'student', label: 'دانش‌آموزان' }],
+      ''
+    );
+    const totalCard = h('div', { class: 'stat-grid' });
+    const countBadge = D.badge('—', 'violet');
+    const host = h('div');
+    let page = 1;
+
+    async function revokeOne(row) {
+      const done = await confirmRevoke({
+        title: 'ابطال یک نشست',
+        message: 'این نشست باطل می‌شود و دستگاه مربوطه در درخواست بعدی از حساب خارج خواهد شد.',
+        path: '/admin/sessions/' + encodeURIComponent(row.id) + '/revoke',
+        confirmText: 'ابطال این نشست',
+        successMessage: 'نشست انتخاب‌شده باطل شد.'
+      });
+      if (done) reload();
+    }
+
+    async function revokeAll(row) {
+      const done = await confirmRevoke({
+        title: 'ابطال همهٔ نشست‌های حساب',
+        message:
+          'همهٔ نشست‌های فعال «' +
+          (row.account.name || row.account.email || 'این حساب') +
+          '» باطل می‌شوند و کاربر باید دوباره وارد شود. اگر این حساب خودتان است، از پنل خارج می‌شوید.',
+        path: '/admin/accounts/' + row.account.kind + '/' + encodeURIComponent(row.account.id) + '/sessions/revoke-all',
+        confirmText: 'ابطال همهٔ نشست‌ها',
+        successMessage: 'همهٔ نشست‌های حساب باطل شد.'
+      });
+      if (done) reload();
+    }
+
+    async function draw() {
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری نشست‌های فعال…' }));
+      const params = new URLSearchParams();
+      if (search.value.trim()) params.set('q', search.value.trim());
+      if (kind.value) params.set('kind', kind.value);
+      params.set('page', String(page));
+      params.set('pageSize', '25');
+      const result = await client().get('/admin/sessions?' + params.toString());
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' نشست';
+      totalCard.textContent = '';
+      totalCard.appendChild(
+        D.statCard('نشست‌های فعال', U.faNum(result.total || 0), 'در همهٔ حساب‌های سامانه', 'lock', 'violet')
+      );
+      host.textContent = '';
+      if (!rows.length) {
+        host.appendChild(D.emptyState('نشست فعالی پیدا نشد.', 'با پاک کردن فیلترها همهٔ نشست‌ها را ببینید.'));
+        return;
+      }
+      host.appendChild(D.dataTable({
+        columns: [
+          {
+            title: 'حساب',
+            render: (row) => h('div', null,
+              h('div', { class: 'inline' }, h('strong', { text: row.account.name || '—' }), roleBadge(row.account)),
+              row.account.email ? h('span', { class: 'small muted', dir: 'ltr', text: row.account.email }) : null)
+          },
+          {
+            title: 'دستگاه',
+            render: (row) => h('div', null,
+              h('div', { text: row.device.label }),
+              h('span', { class: 'small muted', dir: 'ltr', text: snippet(row.userAgent, 42) }))
+          },
+          { title: 'نشانی IP', render: (row) => h('span', { class: 'mono small', dir: 'ltr', text: row.ip || '—' }) },
+          { title: 'شروع', render: (row) => (row.createdAt ? U.formatDateTime(row.createdAt) : '—') },
+          { title: 'آخرین فعالیت', render: (row) => (row.lastUsedAt ? U.formatDateTime(row.lastUsedAt) : '—') },
+          {
+            title: 'وضعیت',
+            render: (row) => (row.current ? D.badge('نشست فعلی شما', 'violet') : D.badge('فعال', 'green'))
+          },
+          {
+            title: 'اقدام',
+            render: (row) => {
+              const options = {
+                variant: 'ghost',
+                small: true,
+                icon: 'lock',
+                onclick: () => revokeOne(row)
+              };
+              if (row.current) {
+                options.disabled = true;
+                options.title = 'نشست فعلی خود را نمی‌توانید از اینجا ببندید.';
+              }
+              return h('div', { class: 'inline' },
+                D.button('ابطال', options),
+                D.button('ابطال همهٔ حساب', { variant: 'ghost', small: true, onclick: () => revokeAll(row) }));
+            }
+          }
+        ],
+        rows
+      }));
+      if ((result.totalPages || 1) > 1) {
+        host.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch((error) => D.toast((error && error.message) || 'بارگذاری نشست‌ها ممکن نشد.', 'error'));
+          }
+        }));
+      }
+    }
+
+    function reload() {
+      page = 1;
+      draw().catch((error) => D.toast((error && error.message) || 'بارگذاری نشست‌ها ممکن نشد.', 'error'));
+    }
+
+    search.addEventListener('change', reload);
+    kind.addEventListener('change', reload);
+
+    ctx().setView(body, [
+      ctx().pageHead(
+        'نشست‌های فعال',
+        'دستگاه‌هایی که به حساب‌ها وارد شده‌اند؛ ابطال بلافاصله روی سرور اعمال می‌شود.',
+        [D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => reload() })]
+      ),
+      totalCard,
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست نشست‌ها' }), countBadge),
+        h('div', { class: 'filters' }, search, kind),
+        host)
+    ]);
+
+    await draw();
+  }
+
+  CM.superAdminSessions = { render: render };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== /src/ui/super-admin-teachers.js ==== */
 /*
  * Server mode — super admin teacher directory.
@@ -32731,6 +33322,630 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== /src/ui/super-admin-reports.js ==== */
+/*
+ * Server mode — super admin reports & moderation centre.
+ *
+ * One inbox unifies reports about questions, shared exams and games. The
+ * directory, detail, assignment, state machine and content moderation all talk
+ * to the real API; a decision always carries a written reason and the scoped
+ * re-authentication the server requires. Reporter identity is only drawn when
+ * the server says the report is not anonymous.
+ *
+ * Nothing here is access control: the API re-checks the admin session, the
+ * reports permission, the re-authentication scope and the reason on every call.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const S = CM.superAdminContent;
+  const h = D.h;
+
+  const SCOPE = 'report.manage';
+
+  const STATUS = {
+    open: { label: 'باز', tone: 'amber' },
+    under_review: { label: 'در حال بررسی', tone: 'blue' },
+    accepted: { label: 'پذیرفته‌شده', tone: 'green' },
+    rejected: { label: 'ردشده', tone: 'red' },
+    referred: { label: 'ارجاع‌شده', tone: 'violet' },
+    resolved: { label: 'رسیدگی‌شده', tone: 'green' }
+  };
+
+  const SEVERITY = {
+    low: { label: 'کم', tone: 'gray' },
+    medium: { label: 'متوسط', tone: 'blue' },
+    high: { label: 'زیاد', tone: 'amber' },
+    critical: { label: 'بحرانی', tone: 'red' }
+  };
+
+  const ENTITY = {
+    question: { label: 'سؤال', tone: 'blue' },
+    shared_exam: { label: 'آزمون اشتراکی', tone: 'violet' },
+    game: { label: 'بازی', tone: 'green' }
+  };
+
+  const CATEGORY = {
+    content: 'محتوای نامناسب',
+    copyright: 'نقض حق نشر',
+    inappropriate: 'محتوای نامناسب',
+    spam: 'تبلیغات یا هرزنامه',
+    other: 'سایر'
+  };
+
+  const ACTION_LABEL = {
+    start_review: 'شروع بررسی',
+    accept: 'پذیرش گزارش',
+    reject: 'رد گزارش',
+    refer: 'ارجاع برای بررسی بیشتر',
+    resolve: 'ثبت رسیدگی',
+    reopen: 'بازگشایی گزارش'
+  };
+
+  const MODERATION_LABEL = {
+    approve: 'تأیید محتوا',
+    reject: 'رد محتوا',
+    revoke: 'لغو انتشار',
+    restore: 'بازگردانی محتوا',
+    suspend: 'تعلیق محتوا',
+    reenable: 'فعال‌سازی مجدد'
+  };
+
+  const MODERATION_ACTIONS = {
+    question: ['approve', 'reject', 'revoke', 'restore'],
+    shared_exam: ['revoke', 'restore'],
+    game: ['approve', 'reject', 'suspend', 'reenable', 'revoke']
+  };
+
+  const SORTS = [
+    { value: 'createdAt:desc', label: 'تازه‌ترین' },
+    { value: 'createdAt:asc', label: 'قدیمی‌ترین' },
+    { value: 'severity:desc', label: 'شدیدترین' },
+    { value: 'updatedAt:desc', label: 'آخرین تغییر' }
+  ];
+
+  const DECISIONS = ['start_review', 'accept', 'reject', 'refer', 'resolve', 'reopen'];
+
+  function statusMeta(status) {
+    return STATUS[status] || { label: status || '—', tone: 'gray' };
+  }
+
+  function severityMeta(severity) {
+    return SEVERITY[severity] || { label: severity || '—', tone: 'gray' };
+  }
+
+  function entityMeta(type) {
+    return ENTITY[type] || { label: type || '—', tone: 'gray' };
+  }
+
+  /** Which transitions the current status permits (mirrors the server). */
+  function availableActions(status) {
+    const map = {
+      open: ['start_review', 'accept', 'reject', 'refer'],
+      under_review: ['accept', 'reject', 'refer'],
+      accepted: ['resolve'],
+      referred: ['accept', 'reject', 'resolve'],
+      rejected: ['reopen'],
+      resolved: ['reopen']
+    };
+    return (map[status] || []).filter((action) => DECISIONS.includes(action));
+  }
+
+  function moderationActionsFor(entityType) {
+    return (MODERATION_ACTIONS[entityType] || []).slice();
+  }
+
+  function decisionPath(id, action) {
+    const route = action === 'start_review' ? 'review' : action;
+    return '/admin/reports/' + encodeURIComponent(id || '') + '/' + route;
+  }
+
+  function buildQuery(filters) {
+    const source = filters || {};
+    const parts = String(source.sort || 'createdAt:desc').split(':');
+    return S.buildQuery({
+      q: source.q,
+      status: source.status,
+      severity: source.severity,
+      entityType: source.entityType,
+      category: source.category,
+      assignedTo: source.assignedTo,
+      sort: parts[0],
+      order: parts[1],
+      page: source.page,
+      pageSize: source.pageSize
+    });
+  }
+
+  // ------------------------------------------------------------------ render
+
+  function render(host, options) {
+    const env = S.normalizeEnv(options);
+    const state = env.state;
+    let page = 1;
+
+    const search = D.input({ placeholder: 'توضیحات یا شناسهٔ محتوا', value: state.adminReportSearch || '', 'aria-label': 'جست‌وجوی گزارش' });
+    const status = D.select(
+      [{ value: '', label: 'همه وضعیت‌ها' }].concat(Object.keys(STATUS).map((key) => ({ value: key, label: STATUS[key].label }))),
+      state.adminReportStatus || ''
+    );
+    const severity = D.select(
+      [{ value: '', label: 'همه شدت‌ها' }].concat(Object.keys(SEVERITY).map((key) => ({ value: key, label: SEVERITY[key].label }))),
+      state.adminReportSeverity || ''
+    );
+    const entityType = D.select(
+      [{ value: '', label: 'همه انواع محتوا' }].concat(Object.keys(ENTITY).map((key) => ({ value: key, label: ENTITY[key].label }))),
+      state.adminReportEntityType || ''
+    );
+    const sort = D.select(SORTS, state.adminReportSort || 'createdAt:desc');
+    const countBadge = D.badge('—', 'violet');
+    const chips = h('div', { class: 'chip-row' });
+    const listHost = h('div');
+    const refresh = D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw() });
+
+    function filters() {
+      state.adminReportSearch = search.value.trim();
+      state.adminReportStatus = status.value;
+      state.adminReportSeverity = severity.value;
+      state.adminReportEntityType = entityType.value;
+      state.adminReportSort = sort.value;
+      return {
+        q: search.value,
+        status: status.value,
+        severity: severity.value,
+        entityType: entityType.value,
+        sort: sort.value,
+        page: page,
+        pageSize: 20
+      };
+    }
+
+    function renderChips(counts) {
+      chips.textContent = '';
+      const entries = [['', 'همه', counts.all || 0]].concat(
+        Object.keys(STATUS).map((key) => [key, STATUS[key].label, counts[key] || 0])
+      );
+      entries.forEach((entry) => {
+        const active = (state.adminReportStatus || '') === entry[0];
+        chips.appendChild(h('button', {
+          type: 'button',
+          class: 'chip-btn' + (active ? ' active' : ''),
+          'aria-pressed': active ? 'true' : 'false',
+          onclick: () => {
+            state.adminReportStatus = entry[0];
+            status.value = entry[0];
+            page = 1;
+            draw().catch(S.fail);
+          }
+        }, h('span', { text: entry[1] }), h('span', { class: 'chip-count', text: U.faNum(entry[2] || 0) })));
+      });
+    }
+
+    async function draw() {
+      listHost.textContent = '';
+      listHost.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری گزارش‌ها…' }));
+      let result;
+      try {
+        result = await env.client.get('/admin/reports' + buildQuery(filters()));
+      } catch (error) {
+        listHost.textContent = '';
+        listHost.appendChild(h('div', { class: 'notice notice-error', role: 'alert' },
+          h('span', { text: (error && error.message) || 'بارگذاری گزارش‌ها ممکن نشد.' }),
+          D.button('تلاش دوباره', { variant: 'ghost', small: true, onclick: () => draw().catch(S.fail) })
+        ));
+        return;
+      }
+      const rows = (result && result.items) || [];
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = U.faNum(result.total || 0) + ' گزارش';
+      renderChips(result.counts || {});
+      listHost.textContent = '';
+      if (!rows.length) {
+        listHost.appendChild(D.emptyState('گزارشی با این فیلتر پیدا نشد.', 'گزارش سؤال‌ها، آزمون‌های اشتراکی و بازی‌ها اینجا نمایش داده می‌شود.'));
+        return;
+      }
+      listHost.appendChild(D.dataTable({
+        columns: [
+          {
+            title: 'موضوع گزارش',
+            render: (row) => {
+              const meta = entityMeta(row.entityType);
+              const entity = row.entity || {};
+              return h('div', null,
+                h('span', { class: 'inline' },
+                  D.badge(meta.label, meta.tone),
+                  h('span', { class: 'row-title', text: entity.title || 'محتوای حذف‌شده' })
+                ),
+                h('span', { class: 'sub', text: [entity.grade, entity.subject, entity.owner && entity.owner.name].filter(Boolean).join(' · ') || 'بدون طبقه‌بندی' })
+              );
+            }
+          },
+          {
+            title: 'شدت',
+            render: (row) => {
+              const meta = severityMeta(row.severity);
+              return D.badge(meta.label, meta.tone);
+            }
+          },
+          {
+            title: 'وضعیت',
+            render: (row) => {
+              const meta = statusMeta(row.status);
+              return h('div', { class: 'inline' },
+                D.badge(meta.label, meta.tone),
+                row.reporterAnonymous ? D.badge('ناشناس', 'gray') : null
+              );
+            }
+          },
+          {
+            title: 'ثبت',
+            render: (row) => h('span', { text: row.createdAt ? U.formatDateTime(row.createdAt) : '—' })
+          },
+          {
+            title: 'عملیات',
+            render: (row) => D.button('بررسی', { variant: 'ghost', small: true, onclick: () => openDetail(row.id) })
+          }
+        ],
+        rows: rows
+      }));
+      if ((result.totalPages || 1) > 1) {
+        listHost.appendChild(D.pager({
+          page: result.page || page,
+          totalPages: result.totalPages || 1,
+          onChange: (next) => {
+            page = next;
+            draw().catch(S.fail);
+          }
+        }));
+      }
+    }
+
+    async function openDetail(id) {
+      const modal = D.modal({
+        title: 'جزئیات گزارش',
+        subtitle: 'در حال بارگذاری…',
+        wide: true,
+        footer: [D.button('بستن', { variant: 'ghost', onclick: () => modal.close() })]
+      });
+      modal.body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری جزئیات…' }));
+      let detail;
+      try {
+        detail = await env.client.get('/admin/reports/' + encodeURIComponent(id));
+      } catch (error) {
+        env.setView(modal.body, [env.errorBox((error && error.message) || 'بارگذاری جزئیات ممکن نشد.')]);
+        return;
+      }
+      modal.body.textContent = '';
+      const entity = detail.entity || {};
+      const em = entityMeta(detail.entityType);
+      const sm = statusMeta(detail.status);
+      const sv = severityMeta(detail.severity);
+
+      const transitionButtons = availableActions(detail.status).map((action) =>
+        D.button(ACTION_LABEL[action] || action, {
+          variant: action === 'reject' ? 'danger' : action === 'accept' ? 'secondary' : 'ghost',
+          small: true,
+          onclick: () => transition(detail, action, modal)
+        })
+      );
+
+      const moderationButtons = moderationActionsFor(detail.entityType).map((action) =>
+        D.button(MODERATION_LABEL[action] || action, {
+          variant: ['reject', 'revoke', 'suspend'].includes(action) ? 'danger' : 'ghost',
+          small: true,
+          onclick: () => contentAction(detail, action, modal)
+        })
+      );
+
+      env.setView(modal.body, [
+        h('div', { class: 'inline' },
+          D.badge(em.label, em.tone),
+          D.badge(sm.label, sm.tone),
+          D.badge('شدت: ' + sv.label, sv.tone),
+          D.badge(CATEGORY[detail.category] || detail.category || 'سایر', 'gray'),
+          detail.reporterAnonymous ? D.badge('گزارش ناشناس', 'gray') : null
+        ),
+        h('div', { class: 'teacher-detail-grid' },
+          fact('شناسهٔ گزارش', detail.id),
+          fact('وضعیت', sm.label),
+          fact('تاریخ ثبت', detail.createdAt ? U.formatDateTime(detail.createdAt) : '—'),
+          fact('آخرین تغییر', detail.updatedAt ? U.formatDateTime(detail.updatedAt) : '—'),
+          fact('مسئول بررسی', detail.assignedTo ? 'اختصاص‌یافته' : 'بدون مسئول'),
+          fact('تصمیم', detail.decision ? statusMeta(detail.decision).label : 'بدون تصمیم'),
+          fact('تاریخ رسیدگی', detail.resolvedAt ? U.formatDateTime(detail.resolvedAt) : '—')
+        ),
+        sectionTitle('توضیح گزارش'),
+        h('p', { class: 'muted', text: detail.description || 'توضیحی ثبت نشده است.' }),
+        sectionTitle('محتوای گزارش‌شده'),
+        entity.exists === false
+          ? h('div', { class: 'notice notice-warn' }, h('span', { text: 'محتوای این گزارش حذف شده یا در دسترس نیست.' }))
+          : h('div', { class: 'teacher-detail-grid' },
+              fact('عنوان', entity.title || '—'),
+              fact('مالک', (entity.owner && entity.owner.name) || '—'),
+              fact('فضای کاری', (entity.workspace && entity.workspace.name) || '—'),
+              fact('وضعیت محتوا', entity.status || '—'),
+              fact('انتشار', entity.publishStatus || entity.moderationStatus || '—'),
+              fact('پایه / درس', [entity.grade, entity.subject].filter(Boolean).join(' · ') || '—')
+            ),
+        sectionTitle('گزارش‌دهنده'),
+        detail.reporter && detail.reporter.anonymous
+          ? h('div', { class: 'notice notice-info' }, h('span', { text: 'این گزارش به‌صورت ناشناس ثبت شده است؛ هویت گزارش‌دهنده نمایش داده نمی‌شود.' }))
+          : h('div', { class: 'teacher-detail-grid' },
+              fact('نام', (detail.reporter && detail.reporter.name) || '—'),
+              fact('ایمیل', (detail.reporter && detail.reporter.email) || '—'),
+              fact('فضای کاری', (detail.reporter && detail.reporter.workspace && detail.reporter.workspace.name) || '—')
+            ),
+        detail.decisionReason
+          ? h('div', { class: 'notice notice-warn' }, h('span', { text: 'دلیل تصمیم: ' + detail.decisionReason }))
+          : null,
+        evidenceBlock(detail.evidence),
+        sectionTitle('اقدام مدیریتی روی محتوا'),
+        moderationButtons.length
+          ? h('div', { class: 'btn-row' }, moderationButtons)
+          : h('p', { class: 'muted', text: 'برای این نوع محتوا اقدام مدیریتی تعریف نشده است.' }),
+        sectionTitle('تصمیم گزارش'),
+        transitionButtons.length
+          ? h('div', { class: 'btn-row' }, transitionButtons,
+              D.button('اختصاص / تغییر مسئول', { variant: 'ghost', small: true, onclick: () => assign(detail, modal) }))
+          : h('div', { class: 'btn-row' },
+              D.button('اختصاص / تغییر مسئول', { variant: 'ghost', small: true, onclick: () => assign(detail, modal) })),
+        sectionTitle('تاریخچهٔ گزارش'),
+        timelineBlock(detail.timeline || [])
+      ]);
+      if (modal.panel && modal.panel.querySelector) {
+        if (entity.title) {
+          const title = modal.panel.querySelector('h2');
+          if (title) title.textContent = 'گزارش: ' + entity.title;
+        }
+        // The placeholder subtitle belongs to the loading state only.
+        const subtitle = modal.panel.querySelector('.modal-sub');
+        if (subtitle) subtitle.textContent = 'شناسهٔ گزارش: ' + String(detail.id).slice(0, 8);
+      }
+    }
+
+    async function transition(detail, action, modal) {
+      if (action === 'start_review') {
+        try {
+          await env.client.post(decisionPath(detail.id, action), { action: action, reason: '' });
+          if (D.toast) D.toast('گزارش به وضعیت در حال بررسی منتقل شد.', 'success');
+          modal.close();
+          await draw();
+        } catch (error) {
+          S.fail(error);
+        }
+        return;
+      }
+      const options = moderationActionsFor(detail.entityType);
+      const done = await decisionDialog(env, {
+        title: ACTION_LABEL[action] || action,
+        subtitle: (detail.entity && detail.entity.title) || '',
+        path: decisionPath(detail.id, action),
+        action: action,
+        destructive: action === 'reject',
+        danger: action === 'reject',
+        allowModeration: action === 'accept' && options.length > 0,
+        moderationOptions: options,
+        message: action === 'reject'
+          ? 'رد گزارش هیچ تغییری در محتوای گزارش‌شده ایجاد نمی‌کند.'
+          : action === 'reopen'
+            ? 'بازگشایی فقط با دلیل ثبت‌شده انجام می‌شود و در تاریخچه می‌ماند.'
+            : '',
+        onDone: async () => {
+          modal.close();
+          await draw();
+        }
+      });
+      return done;
+    }
+
+    async function contentAction(detail, action, modal) {
+      const done = await decisionDialog(env, {
+        title: (MODERATION_LABEL[action] || action) + ' — ' + ((detail.entity && detail.entity.title) || ''),
+        subtitle: 'اقدام روی محتوای گزارش‌شده',
+        path: '/admin/reports/' + encodeURIComponent(detail.id) + '/content-action',
+        action: action,
+        destructive: true,
+        danger: ['reject', 'revoke', 'suspend'].includes(action),
+        message: 'این اقدام از سرویس مدیریت محتوای موجود استفاده می‌کند و سوابق آموزشی، نسخه‌ها و نمرات را حذف نمی‌کند.',
+        onDone: async () => {
+          modal.close();
+          await draw();
+        }
+      });
+      return done;
+    }
+
+    function assign(detail, modal) {
+      return new Promise((resolve) => {
+        const reason = D.textarea({ rows: 2, placeholder: 'دلیل یا یادداشت اختصاص (اختیاری)' });
+        const select = D.select([{ value: '', label: 'بدون مسئول' }], detail.assignedTo || '');
+        const errorHost = h('div');
+        let settled = false;
+        const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+
+        const confirm = D.button('ثبت اختصاص', {
+          variant: 'secondary',
+          onclick: async () => {
+            errorHost.textContent = '';
+            D.setBusy(confirm, true);
+            try {
+              await env.client.post('/admin/reports/' + encodeURIComponent(detail.id) + '/assign', {
+                assigneeId: select.value || '',
+                reason: String(reason.value || '').trim()
+              });
+              finish(true);
+              m.close();
+              if (D.toast) D.toast('مسئول بررسی گزارش ثبت شد.', 'success');
+              modal.close();
+              await draw();
+            } catch (error) {
+              errorHost.appendChild(env.errorBox((error && error.message) || 'ثبت اختصاص انجام نشد.'));
+              D.setBusy(confirm, false);
+            }
+          }
+        });
+
+        const m = D.modal({
+          title: 'اختصاص گزارش',
+          subtitle: (detail.entity && detail.entity.title) || '',
+          onClose: () => finish(false),
+          footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+        });
+        D.append(m.body, [D.field('مسئول بررسی', select), D.field('یادداشت', reason), errorHost]);
+
+        env.client.get('/admin/reports/assignees').then((result) => {
+          const items = (result && result.items) || [];
+          items.forEach((item) => {
+            const option = root.document.createElement('option');
+            option.value = item.id;
+            option.textContent = item.name || item.email || item.id;
+            if (item.id === detail.assignedTo) option.selected = true;
+            select.appendChild(option);
+          });
+        }).catch((error) => {
+          errorHost.appendChild(env.errorBox((error && error.message) || 'بارگذاری فهرست مدیران ممکن نشد.'));
+        });
+      });
+    }
+
+    function fact(label, value) {
+      return h('div', { class: 'detail-fact' }, h('span', { class: 'sub', text: label }), h('strong', { text: value }));
+    }
+
+    function sectionTitle(text) {
+      return h('h3', { class: 'section-title', text: text });
+    }
+
+    function evidenceBlock(evidence) {
+      const hasEvidence = evidence && typeof evidence === 'object' && Object.keys(evidence).length > 0;
+      return h('div', null,
+        sectionTitle('شواهد'),
+        hasEvidence
+          ? h('pre', { class: 'muted small', text: JSON.stringify(evidence, null, 2) })
+          : h('p', { class: 'muted', text: 'شاهد یا فراداده‌ای ثبت نشده است.' })
+      );
+    }
+
+    function timelineBlock(items) {
+      if (!items.length) return h('p', { class: 'muted', text: 'رویدادی برای این گزارش ثبت نشده است.' });
+      return h('ul', { class: 'timeline' }, items.map((item) => h('li', null,
+        h('span', { text: (ACTION_LABEL[item.action] || item.action) + (item.actorName ? ' — ' + item.actorName : '') }),
+        item.reason ? h('span', { class: 'sub', text: item.reason }) : null,
+        h('span', { class: 'sub', text: item.createdAt ? U.formatDateTime(item.createdAt) : '' })
+      )));
+    }
+
+    search.addEventListener('change', () => {
+      page = 1;
+      draw().catch(S.fail);
+    });
+    [status, severity, entityType, sort].forEach((control) => control.addEventListener('change', () => {
+      page = 1;
+      draw().catch(S.fail);
+    }));
+
+    env.setView(host, [
+      env.pageHead('گزارش‌ها و تخلفات', 'یک صندوق ورودی برای گزارش سؤال‌ها، آزمون‌های اشتراکی و بازی‌ها؛ بررسی، اختصاص و تصمیم با دلیل و تاریخچه.', [refresh]),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'صندوق گزارش‌ها' }), countBadge),
+        h('div', { class: 'toolbar' }, search, status, severity, entityType, sort),
+        chips,
+        listHost)
+    ]);
+    return draw();
+  }
+
+  /**
+   * One dialog for a decision: the mandatory reason, the scoped password
+   * confirmation and — for an acceptance — an optional moderation action on the
+   * reported content. The API re-checks everything after this.
+   */
+  function decisionDialog(env, options) {
+    return new Promise((resolve) => {
+      const reason = D.textarea({ rows: 3, placeholder: 'دلیل این تصمیم (حداقل ۳ نویسه)' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const moderation = options.allowModeration
+        ? D.select([{ value: '', label: 'بدون اقدام روی محتوا' }].concat(
+            (options.moderationOptions || []).map((action) => ({ value: action, label: MODERATION_LABEL[action] || action }))
+          ), '')
+        : null;
+      const errorHost = h('div');
+      let settled = false;
+      const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+
+      const confirm = D.button('تأیید', {
+        variant: options.danger ? 'danger' : 'secondary',
+        onclick: async () => {
+          errorHost.textContent = '';
+          const note = String(reason.value || '').trim();
+          if (note.length < 3) {
+            errorHost.appendChild(env.errorBox('ثبت دلیل این تصمیم الزامی است.'));
+            return;
+          }
+          if (!password.value) {
+            errorHost.appendChild(env.errorBox('گذرواژه مدیر کل را برای تأیید وارد کنید.'));
+            return;
+          }
+          D.setBusy(confirm, true);
+          try {
+            const grant = await env.client.post('/admin/reauth', { password: password.value, scope: SCOPE });
+            const body = { action: options.action, reason: note };
+            if (moderation && moderation.value) {
+              body.moderationAction = moderation.value;
+              body.moderationReason = note;
+            }
+            await env.client.post(options.path, body, { headers: { 'x-admin-reauth': grant && grant.token } });
+            finish(true);
+            m.close();
+            if (D.toast) D.toast('تصمیم مدیریتی ثبت شد.', 'success');
+            if (options.onDone) await options.onDone();
+          } catch (error) {
+            errorHost.appendChild(env.errorBox((error && error.message) || 'عملیات انجام نشد.'));
+            D.setBusy(confirm, false);
+          }
+        }
+      });
+
+      const m = D.modal({
+        title: options.title || 'تأیید تصمیم مدیریتی',
+        subtitle: options.subtitle || '',
+        onClose: () => finish(false),
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+      });
+      D.append(m.body, [
+        options.message
+          ? h('div', { class: options.destructive ? 'notice notice-warn' : 'notice notice-info' }, h('span', { text: options.message }))
+          : null,
+        D.field('دلیل تصمیم (در تاریخچه و گزارش مدیریتی ثبت می‌شود) *', reason),
+        moderation ? D.field('اقدام روی محتوای گزارش‌شده', moderation) : null,
+        D.field('گذرواژه فعلی مدیر کل', password),
+        env.infoBox('تأیید فقط برای همین عملیات و چند دقیقه معتبر است و در تاریخچهٔ گزارش ثبت می‌شود.'),
+        errorHost
+      ]);
+    });
+  }
+
+  CM.superAdminReports = {
+    render: render,
+    buildQuery: buildQuery,
+    statusMeta: statusMeta,
+    severityMeta: severityMeta,
+    entityMeta: entityMeta,
+    availableActions: availableActions,
+    moderationActionsFor: moderationActionsFor,
+    decisionPath: decisionPath,
+    ACTION_LABEL: ACTION_LABEL,
+    SCOPE: SCOPE
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== /src/ui/super-admin-shared-exams.js ==== */
 /*
  * Server mode — super admin administration of the shared exam bank.
@@ -34156,13 +35371,16 @@ input.runner-answer { min-height: 48px; }
 
   const TABS = [
     { id: 'overview', label: 'نمای کلی' },
+    { id: 'reports', label: 'گزارش‌ها و تخلفات' },
     { id: 'teachers', label: 'معلمان' },
     { id: 'sharedExams', label: 'آزمون‌های اشتراکی' },
     { id: 'games', label: 'بازی‌ها' },
     { id: 'questions', label: 'بانک سؤال رسمی' },
     { id: 'students', label: 'دانش‌آموزان' },
     { id: 'classes', label: 'کلاس‌ها' },
-    { id: 'authEvents', label: 'رویدادهای امنیتی' }
+    { id: 'authEvents', label: 'رویدادهای امنیتی' },
+    { id: 'audit', label: 'گزارش حسابرسی' },
+    { id: 'sessions', label: 'نشست‌های فعال' }
   ];
 
   function ctx() {
@@ -34227,6 +35445,7 @@ input.runner-answer { min-height: 48px; }
     const body = h('div');
     page.appendChild(body);
     try {
+      if (state().adminTab === 'reports') return await CM.superAdminReports.render(body, adminEnv());
       if (state().adminTab === 'teachers') return await renderTeachers(body);
       if (state().adminTab === 'sharedExams') return await renderSharedExams(body);
       if (state().adminTab === 'games') return await renderGames(body);
@@ -34235,6 +35454,10 @@ input.runner-answer { min-height: 48px; }
       if (state().adminTab === 'classes') return await renderClasses(body);
       // The authentication log lives in its own module; the tab only routes.
       if (state().adminTab === 'authEvents') return await CM.superAdminAuthEvents.render(body);
+      // The platform-wide audit explorer and session manager live in their own
+      // modules; the tab only routes.
+      if (state().adminTab === 'audit') return await CM.superAdminAudit.render(body);
+      if (state().adminTab === 'sessions') return await CM.superAdminSessions.render(body);
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);

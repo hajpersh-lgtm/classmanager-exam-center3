@@ -48,7 +48,9 @@ export const REAUTH_SCOPES = {
   /** Approving, rejecting, withdrawing or restoring a question-bank entry. */
   QUESTION_MODERATE: 'question.moderate',
   /** Reviewing a content report and deciding on the reported content. */
-  REPORT_MANAGE: 'report.manage'
+  REPORT_MANAGE: 'report.manage',
+  /** Revoking an active session or every session of an account. */
+  SESSION_REVOKE: 'session.revoke'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];

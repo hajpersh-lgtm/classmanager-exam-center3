@@ -27,7 +27,9 @@
     { id: 'questions', label: 'بانک سؤال رسمی' },
     { id: 'students', label: 'دانش‌آموزان' },
     { id: 'classes', label: 'کلاس‌ها' },
-    { id: 'authEvents', label: 'رویدادهای امنیتی' }
+    { id: 'authEvents', label: 'رویدادهای امنیتی' },
+    { id: 'audit', label: 'گزارش حسابرسی' },
+    { id: 'sessions', label: 'نشست‌های فعال' }
   ];
 
   function ctx() {
@@ -101,6 +103,10 @@
       if (state().adminTab === 'classes') return await renderClasses(body);
       // The authentication log lives in its own module; the tab only routes.
       if (state().adminTab === 'authEvents') return await CM.superAdminAuthEvents.render(body);
+      // The platform-wide audit explorer and session manager live in their own
+      // modules; the tab only routes.
+      if (state().adminTab === 'audit') return await CM.superAdminAudit.render(body);
+      if (state().adminTab === 'sessions') return await CM.superAdminSessions.render(body);
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);

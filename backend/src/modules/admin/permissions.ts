@@ -28,6 +28,10 @@ export const PERMISSIONS = {
   REPORTS_MANAGE: 'admin.reports.manage',
   /** Read the authentication event log (sign-ins, failures, revocations). */
   AUTH_EVENTS_VIEW: 'admin.auth_events.view',
+  /** Read the platform-wide administrative audit trail. */
+  AUDIT_VIEW: 'admin.audit.view',
+  /** List and revoke account sessions. */
+  SESSIONS_MANAGE: 'admin.sessions.manage',
   /** Manage global taxonomy and platform settings. */
   SETTINGS_MANAGE: 'admin.settings.manage'
 } as const;
@@ -46,6 +50,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [PERMISSIONS.CONTENT_MANAGE]: 'مدیریت محتوای اشتراکی',
   [PERMISSIONS.REPORTS_MANAGE]: 'رسیدگی به گزارش‌ها و تخلفات',
   [PERMISSIONS.AUTH_EVENTS_VIEW]: 'مشاهدهٔ رویدادهای احراز هویت',
+  [PERMISSIONS.AUDIT_VIEW]: 'مشاهدهٔ گزارش حسابرسی سامانه',
+  [PERMISSIONS.SESSIONS_MANAGE]: 'مدیریت نشست‌های فعال کاربران',
   [PERMISSIONS.SETTINGS_MANAGE]: 'مدیریت تنظیمات عمومی سامانه'
 };
 
