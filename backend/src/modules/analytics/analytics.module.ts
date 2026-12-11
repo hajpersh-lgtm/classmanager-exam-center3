@@ -6,7 +6,6 @@ import {
   ExamAssignment,
   ExamAttempt,
   GradingRecord,
-  Question,
   Student,
   StudentEnrollment
 } from '../../database/entities';
@@ -23,8 +22,7 @@ import { AnalyticsService } from './analytics.service';
       GradingRecord,
       Student,
       StudentEnrollment,
-      ClassRoom,
-      Question
+      ClassRoom
     ]),
     WorkspacesModule
   ],

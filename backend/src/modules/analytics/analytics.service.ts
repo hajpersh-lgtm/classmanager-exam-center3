@@ -7,7 +7,6 @@ import {
   ExamAssignment,
   ExamAttempt,
   GradingRecord,
-  Question,
   Student,
   StudentEnrollment
 } from '../../database/entities';
@@ -39,8 +38,7 @@ export class AnalyticsService {
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(StudentEnrollment) private readonly enrollments: Repository<StudentEnrollment>,
-    @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
-    @InjectRepository(Question) private readonly questions: Repository<Question>
+    @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>
   ) {}
 
   // ------------------------------------------------------------ exam dashboard
@@ -147,7 +145,7 @@ export class AnalyticsService {
       })
       .filter((row) => row.eligible > 0 || row.submitted > 0);
 
-    const trend = await this.classTrend(userId, exam, classId, range);
+    const trend = await this.classTrend(userId, exam, classId, range, query.subject || '');
     const taxonomy = {
       questionCount: questionRows.length,
       missing: questionRows.filter((row) => !row.taxonomy.chapter && !row.taxonomy.topic && !row.taxonomy.subject).length
@@ -589,10 +587,17 @@ export class AnalyticsService {
 
   /**
    * Average percentage of every earlier published exam the same class sat,
-   * oldest first, ending with the current exam. Empty when the class has no
-   * comparable history — the UI says so instead of drawing a fake line.
+   * oldest first, ending with the current exam. A subject filter keeps only
+   * exams of that subject. Empty when the class has no comparable history — the
+   * UI says so instead of drawing a fake line.
    */
-  private async classTrend(userId: string, exam: Exam, classId: string | null, range: { from: Date | null; to: Date | null }) {
+  private async classTrend(
+    userId: string,
+    exam: Exam,
+    classId: string | null,
+    range: { from: Date | null; to: Date | null },
+    subject: string
+  ) {
     const workspaceId = exam.workspaceId;
     const assignments = await this.assignments.find({ where: { workspaceId } });
     const examIds = new Set<string>([exam.id]);
@@ -600,7 +605,11 @@ export class AnalyticsService {
       if (row.classId && (!classId || row.classId === classId)) examIds.add(row.examId);
     });
     const exams = await this.exams.find({ where: { id: In(Array.from(examIds)), workspaceId } });
-    const published = exams.filter((row) => row.status === 'published' && row.publishedSnapshot);
+    const published = exams
+      .filter((row) => row.status === 'published' && row.publishedSnapshot)
+      // A subject filter narrows the comparison to exams of that subject; the
+      // current exam only appears when it belongs to the same subject.
+      .filter((row) => (subject ? row.subject === subject : true));
     const points: any[] = [];
     for (const row of published) {
       const attempts = await this.attempts.find({ where: { examId: row.id } });

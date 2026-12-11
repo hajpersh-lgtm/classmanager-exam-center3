@@ -351,6 +351,24 @@ test('exam analytics — class, question, student and teaching analysis', async 
   );
   assert.equal(inClass.body.class.participation.submitted, 6);
 
+  const otherSubject = await helpers.api(
+    ctx,
+    'GET',
+    `/analytics/exams/${exam.id}?subject=${encodeURIComponent('فیزیک')}`,
+    undefined,
+    owner.token
+  );
+  assert.equal(otherSubject.body.class.trend.available, false, 'a subject filter drops exams of other subjects');
+  assert.deepEqual(otherSubject.body.class.trend.points, []);
+  const sameSubject = await helpers.api(
+    ctx,
+    'GET',
+    `/analytics/exams/${exam.id}?subject=${encodeURIComponent('ریاضی')}`,
+    undefined,
+    owner.token
+  );
+  assert.equal(sameSubject.body.class.trend.points.length, 2, 'the same subject keeps the real comparison');
+
   const future = await helpers.api(ctx, 'GET', `/analytics/exams/${exam.id}?from=2099-01-01`, undefined, owner.token);
   assert.equal(future.body.validity.validAttempts, 0, 'a date range outside the exam removes the samples');
   assert.match(future.body.validity.notes.join(' '), /پاسخ‌برگ/);
