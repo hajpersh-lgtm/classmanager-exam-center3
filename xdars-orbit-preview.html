@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xdars Orbit — Loading System Lab</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
+
+:root{
+  --k:1;
+  --bg:#f6f5fb;
+  --surface:#ffffff;
+  --ink:#170e2b;
+  --muted:#726a86;
+  --line:#eae6f4;
+  --soft:#f2eefb;
+  --a1:#7c3aed;
+  --a2:#ec4899;
+  --glow:rgba(124,58,237,.12);
+  --shadow:0 1px 2px rgba(23,14,43,.04), 0 14px 34px -16px rgba(23,14,43,.16);
+}
+body.dark{
+  --bg:#0e0a16;
+  --surface:#171124;
+  --ink:#f4efff;
+  --muted:#a79ac2;
+  --line:#281f38;
+  --soft:#1f1830;
+  --glow:rgba(160,100,255,.18);
+  --shadow:0 1px 2px rgba(0,0,0,.35), 0 16px 36px -16px rgba(0,0,0,.7);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg);
+  color:var(--ink);
+  font-family:Vazirmatn,system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  min-height:100vh;
+}
+
+/* ---------- page chrome ---------- */
+.top,main{max-width:1120px;margin-inline:auto;padding-inline:24px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-top:26px}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.brand img{width:36px;height:36px;object-fit:contain;flex:none}
+.brand b{display:block;font-size:15px;font-weight:700;line-height:1.35}
+.brand small{display:block;font-size:10px;color:var(--muted);letter-spacing:.4px;direction:ltr;text-align:right}
+.badge{
+  font-size:11px;color:var(--muted);background:var(--surface);
+  border:1px solid var(--line);border-radius:999px;padding:7px 13px;white-space:nowrap;
+}
+
+.hero{padding:46px 0 26px;max-width:620px}
+.hero h1{margin:0 0 10px;font-size:clamp(25px,3.2vw,36px);font-weight:800;line-height:1.4}
+.hero p{margin:0;font-size:14px;line-height:2;color:var(--muted)}
+
+/* ---------- toolbar ---------- */
+.toolbar{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  box-shadow:var(--shadow);padding:12px;margin-bottom:26px;
+}
+.tool{display:flex;align-items:center;gap:9px}
+.tool-label{font-size:11px;color:var(--muted);padding-inline-start:4px}
+.seg{display:flex;gap:3px;background:var(--soft);border-radius:11px;padding:3px}
+.seg button{
+  font:inherit;font-size:12px;border:0;background:transparent;color:var(--muted);
+  padding:7px 14px;border-radius:8px;cursor:pointer;
+  transition:background .18s,color .18s,box-shadow .18s;
+}
+.seg button.on{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgba(23,14,43,.12)}
+.seg button:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+
+/* ---------- demo cards ---------- */
+.demo{
+  background:var(--surface);border:1px solid var(--line);border-radius:20px;
+  box-shadow:var(--shadow);padding:22px;margin-bottom:18px;
+}
+.demo-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:18px}
+.demo-head h2{margin:0;font-size:14px;font-weight:700}
+.demo-head p{margin:5px 0 0;font-size:11.5px;line-height:1.9;color:var(--muted)}
+.chip{
+  flex:none;font-size:10px;color:var(--muted);border:1px solid var(--line);
+  border-radius:999px;padding:4px 10px;direction:ltr;
+}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+
+/* ---------- 1. full page ---------- */
+.mock{
+  display:flex;flex-direction:column;min-height:430px;
+  border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--bg);
+}
+.mock-top{
+  display:flex;align-items:center;gap:10px;padding:11px 14px;
+  border-bottom:1px solid var(--line);background:var(--surface);
+}
+.mock-dots{display:flex;gap:5px}
+.mock-dots i{width:7px;height:7px;border-radius:50%;background:var(--line);display:block}
+.mock-url{
+  margin-inline-start:auto;font-size:11px;color:var(--muted);direction:ltr;
+  background:var(--soft);border-radius:7px;padding:4px 10px;
+}
+.mock-stage{flex:1;display:grid;place-items:center;padding:44px 24px;min-height:286px}
+.mock-progress{padding:18px 26px 22px;border-top:1px solid var(--line);background:var(--surface)}
+
+/* the orbit — one track, one tapered arc, one soft glow; icon never rotates */
+.orbit{position:relative;width:184px;height:184px;display:grid;place-items:center}
+.orbit-halo{
+  position:absolute;inset:-38px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,var(--glow),transparent 62%);
+  animation:halo calc(3.6s / var(--k)) ease-in-out infinite;
+}
+.orbit-track{position:absolute;inset:0;border-radius:50%;border:1px solid var(--line)}
+.orbit-arc{
+  position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(from 0deg,
+    rgba(124,58,237,0) 0deg 190deg,
+    rgba(124,58,237,.30) 270deg,
+    rgba(124,58,237,.95) 336deg,
+    rgba(236,72,153,.95) 358deg,
+    rgba(236,72,153,0) 360deg);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));
+  animation:spin calc(2.6s / var(--k)) linear infinite;
+}
+.orbit-icon{
+  position:relative;z-index:2;width:74px;height:74px;object-fit:contain;
+  filter:drop-shadow(0 10px 20px rgba(124,58,237,.20));
+  animation:breathe calc(3.6s / var(--k)) ease-in-out infinite;
+}
+
+/* progress — its own area, never over the animation */
+.prog-meta{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:11px}
+.prog-label{font-size:12px;color:var(--muted);line-height:1.7}
+.prog-pct{
+  flex:none;font-size:12px;font-weight:600;color:var(--ink);
+  font-variant-numeric:tabular-nums;direction:ltr;
+}
+.bar{height:3px;border-radius:999px;background:var(--soft);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--a1),var(--a2))}
+
+/* ---------- 2. inline ---------- */
+.row{display:flex;align-items:center;gap:13px;padding-bottom:16px}
+.row-pulse{width:38px;height:38px;flex:none;display:grid;place-items:center}
+.row-pulse img{
+  width:32px;height:32px;object-fit:contain;
+  filter:drop-shadow(0 4px 10px rgba(124,58,237,.22));
+  animation:pulse calc(2.2s / var(--k)) ease-in-out infinite;
+}
+.row-text{flex:1;min-width:0}
+.row-text strong{display:block;font-size:12.5px;font-weight:600;line-height:1.6}
+.row-text small{display:block;font-size:11px;color:var(--muted);margin-top:2px;line-height:1.7}
+.row-pct{
+  flex:none;font-size:12px;font-weight:600;color:var(--ink);
+  font-variant-numeric:tabular-nums;direction:ltr;
+}
+
+/* ---------- 3. button ---------- */
+.btn-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  font:inherit;font-size:12.5px;font-weight:600;color:#fff;
+  background:linear-gradient(100deg,var(--a1),var(--a2));
+  border:0;border-radius:11px;padding:11px 18px;min-height:44px;cursor:pointer;
+  box-shadow:0 10px 22px -12px rgba(124,58,237,.75);
+}
+.btn.ghost{background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:none}
+.btn[disabled]{cursor:default}
+.spin-sm{
+  width:14px;height:14px;border-radius:50%;flex:none;
+  background:conic-gradient(from 0deg,rgba(255,255,255,0) 0deg 140deg,#fff 336deg 360deg);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 2px));
+  animation:spin calc(.9s / var(--k)) linear infinite;
+}
+.note{margin:14px 0 0;font-size:11px;line-height:1.9;color:var(--muted)}
+
+/* ---------- 4. skeleton ---------- */
+.sk{position:relative;display:block;overflow:hidden;background:var(--soft);border-radius:8px}
+.sk::after{
+  content:"";position:absolute;inset:0;transform:translateX(-100%);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.62),transparent);
+  animation:shimmer calc(1.7s / var(--k)) infinite;
+}
+body.dark .sk::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,.06),transparent)}
+.sk-row{display:flex;align-items:center;gap:11px;margin-bottom:12px}
+.sk-av{width:34px;height:34px;border-radius:50%;flex:none}
+.sk-lines{flex:1;min-width:0;display:grid;gap:7px}
+.sk-line{height:8px;border-radius:6px}
+.sk-line.s{width:58%}
+.sk-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:16px}
+.sk-tile{height:58px;border-radius:12px}
+
+/* ---------- motion ---------- */
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
+@keyframes halo{0%,100%{opacity:.55;transform:scale(.94)}50%{opacity:1;transform:scale(1.05)}}
+@keyframes pulse{0%,100%{opacity:.5;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
+@keyframes shimmer{to{transform:translateX(100%)}}
+
+body.paused *,
+body.paused *::after{animation-play-state:paused!important}
+
+footer{
+  max-width:1120px;margin:0 auto;padding:8px 24px 56px;
+  text-align:center;font-size:10.5px;color:var(--muted);direction:ltr;
+}
+
+/* ---------- responsive ---------- */
+@media(max-width:1024px){
+  .grid3{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  .grid3{grid-template-columns:1fr}
+  .top,main{padding-inline:16px}
+  .badge{display:none}
+  .hero{padding:30px 0 20px}
+  .demo{padding:16px;border-radius:16px}
+  .mock{min-height:400px}
+  .mock-stage{padding:34px 14px;min-height:250px}
+  .mock-progress{padding:16px 18px 18px}
+  .orbit{width:150px;height:150px}
+  .orbit-icon{width:62px;height:62px}
+  .orbit-halo{inset:-28px}
+  footer{padding-bottom:40px}
+}
+@media(prefers-reduced-motion:reduce){
+  .orbit-arc,.orbit-icon,.orbit-halo,.row-pulse img,.spin-sm,.sk::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+  }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <img src="src/assets/xdars-icon-192.png" alt="Xdars">
+    <div>
+      <b>Xdars Orbit</b>
+      <small>Loading System Lab</small>
+    </div>
+  </div>
+  <span class="badge">پیش‌نمایش مستقل · بدون اتصال به برنامه</span>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>سیستم لودینگ اکس‌درس</h1>
+    <p>چهار الگوی هم‌خانواده برای لحظه‌های انتظار: تمام‌صفحه، درون‌خطی، دکمه و اسکلت‌بندی. همه با یک زبان بصری مشترک و بدون شلوغی.</p>
+  </section>
+
+  <div class="toolbar">
+    <div class="tool">
+      <span class="tool-label">سرعت</span>
+      <div class="seg" id="speeds">
+        <button type="button" data-k="0.6">آرام</button>
+        <button type="button" data-k="1" class="on">عادی</button>
+        <button type="button" data-k="1.6">سریع</button>
+      </div>
+    </div>
+    <div class="tool">
+      <span class="tool-label">پس‌زمینه</span>
+      <div class="seg" id="theme">
+        <button type="button" data-theme="light" class="on">روشن</button>
+        <button type="button" data-theme="dark">تیره</button>
+      </div>
+    </div>
+    <div class="tool">
+      <span class="tool-label">حرکت</span>
+      <div class="seg">
+        <button type="button" id="pause">توقف</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 1 — full page -->
+  <section class="demo" id="demo-full">
+    <div class="demo-head">
+      <div>
+        <h2>لودینگ تمام‌صفحه</h2>
+        <p>پیش از آماده شدن داشبورد؛ حلقهٔ نازک تنها نشانهٔ حرکت است و نشان اکس‌درس دست‌نخورده می‌ماند.</p>
+      </div>
+      <span class="chip">full page</span>
+    </div>
+    <div class="mock">
+      <div class="mock-top">
+        <span class="mock-dots"><i></i><i></i><i></i></span>
+        <span class="mock-url">xdars.app/dashboard</span>
+      </div>
+      <div class="mock-stage">
+        <div class="orbit">
+          <span class="orbit-halo"></span>
+          <span class="orbit-track"></span>
+          <span class="orbit-arc"></span>
+          <img class="orbit-icon" src="src/assets/xdars-icon-192.png" alt="نشان اکس‌درس">
+        </div>
+      </div>
+      <div class="mock-progress">
+        <div class="prog-meta">
+          <span class="prog-label">در حال آماده‌سازی فضای یادگیری</span>
+          <span class="prog-pct" id="pctFull">۰٪</span>
+        </div>
+        <div class="bar"><i id="barFull"></i></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="grid3">
+    <!-- 2 — inline -->
+    <section class="demo" id="demo-inline">
+      <div class="demo-head">
+        <div>
+          <h2>لودینگ درون‌خطی</h2>
+          <p>داخل فهرست یا کارت، بدون جابه‌جایی چیدمان.</p>
+        </div>
+        <span class="chip">inline</span>
+      </div>
+      <div class="row">
+        <span class="row-pulse"><img src="src/assets/xdars-icon-192.png" alt=""></span>
+        <div class="row-text">
+          <strong>در حال بارگذاری آزمون‌ها</strong>
+          <small>۲۴ آزمون در حال آماده‌سازی</small>
+        </div>
+        <span class="row-pct" id="pctInline">۰٪</span>
+      </div>
+      <div class="bar"><i id="barInline"></i></div>
+    </section>
+
+    <!-- 3 — button -->
+    <section class="demo" id="demo-button">
+      <div class="demo-head">
+        <div>
+          <h2>لودینگ دکمه</h2>
+          <p>هنگام ارسال درخواست؛ ارتفاع دکمه ثابت است.</p>
+        </div>
+        <span class="chip">button</span>
+      </div>
+      <div class="btn-row">
+        <button class="btn" type="button" disabled>
+          <span class="spin-sm"></span>
+          در حال ذخیره…
+        </button>
+        <button class="btn ghost" type="button">ذخیره تغییرات</button>
+      </div>
+      <p class="note">حالت انتظار فقط متن و نشانگر را عوض می‌کند؛ اندازه و جای دکمه تغییر نمی‌کند.</p>
+    </section>
+
+    <!-- 4 — skeleton -->
+    <section class="demo" id="demo-skeleton">
+      <div class="demo-head">
+        <div>
+          <h2>اسکلت‌بندی</h2>
+          <p>ساختار محتوای در راه، پیش از رسیدن داده.</p>
+        </div>
+        <span class="chip">skeleton</span>
+      </div>
+      <div class="sk-row">
+        <span class="sk sk-av"></span>
+        <span class="sk-lines"><span class="sk sk-line"></span><span class="sk sk-line s"></span></span>
+      </div>
+      <div class="sk-row">
+        <span class="sk sk-av"></span>
+        <span class="sk-lines"><span class="sk sk-line"></span><span class="sk sk-line s"></span></span>
+      </div>
+      <div class="sk-grid">
+        <span class="sk sk-tile"></span>
+        <span class="sk sk-tile"></span>
+        <span class="sk sk-tile"></span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>XDARS ORBIT · CONCEPT PREVIEW · NOT CONNECTED TO PRODUCTION</footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var speed = 1;
+  var paused = false;
+  var fa = function (n) { return String(n).replace(/\d/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[d]; }); };
+  var all = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+
+  all('#speeds button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      all('#speeds button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      speed = Number(b.dataset.k) || 1;
+      root.style.setProperty('--k', speed);
+    });
+  });
+
+  all('#theme button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      all('#theme button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      document.body.classList.toggle('dark', b.dataset.theme === 'dark');
+    });
+  });
+
+  var pauseBtn = document.getElementById('pause');
+  pauseBtn.addEventListener('click', function () {
+    paused = !paused;
+    document.body.classList.toggle('paused', paused);
+    pauseBtn.classList.toggle('on', paused);
+    pauseBtn.textContent = paused ? 'ادامه' : 'توقف';
+  });
+
+  var tracks = [
+    { bar: document.getElementById('barFull'), pct: document.getElementById('pctFull'), cycle: 5200, value: 0, hold: 0 },
+    { bar: document.getElementById('barInline'), pct: document.getElementById('pctInline'), cycle: 3600, value: 0, hold: 0 }
+  ];
+
+  var last = performance.now();
+  function tick(now) {
+    var dt = Math.min(now - last, 120);
+    last = now;
+    tracks.forEach(function (t) {
+      if (!paused) {
+        if (t.value >= 100) {
+          t.hold -= dt * speed;
+          if (t.hold <= 0) { t.value = 0; t.hold = 0; }
+        } else {
+          t.value = Math.min(100, t.value + (dt * speed * 100) / t.cycle);
+          if (t.value >= 100) t.hold = 1100;
+        }
+      }
+      t.bar.style.width = t.value.toFixed(2) + '%';
+      t.pct.textContent = fa(Math.round(t.value)) + '٪';
+    });
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
