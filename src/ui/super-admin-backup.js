@@ -199,7 +199,7 @@
             } catch (error) {
               errorHost.appendChild(env.errorBox((error && error.message) || 'عملیات انجام نشد.'));
             }
-          })
+          })()
       });
       const m = D.modal({
         title: options.title || 'تأیید عملیات حساس',
@@ -420,9 +420,12 @@
       }
       if (record.status === 'completed' && record.verified) {
         buttons.push(D.button('دریافت', { variant: 'secondary', small: true, icon: 'download', onclick: () => download(record) }));
-        buttons.push(D.button('بازیابی', { variant: 'primary', small: true, icon: 'clock', onclick: () => openRestore(record) }));
       }
       if (['queued', 'running', 'verifying'].indexOf(record.status) < 0) {
+        // The server's preflight is the authority on compatibility: an archive
+        // that is corrupted or unverified can still open the dialog, which then
+        // lists the blockers and keeps the confirm button disabled.
+        buttons.push(D.button('بازیابی', { variant: 'primary', small: true, icon: 'clock', onclick: () => openRestore(record) }));
         buttons.push(D.button('حذف', { variant: 'danger', small: true, onclick: () => remove(record) }));
       }
       return h('div', { class: 'inline', style: { gap: '4px', flexWrap: 'wrap' } }, buttons);
@@ -734,7 +737,7 @@
             } catch (error) {
               errorHost.appendChild(env.errorBox((error && error.message) || 'شروع بازیابی ممکن نشد.'));
             }
-          })
+          })()
       });
 
       const m = D.modal({

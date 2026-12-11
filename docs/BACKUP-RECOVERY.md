@@ -5,6 +5,9 @@ The teacher-facing buttons **دریافت پشتیبان JSON** and **بازیا
 and its compatibility rules are specified in
 [`BACKUP-COMPATIBILITY.md`](BACKUP-COMPATIBILITY.md); this page is the procedure.
 
+The platform-wide, encrypted database snapshot used for disaster recovery is a different
+mechanism: see [`SUPER_ADMIN_BACKUP.md`](SUPER_ADMIN_BACKUP.md).
+
 ## What a version 2 backup contains
 
 | Section | Restored? | Notes |
