@@ -33,6 +33,17 @@ function actor(principal: Principal): string {
 /** The three difficulty values the question bank already uses. */
 const DIFFICULTIES = ['آسان', 'متوسط', 'دشوار'];
 
+/**
+ * Administrative moderation states that keep an entry out of the public bank.
+ * They never rewrite the entry, its versions or its recipients; a publisher
+ * simply cannot re-publish over a decision until an administrator restores it.
+ */
+const BLOCKED_MODERATION = ['rejected', 'suspended', 'revoked'];
+
+function moderationBlocks(row: { moderationStatus?: string } | null | undefined): boolean {
+  return !!row && BLOCKED_MODERATION.includes(String(row.moderationStatus || ''));
+}
+
 // The publication fingerprint lives in ./hash so the publish path and the
 // duplicate scan can never disagree about what "same content" means.
 
@@ -78,7 +89,8 @@ export class SharedExamsController {
     const qb = this.bank
       .createQueryBuilder('s')
       .where("s.status = 'published'")
-      .andWhere("s.publication_state = 'active'");
+      .andWhere("s.publication_state = 'active'")
+      .andWhere("COALESCE(s.moderation_status, '') NOT IN ('rejected', 'suspended', 'revoked')");
     this.applyFilters(qb, query);
     const total = await qb.getCount();
     const { page, pageSize } = this.paging(query);
@@ -104,7 +116,7 @@ export class SharedExamsController {
     if (!row || row.status === 'removed') throw errors.notFound('آزمون بانک پیدا نشد.');
     // A withdrawn or duplicate entry is no longer public; only its own workspace
     // may review it.
-    if (row.status !== 'published' || row.publicationState !== 'active') {
+    if (row.status !== 'published' || row.publicationState !== 'active' || moderationBlocks(row)) {
       await this.access.requireManager(user, row.workspaceId);
     }
     const flags = await this.flags([row], query?.workspaceId, user);
@@ -143,6 +155,9 @@ export class SharedExamsController {
     // Read before the transaction so an omitted field falls back to what the
     // entry already published; the transaction re-reads it under its lock.
     const existingEntry = await this.bank.findOne({ where: { workspaceId, sourceExamId: examId } });
+    if (moderationBlocks(existingEntry)) {
+      throw errors.conflict('این آزمون توسط مدیر کل مسدود شده است و تا بازبینی مجدد قابل انتشار نیست.');
+    }
     const meta = this.metadata(body, exam, existingEntry);
     const designerName = await this.designerName(user);
     const hash = contentHash(snapshot, meta);
@@ -153,6 +168,10 @@ export class SharedExamsController {
       // concurrent request waits here, then sees the version the first one
       // created instead of creating a duplicate.
       await tx.query('SELECT id FROM shared_exams WHERE id = $1 FOR UPDATE', [entry.id]);
+      const locked = await tx.getRepository(SharedExam).findOne({ where: { id: entry.id } });
+      if (moderationBlocks(locked)) {
+        throw errors.conflict('این آزمون توسط مدیر کل مسدود شده است و تا بازبینی مجدد قابل انتشار نیست.');
+      }
       const latest = await tx.getRepository(SharedExamVersion).findOne({
         where: { sharedExamId: entry.id },
         order: { version: 'DESC' }
@@ -162,7 +181,7 @@ export class SharedExamsController {
       if (latest && latestHash === hash) {
         // The same content is never a second version; re-publishing a
         // withdrawn entry only makes it visible again.
-        if (entry.status !== 'published') {
+        if (locked.status !== 'published') {
           await tx.update(SharedExam, { id: entry.id }, { status: 'published', publishedAt: now, updatedAt: now });
         }
         return { entryId: entry.id, version: latest.version, created: false, notified: 0 };
@@ -404,7 +423,7 @@ export class SharedExamsController {
     const user = actor(principal);
     await this.access.requireManager(user, workspaceId);
     const source = await this.bank.findOne({ where: { id } });
-    if (!source || source.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
+    if (!source || source.status !== 'published' || moderationBlocks(source)) throw errors.notFound('آزمون بانک پیدا نشد.');
     if (source.workspaceId === workspaceId) throw errors.conflict('این آزمون از فضای کاری شما منتشر شده است.');
 
     // The entry is locked before this workspace's copies are read, exactly as a
@@ -415,7 +434,7 @@ export class SharedExamsController {
     const outcome = await this.dataSource.transaction(async (tx) => {
       await tx.query('SELECT id FROM shared_exams WHERE id = $1 FOR UPDATE', [source.id]);
       const entry = await tx.getRepository(SharedExam).findOne({ where: { id } });
-      if (!entry || entry.status !== 'published') throw errors.notFound('آزمون بانک پیدا نشد.');
+      if (!entry || entry.status !== 'published' || moderationBlocks(entry)) throw errors.notFound('آزمون بانک پیدا نشد.');
 
       const existing = await this.currentCopy(workspaceId, id, tx);
       if (existing) {

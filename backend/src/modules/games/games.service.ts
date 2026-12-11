@@ -28,6 +28,13 @@ import { DedupService } from '../dedup/dedup.service';
 const G = shared.gameEngine;
 const U = shared.util;
 
+/** Administrative moderation states that keep a game out of the public bank. */
+const BLOCKED_MODERATION = ['rejected', 'suspended', 'revoked'];
+
+function moderationBlocks(row: { moderationStatus?: string } | null | undefined): boolean {
+  return !!row && BLOCKED_MODERATION.includes(String(row.moderationStatus || ''));
+}
+
 type Snapshot = any;
 
 function text(value: unknown, max: number): string {
@@ -107,10 +114,11 @@ export class GamesService {
       // owner, but it is no longer part of the public bank.
       qb.where('g.visibility = :shared', { shared: 'shared' })
         .andWhere('g.status = :published', { published: 'published' })
-        .andWhere('g.publicationState = :active', { active: 'active' });
+        .andWhere('g.publicationState = :active', { active: 'active' })
+        .andWhere("COALESCE(g.moderationStatus, '') NOT IN ('rejected', 'suspended', 'revoked')");
     } else {
       qb.where(
-        '(g.workspaceId = :workspaceId OR (g.visibility = :shared AND g.status = :published AND g.publicationState = :active))',
+        "(g.workspaceId = :workspaceId OR (g.visibility = :shared AND g.status = :published AND g.publicationState = :active AND COALESCE(g.moderationStatus, '') NOT IN ('rejected', 'suspended', 'revoked')))",
         {
           workspaceId,
           shared: 'shared',
@@ -471,6 +479,9 @@ export class GamesService {
     const row = await this.games.findOne({ where: { id } });
     if (!row) throw errors.notFound('بازی پیدا نشد.');
     this.assertOwner(userId, row);
+    if (moderationBlocks(row)) {
+      throw errors.conflict('این بازی توسط مدیر کل مسدود شده است و تا بازبینی مجدد قابل انتشار نیست.');
+    }
     if (row.format === 'html5') {
       if (!row.packageId) throw errors.validation('این بازی بستهٔ HTML5 ندارد.');
       const pkg = await this.packages.findOne({ where: { id: row.packageId } });
@@ -550,6 +561,9 @@ export class GamesService {
     const row = await this.games.findOne({ where: { id } });
     if (!row) throw errors.notFound('بازی پیدا نشد.');
     this.assertOwner(userId, row);
+    if (shared && moderationBlocks(row)) {
+      throw errors.conflict('این بازی توسط مدیر کل مسدود شده است و تا بازبینی مجدد قابل اشتراک‌گذاری نیست.');
+    }
     if (shared && row.status !== 'published') {
       throw errors.validation('فقط بازی منتشرشده را می‌توان با بانک اشتراکی به اشتراک گذاشت.');
     }
@@ -622,7 +636,7 @@ export class GamesService {
   /** The public preview: metadata, provenance and the frozen content. */
   async previewSharedGame(userId: string, id: string) {
     const row = await this.games.findOne({ where: { id } });
-    if (!row || row.visibility !== 'shared' || row.status !== 'published' || row.publicationState !== 'active') {
+    if (!row || row.visibility !== 'shared' || row.status !== 'published' || row.publicationState !== 'active' || moderationBlocks(row)) {
       throw errors.notFound('بازی اشتراکی پیدا نشد.');
     }
     const version = await this.versions.findOne({ where: { gameId: id }, order: { version: 'DESC' } });
@@ -644,7 +658,7 @@ export class GamesService {
     await this.access.requireManager(userId, workspaceId);
     if (!isUuid(id)) throw errors.validation('بازی انتخاب‌شده معتبر نیست.');
     const source = await this.games.findOne({ where: { id } });
-    if (!source || source.visibility !== 'shared' || source.status !== 'published' || source.publicationState !== 'active') {
+    if (!source || source.visibility !== 'shared' || source.status !== 'published' || source.publicationState !== 'active' || moderationBlocks(source)) {
       throw errors.notFound('بازی اشتراکی پیدا نشد.');
     }
     const latest = await this.versions.findOne({ where: { gameId: id }, order: { version: 'DESC' } });
@@ -812,7 +826,7 @@ export class GamesService {
     const game = await this.games.findOne({ where: { id: gameId } });
     if (!game) throw errors.validation('بازی انتخاب‌شده پیدا نشد.');
     if (game.workspaceId !== workspaceId) {
-      if (!(game.visibility === 'shared' && game.status === 'published' && game.publicationState === 'active')) {
+      if (!(game.visibility === 'shared' && game.status === 'published' && game.publicationState === 'active' && !moderationBlocks(game))) {
         throw errors.forbidden('این بازی در دسترس فضای کاری شما نیست.');
       }
     }
@@ -1765,7 +1779,8 @@ export class GamesService {
         (error as any)?.code === 'FORBIDDEN' &&
         game.visibility === 'shared' &&
         game.status === 'published' &&
-        game.publicationState === 'active'
+        game.publicationState === 'active' &&
+        !moderationBlocks(game)
       ) {
         return game;
       }
@@ -1809,6 +1824,8 @@ export class GamesService {
       isShared: row.visibility === 'shared',
       /** active | duplicate — a duplicate is hidden from the public bank. */
       publicationState: row.publicationState || 'active',
+      /** '' | approved | rejected | suspended | revoked (administrative decision). */
+      moderationStatus: row.moderationStatus || '',
       canonicalGameId: row.canonicalGameId || null,
       /** Provenance of a received copy; empty on an original game. */
       originGameId: row.originGameId || null,

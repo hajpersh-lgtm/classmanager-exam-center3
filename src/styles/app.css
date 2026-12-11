@@ -2076,3 +2076,18 @@ input.runner-answer { min-height: 48px; }
   .kv { grid-template-columns: minmax(80px, 1fr) 2fr; }
   .admin-history-row { gap: 9px; padding: 10px 2px; }
 }
+
+/* Super-admin content moderation (shared exams, games, question bank). */
+.detail-fact {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: #fff; min-width: 0;
+}
+.detail-fact strong { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.preview-list { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }
+.preview-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; overflow-wrap: anywhere; }
+.preview-list li .badge { flex-shrink: 0; }
+.timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.timeline li { display: flex; flex-direction: column; gap: 3px; padding: 10px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.timeline li:last-child { border-bottom: 0; }
+.question-text { font-size: var(--text-sm); line-height: 2; margin: 0 0 10px; overflow-wrap: anywhere; }

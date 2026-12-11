@@ -50,6 +50,6 @@ import { GamesService } from './games.service';
   ],
   controllers: [GamesController, StudentGamesController, GamePackagesController, GameContentController],
   providers: [GamesService, GamePackagesService, GameContentTokenCleanup],
-  exports: [GameContentTokenCleanup]
+  exports: [GameContentTokenCleanup, GamePackagesService]
 })
 export class GamesModule {}

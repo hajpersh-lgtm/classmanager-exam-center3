@@ -40,7 +40,13 @@ export const REAUTH_SCOPES = {
   /** Correcting the global national-code identity of a student. */
   STUDENT_IDENTITY: 'student.identity',
   /** Archiving or reactivating a class. */
-  CLASS_STATUS: 'class.status'
+  CLASS_STATUS: 'class.status',
+  /** Revoking or restoring a shared exam in the public bank. */
+  EXAM_MODERATE: 'exam.moderate',
+  /** Approving, rejecting, suspending, re-enabling or revoking a shared game. */
+  GAME_MODERATE: 'game.moderate',
+  /** Approving, rejecting, withdrawing or restoring a question-bank entry. */
+  QUESTION_MODERATE: 'question.moderate'
 } as const;
 
 export type ReauthScope = (typeof REAUTH_SCOPES)[keyof typeof REAUTH_SCOPES];
