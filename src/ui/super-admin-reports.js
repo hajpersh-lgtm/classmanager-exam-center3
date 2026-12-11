@@ -372,9 +372,14 @@
         sectionTitle('تاریخچهٔ گزارش'),
         timelineBlock(detail.timeline || [])
       ]);
-      if (entity.title && modal.panel && modal.panel.querySelector) {
-        const title = modal.panel.querySelector('h2');
-        if (title) title.textContent = 'گزارش: ' + entity.title;
+      if (modal.panel && modal.panel.querySelector) {
+        if (entity.title) {
+          const title = modal.panel.querySelector('h2');
+          if (title) title.textContent = 'گزارش: ' + entity.title;
+        }
+        // The placeholder subtitle belongs to the loading state only.
+        const subtitle = modal.panel.querySelector('.modal-sub');
+        if (subtitle) subtitle.textContent = 'شناسهٔ گزارش: ' + String(detail.id).slice(0, 8);
       }
     }
 
