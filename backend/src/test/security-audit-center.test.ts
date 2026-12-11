@@ -329,7 +329,7 @@ test('security and audit center — audit explorer, immutability and sessions', 
       entityId: state.adminId,
       actorUserId: state.adminId,
       metadata: {
-        reason: 'بررسی امنیتی',
+        reason: 'بررسی امنیتی؛ کد ملی ' + rawNationalCode + '؛ توکن ' + rawToken,
         password: secretPassword,
         token: rawToken,
         nationalCode: rawNationalCode,
@@ -341,7 +341,12 @@ test('security and audit center — audit explorer, immutability and sessions', 
 
     const detail = await api(ctx, 'GET', `/admin/audit-events/${id}`, undefined, state.token);
     assert.equal(detail.status, 200, JSON.stringify(detail.body));
-    assert.equal(detail.body.reason, 'بررسی امنیتی');
+    const expectedSafeReason =
+      'بررسی امنیتی؛ کد ملی \\u2022\\u2022\\u2022\\u2022\\u2022\\u20225678؛ توکن [redacted]';
+    assert.equal(detail.body.reason, expectedSafeReason);
+    const list = await api(ctx, 'GET', '/admin/audit-events?action=admin.test.redaction&pageSize=10', undefined, state.token);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.equal(list.body.items.find((item: any) => item.id === id)?.reason, expectedSafeReason);
     assert.equal(detail.body.metadata.password, '[redacted]');
     assert.equal(detail.body.metadata.token, '[redacted]');
     assert.equal(detail.body.metadata.nationalCode, '[redacted]');
@@ -353,6 +358,7 @@ test('security and audit center — audit explorer, immutability and sessions', 
     assert.equal(serialized.includes(secretPassword), false, 'password must never be returned');
     assert.equal(serialized.includes(rawToken), false, 'token must never be returned');
     assert.equal(serialized.includes(rawNationalCode), false, 'national code must never be returned');
+    assert.equal(serialized.includes(rawToken), false, 'reason must never expose token-like values');
   });
 
   await t.test('audit_events refuses UPDATE, DELETE and TRUNCATE but accepts INSERT', async () => {
