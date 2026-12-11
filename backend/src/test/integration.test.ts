@@ -808,6 +808,16 @@ test('Xdars API — integration', async (t) => {
       state.teacher.accessToken
     );
     assert.equal(enabled.status, 200);
+    // Reactivation restores the membership itself, not only the global account:
+    // the roster row comes back as active and the enrollment grants access again.
+    const relisted = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/students`, undefined, state.teacher.accessToken);
+    const enabledRow = relisted.body.find((row: any) => row.id === state.studentB.id);
+    assert.equal(enabledRow.status, 'active', 'the reactivated account returns to the roster');
+    const reactivatedEnrollment = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 AND workspace_id = $2',
+      [state.studentB.id, state.workspaceId]
+    );
+    assert.equal(reactivatedEnrollment[0].status, 'active', 'reactivation restores the membership');
     assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
   });
 
