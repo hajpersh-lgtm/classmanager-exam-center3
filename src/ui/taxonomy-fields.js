@@ -177,7 +177,7 @@
       fieldField,
       D.field('درس' + (opts.requireGradeSubject ? ' *' : ''), subjectSelect),
       D.field('فصل', h('div', null, chapterInput, chapterList), 'شماره یا نام فصل را می‌توانید آزادانه وارد کنید.'),
-      D.field('مبحث', h('div', null, topicRow, hint))
+      D.field('مبحث', h('div', null, topicRow, topicList, hint))
     );
 
     function emit() {
