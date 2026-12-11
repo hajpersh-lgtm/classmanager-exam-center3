@@ -1,5 +1,5 @@
 import { DataSource, In } from 'typeorm';
-import { ClassRoom, Student, StudentEnrollment, Workspace } from '../../database/entities';
+import { ClassRoom, Student, StudentEnrollment, TeacherProfile, Workspace } from '../../database/entities';
 import { errors } from '../../common/errors';
 import {
   encryptNationalCode,
@@ -88,6 +88,10 @@ export async function assignNationalCode(dataSource: DataSource, studentId: stri
   const hmac = nationalCodeHmac(normalizeNationalCode(nationalCode));
   const existing = await dataSource.getRepository(Student).findOne({ where: { nationalCodeHmac: hmac } });
   if (existing && existing.id !== studentId) throw errors.conflict('ثبت این کد ملی ممکن نیست.');
+  // The identity is global across roles: a teacher account may not already own
+  // the same national code.
+  const teacherAccount = await dataSource.getRepository(TeacherProfile).findOne({ where: { nationalCodeHmac: hmac } });
+  if (teacherAccount) throw errors.conflict('ثبت این کد ملی ممکن نیست.');
   await dataSource.getRepository(Student).update(
     { id: studentId },
     {

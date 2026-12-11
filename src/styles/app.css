@@ -236,6 +236,13 @@ svg { flex-shrink: 0; }
   display: grid; place-items: center; color: var(--brand-800);
   font-weight: var(--weight-bold); font-size: 15px;
 }
+/* A student row opens the profile; the whole cell is the control. */
+.student-cell-link {
+  background: none; border: 0; padding: 0; font: inherit; color: inherit;
+  text-align: right; cursor: pointer; width: 100%;
+}
+.student-cell-link:hover .row-title { color: var(--brand-700); }
+.student-cell-link:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 3px; border-radius: var(--radius-sm); }
 .photo-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
 .photo-preview {
   width: 132px; height: 132px; border-radius: var(--radius-sm); overflow: hidden; flex-shrink: 0;

@@ -20,6 +20,27 @@ function studentId(principal: Principal): string {
 }
 
 /**
+ * A student never joins a workspace without a class. A chosen class must belong
+ * to the workspace; without one, the single active class is inferred and a
+ * workspace with several classes asks the teacher to choose explicitly.
+ */
+async function resolveEnrollmentClass(
+  classes: Repository<ClassRoom>,
+  workspaceId: string,
+  classId?: string | null
+): Promise<string> {
+  if (classId) {
+    const room = await classes.findOne({ where: { id: classId, workspaceId } });
+    if (!room) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+    return room.id;
+  }
+  const active = await classes.find({ where: { workspaceId, status: 'active' }, order: { createdAt: 'ASC' } });
+  if (active.length === 1) return active[0].id;
+  if (!active.length) throw errors.validation('ابتدا یک کلاس بسازید؛ عضویت دانش‌آموز بدون کلاس ممکن نیست.');
+  throw errors.validation('انتخاب کلاس الزامی است.');
+}
+
+/**
  * Multi-teacher membership.
  *
  * A teacher issues an expiring invitation code for a class. The student signs in
@@ -51,11 +72,9 @@ export class EnrollmentsController {
   ) {
     const userId = teacherId(principal);
     await this.access.requireManager(userId, workspaceId);
-    const classId = String(body?.classId || '').trim() || null;
-    if (classId) {
-      const room = await this.classes.findOne({ where: { id: classId, workspaceId } });
-      if (!room) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
-    }
+    // Every membership lands in a class, so the invite carries one too: the
+    // chosen class, or the only active class of the workspace.
+    const classId = await resolveEnrollmentClass(this.classes, workspaceId, String(body?.classId || '').trim() || null);
     const hours = Math.min(Math.max(Number(body?.expiresInHours) || 72, 1), 24 * 30);
     const maxUses = Math.min(Math.max(Number(body?.maxUses) || 1, 1), 500);
     const invite = await this.invites.save({
@@ -157,15 +176,24 @@ export class EnrollmentsController {
   async approveEnrollment(
     @CurrentPrincipal() principal: Principal,
     @Param('workspaceId') workspaceId: string,
-    @Param('enrollmentId') enrollmentId: string
+    @Param('enrollmentId') enrollmentId: string,
+    @Body() body: any
   ) {
     const userId = teacherId(principal);
     await this.access.requireManager(userId, workspaceId);
     const enrollment = await this.enrollments.findOne({ where: { id: enrollmentId, workspaceId } });
     if (!enrollment) throw errors.notFound('درخواست عضویت پیدا نشد.');
+    // Approval is the moment the membership becomes real, so the class rule is
+    // enforced here as well: a request made before the class rule existed still
+    // cannot activate an unassigned student.
+    const classId = await resolveEnrollmentClass(
+      this.classes,
+      workspaceId,
+      String(body?.classId || '').trim() || enrollment.classId || null
+    );
     await this.enrollments.update(
       { id: enrollmentId },
-      { status: 'active', approvedAt: new Date(), updatedAt: new Date() }
+      { status: 'active', classId, approvedAt: new Date(), updatedAt: new Date() }
     );
     // The student may have been deactivated after losing every membership.
     await this.students.update({ id: enrollment.studentId }, { status: 'active', updatedAt: new Date() });
@@ -174,9 +202,10 @@ export class EnrollmentsController {
       actorUserId: userId,
       action: 'enrollment.approved',
       entity: 'student_enrollment',
-      entityId: enrollmentId
+      entityId: enrollmentId,
+      metadata: { classId }
     });
-    return { ok: true, status: 'active' };
+    return { ok: true, status: 'active', classId };
   }
 
   /**
