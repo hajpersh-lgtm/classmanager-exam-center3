@@ -375,7 +375,9 @@
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         opts.forEach((opt, i) => {
           block.appendChild(h('div', { class: 'option-preview' },
-            h('span', { class: 'letter', text: q.type === 'tf' ? (i === 0 ? '✓' : '✗') : q.type === 'multi' ? '☐' : String.fromCharCode(65 + i) }),
+            // Options are numbered from ۱, matching the teacher form and the
+            // student runner; true/false keeps its ✓/✗ marks.
+            h('span', { class: 'letter', text: q.type === 'tf' ? (i === 0 ? '✓' : '✗') : U.faNum(i + 1) }),
             h('span', { text: opt })
           ));
         });

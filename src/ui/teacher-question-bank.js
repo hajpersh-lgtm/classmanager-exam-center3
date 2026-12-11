@@ -154,7 +154,7 @@
   // --------------------------------------------------------------- filters
 
   function hasFilters(values) {
-    return ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].some(
+    return ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].some(
       (key) => String(values[key] || '').trim() !== ''
     );
   }
@@ -184,7 +184,7 @@
       small: true,
       icon: 'refresh',
       onclick: () => {
-        tax.setValues({ grade: '', subject: '', chapter: '', topic: '' });
+        tax.setValues({ grade: '', branch: '', field: '', subject: '', chapter: '', topic: '' });
         search.value = '';
         type.value = '';
         difficulty.value = '';
@@ -238,10 +238,14 @@
           // Numbered from ۱ for the teacher; the stored key stays zero-based so
           // «گزینه ۲» is always the second option in the bank, the exam and the
           // grading record.
-          controls.correct = D.select([], String(data.correct == null ? 0 : data.correct));
+          const initialCorrect = Number.isInteger(Number(data.correct)) ? Number(data.correct) : 0;
+          controls.correct = D.select([], String(initialCorrect));
           const refreshCorrect = () => {
             const options = splitLines(controls.options.value);
-            const previous = Number(controls.correct.value);
+            // Before the first render the <select> has no options, so its value
+            // is ''; fall back to the stored index instead of collapsing to the
+            // first option, which would silently overwrite the answer key.
+            const previous = controls.correct.options.length ? Number(controls.correct.value) : initialCorrect;
             controls.correct.textContent = '';
             if (!options.length) {
               const empty = document.createElement('option');
@@ -335,11 +339,18 @@
     // A new question starts on the teacher's last saved grade/subject, or the
     // grade of their profile; editing keeps the question's own classification.
     const seeds = question
-      ? { grade: data.grade || '', subject: data.subject || '' }
+      ? { grade: data.grade || '', branch: data.branch || '', field: data.field || '', subject: data.subject || '' }
       : CM.teacherDefaults.taxonomyDefaults();
     const taxonomy = CM.taxonomyFields.create({
       catalog: catalog,
-      values: { grade: seeds.grade, subject: seeds.subject, chapter: data.chapter || '', topic: data.topic || '' },
+      values: {
+        grade: seeds.grade,
+        branch: seeds.branch || '',
+        field: seeds.field || '',
+        subject: seeds.subject,
+        chapter: data.chapter || '',
+        topic: data.topic || ''
+      },
       client: client(),
       requireGradeSubject: true
     });
@@ -375,6 +386,8 @@
           type: type,
           text: text.value.trim(),
           grade: t.grade,
+          branch: t.branch,
+          field: t.field,
           subject: t.subject,
           chapter: t.chapter,
           topic: t.topic,
@@ -710,7 +723,7 @@
       params.set('page', String(view.page));
       params.set('pageSize', String(PAGE_SIZE));
       params.set('sort', view.sort);
-      ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+      ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
         const value = String(values[key] || '').trim();
         if (value) params.set(key, value);
       });
@@ -802,7 +815,14 @@
     function init(cat) {
       catalog = cat;
       filters = createFilters(catalog, {
-        values: { grade: exam.grade || '', subject: exam.subject || '', chapter: '', topic: '' },
+        values: {
+          grade: exam.grade || '',
+          branch: exam.branch || '',
+          field: exam.field || '',
+          subject: exam.subject || '',
+          chapter: '',
+          topic: ''
+        },
         onChange: () => {
           view.page = 1;
           if (view.ready) load();
@@ -921,7 +941,7 @@
         params.set('page', String(view.page));
         params.set('pageSize', String(PAGE_SIZE));
         params.set('sort', view.sort);
-        ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+        ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
           const value = String(values[key] || '').trim();
           if (value) params.set(key, value);
         });
@@ -1096,7 +1116,7 @@
         params.set('page', String(view.page));
         params.set('pageSize', String(PAGE_SIZE));
         params.set('sort', view.sort);
-        ['q', 'grade', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
+        ['q', 'grade', 'branch', 'field', 'subject', 'chapter', 'topic', 'type', 'difficulty', 'tag'].forEach((key) => {
           const value = String(values[key] || '').trim();
           if (value) params.set(key, value);
         });

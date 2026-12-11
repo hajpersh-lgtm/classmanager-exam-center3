@@ -4,6 +4,8 @@ import { Repository } from 'typeorm';
 import {
   Question,
   TaxonomyChapter,
+  TaxonomyField,
+  TaxonomyFieldSubject,
   TaxonomyGrade,
   TaxonomyGradeSubject,
   TaxonomySubject,
@@ -32,24 +34,47 @@ export class TaxonomyService {
     @InjectRepository(TaxonomyGradeSubject) private readonly links: Repository<TaxonomyGradeSubject>,
     @InjectRepository(TaxonomyChapter) private readonly chapters: Repository<TaxonomyChapter>,
     @InjectRepository(TaxonomyTopic) private readonly topics: Repository<TaxonomyTopic>,
+    @InjectRepository(TaxonomyField) private readonly fields: Repository<TaxonomyField>,
+    @InjectRepository(TaxonomyFieldSubject) private readonly fieldSubjects: Repository<TaxonomyFieldSubject>,
     @InjectRepository(Question) private readonly questions: Repository<Question>
   ) {}
 
   // ------------------------------------------------------------------ catalog
 
   async catalog() {
-    const [grades, subjects, links, chapters, topics] = await Promise.all([
+    const [grades, subjects, links, chapters, topics, fields, fieldLinks] = await Promise.all([
       this.grades.find({ order: { position: 'ASC' } }),
       this.subjects.find({ order: { position: 'ASC' } }),
       this.links.find(),
       this.chapters.find({ order: { position: 'ASC' } }),
-      this.topics.find({ order: { name: 'ASC' } })
+      this.topics.find({ order: { name: 'ASC' } }),
+      this.fields.find({ order: { position: 'ASC' } }),
+      this.fieldSubjects.find({ order: { position: 'ASC' } })
     ]);
     const gradeById = new Map(grades.map((row) => [row.id, row.name]));
     const subjectById = new Map(subjects.map((row) => [row.id, row.name]));
+    const fieldById = new Map(fields.map((row) => [row.id, row]));
+    const branchNames: string[] = [];
+    fields.forEach((row) => {
+      if (row.branch && branchNames.indexOf(row.branch) < 0) branchNames.push(row.branch);
+    });
     return {
       grades: grades.map((row) => ({ id: row.id, name: row.name, level: row.level, position: row.position, active: row.active })),
       subjects: subjects.map((row) => ({ id: row.id, name: row.name, position: row.position, active: row.active })),
+      branches: branchNames.map((name) => ({ name: name })),
+      fields: fields.map((row) => ({ id: row.id, name: row.name, branch: row.branch, position: row.position, active: row.active })),
+      fieldSubjects: fieldLinks
+        .map((row) => {
+          const fieldRow = fieldById.get(row.fieldId);
+          return {
+            branch: fieldRow ? fieldRow.branch : '',
+            field: fieldRow ? fieldRow.name : '',
+            grade: gradeById.get(row.gradeId) || '',
+            subject: subjectById.get(row.subjectId) || '',
+            position: row.position
+          };
+        })
+        .filter((row) => row.field && row.grade && row.subject),
       gradeSubjects: links
         .map((row) => ({
           grade: gradeById.get(row.gradeId) || '',
@@ -118,6 +143,30 @@ export class TaxonomyService {
       return await this.subjects.save({ name: value, position: 500, active: true });
     } catch {
       return this.resolveSubject(value);
+    }
+  }
+
+  /** Resolves a رشته by name, optionally within one شاخه. */
+  async resolveField(name: string, branch?: string): Promise<TaxonomyField | null> {
+    const value = String(name || '').trim();
+    if (!value) return null;
+    const rows = await this.fields.find();
+    const inBranch = branch ? rows.filter((row) => row.branch === String(branch).trim()) : rows;
+    const canonical = tax.resolveName(inBranch.map((row) => row.name), value);
+    return inBranch.find((row) => row.name === canonical) || null;
+  }
+
+  /** Adds a legacy field value instead of dropping it. */
+  async ensureField(name: string, branch?: string): Promise<TaxonomyField | null> {
+    const value = String(name || '').trim().slice(0, 120);
+    if (!value) return null;
+    const existing = await this.resolveField(value, branch);
+    if (existing) return existing;
+    const branchName = String(branch || '').trim().slice(0, 60);
+    try {
+      return await this.fields.save({ name: value, branch: branchName, position: 900, active: true });
+    } catch {
+      return this.resolveField(value, branchName);
     }
   }
 
@@ -221,6 +270,18 @@ export class TaxonomyService {
     if (subject) next.subject = subject.name;
     if (grade && subject) await this.ensureGradeSubject(grade, subject);
 
+    // شاخه و رشته are only meaningful for دهم تا دوازدهم; a legacy value that
+    // is not in the official list is adopted, never dropped.
+    if (next.field) {
+      const field = await this.ensureField(next.field, next.branch);
+      if (field) {
+        next.field = field.name;
+        next.branch = field.branch || String(next.branch || '').trim();
+      }
+    } else if (next.branch) {
+      next.branch = String(next.branch).trim().slice(0, 60);
+    }
+
     if (next.chapter && subject) {
       const chapter = await this.ensureChapter(subject, grade, next.chapter);
       if (chapter) next.chapter = chapter.name;
@@ -291,6 +352,21 @@ export class TaxonomyService {
     for (let index = 0; index < gradeIds.length; index += 1) {
       const grade = await this.grades.findOne({ where: { id: String(gradeIds[index]) } });
       if (grade) await this.ensureGradeSubject(grade, row);
+    }
+    // A subject added for a رشته is linked to that field and the chosen grades.
+    const fieldIds: string[] = Array.isArray(body?.fieldIds) ? body.fieldIds : [];
+    for (const fieldId of fieldIds) {
+      const field = await this.fields.findOne({ where: { id: String(fieldId) } });
+      if (!field) continue;
+      for (let index = 0; index < gradeIds.length; index += 1) {
+        const grade = await this.grades.findOne({ where: { id: String(gradeIds[index]) } });
+        if (!grade) continue;
+        try {
+          await this.fieldSubjects.insert({ fieldId: field.id, subjectId: row.id, gradeId: grade.id, position: index });
+        } catch {
+          /* the link already exists */
+        }
+      }
     }
     return row;
   }

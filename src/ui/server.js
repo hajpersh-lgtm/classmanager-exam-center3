@@ -785,10 +785,13 @@
     }
 
     async function save(questionId, value) {
+      // The local answer is updated first: a second gesture (the next checkbox
+      // or the next matching row) must build on what the student just chose,
+      // not on the state captured when the question was rendered.
+      answers[questionId] = value;
+      renderNav();
       try {
         await state.client.put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value });
-        answers[questionId] = value;
-        renderNav();
       } catch (error) {
         D.toast(error.message, 'error');
       }
@@ -822,7 +825,10 @@
         options.forEach((option, index) => {
           const value = question.type === 'tf' ? index === 0 : index;
           const input = h('input', { type: 'radio', name: 'q-' + question.id, checked: current === value, onchange: () => save(question.id, value) });
-          body.appendChild(h('label', { class: 'check' }, input, h('span', { text: option })));
+          // Numbers start at ۱ for the student too, so the question text's
+          // «گزینه ۲» always means the second option on screen.
+          const label = question.type === 'tf' ? option : U.faNum(index + 1) + '. ' + option;
+          body.appendChild(h('label', { class: 'check' }, input, h('span', { text: label })));
         });
       } else if (question.type === 'multi') {
         const selected = Array.isArray(current) ? current.slice() : [];
@@ -831,21 +837,32 @@
             type: 'checkbox',
             checked: selected.indexOf(index) >= 0,
             onchange: (event) => {
-              const next = selected.filter((value) => value !== index);
+              // Read the live selection: toggling two boxes in a row must keep
+              // both choices, never drop the first one.
+              const live = Array.isArray(answers[question.id]) ? answers[question.id].slice() : [];
+              const next = live.filter((value) => value !== index);
               if (event.target.checked) next.push(index);
               save(question.id, next.sort((a, b) => a - b));
             }
           });
-          body.appendChild(h('label', { class: 'check' }, input, h('span', { text: option })));
+          body.appendChild(
+            h('label', { class: 'check' }, input, h('span', { text: U.faNum(index + 1) + '. ' + option }))
+          );
         });
       } else if (question.type === 'matching') {
         (question.pairs || []).forEach((pair) => {
-          const select = D.select((question.rightOptions || []).map((option) => ({ value: option.id, label: option.text })), { value: (current && current[pair.id]) || '' });
+          const selected = answers[question.id] && typeof answers[question.id] === 'object' ? answers[question.id][pair.id] || '' : '';
+          const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
+            (question.rightOptions || []).map((option) => ({ value: option.id, label: option.text }))
+          );
+          // D.select takes the selected value as its second argument; the
+          // saved answer must stay selected after the question re-renders.
+          const select = D.select(options, selected);
           select.addEventListener('change', () => {
-            const next = Object.assign({}, current || {});
-            if (select.value) next[pair.id] = select.value;
-            else delete next[pair.id];
-            save(question.id, next);
+            const live = answers[question.id] && typeof answers[question.id] === 'object' ? Object.assign({}, answers[question.id]) : {};
+            if (select.value) live[pair.id] = select.value;
+            else delete live[pair.id];
+            save(question.id, live);
           });
           body.appendChild(h('div', { class: 'field-row' }, h('span', { text: pair.left }), select));
         });

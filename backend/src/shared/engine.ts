@@ -30,6 +30,8 @@ require(path.join(repoRoot, 'src', 'core', 'scoring.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'schema.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'curriculum.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'taxonomy.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const grading = require(path.join(repoRoot, 'src', 'core', 'grading.js'));
@@ -50,6 +52,7 @@ export const shared = {
   util: CM.util,
   schema: CM.schema,
   scoring: CM.scoring,
+  curriculum: CM.curriculum,
   taxonomy: CM.taxonomy,
   repoRoot
 };

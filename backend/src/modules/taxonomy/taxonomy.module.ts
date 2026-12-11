@@ -3,6 +3,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   Question,
   TaxonomyChapter,
+  TaxonomyField,
+  TaxonomyFieldSubject,
   TaxonomyGrade,
   TaxonomyGradeSubject,
   TaxonomySubject,
@@ -20,6 +22,8 @@ import { TaxonomyService } from './taxonomy.service';
       TaxonomyGradeSubject,
       TaxonomyChapter,
       TaxonomyTopic,
+      TaxonomyField,
+      TaxonomyFieldSubject,
       Question
     ]),
     AdminModule

@@ -53,10 +53,34 @@
     return activeNames(catalog && catalog.grades, 'position');
   }
 
-  function subjectNames(catalog, grade) {
-    const list = catalog && catalog.subjects ? catalog.subjects : [];
+  /** The شاخه‌ها a grade splits into (empty for پایه اول تا نهم). */
+  function branchNames(catalog, grade) {
+    return T.branchesForGrade(grade, catalog || T.catalog());
+  }
+
+  /** The official رشته‌ها of one شاخه, or all of them when none is chosen. */
+  function fieldNames(catalog, grade, branch) {
+    return T.fieldsForGrade(grade, branch, catalog || T.catalog());
+  }
+
+  /**
+   * Subjects of a grade. A grade with fields (دهم تا دوازدهم) needs its field
+   * first: the list is exactly that field's official subjects.
+   */
+  function subjectNames(catalog, grade, field, branch) {
+    const c = catalog || T.catalog();
+    if (grade && branchNames(c, grade).length) {
+      // With a field: exactly that field's official subjects. Without one
+      // (a legacy screen or an old question) the union keeps every subject.
+      if (field) {
+        const fromField = T.subjectsForField(grade, field, c, branch);
+        if (fromField.length) return fromField;
+      }
+      return T.subjectsForGrade(grade, c);
+    }
+    const list = c.subjects ? c.subjects : [];
     const allowed = new Set(
-      ((catalog && catalog.gradeSubjects) || []).filter((row) => row.grade === grade).map((row) => row.subject)
+      (c.gradeSubjects || []).filter((row) => row.grade === grade).map((row) => row.subject)
     );
     return list
       .filter((row) => row && row.active !== false && (!grade || allowed.has(row.name)))
@@ -124,25 +148,36 @@
    */
   function create(options) {
     const opts = options || {};
-    const values = Object.assign({ grade: '', subject: '', chapter: '', topic: '' }, opts.values || {});
+    const values = Object.assign({ grade: '', branch: '', field: '', subject: '', chapter: '', topic: '' }, opts.values || {});
     let catalog = opts.catalog || T.catalog();
     const uid = 'tax' + (counter += 1);
     const gradeSelect = D.select([], '', { 'aria-label': 'پایه تحصیلی' });
+    const branchSelect = D.select([], '', { 'aria-label': 'شاخه تحصیلی' });
+    const fieldSelect = D.select([], '', { 'aria-label': 'رشته تحصیلی' });
     const subjectSelect = D.select([], '', { 'aria-label': 'درس' });
-    const chapterSelect = D.select([], '', { 'aria-label': 'فصل' });
+    // فصل is free text: a number («۳»), a name, or a legacy value — never
+    // limited to a fixed list. The datalist only offers suggestions.
+    const chapterInput = D.input({ placeholder: 'شماره یا نام فصل (اختیاری)', 'aria-label': 'فصل' });
+    chapterInput.setAttribute('autocomplete', 'off');
+    const chapterList = h('datalist', { id: uid + '-chapters' });
+    chapterInput.setAttribute('list', uid + '-chapters');
     const topicInput = D.input({ placeholder: 'جست‌وجو یا افزودن مبحث…', list: uid + '-topics', 'aria-label': 'مبحث' });
     topicInput.setAttribute('autocomplete', 'off');
     const topicList = h('datalist', { id: uid + '-topics' });
     const addTopicBtn = D.button('افزودن', { variant: 'ghost', small: true, icon: 'plus', title: 'افزودن مبحث جدید به فهرست' });
     const hint = h('div', { class: 'taxonomy-hint' });
     const topicRow = h('div', { class: 'topic-row' }, topicInput, addTopicBtn);
+    const branchField = D.field('شاخه تحصیلی' + (opts.requireGradeSubject ? ' *' : ''), branchSelect);
+    const fieldField = D.field('رشته تحصیلی' + (opts.requireGradeSubject ? ' *' : ''), fieldSelect);
     const host = h(
       'div',
       { class: opts.compact ? 'taxonomy-fields is-compact' : 'taxonomy-fields' },
       D.field('پایه تحصیلی' + (opts.requireGradeSubject ? ' *' : ''), gradeSelect),
+      branchField,
+      fieldField,
       D.field('درس' + (opts.requireGradeSubject ? ' *' : ''), subjectSelect),
-      D.field('فصل', chapterSelect),
-      D.field('مبحث', h('div', null, topicRow, hint))
+      D.field('فصل', h('div', null, chapterInput, chapterList), 'شماره یا نام فصل را می‌توانید آزادانه وارد کنید.'),
+      D.field('مبحث', h('div', null, topicRow, topicList, hint))
     );
 
     function emit() {
@@ -154,8 +189,12 @@
       hint.style.display = text ? '' : 'none';
     }
 
+    function gradeHasFields() {
+      return !!values.grade && branchNames(catalog, values.grade).length > 0;
+    }
+
     function validSubjects() {
-      return subjectNames(catalog, values.grade);
+      return subjectNames(catalog, values.grade, values.field, values.branch);
     }
 
     function validChapters() {
@@ -165,10 +204,41 @@
     /** Clears only what became invalid; a still-valid choice is kept. */
     function reconcile(changed) {
       if (!values.grade) {
+        values.branch = '';
+        values.field = '';
         values.subject = '';
         values.chapter = '';
         values.topic = '';
         return;
+      }
+      const branches = branchNames(catalog, values.grade);
+      if (!branches.length) {
+        values.branch = '';
+        values.field = '';
+      } else {
+        if (values.branch && branches.indexOf(values.branch) < 0) {
+          values.branch = '';
+          values.field = '';
+        }
+        const fields = fieldNames(catalog, values.grade, values.branch);
+        if (values.field && fields.indexOf(values.field) < 0) values.field = '';
+        // An older question may carry a field-less classification: adopt the
+        // field that actually teaches its subject instead of dropping it.
+        if (!values.field && values.subject) {
+          const inferred = fields.find(
+            (name) => T.subjectsForField(values.grade, name, catalog, values.branch).indexOf(values.subject) >= 0
+          );
+          if (inferred) values.field = inferred;
+        }
+        if (values.field) {
+          values.branch = T.branchOfField(values.field, catalog, values.branch) || values.branch;
+        }
+        if (!values.field) {
+          values.subject = '';
+          values.chapter = '';
+          values.topic = '';
+          return;
+        }
       }
       if (values.subject && validSubjects().indexOf(values.subject) < 0) {
         values.subject = '';
@@ -180,8 +250,7 @@
         values.topic = '';
         return;
       }
-      if (values.chapter && validChapters().indexOf(values.chapter) < 0) values.chapter = '';
-      if (changed === 'subject') values.topic = '';
+      if (changed === 'subject' || changed === 'field') values.topic = '';
     }
 
     function render() {
@@ -189,9 +258,31 @@
       fillSelect(gradeSelect, gradeNames(catalog), values.grade, '— انتخاب پایه —');
       gradeSelect.disabled = disabled;
 
+      const branches = branchNames(catalog, values.grade);
+      branchField.style.display = branches.length ? '' : 'none';
+      fieldField.style.display = branches.length ? '' : 'none';
+      if (branches.length) {
+        fillSelect(branchSelect, branches, values.branch, '— انتخاب شاخه —');
+        branchSelect.disabled = disabled;
+        const fields = fieldNames(catalog, values.grade, values.branch);
+        if (!values.branch) {
+          fillSelect(fieldSelect, [], '', '— ابتدا شاخه را انتخاب کنید —');
+          fieldSelect.disabled = true;
+        } else if (!fields.length) {
+          fillSelect(fieldSelect, [], '', '— رشته‌ای برای این شاخه ثبت نشده —');
+          fieldSelect.disabled = true;
+        } else {
+          fillSelect(fieldSelect, fields, values.field, '— انتخاب رشته —');
+          fieldSelect.disabled = disabled;
+        }
+      }
+
       const subjects = validSubjects();
       if (!values.grade) {
         fillSelect(subjectSelect, [], '', '— ابتدا پایه را انتخاب کنید —');
+        subjectSelect.disabled = true;
+      } else if (branches.length && !values.field) {
+        fillSelect(subjectSelect, [], '', '— ابتدا رشته را انتخاب کنید —');
         subjectSelect.disabled = true;
       } else if (!subjects.length) {
         fillSelect(subjectSelect, [], '', '— درسی برای این پایه ثبت نشده —');
@@ -201,13 +292,15 @@
         subjectSelect.disabled = disabled;
       }
 
-      if (!values.subject) {
-        fillSelect(chapterSelect, [], '', '— ابتدا درس را انتخاب کنید —');
-        chapterSelect.disabled = true;
-      } else {
-        fillSelect(chapterSelect, validChapters(), values.chapter, '— بدون فصل —');
-        chapterSelect.disabled = disabled;
-      }
+      chapterList.textContent = '';
+      validChapters().forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        chapterList.appendChild(option);
+      });
+      chapterInput.disabled = disabled || !values.subject;
+      chapterInput.value = values.chapter || '';
+      chapterInput.placeholder = values.subject ? 'شماره یا نام فصل (اختیاری)' : 'ابتدا درس را انتخاب کنید';
 
       topicInput.disabled = disabled || !values.subject;
       addTopicBtn.disabled = disabled || !values.subject;
@@ -221,13 +314,27 @@
       topicInput.placeholder = values.subject ? 'جست‌وجو یا افزودن مبحث…' : 'ابتدا درس را انتخاب کنید';
 
       if (!values.grade) setHint('برای فعال‌شدن درس، ابتدا پایه را انتخاب کنید.');
+      else if (branches.length && !values.branch) setHint('پایه‌های دهم تا دوازدهم نخست شاخه و رشته را می‌خواهند.');
+      else if (branches.length && !values.field) setHint('رشته تحصیلی را انتخاب کنید تا درس‌های رسمی آن نمایش داده شود.');
       else if (!values.subject) setHint('درس‌های این پایه در فهرست بالا آمده‌اند.');
-      else setHint('مبحث را جست‌وجو کنید یا با «افزودن» یک مبحث تازه ثبت کنید.');
+      else setHint('فصل را آزادانه وارد کنید؛ مبحث را جست‌وجو کنید یا با «افزودن» ثبت کنید.');
     }
 
     gradeSelect.addEventListener('change', () => {
       values.grade = gradeSelect.value;
       reconcile('grade');
+      render();
+      emit();
+    });
+    branchSelect.addEventListener('change', () => {
+      values.branch = branchSelect.value;
+      reconcile('branch');
+      render();
+      emit();
+    });
+    fieldSelect.addEventListener('change', () => {
+      values.field = fieldSelect.value;
+      reconcile('field');
       render();
       emit();
     });
@@ -237,9 +344,8 @@
       render();
       emit();
     });
-    chapterSelect.addEventListener('change', () => {
-      values.chapter = chapterSelect.value;
-      render();
+    chapterInput.addEventListener('input', () => {
+      values.chapter = chapterInput.value.trim();
       emit();
     });
     topicInput.addEventListener('input', () => {
@@ -300,7 +406,14 @@
         opts.disabled = flag === true;
         render();
       },
-      inputs: { grade: gradeSelect, subject: subjectSelect, chapter: chapterSelect, topic: topicInput },
+      inputs: {
+        grade: gradeSelect,
+        branch: branchSelect,
+        field: fieldSelect,
+        subject: subjectSelect,
+        chapter: chapterInput,
+        topic: topicInput
+      },
       refresh: render
     };
   }
@@ -553,6 +666,8 @@
     create,
     openAdmin,
     gradeNames,
+    branchNames,
+    fieldNames,
     subjectNames,
     chapterNames,
     topicNames

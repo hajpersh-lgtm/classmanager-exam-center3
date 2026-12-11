@@ -351,6 +351,27 @@ export class TaxonomyTopic {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+@Entity('taxonomy_fields')
+@Unique('taxonomy_fields_branch_name_uq', ['branch', 'name'])
+export class TaxonomyField {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 120 }) name: string;
+  /** شاخه: نظری | فنی و حرفه‌ای | کاردانش */
+  @Column({ type: 'varchar', length: 60, default: '' }) branch: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('taxonomy_field_subjects')
+@Index('taxonomy_field_subjects_grade_idx', ['gradeId', 'fieldId', 'position'])
+export class TaxonomyFieldSubject {
+  @PrimaryColumn({ name: 'field_id', type: 'uuid' }) fieldId: string;
+  @PrimaryColumn({ name: 'subject_id', type: 'uuid' }) subjectId: string;
+  @PrimaryColumn({ name: 'grade_id', type: 'uuid' }) gradeId: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+}
+
 @Entity('questions')
 export class Question {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -869,6 +890,8 @@ export const ENTITIES = [
   TaxonomyGradeSubject,
   TaxonomyChapter,
   TaxonomyTopic,
+  TaxonomyField,
+  TaxonomyFieldSubject,
   Question,
   QuestionReport,
   Exam,
