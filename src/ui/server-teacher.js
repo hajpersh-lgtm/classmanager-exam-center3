@@ -596,6 +596,196 @@
       .replace(/\D/g, '');
   }
 
+  // ------------------------------------------------------- student photo
+
+  function photoVersion(student) {
+    const value = student && student.photoUpdatedAt ? new Date(student.photoUpdatedAt).getTime() : 0;
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  /**
+   * The private read route of the API. It carries the session cookie like any
+   * other request and has no shareable public address; the version parameter
+   * only busts the cache after a replacement.
+   */
+  function studentPhotoUrl(student, variant) {
+    return (
+      CM.api.baseUrl() +
+      '/students/' +
+      encodeURIComponent(student.id) +
+      '/photo?variant=' +
+      (variant || 'standardized') +
+      '&v=' +
+      photoVersion(student)
+    );
+  }
+
+  /** The list avatar: the photo when it exists, the first letter otherwise. */
+  function studentAvatar(student) {
+    const fallback = () =>
+      h('span', {
+        class: 'student-avatar student-avatar-fallback',
+        'aria-hidden': 'true',
+        text: String(student.fullName || 'د').trim().charAt(0) || 'د'
+      });
+    if (!student.hasPhoto) return fallback();
+    const img = h('img', {
+      class: 'student-avatar',
+      src: studentPhotoUrl(student, 'standardized'),
+      alt: '',
+      loading: 'lazy',
+      decoding: 'async'
+    });
+    // A removed or unreadable photo falls back to the letter, never to a
+    // broken-image icon.
+    img.addEventListener('error', () => {
+      if (img.parentNode) img.parentNode.replaceChild(fallback(), img);
+    });
+    return img;
+  }
+
+  /**
+   * Standardizes the chosen file in the browser: a centre-cropped square at the
+   * profile size, sent next to the untouched original. No AI runs here — the
+   * canvas only fixes framing and size, never the face.
+   */
+  function standardizePhoto(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('خواندن فایل تصویر ممکن نشد.'));
+      reader.onload = () => {
+        const image = new Image();
+        image.onerror = () => reject(new Error('این فایل یک تصویر معتبر نیست.'));
+        image.onload = () => {
+          // The server enforces the same limits from the file header; this only
+          // avoids building a huge canvas for a file that would be refused.
+          if (!CM.studentPhoto.withinPixelLimit(image.naturalWidth, image.naturalHeight)) {
+            reject(new Error('ابعاد تصویر بیش از حد مجاز است؛ تصویری با ابعاد کوچک‌تر انتخاب کنید.'));
+            return;
+          }
+          const crop = CM.studentPhoto.squareCrop(
+            image.naturalWidth,
+            image.naturalHeight,
+            CM.studentPhoto.STANDARD_SIZE
+          );
+          const canvas = document.createElement('canvas');
+          canvas.width = crop.outputSize;
+          canvas.height = crop.outputSize;
+          canvas.getContext('2d').drawImage(image, crop.sx, crop.sy, crop.side, crop.side, 0, 0, crop.outputSize, crop.outputSize);
+          resolve({
+            original: { data: String(reader.result) },
+            standardized: { data: canvas.toDataURL('image/jpeg', 0.9) }
+          });
+        };
+        image.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openStudentPhoto(student) {
+    const rules = CM.studentPhoto;
+    let prepared = null;
+    const preview = h('div', { class: 'photo-preview' }, student.hasPhoto
+      ? h('img', { src: studentPhotoUrl(student, 'standardized'), alt: 'عکس ' + student.fullName })
+      : h('span', { class: 'photo-preview-empty', text: 'بدون عکس' }));
+    const file = D.input({ type: 'file', accept: rules.ACCEPTED_MIME.join(',') });
+    const consent = D.input({ type: 'checkbox' });
+    const prompt = D.textarea({ rows: 4, readonly: 'readonly', dir: 'auto', value: rules.STANDARD_PROMPT });
+
+    const m = D.modal({
+      title: 'عکس دانش‌آموز — ' + student.fullName,
+      subtitle: 'عکس خصوصی است و فقط برای معلمان همین فضای کاری نمایش داده می‌شود؛ نشانی عمومی ندارد.',
+      footer: [
+        D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
+        student.hasPhoto
+          ? D.button('حذف عکس', {
+              variant: 'ghost',
+              onclick: async () => {
+                const ok = await D.confirmDialog({
+                  title: 'حذف عکس دانش‌آموز',
+                  message: 'عکس «' + student.fullName + '» حذف شود؟ عکس اصلی و نسخه استاندارد هر دو پاک می‌شوند.',
+                  confirmText: 'حذف عکس',
+                  danger: true
+                });
+                if (!ok) return;
+                ctx().withBusy(null, async () => {
+                  await client().del('/students/' + student.id + '/photo');
+                  D.toast('عکس دانش‌آموز حذف شد.', 'success');
+                  m.close();
+                  refresh('students');
+                })();
+              }
+            })
+          : null,
+        D.button(student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس', {
+          onclick: () => {
+            if (!prepared) {
+              D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
+              return;
+            }
+            if (!consent.checked) {
+              D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
+              consent.focus();
+              return;
+            }
+            ctx().withBusy(null, async () => {
+              await client().put('/students/' + student.id + '/photo', prepared);
+              D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
+              m.close();
+              refresh('students');
+            })();
+          }
+        })
+      ].filter(Boolean)
+    });
+
+    file.addEventListener('change', () => {
+      const chosen = file.files && file.files[0];
+      if (!chosen) return;
+      const check = rules.validateFile(chosen);
+      if (!check.ok) {
+        prepared = null;
+        D.toast(check.message, 'error');
+        return;
+      }
+      standardizePhoto(chosen)
+        .then((result) => {
+          prepared = result;
+          preview.textContent = '';
+          preview.appendChild(h('img', { src: result.standardized.data, alt: 'پیش‌نمایش عکس' }));
+        })
+        .catch((error) => {
+          prepared = null;
+          D.toast(error.message, 'error');
+        });
+    });
+
+    D.append(m.body, [
+      h('div', { class: 'photo-row' }, preview, h('div', { class: 'photo-side' },
+        D.field('انتخاب تصویر (JPEG، PNG یا WebP تا ۵ مگابایت)', file, 'تصویر اصلی بدون تغییر نگه داشته می‌شود و نسخه استاندارد مربعی ۵۱۲ پیکسلی کنار آن ذخیره می‌شود.'),
+        h('label', { class: 'check-row' }, consent, h('span', { text: rules.CONSENT_TEXT }))
+      )),
+      h('div', { class: 'card-head' }, h('h3', { text: 'پرامپت استانداردسازی عکس' }),
+        D.button('کپی پرامپت', {
+          variant: 'ghost',
+          small: true,
+          icon: 'copy',
+          onclick: () => {
+            if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+              root.navigator.clipboard.writeText(prompt.value)
+                .then(() => D.toast('پرامپت کپی شد.', 'success'))
+                .catch(() => D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'warn'));
+            } else {
+              D.toast('کپی خودکار ممکن نشد؛ متن را دستی انتخاب کنید.', 'warn');
+            }
+          }
+        })),
+      D.notice('این پرامپت فقط متن راهنماست و در برنامه اجرا نمی‌شود؛ پردازش تصویر با هوش مصنوعی در این نسخه انجام نمی‌شود.', 'info'),
+      prompt
+    ]);
+  }
+
   function openStudentForm(student, classes) {
     // A student always belongs to a class, so the form cannot open before one
     // exists — the same rule the server enforces.
@@ -977,7 +1167,12 @@
                 {
                   title: 'نام',
                   render: (row) =>
-                    h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
+                    h(
+                      'div',
+                      { class: 'student-cell' },
+                      studentAvatar(row),
+                      h('div', null, h('span', { class: 'row-title', text: row.fullName }), h('span', { class: 'sub', text: row.code }))
+                    )
                 },
                 {
                   title: 'کد ملی',
@@ -999,6 +1194,7 @@
                       'div',
                       { class: 'inline' },
                       D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openStudentForm(row, classes) }),
+                      D.button('عکس', { variant: 'ghost', small: true, onclick: () => openStudentPhoto(row) }),
                       D.button('بازنشانی رمز', { variant: 'ghost', small: true, onclick: () => openResetPassword(row) }),
                       D.button(row.status === 'active' ? 'غیرفعال' : 'فعال', {
                         variant: 'ghost',

@@ -226,6 +226,26 @@ svg { flex-shrink: 0; }
   display: grid; place-items: center; font-weight: var(--weight-bold); flex-shrink: 0;
   border: 1px solid var(--brand-200);
 }
+/* Student photo: a private image from the authenticated route, or the initial. */
+.student-cell { display: flex; align-items: center; gap: 10px; }
+.student-avatar {
+  width: 38px; height: 38px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  border: 1px solid var(--line); background: var(--brand-100);
+}
+.student-avatar-fallback {
+  display: grid; place-items: center; color: var(--brand-800);
+  font-weight: var(--weight-bold); font-size: 15px;
+}
+.photo-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
+.photo-preview {
+  width: 132px; height: 132px; border-radius: var(--radius-sm); overflow: hidden; flex-shrink: 0;
+  display: grid; place-items: center; border: 1px solid var(--line); background: var(--brand-100);
+}
+.photo-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-preview-empty { color: var(--muted); font-size: 12px; }
+.photo-side { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 10px; }
+.check-row { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.9; color: var(--muted); }
+.check-row input { margin-top: 5px; flex-shrink: 0; }
 .view { padding: 22px 24px 56px; max-width: 1440px; width: 100%; margin: 0 auto; flex: 1; }
 .mobile-nav { display: none; }
 
