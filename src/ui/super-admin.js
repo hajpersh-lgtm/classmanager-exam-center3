@@ -1,9 +1,11 @@
 /*
  * Server mode — super admin (platform owner) panel.
  *
- * Tabs: platform overview + shared-content moderation, teacher accounts
- * (registration requests, approval, suspension, reactivation, safe delete),
- * the whole question bank with owner information, and the student directory.
+ * Tabs: platform overview, teacher accounts (registration requests, approval,
+ * suspension, reactivation, safe delete), shared-exam and game moderation, the
+ * official question bank with owner information, and the student/class
+ * directories. The content tabs live in their own modules; this file only
+ * supplies the shell, the tab state and the API client.
  *
  * This module only decides what the interface shows. Every operation is
  * authorised again by the API from the stored account, so tampering with a
@@ -19,7 +21,9 @@
   const TABS = [
     { id: 'overview', label: 'نمای کلی' },
     { id: 'teachers', label: 'معلمان' },
-    { id: 'questions', label: 'بانک سؤال' },
+    { id: 'sharedExams', label: 'آزمون‌های اشتراکی' },
+    { id: 'games', label: 'بازی‌ها' },
+    { id: 'questions', label: 'بانک سؤال رسمی' },
     { id: 'students', label: 'دانش‌آموزان' },
     { id: 'classes', label: 'کلاس‌ها' },
     { id: 'authEvents', label: 'رویدادهای امنیتی' }
@@ -88,6 +92,8 @@
     page.appendChild(body);
     try {
       if (state().adminTab === 'teachers') return await renderTeachers(body);
+      if (state().adminTab === 'sharedExams') return await renderSharedExams(body);
+      if (state().adminTab === 'games') return await renderGames(body);
       if (state().adminTab === 'questions') return await renderQuestions(body);
       if (state().adminTab === 'students') return await renderStudents(body);
       if (state().adminTab === 'classes') return await renderClasses(body);
@@ -146,281 +152,37 @@
 
   // -------------------------------------------------------------- questions
 
-  const QUESTION_SORT = [
-    { value: 'updatedAt:desc', label: 'آخرین تغییر' },
-    { value: 'createdAt:desc', label: 'تازه‌ترین' },
-    { value: 'reportCount:desc', label: 'بیشترین گزارش' }
-  ];
-
+  /**
+   * The official question-bank administration lives in its own module
+   * (super-admin-question-bank.js). This tab only supplies the environment.
+   */
   async function renderQuestions(body) {
-    const search = D.input({ placeholder: 'جست‌وجو در متن سؤال' });
-    const visibility = D.select([
-      { value: '', label: 'همه مالکیت‌ها' },
-      { value: 'private', label: 'شخصی' },
-      { value: 'shared', label: 'اشتراکی' }
-    ], state().adminQuestionVisibility || '');
-    const status = D.select([
-      { value: 'active', label: 'فعال' },
-      { value: 'archived', label: 'بایگانی‌شده' },
-      { value: 'all', label: 'همه' }
-    ], state().adminQuestionStatus || 'active');
-    const sort = D.select(QUESTION_SORT, state().adminQuestionSort || 'updatedAt:desc');
-    const countBadge = D.badge('—', 'violet');
-    const host = h('div');
-    let page = 1;
-
-    async function draw() {
-      state().adminQuestionVisibility = visibility.value;
-      state().adminQuestionStatus = status.value;
-      state().adminQuestionSort = sort.value;
-      host.textContent = '';
-      host.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری بانک سؤال…' }));
-      const params = new URLSearchParams();
-      params.set('status', status.value);
-      if (visibility.value) params.set('visibility', visibility.value);
-      if (search.value.trim()) params.set('q', search.value.trim());
-      const parts = sort.value.split(':');
-      params.set('sort', parts[0]);
-      params.set('order', parts[1]);
-      params.set('page', String(page));
-      params.set('pageSize', '20');
-      const result = await client().get('/admin/questions?' + params.toString());
-      const rows = (result && result.items) || [];
-      if (page > (result.totalPages || 1)) {
-        page = result.totalPages || 1;
-        return draw();
-      }
-      countBadge.textContent = U.faNum(result.total || 0) + ' سؤال';
-      host.textContent = '';
-      if (!rows.length) {
-        host.appendChild(D.emptyState('سؤالی با این فیلتر پیدا نشد.', 'همه سؤال‌های شخصی و اشتراکی معلمان اینجا نمایش داده می‌شوند.'));
-        return;
-      }
-      host.appendChild(D.dataTable({
-        columns: [
-          {
-            title: 'متن سؤال',
-            render: (row) => h('div', null,
-              h('span', { class: 'row-title', text: snippet(row.text, 80) }),
-              h('span', { class: 'sub', text: (row.subject || 'بدون درس') + ' · ' + U.faNum(row.points) + ' نمره' }))
-          },
-          { title: 'نوع', render: (row) => D.badge(row.type || '—', 'gray') },
-          {
-            title: 'مالک',
-            render: (row) => row.owner
-              ? h('div', null,
-                  h('span', { text: row.owner.teacherName || row.owner.workspaceName || '—' }),
-                  h('span', { class: 'sub', text: row.owner.workspaceName || '' }))
-              : '—'
-          },
-          {
-            title: 'وضعیت',
-            render: (row) => h('div', { class: 'inline' },
-              row.status === 'archived' ? D.badge('بایگانی', 'gray') : null,
-              row.visibility === 'shared' ? D.badge('اشتراکی', 'green') : D.badge('شخصی', 'gray'),
-              row.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : null)
-          },
-          { title: 'آخرین تغییر', render: (row) => (row.updatedAt ? U.formatDateTime(row.updatedAt) : '—') },
-          { title: 'عملیات', render: (row) => questionActions(row, draw) }
-        ],
-        rows
-      }));
-      if ((result.totalPages || 1) > 1) {
-        host.appendChild(D.pager({
-          page: result.page || page,
-          totalPages: result.totalPages || 1,
-          onChange: (next) => {
-            page = next;
-            draw().catch(fail);
-          }
-        }));
-      }
-    }
-
-    filterEvents([visibility, status, sort], () => {
-      page = 1;
-      draw().catch(fail);
-    });
-    search.addEventListener('change', () => {
-      page = 1;
-      draw().catch(fail);
-    });
-    ctx().setView(body, [
-      ctx().pageHead('بانک سؤال', 'همه سؤال‌های شخصی و اشتراکی معلمان؛ هر تغییر با ردپای مدیریتی ثبت می‌شود.', [
-        D.button('خروجی CSV', {
-          variant: 'ghost',
-          icon: 'download',
-          onclick: () => ctx().withBusy(null, async () => {
-            try {
-              const params = new URLSearchParams();
-              params.set('status', status.value);
-              if (visibility.value) params.set('visibility', visibility.value);
-              if (search.value.trim()) params.set('q', search.value.trim());
-              await downloadCsv('/admin/export/questions.csv?' + params.toString(), 'questions.csv');
-            } catch (error) {
-              fail(error);
-            }
-          })()
-        }),
-        D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw().catch(fail) })
-      ]),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'سؤال‌ها' }), countBadge, visibility, status, sort),
-        h('div', { class: 'toolbar' }, search),
-        host)
-    ]);
-    await draw();
+    return CM.superAdminQuestionBank.render(body, adminEnv());
   }
 
-  function filterEvents(controls, handler) {
-    controls.forEach((control) => control.addEventListener('change', handler));
+  /** The environment every content-admin module receives. */
+  function adminEnv() {
+    return {
+      client: client(),
+      state: state(),
+      setView: ctx().setView,
+      pageHead: ctx().pageHead,
+      errorBox: ctx().errorBox,
+      infoBox: ctx().infoBox,
+      withBusy: ctx().withBusy
+    };
   }
 
-  function questionActions(row, reload) {
-    const wrap = h('div', { class: 'inline' });
-    wrap.appendChild(D.button('نمایش', { variant: 'ghost', small: true, onclick: () => openQuestionDetail(row) }));
-    if (row.status !== 'archived') {
-      wrap.appendChild(D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openQuestionEdit(row, reload) }));
-      wrap.appendChild(
-        row.visibility === 'shared'
-          ? D.button('خروج از اشتراکی', {
-              variant: 'ghost',
-              small: true,
-              onclick: act(null, async () => {
-                await client().post('/admin/questions/' + row.id + '/unshare');
-                D.toast('سؤال از بانک اشتراکی خارج شد.', 'success');
-                await reload();
-              })
-            })
-          : D.button('انتشار در اشتراکی', {
-              variant: 'secondary',
-              small: true,
-              onclick: act(null, async () => {
-                await client().post('/admin/questions/' + row.id + '/share');
-                D.toast('سؤال در بانک اشتراکی منتشر شد.', 'success');
-                await reload();
-              })
-            })
-      );
-      wrap.appendChild(D.button('انتقال مالکیت', { variant: 'ghost', small: true, onclick: () => openOwnerTransfer(row, reload) }));
-    }
-    if (row.status !== 'archived') {
-      wrap.appendChild(D.button('بایگانی', {
-        variant: 'ghost',
-        small: true,
-        onclick: async () => {
-          const ok = await D.confirmDialog({
-            title: 'بایگانی سؤال',
-            message: 'این سؤال بایگانی شود؟',
-            detail: 'آزمون‌های منتشرشده، پاسخ‌برگ‌ها و نمرات قبلی تغییر نمی‌کنند؛ فقط سؤال از بانک فعال خارج می‌شود.',
-            danger: true,
-            confirmText: 'بایگانی'
-          });
-          if (!ok) return;
-          try {
-            await client().del('/admin/questions/' + row.id);
-            D.toast('سؤال بایگانی شد.', 'success');
-            await reload();
-          } catch (error) {
-            fail(error);
-          }
-        }
-      }));
-    }
-    return wrap;
+  // ---------------------------------------------------------- shared content
+
+  /** The shared-exam administration lives in super-admin-shared-exams.js. */
+  async function renderSharedExams(body) {
+    return CM.superAdminSharedExams.render(body, adminEnv());
   }
 
-  function openQuestionDetail(row) {
-    const m = D.modal({ title: 'جزئیات سؤال', subtitle: row.owner ? (row.owner.teacherName || '') + ' — ' + (row.owner.workspaceName || '') : '', wide: true, footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })] });
-    const rows = [
-      ['متن', row.text || '—'],
-      ['نوع', row.type || '—'],
-      ['درس', row.subject || '—'],
-      ['پایه', row.grade || '—'],
-      ['نمره', U.faNum(row.points)],
-      ['مالکیت', row.visibility === 'shared' ? 'اشتراکی' : 'شخصی'],
-      ['وضعیت انتشار', row.publishStatus || '—'],
-      ['نسخه بانک', U.faNum(row.bankVersion || 1)]
-    ];
-    if (Array.isArray(row.options) && row.options.length) {
-      rows.push(['گزینه‌ها', row.options.map((option, index) => U.faNum(index + 1) + ') ' + option).join(' | ')]);
-    }
-    if (row.explanation) rows.push(['توضیح', row.explanation]);
-    D.append(m.body, rows.map((pair) => h('div', { class: 'field-row' }, h('span', { class: 'field-label', text: pair[0] }), h('span', { text: pair[1] }))));
-  }
-
-  function openQuestionEdit(row, reload) {
-    const text = D.textarea({ rows: 3, value: row.text || '' });
-    const points = D.input({ type: 'number', min: '0', step: '0.25', value: String(row.points == null ? 1 : row.points), dir: 'ltr' });
-    const explanation = D.textarea({ rows: 2, value: row.explanation || '' });
-    const editableOptions = row.type === 'mcq' || row.type === 'multi';
-    const options = editableOptions ? D.textarea({ rows: 4, value: (row.options || []).join('\n') }) : null;
-    const correct = editableOptions
-      ? D.input({ value: row.type === 'mcq' ? String(row.correct == null ? 0 : row.correct) : (row.correctIndexes || []).join(', '), dir: 'ltr' })
-      : null;
-    const m = D.modal({
-      title: 'ویرایش سؤال',
-      subtitle: 'تغییر با نام مدیر کل در ردپای مدیریتی ثبت می‌شود؛ آزمون‌های منتشرشده دست‌نخورده می‌مانند.',
-      wide: true,
-      footer: [
-        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-        D.button('ذخیره تغییرات', {
-          onclick: act(null, async () => {
-            if (!text.value.trim()) {
-              D.toast('متن سؤال را وارد کنید.', 'error');
-              return;
-            }
-            const payload = { text: text.value.trim(), points: Number(points.value) || 0, explanation: explanation.value.trim() };
-            if (editableOptions) {
-              payload.options = String(options.value || '').split('\n').map((line) => line.trim()).filter(Boolean);
-              if (row.type === 'mcq') payload.correct = Number(correct.value) || 0;
-              else payload.correctIndexes = String(correct.value || '').split(',').map((value) => Number(value.trim())).filter((value) => !Number.isNaN(value));
-            }
-            await client().patch('/admin/questions/' + row.id, payload);
-            m.close();
-            D.toast('سؤال ویرایش شد.', 'success');
-            await reload();
-          })
-        })
-      ]
-    });
-    D.append(m.body, [
-      D.field('متن سؤال *', text),
-      h('div', { class: 'form-grid' }, D.field('نمره', points)),
-      editableOptions ? D.field('گزینه‌ها (هر خط یک گزینه)', options) : null,
-      editableOptions ? D.field(row.type === 'mcq' ? 'شماره گزینه صحیح (از صفر)' : 'شماره گزینه‌های صحیح (با کاما)', correct) : null,
-      D.field('توضیح پاسخ', explanation)
-    ].filter(Boolean));
-  }
-
-  function openOwnerTransfer(row, reload) {
-    const host = h('div', { class: 'loading', text: 'در حال بارگذاری فضای کاری‌ها…' });
-    const m = D.modal({ title: 'انتقال مالکیت سؤال', subtitle: snippet(row.text, 70), footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() })] });
-    m.body.appendChild(host);
-    client().get('/admin/teachers?pageSize=100').then((result) => {
-      const teachers = (result && result.items) || [];
-      const options = teachers
-        .filter((teacher) => teacher.workspace && teacher.status !== 'deleted')
-        .map((teacher) => ({ value: teacher.workspace.id, label: teacher.name + ' — ' + teacher.workspace.name }));
-      if (!options.length) {
-        ctx().setView(host, [D.emptyState('فضای کاری فعالی برای انتقال وجود ندارد.')]);
-        return;
-      }
-      const select = D.select(options, row.workspaceId);
-      m.footer.appendChild(D.button('انتقال', {
-        variant: 'secondary',
-        onclick: act(null, async () => {
-          await client().post('/admin/questions/' + row.id + '/owner', { workspaceId: select.value });
-          m.close();
-          D.toast('مالکیت سؤال منتقل شد.', 'success');
-          await reload();
-        })
-      }));
-      ctx().setView(host, [
-        ctx().infoBox('سؤال به بانک معلم انتخاب‌شده منتقل می‌شود؛ آزمون‌های منتشرشده و سوابق قبلی تغییر نمی‌کنند.'),
-        D.field('فضای کاری مقصد', select)
-      ]);
-    }).catch((error) => ctx().setView(host, [ctx().errorBox(error.message || 'بارگذاری ممکن نشد.')]));
+  /** The game administration lives in super-admin-games.js. */
+  async function renderGames(body) {
+    return CM.superAdminGames.render(body, adminEnv());
   }
 
   // --------------------------------------------------------------- students

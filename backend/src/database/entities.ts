@@ -510,6 +510,15 @@ export class SharedExam {
   /** active | duplicate — a duplicate leaves the public bank but keeps its versions. */
   @Column({ name: 'publication_state', type: 'varchar', length: 20, default: 'active' }) publicationState: string;
   @Column({ name: 'canonical_shared_exam_id', type: 'uuid', nullable: true }) canonicalSharedExamId: string | null;
+  /**
+   * Administrative moderation of the public entry: '' (no decision),
+   * approved, rejected, suspended or revoked. Kept apart from `status`, so a
+   * decision never rewrites the exam, its versions or its recipients.
+   */
+  @Column({ name: 'moderation_status', type: 'varchar', length: 20, default: '' }) moderationStatus: string;
+  @Column({ name: 'moderation_reason', type: 'text', default: '' }) moderationReason: string;
+  @Column({ name: 'moderated_by', type: 'uuid', nullable: true }) moderatedBy: string | null;
+  @Column({ name: 'moderated_at', ...ts, nullable: true }) moderatedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -802,6 +811,11 @@ export class Game {
   /** The received copy this one replaced after accepting a newer bank version. */
   @Column({ name: 'supersedes_game_id', type: 'uuid', nullable: true }) supersedesGameId: string | null;
   @Column({ name: 'shared_at', ...ts, nullable: true }) sharedAt: Date | null;
+  /** '' | approved | rejected | suspended | revoked — never rewrites the game itself. */
+  @Column({ name: 'moderation_status', type: 'varchar', length: 20, default: '' }) moderationStatus: string;
+  @Column({ name: 'moderation_reason', type: 'text', default: '' }) moderationReason: string;
+  @Column({ name: 'moderated_by', type: 'uuid', nullable: true }) moderatedBy: string | null;
+  @Column({ name: 'moderated_at', ...ts, nullable: true }) moderatedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

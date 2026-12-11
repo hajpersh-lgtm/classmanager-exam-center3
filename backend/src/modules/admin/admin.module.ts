@@ -4,11 +4,15 @@ import {
   AdminReauthGrant,
   AuditEvent,
   ClassRoom,
+  ContentDuplicate,
   Exam,
   Game,
+  GamePackage,
+  GameVersion,
   Question,
   RefreshSession,
   SharedExam,
+  SharedExamVersion,
   Student,
   StudentEnrollment,
   TeacherProfile,
@@ -16,16 +20,23 @@ import {
   Workspace
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { GamesModule } from '../games/games.module';
 import { AdminController } from './admin.controller';
 import { AdminAuthEventsController } from './auth-events.controller';
 import { AdminClassesController } from './class-admin.controller';
+import { AdminGamesController } from './game-admin.controller';
+import { AdminQuestionBankController } from './question-bank-admin.controller';
+import { AdminSharedExamsController } from './shared-exam-admin.controller';
 import { AdminStudentsController } from './student-admin.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
 import { ClassAdminService } from './class-admin.service';
 import { CsvExportService } from './csv-export.service';
+import { GameAdminService } from './game-admin.service';
 import { PermissionsGuard } from './admin.guard';
 import { PlatformAdminService } from './admin.service';
+import { QuestionBankAdminService } from './question-bank-admin.service';
 import { ReauthService } from './reauth.service';
+import { SharedExamAdminService } from './shared-exam-admin.service';
 import { StudentAdminService } from './student-admin.service';
 import { TeacherDirectoryService } from './teacher-directory.service';
 import { TeacherRecoveryController } from './teacher-recovery.controller';
@@ -46,16 +57,24 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
       Exam,
       Game,
       SharedExam,
+      SharedExamVersion,
+      GameVersion,
+      GamePackage,
+      ContentDuplicate,
       AuditEvent
     ]),
-    AuditModule
+    AuditModule,
+    GamesModule
   ],
   controllers: [
     AdminController,
     AdminAuthEventsController,
     TeacherRecoveryController,
     AdminStudentsController,
-    AdminClassesController
+    AdminClassesController,
+    AdminSharedExamsController,
+    AdminGamesController,
+    AdminQuestionBankController
   ],
   providers: [
     PlatformAdminService,
@@ -66,7 +85,10 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     StudentAdminService,
     ClassAdminService,
     CsvExportService,
-    AdminAnalyticsService
+    AdminAnalyticsService,
+    SharedExamAdminService,
+    GameAdminService,
+    QuestionBankAdminService
   ],
   exports: [
     PlatformAdminService,
@@ -77,7 +99,10 @@ import { TeacherRecoveryService } from './teacher-recovery.service';
     StudentAdminService,
     ClassAdminService,
     CsvExportService,
-    AdminAnalyticsService
+    AdminAnalyticsService,
+    SharedExamAdminService,
+    GameAdminService,
+    QuestionBankAdminService
   ]
 })
 export class AdminModule {}
