@@ -52,7 +52,8 @@ fs.writeFileSync(path.join(assetDir, 'app.js'), minified.code, 'utf8');
 // `data-api-base` is added only when the build targets a separate API origin.
 const publicHtml = html
   .replace(/<script src="[^"]+"><\/script>\s*/g, '')
-  .replace('</body>', '<script src="assets/app.js"></script>\n</body>')
+  // Root-absolute so a nested route (/c/<slug>) still resolves the bundle.
+  .replace('</body>', '<script src="/assets/app.js"></script>\n</body>')
   .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + apiBaseAttribute + '>');
 fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
 const publicSourceDir = path.join(outputDir, 'src');

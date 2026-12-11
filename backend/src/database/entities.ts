@@ -70,6 +70,69 @@ export class TeacherProfile {
   @Column({ type: 'varchar', length: 40, default: '' }) grade: string;
   @Column({ name: 'default_class_id', type: 'uuid', nullable: true }) defaultClassId: string | null;
   @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
+  /** Professional profile shown only to the account owner. */
+  @Column({ name: 'display_name', type: 'varchar', length: 120, default: '' }) displayName: string;
+  @Column({ type: 'varchar', length: 40, nullable: true }) username: string | null;
+  @Column({ type: 'varchar', length: 60, default: '' }) province: string;
+  @Column({ type: 'varchar', length: 80, default: '' }) city: string;
+  @Column({ name: 'school_name', type: 'varchar', length: 160, default: '' }) schoolName: string;
+  @Column({ name: 'job_title', type: 'varchar', length: 120, default: '' }) jobTitle: string;
+  @Column({ name: 'teaching_grades', type: 'jsonb', default: () => "'[]'::jsonb" }) teachingGrades: string[];
+  @Column({ name: 'teaching_subjects', type: 'jsonb', default: () => "'[]'::jsonb" }) teachingSubjects: string[];
+  @Column({ type: 'varchar', length: 600, default: '' }) bio: string;
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) specialties: string[];
+  @Column({ name: 'support_email', type: 'varchar', length: 160, default: '' }) supportEmail: string;
+  @Column({ name: 'support_phone', type: 'varchar', length: 20, default: '' }) supportPhone: string;
+  /** private | public — whether the support contact may appear on the public page. */
+  @Column({ name: 'contact_visibility', type: 'varchar', length: 10, default: 'private' }) contactVisibility: string;
+  /** Public creator page. Nothing here is exposed until `publicEnabled` is true. */
+  @Column({ name: 'public_enabled', type: 'boolean', default: false }) publicEnabled: boolean;
+  @Column({ name: 'public_slug', type: 'varchar', length: 60, nullable: true }) publicSlug: string | null;
+  @Column({ name: 'public_headline', type: 'varchar', length: 160, default: '' }) publicHeadline: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One standardized square avatar per teacher, stored as `bytea`.
+ *
+ * Same policy as the student photo (schema 17): no public file path exists, so
+ * the bytes are only readable through a route that checks the request — the
+ * owner's authenticated route, or the public creator route while the teacher
+ * has explicitly enabled their public page.
+ */
+@Entity('teacher_profile_photos')
+export class TeacherProfilePhoto {
+  @PrimaryColumn({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 40 }) mime: string;
+  @Column({ type: 'bytea' }) data: Buffer;
+  @Column({ type: 'int' }) size: number;
+  @Column({ type: 'int' }) width: number;
+  @Column({ type: 'int' }) height: number;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * A teacher's curated public content entry.
+ *
+ * The row carries only the public metadata the teacher chose to show. The
+ * referenced exam/game stays in its private workspace and is never exposed
+ * through the public API; ownership is bound to the account here.
+ */
+@Entity('creator_publications')
+export class CreatorPublication {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'owner_user_id', type: 'uuid' }) ownerUserId: string;
+  /** exam | game */
+  @Column({ type: 'varchar', length: 20 }) kind: string;
+  @Column({ name: 'ref_id', type: 'uuid', nullable: true }) refId: string | null;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'varchar', length: 600, default: '' }) summary: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  /** draft | published | disabled */
+  @Column({ type: 'varchar', length: 20, default: 'draft' }) status: string;
+  @Column({ name: 'published_at', ...ts, nullable: true }) publishedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -792,6 +855,8 @@ export const ENTITIES = [
   WorkspaceGame,
   WorkspaceMembership,
   TeacherProfile,
+  TeacherProfilePhoto,
+  CreatorPublication,
   ClassRoom,
   Student,
   StudentCredential,

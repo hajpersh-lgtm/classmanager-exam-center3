@@ -113,3 +113,49 @@ All paths are scoped to the caller's workspace; authorization is re-checked serv
 `src/core/service.js` exposes exactly the operations in §4 with the same result shapes.
 Replacing `CM.Service` with an HTTP client that calls these endpoints (and keeps the same
 names) is the intended migration path; no view has to change.
+
+## 8. Teacher profile
+
+Every route acts on the signed-in teacher's own account; no owner id is accepted from the
+client. Completion (first name, last name, national code, phone) is what opens the
+workspace; every professional field is optional.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/auth/me` | Owner view: identity (national code masked), professional profile, creator-page settings. |
+| PATCH | `/auth/me/profile` | Partial update. `firstName, lastName, nationalCode, phone, grade, displayName, username, province, city, schoolName, jobTitle, teachingGrades[], teachingSubjects[], bio, specialties[], supportEmail, supportPhone, contactVisibility, publicEnabled, publicSlug, publicHeadline`. An omitted field keeps its stored value. |
+| PATCH | `/auth/me/preferences` | `{ defaultClassId }` — the last class used, for the smart preselection. |
+| PUT | `/auth/me/avatar` | `{ data: <base64> }` — the square image the browser already cropped. The server re-reads the real format and dimensions and stores that one copy privately (the original is not kept); 5 MB per file, 8 MB for this route's body. |
+| GET | `/auth/me/avatar` | Image bytes, `Cache-Control: private, no-store`. |
+| DELETE | `/auth/me/avatar` | Removes the stored avatar. |
+
+`contactVisibility` is `private` by default; `supportEmail`/`supportPhone` reach the public
+page only when it is `public`. A `publicSlug` must be unique and URL-safe.
+
+## 9. Public creator page
+
+Deliberately unauthenticated. A missing slug, a disabled page and an unpublished account all
+answer the same `404 NOT_FOUND`, so the API never reveals that an account exists but chose
+not to publish.
+
+| Method | Path | Returns |
+| --- | --- | --- |
+| GET | `/public/creators/{slug}` | `{ profile, items }` — curated profile (`slug, displayName, headline, bio, specialties[], grades[], subjects[], hasAvatar, contact`) and the published publications (`kind, title, summary, subject, grade, publishedAt`), newest first, max 100. |
+| GET | `/public/creators/{slug}/avatar` | Avatar bytes, `Cache-Control: no-store`; `404` while the page is disabled. |
+
+The public projection never contains a real name, national code, identity phone, private
+email, school, city, workspace or student data.
+
+### Creator content (signed-in teacher)
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/creator/content` | The caller's own publications, drafts included. |
+| POST | `/creator/content` | `{ kind: exam\|game\|note, refId?, title, summary?, subject?, grade? }` — created as a draft. |
+| PATCH | `/creator/content/{id}` | Metadata edits; `status` may only move to `draft` or `disabled` (publishing has its own action). |
+| POST | `/creator/content/{id}/publish` | Makes the item appear on the public page. |
+| POST | `/creator/content/{id}/unpublish` | Returns the item to draft and clears its publication date. |
+| DELETE | `/creator/content/{id}` | Removes the item. |
+
+Ownership is re-checked server-side on every mutation; audit events are
+`creator.content.published` and `creator.content.unpublished`.

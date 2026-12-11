@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { Body, Controller, Delete, Get, Patch, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
+import { IsArray, IsBoolean, IsEmail, IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config, cookiePolicy } from '../../config';
@@ -46,11 +46,38 @@ class StudentNationalCodeDto {
  * Iranian mobile rule, the grade against the platform's grade list.
  */
 class TeacherProfileDto {
-  @IsString() @Length(2, 80) firstName: string;
-  @IsString() @Length(2, 80) lastName: string;
-  @IsString() nationalCode: string;
-  @IsString() phone: string;
+  // The identity fields are required to *complete* the profile, but a later
+  // settings card may update only the professional part: the service keeps the
+  // stored identity when a field is omitted.
+  @IsOptional() @IsString() @Length(2, 80) firstName?: string;
+  @IsOptional() @IsString() @Length(2, 80) lastName?: string;
+  @IsOptional() @IsString() nationalCode?: string;
+  @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsString() @Length(0, 40) grade?: string;
+  // Professional profile. Every field is optional so the first-login form and
+  // the settings cards can each send only what they edit; the service validates
+  // each one again and keeps the stored value when it is omitted.
+  @IsOptional() @IsString() @Length(0, 120) displayName?: string;
+  @IsOptional() @IsString() @Length(0, 40) username?: string;
+  @IsOptional() @IsString() @Length(0, 60) province?: string;
+  @IsOptional() @IsString() @Length(0, 80) city?: string;
+  @IsOptional() @IsString() @Length(0, 160) schoolName?: string;
+  @IsOptional() @IsString() @Length(0, 120) jobTitle?: string;
+  @IsOptional() @IsArray() teachingGrades?: unknown;
+  @IsOptional() @IsArray() teachingSubjects?: unknown;
+  @IsOptional() @IsString() @Length(0, 600) bio?: string;
+  @IsOptional() @IsArray() specialties?: unknown;
+  @IsOptional() @IsString() @Length(0, 160) supportEmail?: string;
+  @IsOptional() @IsString() @Length(0, 20) supportPhone?: string;
+  @IsOptional() @IsString() contactVisibility?: string;
+  @IsOptional() @IsBoolean() publicEnabled?: boolean;
+  @IsOptional() @IsString() @Length(0, 60) publicSlug?: string;
+  @IsOptional() @IsString() @Length(0, 160) publicHeadline?: string;
+}
+
+/** The standardized square image the settings screen already cropped. */
+class TeacherAvatarDto {
+  @IsString() data: string;
 }
 
 /** The last grade/class the teacher worked with, for the smart preselection. */
@@ -213,6 +240,38 @@ export class AuthController {
   async updateTeacherProfile(@CurrentPrincipal() principal: Principal, @Body() dto: TeacherProfileDto, @Req() req: any) {
     if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
     return this.auth.saveTeacherProfile(principal.userId, dto, meta(req));
+  }
+
+  /**
+   * Stores the signed-in teacher's own avatar. The body is one base64 image the
+   * browser already cropped to the square profile size; the server re-reads its
+   * real format and dimensions before saving, exactly like a student photo.
+   */
+  @UseGuards(SessionGuard)
+  @Put('me/avatar')
+  async updateTeacherAvatar(@CurrentPrincipal() principal: Principal, @Body() dto: TeacherAvatarDto, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.saveTeacherAvatar(principal.userId, dto, meta(req));
+  }
+
+  @UseGuards(SessionGuard)
+  @Delete('me/avatar')
+  async deleteTeacherAvatar(@CurrentPrincipal() principal: Principal, @Req() req: any) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    return this.auth.removeTeacherAvatar(principal.userId, meta(req));
+  }
+
+  /** The owner's own avatar. Anonymous access goes through the public route. */
+  @UseGuards(SessionGuard)
+  @Get('me/avatar')
+  async getTeacherAvatar(@CurrentPrincipal() principal: Principal, @Res() res: Response) {
+    if (principal.kind !== 'user') throw errors.forbidden('این عملیات فقط برای حساب معلم است.');
+    const photo = await this.auth.teacherAvatar(principal.userId);
+    if (!photo) throw errors.notFound('تصویر پروفایلی ثبت نشده است.');
+    res.setHeader('Content-Type', photo.mime);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(photo.data);
   }
 
   /** Remembers the last chosen class/grade for the automatic preselection. */

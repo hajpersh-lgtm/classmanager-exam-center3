@@ -26,11 +26,25 @@ export const RAW_UPLOAD_LIMIT = '26mb';
 // limit covers the largest pair the per-file check accepts.
 export const PHOTO_BODY_LIMIT = '14mb';
 
+/**
+ * A teacher avatar is one standardized square image, far smaller than a
+ * student's original + copy pair, but still larger than the 64 kb sign-in cap
+ * the `/auth` prefix applies — so that single route gets its own limit.
+ */
+export const AVATAR_BODY_LIMIT = '8mb';
+
 /** POST /api/v1/workspaces/:workspaceId/game-packages — the only raw-body route. */
 const GAME_PACKAGE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/game-packages\/?$/;
 
 /** PUT /api/v1/students/:studentId/photo — the only large JSON route. */
 const STUDENT_PHOTO_UPLOAD = /^\/api\/v1\/students\/[^/]+\/photo\/?$/;
+
+/** PUT /api/v1/auth/me/avatar — a single image behind the small auth cap. */
+const TEACHER_AVATAR_UPLOAD = /^\/api\/v1\/auth\/me\/avatar\/?$/;
+
+export function isTeacherAvatarUpload(path: string | undefined): boolean {
+  return TEACHER_AVATAR_UPLOAD.test(String(path || '').split('?')[0]);
+}
 
 export function isGamePackageUpload(path: string | undefined): boolean {
   return GAME_PACKAGE_UPLOAD.test(String(path || '').split('?')[0]);
@@ -51,6 +65,13 @@ export function installBodyParsers(app: INestApplication): void {
   });
   app.use((req: any, res: any, next: any) => {
     if (isGamePackageUpload(req.path)) return rawUpload(req, res, next);
+    return next();
+  });
+  // The avatar route carries one image; mount it before the small auth cap so
+  // the sign-in limit still protects every other auth route.
+  const avatarJson = express.json({ limit: AVATAR_BODY_LIMIT });
+  app.use((req: any, res: any, next: any) => {
+    if (isTeacherAvatarUpload(req.path)) return avatarJson(req, res, next);
     return next();
   });
   // Credentials are tiny; a large sign-in body is only a memory/DoS vector.

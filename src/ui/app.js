@@ -40,6 +40,13 @@
   function boot() {
     if (CM.booted) return;
     CM.booted = true;
+    // A public creator page is anonymous: it renders from its own public API
+    // route and never boots the authenticated workspace or the local demo.
+    const publicSlug = CM.publicCreator && CM.publicCreator.slugFromLocation(root);
+    if (publicSlug) {
+      CM.publicCreator.render(publicSlug);
+      return;
+    }
     CM.auth = CM.createAuth(root);
     CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
     CM.store.init();
