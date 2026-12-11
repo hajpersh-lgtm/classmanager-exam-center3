@@ -1891,7 +1891,10 @@ input.runner-answer { min-height: 48px; }
 
 @media (max-width: 760px) {
   .analytics-head { flex-direction: column; align-items: stretch; }
-  .analytics-tab { padding: 7px 11px; font-size: var(--text-xs); }
+  /* Four tabs do not fit on one phone row; wrapping keeps every label whole
+     instead of leaving the last tab clipped inside a scroller. */
+  .analytics-tabs { flex-wrap: wrap; overflow-x: visible; border-radius: 18px; }
+  .analytics-tab { padding: 7px 11px; font-size: var(--text-xs); flex: 1 1 calc(50% - 6px); justify-content: center; }
   .analytics-question-head { flex-direction: column; }
   .analytics-question-score { text-align: start; }
   .analytics-question-stats { gap: 4px 10px; }
