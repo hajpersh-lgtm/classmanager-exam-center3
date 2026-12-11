@@ -513,6 +513,20 @@ test('the name patch only carries the allowlisted field', () => {
   assert.deepEqual(short.payload, {});
 });
 
+test('reactivation requires a written reason and the suspension scope', () => {
+  const missing = STUDENTS.buildReactivationRequest(studentDetail(), { reason: ' ' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.scope, 'student.suspend');
+  assert.ok(missing.errors.some((message) => message.includes('دلیل')));
+  assert.deepEqual(missing.body, {});
+
+  const ok = STUDENTS.buildReactivationRequest(studentDetail(), { reason: '  رفع اشتباه اداری  ' });
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.scope, 'student.suspend');
+  assert.equal(ok.path, '/admin/students/s1/reactivate');
+  assert.deepEqual(ok.body, { reason: 'رفع اشتباه اداری' });
+});
+
 test('history tones distinguish account, relationship and security events', () => {
   assert.equal(STUDENTS.historyTone({ action: 'admin.student.reactivated', category: 'account' }), 'green');
   assert.equal(STUDENTS.historyTone({ action: 'admin.student.suspended', category: 'account' }), 'red');

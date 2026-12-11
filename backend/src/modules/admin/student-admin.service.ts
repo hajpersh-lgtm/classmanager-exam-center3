@@ -854,7 +854,7 @@ export class StudentAdminService {
   async reactivate(actorId: string, studentId: string, reason: unknown, meta: Meta = {}) {
     const student = await this.requireStudent(actorId, studentId);
     if (student.status === 'active') throw errors.conflict('حساب دانش‌آموز از قبل فعال است.');
-    const note = trimmed(reason).slice(0, 500);
+    const note = requiredReason(reason);
     await this.dataSource.transaction(async (tx) => {
       await tx.update(
         Student,
@@ -873,7 +873,7 @@ export class StudentAdminService {
       action: 'admin.student.reactivated',
       entity: 'student',
       entityId: student.id,
-      metadata: note ? { reason: note } : {},
+      metadata: { reason: note },
       ip: meta.ip || ''
     });
     return { ok: true, status: 'active' };

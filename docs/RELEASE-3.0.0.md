@@ -30,7 +30,7 @@ drop-in restart:
 
 | Artifact | Size | Built from |
 | --- | --- | --- |
-| `dist/Xdars_v3.0.0.html` | 1881 KB, 66 inlined modules | `node build.mjs` on this commit |
+| `dist/Xdars_v3.0.0.html` | 1883 KB, 66 inlined modules | `node build.mjs` on this commit |
 | `dist/xdars-3.0.0.zip` | 371 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and were rebuilt together for the global

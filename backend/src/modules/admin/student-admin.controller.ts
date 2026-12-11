@@ -199,10 +199,13 @@ export class AdminStudentsController {
   async reactivate(
     @CurrentPrincipal() principal: Principal,
     @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
     @Body() dto: ReasonDto,
     @Req() req: any
   ) {
     if (principal.kind !== 'user') throw errors.forbidden();
+    // The same scope covers both directions of the account state change.
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.STUDENT_SUSPEND, reauthToken);
     return this.students.reactivate(principal.userId, id, dto.reason, meta(req));
   }
 

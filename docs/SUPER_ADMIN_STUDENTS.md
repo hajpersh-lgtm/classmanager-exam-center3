@@ -44,7 +44,7 @@
 | `POST .../restore` | `admin.students.manage` | `student.relationship` | بازگردانی فقط از `removed` |
 | `POST .../class` | `admin.students.manage` | `student.relationship` | انتقال به کلاس دیگر همان فضای کاری |
 | `POST /admin/students/:id/suspend` | `admin.students.manage` | `student.suspend` | غیرفعال‌سازی با دلیل + بستن نشست‌ها |
-| `POST /admin/students/:id/reactivate` | `admin.students.manage` | — | فعال‌سازی مجدد |
+| `POST /admin/students/:id/reactivate` | `admin.students.manage` | `student.suspend` | فعال‌سازی مجدد؛ دلیل اجباری |
 | `PATCH /admin/students/:id` | `admin.students.manage` | `student.profile` | فقط `fullName` |
 | `POST /admin/students/:id/national-code` | `admin.students.manage` | `student.identity` | اصلاح کد ملی با یکتایی سراسری |
 | `GET /admin/teachers/:id/students` | `admin.users.view` | — | دانش‌آموزان یک معلم (فقط‌خواندنی) |

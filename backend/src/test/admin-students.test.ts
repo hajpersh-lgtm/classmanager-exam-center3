@@ -771,17 +771,71 @@ test('admin student, relationship and class management', async (t) => {
     assert.ok(detail.body.security.suspendedAt);
     assert.equal(detail.body.relationships.length, 1, 'memberships are kept');
 
-    const reactivated = await helpers.api(
+    // Reactivation is the other direction of the same scope: it needs its own
+    // live confirmation, an invalid or wrong-scope token is refused, and the
+    // written reason is mandatory and audited.
+    const noReauthReactivate = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/students/${suspended.id}/reactivate`,
+      { reason: 'رفع اشتباه اداری' },
+      state.token
+    );
+    assert.equal(noReauthReactivate.status, 403, JSON.stringify(noReauthReactivate.body));
+    assert.equal(noReauthReactivate.body.error.code, 'REAUTH_REQUIRED');
+
+    const invalidToken = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/students/${suspended.id}/reactivate`,
+      { reason: 'رفع اشتباه اداری' },
+      state.token,
+      { 'x-admin-reauth': 'f'.repeat(64) }
+    );
+    assert.equal(invalidToken.status, 403, JSON.stringify(invalidToken.body));
+    assert.equal(invalidToken.body.error.code, 'REAUTH_REQUIRED');
+
+    const wrongScopeToken = await grant('student.profile');
+    const wrongScope = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/students/${suspended.id}/reactivate`,
+      { reason: 'رفع اشتباه اداری' },
+      state.token,
+      { 'x-admin-reauth': wrongScopeToken }
+    );
+    assert.equal(wrongScope.status, 403, JSON.stringify(wrongScope.body));
+    assert.equal(wrongScope.body.error.code, 'REAUTH_REQUIRED');
+
+    const reactivationToken = await grant('student.suspend');
+    const noReasonReactivate = await helpers.api(
       ctx,
       'POST',
       `/admin/students/${suspended.id}/reactivate`,
       {},
-      state.token
+      state.token,
+      { 'x-admin-reauth': reactivationToken }
+    );
+    assert.equal(noReasonReactivate.status, 422, JSON.stringify(noReasonReactivate.body));
+
+    const reactivated = await helpers.api(
+      ctx,
+      'POST',
+      `/admin/students/${suspended.id}/reactivate`,
+      { reason: 'رفع اشتباه اداری' },
+      state.token,
+      { 'x-admin-reauth': reactivationToken }
     );
     assert.equal(reactivated.status, 201, JSON.stringify(reactivated.body));
+    assert.equal(reactivated.body.status, 'active');
     const fresh = await helpers.api(ctx, 'GET', `/admin/students/${suspended.id}`, undefined, state.token);
     assert.equal(fresh.body.status, 'active');
     assert.equal(fresh.body.security.suspensionReason, '');
+    assert.equal(fresh.body.relationships.length, 1, 'memberships survive reactivation');
+
+    const reactivationAudit = await auditRows('admin.student.reactivated', suspended.id);
+    assert.equal(reactivationAudit.length, 1);
+    assert.equal(reactivationAudit[0].metadata.reason, 'رفع اشتباه اداری');
   });
 
   // ------------------------------------------------------------- name edit

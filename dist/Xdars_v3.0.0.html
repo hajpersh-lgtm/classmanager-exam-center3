@@ -31032,6 +31032,22 @@ input.runner-answer { min-height: 48px; }
     return { payload: { fullName: next }, errors: [] };
   }
 
+  /**
+   * Reactivating an account is the other direction of the suspension scope, and
+   * it needs a written reason just like the suspension itself.
+   */
+  const REACTIVATION_SCOPE = 'student.suspend';
+
+  function buildReactivationRequest(detail, values) {
+    const source = values || {};
+    const reason = String(source.reason == null ? '' : source.reason).trim();
+    const path = '/admin/students/' + encodeURIComponent((detail && detail.id) || '') + '/reactivate';
+    if (reason.length < 3) {
+      return { ok: false, scope: REACTIVATION_SCOPE, path: path, body: {}, errors: ['ثبت دلیل فعال‌سازی الزامی است.'] };
+    }
+    return { ok: true, scope: REACTIVATION_SCOPE, path: path, body: { reason: reason }, errors: [] };
+  }
+
   // ------------------------------------------------------------------ reauth
 
   function askReauth(env, scope, title) {
@@ -31411,7 +31427,7 @@ input.runner-answer { min-height: 48px; }
     if (detail.status === 'active') {
       headerActions.push(D.button('تعلیق حساب', { variant: 'ghost', icon: 'lock', onclick: () => openSuspend(env, detail, reload) }));
     } else {
-      headerActions.push(D.button('فعال‌سازی حساب', { variant: 'secondary', icon: 'check', onclick: () => reactivateStudent(env, detail, reload) }));
+      headerActions.push(D.button('فعال‌سازی حساب', { variant: 'secondary', icon: 'check', onclick: () => openReactivate(env, detail, reload) }));
     }
 
     env.setView(host, [
@@ -31923,19 +31939,39 @@ input.runner-answer { min-height: 48px; }
     ]);
   }
 
-  async function reactivateStudent(env, detail, reload) {
-    const ok = await D.confirmDialog({
-      title: 'فعال‌سازی مجدد حساب',
-      message: 'حساب «' + detail.fullName + '» دوباره فعال شود؟',
-      detail: 'عضویت‌ها و سوابق دست‌نخورده می‌مانند و دانش‌آموز می‌تواند دوباره وارد شود.',
-      confirmText: 'فعال‌سازی'
+  function openReactivate(env, detail, reload) {
+    const reason = D.textarea({ rows: 3, placeholder: 'دلیل فعال‌سازی (حداقل ۳ نویسه)' });
+    const errorHost = h('div');
+    const m = D.modal({
+      title: 'فعال‌سازی مجدد حساب دانش‌آموز',
+      subtitle: detail.fullName,
+      footer: [
+        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+        D.button('فعال‌سازی حساب', {
+          variant: 'primary',
+          onclick: async () => {
+            const request = buildReactivationRequest(detail, { reason: reason.value });
+            if (!request.ok) {
+              errorHost.textContent = '';
+              errorHost.appendChild(env.errorBox(request.errors[0]));
+              return;
+            }
+            m.close();
+            await withReauth(env, request.scope, 'تأیید فعال‌سازی حساب دانش‌آموز', async (token) => {
+              await env.client.post(request.path, request.body, { headers: { 'x-admin-reauth': token } });
+              if (D.toast) D.toast('حساب دانش‌آموز فعال شد.', 'success');
+              await reload();
+            });
+          }
+        })
+      ]
     });
-    if (!ok) return;
-    await act(env, null, async () => {
-      await env.client.post('/admin/students/' + encodeURIComponent(detail.id) + '/reactivate', {});
-      if (D.toast) D.toast('حساب دانش‌آموز فعال شد.', 'success');
-      await reload();
-    })();
+    D.append(m.body, [
+      h('div', { class: 'notice notice-warn' }, D.icon('warning', 16),
+        h('span', { text: 'فعال‌سازی دوباره دسترسی دانش‌آموز را باز می‌کند؛ عضویت‌ها، آزمون‌ها و نمرات دست‌نخورده می‌مانند.' })),
+      D.field('دلیل فعال‌سازی (در گزارش مدیریتی ثبت می‌شود)', reason),
+      errorHost
+    ]);
   }
 
   CM.superAdminStudents = {
@@ -31944,6 +31980,7 @@ input.runner-answer { min-height: 48px; }
     buildDirectoryParams: buildDirectoryParams,
     buildRelationshipPayload: buildRelationshipPayload,
     buildNamePatch: buildNamePatch,
+    buildReactivationRequest: buildReactivationRequest,
     statusMeta: statusMeta,
     relationshipMeta: relationshipMeta,
     historyTone: historyTone,
