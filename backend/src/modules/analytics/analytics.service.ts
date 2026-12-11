@@ -590,6 +590,12 @@ export class AnalyticsService {
    * oldest first, ending with the current exam. A subject filter keeps only
    * exams of that subject. Empty when the class has no comparable history — the
    * UI says so instead of drawing a fake line.
+   *
+   * With a class filter the series belongs to that class alone: only exams
+   * actually assigned to it become points, and each point averages only the
+   * answer sheets of its own students. An exam shared with another class
+   * therefore never mixes the other class's results into this trend. Without a
+   * filter the series stays workspace-wide, and `scope` says so.
    */
   private async classTrend(
     userId: string,
@@ -600,10 +606,36 @@ export class AnalyticsService {
   ) {
     const workspaceId = exam.workspaceId;
     const assignments = await this.assignments.find({ where: { workspaceId } });
-    const examIds = new Set<string>([exam.id]);
+    const examIds = new Set<string>();
     assignments.forEach((row) => {
-      if (row.classId && (!classId || row.classId === classId)) examIds.add(row.examId);
+      if (classId) {
+        // Only an exam delivered to the chosen class belongs to its trend.
+        if (row.classId === classId) examIds.add(row.examId);
+      } else if (row.classId) {
+        examIds.add(row.examId);
+      }
     });
+    // The exam under analysis is always a candidate when no class is chosen; a
+    // class filter keeps it only through its own assignment above.
+    if (!classId) examIds.add(exam.id);
+
+    // A student's class for one attempt comes from the assignment that
+    // delivered it, falling back to their active membership in this workspace —
+    // the same rule the class summary uses. Both relations are workspace-scoped.
+    const assignmentById = new Map(assignments.map((row) => [row.id, row]));
+    const enrollments = classId
+      ? await this.enrollments.find({ where: { workspaceId, status: 'active' } })
+      : [];
+    const enrolledClass = new Map<string, string>();
+    enrollments.forEach((row) => {
+      if (row.classId && !enrolledClass.has(row.studentId)) enrolledClass.set(row.studentId, row.classId);
+    });
+    const classOfAttempt = (attempt: ExamAttempt): string | null => {
+      const assignment = assignmentById.get(attempt.assignmentId);
+      if (assignment && assignment.classId) return assignment.classId;
+      return enrolledClass.get(attempt.studentId) || null;
+    };
+
     const exams = await this.exams.find({ where: { id: In(Array.from(examIds)), workspaceId } });
     const published = exams
       .filter((row) => row.status === 'published' && row.publishedSnapshot)
@@ -612,8 +644,10 @@ export class AnalyticsService {
       .filter((row) => (subject ? row.subject === subject : true));
     const points: any[] = [];
     for (const row of published) {
-      const attempts = await this.attempts.find({ where: { examId: row.id } });
-      const valid = attempts.filter((attempt) => VALID_ATTEMPT_STATUSES.includes(attempt.status));
+      const attempts = await this.attempts.find({ where: { examId: row.id, workspaceId } });
+      const valid = attempts
+        .filter((attempt) => VALID_ATTEMPT_STATUSES.includes(attempt.status))
+        .filter((attempt) => (classId ? classOfAttempt(attempt) === classId : true));
       if (!valid.length) continue;
       const records = await this.grading.find({ where: { attemptId: In(valid.map((attempt) => attempt.id)) } });
       const percentages = records
@@ -641,7 +675,9 @@ export class AnalyticsService {
       points: points,
       delta: trend.delta,
       direction: trend.direction,
-      classId: classId
+      classId: classId,
+      /** `class` averages only the chosen class; `workspace` spans all classes. */
+      scope: classId ? 'class' : 'workspace'
     };
   }
 

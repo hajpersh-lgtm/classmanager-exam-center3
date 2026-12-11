@@ -104,14 +104,14 @@
     return svg;
   }
 
-  /** A line with an area under it: class average across the exam history. */
-  function trendChart(points) {
+  /** A line with an area under it: the average across the exam history. */
+  function trendChart(points, label) {
     const width = 520;
     const height = 210;
     const pad = { top: 18, bottom: 34, left: 34, right: 14 };
     const plotWidth = width - pad.left - pad.right;
     const plotHeight = height - pad.top - pad.bottom;
-    const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, class: 'chart-svg', role: 'img', 'aria-label': 'نمودار روند میانگین کلاس' });
+    const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, class: 'chart-svg', role: 'img', 'aria-label': label || 'نمودار روند میانگین' });
     [0, 25, 50, 75, 100].forEach((value) => {
       const y = pad.top + plotHeight - (value / 100) * plotHeight;
       svg.appendChild(svgEl('line', { x1: pad.left, x2: width - pad.right, y1: y, y2: y, stroke: 'var(--line)', 'stroke-dasharray': value ? '3 4' : '' }));
@@ -196,7 +196,10 @@
 
   function trendSummary(trend) {
     if (!trend.available) {
-      return D.notice('برای مقایسه، دست‌کم دو آزمون منتشرشدهٔ همین کلاس با پاسخ‌برگ لازم است.', 'info');
+      const missing = trend.scope === 'workspace'
+        ? 'برای مقایسه، دست‌کم دو آزمون منتشرشدهٔ همین فضای کاری با پاسخ‌برگ لازم است.'
+        : 'برای مقایسه، دست‌کم دو آزمون منتشرشدهٔ همین کلاس با پاسخ‌برگ لازم است.';
+      return D.notice(missing, 'info');
     }
     const direction = trend.direction;
     const tone = direction === 'up' ? 'green' : direction === 'down' ? 'red' : 'gray';
@@ -209,10 +212,17 @@
 
   function classPanel(report) {
     const byClass = report.class.byClass;
+    const trend = report.class.trend;
+    // Without a class filter the series spans the whole workspace, so the card
+    // must not claim it is one class's history.
+    const trendTitle = trend.scope === 'workspace' ? 'روند آزمون‌های فضای کاری' : 'روند کلاس';
+    const trendNote = trend.scope === 'workspace'
+      ? 'میانگین درصد پاسخ‌برگ‌های معتبر همهٔ کلاس‌ها در آزمون‌های منتشرشده'
+      : 'میانگین درصد پاسخ‌برگ‌های همین کلاس در آزمون‌های تخصیص‌یافته به آن';
     return [
       h('div', { class: 'grid-2' },
         chart('توزیع درصد نمره‌ها', U.faNum(report.class.scores.count) + ' پاسخ‌برگ', distributionChart(report.class.distribution)),
-        chart('روند کلاس', 'میانگین درصد در آزمون‌های همین کلاس', h('div', null, trendSummary(report.class.trend), report.class.trend.available ? trendChart(report.class.trend.points) : null))
+        chart(trendTitle, trendNote, h('div', null, trendSummary(trend), trend.available ? trendChart(trend.points, 'نمودار ' + trendTitle) : null))
       ),
       h('div', { class: 'grid-2' },
         chart('مشارکت', U.faNum(report.class.participation.submitted) + ' از ' + U.faNum(report.class.participation.eligible),
