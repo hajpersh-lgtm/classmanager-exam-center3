@@ -16,6 +16,8 @@ import {
 import { config } from '../../config';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
+import { FeatureFlagsService } from '../features/feature-flags.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AuthEventsService } from './auth-events.service';
 import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
 import { normalizeUsername } from './student-account';
@@ -86,7 +88,9 @@ export class AuthService {
     @InjectRepository(TeacherProfilePhoto) private readonly profilePhotos: Repository<TeacherProfilePhoto>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     private readonly audit: AuditService,
-    private readonly events: AuthEventsService
+    private readonly events: AuthEventsService,
+    private readonly flags: FeatureFlagsService,
+    private readonly settings: PlatformSettingsService
   ) {}
 
   private async hasProfilePhoto(userId: string): Promise<boolean> {
@@ -454,6 +458,16 @@ export class AuthService {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw errors.validation('ایمیل معتبر نیست.');
     if (!input.password || input.password.length < 8) throw errors.validation('گذرواژه باید حداقل ۸ نویسه باشد.');
 
+    // Registration policy is a server-side gate: the public form cannot create
+    // an account while the flag is off or the policy is `closed`, and `open`
+    // activates the account immediately instead of queueing it for approval.
+    const registrationEnabled = await this.flags.isEnabled('registration.teacher');
+    const policy = await this.settings.get<string>('registration.policy');
+    if (!registrationEnabled || policy === 'closed') {
+      throw errors.forbidden('ثبت‌نام معلمان در حال حاضر بسته است.');
+    }
+    const autoApprove = policy === 'open';
+
     // Any existing account blocks re-registration, including a rejected or
     // suspended one, so the approval decision cannot be bypassed by signing up
     // again with the same address.
@@ -468,17 +482,18 @@ export class AuthService {
         name: String(input.name || '').trim() || 'معلم',
         email,
         passwordHash,
-        status: 'pending',
+        status: autoApprove ? 'active' : 'pending',
         // Public registration can never create a platform admin.
         isPlatformAdmin: false,
-        mustChangePassword: false
+        mustChangePassword: false,
+        approvedAt: autoApprove ? new Date() : null
       });
       const workspace = await tx.save(Workspace, {
         name: String(input.workspaceName || '').trim() || 'فضای کاری من',
         slug,
         type: 'teacher',
         ownerUserId: user.id,
-        status: 'pending'
+        status: autoApprove ? 'active' : 'pending'
       });
       await tx.save(WorkspaceMembership, { workspaceId: workspace.id, userId: user.id, role: 'owner', status: 'active' });
       return { user, workspace };
@@ -494,8 +509,11 @@ export class AuthService {
     });
 
     return {
-      pending: true,
-      message: 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.',
+      pending: !autoApprove,
+      approved: autoApprove,
+      message: autoApprove
+        ? 'حساب شما ساخته و فعال شد. اکنون می‌توانید وارد شوید.'
+        : 'درخواست ساخت حساب شما ثبت شد. پس از تأیید مدیر کل سامانه می‌توانید وارد شوید.',
       user: publicUser(created.user),
       workspace: { id: created.workspace.id, name: created.workspace.name, slug: created.workspace.slug }
     };

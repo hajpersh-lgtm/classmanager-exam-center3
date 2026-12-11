@@ -110,7 +110,15 @@ function harness(
     },
     listForUser: async () => []
   };
-  const gateway = new AiGatewayService(new AiProviderRegistry(providers), quota as any, usage as any);
+  const flags = { isEnabled: async () => true };
+  const settings = { get: async () => true };
+  const gateway = new AiGatewayService(
+    new AiProviderRegistry(providers),
+    quota as any,
+    usage as any,
+    flags as any,
+    settings as any
+  );
   return { gateway, recorded, refunds };
 }
 

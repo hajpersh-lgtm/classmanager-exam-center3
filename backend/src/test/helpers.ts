@@ -259,6 +259,19 @@ export async function ensureTeacherProfile(
   );
 }
 
+/**
+ * Reverts the newest applied migrations until `targetName` is the most recent
+ * one, so a rollback test never hardcodes how many migrations happen to follow
+ * the migration it exercises. The caller then undoes the target itself.
+ */
+export async function undoMigrationsNewerThan(dataSource: DataSource, targetName: string): Promise<void> {
+  for (;;) {
+    const latest = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1');
+    if (!latest.length || latest[0].name === targetName) return;
+    await dataSource.undoLastMigration({ transaction: 'each' });
+  }
+}
+
 export function uniqueEmail(prefix = 'teacher') {
   return `${prefix}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@example.com`;
 }

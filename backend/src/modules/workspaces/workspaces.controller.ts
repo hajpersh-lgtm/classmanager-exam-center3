@@ -25,6 +25,7 @@ import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { WorkspaceAccess } from './access.service';
 import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
@@ -108,7 +109,7 @@ function teacherOnly(principal: Principal) {
 const PHOTO_ERRORS: Record<ImageFailure, string> = {
   missing: 'ارسال نشده است.',
   invalid: 'معتبر نیست.',
-  too_large: 'باید کمتر از ۵ مگابایت باشد.',
+  too_large: 'بیشتر از سقف مجاز است.',
   unsupported: 'باید تصویر JPEG، PNG یا WebP باشد.',
   corrupt: 'خراب است یا کامل بارگذاری نشده؛ فایل سالم دیگری انتخاب کنید.',
   dimensions: 'ابعاد آن بیش از حد مجاز است (حداکثر ۱۰۰۰۰ پیکسل در هر ضلع و ۴۰ مگاپیکسل).',
@@ -120,9 +121,9 @@ const PHOTO_ERRORS: Record<ImageFailure, string> = {
  * The bytes are checked for a real image structure and bounded dimensions, so
  * a file that merely carries an image header is still refused.
  */
-function decodePhoto(part: unknown, label: string): { mime: string; data: Buffer } {
+function decodePhoto(part: unknown, label: string, maxBytes: number): { mime: string; data: Buffer } {
   try {
-    return decodePhotoPart(part);
+    return decodePhotoPart(part, maxBytes);
   } catch (error) {
     if (error instanceof ImageValidationError) throw errors.validation(label + ' ' + PHOTO_ERRORS[error.reason]);
     throw error;
@@ -151,7 +152,8 @@ export class WorkspacesController {
     @InjectRepository(ExamQuestion) private readonly examQuestions: Repository<ExamQuestion>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
     @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
-    @InjectRepository(User) private readonly users: Repository<User>
+    @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly settings: PlatformSettingsService
   ) {}
 
   // ------------------------------------------------------------- workspaces
@@ -758,8 +760,9 @@ export class WorkspacesController {
     const userId = teacherOnly(principal);
     const { student, enrollment } = await this.studentMembership(userId, studentId);
     const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId;
-    const original = decodePhoto(body?.original, 'تصویر اصلی');
-    const standardized = decodePhoto(body?.standardized, 'تصویر استانداردشده');
+    const maxPhotoBytes = await this.settings.get<number>('uploads.photoMaxBytes');
+    const original = decodePhoto(body?.original, 'تصویر اصلی', maxPhotoBytes);
+    const standardized = decodePhoto(body?.standardized, 'تصویر استانداردشده', maxPhotoBytes);
     const existed = !!(await this.photos.findOne({ where: { studentId }, select: ['studentId'] }));
     // Both files land in one row in a single statement, so a replacement is
     // atomic and two concurrent uploads never leave a half-written or

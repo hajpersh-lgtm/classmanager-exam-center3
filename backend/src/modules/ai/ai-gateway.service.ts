@@ -5,6 +5,8 @@ import { AiConfig, getAiConfig } from './ai.config';
 import { aiErrorForProviderCode, aiErrors, isRefundableAiError } from './ai.errors';
 import { AiQuotaService, AiQuotaSummary } from './ai-quota.service';
 import { AiUsageService } from './ai-usage.service';
+import { FeatureFlagsService } from '../features/feature-flags.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
 
@@ -52,7 +54,9 @@ export class AiGatewayService {
   constructor(
     private readonly registry: AiProviderRegistry,
     private readonly quota: AiQuotaService,
-    private readonly usage: AiUsageService
+    private readonly usage: AiUsageService,
+    private readonly flags: FeatureFlagsService,
+    private readonly settings: PlatformSettingsService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -69,6 +73,15 @@ export class AiGatewayService {
 
   async generate(principal: Principal, input: AiGenerateInput): Promise<AiGenerateResult> {
     const user = this.requireUser(principal);
+    // Two independent server-side gates: the platform-wide availability setting
+    // and the per-feature flag. Either one being off refuses the request here,
+    // before a provider is contacted or a quota slot is reserved.
+    if (!(await this.settings.get<boolean>('ai.enabled'))) {
+      throw aiErrors.featureDisabled('دسترسی به هوش مصنوعی در حال حاضر غیرفعال است.');
+    }
+    if (!(await this.flags.isEnabled('ai.generate'))) {
+      throw aiErrors.featureDisabled('قابلیت تولید با هوش مصنوعی در حال حاضر غیرفعال است.');
+    }
     const active = this.resolveActiveProvider();
     if (!active) throw aiErrors.notConfigured();
 

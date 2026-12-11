@@ -196,7 +196,7 @@ function readBase64(raw: string): { base64: string; declaredMime: string } {
  * `ImageValidationError` carrying the failure reason; the caller maps that to a
  * user-facing message. Nothing is written unless both parts pass.
  */
-export function decodePhotoPart(part: unknown): { mime: string; data: Buffer } {
+export function decodePhotoPart(part: unknown, maxBytes: number = PHOTO_MAX_BYTES): { mime: string; data: Buffer } {
   const raw =
     part && typeof part === 'object'
       ? String((part as { data?: unknown }).data || '')
@@ -208,7 +208,7 @@ export function decodePhotoPart(part: unknown): { mime: string; data: Buffer } {
   const { base64, declaredMime } = readBase64(raw);
   const data = Buffer.from(base64, 'base64');
   if (!data.length) throw new ImageValidationError('invalid', 'photo is empty');
-  if (data.length > PHOTO_MAX_BYTES) throw new ImageValidationError('too_large', 'photo exceeds the byte limit');
+  if (data.length > maxBytes) throw new ImageValidationError('too_large', 'photo exceeds the byte limit');
 
   const detected = detectImage(data);
   if (!detected.ok) {

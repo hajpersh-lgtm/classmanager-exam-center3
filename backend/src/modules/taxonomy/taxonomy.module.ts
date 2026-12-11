@@ -11,6 +11,8 @@ import {
   TaxonomyTopic
 } from '../../database/entities';
 import { AdminModule } from '../admin/admin.module';
+import { AuditModule } from '../audit/audit.module';
+import { TaxonomyAdminController } from './taxonomy-admin.controller';
 import { TaxonomyController } from './taxonomy.controller';
 import { TaxonomyService } from './taxonomy.service';
 
@@ -26,9 +28,10 @@ import { TaxonomyService } from './taxonomy.service';
       TaxonomyFieldSubject,
       Question
     ]),
-    AdminModule
+    AdminModule,
+    AuditModule
   ],
-  controllers: [TaxonomyController],
+  controllers: [TaxonomyController, TaxonomyAdminController],
   providers: [TaxonomyService],
   exports: [TaxonomyService]
 })

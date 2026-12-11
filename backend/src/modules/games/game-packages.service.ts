@@ -6,6 +6,8 @@ import { errors } from '../../common/errors';
 import { randomToken } from '../auth/password';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
+import { FeatureFlagsService } from '../features/feature-flags.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { shared } from '../../shared/engine';
 
 const H = shared.html5Package;
@@ -32,7 +34,9 @@ export class GamePackagesService {
     @InjectRepository(GamePackage) private readonly packages: Repository<GamePackage>,
     @InjectRepository(GamePackageFile) private readonly files: Repository<GamePackageFile>,
     @InjectRepository(GameContentToken) private readonly tokens: Repository<GameContentToken>,
-    @InjectRepository(Game) private readonly games: Repository<Game>
+    @InjectRepository(Game) private readonly games: Repository<Game>,
+    private readonly flags: FeatureFlagsService,
+    private readonly settings: PlatformSettingsService
   ) {}
 
   /**
@@ -56,9 +60,16 @@ export class GamePackagesService {
 
   async upload(userId: string, workspaceId: string, buffer: Buffer, fileName: string, resultMode: string) {
     await this.access.requireManager(userId, workspaceId);
+    // The feature flag and the platform upload limit are enforced here, in the
+    // service, so a client that ignores the panel is refused the same way.
+    if (!(await this.flags.isEnabled('games.html5_upload'))) {
+      throw errors.forbidden('بارگذاری بستهٔ بازی در حال حاضر غیرفعال است.');
+    }
     if (!buffer || !buffer.length) throw errors.validation('فایل انتخاب‌شده خالی است.');
-    if (buffer.length > H.LIMITS.maxPackageBytes) {
-      throw errors.validation('حجم بسته بیش از حد مجاز (' + Math.round(H.LIMITS.maxPackageBytes / 1048576) + ' مگابایت) است.');
+    const configuredMax = await this.settings.get<number>('uploads.maxBytes');
+    const maxBytes = Math.min(configuredMax, H.LIMITS.maxPackageBytes);
+    if (buffer.length > maxBytes) {
+      throw errors.validation('حجم بسته بیش از حد مجاز (' + Math.round(maxBytes / 1048576) + ' مگابایت) است.');
     }
     const kind = this.detectKind(fileName, buffer);
     const mode = resultMode === 'self_reported' ? 'self_reported' : 'none';

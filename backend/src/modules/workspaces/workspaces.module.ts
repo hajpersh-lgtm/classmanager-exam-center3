@@ -19,6 +19,7 @@ import {
   WorkspaceMembership
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { SettingsModule } from '../settings/settings.module';
 import { WorkspaceAccess } from './access.service';
 import { WorkspacesController } from './workspaces.controller';
 
@@ -42,7 +43,8 @@ import { WorkspacesController } from './workspaces.controller';
       TeacherProfile,
       User
     ]),
-    AuditModule
+    AuditModule,
+    SettingsModule
   ],
   controllers: [WorkspacesController],
   providers: [WorkspaceAccess],

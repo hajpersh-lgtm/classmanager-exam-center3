@@ -35348,6 +35348,1277 @@ input.runner-answer { min-height: 48px; }
 
 </script>
 <script>
+/* ==== /src/ui/super-admin-ai.js ==== */
+/*
+ * Server mode — super admin: central AI operations.
+ *
+ * Two views over the same real ledger:
+ *  - مصرف: aggregated usage by feature/provider/day, the raw request table and
+ *    a refund control for failed requests;
+ *  - سهمیه‌ها: each teacher's effective daily limit and today's consumption,
+ *    with a limit change and a controlled grant/charge.
+ *
+ * Every write asks for the current password and a written reason; the server
+ * re-checks the permission, the scoped confirmation and the reason, and writes
+ * an audit row. Cost is shown only when the ledger actually stored one.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  const REAUTH_SCOPE = 'ai.quota';
+  const STATUS_LABELS = { succeeded: 'موفق', failed: 'ناموفق', rejected: 'ردشده' };
+  const STATUS_TONES = { succeeded: 'green', failed: 'red', rejected: 'orange' };
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function fa(value) {
+    return U.faNum(Number(value) || 0);
+  }
+
+  function costText(value, currency) {
+    if (value == null) return '—';
+    return Number(value).toFixed(6) + (currency ? ' ' + currency : '');
+  }
+
+  /**
+   * One dialog for a sensitive AI operation: a required reason, the current
+   * password, and the request itself. Resolves with the API result, or null.
+   */
+  function secureAction(options) {
+    return new Promise((resolve) => {
+      const reason = D.textarea({ placeholder: 'دلیل این تغییر (در گزارش حسابرسی ثبت می‌شود)' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
+      const confirm = D.button(options.confirmText || 'ثبت', {
+        variant: options.variant || 'primary',
+        onclick: () =>
+          ctx().withBusy(confirm, async () => {
+            errorHost.textContent = '';
+            const note = reason.value.trim();
+            if (note.length < 3) {
+              errorHost.appendChild(ctx().errorBox('دلیل این عملیات را بنویسید (حداقل ۳ نویسه).'));
+              return;
+            }
+            if (!password.value) {
+              errorHost.appendChild(ctx().errorBox('گذرواژهٔ فعلی مدیر کل را وارد کنید.'));
+              return;
+            }
+            try {
+              const grant = await client().post('/admin/reauth', { password: password.value, scope: REAUTH_SCOPE });
+              const payload = typeof options.body === 'function' ? options.body() : options.body || {};
+              const result = await client()[options.method || 'post'](options.path, { ...payload, reason: note }, {
+                headers: { 'x-admin-reauth': grant && grant.token }
+              });
+              finish(result);
+              m.close();
+              D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
+            } catch (error) {
+              errorHost.appendChild(ctx().errorBox((error && error.message) || 'عملیات انجام نشد.'));
+            }
+          })
+      });
+      const m = D.modal({
+        title: options.title || 'تأیید عملیات حساس',
+        subtitle: 'این تغییر در سرور اعمال و در گزارش حسابرسی ثبت می‌شود.',
+        onClose: () => finish(null),
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+      });
+      D.append(m.body, [
+        options.message ? h('div', { class: 'notice notice-warn' }, h('span', { text: options.message })) : null,
+        options.controls || null,
+        D.field('دلیل (الزامی)', reason),
+        D.field('گذرواژهٔ فعلی مدیر کل', password),
+        errorHost
+      ]);
+    });
+  }
+
+  // ------------------------------------------------------------------- usage
+
+  function barChart(byDay) {
+    const max = byDay.reduce((peak, row) => Math.max(peak, Number(row.requests) || 0), 0) || 1;
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'روند روزانه' }), D.badge('UTC', 'gray')),
+      h('div', { style: { padding: '0 16px 16px', display: 'grid', gap: '6px' } },
+        byDay.length
+          ? byDay.map((row) =>
+              h('div', { style: { display: 'grid', gridTemplateColumns: '110px 1fr 64px', gap: '8px', alignItems: 'center' } },
+                h('span', { class: 'small muted', dir: 'ltr', text: row.date }),
+                h('div', { style: { background: 'var(--surface-2, #eef2f7)', borderRadius: '6px', height: '10px', overflow: 'hidden' } },
+                  h('div', {
+                    style: {
+                      width: Math.max(4, Math.round((Number(row.requests) / max) * 100)) + '%',
+                      height: '100%',
+                      background: 'var(--accent, #4f46e5)'
+                    }
+                  })
+                ),
+                h('span', { class: 'small', text: fa(row.requests) + ' درخواست' })
+              )
+            )
+          : h('div', { class: 'muted small', text: 'در این بازه درخواستی ثبت نشده است.' })
+      )
+    );
+  }
+
+  function breakdownTable(title, rows, keyLabel, key) {
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: title })),
+      D.dataTable({
+        columns: [
+          { title: keyLabel, render: (row) => h('span', { dir: 'ltr', text: row[key] || '—' }) },
+          { title: 'درخواست', render: (row) => fa(row.requests) },
+          { title: 'موفق', render: (row) => fa(row.succeeded) },
+          { title: 'ناموفق', render: (row) => fa(row.failed) },
+          { title: 'توکن', render: (row) => fa(row.tokens) },
+          { title: 'هزینه', render: (row) => h('span', { dir: 'ltr', text: costText(row.cost, row.costCurrency) }) }
+        ],
+        rows
+      })
+    );
+  }
+
+  function renderUsage(host) {
+    const feature = D.select([{ value: '', label: 'همهٔ قابلیت‌ها' }], '');
+    const provider = D.select([{ value: '', label: 'همهٔ ارائه‌دهنده‌ها' }], '');
+    const status = D.select(
+      [{ value: '', label: 'همهٔ وضعیت‌ها' }].concat(Object.keys(STATUS_LABELS).map((key) => ({ value: key, label: STATUS_LABELS[key] }))),
+      ''
+    );
+    const search = D.input({ placeholder: 'نام یا ایمیل معلم' });
+    const from = D.input({ type: 'date', dir: 'ltr', title: 'از تاریخ' });
+    const to = D.input({ type: 'date', dir: 'ltr', title: 'تا تاریخ' });
+    const summaryHost = h('div');
+    const tableHost = h('div');
+    const countBadge = D.badge('—', 'violet');
+    let page = 1;
+
+    function query(pageNumber) {
+      const params = new URLSearchParams();
+      if (feature.value) params.set('feature', feature.value);
+      if (provider.value) params.set('provider', provider.value);
+      if (status.value) params.set('status', status.value);
+      if (search.value.trim()) params.set('q', search.value.trim());
+      if (from.value) params.set('from', from.value);
+      if (to.value) params.set('to', to.value);
+      params.set('page', String(pageNumber));
+      params.set('pageSize', '25');
+      return params.toString();
+    }
+
+    async function refund(row) {
+      const result = await secureAction({
+        title: 'بازپرداخت سهمیهٔ یک درخواست ناموفق',
+        message: 'این درخواست ناموفق بازپرداخت می‌شود و یک واحد به سهمیهٔ همان روز افزوده می‌شود. بازپرداخت دوباره ممکن نیست.',
+        path: '/admin/ai/usage/' + encodeURIComponent(row.id) + '/refund',
+        confirmText: 'بازپرداخت',
+        successMessage: 'سهمیه بازپرداخت شد.'
+      });
+      if (result) draw();
+    }
+
+    async function draw() {
+      tableHost.textContent = '';
+      tableHost.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری مصرف…' }));
+      const result = await client().get('/admin/ai/usage?' + query(page));
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = fa(result.total) + ' درخواست';
+      tableHost.textContent = '';
+      if (!result.items.length) {
+        tableHost.appendChild(D.emptyState('درخواستی با این فیلتر پیدا نشد.', 'بازه یا فیلترها را تغییر دهید.'));
+        return;
+      }
+      tableHost.appendChild(
+        D.dataTable({
+          columns: [
+            { title: 'زمان', render: (row) => (row.createdAt ? U.formatDateTime(row.createdAt) : '—') },
+            {
+              title: 'معلم',
+              render: (row) =>
+                h('div', null,
+                  h('div', { text: row.teacherName || '—' }),
+                  row.teacherEmail ? h('span', { class: 'small muted', dir: 'ltr', text: row.teacherEmail }) : null)
+            },
+            { title: 'قابلیت', render: (row) => h('span', { dir: 'ltr', text: row.feature }) },
+            { title: 'ارائه‌دهنده', render: (row) => h('span', { dir: 'ltr', text: (row.provider || '') + (row.model ? ' · ' + row.model : '') }) },
+            { title: 'وضعیت', render: (row) => D.badge(STATUS_LABELS[row.status] || row.status, STATUS_TONES[row.status] || 'gray') },
+            { title: 'توکن', render: (row) => (row.totalTokens == null ? '—' : fa(row.totalTokens)) },
+            { title: 'تأخیر', render: (row) => fa(row.latencyMs) + ' ms' },
+            { title: 'هزینه', render: (row) => h('span', { dir: 'ltr', text: costText(row.cost, row.costCurrency) }) },
+            {
+              title: 'اقدام',
+              render: (row) => {
+                if (row.status !== 'failed' || row.refundedAt) return h('span', { class: 'muted small', text: row.refundedAt ? 'بازپرداخت‌شده' : '—' });
+                return D.button('بازپرداخت', { variant: 'ghost', small: true, icon: 'refresh', onclick: () => refund(row) });
+              }
+            }
+          ],
+          rows: result.items
+        })
+      );
+      if ((result.totalPages || 1) > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page || page,
+            totalPages: result.totalPages || 1,
+            onChange: (next) => {
+              page = next;
+              draw().catch((error) => D.toast((error && error.message) || 'بارگذاری مصرف ممکن نشد.', 'error'));
+            }
+          })
+        );
+      }
+    }
+
+    async function loadSummary() {
+      summaryHost.textContent = '';
+      summaryHost.appendChild(h('div', { class: 'loading', text: 'در حال محاسبهٔ خلاصه…' }));
+      const summary = await client().get('/admin/ai/usage/summary?' + query(1));
+      summaryHost.textContent = '';
+      summaryHost.appendChild(
+        h('div', { class: 'stat-grid' },
+          D.statCard('درخواست‌ها', fa(summary.totals.requests), 'در بازهٔ انتخاب‌شده', 'chart', 'violet'),
+          D.statCard('موفق', fa(summary.totals.succeeded), 'پاسخ قابل استفاده', 'check', 'green'),
+          D.statCard('ناموفق', fa(summary.totals.failed), 'خطای ارائه‌دهنده', 'warning', summary.totals.failed ? 'red' : 'gray'),
+          D.statCard('توکن', fa(summary.totals.tokens), 'مجموع توکن ثبت‌شده', 'dashboard', 'gray'),
+          D.statCard(
+            'هزینهٔ ثبت‌شده',
+            summary.cost.available ? costText(summary.cost.total, summary.cost.currency) : 'نامشخص',
+            summary.cost.available ? fa(summary.cost.events) + ' رویداد دارای قیمت' : 'قیمت ارائه‌دهنده ثبت نشده است',
+            'star',
+            summary.cost.available ? 'orange' : 'gray'
+          )
+        )
+      );
+      summaryHost.appendChild(
+        h('div', { class: 'grid-2' }, barChart(summary.byDay), breakdownTable('بر اساس قابلیت', summary.byFeature, 'قابلیت', 'feature'))
+      );
+      summaryHost.appendChild(breakdownTable('بر اساس ارائه‌دهنده', summary.byProvider, 'ارائه‌دهنده', 'provider'));
+    }
+
+    function reload() {
+      page = 1;
+      draw().catch((error) => D.toast((error && error.message) || 'بارگذاری مصرف ممکن نشد.', 'error'));
+      loadSummary().catch((error) => {
+        summaryHost.textContent = '';
+        summaryHost.appendChild(ctx().errorBox((error && error.message) || 'خلاصهٔ مصرف بارگذاری نشد.'));
+      });
+    }
+
+    [feature, provider, status, from, to, search].forEach((control) => control.addEventListener('change', reload));
+
+    client()
+      .get('/admin/ai/usage/facets')
+      .then((facets) => {
+        (facets.features || []).forEach((item) => feature.appendChild(h('option', { value: item.value, text: item.value })));
+        (facets.providers || []).forEach((item) => provider.appendChild(h('option', { value: item.value, text: item.value })));
+      })
+      .catch(() => {});
+
+    ctx().setView(host, [
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'فیلترها' }),
+          countBadge,
+          h('div', { class: 'inline' }, feature, provider, status, search, from, to,
+            D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => reload() }))
+        )
+      ),
+      summaryHost,
+      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'درخواست‌ها' })), tableHost)
+    ]);
+    loadSummary().catch((error) => {
+      summaryHost.textContent = '';
+      summaryHost.appendChild(ctx().errorBox((error && error.message) || 'خلاصهٔ مصرف بارگذاری نشد.'));
+    });
+    draw().catch((error) => {
+      tableHost.textContent = '';
+      tableHost.appendChild(ctx().errorBox((error && error.message) || 'بارگذاری مصرف ممکن نشد.'));
+    });
+  }
+
+  // ------------------------------------------------------------------ quotas
+
+  function renderQuotas(host) {
+    const search = D.input({ placeholder: 'نام یا ایمیل معلم' });
+    const tableHost = h('div');
+    const countBadge = D.badge('—', 'violet');
+    let page = 1;
+
+    function setLimit(row) {
+      const input = D.input({ type: 'number', min: '0', max: '100000', dir: 'ltr', value: row.hasOverride ? String(row.limit) : '' });
+      return secureAction({
+        title: 'تنظیم سهمیهٔ روزانهٔ ' + (row.name || 'معلم'),
+        message: 'خالی‌گذاشتن مقدار، سهمیهٔ پیش‌فرض سامانه را بازمی‌گرداند.',
+        path: '/admin/ai/quotas/' + encodeURIComponent(row.userId) + '/limit',
+        method: 'put',
+        body: () => ({ dailyLimit: input.value.trim() === '' ? null : Number(input.value) }),
+        confirmText: 'ذخیرهٔ سهمیه',
+        successMessage: 'سهمیه به‌روزرسانی شد.',
+        controls: D.field('سهمیهٔ روزانه (خالی = پیش‌فرض)', input)
+      }).then((result) => {
+        if (result) draw();
+      });
+    }
+
+    function adjust(row) {
+      const direction = D.select(
+        [{ value: 'grant', label: 'اعطای سهمیه (کاهش مصرف امروز)' }, { value: 'charge', label: 'کسر سهمیه (افزایش مصرف امروز)' }],
+        'grant'
+      );
+      const amount = D.input({ type: 'number', min: '1', max: '100000', dir: 'ltr', value: '1' });
+      return secureAction({
+        title: 'تغییر کنترل‌شدهٔ سهمیهٔ ' + (row.name || 'معلم'),
+        message: 'این تغییر روی مصرف امروز اثر می‌گذارد و در دفتر تغییرات سهمیه ثبت می‌شود.',
+        path: '/admin/ai/quotas/' + encodeURIComponent(row.userId) + '/adjust',
+        confirmText: 'اعمال تغییر',
+        successMessage: 'سهمیه تغییر کرد.',
+        controls: h('div', { class: 'grid-2' }, D.field('نوع تغییر', direction), D.field('تعداد', amount)),
+        body: () => {
+          const size = Math.abs(Math.floor(Number(amount.value) || 0));
+          return { delta: direction.value === 'charge' ? size : -size };
+        }
+      }).then((result) => {
+        if (result) draw();
+      });
+    }
+
+    async function draw() {
+      tableHost.textContent = '';
+      tableHost.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری سهمیه‌ها…' }));
+      const params = new URLSearchParams();
+      if (search.value.trim()) params.set('q', search.value.trim());
+      params.set('page', String(page));
+      params.set('pageSize', '25');
+      const result = await client().get('/admin/ai/quotas?' + params.toString());
+      if (page > (result.totalPages || 1)) {
+        page = result.totalPages || 1;
+        return draw();
+      }
+      countBadge.textContent = fa(result.total) + ' معلم';
+      tableHost.textContent = '';
+      if (!result.items.length) {
+        tableHost.appendChild(D.emptyState('معلمی با این جست‌وجو پیدا نشد.', ''));
+        return;
+      }
+      tableHost.appendChild(
+        D.dataTable({
+          columns: [
+            {
+              title: 'معلم',
+              render: (row) =>
+                h('div', null,
+                  h('div', { text: row.name || '—' }),
+                  h('span', { class: 'small muted', dir: 'ltr', text: row.email || '' }))
+            },
+            { title: 'سهمیهٔ روزانه', render: (row) => h('span', { class: 'inline' }, fa(row.limit), row.hasOverride ? D.badge('اختصاصی', 'violet') : D.badge('پیش‌فرض', 'gray')) },
+            { title: 'مصرف امروز', render: (row) => fa(row.used) },
+            { title: 'باقی‌مانده', render: (row) => D.badge(fa(row.remaining), row.remaining > 0 ? 'green' : 'red') },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                h('div', { class: 'inline' },
+                  D.button('تنظیم سهمیه', { variant: 'ghost', small: true, icon: 'settings', onclick: () => setLimit(row) }),
+                  D.button('اعطا / کسر', { variant: 'ghost', small: true, icon: 'edit', onclick: () => adjust(row) }))
+            }
+          ],
+          rows: result.items
+        })
+      );
+      if ((result.totalPages || 1) > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page || page,
+            totalPages: result.totalPages || 1,
+            onChange: (next) => {
+              page = next;
+              draw().catch((error) => D.toast((error && error.message) || 'بارگذاری سهمیه‌ها ممکن نشد.', 'error'));
+            }
+          })
+        );
+      }
+    }
+
+    search.addEventListener('change', () => {
+      page = 1;
+      draw().catch((error) => D.toast((error && error.message) || 'بارگذاری سهمیه‌ها ممکن نشد.', 'error'));
+    });
+
+    ctx().setView(host, [
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'سهمیهٔ معلمان' }),
+          countBadge,
+          h('div', { class: 'inline' }, search, D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => draw() }))
+        ),
+        h('div', { class: 'small muted', style: { padding: '0 16px 12px' }, text: 'هر تغییر سهمیه نیازمند گذرواژهٔ مدیر و دلیل است و در گزارش حسابرسی ثبت می‌شود.' }),
+        tableHost
+      )
+    ]);
+    draw().catch((error) => {
+      tableHost.textContent = '';
+      tableHost.appendChild(ctx().errorBox((error && error.message) || 'بارگذاری سهمیه‌ها ممکن نشد.'));
+    });
+  }
+
+  // ------------------------------------------------------------------- page
+
+  async function render(body) {
+    const host = h('div');
+    const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
+    const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
+    let view = 'usage';
+
+    function show(next) {
+      view = next;
+      usageButton.className = 'btn ' + (view === 'usage' ? 'btn-secondary' : 'btn-ghost');
+      quotaButton.className = 'btn ' + (view === 'quotas' ? 'btn-secondary' : 'btn-ghost');
+      host.textContent = '';
+      if (view === 'usage') renderUsage(host);
+      else renderQuotas(host);
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('عملیات هوش مصنوعی', 'مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
+        usageButton,
+        quotaButton
+      ]),
+      host
+    ]);
+    show('usage');
+  }
+
+  CM.superAdminAi = { render: render };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/super-admin-platform.js ==== */
+/*
+ * Server mode — super admin: feature flags and platform settings.
+ *
+ * The panel only edits values. The backend owns the defaults, validates every
+ * write against its registry and enforces each flag/setting where the protected
+ * operation lives — a browser toggle that never reached the server changes
+ * nothing.
+ *
+ * A sensitive change (registration policy, maintenance mode, AI availability,
+ * every flag) asks for the current password and a reason. The server re-checks
+ * both and writes an audit row.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  const REAUTH_SCOPE = 'platform.settings';
+  const VALUE_LABELS = {
+    approval: 'در انتظار تأیید مدیر',
+    open: 'فعال‌سازی خودکار',
+    closed: 'بسته'
+  };
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function fa(value) {
+    return U.faNum(Number(value) || 0);
+  }
+
+  function secureAction(options) {
+    return new Promise((resolve) => {
+      const reason = D.textarea({ placeholder: 'دلیل این تغییر (در گزارش حسابرسی ثبت می‌شود)' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
+      const confirm = D.button(options.confirmText || 'ثبت', {
+        variant: options.variant || 'primary',
+        onclick: () =>
+          ctx().withBusy(confirm, async () => {
+            errorHost.textContent = '';
+            const note = reason.value.trim();
+            if (note.length < 3) {
+              errorHost.appendChild(ctx().errorBox('دلیل این عملیات را بنویسید (حداقل ۳ نویسه).'));
+              return;
+            }
+            if (!password.value) {
+              errorHost.appendChild(ctx().errorBox('گذرواژهٔ فعلی مدیر کل را وارد کنید.'));
+              return;
+            }
+            try {
+              const grant = await client().post('/admin/reauth', { password: password.value, scope: REAUTH_SCOPE });
+              const payload = typeof options.body === 'function' ? options.body() : options.body || {};
+              const result = await client().put(options.path, { ...payload, reason: note }, {
+                headers: { 'x-admin-reauth': grant && grant.token }
+              });
+              finish(result);
+              m.close();
+              D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
+            } catch (error) {
+              errorHost.appendChild(ctx().errorBox((error && error.message) || 'عملیات انجام نشد.'));
+            }
+          })
+      });
+      const m = D.modal({
+        title: options.title || 'تأیید تغییر حساس',
+        subtitle: 'این تغییر در سرور اعمال و در گزارش حسابرسی ثبت می‌شود.',
+        onClose: () => finish(null),
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+      });
+      D.append(m.body, [
+        options.message ? h('div', { class: 'notice notice-warn' }, h('span', { text: options.message })) : null,
+        D.field('دلیل (الزامی)', reason),
+        D.field('گذرواژهٔ فعلی مدیر کل', password),
+        errorHost
+      ]);
+    });
+  }
+
+  // ------------------------------------------------------------------- flags
+
+  function renderFlags(host) {
+    const listHost = h('div');
+
+    async function draw() {
+      listHost.textContent = '';
+      listHost.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری قابلیت‌ها…' }));
+      const result = await client().get('/admin/feature-flags');
+      listHost.textContent = '';
+      (result.items || []).forEach((flag) => {
+        listHost.appendChild(
+          h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+              h('div', null,
+                h('h3', { text: flag.label }),
+                h('span', { class: 'small muted', dir: 'ltr', text: flag.key })),
+              D.badge(flag.enabled ? 'فعال' : 'غیرفعال', flag.enabled ? 'green' : 'red'),
+              D.button(flag.enabled ? 'غیرفعال‌سازی' : 'فعال‌سازی', {
+                variant: flag.enabled ? 'danger' : 'primary',
+                small: true,
+                icon: flag.enabled ? 'x' : 'check',
+                onclick: () => toggle(flag)
+              })
+            ),
+            h('p', { class: 'muted', style: { padding: '0 16px 8px' }, text: flag.description }),
+            h('div', { class: 'small muted', style: { padding: '0 16px 16px' } },
+              h('span', { text: flag.source === 'override' ? 'مقدار سفارشی ثبت‌شده' : 'مقدار پیش‌فرض کد' }),
+              flag.updatedAt ? h('span', { text: ' · آخرین تغییر: ' + U.formatDateTime(flag.updatedAt) }) : null)
+          )
+        );
+      });
+    }
+
+    async function toggle(flag) {
+      const result = await secureAction({
+        title: (flag.enabled ? 'غیرفعال‌سازی ' : 'فعال‌سازی ') + flag.label,
+        message: flag.enabled
+          ? 'با غیرفعال‌شدن، عملیات محافظت‌شده در سرور رد می‌شود؛ حتی اگر رابط کاربری دکمه را نشان دهد.'
+          : 'این قابلیت بلافاصله برای همهٔ درخواست‌های بعدی فعال می‌شود.',
+        path: '/admin/feature-flags/' + encodeURIComponent(flag.key),
+        body: { enabled: !flag.enabled },
+        confirmText: flag.enabled ? 'غیرفعال کن' : 'فعال کن',
+        variant: flag.enabled ? 'danger' : 'primary',
+        successMessage: 'وضعیت قابلیت به‌روزرسانی شد.'
+      });
+      if (result) draw();
+    }
+
+    ctx().setView(host, [
+      h('div', { class: 'notice' },
+        h('span', { text: 'پرچم‌ها در سرور اعمال می‌شوند: خاموش‌بودن یک قابلیت، درخواست محافظت‌شده را واقعاً رد می‌کند.' })),
+      listHost
+    ]);
+    draw().catch((error) => {
+      listHost.textContent = '';
+      listHost.appendChild(ctx().errorBox((error && error.message) || 'بارگذاری قابلیت‌ها ممکن نشد.'));
+    });
+  }
+
+  // ---------------------------------------------------------------- settings
+
+  function controlFor(item) {
+    if (item.type === 'boolean') {
+      return D.select(
+        [{ value: 'true', label: 'فعال' }, { value: 'false', label: 'غیرفعال' }],
+        item.value === true ? 'true' : 'false'
+      );
+    }
+    if (item.type === 'enum') {
+      return D.select(
+        (item.values || []).map((value) => ({ value, label: VALUE_LABELS[value] || value })),
+        String(item.value)
+      );
+    }
+    return D.input({ type: 'number', dir: 'ltr', value: String(item.value), min: item.min, max: item.max });
+  }
+
+  function valueOf(item, control) {
+    if (item.type === 'boolean') return control.value === 'true';
+    if (item.type === 'int') return Number(control.value);
+    return control.value;
+  }
+
+  function renderSettings(host) {
+    const listHost = h('div');
+
+    async function draw() {
+      listHost.textContent = '';
+      listHost.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری تنظیمات…' }));
+      const result = await client().get('/admin/platform-settings');
+      listHost.textContent = '';
+      (result.items || []).forEach((item) => {
+        const control = controlFor(item);
+        const save = D.button('ذخیره', {
+          variant: 'secondary',
+          small: true,
+          icon: 'check',
+          onclick: () => saveItem(item, control)
+        });
+        const hintParts = [];
+        if (item.type === 'int') {
+          hintParts.push('بازهٔ مجاز: ' + fa(item.min) + ' تا ' + fa(item.max));
+          if (item.unit === 'byte') hintParts.push('(' + (Number(item.value) / 1048576).toFixed(1) + ' مگابایت)');
+        }
+        if (item.sensitive) hintParts.push('تغییر حساس؛ نیازمند گذرواژه و دلیل');
+        listHost.appendChild(
+          h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+              h('div', null,
+                h('h3', { text: item.label }),
+                h('span', { class: 'small muted', dir: 'ltr', text: item.key })),
+              D.badge(item.source === 'override' ? 'سفارشی' : 'پیش‌فرض', item.source === 'override' ? 'violet' : 'gray')
+            ),
+            h('p', { class: 'muted', style: { padding: '0 16px 8px' }, text: item.description }),
+            h('div', { style: { padding: '0 16px 16px', display: 'grid', gap: '10px' } },
+              h('div', { class: 'inline', style: { maxWidth: '320px' } }, control),
+              hintParts.length ? h('span', { class: 'small muted', text: hintParts.join(' · ') }) : null,
+              h('div', { class: 'inline' }, save,
+                item.updatedAt ? h('span', { class: 'small muted', text: 'آخرین تغییر: ' + U.formatDateTime(item.updatedAt) }) : null))
+          )
+        );
+      });
+    }
+
+    async function saveItem(item, control) {
+      const value = valueOf(item, control);
+      if (item.type === 'int' && (!Number.isInteger(value) || value < item.min || value > item.max)) {
+        D.toast('مقدار باید یک عدد صحیح در بازهٔ مجاز باشد.', 'error');
+        return;
+      }
+      if (item.sensitive) {
+        const result = await secureAction({
+          title: 'تغییر ' + item.label,
+          message: 'این تنظیم بر رفتار سراسری سامانه اثر می‌گذارد و نیازمند تأیید دوبارهٔ هویت است.',
+          path: '/admin/platform-settings/' + encodeURIComponent(item.key),
+          body: { value },
+          successMessage: 'تنظیم به‌روزرسانی شد.'
+        });
+        if (result) draw();
+        return;
+      }
+      try {
+        await client().put('/admin/platform-settings/' + encodeURIComponent(item.key), { value });
+        D.toast('تنظیم به‌روزرسانی شد.', 'success');
+        draw();
+      } catch (error) {
+        D.toast((error && error.message) || 'ذخیرهٔ تنظیم انجام نشد.', 'error');
+      }
+    }
+
+    ctx().setView(host, [
+      h('div', { class: 'notice' },
+        h('span', { text: 'تنظیمات در سرور اعمال می‌شوند. تغییرات حساس با تأیید گذرواژه و ثبت در گزارش حسابرسی انجام می‌شود.' })),
+      listHost
+    ]);
+    draw().catch((error) => {
+      listHost.textContent = '';
+      listHost.appendChild(ctx().errorBox((error && error.message) || 'بارگذاری تنظیمات ممکن نشد.'));
+    });
+  }
+
+  // ------------------------------------------------------------------- page
+
+  async function render(body, options) {
+    const host = h('div');
+    const flagsButton = D.button('پرچم‌های قابلیت', { variant: 'secondary', icon: 'shield', onclick: () => show('flags') });
+    const settingsButton = D.button('تنظیمات سامانه', { variant: 'ghost', icon: 'settings', onclick: () => show('settings') });
+    let view = (options && options.view) || 'flags';
+
+    function show(next) {
+      view = next;
+      flagsButton.className = 'btn ' + (view === 'flags' ? 'btn-secondary' : 'btn-ghost');
+      settingsButton.className = 'btn ' + (view === 'settings' ? 'btn-secondary' : 'btn-ghost');
+      host.textContent = '';
+      if (view === 'flags') renderFlags(host);
+      else renderSettings(host);
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('قابلیت‌ها و تنظیمات سامانه', 'کلیدهای سراسری با اعمال واقعی در بک‌اند، مقادیر پیش‌فرض امن و بازگشت اضطراری.', [
+        flagsButton,
+        settingsButton
+      ]),
+      host
+    ]);
+    show(view);
+  }
+
+  CM.superAdminPlatform = { render: render };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/super-admin-taxonomy.js ==== */
+/*
+ * Server mode — super admin: curriculum taxonomy.
+ *
+ * One editor for پایه‌ها، دروس، فصل‌ها، مباحث و رشته‌ها. Every write goes to
+ * `/admin/taxonomy/*`, which records it in the audit trail and rewrites the
+ * matching question references on a rename. Nothing is hard-deleted: an entry
+ * is deactivated, so existing question-bank and exam references keep resolving.
+ *
+ * Deactivation is sensitive (it removes the entry from every teacher form) and
+ * asks for the current password plus a reason; the server re-checks both.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  const REAUTH_SCOPE = 'taxonomy.manage';
+  const TABS = [
+    { id: 'grades', label: 'پایه‌ها' },
+    { id: 'subjects', label: 'دروس' },
+    { id: 'chapters', label: 'فصل‌ها' },
+    { id: 'topics', label: 'مباحث' },
+    { id: 'fields', label: 'رشته‌ها' }
+  ];
+
+  function ctx() {
+    return CM.serverCtx;
+  }
+
+  function state() {
+    return ctx().state;
+  }
+
+  function client() {
+    return state().client;
+  }
+
+  function fa(value) {
+    return U.faNum(Number(value) || 0);
+  }
+
+  function secureDeactivate(options) {
+    return new Promise((resolve) => {
+      const reason = D.textarea({ placeholder: 'دلیل غیرفعال‌سازی (در گزارش حسابرسی ثبت می‌شود)' });
+      const password = D.input({ type: 'password', autocomplete: 'current-password' });
+      const errorHost = h('div');
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
+      const confirm = D.button('غیرفعال کن', {
+        variant: 'danger',
+        onclick: () =>
+          ctx().withBusy(confirm, async () => {
+            errorHost.textContent = '';
+            const note = reason.value.trim();
+            if (note.length < 3) {
+              errorHost.appendChild(ctx().errorBox('دلیل غیرفعال‌سازی را بنویسید (حداقل ۳ نویسه).'));
+              return;
+            }
+            if (!password.value) {
+              errorHost.appendChild(ctx().errorBox('گذرواژهٔ فعلی مدیر کل را وارد کنید.'));
+              return;
+            }
+            try {
+              const grant = await client().post('/admin/reauth', { password: password.value, scope: REAUTH_SCOPE });
+              const result = await client().patch(options.path, { active: false, reason: note }, {
+                headers: { 'x-admin-reauth': grant && grant.token }
+              });
+              finish(result);
+              m.close();
+              D.toast('مورد انتخاب‌شده غیرفعال شد.', 'success');
+            } catch (error) {
+              errorHost.appendChild(ctx().errorBox((error && error.message) || 'غیرفعال‌سازی انجام نشد.'));
+            }
+          })
+      });
+      const m = D.modal({
+        title: 'غیرفعال‌سازی ' + options.name,
+        subtitle: 'این مورد از فرم‌های معلمان خارج می‌شود؛ سؤال‌ها و آزمون‌های موجود دست‌نخورده می‌مانند.',
+        onClose: () => finish(null),
+        footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), confirm]
+      });
+      D.append(m.body, [
+        h('div', { class: 'notice notice-warn' }, h('span', { text: options.message })),
+        D.field('دلیل (الزامی)', reason),
+        D.field('گذرواژهٔ فعلی مدیر کل', password),
+        errorHost
+      ]);
+    });
+  }
+
+  /** One generic form dialog; `fields` describes the controls. */
+  function openForm(options) {
+    const controls = {};
+    const errorHost = h('div');
+    const rows = options.fields.map((field) => {
+      let control;
+      if (field.type === 'select') {
+        control = D.select(field.options || [], field.value == null ? '' : String(field.value));
+      } else if (field.type === 'checkboxes') {
+        control = h('div', { class: 'chip-row' },
+          (field.options || []).map((option) => {
+            const input = D.input({ type: 'checkbox', value: option.value });
+            input.checked = Array.isArray(field.value) && field.value.indexOf(option.value) >= 0;
+            input.dataset.value = option.value;
+            return h('label', { class: 'chip', style: { cursor: 'pointer' } }, input, h('span', { text: ' ' + option.label }));
+          })
+        );
+      } else {
+        control = D.input({
+          type: field.type === 'number' ? 'number' : 'text',
+          value: field.value == null ? '' : String(field.value),
+          dir: field.dir,
+          min: field.min,
+          max: field.max
+        });
+      }
+      controls[field.key] = control;
+      return D.field(field.label + (field.required ? ' *' : ''), control, field.hint);
+    });
+
+    const submit = D.button(options.submitLabel || 'ذخیره', {
+      onclick: () =>
+        ctx().withBusy(submit, async () => {
+          errorHost.textContent = '';
+          const payload = {};
+          options.fields.forEach((field) => {
+            const control = controls[field.key];
+            if (field.type === 'checkboxes') {
+              payload[field.key] = Array.from(control.querySelectorAll('input[type="checkbox"]'))
+                .filter((input) => input.checked)
+                .map((input) => input.value);
+              return;
+            }
+            const raw = control.value;
+            if (field.type === 'number') {
+              if (raw !== '') payload[field.key] = Number(raw);
+              return;
+            }
+            if (field.nullable && raw === '') payload[field.key] = null;
+            else payload[field.key] = raw;
+          });
+          try {
+            await options.onSubmit(payload);
+            m.close();
+          } catch (error) {
+            errorHost.appendChild(ctx().errorBox((error && error.message) || 'ذخیره انجام نشد.'));
+          }
+        })
+    });
+    const m = D.modal({
+      title: options.title,
+      footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), submit]
+    });
+    D.append(m.body, rows.concat([errorHost]));
+  }
+
+  function activeBadge(row) {
+    return D.badge(row.active === false ? 'غیرفعال' : 'فعال', row.active === false ? 'gray' : 'green');
+  }
+
+  // ------------------------------------------------------------------- page
+
+  async function render(body) {
+    const host = h('div');
+    const tabButtons = TABS.map((tab) =>
+      D.button(tab.label, { variant: 'ghost', small: true, onclick: () => show(tab.id) })
+    );
+    let catalog = null;
+    let active = 'grades';
+
+    function paintTabs() {
+      TABS.forEach((tab, index) => {
+        tabButtons[index].className = 'btn btn-sm ' + (active === tab.id ? 'btn-secondary' : 'btn-ghost');
+      });
+    }
+
+    async function reload() {
+      const result = await client().get('/admin/taxonomy');
+      catalog = result.catalog;
+    }
+
+    function show(tab) {
+      active = tab;
+      paintTabs();
+      host.textContent = '';
+      if (!catalog) return;
+      if (tab === 'grades') renderGrades(host, catalog, reload, () => show('grades'));
+      else if (tab === 'subjects') renderSubjects(host, catalog, reload, () => show('subjects'));
+      else if (tab === 'chapters') renderChapters(host, catalog, reload, () => show('chapters'));
+      else if (tab === 'topics') renderTopics(host, catalog, reload, () => show('topics'));
+      else renderFields(host, catalog, reload, () => show('fields'));
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('مدیریت برنامهٔ درسی', 'پایه‌ها، دروس، فصل‌ها، مباحث و رشته‌ها؛ هر تغییر در گزارش حسابرسی ثبت می‌شود.', [
+        h('div', { class: 'inline' }, tabButtons)
+      ]),
+      h('div', { class: 'notice' },
+        h('span', { text: 'حذف قطعی وجود ندارد؛ غیرفعال‌سازی یک مورد، ارجاع سؤال‌ها و آزمون‌های موجود را حفظ می‌کند.' })),
+      host
+    ]);
+
+    try {
+      await reload();
+      show(active);
+    } catch (error) {
+      host.textContent = '';
+      host.appendChild(ctx().errorBox((error && error.message) || 'بارگذاری برنامهٔ درسی ممکن نشد.'));
+    }
+  }
+
+  async function save(path, method, payload, message, reload, redraw) {
+    try {
+      await client()[method](path, payload);
+      D.toast(message, 'success');
+      await reload();
+      redraw();
+    } catch (error) {
+      D.toast((error && error.message) || 'ذخیره انجام نشد.', 'error');
+    }
+  }
+
+  async function toggleActive(path, row, reload, redraw) {
+    if (row.active === false) {
+      await save(path, 'patch', { active: true }, 'مورد فعال شد.', reload, redraw);
+      return;
+    }
+    const result = await secureDeactivate({
+      name: row.name,
+      message: 'این مورد از فهرست انتخاب معلمان خارج می‌شود.',
+      path
+    });
+    if (result) {
+      await reload();
+      redraw();
+    }
+  }
+
+  function actionCell(row, path, reload, redraw, onEdit) {
+    return h('div', { class: 'inline' },
+      D.button('ویرایش', { variant: 'ghost', small: true, icon: 'edit', onclick: onEdit }),
+      D.button(row.active === false ? 'فعال‌سازی' : 'غیرفعال', {
+        variant: 'ghost',
+        small: true,
+        icon: row.active === false ? 'check' : 'x',
+        onclick: () => toggleActive(path, row, reload, redraw)
+      }));
+  }
+
+  // ----------------------------------------------------------------- grades
+
+  function renderGrades(host, catalog, reload, redraw) {
+    const add = D.button('افزودن پایه', {
+      variant: 'primary',
+      small: true,
+      icon: 'plus',
+      onclick: () =>
+        openForm({
+          title: 'افزودن پایه',
+          fields: [
+            { key: 'name', label: 'نام پایه', required: true },
+            { key: 'level', label: 'مقطع', value: 'عمومی' },
+            { key: 'position', label: 'ترتیب', type: 'number', value: 500 }
+          ],
+          onSubmit: (payload) => save('/admin/taxonomy/grades', 'post', payload, 'پایه افزوده شد.', reload, redraw)
+        })
+    });
+    host.appendChild(
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'پایه‌های تحصیلی' }), add),
+        D.dataTable({
+          columns: [
+            { title: 'نام', render: (row) => row.name },
+            { title: 'مقطع', render: (row) => row.level || '—' },
+            { title: 'ترتیب', render: (row) => fa(row.position) },
+            { title: 'وضعیت', render: (row) => activeBadge(row) },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                actionCell(row, '/admin/taxonomy/grades/' + encodeURIComponent(row.id), reload, redraw, () =>
+                  openForm({
+                    title: 'ویرایش پایه',
+                    fields: [
+                      { key: 'name', label: 'نام پایه', required: true, value: row.name },
+                      { key: 'level', label: 'مقطع', value: row.level },
+                      { key: 'position', label: 'ترتیب', type: 'number', value: row.position }
+                    ],
+                    onSubmit: (payload) =>
+                      save('/admin/taxonomy/grades/' + encodeURIComponent(row.id), 'patch', payload, 'پایه ویرایش شد.', reload, redraw)
+                  })
+                )
+            }
+          ],
+          rows: catalog.grades || []
+        })
+      )
+    );
+  }
+
+  // --------------------------------------------------------------- subjects
+
+  function renderSubjects(host, catalog, reload, redraw) {
+    const gradeOptions = (catalog.grades || []).map((grade) => ({ value: grade.id, label: grade.name }));
+    const add = D.button('افزودن درس', {
+      variant: 'primary',
+      small: true,
+      icon: 'plus',
+      onclick: () =>
+        openForm({
+          title: 'افزودن درس',
+          fields: [
+            { key: 'name', label: 'نام درس', required: true },
+            { key: 'position', label: 'ترتیب', type: 'number', value: 500 },
+            { key: 'gradeIds', label: 'پایه‌های مرتبط', type: 'checkboxes', options: gradeOptions }
+          ],
+          onSubmit: (payload) => save('/admin/taxonomy/subjects', 'post', payload, 'درس افزوده شد.', reload, redraw)
+        })
+    });
+    host.appendChild(
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'دروس' }), add),
+        D.dataTable({
+          columns: [
+            { title: 'نام', render: (row) => row.name },
+            { title: 'ترتیب', render: (row) => fa(row.position) },
+            { title: 'وضعیت', render: (row) => activeBadge(row) },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                actionCell(row, '/admin/taxonomy/subjects/' + encodeURIComponent(row.id), reload, redraw, () =>
+                  openForm({
+                    title: 'ویرایش درس',
+                    fields: [
+                      { key: 'name', label: 'نام درس', required: true, value: row.name },
+                      { key: 'position', label: 'ترتیب', type: 'number', value: row.position }
+                    ],
+                    onSubmit: (payload) =>
+                      save('/admin/taxonomy/subjects/' + encodeURIComponent(row.id), 'patch', payload, 'درس ویرایش شد.', reload, redraw)
+                  })
+                )
+            }
+          ],
+          rows: catalog.subjects || []
+        })
+      )
+    );
+  }
+
+  // --------------------------------------------------------------- chapters
+
+  function renderChapters(host, catalog, reload, redraw) {
+    const subjectOptions = (catalog.subjects || []).map((subject) => ({ value: subject.id, label: subject.name }));
+    const gradeOptions = [{ value: '', label: 'بدون پایه' }].concat(
+      (catalog.grades || []).map((grade) => ({ value: grade.id, label: grade.name }))
+    );
+    const add = D.button('افزودن فصل', {
+      variant: 'primary',
+      small: true,
+      icon: 'plus',
+      onclick: () =>
+        openForm({
+          title: 'افزودن فصل',
+          fields: [
+            { key: 'subjectId', label: 'درس', type: 'select', required: true, options: subjectOptions },
+            { key: 'gradeId', label: 'پایه', type: 'select', nullable: true, options: gradeOptions },
+            { key: 'name', label: 'نام فصل', required: true },
+            { key: 'position', label: 'ترتیب', type: 'number', value: 500 }
+          ],
+          onSubmit: (payload) => save('/admin/taxonomy/chapters', 'post', payload, 'فصل افزوده شد.', reload, redraw)
+        })
+    });
+    host.appendChild(
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'فصل‌ها' }), add),
+        D.dataTable({
+          columns: [
+            { title: 'درس', render: (row) => row.subject || '—' },
+            { title: 'پایه', render: (row) => row.grade || '—' },
+            { title: 'نام', render: (row) => row.name },
+            { title: 'ترتیب', render: (row) => fa(row.position) },
+            { title: 'وضعیت', render: (row) => activeBadge(row) },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                actionCell(row, '/admin/taxonomy/chapters/' + encodeURIComponent(row.id), reload, redraw, () =>
+                  openForm({
+                    title: 'ویرایش فصل',
+                    fields: [
+                      { key: 'name', label: 'نام فصل', required: true, value: row.name },
+                      { key: 'position', label: 'ترتیب', type: 'number', value: row.position }
+                    ],
+                    onSubmit: (payload) =>
+                      save('/admin/taxonomy/chapters/' + encodeURIComponent(row.id), 'patch', payload, 'فصل ویرایش شد.', reload, redraw)
+                  })
+                )
+            }
+          ],
+          rows: catalog.chapters || []
+        })
+      )
+    );
+  }
+
+  // ----------------------------------------------------------------- topics
+
+  function renderTopics(host, catalog, reload, redraw) {
+    const subjectOptions = [{ value: '', label: 'بدون درس' }].concat(
+      (catalog.subjects || []).map((subject) => ({ value: subject.id, label: subject.name }))
+    );
+    const add = D.button('افزودن مبحث', {
+      variant: 'primary',
+      small: true,
+      icon: 'plus',
+      onclick: () =>
+        openForm({
+          title: 'افزودن مبحث',
+          fields: [
+            { key: 'subjectId', label: 'درس', type: 'select', nullable: true, options: subjectOptions },
+            { key: 'name', label: 'نام مبحث', required: true }
+          ],
+          onSubmit: (payload) => save('/admin/taxonomy/topics', 'post', payload, 'مبحث افزوده شد.', reload, redraw)
+        })
+    });
+    host.appendChild(
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'مباحث' }), add),
+        D.dataTable({
+          columns: [
+            { title: 'درس', render: (row) => row.subject || 'عمومی' },
+            { title: 'نام', render: (row) => row.name },
+            { title: 'وضعیت', render: (row) => activeBadge(row) },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                actionCell(row, '/admin/taxonomy/topics/' + encodeURIComponent(row.id), reload, redraw, () =>
+                  openForm({
+                    title: 'ویرایش مبحث',
+                    fields: [{ key: 'name', label: 'نام مبحث', required: true, value: row.name }],
+                    onSubmit: (payload) =>
+                      save('/admin/taxonomy/topics/' + encodeURIComponent(row.id), 'patch', payload, 'مبحث ویرایش شد.', reload, redraw)
+                  })
+                )
+            }
+          ],
+          rows: catalog.topics || []
+        })
+      )
+    );
+  }
+
+  // ----------------------------------------------------------------- fields
+
+  function renderFields(host, catalog, reload, redraw) {
+    const add = D.button('افزودن رشته', {
+      variant: 'primary',
+      small: true,
+      icon: 'plus',
+      onclick: () =>
+        openForm({
+          title: 'افزودن رشته',
+          fields: [
+            { key: 'name', label: 'نام رشته', required: true },
+            { key: 'branch', label: 'شاخه', value: 'نظری' },
+            { key: 'position', label: 'ترتیب', type: 'number', value: 900 }
+          ],
+          onSubmit: (payload) => save('/admin/taxonomy/fields', 'post', payload, 'رشته افزوده شد.', reload, redraw)
+        })
+    });
+    host.appendChild(
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'رشته‌ها' }), add),
+        D.dataTable({
+          columns: [
+            { title: 'نام', render: (row) => row.name },
+            { title: 'شاخه', render: (row) => row.branch || '—' },
+            { title: 'ترتیب', render: (row) => fa(row.position) },
+            { title: 'وضعیت', render: (row) => activeBadge(row) },
+            {
+              title: 'اقدام',
+              render: (row) =>
+                actionCell(row, '/admin/taxonomy/fields/' + encodeURIComponent(row.id), reload, redraw, () =>
+                  openForm({
+                    title: 'ویرایش رشته',
+                    fields: [
+                      { key: 'name', label: 'نام رشته', required: true, value: row.name },
+                      { key: 'branch', label: 'شاخه', value: row.branch },
+                      { key: 'position', label: 'ترتیب', type: 'number', value: row.position }
+                    ],
+                    onSubmit: (payload) =>
+                      save('/admin/taxonomy/fields/' + encodeURIComponent(row.id), 'patch', payload, 'رشته ویرایش شد.', reload, redraw)
+                  })
+                )
+            }
+          ],
+          rows: catalog.fields || []
+        })
+      )
+    );
+  }
+
+  CM.superAdminTaxonomy = { render: render };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 /* ==== /src/ui/super-admin.js ==== */
 /*
  * Server mode — super admin (platform owner) panel.
@@ -35380,7 +36651,11 @@ input.runner-answer { min-height: 48px; }
     { id: 'classes', label: 'کلاس‌ها' },
     { id: 'authEvents', label: 'رویدادهای امنیتی' },
     { id: 'audit', label: 'گزارش حسابرسی' },
-    { id: 'sessions', label: 'نشست‌های فعال' }
+    { id: 'sessions', label: 'نشست‌های فعال' },
+    { id: 'ai', label: 'عملیات هوش مصنوعی' },
+    { id: 'features', label: 'قابلیت‌ها' },
+    { id: 'settings', label: 'تنظیمات سامانه' },
+    { id: 'taxonomy', label: 'برنامهٔ درسی' }
   ];
 
   function ctx() {
@@ -35458,6 +36733,12 @@ input.runner-answer { min-height: 48px; }
       // modules; the tab only routes.
       if (state().adminTab === 'audit') return await CM.superAdminAudit.render(body);
       if (state().adminTab === 'sessions') return await CM.superAdminSessions.render(body);
+      // Phase H: AI operations, flags, platform settings and curriculum taxonomy
+      // live in their own modules; the tab only routes to them.
+      if (state().adminTab === 'ai') return await CM.superAdminAi.render(body);
+      if (state().adminTab === 'features') return await CM.superAdminPlatform.render(body, { view: 'flags' });
+      if (state().adminTab === 'settings') return await CM.superAdminPlatform.render(body, { view: 'settings' });
+      if (state().adminTab === 'taxonomy') return await CM.superAdminTaxonomy.render(body);
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);

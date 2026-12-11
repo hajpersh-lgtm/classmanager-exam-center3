@@ -1125,11 +1125,58 @@ export class AiTeacherLimit {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * One controlled administrator quota change.
+ *
+ * `delta` is applied to the teacher's `used` counter for `period` (a negative
+ * value gives quota back). A refund references the failed usage event it
+ * reverses; the database's partial unique index makes a second refund of the
+ * same event impossible.
+ */
+@Entity('ai_quota_adjustments')
+@Index('ai_quota_adjustments_user_idx', ['userId', 'createdAt'])
+export class AiQuotaAdjustment {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'user_id', type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 10 }) period: string;
+  @Column({ type: 'int' }) delta: number;
+  /** adjustment | refund */
+  @Column({ type: 'varchar', length: 20 }) kind: string;
+  @Column({ type: 'text' }) reason: string;
+  /** The usage event id a refund reverses; null for a manual adjustment. */
+  @Column({ type: 'varchar', length: 64, nullable: true }) reference: string | null;
+  @Column({ name: 'actor_user_id', type: 'uuid', nullable: true }) actorUserId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/** One platform-wide setting. A missing row means the code default applies. */
+@Entity('platform_settings')
+export class PlatformSetting {
+  @PrimaryColumn({ type: 'varchar', length: 80 }) key: string;
+  @Column({ type: 'jsonb' }) value: unknown;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/** One explicit feature-flag override. A missing row means the code default. */
+@Entity('feature_flags')
+export class FeatureFlag {
+  @PrimaryColumn({ type: 'varchar', length: 80 }) key: string;
+  @Column({ type: 'boolean' }) enabled: boolean;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
   AiUsageCounter,
   AiTeacherLimit,
+  AiQuotaAdjustment,
+  PlatformSetting,
+  FeatureFlag,
   Game,
   GameAssignment,
   GameAttempt,

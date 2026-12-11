@@ -12,6 +12,8 @@ import {
   WorkspaceMembership
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { FeaturesModule } from '../features/features.module';
+import { SettingsModule } from '../settings/settings.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthEventsService } from './auth-events.service';
@@ -32,7 +34,9 @@ import { SessionGuard } from './session.guard';
       TeacherProfilePhoto,
       ClassRoom
     ]),
-    AuditModule
+    AuditModule,
+    FeaturesModule,
+    SettingsModule
   ],
   controllers: [AuthController],
   // `AuthEventsService` is global like the rest of this module: the admin

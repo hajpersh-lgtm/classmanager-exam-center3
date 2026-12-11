@@ -17,6 +17,8 @@ import {
   WorkspaceGame
 } from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
+import { FeaturesModule } from '../features/features.module';
+import { SettingsModule } from '../settings/settings.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { DedupModule } from '../dedup/dedup.module';
 import { GamesController } from './games.controller';
@@ -45,6 +47,8 @@ import { GamesService } from './games.service';
       User
     ]),
     AuditModule,
+    FeaturesModule,
+    SettingsModule,
     WorkspacesModule,
     DedupModule
   ],

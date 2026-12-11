@@ -3171,18 +3171,35 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('a platform admin can override a teacher limit; teachers cannot', async () => {
-    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const path = `/admin/ai/quotas/${state.teacher.user.id}/limit`;
     const forbidden = await api(ctx, 'PUT', path, { dailyLimit: 5 }, state.teacher.accessToken);
     assert.equal(forbidden.status, 403);
 
-    const set = await api(ctx, 'PUT', path, { dailyLimit: 5 }, state.superToken);
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'ai.quota' },
+      state.superToken
+    );
+    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const headers = { 'x-admin-reauth': grant.body.token };
+
+    const set = await api(ctx, 'PUT', path, { dailyLimit: 5, reason: 'افزایش آزمایشی سهمیه' }, state.superToken, headers);
     assert.equal(set.status, 200, JSON.stringify(set.body));
-    assert.equal(set.body.dailyLimit, 5);
+    assert.equal(set.body.newLimit, 5);
     const status = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
     assert.equal(status.body.quota.limit, 5);
 
-    const cleared = await api(ctx, 'PUT', path, { dailyLimit: null }, state.superToken);
-    assert.equal(cleared.status, 200);
+    const cleared = await api(
+      ctx,
+      'PUT',
+      path,
+      { dailyLimit: null, reason: 'بازگردانی سهمیهٔ پیش‌فرض' },
+      state.superToken,
+      headers
+    );
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
     const restored = await api(ctx, 'GET', '/ai/status', undefined, state.teacher.accessToken);
     assert.equal(restored.body.quota.limit, 50);
   });
@@ -3353,11 +3370,19 @@ test('Xdars API — integration', async (t) => {
   // -------------------------------------------------------- Admin audit log
 
   await t.test('a platform admin quota change is written to the audit log', async () => {
-    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const path = `/admin/ai/quotas/${state.teacher.user.id}/limit`;
     const admin = await ctx.dataSource.query('SELECT id FROM users WHERE email = $1', [state.superAdmin.email]);
     assert.equal(admin.length, 1);
 
-    const set = await api(ctx, 'PUT', path, { dailyLimit: 7 }, state.superToken);
+    const grant = await api(
+      ctx,
+      'POST',
+      '/admin/reauth',
+      { password: state.superAdmin.password, scope: 'ai.quota' },
+      state.superToken
+    );
+    const headers = { 'x-admin-reauth': grant.body.token };
+    const set = await api(ctx, 'PUT', path, { dailyLimit: 7, reason: 'آزمون ثبت حسابرسی' }, state.superToken, headers);
     assert.equal(set.status, 200, JSON.stringify(set.body));
 
     const rows = await ctx.dataSource.query(
@@ -3380,12 +3405,19 @@ test('Xdars API — integration', async (t) => {
     assert.equal(serialized.includes('AI_API_KEY'), false, 'no credential is stored');
 
     // Restore the teacher's default so later assertions keep their meaning.
-    const cleared = await api(ctx, 'PUT', path, { dailyLimit: null }, state.superToken);
+    const cleared = await api(
+      ctx,
+      'PUT',
+      path,
+      { dailyLimit: null, reason: 'بازگردانی سهمیهٔ پیش‌فرض' },
+      state.superToken,
+      headers
+    );
     assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
   });
 
   await t.test('an unauthorized quota change writes no audit record', async () => {
-    const path = `/ai/admin/teachers/${state.teacher.user.id}/limit`;
+    const path = `/admin/ai/quotas/${state.teacher.user.id}/limit`;
     const before = await ctx.dataSource.query(
       `SELECT count(*)::int AS n FROM audit_events WHERE action = 'admin.ai_quota.updated'`
     );

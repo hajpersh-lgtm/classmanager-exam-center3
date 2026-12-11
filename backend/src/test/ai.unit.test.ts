@@ -82,7 +82,11 @@ function harness(
     listForUser: async () => []
   };
   const registry = new AiProviderRegistry(providers);
-  const gateway = new AiGatewayService(registry, quota as any, usage as any);
+  // The gateway also asks the platform gates before calling a provider; these
+  // unit tests exercise provider routing, so both gates are open.
+  const flags = { isEnabled: async () => true };
+  const settings = { get: async () => true };
+  const gateway = new AiGatewayService(registry, quota as any, usage as any, flags as any, settings as any);
   return { gateway, recorded, refunds, registry };
 }
 

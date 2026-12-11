@@ -7,6 +7,8 @@ import { AiProviderErrorCode } from './providers/ai-provider';
  * or stack traces; the API filter serializes these like every other ApiError.
  */
 export const aiErrors = {
+  featureDisabled: (message = 'قابلیت هوش مصنوعی در حال حاضر غیرفعال است.') =>
+    new ApiError('AI_DISABLED', message, HttpStatus.FORBIDDEN),
   notConfigured: () =>
     new ApiError('AI_NOT_CONFIGURED', 'سرویس هوش مصنوعی پیکربندی نشده است.', HttpStatus.SERVICE_UNAVAILABLE),
   invalidCredentials: () =>
