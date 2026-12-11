@@ -8,6 +8,7 @@ import {
   Student,
   StudentCredential,
   TeacherProfile,
+  TeacherProfilePhoto,
   User,
   Workspace,
   WorkspaceMembership
@@ -19,7 +20,13 @@ import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } fr
 import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
 import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
-import { assertNationalCode, encryptNationalCode, lastFour, nationalCodeHmac } from './national-code';
+import {
+  assertNationalCode,
+  decryptNationalCode,
+  encryptNationalCode,
+  lastFour,
+  nationalCodeHmac
+} from './national-code';
 import {
   assignNationalCode,
   findStudentByNationalCode,
@@ -27,12 +34,30 @@ import {
   publicStudentShape
 } from './student-identity';
 import {
+  assertBio,
+  assertCity,
+  assertContactVisibility,
+  assertDisplayName,
+  assertJobTitle,
   assertPhone,
+  isValidPhone,
+  assertProvince,
+  assertPublicHeadline,
+  assertPublicSlug,
+  assertSchoolName,
+  assertSpecialties,
+  assertSupportEmail,
+  assertSupportPhone,
   assertTeacherGrade,
+  assertTeacherUsername,
+  assertTeachingGrades,
+  assertTeachingSubjects,
   maskedNationalCode,
   publicTeacherProfile,
+  suggestPublicSlug,
   teacherProfileComplete
 } from './teacher-profile';
+import { decodePhotoPart, detectImage, ImageFailure, ImageValidationError } from '../workspaces/student-photo';
 
 interface Meta {
   ip?: string;
@@ -57,9 +82,65 @@ export class AuthService {
     @InjectRepository(StudentCredential) private readonly credentials: Repository<StudentCredential>,
     @InjectRepository(RefreshSession) private readonly sessions: Repository<RefreshSession>,
     @InjectRepository(TeacherProfile) private readonly teacherProfiles: Repository<TeacherProfile>,
+    @InjectRepository(TeacherProfilePhoto) private readonly profilePhotos: Repository<TeacherProfilePhoto>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     private readonly audit: AuditService
   ) {}
+
+  private async hasProfilePhoto(userId: string): Promise<boolean> {
+    return !!(await this.profilePhotos.findOne({ where: { userId }, select: ['userId'] }));
+  }
+
+  /**
+   * A username is unique across teacher accounts. Only the owner can change
+   * their own (the route is bound to the session), and the database index on
+   * `lower(username)` is the final guard against a concurrent claim.
+   */
+  private async resolveUsername(
+    userId: string,
+    input: unknown,
+    previous: TeacherProfile | null
+  ): Promise<string | null> {
+    if (input === undefined) return (previous && previous.username) || null;
+    const next = assertTeacherUsername(input);
+    if (!next) return null;
+    if (previous && previous.username === next) return next;
+    const clash = await this.teacherProfiles.findOne({ where: { username: next } });
+    if (clash && clash.userId !== userId) throw errors.conflict('این نام کاربری برای حساب دیگری ثبت شده است.');
+    return next;
+  }
+
+  /** Picks a free public slug from the teacher's own choice or a suggestion. */
+  private async resolvePublicSlug(
+    userId: string,
+    input: unknown,
+    previous: TeacherProfile | null,
+    enabled: boolean,
+    suggestion: string
+  ): Promise<string | null> {
+    let slug = (previous && previous.publicSlug) || null;
+    const explicit = input !== undefined && String(input == null ? '' : input).trim() !== '';
+    if (input !== undefined) {
+      slug = explicit ? assertPublicSlug(input) : null;
+    }
+    if (!slug && enabled) slug = suggestion;
+    if (!slug) return null;
+    if (previous && previous.publicSlug === slug) return slug;
+    // A teacher's own choice is never silently renamed: a clash is a conflict.
+    if (explicit) {
+      const clash = await this.teacherProfiles.findOne({ where: { publicSlug: slug } });
+      if (clash && clash.userId !== userId) throw errors.conflict('این شناسه عمومی برای حساب دیگری ثبت شده است.');
+      return slug;
+    }
+    // A generated suggestion may collide; pick the first free variant.
+    let candidate = slug;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const clash = await this.teacherProfiles.findOne({ where: { publicSlug: candidate } });
+      if (!clash || clash.userId === userId) return candidate;
+      candidate = (slug + '-' + crypto.randomBytes(2).toString('hex')).slice(0, 40);
+    }
+    throw errors.conflict('این شناسه عمومی در دسترس نیست؛ شناسه دیگری انتخاب کنید.');
+  }
 
   // -------------------------------------------------------- teacher profile
 
@@ -82,19 +163,49 @@ export class AuthService {
    */
   async saveTeacherProfile(
     userId: string,
-    input: { firstName: string; lastName: string; nationalCode: string; phone: string; grade?: string },
+    input: {
+      firstName?: string;
+      lastName?: string;
+      nationalCode?: string;
+      phone?: string;
+      grade?: string;
+      displayName?: unknown;
+      username?: unknown;
+      province?: unknown;
+      city?: unknown;
+      schoolName?: unknown;
+      jobTitle?: unknown;
+      teachingGrades?: unknown;
+      teachingSubjects?: unknown;
+      bio?: unknown;
+      specialties?: unknown;
+      supportEmail?: unknown;
+      supportPhone?: unknown;
+      contactVisibility?: unknown;
+      publicEnabled?: unknown;
+      publicSlug?: unknown;
+      publicHeadline?: unknown;
+    },
     meta: Meta
   ) {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw errors.unauthorized();
 
-    const firstName = String(input.firstName == null ? '' : input.firstName).trim();
-    const lastName = String(input.lastName == null ? '' : input.lastName).trim();
+    const previous = await this.profileFor(userId);
+    // An omitted identity field keeps the stored value, so the settings cards
+    // can save only the professional part without re-sending the national code.
+    const firstName = String(input.firstName === undefined ? (previous && previous.firstName) || '' : input.firstName).trim();
+    const lastName = String(input.lastName === undefined ? (previous && previous.lastName) || '' : input.lastName).trim();
     if (firstName.length < 2 || firstName.length > 80) throw errors.validation('نام باید بین ۲ تا ۸۰ نویسه باشد.');
     if (lastName.length < 2 || lastName.length > 80) throw errors.validation('نام خانوادگی باید بین ۲ تا ۸۰ نویسه باشد.');
-    const nationalCode = assertNationalCode(input.nationalCode);
-    const phone = assertPhone(input.phone);
-    const grade = assertTeacherGrade(input.grade);
+    const nationalCode =
+      input.nationalCode === undefined
+        ? decryptNationalCode(previous ? previous.nationalCodeEnc : null)
+        : assertNationalCode(input.nationalCode);
+    if (!nationalCode) throw errors.validation('کد ملی را وارد کنید.');
+    const phone =
+      input.phone === undefined ? String((previous && previous.phone) || '') : assertPhone(input.phone);
+    if (!isValidPhone(phone)) throw errors.validation('شماره تماس معتبر نیست؛ مانند ۰۹۱۲۳۴۵۶۷۸۹.');
 
     const hmac = nationalCodeHmac(nationalCode);
     const existing = await this.teacherProfiles.findOne({ where: { nationalCodeHmac: hmac } });
@@ -106,13 +217,66 @@ export class AuthService {
     const studentClash = await this.students.findOne({ where: { nationalCodeHmac: hmac } });
     if (studentClash) throw errors.conflict('این کد ملی برای حساب دانش‌آموزی ثبت شده است.');
 
-    const previous = await this.profileFor(userId);
+    // A missing row (`previous` is null) reads as a missing list, not as a null
+    // value: the columns are NOT NULL with an empty-array default.
+    const keep = <T>(provided: unknown, fallback: T): T => (provided == null ? fallback : (provided as T));
+
+    const grade = input.grade === undefined ? (previous && previous.grade) || '' : assertTeacherGrade(input.grade);
+    const displayName =
+      input.displayName === undefined ? (previous && previous.displayName) || '' : assertDisplayName(input.displayName);
+    const username = await this.resolveUsername(userId, input.username, previous);
+    const province = input.province === undefined ? (previous && previous.province) || '' : assertProvince(input.province);
+    const city = input.city === undefined ? (previous && previous.city) || '' : assertCity(input.city);
+    const schoolName =
+      input.schoolName === undefined ? (previous && previous.schoolName) || '' : assertSchoolName(input.schoolName);
+    const jobTitle =
+      input.jobTitle === undefined ? (previous && previous.jobTitle) || '' : assertJobTitle(input.jobTitle);
+    const teachingGrades =
+      input.teachingGrades === undefined
+        ? keep(previous && previous.teachingGrades, [])
+        : assertTeachingGrades(input.teachingGrades);
+    const teachingSubjects =
+      input.teachingSubjects === undefined
+        ? keep(previous && previous.teachingSubjects, [])
+        : assertTeachingSubjects(input.teachingSubjects);
+    const bio = input.bio === undefined ? (previous && previous.bio) || '' : assertBio(input.bio);
+    const specialties =
+      input.specialties === undefined ? keep(previous && previous.specialties, []) : assertSpecialties(input.specialties);
+    const supportEmail =
+      input.supportEmail === undefined ? (previous && previous.supportEmail) || '' : assertSupportEmail(input.supportEmail);
+    const supportPhone =
+      input.supportPhone === undefined ? (previous && previous.supportPhone) || '' : assertSupportPhone(input.supportPhone);
+    const contactVisibility =
+      input.contactVisibility === undefined
+        ? (previous && previous.contactVisibility) || 'private'
+        : assertContactVisibility(input.contactVisibility);
+    const publicHeadline =
+      input.publicHeadline === undefined
+        ? (previous && previous.publicHeadline) || ''
+        : assertPublicHeadline(input.publicHeadline);
+    const publicEnabled = input.publicEnabled === undefined ? previous?.publicEnabled === true : input.publicEnabled === true;
+
+    // Enabling the page without a slug derives one from the display name or
+    // username; a teacher may always replace it with their own choice.
+    if (publicEnabled && !displayName) {
+      throw errors.validation('برای فعال‌کردن صفحه عمومی، ابتدا نام نمایشی را وارد کنید.');
+    }
+    const publicSlug = await this.resolvePublicSlug(
+      userId,
+      input.publicSlug,
+      previous,
+      publicEnabled,
+      suggestPublicSlug({ ...(previous || ({} as TeacherProfile)), displayName, username }, 'teacher')
+    );
+
     const merged = Object.assign(new TeacherProfile(), previous || {}, {
       userId,
       firstName,
       lastName,
       nationalCodeHmac: hmac,
-      phone
+      phone,
+      displayName,
+      publicEnabled
     });
     const complete = teacherProfileComplete(merged);
 
@@ -127,6 +291,22 @@ export class AuthService {
       grade,
       defaultClassId: previous ? previous.defaultClassId : null,
       completedAt: complete ? (previous && previous.completedAt) || new Date() : null,
+      displayName,
+      username,
+      province,
+      city,
+      schoolName,
+      jobTitle,
+      teachingGrades,
+      teachingSubjects,
+      bio,
+      specialties,
+      supportEmail,
+      supportPhone,
+      contactVisibility,
+      publicEnabled,
+      publicSlug,
+      publicHeadline,
       updatedAt: new Date()
     });
 
@@ -136,6 +316,8 @@ export class AuthService {
     if (user.name !== fullName) await this.users.update({ id: userId }, { name: fullName, updatedAt: new Date() });
 
     const wasComplete = !!(previous && teacherProfileComplete(previous));
+    const usernameChanged = (previous?.username || '') !== (username || '');
+    const publicChanged = (previous?.publicEnabled === true) !== publicEnabled;
     await this.audit.record({
       actorUserId: userId,
       action: complete && !wasComplete ? 'teacher.profile.completed' : 'teacher.profile.updated',
@@ -145,15 +327,83 @@ export class AuthService {
       metadata: {
         nationalCodeChanged: !previous || previous.nationalCodeHmac !== hmac,
         nationalCodeMasked: maskedNationalCode(nationalCode),
-        grade
+        grade,
+        usernameChanged,
+        publicEnabled,
+        publicChanged
       },
       ip: meta.ip
     });
 
     return {
       user: publicUser(await this.users.findOneOrFail({ where: { id: userId } })),
-      profile: publicTeacherProfile(saved)
+      profile: publicTeacherProfile(saved, await this.hasProfilePhoto(userId))
     };
+  }
+
+  // ---------------------------------------------------------- teacher avatar
+
+  /**
+   * Stores the standardized square avatar. The bytes are validated exactly like
+   * a student photo (real format read from the header, bounded dimensions), and
+   * they live only in the database: there is no file path and no public URL.
+   */
+  async saveTeacherAvatar(userId: string, part: unknown, meta: Meta) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw errors.unauthorized();
+    const messages: Record<ImageFailure, string> = {
+      missing: 'انتخاب نشده است.',
+      invalid: 'معتبر نیست.',
+      too_large: 'باید کمتر از ۵ مگابایت باشد.',
+      unsupported: 'باید تصویر JPEG، PNG یا WebP باشد.',
+      corrupt: 'خراب است یا کامل بارگذاری نشده؛ فایل سالم دیگری انتخاب کنید.',
+      dimensions: 'ابعاد آن بیش از حد مجاز است (حداکثر ۱۰۰۰۰ پیکسل در هر ضلع و ۴۰ مگاپیکسل).',
+      mime_mismatch: 'نوع اعلام‌شده با محتوای واقعی تصویر هم‌خوان نیست.'
+    };
+    let decoded: { mime: string; data: Buffer };
+    try {
+      decoded = decodePhotoPart(part);
+    } catch (error) {
+      if (error instanceof ImageValidationError) {
+        throw errors.validation('تصویر پروفایل ' + messages[error.reason]);
+      }
+      throw error;
+    }
+    const detected = detectImage(decoded.data);
+    await this.profilePhotos.save({
+      userId,
+      mime: decoded.mime,
+      data: decoded.data,
+      size: decoded.data.length,
+      width: detected.width || 0,
+      height: detected.height || 0,
+      updatedAt: new Date()
+    });
+    await this.audit.record({
+      actorUserId: userId,
+      action: 'teacher.avatar.updated',
+      entity: 'user',
+      entityId: userId,
+      metadata: { mime: decoded.mime, bytes: decoded.data.length },
+      ip: meta.ip
+    });
+    return { ok: true, hasAvatar: true };
+  }
+
+  async removeTeacherAvatar(userId: string, meta: Meta) {
+    await this.profilePhotos.delete({ userId });
+    await this.audit.record({
+      actorUserId: userId,
+      action: 'teacher.avatar.removed',
+      entity: 'user',
+      entityId: userId,
+      ip: meta.ip
+    });
+    return { ok: true, hasAvatar: false };
+  }
+
+  async teacherAvatar(userId: string): Promise<TeacherProfilePhoto | null> {
+    return this.profilePhotos.findOne({ where: { userId } });
   }
 
   /**
@@ -554,7 +804,7 @@ export class AuthService {
         mustChangePassword: user.mustChangePassword === true,
         // The client gates the teacher panel on `profile.complete`; the API
         // enforces the same rule for every workspace route.
-        profile: publicTeacherProfile(profile),
+        profile: publicTeacherProfile(profile, await this.hasProfilePhoto(user.id)),
         profileComplete: teacherProfileComplete(profile)
       };
     }

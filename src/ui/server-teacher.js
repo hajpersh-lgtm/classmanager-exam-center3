@@ -3070,6 +3070,8 @@
     state().workspace = workspace;
     // The teacher's own profile stays editable after the first completion.
     const profileHost = h('div', { class: 'card' });
+    // The public creator page and the teacher's published content.
+    const publicHost = h('div', { class: 'card' });
 
     const settings = workspace.settings || {};
     const grading = Object.assign({}, S.defaultGradingSettings(), settings.grading || {});
@@ -3235,6 +3237,7 @@
     ctx().setView(body, [
       ctx().pageHead('تنظیمات و پشتیبان', 'پروفایل من، مشخصات فضای کاری، درس‌ها، قواعد تصحیح خودکار، اعضا و پشتیبان‌گیری'),
       profileHost,
+      publicHost,
       h(
         'div',
         { class: 'card' },
@@ -3301,6 +3304,9 @@
       )
     ]);
     CM.teacherProfile.renderCard(profileHost, state().session, () => refresh('settings'));
+    if (CM.teacherPublicProfile) {
+      CM.teacherPublicProfile.render(publicHost, state().session, () => refresh('settings'));
+    }
   }
 
   CM.serverTeacher = { render: render, views: VIEWS };

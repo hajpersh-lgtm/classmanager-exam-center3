@@ -6,6 +6,7 @@ import {
   Student,
   StudentCredential,
   TeacherProfile,
+  TeacherProfilePhoto,
   User,
   Workspace,
   WorkspaceMembership
@@ -26,6 +27,7 @@ import { SessionGuard } from './session.guard';
       StudentCredential,
       RefreshSession,
       TeacherProfile,
+      TeacherProfilePhoto,
       ClassRoom
     ]),
     AuditModule

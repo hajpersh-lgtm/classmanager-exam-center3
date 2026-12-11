@@ -112,6 +112,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   try {
+    // The public creator page is a client route: /c/<slug> is served the same
+    // page as / (the SPA renders it without a session). Production nginx and the
+    // single-process static layer already fall back to index.html.
+    if (/^\/c\/[^/]+\/?$/.test(String(req.url || '').split('?')[0])) {
+      target = path.join(root, 'index.html');
+    }
     if (fs.existsSync(target) && fs.statSync(target).isDirectory()) target = path.join(target, 'index.html');
     if (!fs.existsSync(target)) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
