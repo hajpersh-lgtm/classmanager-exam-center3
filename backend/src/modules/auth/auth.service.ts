@@ -435,7 +435,8 @@ export class AuthService {
       patch.defaultClassId = classId;
     }
     await this.teacherProfiles.update({ userId }, patch);
-    return { profile: publicTeacherProfile(await this.profileFor(userId)) };
+    // The owner view always reports the avatar, exactly like `GET /auth/me`.
+    return { profile: publicTeacherProfile(await this.profileFor(userId), await this.hasProfilePhoto(userId)) };
   }
 
   // ---------------------------------------------------------------- teachers

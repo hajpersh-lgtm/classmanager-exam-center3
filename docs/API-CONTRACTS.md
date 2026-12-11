@@ -125,7 +125,7 @@ workspace; every professional field is optional.
 | GET | `/auth/me` | Owner view: identity (national code masked), professional profile, creator-page settings. |
 | PATCH | `/auth/me/profile` | Partial update. `firstName, lastName, nationalCode, phone, grade, displayName, username, province, city, schoolName, jobTitle, teachingGrades[], teachingSubjects[], bio, specialties[], supportEmail, supportPhone, contactVisibility, publicEnabled, publicSlug, publicHeadline`. An omitted field keeps its stored value. |
 | PATCH | `/auth/me/preferences` | `{ defaultClassId }` — the last class used, for the smart preselection. |
-| PUT | `/auth/me/avatar` | `{ data: <base64> }` — the square image the browser already cropped. The server re-reads the real format and dimensions and stores it privately (custom 8 MB limit). |
+| PUT | `/auth/me/avatar` | `{ data: <base64> }` — the square image the browser already cropped. The server re-reads the real format and dimensions and stores that one copy privately (the original is not kept); 5 MB per file, 8 MB for this route's body. |
 | GET | `/auth/me/avatar` | Image bytes, `Cache-Control: private, no-store`. |
 | DELETE | `/auth/me/avatar` | Removes the stored avatar. |
 

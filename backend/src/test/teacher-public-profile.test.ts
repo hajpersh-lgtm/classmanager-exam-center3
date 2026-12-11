@@ -126,6 +126,12 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
     'SELECT display_name, username, public_slug, bio FROM teacher_profiles WHERE user_id = $1',
     [owner.userId]
   );
+  // A PATCH that carries only professional fields must keep the stored
+  // identity: the settings cards never re-send the national code or the phone.
+  const strangerIdentityBefore = await ctx.dataSource.query(
+    'SELECT first_name, last_name, phone, grade, national_code_hmac FROM teacher_profiles WHERE user_id = $1',
+    [stranger.userId]
+  );
   const strangerSave = await helpers.api(
     ctx,
     'PATCH',
@@ -134,6 +140,14 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
     stranger.token
   );
   assert.equal(strangerSave.status, 200, JSON.stringify(strangerSave.body));
+  const strangerIdentityAfter = await ctx.dataSource.query(
+    'SELECT first_name, last_name, phone, grade, national_code_hmac FROM teacher_profiles WHERE user_id = $1',
+    [stranger.userId]
+  );
+  assert.deepEqual(strangerIdentityAfter[0], strangerIdentityBefore[0], 'an omitted field keeps its stored value');
+  assert.equal(strangerSave.body.profile.displayName, 'نام جعلی');
+  assert.equal(strangerSave.body.profile.complete, true);
+  assert.equal(strangerSave.body.profile.hasNationalCode, true);
   const ownerAfter = await ctx.dataSource.query(
     'SELECT display_name, username, public_slug, bio FROM teacher_profiles WHERE user_id = $1',
     [owner.userId]
@@ -274,6 +288,20 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
   assert.equal(adminDelete.status, 200, JSON.stringify(adminDelete.body));
   await ctx.dataSource.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [stranger.userId]);
 
+  // A malformed reference is a client error, never a server fault, and it
+  // creates no row.
+  const beforeBadRef = await helpers.api(ctx, 'GET', '/creator/content', undefined, owner.token);
+  const badRef = await helpers.api(
+    ctx,
+    'POST',
+    '/creator/content',
+    { kind: 'exam', refId: 'not-a-uuid', title: 'مرجع نامعتبر' },
+    owner.token
+  );
+  assert.ok(badRef.status >= 400 && badRef.status < 500, `a malformed refId is a client error, got ${badRef.status}`);
+  const afterBadRef = await helpers.api(ctx, 'GET', '/creator/content', undefined, owner.token);
+  assert.equal(afterBadRef.body.items.length, beforeBadRef.body.items.length, 'a malformed refId creates nothing');
+
   // A publication may only reference the creator's own content.
   const exam = await helpers.api(ctx, 'POST', `/workspaces/${owner.workspaceId}/exams`, { title: 'آزمون فصل اول' }, owner.token);
   assert.equal(exam.status, 201, JSON.stringify(exam.body));
@@ -337,6 +365,11 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
   assert.equal(disabledPage.status, 200, JSON.stringify(disabledPage.body));
   const gone = await helpers.api(ctx, 'GET', `/public/creators/${slug}`);
   assert.equal(gone.status, 404, 'a disabled page answers 404');
+  assert.equal(
+    JSON.stringify(gone.body).includes('خانم کریمی'),
+    false,
+    'a disabled page reveals nothing about the account'
+  );
   const goneAvatar = await fetch(ctx.base + `/public/creators/${slug}/avatar`);
   assert.equal(goneAvatar.status, 404, 'the avatar is not readable while the page is disabled');
 
@@ -352,6 +385,10 @@ test('teacher profile — ownership, uniqueness, privacy and public page', async
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
   const avatarGone = await fetch(ctx.base + `/public/creators/${slug}/avatar`);
   assert.equal(avatarGone.status, 404);
+  const ownAvatarGone = await fetch(ctx.base + '/auth/me/avatar', {
+    headers: { authorization: `Bearer ${owner.token}` }
+  });
+  assert.equal(ownAvatarGone.status, 404, 'the owner route answers 404 once the avatar is removed');
 
   // The audit trail recorded the sensitive changes without the raw values.
   const audit = await ctx.dataSource.query(
