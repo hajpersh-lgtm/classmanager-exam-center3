@@ -113,6 +113,19 @@ Both procedures are operator work, not a restart: there is no built-in re-key to
 Read `docs/AI-GATEWAY.md` before enabling a provider: the Gemini API is not available in Iran
 and its terms restrict apps directed at minors.
 
+## Backup & Restore (optional)
+
+| Variable | Default | Behaviour when empty |
+| --- | --- | --- |
+| `BACKUP_ENCRYPTION_KEY` | empty | The AES-256-GCM key for encrypted archives: 64 hex characters, base64 of exactly 32 bytes (`openssl rand -base64 32`), or any secret of ≥32 characters, which is stretched with scrypt. Empty or shorter than that disables the feature: the API still boots and logs one `[security]` warning, and every create/verify/restore request answers `BACKUP_KEY_UNAVAILABLE` (503). The key is read on each use, never logged, never returned by an API, and never written inside an archive — an archive without its key is unreadable, so keep a copy in the host's secret store. |
+| `BACKUP_DIR` | `<cwd>/var/backups` | Directory holding the encrypted archives. Created with mode `0700` when missing; a path the process cannot write fails the backup with `STORAGE_DENIED` / `STORAGE_UNAVAILABLE` instead of leaving a partial file. Keep it **outside** the served static root and outside the application source tree. The Docker image sets it to `/var/lib/xdars-backups`, where a named volume belongs (see `docs/SUPER_ADMIN_BACKUP.md`). |
+| `BACKUP_SCHEDULER` | enabled | `0` disables the in-process scheduler (the test suite sets it). Run the scheduler on one instance only. |
+
+The key has no rotation path in 3.0.0: changing `BACKUP_ENCRYPTION_KEY` makes every existing
+archive unreadable (each record stores a short, non-secret `key_id` fingerprint, so the mismatch
+is visible, not silent). Export what you need before rotating, and keep the previous key until
+the archives encrypted with it have expired under the retention policy.
+
 ## Where the values live
 
 - **Production:** the hosting platform's secret store / environment, injected into the

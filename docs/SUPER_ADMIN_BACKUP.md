@@ -35,7 +35,7 @@ caller cannot probe the payload rules.
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `BACKUP_ENCRYPTION_KEY` | yes | 32 bytes as base64 or 64 hex characters (a secret of ≥32 characters is stretched with scrypt). Read on every use; never stored in an archive or a log. |
-| `BACKUP_DIR` | no | Directory for encrypted archives. Defaults to `<cwd>/var/backups`, deliberately outside the served static root. |
+| `BACKUP_DIR` | no | Directory for encrypted archives, deliberately outside the served static root. Defaults to `<cwd>/var/backups`; the Docker image sets it to `/var/lib/xdars-backups`, where a named volume belongs. Created with mode `0700` when missing; an unusable path fails the backup cleanly instead of leaving a partial file. |
 | `BACKUP_SCHEDULER` | no | `0` disables the in-process scheduler (the test suite sets it). |
 
 A missing or malformed key does not stop the application from booting: it logs one warning,
@@ -43,6 +43,41 @@ the dashboard shows a blocking banner, and every create/verify/restore request i
 
 **Back the key up separately from the archives** (a password manager or the host's secret
 store). An archive without its key cannot be opened, and the key is not inside the archive.
+
+### Docker: keep the archives on a named volume
+
+`BACKUP_DIR` is the only storage the feature has, so it must outlive the container. The image
+sets `BACKUP_DIR=/var/lib/xdars-backups` and creates that directory `0700`; mount a dedicated
+named volume there, so a recreated container or a newer image tag still sees every archive:
+
+```sh
+docker volume create xdars-backups
+docker run -d --name xdars \
+  -v xdars-backups:/var/lib/xdars-backups \
+  -v xdars-db:/var/lib/postgresql/data \
+  ...
+```
+
+```yaml
+services:
+  app:
+    volumes:
+      - xdars-backups:/var/lib/xdars-backups
+volumes:
+  xdars-backups:
+```
+
+What keeps this durable and safe:
+
+- The volume is mounted at the exact `BACKUP_DIR` path, never inside `/app` (the application
+  tree) and never under the served static root, so no archive is reachable over HTTP — the only
+  way to fetch one is the authenticated, single-use download token.
+- Database state and archive state are separate volumes. Restoring or replacing the PostgreSQL
+  volume never touches the archives, and removing a container removes neither.
+- The directory is owned by the user the API runs as (uid 0 in the shipped image, hence `0700`
+  root-owned). If the API runs as another uid, `chown` the volume once on the host before start.
+- No external storage service is involved: no object store, no network file system, nothing that
+  has to be reachable for a backup to run.
 
 ## What an archive contains
 
@@ -198,3 +233,15 @@ delete 60, settings 30.
   the scheduler on one instance (`BACKUP_SCHEDULER=0` elsewhere) if that matters.
 - Archives are not compressed beyond what PostgreSQL and JSON already give; photo bytes are
   the bulk of the size.
+- **No key rotation.** `BACKUP_ENCRYPTION_KEY` has no re-key tool in 3.0.0. Replacing it makes
+  every existing archive unreadable; each record stores only a short, non-secret `key_id`
+  fingerprint, so the mismatch is visible in the dashboard instead of failing silently. Keep the
+  previous key until its archives have aged out of the retention policy, and export anything you
+  still need before rotating.
+- **Recovery depends on this host.** The key and the volume are both local. Losing the volume
+  loses every archive; losing the key makes every archive useless even if the volume survives.
+  Copy the key to the host's secret store and the archives off the host if they must survive a
+  lost machine.
+- The automated suite proves the pipeline against a throwaway database and a temporary
+  directory. A production backup, restore or deletion has not been exercised, and this document
+  does not claim otherwise.

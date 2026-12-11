@@ -42,6 +42,15 @@ COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf.template
 COPY deploy/csp.js /app/deploy/csp.js
 COPY deploy/start.sh /usr/local/bin/cmec-start
 RUN chmod +x /usr/local/bin/cmec-start
+# Encrypted backup archives are kept outside the application tree, so replacing
+# the container or updating the image never discards them. Mount a named volume
+# (or a host directory) at exactly this path, e.g.
+#   docker run -v xdars-backups:/var/lib/xdars-backups ...
+# The image creates the directory as 0700 root-owned, which is what the process
+# (uid 0 in this image) needs; when the API runs as another user, chown the
+# volume once on the host before starting the container.
+ENV BACKUP_DIR=/var/lib/xdars-backups
+RUN mkdir -p /var/lib/xdars-backups && chmod 700 /var/lib/xdars-backups
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["/usr/local/bin/cmec-start"]

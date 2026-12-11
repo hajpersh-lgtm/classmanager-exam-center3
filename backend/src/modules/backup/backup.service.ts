@@ -81,6 +81,9 @@ export function sanitizeBackupFailure(error: unknown): { code: string; message: 
   if (/EACCES|EPERM|permission/i.test(message)) {
     return { code: 'STORAGE_DENIED', message: 'دسترسی نوشتن در مسیر پشتیبان‌ها ممکن نشد.' };
   }
+  if (/ENOTDIR|EROFS|ENOENT|not usable|not a directory/i.test(message)) {
+    return { code: 'STORAGE_UNAVAILABLE', message: 'مسیر ذخیره‌سازی پشتیبان‌ها در دسترس نیست؛ مسیر و ولوم ذخیره‌سازی را بررسی کنید.' };
+  }
   return { code: 'BACKUP_FAILED', message: 'عملیات پشتیبان‌گیری کامل نشد. جزئیات فنی برای جلوگیری از افشای اطلاعات ثبت نمی‌شود.' };
 }
 
@@ -112,9 +115,25 @@ export class BackupService {
     return config.backupDir;
   }
 
+  /**
+   * Creates the archive directory (mode 0700) and proves it is writable before
+   * a snapshot starts. A missing directory is created — that is how a freshly
+   * mounted volume or a new host path starts — but a path the process cannot
+   * use is reported as a storage failure, so the record fails cleanly instead
+   * of leaving a partial archive behind.
+   */
   async ensureDir(): Promise<string> {
     const dir = this.backupDir();
-    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    try {
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+      const stat = await fs.promises.stat(dir);
+      if (!stat.isDirectory()) throw Object.assign(new Error('backup path is not a directory'), { code: 'ENOTDIR' });
+      await fs.promises.access(dir, fs.constants.W_OK);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code || 'EACCES';
+      this.logger.warn(`Backup directory ${dir} is not usable (${code})`);
+      throw Object.assign(new Error(`backup directory is not usable (${code}): ${dir}`), { code });
+    }
     return dir;
   }
 

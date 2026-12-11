@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from 'pg';
 import { BackupRunner } from '../modules/backup/backup-runner.service';
+import { classifyStaticPath } from '../common/static-frontend';
 
 /**
  * Super Admin — Backup & Restore Center (Phase I-3), end to end on PostgreSQL.
@@ -17,6 +18,10 @@ import { BackupRunner } from '../modules/backup/backup-runner.service';
  *  - a duplicate request cannot start a second snapshot;
  *  - a download grant works once, expires, and cannot be reused;
  *  - a modified archive is detected and demoted to `corrupted`;
+ *  - the archive directory is created private when missing, an unusable one
+ *    fails the backup without leaving a partial file, deleting a backup removes
+ *    only its own archive, no archive is reachable over HTTP, and a missing or
+ *    malformed key refuses every operation without ever entering an archive;
  *  - a restore refuses a corrupted or incompatible backup, creates a verified
  *    safety snapshot, restores inside one transaction and brings back changed
  *    and deleted rows;
@@ -433,6 +438,115 @@ test('backup & restore centre — encrypted snapshots, verification and safe res
       `SELECT action FROM audit_events WHERE action IN ('admin.backup.verified','admin.backup.downloaded')`
     );
     assert.equal(audit.length, 2, 'verification and download are audited');
+  });
+
+  await t.test('storage: a missing archive directory is created private and receives the archive', async () => {
+    const nestedRoot = path.join('/tmp', `xdars-backup-nested-${process.pid}-${randomBytes(2).toString('hex')}`);
+    const nested = path.join(nestedRoot, 'deep');
+    process.env.BACKUP_DIR = nested;
+    try {
+      const backup = await createBackup();
+      assert.equal(backup.status, 'completed');
+      const stat = fs.statSync(nested);
+      assert.ok(stat.isDirectory(), 'the missing directory is created');
+      assert.equal(stat.mode & 0o077, 0, 'the directory is not readable by other users');
+      const archive = path.join(nested, `backup-${backup.id}.xdars`);
+      assert.ok(fs.existsSync(archive), 'the archive is written to the configured directory');
+      const grant = await reauth('backup.delete');
+      const removed = await helpers.api(ctx, 'DELETE', `/admin/backups/${backup.id}`, { reason: 'آزمون مسیر پشتیبان' }, state.adminToken, {
+        'x-admin-reauth': grant
+      });
+      assert.equal(removed.status, 200, JSON.stringify(removed.body));
+      assert.equal(fs.existsSync(archive), false);
+    } finally {
+      process.env.BACKUP_DIR = BACKUP_DIR;
+      fs.rmSync(nestedRoot, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('storage: an unusable archive directory fails the backup and leaves no partial file', async () => {
+    const blocker = path.join('/tmp', `xdars-backup-blocker-${process.pid}-${randomBytes(2).toString('hex')}`);
+    fs.writeFileSync(blocker, 'this path is a file, not a directory');
+    const unusable = path.join(blocker, 'archives');
+    process.env.BACKUP_DIR = unusable;
+    try {
+      const created = await helpers.api(ctx, 'POST', '/admin/backups', {}, state.adminToken);
+      assert.equal(created.status, 202, JSON.stringify(created.body));
+      const failed = await waitForBackup(created.body.id, ['completed']);
+      assert.equal(failed.status, 'failed', 'the record is marked failed, not left running');
+      assert.equal(failed.error.code, 'STORAGE_UNAVAILABLE');
+      assert.equal(fs.existsSync(unusable), false, 'no partial archive or directory is left behind');
+      assert.equal(fs.readFileSync(blocker, 'utf8'), 'this path is a file, not a directory');
+    } finally {
+      process.env.BACKUP_DIR = BACKUP_DIR;
+      fs.rmSync(blocker, { force: true });
+    }
+  });
+
+  await t.test('storage: deleting a backup removes only its own archive', async () => {
+    const unrelated = path.join(BACKUP_DIR, 'unrelated-file.txt');
+    fs.writeFileSync(unrelated, 'not an archive');
+    try {
+      const backup = await createBackup();
+      const archive = path.join(BACKUP_DIR, `backup-${backup.id}.xdars`);
+      assert.ok(fs.existsSync(archive));
+      const grant = await reauth('backup.delete');
+      const removed = await helpers.api(ctx, 'DELETE', `/admin/backups/${backup.id}`, { reason: 'آزمون حذف فایل' }, state.adminToken, {
+        'x-admin-reauth': grant
+      });
+      assert.equal(removed.status, 200, JSON.stringify(removed.body));
+      assert.equal(fs.existsSync(archive), false);
+      assert.ok(fs.existsSync(unrelated), 'an unrelated file in the directory is untouched');
+    } finally {
+      fs.rmSync(unrelated, { force: true });
+    }
+  });
+
+  await t.test('storage: no archive is reachable through the static file layer', async () => {
+    const file = `backup-${state.goodBackupId}.xdars`;
+    const viaRoot = await helpers.api(ctx, 'GET', `/${file}`);
+    const viaDirectory = await helpers.api(ctx, 'GET', `/var/backups/${file}`);
+    assert.notEqual(viaRoot.status, 200);
+    assert.notEqual(viaDirectory.status, 200);
+    assert.equal(classifyStaticPath(`/var/backups/../../var/backups/${file}`), 'deny');
+    assert.equal(classifyStaticPath(`/src/${file}`), 'deny');
+  });
+
+  await t.test('key: a missing or malformed key refuses create and restore, and never enters an archive', async () => {
+    const saved = String(process.env.BACKUP_ENCRYPTION_KEY || '');
+    try {
+      const archive = fs.readFileSync(path.join(BACKUP_DIR, `backup-${state.goodBackupId}.xdars`));
+      assert.equal(archive.includes(Buffer.from(saved)), false, 'the key is not written into the archive');
+      assert.equal(archive.includes(Buffer.from(saved, 'base64')), false, 'nor the decoded key bytes');
+
+      process.env.BACKUP_ENCRYPTION_KEY = '';
+      const missing = await helpers.api(ctx, 'POST', '/admin/backups', {}, state.adminToken);
+      assert.equal(missing.status, 503, JSON.stringify(missing.body));
+      assert.equal(missing.body.error.code, 'BACKUP_KEY_UNAVAILABLE');
+      // Restoring is refused too: the preflight reports the missing key as a
+      // blocker and the restore call itself is rejected.
+      const preflight = await helpers.api(ctx, 'GET', `/admin/backups/${state.goodBackupId}/restore-preflight`, undefined, state.adminToken);
+      assert.equal(preflight.status, 200, JSON.stringify(preflight.body));
+      assert.equal(preflight.body.compatible, false);
+      const grant = await reauth('backup.restore');
+      const restore = await helpers.api(
+        ctx,
+        'POST',
+        `/admin/backups/${state.goodBackupId}/restore`,
+        { reason: 'آزمون کلید ناموجود', target: preflight.body.environment },
+        state.adminToken,
+        { 'x-admin-reauth': grant }
+      );
+      assert.equal(restore.status, 409, JSON.stringify(restore.body));
+
+      process.env.BACKUP_ENCRYPTION_KEY = 'too-short-to-be-a-key';
+      const weak = await helpers.api(ctx, 'POST', '/admin/backups', {}, state.adminToken);
+      assert.equal(weak.status, 503, JSON.stringify(weak.body));
+      const queued = await ctx.dataSource.query(`SELECT count(*)::int AS total FROM backup_records WHERE status = 'queued'`);
+      assert.equal(queued[0].total, 0, 'no backup row is queued without a usable key');
+    } finally {
+      process.env.BACKUP_ENCRYPTION_KEY = saved;
+    }
   });
 
   await t.test('a modified archive is detected and demoted to corrupted', async () => {
