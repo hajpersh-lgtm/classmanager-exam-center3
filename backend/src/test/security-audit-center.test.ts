@@ -342,7 +342,7 @@ test('security and audit center — audit explorer, immutability and sessions', 
     const detail = await api(ctx, 'GET', `/admin/audit-events/${id}`, undefined, state.token);
     assert.equal(detail.status, 200, JSON.stringify(detail.body));
     const expectedSafeReason =
-      'بررسی امنیتی؛ کد ملی \\u2022\\u2022\\u2022\\u2022\\u2022\\u20225678؛ توکن [redacted]';
+      'بررسی امنیتی؛ کد ملی \u2022\u2022\u2022\u2022\u2022\u20225678؛ توکن [redacted]';
     assert.equal(detail.body.reason, expectedSafeReason);
     const list = await api(ctx, 'GET', '/admin/audit-events?action=admin.test.redaction&pageSize=10', undefined, state.token);
     assert.equal(list.status, 200, JSON.stringify(list.body));
