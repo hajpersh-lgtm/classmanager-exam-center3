@@ -59,28 +59,25 @@ export class ContentModeration1700000002700 implements MigrationInterface {
     // abort the entire rollback rather than silently deleting administrative
     // state. The audit trail is not a substitute for the current moderation
     // state consumed by public-bank reads.
-    const [sharedExamState, gameState] = await Promise.all([
-      q.query(`
-        SELECT EXISTS (
+    const state = await q.query(`
+      SELECT
+        EXISTS (
           SELECT 1 FROM shared_exams
           WHERE moderation_status <> ''
              OR moderation_reason <> ''
              OR moderated_by IS NOT NULL
              OR moderated_at IS NOT NULL
-        ) AS has_decisions
-      `),
-      q.query(`
-        SELECT EXISTS (
+        ) AS shared_exam_decisions,
+        EXISTS (
           SELECT 1 FROM games
           WHERE moderation_status <> ''
              OR moderation_reason <> ''
              OR moderated_by IS NOT NULL
              OR moderated_at IS NOT NULL
-        ) AS has_decisions
-      `)
-    ]);
+        ) AS game_decisions
+    `)
 
-    if (sharedExamState?.[0]?.has_decisions || gameState?.[0]?.has_decisions) {
+    if (state?.[0]?.shared_exam_decisions || state?.[0]?.game_decisions) {
       throw new Error(
         'Refusing to roll back ContentModeration: moderation decisions exist. ' +
         'Export and explicitly preserve moderation state before a destructive schema rollback.'
