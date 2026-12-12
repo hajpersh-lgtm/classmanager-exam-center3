@@ -26,6 +26,7 @@
     busy: false,
     attempt: null,
     studentTab: 'exams',
+    studentSeq: 0,
     studentWorkspaceId: '',
     timer: null,
     onDemo: null
@@ -86,7 +87,8 @@
     renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
 
-  function shellHeader(title, subtitle) {
+  function shellHeader(title, subtitle, options) {
+    const opts = options || {};
     return h(
       'header',
       { class: 'topbar' },
@@ -100,7 +102,9 @@
         'div',
         { class: 'inline' },
         h('span', { class: 'badge badge-green', text: 'متصل به سرور' }),
-        CM.notificationCenter
+        // The student shell has no inbox: /notifications refuses student
+        // accounts, so a bell there would only ever show an error.
+        opts.bell !== false && CM.notificationCenter
           ? CM.notificationCenter.bell({
               scope: 'admin',
               onOpen: (item) => {
@@ -634,11 +638,15 @@
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
+    // A fast tab switch must not let a slower earlier render paint over the
+    // tab the student is looking at now.
+    const seq = ++state.studentSeq;
     // The title and its counter are the server's own numbers, read for the
     // signed-in account; a failed read leaves the title out rather than guess.
     const titles = await loadParticipationTitle();
+    if (seq !== state.studentSeq) return;
     setView(host, [
-      shellHeader('ایکس درس', studentIdentity(me, titles)),
+      shellHeader('ایکس درس', studentIdentity(me, titles), { bell: false }),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');
@@ -709,6 +717,7 @@
     }
     try {
       const all = await state.client.get('/student/assignments');
+      if (seq !== state.studentSeq) return;
       const assignments = all.filter((row) => !state.studentWorkspaceId || row.workspaceId === state.studentWorkspaceId);
       setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
@@ -716,7 +725,7 @@
           h('div', { class: 'card-head' },
             h('h3', { text: row.examTitle }),
             h('div', { class: 'inline' },
-              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus ? 'orange' : 'violet'),
+              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : row.closed ? 'پایان مهلت' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus || row.closed ? 'orange' : 'violet'),
               row.released ? D.badge('نتیجه منتشرشده', 'green') : null
             )
           ),
@@ -763,7 +772,13 @@
   }
 
   async function showResult(attemptId) {
-    const result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    let result;
+    try {
+      result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    } catch (error) {
+      D.toast((error && error.message) || 'دریافت نتیجه ممکن نشد.', 'error');
+      return;
+    }
     const modal = D.modal({ title: 'نتیجه آزمون', size: 'lg' });
     if (!result.released) {
       modal.body.appendChild(infoBox(result.message || 'نتیجه هنوز منتشر نشده است.'));
@@ -774,7 +789,7 @@
       D.statCard('نمره', U.faNum(result.result.score) + ' از ' + U.faNum(result.result.total)),
       D.statCard('درصد', U.faNum(result.result.percentage) + '٪')
     ));
-    result.result.answers.forEach((answer, index) => {
+    (result.result.answers || []).forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
@@ -823,13 +838,18 @@
     const flags = new Set(attempt.flags || []);
     let active = 0;
     let remaining = attempt.remainingSeconds;
+    // Countdown anchored to the server's own clock: a wrong device clock or a
+    // throttled background tab cannot stretch the exam past its expiry.
+    const serverOffset = attempt.serverNow ? Date.parse(attempt.serverNow) - Date.now() : 0;
+    const deadline = attempt.expiresAt ? Date.parse(attempt.expiresAt) : null;
 
     function tick() {
-      if (remaining == null) {
+      if (remaining == null || !deadline) {
         timerLabel.textContent = 'بدون محدودیت زمانی';
         return;
       }
-      const safe = Math.max(0, remaining);
+      remaining = Math.max(0, Math.round((deadline - (Date.now() + serverOffset)) / 1000));
+      const safe = remaining;
       const minutes = Math.floor(safe / 60);
       const seconds = safe % 60;
       timerLabel.textContent = 'زمان باقی‌مانده: ' + U.faNum(minutes) + ':' + U.faNum(String(seconds).padStart(2, '0'));
@@ -838,7 +858,6 @@
         timerLabel.textContent = 'زمان به پایان رسید — در حال ارسال خودکار';
         submit(true);
       }
-      remaining -= 1;
     }
 
     const navHost = h('div', { class: 'chip-row' });
@@ -854,21 +873,33 @@
       });
     }
 
+    // Saves still in flight. Submitting waits for them, so the last typed
+    // answer cannot be graded as blank.
+    const inflight = new Set();
     async function save(questionId, value) {
       // The local answer is updated first: a second gesture (the next checkbox
       // or the next matching row) must build on what the student just chose,
       // not on the state captured when the question was rendered.
       answers[questionId] = value;
       renderNav();
-      try {
-        await state.client.put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value });
-      } catch (error) {
-        D.toast(error.message, 'error');
-      }
+      const request = state.client
+        .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
+        .catch((error) => {
+          D.toast(error.message, 'error');
+        })
+        .finally(() => inflight.delete(request));
+      inflight.add(request);
+      return request;
     }
 
     function renderQuestion() {
       const question = attempt.exam.questions[active];
+      // An exam published without questions must not crash the sheet; the
+      // student can still deliver it (the server grades it as it is).
+      if (!question) {
+        setView(questionHost, h('div', { class: 'card' }, D.emptyState('این آزمون سؤالی ندارد؛ می‌توانید پاسخ‌ها را ارسال کنید.')));
+        return;
+      }
       const current = answers[question.id];
       const body = h('div', { class: 'card' });
       body.appendChild(h('div', { class: 'card-head' },
@@ -956,14 +987,23 @@
       questionHost.appendChild(footer);
     }
 
+    let submitting = false;
     async function submit(auto) {
+      // One submission per sheet: a double click or the timer firing during a
+      // manual submit must not send the sheet twice.
+      if (submitting) return;
       if (!auto && !root.confirm('پاسخ‌های خود را نهایی می‌کنید؟ پس از ارسال امکان ویرایش نیست.')) return;
+      submitting = true;
       try {
+        // Pressing the button blurs the last field, which starts its save.
+        // Wait for every pending save before finalizing the sheet.
+        await Promise.all(Array.from(inflight));
         const result = await state.client.post('/student/attempts/' + attempt.id + '/submit');
         if (state.timer) clearInterval(state.timer);
         D.toast(result.expired ? 'زمان آزمون پایان یافت و پاسخ‌ها ارسال شد.' : 'پاسخ‌های شما ثبت شد.', 'success');
         renderStudent();
       } catch (error) {
+        submitting = false;
         D.toast(error.message, 'error');
       }
     }
@@ -996,7 +1036,8 @@
     pageHead: pageHead,
     logout: logout,
     renderTeacher: renderTeacher,
-    enterSession: enterSession
+    enterSession: enterSession,
+    renderAuth: renderAuth
   };
   CM.server = { start: start, state: state };
 })(typeof window !== 'undefined' ? window : globalThis);
