@@ -3809,7 +3809,15 @@ test('Xdars API — integration', async (t) => {
   /** A failed sign-in: the limiter counts the attempt before the code is checked. */
   const studentAttempt = (nationalCode: string) =>
     api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'wrong-password' });
-  const limiterRows = async () => ctx.dataSource.query('SELECT key, count AS hits FROM auth_rate_limits');
+  // The two identity windows (address+identity, and account) are what these
+  // cases are about. R10 added a third, address-only bucket that is charged
+  // after a credential rejection; it is asserted separately, so counting it in
+  // here would only hide which window a case is exercising.
+  const limiterRows = async () =>
+    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key NOT LIKE 'failed:%'`);
+  /** The R10 address-wide failure budget. Carries the address and nothing else. */
+  const failureRows = async () =>
+    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key LIKE 'failed:%'`);
 
   await t.test('the sign-in limiter never stores a raw national code', async () => {
     await resetAuthLimits(ctx);
@@ -3829,6 +3837,14 @@ test('Xdars API — integration', async (t) => {
     const identity = `nc:${nationalCodeHmac(code)}`;
     assert.ok(String(address.key).endsWith(`:${identity}`), 'the address bucket is keyed by the HMAC');
     assert.equal(account.key, `student:acct:${identity}`);
+
+    // The address-wide failure budget is a third record: it must exist, be
+    // keyed on the address alone, and carry no part of the identity.
+    const budget = await failureRows();
+    assert.equal(budget.length, 1, 'the address failure budget is recorded');
+    assert.ok(String(budget[0].key).startsWith('failed:'), 'the budget is keyed by the address');
+    assert.equal(String(budget[0].key).includes(code), false, 'the budget carries no raw code');
+    assert.equal(String(budget[0].key).includes(identity), false, 'the budget carries no identity');
   });
 
   await t.test('Persian, Arabic and ASCII digits share one limiter bucket', async () => {
@@ -3891,6 +3907,10 @@ test('Xdars API — integration', async (t) => {
     // there but never reaches the account window.
     assert.equal(Number(address.hits), 11);
     assert.equal(Number(account.hits), 10);
+    // The eleventh request was refused by the address window before any
+    // password was verified, so it never charged the failure budget.
+    const budget = await failureRows();
+    assert.equal(Number(budget[0].hits), 10, 'a request refused before the credential check is not charged');
     await resetAuthLimits(ctx);
   });
 

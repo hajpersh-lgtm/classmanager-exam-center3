@@ -329,6 +329,26 @@ export function assertConfig() {
     // eslint-disable-next-line no-console
     console.info(`[security] CMQ confirmation signing key: source=${config.cmqConfirmationKeySource} fingerprint=${config.cmqConfirmationKeyFingerprint}`);
   }
+  if (!config.isProd) {
+    // Every production protection below is gated on `isProd`, so a deployed
+    // host that forgot NODE_ENV would silently run without Secure cookies, the
+    // cross-origin write guard and the key-length assertions. An https-only
+    // origin allowlist behind a trusted proxy cannot describe a developer's
+    // machine, so the state is reported loudly rather than assumed correct.
+    const origins = String(config.appOrigin || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const looksDeployed = origins.length > 0
+      && origins.every((origin) => /^https:\/\//i.test(origin))
+      && process.env.TRUST_PROXY === '1';
+    if (looksDeployed) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[security] NODE_ENV is "${config.nodeEnv}" but the origin allowlist is https-only behind TRUST_PROXY=1: Secure cookies, the origin guard and the production key checks stay OFF. Set NODE_ENV=production on this host.`
+      );
+    }
+  }
   if (!config.isProd) return;
   const keys: Array<[string, string]> = [
     ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],

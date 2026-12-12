@@ -75,6 +75,20 @@ export class DbRateLimiter {
   async reset(key: string): Promise<void> {
     await this.dataSource.query(`DELETE FROM auth_rate_limits WHERE key = $1`, [String(key).slice(0, 240)]);
   }
+
+  /**
+   * Reads a bucket without charging it. Used for the address-wide failure
+   * budget, which must be charged only after a credential check failed: a
+   * pre-charged bucket would also count successful sign-ins, and a school
+   * behind one NAT address would be throttled on a normal morning.
+   */
+  async exceeded(key: string): Promise<boolean> {
+    const rows = await this.dataSource.query(
+      `SELECT count FROM auth_rate_limits WHERE key = $1 AND reset_at > now()`,
+      [String(key).slice(0, 240)]
+    );
+    return Number(rows && rows[0] ? rows[0].count : 0) >= this.limit;
+  }
 }
 
 export const AUTH_WINDOW_MS = 15 * 60 * 1000;
@@ -104,6 +118,28 @@ export const ACCOUNT_ATTEMPT_LIMIT = 30;
 
 export function createAccountLimiter(dataSource: DataSource): DbRateLimiter {
   return new DbRateLimiter(dataSource, ACCOUNT_ATTEMPT_LIMIT, AUTH_WINDOW_MS);
+}
+
+/**
+ * Address-wide budget for *failed* sign-ins.
+ *
+ * The two windows above are keyed on the identifier the request claims
+ * (`ip:email`, `ip:national-code`, `acct:email`), so an attacker who changes
+ * the email or the national code on every attempt never fills either one and a
+ * single host can make unlimited guesses. This bucket is keyed on the address
+ * alone, which no request body can influence, and it is charged only after a
+ * credential check failed — so it caps the volume from one host without
+ * throttling a classroom that signs in successfully behind one NAT address.
+ */
+export const FAILED_ATTEMPT_LIMIT = 100;
+
+export function createFailureLimiter(dataSource: DataSource): DbRateLimiter {
+  return new DbRateLimiter(dataSource, FAILED_ATTEMPT_LIMIT, AUTH_WINDOW_MS);
+}
+
+/** The address-wide failure key. Carries no identity, only the address. */
+export function failedLoginRateLimitKey(ip: string): string {
+  return `failed:${ip || 'unknown'}`;
 }
 
 /** Per-teacher AI request burst guard, in addition to the daily quota. */

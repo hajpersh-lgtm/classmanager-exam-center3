@@ -225,21 +225,26 @@ async function startHealth({ appRoot, stale = false, down = false }) {
 }
 
 function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
+  const env = {
+    ...process.env,
+    CMEC_APP_ROOT: appRoot,
+    CMEC_STAGING_ROOT: staging,
+    CMEC_AGENT_ROOT: agentDirOf(staging),
+    CMEC_STATE_KEY_FILE: keyFileOf(staging),
+    CMEC_HEALTH_BASE_URL: healthBase,
+    CMEC_HEALTH_TIMEOUT_MS: '2000',
+    CMEC_HEALTH_INTERVAL_MS: '100',
+    CMEC_ROLLBACK_HEALTH_TIMEOUT_MS: '1500',
+    ...extraEnv,
+  };
+  // `null` means "the operator never set it", which is the state the agent has
+  // to refuse: a release without a stated target would otherwise probe
+  // Production and certify the wrong environment.
+  if (healthBase === null) delete env.CMEC_HEALTH_BASE_URL;
   return spawnSync(process.execPath, [AGENT, ...args], {
     encoding: 'utf8',
     timeout: 90000,
-    env: {
-      ...process.env,
-      CMEC_APP_ROOT: appRoot,
-      CMEC_STAGING_ROOT: staging,
-      CMEC_AGENT_ROOT: agentDirOf(staging),
-      CMEC_STATE_KEY_FILE: keyFileOf(staging),
-      CMEC_HEALTH_BASE_URL: healthBase,
-      CMEC_HEALTH_TIMEOUT_MS: '2000',
-      CMEC_HEALTH_INTERVAL_MS: '100',
-      CMEC_ROLLBACK_HEALTH_TIMEOUT_MS: '1500',
-      ...extraEnv,
-    },
+    env,
   });
 }
 
@@ -406,6 +411,27 @@ test('a valid release is applied, and host files outside the release survive', t
   } finally {
     await health.close();
   }
+});
+
+test('a release is refused when the target health URL is not stated', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging });
+
+  // No CMEC_HEALTH_BASE_URL: the agent used to fall back to the Production API,
+  // so a staging release would be certified — or skipped as already deployed —
+  // on Production's health. It must refuse before touching the app root.
+  const refused = runAgent({ appRoot, staging, healthBase: null });
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /CMEC_HEALTH_BASE_URL/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the previous release is untouched');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report claims a result');
+  assert.equal(exists(staging, `incoming/${COMMIT}/release.tar.gz`), true, 'the package stays staged');
+
+  // A dry run publishes nothing and never probes, so it keeps working without
+  // the URL — that is what the FTPS staging dry-run workflow relies on.
+  const dry = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'] });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(reportOf(staging).result, 'dry_run');
 });
 
 test('a re-uploaded commit that is already live is a no-op', tarTest, async () => {

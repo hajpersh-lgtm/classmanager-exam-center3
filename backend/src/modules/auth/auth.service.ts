@@ -635,12 +635,14 @@ export class AuthService {
     }
 
     const student = await findStudentByNationalCode(this.dataSource, code);
-    if (!student) {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(password, credential.passwordHash)) {
+    const credential = student ? await this.credentials.findOne({ where: { studentId: student.id } }) : null;
+    // Exactly one password verification runs on every path, including an
+    // unknown national code. The code space is only 10^8 and its checksum is
+    // public, so a fast "no such account" answer would let an attacker build a
+    // census of registered students by timing each attempt. This mirrors the
+    // dummy-hash rule the teacher sign-in already follows.
+    const passwordOk = verifySecret(password, credential ? credential.passwordHash : DUMMY_PASSWORD_HASH);
+    if (!student || !credential || !passwordOk) {
       await this.recordLoginFailure('invalid_credentials', meta);
       throw generic;
     }
@@ -688,13 +690,11 @@ export class AuthService {
       .createQueryBuilder('s')
       .where('lower(s.username) = :username', { username })
       .getOne();
-    if (!student) {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-
-    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(password, credential.passwordHash)) {
+    const credential = student ? await this.credentials.findOne({ where: { studentId: student.id } }) : null;
+    // Same dummy-hash rule as the national-code path: an unknown username must
+    // cost the same work as a wrong password.
+    const passwordOk = verifySecret(password, credential ? credential.passwordHash : DUMMY_PASSWORD_HASH);
+    if (!student || !credential || !passwordOk) {
       await this.recordLoginFailure('invalid_credentials', meta);
       throw generic;
     }

@@ -654,6 +654,9 @@ function removeFile(appRoot, rel) {
 }
 
 async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit) {
+  // Fail closed: without an explicit target the probe would have to guess, and
+  // guessing here means certifying the wrong environment.
+  if (!baseUrl) return { ok: false, error: 'CMEC_HEALTH_BASE_URL is not set; there is no target environment to probe' };
   const deadline = Date.now() + timeoutMs;
   let detail = 'no attempt made';
   while (Date.now() < deadline) {
@@ -888,7 +891,11 @@ function config() {
     deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
     stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
     restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
-    healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1',
+    // Deliberately has no default. A release must prove the environment it just
+    // changed is healthy; a fallback would point the probe at Production on any
+    // other host, so a staging release would be certified — or skipped as
+    // "already deployed", or rolled back — on Production's health.
+    healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
     healthTimeoutMs: Number(process.env.CMEC_HEALTH_TIMEOUT_MS || 90000),
     healthIntervalMs: Number(process.env.CMEC_HEALTH_INTERVAL_MS || 3000),
     rollbackHealthTimeoutMs: Number(process.env.CMEC_ROLLBACK_HEALTH_TIMEOUT_MS || 30000),
@@ -1158,6 +1165,17 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (!fs.existsSync(path.join(ctx.appRoot, 'deploy', 'cpanel', 'server.js'))) {
     process.stderr.write(`release agent: ${ctx.appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)\n`);
+    return 2;
+  }
+
+  // A real release proves its own environment is healthy afterwards, so the
+  // target must be stated, not guessed. Refusing here means the check happens
+  // before a single file is copied. A dry run publishes nothing and never
+  // probes, so it stays usable without the URL.
+  if (!ctx.dryRun && !ctx.healthBaseUrl) {
+    process.stderr.write(
+      'release agent: CMEC_HEALTH_BASE_URL is not set; refusing to release without an explicit target-environment health URL\n',
+    );
     return 2;
   }
 
