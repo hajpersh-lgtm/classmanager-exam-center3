@@ -405,4 +405,96 @@ test('class/student management — suspension, approval state, widths and creden
     });
     assert.equal(login.status, 201, 'the student can sign in with the reset password');
   });
+
+  await t.test('a deactivated membership can never reset a credential it no longer owns', async () => {
+    // A student whose identity belongs to the owner, shared with the colleague.
+    const third = await createStudent(owner.workspaceId, owner.token, 'مینا رضایی', helpers.fixtureNationalCode(931003));
+
+    const invite = await helpers.api(ctx, 'POST', `/workspaces/${colleague.workspaceId}/invites`, {}, colleague.token);
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    await helpers.resetAuthLimits(ctx);
+    const studentLogin = await helpers.api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: third.nationalCode,
+      password: third.password
+    });
+    assert.equal(studentLogin.status, 201, JSON.stringify(studentLogin.body));
+    const redeemed = await helpers.api(
+      ctx,
+      'POST',
+      '/student/enrollments/redeem',
+      { code: invite.body.code },
+      studentLogin.body.accessToken
+    );
+    assert.equal(redeemed.status, 201, JSON.stringify(redeemed.body));
+    const pending = await helpers.api(
+      ctx,
+      'GET',
+      `/workspaces/${colleague.workspaceId}/enrollments?status=pending`,
+      undefined,
+      colleague.token
+    );
+    const enrollment = (pending.body as any[]).find((row) => row.studentId === third.id);
+    assert.ok(enrollment, 'the colleague sees the pending request');
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${colleague.workspaceId}/enrollments/${enrollment.id}/approve`,
+      {},
+      colleague.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    // The colleague turns the account off in their own workspace: that row
+    // becomes `inactive` while the identity owner's membership stays active.
+    const off = await helpers.api(
+      ctx,
+      'PATCH',
+      `/students/${third.id}`,
+      { fullName: 'مینا رضایی', status: 'inactive' },
+      colleague.token
+    );
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    const rows = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 ORDER BY status',
+      [third.id]
+    );
+    assert.deepEqual(
+      rows.map((row: any) => row.status),
+      ['active', 'inactive'],
+      'exactly one active membership remains, and it is not the caller\'s'
+    );
+
+    // The deactivated teacher must not take the account over through the reset.
+    const denied = await helpers.api(
+      ctx,
+      'POST',
+      `/students/${third.id}/credentials/reset`,
+      { password: 'Hijacked12345' },
+      colleague.token
+    );
+    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+
+    // Nothing was written: the original password still signs in, the refused one does not.
+    await helpers.resetAuthLimits(ctx);
+    const still = await helpers.api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: third.nationalCode,
+      password: third.password
+    });
+    assert.equal(still.status, 201, 'the refused reset changed no credential');
+    const hijack = await helpers.api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: third.nationalCode,
+      password: 'Hijacked12345'
+    });
+    assert.equal(hijack.status, 401);
+
+    // The identity-owning teacher keeps the ability the reset exists for.
+    const ownerReset = await helpers.api(
+      ctx,
+      'POST',
+      `/students/${third.id}/credentials/reset`,
+      { password: 'OwnerSet12345' },
+      owner.token
+    );
+    assert.equal(ownerReset.status, 201, JSON.stringify(ownerReset.body));
+  });
 });

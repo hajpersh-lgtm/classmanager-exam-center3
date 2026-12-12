@@ -634,7 +634,11 @@ export class WorkspacesController {
       // remains is the student's only link to a teacher, so that teacher may
       // hand over a new password instead of dead-ending the reset forever.
       const activeMemberships = await this.enrollments.count({ where: { studentId, status: 'active' } });
-      if (activeMemberships !== 1) {
+      // The caller's own row must be that single active membership: an
+      // `inactive` row only proves a past link, and counting every active row
+      // without checking the caller would let a removed teacher take over an
+      // account that now belongs to another workspace.
+      if (!enrollment || enrollment.status !== 'active' || activeMemberships !== 1) {
         throw errors.forbidden(
           'این دانش‌آموز به چند معلم متصل است؛ تغییر رمز فقط توسط معلم سازندهٔ حساب یا خود دانش‌آموز انجام می‌شود.'
         );

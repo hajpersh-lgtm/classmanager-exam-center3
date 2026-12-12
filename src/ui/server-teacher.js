@@ -3365,6 +3365,9 @@
     }
 
     async function releaseAll() {
+      // A switch clears `current` while the new exam loads (and on failure), so
+      // the toolbar button must do nothing instead of reading a null report.
+      if (!current) return;
       const pending = (current.rows || []).filter((row) => !row.released && row.score != null);
       if (!pending.length) {
         D.toast('نتیجه منتشرنشده‌ای برای انتشار نیست.', 'info');

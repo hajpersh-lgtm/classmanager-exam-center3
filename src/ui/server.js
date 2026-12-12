@@ -945,7 +945,9 @@
           }))
       ));
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
-      body.appendChild(D.formulas(question));
+      // `formulas()` answers null when the question has none, so append through
+      // the null-safe helper: a plain appendChild(null) failed the whole sheet.
+      D.append(body, D.formulas(question));
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
