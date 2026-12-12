@@ -369,7 +369,7 @@
     (exam.questions || []).forEach((q, index) => {
       const block = h('div', { class: 'question-preview' });
       block.appendChild(h('h4', { text: U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)' }));
-      block.appendChild(D.formulas(q));
+      D.append(block, D.formulas(q));
       if (q.mediaUrl) {
         block.appendChild(h('img', {
           src: q.mediaUrl,

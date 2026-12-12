@@ -965,6 +965,11 @@ input.runner-answer { min-height: 48px; }
 .cmq-bar i { display: block; height: 100%; background: var(--blue); border-radius: 6px; }
 .cmq-q-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px 14px; border-top: 1px solid var(--line); margin-top: 12px; }
 .cmq-q-foot .tiny { margin-inline-start: auto; }
+/* Server-mode review: the cards stack in one column and an excluded question
+   stays readable but visibly out of the transfer. */
+.cmq-review-list { display: grid; gap: 14px; }
+.cmq-q.is-excluded { opacity: 0.62; }
+.cmq-q.is-excluded .cmq-q-index { background: #efeef3; }
 .asset-gallery { display: grid; gap: 8px; }
 .asset-figure { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-xs); overflow: hidden; background: #fff; }
 .asset-figure img { display: block; width: 100%; max-height: 260px; object-fit: contain; background: #fff; }
@@ -1685,7 +1690,7 @@ input.runner-answer { min-height: 48px; }
   .hero h1 { font-size: 19px; }
   .hero-art { width: 76px; height: 76px; }
   .hero-art img { width: 54px; height: 54px; border-radius: var(--radius); }
-  .dash-grid { grid-template-columns: 1fr; }
+  .dash-grid { grid-template-columns: minmax(0, 1fr); }
   .topbar-page { font-size: 15px; }
 }
 @media (max-width: 480px) {
@@ -2178,6 +2183,9 @@ input.runner-answer { min-height: 48px; }
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 16px; box-shadow: var(--shadow-lg); z-index: 60;
 }
+/* The panel opens through its `hidden` attribute, so the author display rule
+   above must not win over it — otherwise the popover would always be open. */
+.notif-panel[hidden] { display: none; }
 .notif-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 12px 14px; border-bottom: 1px solid var(--line);
@@ -2264,6 +2272,71 @@ input.runner-answer { min-height: 48px; }
   .kv-list { grid-template-columns: 1fr; }
   .kv-row { flex-direction: column; gap: 2px; }
   .kv-row dd { text-align: right; }
+}
+
+/* ==========================================================================
+   Student participation title — a personal encouragement, never a ranking.
+   The badge sits beside the student's name; the card states the delivered
+   exam count and the distance to the next title. Both are drawn from the
+   server's own count (GET /student/titles).
+   ========================================================================== */
+/* Name and title share one line: a long name is ellipsised rather than pushed
+   under the title, so the header keeps its height on a phone. */
+.student-identity { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+.student-identity > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.student-title-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+  background: var(--grad-brand-soft); color: var(--brand-700); border: 1px solid var(--brand-200);
+  font-size: 10.5px; font-weight: var(--weight-semibold); white-space: nowrap; flex: 0 0 auto;
+}
+.student-title-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--grad-brand); flex-shrink: 0; }
+
+.student-title-card { display: grid; gap: 10px; }
+.student-title-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.student-title-now { display: grid; gap: 2px; min-width: 0; }
+.student-title-caption { font-size: 10.5px; color: var(--muted); }
+.student-title-value { font-size: var(--text-lg); color: var(--ink); letter-spacing: -0.2px; }
+.student-title-count { display: flex; align-items: baseline; gap: 6px; color: var(--muted); font-size: 11px; }
+.student-title-number { font-size: 22px; color: var(--brand-700); letter-spacing: -0.4px; }
+.student-title-track { height: 7px; border-radius: 999px; background: #f1ecfb; overflow: hidden; display: flex; }
+.student-title-fill { display: block; height: 100%; border-radius: 999px; background: var(--grad-brand); }
+.student-title-next { margin: 0; font-size: 11.5px; color: var(--muted); }
+@media (max-width: 640px) {
+  .student-title-main { align-items: flex-start; }
+  .student-title-number { font-size: 20px; }
+}
+
+/* Student performance («عملکرد من») */
+.perf-chart .chart-svg { width: 100%; height: auto; display: block; }
+.perf-chart-wrap { overflow-x: auto; }
+.perf-point { cursor: pointer; outline: none; }
+.perf-point circle { transition: fill .15s ease; }
+.perf-point:hover circle, .perf-point:focus-visible circle { fill: var(--brand-50); }
+.perf-bars { display: grid; gap: 10px; }
+.perf-bar-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 58px;
+  grid-template-areas: 'label value' 'track track'; gap: 4px 10px; align-items: center;
+}
+.perf-bar-label { grid-area: label; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
+.perf-bar-label b { font-size: var(--text-sm); color: var(--ink); overflow-wrap: anywhere; }
+.perf-bar-value { grid-area: value; text-align: left; color: var(--ink-2); }
+.perf-bar-track { grid-area: track; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.perf-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7c4df6, #e64a8d); }
+.perf-advice { display: grid; gap: 10px; }
+.perf-advice-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.perf-advice-item .grow { flex: 1; min-width: 0; }
+.perf-advice-item p { margin: 4px 0 0; line-height: 1.9; }
+.perf-exam-list { display: grid; gap: 10px; }
+.perf-exam { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.perf-exam-score { display: grid; gap: 2px; justify-items: end; text-align: left; }
+.perf-exam-score strong { font-size: var(--text-lg); color: var(--ink); }
+.perf-notes { display: grid; gap: 8px; margin-top: 12px; }
+@media (max-width: 640px) {
+  .perf-exam { grid-template-columns: minmax(0, 1fr); }
+  .perf-exam-score { justify-items: start; text-align: right; }
 }
 
 </style>
@@ -10164,6 +10237,9 @@ input.runner-answer { min-height: 48px; }
         next.warnings.push(issue('SCORE_INVALID', 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).', 'warn'));
       }
     }
+    // The package's grade can be corrected during review; an unsupported value
+    // is ignored instead of being stored.
+    if (p.grade != null && CM.schema.GRADES.indexOf(p.grade) >= 0) next.grade = p.grade;
     if (p.subject != null) next.subject = U.safeText(p.subject, 60);
     if (p.topic != null) next.topic = U.safeText(p.topic, 60);
     if (p.chapter != null) next.chapter = U.safeText(p.chapter, 120);
@@ -10188,6 +10264,68 @@ input.runner-answer { min-height: 48px; }
     return next;
   }
 
+  /**
+   * The question payload server mode sends for a reviewed draft.
+   *
+   * The review screen's draft becomes the API payload here, in one testable
+   * place, instead of only inside the teacher UI. The provenance/confidence
+   * block travels with the question; the server re-validates every field of it
+   * and stamps the import moment itself.
+   */
+  function toServerPayload(draft, report) {
+    const manifest = (report && report.manifest) || {};
+    const grade = manifest.source ? manifest.source.grade : '';
+    return {
+      text: draft.text,
+      type: draft.type,
+      subject: draft.subject || '',
+      // The teacher may correct the package's grade during review; without a
+      // correction the manifest's grade is used exactly as before.
+      grade: CM.schema.GRADES.indexOf(draft.grade) >= 0
+        ? draft.grade
+        : (CM.schema.GRADES.indexOf(grade) >= 0 ? grade : ''),
+      chapter: draft.chapter || '',
+      topic: draft.topic || '',
+      difficulty: draft.difficulty || 'آسان',
+      // A score the PDF states is kept exactly; the caller never sends a draft
+      // without a usable score, so there is no silent fallback here.
+      points: CM.scoring.readScore(draft.points).value,
+      // `pdf` keeps the value locked in the exam builder; a teacher value or an
+      // accepted AI suggestion stays adjustable.
+      scoreState: draft.scoreState === 'pdf' ? 'pdf' : (draft.scoreState === 'suggested' ? 'suggested' : 'teacher'),
+      explanation: draft.explanation || '',
+      options: draft.options || [],
+      correct: draft.correct,
+      correctIndexes: draft.correctIndexes || [],
+      pairs: draft.pairs || [],
+      shuffleRight: draft.shuffleRight === true,
+      numericAnswer: draft.numericAnswer,
+      tolerance: draft.tolerance || 0,
+      caseSensitive: draft.caseSensitive === true,
+      acceptedAnswers: draft.acceptedAnswers || [],
+      // Formula sources travel with the question in server mode too, so a
+      // reload shows the same typeset content the package carried.
+      formulas: draft.formulas || [],
+      tags: ['CMQ'],
+      assets: (draft.assets || [])
+        .filter((asset) => asset && asset.dataUrl)
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl })),
+      // Where the question came from and how sure the extractor was. The server
+      // re-validates every field and stamps the import moment itself, so a
+      // package can never talk its way into a stronger provenance claim.
+      cmq: {
+        packageHash: (report && report.packageHash) || null,
+        sourceFile: (manifest.source && manifest.source.fileName) || '',
+        questionId: draft.cmqId || '',
+        originalType: draft.originalType || '',
+        page: draft.page == null ? null : draft.page,
+        extraction: manifest.extraction || null,
+        provenance: draft.provenance || 'unknown',
+        confidence: draft.confidence || null
+      }
+    };
+  }
+
   CM.CMQ = {
     FORMAT,
     SCHEMA_VERSION,
@@ -10205,6 +10343,7 @@ input.runner-answer { min-height: 48px; }
     deriveStatus,
     createDraftQuestion,
     applyDraftPatch,
+    toServerPayload,
     normalizeConfidence,
     summarize,
     extOf,
@@ -10321,6 +10460,193 @@ input.runner-answer { min-height: 48px; }
   CM.CMQ_PROMPT = { version: PROMPT_VERSION, text: PROMPT };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.CMQ_PROMPT;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/core/cmq-review-session.js ==== */
+/*
+ * Server-mode CMQ review session — the reviewable state behind the teacher's
+ * per-question review screen.
+ *
+ * The rules that matter live here, not in the DOM, so they are pinned by tests:
+ *
+ *  - a draft starts unapproved; validation success never approves anything,
+ *  - an edit always withdraws the approval, because the approval was given for
+ *    the previous content (the server enforces the same rule by hash),
+ *  - an invalid draft can not be approved at all,
+ *  - excluding a draft withdraws its approval,
+ *  - reordering never changes approval, only the final import order,
+ *  - the importable set is exactly the approved, not-excluded, still-valid
+ *    drafts, in the teacher's current order.
+ *
+ * Nothing here talks to the network; the caller persists approvals and sends
+ * the final import, and the server re-checks all of it independently.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const Q = CM.CMQ;
+
+  function find(session, key) {
+    const item = (session.items || []).find((row) => row.key === key);
+    if (!item) throw new Error('سؤال موردنظر در این بازبینی پیدا نشد.');
+    return item;
+  }
+
+  /** Builds a session from a validated package report. Nothing is approved. */
+  function create(report, options) {
+    const opts = options || {};
+    // The manifest's grade is the review's starting value; the teacher may
+    // correct it per question and the corrected value is what gets imported.
+    const manifestGrade = report && report.manifest && report.manifest.source ? report.manifest.source.grade : '';
+    const items = (report && report.questions ? report.questions : []).map((draft, index) => {
+      draft.order = index;
+      if (!draft.grade) draft.grade = manifestGrade || '';
+      draft.status = Q.deriveStatus(draft);
+      return {
+        key: 'q-' + (index + 1),
+        draft: draft,
+        approved: false,
+        approvalHash: null,
+        excluded: false,
+        imported: false
+      };
+    });
+    return {
+      reviewId: opts.reviewId || '',
+      sourceFile: opts.sourceFile || '',
+      report: report || {},
+      items: items
+    };
+  }
+
+  function summarize(session) {
+    const counts = {
+      total: 0,
+      high: 0,
+      review: 0,
+      invalid: 0,
+      approved: 0,
+      excluded: 0,
+      imported: 0,
+      importable: 0
+    };
+    (session.items || []).forEach((item) => {
+      counts.total += 1;
+      const status = item.draft.status;
+      if (counts[status] != null) counts[status] += 1;
+      if (item.approved) counts.approved += 1;
+      if (item.excluded) counts.excluded += 1;
+      if (item.imported) counts.imported += 1;
+      if (isImportable(item)) counts.importable += 1;
+    });
+    return counts;
+  }
+
+  function isImportable(item) {
+    return !!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid');
+  }
+
+  /**
+   * Applies a teacher edit. The draft is patched by the same function the
+   * offline workspace uses, so validation is identical, and the approval is
+   * withdrawn because it was given for the content that no longer exists.
+   */
+  function update(session, key, patch) {
+    const item = find(session, key);
+    item.draft = Q.applyDraftPatch(item.draft, patch || {});
+    item.draft.status = Q.deriveStatus(item.draft);
+    item.approved = false;
+    item.approvalHash = null;
+    return item;
+  }
+
+  /**
+   * Records the teacher's approval. Returns `{ approved, reason }`; an invalid
+   * draft, an excluded draft or an imported one can not be approved.
+   */
+  function approve(session, key, contentHash) {
+    const item = find(session, key);
+    if (item.imported) return { approved: false, reason: 'imported' };
+    if (item.excluded) return { approved: false, reason: 'excluded' };
+    if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
+    item.approved = true;
+    item.approvalHash = contentHash || null;
+    return { approved: true, reason: null };
+  }
+
+  function revoke(session, key) {
+    const item = find(session, key);
+    item.approved = false;
+    item.approvalHash = null;
+    return item;
+  }
+
+  /** Excluding a question also withdraws any approval it had. */
+  function exclude(session, key, excluded) {
+    const item = find(session, key);
+    item.excluded = excluded !== false;
+    if (item.excluded) {
+      item.approved = false;
+      item.approvalHash = null;
+    }
+    return item;
+  }
+
+  /** Moves one draft by `delta` places; approval state is untouched. */
+  function move(session, key, delta) {
+    const index = session.items.findIndex((row) => row.key === key);
+    if (index < 0) return { moved: false };
+    const target = index + (Number(delta) || 0);
+    if (target < 0 || target >= session.items.length) return { moved: false };
+    const moved = session.items.splice(index, 1)[0];
+    session.items.splice(target, 0, moved);
+    session.items.forEach((item, order) => {
+      item.draft.order = order;
+    });
+    return { moved: true, order: target };
+  }
+
+  /** The questions this session may import, in the teacher's current order. */
+  function importable(session) {
+    return (session.items || []).filter(isImportable);
+  }
+
+  /** The exact request body for the import route. */
+  function payloads(session) {
+    return importable(session).map((item) => ({
+      draftKey: item.key,
+      question: Q.toServerPayload(item.draft, session.report)
+    }));
+  }
+
+  /** Marks the drafts a completed (chunked) import actually stored. */
+  function markImported(session, keys) {
+    const set = new Set(keys || []);
+    (session.items || []).forEach((item) => {
+      if (set.has(item.key)) {
+        item.imported = true;
+        item.approved = false;
+        item.approvalHash = null;
+      }
+    });
+    return session;
+  }
+
+  CM.CMQReview = {
+    create: create,
+    summarize: summarize,
+    isImportable: isImportable,
+    update: update,
+    approve: approve,
+    revoke: revoke,
+    exclude: exclude,
+    move: move,
+    importable: importable,
+    payloads: payloads,
+    markImported: markImported
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -12414,6 +12740,9 @@ input.runner-answer { min-height: 48px; }
     const base = opts.base || baseUrl();
     const listeners = new Set();
     let csrfToken = '';
+    // One in-flight refresh shared by every request that hits an expired
+    // access token at the same moment (a dashboard loads several at once).
+    let refreshing = null;
 
     function notify(event) {
       listeners.forEach((fn) => {
@@ -12423,6 +12752,39 @@ input.runner-answer { min-height: 48px; }
           /* listener errors never break the request */
         }
       });
+    }
+
+    /**
+     * The calls that prove credentials: a rejected sign-in or a failed renewal
+     * is the answer, never a stale token to replay. Everything else — including
+     * the `/auth/me` session probe on page load — may be renewed and retried.
+     */
+    function isSignInPath(path) {
+      return /(^|\/)(login|register|refresh)$/.test(String(path));
+    }
+
+    /**
+     * Trades the refresh cookie for a new session. The cookie is scoped to
+     * `/api/v1/auth`, so this is the only call that can renew an expired
+     * access token; the new CSRF token is kept for the replay.
+     */
+    async function refreshSession() {
+      if (!fetchImpl) return false;
+      try {
+        const response = await fetchImpl(base + '/auth/refresh', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: '{}'
+        });
+        if (!response.ok) return false;
+        const text = await response.text();
+        const payload = text ? JSON.parse(text) : null;
+        if (payload && payload.csrfToken) csrfToken = payload.csrfToken;
+        return true;
+      } catch (err) {
+        return false;
+      }
     }
 
     async function request(method, path, body, options) {
@@ -12461,6 +12823,18 @@ input.runner-answer { min-height: 48px; }
       }
 
       if (!response.ok) {
+        // An expired access token is recoverable: renew the session once and
+        // replay the request, instead of dropping the teacher to the sign-in
+        // screen (and losing the open form) in the middle of a task. Auth
+        // calls themselves are never replayed — a rejected sign-in is final.
+        if (response.status === 401 && !(options && options.retried) && !isSignInPath(path)) {
+          if (!refreshing) {
+            refreshing = refreshSession().finally(() => {
+              refreshing = null;
+            });
+          }
+          if (await refreshing) return request(method, path, body, Object.assign({}, options, { retried: true }));
+        }
         const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
         const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || 'درخواست انجام نشد.';
         const error = new Error(message);
@@ -16783,7 +17157,7 @@ input.runner-answer { min-height: 48px; }
     (exam.questions || []).forEach((q, index) => {
       const block = h('div', { class: 'question-preview' });
       block.appendChild(h('h4', { text: U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)' }));
-      block.appendChild(D.formulas(q));
+      D.append(block, D.formulas(q));
       if (q.mediaUrl) {
         block.appendChild(h('img', {
           src: q.mediaUrl,
@@ -20255,6 +20629,50 @@ input.runner-answer { min-height: 48px; }
       .filter(Boolean);
   }
 
+  // Matching pairs travel through the «جفت‌ها» textarea one line per pair, and a
+  // stored side may itself contain '=' (a formula like «x = 5»). The separator
+  // the serializer writes is therefore marked with a zero-width space: the
+  // textarea still shows the familiar `left = right`, and because the parser
+  // strips the mark it can never survive into pair content, so the split is
+  // never ambiguous. A line the teacher types by hand keeps the plain '=' and
+  // is parsed exactly as before.
+  const PAIR_MARK = '​';
+  const PAIR_SEP = PAIR_MARK + ' = ' + PAIR_MARK;
+
+  /** Stored pairs → textarea text: one `left = right` line per pair. */
+  function pairsToText(pairs) {
+    return (Array.isArray(pairs) ? pairs : [])
+      .map((pair) => ((pair && pair.left) || '') + PAIR_SEP + ((pair && pair.right) || ''))
+      .join('\n');
+  }
+
+  /**
+   * One textarea line → the two sides. Both formats are accepted: the marked
+   * separator written by pairsToText (sides may contain '=') and the plain
+   * `left = right` a teacher types, which still splits on the first '='.
+   */
+  function parsePairLine(line) {
+    const raw = String(line == null ? '' : line);
+    if (raw.indexOf(PAIR_MARK) < 0) {
+      const parts = raw.split('=');
+      return { left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+    }
+    // The first mark ends the left side; the '=' after it is the separator
+    // itself, so every later '=' belongs to the right side.
+    const cut = raw.indexOf(PAIR_MARK);
+    const tail = raw.slice(cut).replace(/\u200b/g, '');
+    const separator = tail.indexOf('=');
+    return {
+      left: raw.slice(0, cut).replace(/\u200b/g, '').trim(),
+      right: (separator >= 0 ? tail.slice(separator + 1) : tail).trim()
+    };
+  }
+
+  /** Textarea text → pairs, dropping lines that lost a side. */
+  function parsePairsText(value) {
+    return splitLines(value).map(parsePairLine).filter((pair) => pair.left && pair.right);
+  }
+
   function debounce(fn, wait) {
     let timer = null;
     return function () {
@@ -20470,7 +20888,7 @@ input.runner-answer { min-height: 48px; }
         controls.tolerance = D.input({ type: 'number', step: 'any', min: '0', value: String(data.tolerance || 0) });
         dynamic.appendChild(h('div', { class: 'form-grid' }, D.field('پاسخ عددی *', controls.answer), D.field('تلورانس مجاز', controls.tolerance)));
       } else if (type === 'matching') {
-        controls.pairs = D.textarea({ rows: 4, value: existingPairs.map((pair) => pair.left + ' = ' + (pair.right || '')).join('\n'), placeholder: 'هر خط: چپ = راست' });
+        controls.pairs = D.textarea({ rows: 4, value: pairsToText(existingPairs), placeholder: 'هر خط: چپ = راست' });
         dynamic.appendChild(D.field('جفت‌ها *', controls.pairs));
       } else {
         dynamic.appendChild(D.notice('این سؤال پس از ارسال با تصحیح دستی معلم نمره می‌گیرد.', 'info'));
@@ -20498,9 +20916,9 @@ input.runner-answer { min-height: 48px; }
       } else if (type === 'matching') {
         payload.pairs = splitLines(controls.pairs.value)
           .map((line, index) => {
-            const parts = line.split('=');
+            const sides = parsePairLine(line);
             const reuse = existingPairs[index] && existingPairs[index].id;
-            return { id: reuse || 'p' + (index + 1) + '_' + Date.now().toString(36), left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+            return { id: reuse || 'p' + (index + 1) + '_' + Date.now().toString(36), left: sides.left, right: sides.right };
           })
           .filter((pair) => pair.left && pair.right);
       }
@@ -21528,7 +21946,10 @@ input.runner-answer { min-height: 48px; }
     openForm: openForm,
     openPicker: openPicker,
     openDetail: openDetail,
-    openAddToExam: openAddToExam
+    openAddToExam: openAddToExam,
+    // The matching-pair textarea round-trip, exposed for the regression tests.
+    pairsToText: pairsToText,
+    parsePairsText: parsePairsText
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -23098,7 +23519,7 @@ input.runner-answer { min-height: 48px; }
       const text = h('div', { class: 'runner-question', style: { whiteSpace: 'pre-wrap' }, text: q.text });
       questionHost.appendChild(head);
       questionHost.appendChild(text);
-      questionHost.appendChild(D.formulas(q));
+      D.append(questionHost, D.formulas(q));
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 
@@ -23313,6 +23734,578 @@ input.runner-answer { min-height: 48px; }
     renderPortal: renderPortal,
     renderRun: renderRun
   };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/student-title.js ==== */
+/*
+ * The student's participation title.
+ *
+ * The title, the number of delivered exams and the distance to the next title
+ * are all computed by the server from the student's own delivered attempts
+ * (GET /student/titles). This module only draws them: it never counts, never
+ * stores and never accepts a number from anywhere else, so a student cannot
+ * raise their own title from the browser.
+ *
+ * It is a personal encouragement, not a ranking: nothing here compares one
+ * student with another.
+ */
+(function (root) {
+  'use strict';
+  const CM = root.CM;
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+
+  function fa(value) {
+    return value == null ? '—' : U.faNum(value);
+  }
+
+  /** The current title, shown beside the student's name. */
+  function badge(data) {
+    if (!data || !data.title) return null;
+    return h('span', {
+      class: 'student-title-badge',
+      'data-testid': 'student-title-badge',
+      title: 'لقب شما بر پایهٔ ' + fa(data.deliveredExams) + ' آزمون تحویل‌شده'
+    },
+      h('span', { class: 'student-title-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'student-title-label', text: data.title.label })
+    );
+  }
+
+  /**
+   * The counter card: how many exams the student has delivered, the title those
+   * exams earned, and how many more unlock the next one.
+   */
+  function card(data) {
+    if (!data || !data.title) return null;
+    const tier = data.title;
+    const width = tier.max == null ? null : tier.max - tier.min + 1;
+    const inside = width ? Math.max(0, Math.min(width, data.deliveredExams - tier.min)) : width;
+    const progress = width ? Math.round((inside / width) * 100) : 100;
+    const track = h('div', {
+      class: 'student-title-track',
+      role: 'progressbar',
+      'aria-label': 'پیشرفت تا لقب بعدی',
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+      'aria-valuenow': String(progress)
+    }, h('span', { class: 'student-title-fill', style: { width: progress + '%' } }));
+    return h('section', {
+      class: 'card student-title-card',
+      'data-testid': 'student-title-card',
+      'aria-label': 'لقب و آزمون‌های تحویل‌شده'
+    },
+      h('div', { class: 'student-title-main' },
+        h('div', { class: 'student-title-now' },
+          h('span', { class: 'student-title-caption', text: 'لقب شما' }),
+          h('strong', { class: 'student-title-value', 'data-testid': 'student-title-value', text: tier.label })
+        ),
+        h('div', { class: 'student-title-count' },
+          h('strong', { class: 'student-title-number', 'data-testid': 'student-title-count', text: fa(data.deliveredExams) }),
+          h('span', { text: 'آزمون تحویل‌شده' })
+        )
+      ),
+      track,
+      data.next
+        ? h('p', { class: 'student-title-next', 'data-testid': 'student-title-next' },
+            h('span', { text: fa(data.next.remaining) + ' آزمون تا لقب «' + data.next.label + '»' }))
+        : h('p', { class: 'student-title-next', text: 'به بالاترین لقب رسیده‌اید؛ همین مسیر را ادامه بدهید.' })
+    );
+  }
+
+  CM.studentTitle = { badge: badge, card: card };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/student-performance.js ==== */
+/*
+ * «عملکرد من» — the student's own performance overview.
+ *
+ * Every number on this page is computed by the server from released results
+ * only; this module draws what the API returned and never derives a statistic
+ * itself. When the data cannot support a claim (too few exams, a question with
+ * no taxonomy, a manually graded question) the API says so and the page shows
+ * that limitation instead of a guess.
+ */
+(function (root) {
+  'use strict';
+  const CM = root.CM;
+  const D = CM.dom;
+  const U = CM.util;
+  const h = D.h;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function svgEl(tag, attrs, children) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach((key) => node.setAttribute(key, attrs[key]));
+    (children || []).forEach((child) => {
+      if (child) node.appendChild(child);
+    });
+    return node;
+  }
+
+  function fa(value) {
+    return value == null ? '—' : U.faNum(value);
+  }
+
+  function pct(value) {
+    return value == null ? '—' : U.faNum(value) + '٪';
+  }
+
+  function shortDate(value) {
+    const full = U.formatDate(value);
+    const parts = String(full).split('/');
+    return parts.length >= 3 ? parts.slice(1).join('/') : full;
+  }
+
+  // ------------------------------------------------------------- 1. summary
+
+  function summarySection(data) {
+    const s = data.summary;
+    return h('div', { class: 'stat-grid', 'data-testid': 'performance-summary' },
+      D.statCard(
+        'آزمون‌های شرکت‌کرده',
+        fa(s.attempts),
+        s.inProgress ? fa(s.inProgress) + ' آزمون ناتمام' : 'همهٔ تلاش‌های ثبت‌شده',
+        'exam',
+        'violet'
+      ),
+      D.statCard(
+        'تکمیل‌شده و تصحیح‌شده',
+        fa(s.graded),
+        s.pendingManual ? fa(s.pendingManual) + ' در انتظار تصحیح دستی' : 'نهایی‌شده توسط معلم',
+        'check',
+        'green'
+      ),
+      D.statCard(
+        'میانگین درصد نمره',
+        pct(s.averagePercentage),
+        s.analyzable ? 'از ' + fa(s.analyzable) + ' آزمون منتشرشده' : 'نتیجهٔ منتشرشده‌ای نیست',
+        'chart',
+        'violet'
+      ),
+      D.statCard(
+        'میانگین درصد پاسخ صحیح',
+        pct(s.averageSuccessRate),
+        s.questions ? 'از ' + fa(s.questions) + ' سؤال بررسی‌شده' : 'سؤالی بررسی نشده',
+        'reports',
+        'orange'
+      )
+    );
+  }
+
+  // ---------------------------------------------------------- 2. trend chart
+
+  function trendChart(points, onPick) {
+    const width = 640;
+    const height = 240;
+    const pad = { top: 22, right: 46, bottom: 34, left: 14 };
+    const plotWidth = width - pad.left - pad.right;
+    const plotHeight = height - pad.top - pad.bottom;
+    const svg = svgEl('svg', {
+      viewBox: '0 0 ' + width + ' ' + height,
+      class: 'chart-svg',
+      role: 'img',
+      'aria-label': 'نمودار روند درصد نمرهٔ آزمون‌ها',
+      'data-testid': 'performance-trend'
+    });
+
+    [0, 25, 50, 75, 100].forEach((value) => {
+      const y = pad.top + plotHeight * (1 - value / 100);
+      svg.appendChild(
+        svgEl('line', {
+          x1: pad.left,
+          x2: width - pad.right,
+          y1: y,
+          y2: y,
+          stroke: 'var(--line)',
+          'stroke-dasharray': value === 0 ? '' : '3 4'
+        })
+      );
+      const label = svgEl('text', {
+        x: width - pad.right + 8,
+        y: y + 4,
+        'font-size': 10,
+        fill: 'var(--muted)'
+      });
+      label.textContent = U.faNum(value) + '٪';
+      svg.appendChild(label);
+    });
+
+    const count = points.length;
+    const xOf = (index) => (count === 1 ? pad.left + plotWidth / 2 : pad.left + (plotWidth * index) / (count - 1));
+    const yOf = (value) => pad.top + plotHeight * (1 - U.clamp(Number(value) || 0, 0, 100) / 100);
+
+    const coords = points.map((point, index) => ({ point: point, x: xOf(index), y: yOf(point.percentage) }));
+    if (coords.length > 1) {
+      const line = coords.map((entry, index) => (index === 0 ? 'M' : 'L') + entry.x + ' ' + entry.y).join(' ');
+      const area =
+        'M' + coords[0].x + ' ' + (pad.top + plotHeight) + ' ' +
+        coords.map((entry) => 'L' + entry.x + ' ' + entry.y).join(' ') +
+        ' L' + coords[coords.length - 1].x + ' ' + (pad.top + plotHeight) + ' Z';
+      svg.appendChild(svgEl('path', { d: area, fill: 'rgba(124, 77, 246, 0.12)' }));
+      svg.appendChild(
+        svgEl('path', { d: line, fill: 'none', stroke: '#7c4df6', 'stroke-width': 2.5, 'stroke-linecap': 'round' })
+      );
+    }
+
+    const labelEvery = count > 7 ? Math.ceil(count / 7) : 1;
+    coords.forEach((entry, index) => {
+      const dot = svgEl('g', {
+        class: 'perf-point',
+        'data-attempt-id': entry.point.attemptId,
+        tabindex: '0',
+        role: 'button',
+        'aria-label': entry.point.examTitle + ' — ' + pct(entry.point.percentage)
+      });
+      dot.appendChild(
+        svgEl('circle', {
+          cx: entry.x,
+          cy: entry.y,
+          r: 5,
+          fill: '#fff',
+          stroke: index === coords.length - 1 ? '#e64a8d' : '#7c4df6',
+          'stroke-width': 2.5
+        })
+      );
+      const value = svgEl('text', {
+        x: entry.x,
+        y: entry.y - 11,
+        'font-size': 10,
+        fill: 'var(--ink)',
+        'text-anchor': 'middle'
+      });
+      value.textContent = U.faNum(entry.point.percentage) + '٪';
+      dot.appendChild(value);
+      const title = svgEl('title');
+      title.textContent = entry.point.examTitle + ' — ' + U.formatDateTime(entry.point.date) + ' — ' + pct(entry.point.percentage);
+      dot.appendChild(title);
+      dot.addEventListener('click', () => onPick(entry.point));
+      dot.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onPick(entry.point);
+        }
+      });
+      svg.appendChild(dot);
+
+      if (index % labelEvery === 0 || index === count - 1) {
+        const dateLabel = svgEl('text', {
+          x: entry.x,
+          y: height - 12,
+          'font-size': 9,
+          fill: 'var(--muted)',
+          'text-anchor': 'middle'
+        });
+        dateLabel.textContent = shortDate(entry.point.date);
+        svg.appendChild(dateLabel);
+      }
+    });
+
+    return svg;
+  }
+
+  function openPoint(point, onOpenResult) {
+    const modal = D.modal({ title: point.examTitle || 'آزمون', subtitle: 'نتیجهٔ منتشرشده' });
+    D.append(modal.body, [
+      h('div', { class: 'stat-grid' },
+        D.statCard('نمره', fa(point.score) + ' از ' + fa(point.total), '', 'chart', 'violet'),
+        D.statCard('درصد', pct(point.percentage), '', 'reports', 'green'),
+        D.statCard('تاریخ شرکت', U.formatDateTime(point.date), point.workspaceName || '', 'calendar', 'orange')
+      ),
+      h('div', { class: 'chip-row' },
+        D.badge('صحیح: ' + fa(point.correct), 'green'),
+        D.badge('نادرست: ' + fa(point.wrong), 'red'),
+        D.badge('بی‌پاسخ: ' + fa(point.blank), 'gray'),
+        point.manual ? D.badge('تشریحی: ' + fa(point.manual), 'orange') : null
+      )
+    ]);
+    if (onOpenResult) {
+      modal.body.appendChild(
+        D.button('مشاهدهٔ پاسخ‌برگ', {
+          variant: 'secondary',
+          small: true,
+          onclick: () => {
+            modal.close();
+            onOpenResult(point.attemptId);
+          }
+        })
+      );
+    }
+  }
+
+  function trendSection(data, onPick) {
+    const trend = data.trend;
+    const card = h('div', { class: 'card analytics-chart perf-chart' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'روند نمره‌ها' }),
+        h('span', { class: 'tiny muted', text: fa(data.timeline.length) + ' آزمون منتشرشده' })
+      )
+    );
+    if (!data.timeline.length) {
+      card.appendChild(D.emptyState('نمودار روند هنوز آماده نیست', 'پس از انتشار نتیجهٔ آزمون‌ها، روند نمره‌های شما اینجا رسم می‌شود.'));
+      return card;
+    }
+    const wrap = h('div', { class: 'perf-chart-wrap' });
+    wrap.appendChild(trendChart(data.timeline, onPick));
+    card.appendChild(wrap);
+    card.appendChild(
+      h('p', { class: 'muted small', text: 'هر نقطه یک آزمون است؛ با انتخاب آن، عنوان، تاریخ و شمار پاسخ‌ها را می‌بینید.' })
+    );
+    card.appendChild(
+      D.notice(
+        trend.message,
+        trend.available ? (trend.direction === 'up' ? 'ok' : trend.direction === 'down' ? 'warn' : 'info') : 'info'
+      )
+    );
+    if (trend.available) {
+      card.appendChild(
+        h('div', { class: 'chip-row' },
+          D.badge('اولین آزمون: ' + pct(trend.first), 'gray'),
+          D.badge('آخرین آزمون: ' + pct(trend.last), 'violet'),
+          D.badge('میانگین: ' + pct(trend.average), 'gray')
+        )
+      );
+    }
+    return card;
+  }
+
+  // ------------------------------------------------- 3. strengths & weakness
+
+  function barRow(row) {
+    const width = row.accuracy == null ? 0 : U.clamp(row.accuracy, 0, 100);
+    return h('div', { class: 'perf-bar-row' },
+      h('div', { class: 'perf-bar-label' },
+        h('b', { text: row.name }),
+        h('span', { class: 'tiny muted', text: (row.subject && row.subject !== row.name ? row.subject + ' · ' : '') + fa(row.samples) + ' سؤال' })
+      ),
+      h('div', { class: 'perf-bar-value' }, h('span', { class: 'tiny', text: pct(row.accuracy) })),
+      h('div', { class: 'perf-bar-track' }, h('div', { class: 'perf-bar-fill', style: { width: width + '%' } }))
+    );
+  }
+
+  function bucketCard(title, rows, emptyText, tone) {
+    const card = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: title })));
+    if (!rows.length) {
+      card.appendChild(h('p', { class: 'muted small', text: emptyText }));
+      return card;
+    }
+    const list = h('div', { class: 'perf-bars' });
+    rows.forEach((row) => list.appendChild(barRow(row)));
+    card.appendChild(list);
+    if (tone) card.appendChild(h('p', { class: 'tiny muted', text: tone }));
+    return card;
+  }
+
+  function analysisSection(data) {
+    const buckets = data.taxonomy;
+    const sampleNote = 'تحلیل‌ها بر پایهٔ ' + fa(buckets.questions) + ' سؤال از نتایج منتشرشده است.';
+    const host = h('div', { 'data-testid': 'performance-taxonomy' },
+      D.pageHead('نقاط قوت و ضعف', sampleNote),
+      h('div', { class: 'grid-2' },
+        bucketCard(
+          'درس‌ها و مباحث قوی',
+          data.strengths.subjects.concat(data.strengths.topics).slice(0, 6),
+          'هنوز مبحثی با نمونهٔ کافی و دقت ۷۵٪ یا بیشتر پیدا نشده است.'
+        ),
+        bucketCard(
+          'نیاز به تمرین بیشتر',
+          data.weaknesses.topics.concat(data.weaknesses.subjects).slice(0, 6),
+          'با دادهٔ فعلی مبحثی با نمونهٔ کافی زیر ۶۰٪ نیست.'
+        )
+      )
+    );
+
+    if (buckets.topics.length) {
+      const rows = buckets.topics.slice(0, 12);
+      const table = h('table', { class: 'data-table' },
+        h('thead', null,
+          h('tr', null,
+            h('th', { text: 'مبحث' }),
+            h('th', { text: 'فصل' }),
+            h('th', { text: 'درس' }),
+            h('th', { text: 'سؤال' }),
+            h('th', { text: 'صحیح' }),
+            h('th', { text: 'نادرست' }),
+            h('th', { text: 'بی‌پاسخ' }),
+            h('th', { text: 'دقت' })
+          )
+        ),
+        h('tbody', null,
+          rows.map((row) =>
+            h('tr', null,
+              h('td', { text: row.name }),
+              h('td', { text: row.chapter || '—' }),
+              h('td', { text: row.subject || '—' }),
+              h('td', { text: fa(row.samples) }),
+              h('td', { text: fa(row.correct) }),
+              h('td', { text: fa(row.wrong) }),
+              h('td', { text: fa(row.blank) }),
+              h('td', null, D.badge(pct(row.accuracy), row.accuracy >= 75 ? 'green' : row.accuracy < 60 ? 'red' : 'orange'))
+            )
+          )
+        )
+      );
+      host.appendChild(
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h3', { text: 'جزئیات مبحثی' }),
+            h('span', { class: 'tiny muted', text: 'کمترین دقت در ابتدا' })
+          ),
+          h('div', { class: 'table-wrap' }, table)
+        )
+      );
+    }
+
+    if (buckets.limitations.length) {
+      buckets.limitations.forEach((text) => host.appendChild(D.notice(text, 'warn')));
+    }
+    return host;
+  }
+
+  // ------------------------------------------------------ 4. recommendations
+
+  function recommendationSection(data) {
+    const card = h('div', { class: 'card', 'data-testid': 'performance-recommendations' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'پیشنهاد برای پیشرفت' }))
+    );
+    const items = data.recommendations.items || [];
+    if (!items.length) {
+      card.appendChild(h('p', { class: 'muted small', text: data.recommendations.note }));
+      return card;
+    }
+    const list = h('div', { class: 'perf-advice' });
+    items.forEach((item) => {
+      list.appendChild(
+        h('div', { class: 'perf-advice-item' },
+          h('div', { class: 'list-icon' }, D.icon(item.kind === 'subject' || item.kind === 'strength' ? 'star' : 'reports', 17)),
+          h('div', { class: 'grow' },
+            h('b', { text: item.title }),
+            h('p', { class: 'small muted', text: item.detail })
+          ),
+          D.badge(fa(item.samples) + ' سؤال', 'gray')
+        )
+      );
+    });
+    card.appendChild(list);
+    card.appendChild(
+      h('p', { class: 'tiny muted', text: 'این پیشنهادها فقط از درصد پاسخ صحیح همان مبحث ساخته می‌شوند و بر پایهٔ دادهٔ کافی‌اند.' })
+    );
+    return card;
+  }
+
+  // --------------------------------------------------------- 5. exam details
+
+  function examRow(exam, onOpenResult) {
+    const taxonomyChips = []
+      .concat((exam.taxonomy.subjects || []).map((name) => D.badge(name, 'violet')))
+      .concat((exam.taxonomy.chapters || []).map((name) => D.badge('فصل: ' + name, 'gray')))
+      .concat((exam.taxonomy.topics || []).slice(0, 3).map((name) => D.badge(name, 'gray')));
+    return h('div', { class: 'card perf-exam', 'data-attempt-id': exam.attemptId },
+      h('div', null,
+        h('div', { class: 'inline' },
+          h('b', { text: exam.examTitle }),
+          exam.examType === 'practice' ? D.badge('تمرینی', 'gray') : null,
+          exam.workspaceName ? D.badge(exam.workspaceName, 'gray') : null
+        ),
+        h('div', { class: 'tiny muted', text: U.formatDateTime(exam.date) }),
+        h('div', { class: 'chip-row', style: { marginTop: '6px' } },
+          D.badge('صحیح: ' + fa(exam.correct), 'green'),
+          D.badge('نادرست: ' + fa(exam.wrong), 'red'),
+          D.badge('بی‌پاسخ: ' + fa(exam.blank), 'gray'),
+          exam.manual ? D.badge('تشریحی: ' + fa(exam.manual), 'orange') : null
+        ),
+        taxonomyChips.length ? h('div', { class: 'chip-row', style: { marginTop: '6px' } }, taxonomyChips) : null
+      ),
+      h('div', { class: 'perf-exam-score' },
+        h('strong', { text: fa(exam.score) + ' / ' + fa(exam.total) }),
+        h('span', { class: 'tiny muted', text: pct(exam.percentage) }),
+        onOpenResult
+          ? D.button('جزئیات', { variant: 'ghost', small: true, onclick: () => onOpenResult(exam.attemptId) })
+          : null
+      )
+    );
+  }
+
+  function examsSection(data, onOpenResult) {
+    const card = h('div', { class: 'card', 'data-testid': 'performance-exams' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'آزمون‌های تحلیل‌شده' }),
+        h('span', { class: 'tiny muted', text: fa(data.exams.length) + ' آزمون' })
+      )
+    );
+    if (!data.exams.length) {
+      card.appendChild(
+        D.emptyState('هنوز نتیجهٔ منتشرشده‌ای ندارید', 'پس از تصحیح و انتشار نتیجه توسط معلم، جزئیات هر آزمون اینجا نمایش داده می‌شود.')
+      );
+      return card;
+    }
+    const list = h('div', { class: 'perf-exam-list' });
+    data.exams.forEach((exam) => list.appendChild(examRow(exam, onOpenResult)));
+    card.appendChild(list);
+    return card;
+  }
+
+  // ---------------------------------------------------------------- render
+
+  async function render(options) {
+    const opts = options || {};
+    const host = opts.host;
+    const client = opts.client;
+    const workspaceId = opts.workspaceId;
+    if (!host || !client) return;
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'loading', text: 'در حال محاسبهٔ عملکرد…' }));
+
+    let data;
+    try {
+      const query = workspaceId ? '?workspaceId=' + encodeURIComponent(workspaceId) : '';
+      data = await client.get('/student/performance' + query);
+    } catch (error) {
+      host.textContent = '';
+      host.appendChild(D.notice((error && error.message) || 'دریافت عملکرد ممکن نشد.', 'error'));
+      return;
+    }
+
+    host.textContent = '';
+    const onOpenResult = opts.onOpenResult || null;
+    const pick = (point) => openPoint(point, onOpenResult);
+    host.appendChild(
+      D.pageHead(
+        'عملکرد من',
+        'تحلیل آزمون‌های آنلاین شما بر پایهٔ نتایجی که معلم منتشر کرده است — بدون آزمون ناتمام و نتیجهٔ منتشرنشده'
+      )
+    );
+    host.appendChild(summarySection(data));
+
+    if (!data.summary.analyzable) {
+      host.appendChild(
+        D.emptyState(
+          'هنوز آزمون قابل تحلیلی ندارید',
+          data.summary.attempts
+            ? 'آزمون‌های شما ثبت شده‌اند؛ به‌محض انتشار نتیجه توسط معلم، نمودار و تحلیل‌ها اینجا ساخته می‌شود.'
+            : 'وقتی در اولین آزمون شرکت کنید و معلم نتیجه را منتشر کند، عملکرد شما اینجا تحلیل می‌شود.'
+        )
+      );
+    } else {
+      host.appendChild(trendSection(data, pick));
+      host.appendChild(analysisSection(data));
+      host.appendChild(recommendationSection(data));
+    }
+    host.appendChild(examsSection(data, onOpenResult));
+
+    if (data.notes && data.notes.length) {
+      const notes = h('div', { class: 'perf-notes' });
+      data.notes.forEach((text) => notes.appendChild(D.notice(text, 'info')));
+      host.appendChild(notes);
+    }
+  }
+
+  CM.studentPerformance = { render: render };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -26165,6 +27158,9 @@ input.runner-answer { min-height: 48px; }
       h('div', { class: 'card-head' }, h('h3', { text: 'تاریخچهٔ رویدادهای امنیتی' }), countBadge),
       listHost
     ));
+    // The student's own controls; the teacher workspace has its own «امنیت حساب»
+    // card on its settings screen (src/ui/server-teacher.js).
+    if (scope === 'student') host.appendChild(studentControls(client));
 
     function showError(message) {
       countBadge.textContent = '—';
@@ -26223,12 +27219,492 @@ input.runner-answer { min-height: 48px; }
     return draw();
   }
 
+  /**
+   * A student's own account controls. Both endpoints read the identity from the
+   * session, so nothing here decides who may change which password or session.
+   */
+  function studentControls(client) {
+    const current = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'گذرواژه فعلی' });
+    const next = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'گذرواژه جدید' });
+    const errorHost = h('div');
+    const save = D.button('تغییر گذرواژه', {
+      icon: 'shield',
+      onclick: async () => {
+        errorHost.textContent = '';
+        if (!current.value || !next.value) {
+          errorHost.appendChild(D.notice('گذرواژه فعلی و گذرواژه جدید را وارد کنید.', 'error'));
+          return;
+        }
+        if (next.value.length < 8) {
+          errorHost.appendChild(D.notice('گذرواژه جدید باید حداقل ۸ نویسه باشد.', 'error'));
+          return;
+        }
+        D.setBusy(save, true);
+        try {
+          await client.post('/auth/student/password', { currentPassword: current.value, newPassword: next.value });
+          current.value = '';
+          next.value = '';
+          D.toast('گذرواژه تغییر کرد و نشست‌های دیگر بسته شدند.', 'success');
+        } catch (error) {
+          errorHost.appendChild(D.notice((error && error.message) || 'تغییر گذرواژه ممکن نشد.', 'error'));
+        } finally {
+          D.setBusy(save, false);
+        }
+      }
+    });
+    const endAll = D.button('خروج از همهٔ دستگاه‌ها', {
+      variant: 'ghost',
+      icon: 'logout',
+      onclick: async () => {
+        if (!root.confirm('همهٔ نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند. ادامه می‌دهید؟')) return;
+        D.setBusy(endAll, true);
+        try {
+          await client.post('/auth/logout-all');
+          D.toast('همهٔ نشست‌ها بسته شد.', 'success');
+          if (CM.serverCtx && CM.serverCtx.renderAuth) CM.serverCtx.renderAuth('student-login');
+        } catch (error) {
+          D.setBusy(endAll, false);
+          D.toast((error && error.message) || 'خروج از همهٔ دستگاه‌ها ممکن نشد.', 'error');
+        }
+      }
+    });
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'کنترل حساب' })),
+      h('p', { class: 'muted', text: 'گذرواژهٔ خود را تغییر دهید یا همهٔ نشست‌ها را ببندید. با تغییر گذرواژه، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند.' }),
+      D.field('گذرواژه فعلی', current),
+      D.field('گذرواژه جدید', next, 'حداقل ۸ نویسه.'),
+      errorHost,
+      h('div', { class: 'btn-row' }, save, endAll)
+    );
+  }
+
   CM.accountSecurity = {
     render: render,
     describeAgent: describeAgent,
     eventLabel: eventLabel,
     reasonLabel: reasonLabel
   };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/cmq-review-card.js ==== */
+/*
+ * The CMQ question review card, shared by the review screens.
+ *
+ * One card is the whole per-question review: the complete question with every
+ * supported field editable, the answer key per type, formulas typeset by the
+ * bundled offline renderer, the source document/page, provenance and confidence,
+ * the attached images and every warning the package carried.
+ *
+ * The card only *collects* a patch and reports the teacher's actions through
+ * callbacks; the caller applies it (`CM.CMQ.applyDraftPatch`) and persists the
+ * approval. Editing can never approve anything by itself, and nothing is
+ * approved by opening or rendering the card.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const U = CM.util;
+  const S = CM.schema;
+  const Q = CM.CMQ;
+  const h = D.h;
+
+  const STATUS = {
+    high: { label: 'استخراج مطمئن', tone: 'green', icon: 'check' },
+    review: { label: 'نیازمند بازبینی', tone: 'orange', icon: 'eye' },
+    invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
+  };
+
+  function pct(value) {
+    return value == null ? '—' : U.faNum(Math.round(value * 100)) + '٪';
+  }
+
+  function statusChip(status) {
+    const meta = STATUS[status] || STATUS.review;
+    return h('span', { class: 'cmq-status cmq-status-' + status }, D.icon(meta.icon, 14), h('b', { text: meta.label }));
+  }
+
+  function optionLines(value) {
+    return String(value || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function pairLines(value) {
+    return optionLines(value).map((line) => {
+      const parts = line.split(/\s*[|←→]\s*/);
+      return { id: '', left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+    });
+  }
+
+  function issueList(items, tone) {
+    const list = h('ul', { class: 'cmq-issue-list' + (tone ? ' is-' + tone : '') });
+    (items || []).forEach((item) => {
+      const text = typeof item === 'string' ? item : (item && item.message) || '';
+      if (!text) return;
+      list.appendChild(h('li', { text: text }));
+    });
+    return list;
+  }
+
+  function confidencePanel(draft) {
+    const c = draft.confidence || {};
+    const rows = [
+      ['متن سؤال', c.text],
+      ['گزینه‌ها', c.options],
+      ['پاسخ صحیح', c.answer],
+      ['بارم', c.score],
+      ['تفسیر تصویر', c.image]
+    ].filter((row) => row[1] != null);
+    const wrap = h('div', { class: 'cmq-confidence' },
+      h('div', { class: 'cmq-confidence-head' },
+        h('span', { text: 'اطمینان استخراج' }),
+        h('b', { text: pct(c.overall) })
+      )
+    );
+    if (rows.length) {
+      const list = h('div', { class: 'cmq-confidence-rows' });
+      rows.forEach((row) => {
+        list.appendChild(h('div', { class: 'cmq-confidence-row' },
+          h('span', { text: row[0] }),
+          h('span', { class: 'cmq-bar' }, h('i', { style: { width: Math.round(row[1] * 100) + '%' } })),
+          h('em', { text: pct(row[1]) })
+        ));
+      });
+      wrap.appendChild(list);
+    }
+    return wrap;
+  }
+
+  function sourcePanel(draft) {
+    const panel = h('aside', { class: 'cmq-source' });
+    panel.appendChild(h('div', { class: 'cmq-source-head' },
+      h('b', { text: 'منبع و اطمینان' }),
+      draft.page ? D.badge('صفحه ' + U.faNum(draft.page) + ' PDF', 'gray') : D.badge('صفحه نامشخص', 'gray')
+    ));
+    panel.appendChild(h('div', { class: 'cmq-source-line' },
+      h('span', { class: 'muted', text: 'منشأ پاسخ: ' }),
+      D.badge(Q.PROVENANCE_LABELS[draft.provenance] || Q.PROVENANCE_LABELS.unknown,
+        draft.provenance === 'explicit' ? 'green' : draft.provenance === 'teacher_confirmed' ? 'violet' : draft.provenance === 'inferred' ? 'orange' : 'gray')
+    ));
+    if (draft.originalType && draft.originalType !== 'manual') {
+      panel.appendChild(h('div', { class: 'cmq-source-line' },
+        h('span', { class: 'muted', text: 'نوع در بسته: ' }),
+        h('span', { text: Q.CMQ_TYPES[draft.originalType] || draft.originalType })
+      ));
+    }
+    panel.appendChild(confidencePanel(draft));
+
+    const gallery = D.assetGallery(draft.assets, { alt: 'تصویر سؤال' });
+    if (gallery) {
+      panel.appendChild(h('div', { class: 'cmq-source-block' }, h('b', { text: 'تصویرهای سؤال' }), gallery));
+    } else if ((draft.assets || []).length) {
+      // An image the browser could not decode is still listed, never hidden.
+      panel.appendChild(h('div', { class: 'cmq-source-block' },
+        h('b', { text: 'تصویرهای پیوست‌شده' }),
+        h('p', { class: 'tiny muted', text: (draft.assets || []).map((asset) => asset.path).join('، ') })
+      ));
+    }
+    if ((draft.formulas || []).length) {
+      const box = h('div', { class: 'cmq-source-block' }, h('b', { text: 'فرمول‌ها (LaTeX)' }));
+      CM.math.appendFormulas(box, draft.formulas);
+      panel.appendChild(box);
+    }
+    const warnings = (draft.warnings || []).concat((draft.extractorWarnings || []).map((message) => ({ message: message, severity: 'warn' })));
+    if (warnings.length) {
+      panel.appendChild(h('div', { class: 'cmq-source-block' },
+        h('b', { text: 'هشدارها و ابهام‌ها (' + U.faNum(warnings.length) + ')' }),
+        issueList(warnings)
+      ));
+    }
+    return panel;
+  }
+
+  /**
+   * Renders one review card.
+   *
+   * options: draft, index, total, locked, excluded, approved,
+   *          gradeOptions (array), onSave(patch), onApprove(boolean),
+   *          onMove(delta), onExclude(boolean), onDirty()
+   */
+  function render(options) {
+    const opts = options || {};
+    const q = opts.draft;
+    const locked = opts.locked === true;
+    const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (opts.excluded ? ' is-excluded' : '') });
+
+    const header = h('div', { class: 'cmq-q-head' },
+      h('div', { class: 'cmq-q-title' },
+        h('span', { class: 'cmq-q-index', text: U.faNum((opts.index || 0) + 1) }),
+        h('div', null,
+          h('b', { text: q.number ? 'سؤال شماره ' + q.number : 'سؤال ' + U.faNum((opts.index || 0) + 1) }),
+          h('div', { class: 'tiny muted', text: 'شناسه بسته: ' + q.cmqId + ' · ' + (S.QUESTION_TYPES[q.type] ? S.QUESTION_TYPES[q.type].label : 'نوع نامشخص') })
+        )
+      ),
+      h('div', { class: 'cmq-q-badges' },
+        statusChip(q.status),
+        opts.approved ? D.badge('تأییدشده', 'green') : null,
+        opts.excluded ? D.badge('کنارگذاشته‌شده', 'gray') : null
+      ),
+      h('div', { class: 'cmq-q-tools' },
+        D.iconButton('up', 'انتقال به بالا', () => opts.onMove && opts.onMove(-1), 'cmq-move'),
+        D.iconButton('down', 'انتقال به پایین', () => opts.onMove && opts.onMove(1), 'cmq-move'),
+        D.iconButton(opts.excluded ? 'eye' : 'eyeOff', opts.excluded ? 'بازگرداندن به بازبینی' : 'کنارگذاشتن از ورود',
+          () => opts.onExclude && opts.onExclude(!opts.excluded), opts.excluded ? 'cmq-move' : 'danger')
+      )
+    );
+    if (locked) header.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+    card.appendChild(header);
+
+    const dirty = () => { if (opts.onDirty) opts.onDirty(); };
+
+    const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
+    const typeSelect = D.select(
+      Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
+      q.type === 'unsupported' ? 'mcq' : q.type
+    );
+    const points = D.input({
+      type: 'number',
+      min: '0.25',
+      max: '100',
+      step: 'any',
+      dir: 'ltr',
+      value: q.points == null ? '' : String(q.points),
+      placeholder: 'بارم'
+    });
+    const scoreHint = q.scoreState === 'pdf'
+      ? 'بارم اعلام‌شده در PDF (بدون تغییر)'
+      : q.scoreState === 'invalid'
+        ? 'بارم بسته معتبر نبود؛ مقدار درست را وارد کنید.'
+        : q.scoreState === 'missing'
+          ? 'بارم در بسته مشخص نشده است؛ آن را تعیین کنید.'
+          : q.scoreState === 'suggested'
+            ? 'پیشنهاد هوش مصنوعی؛ با ذخیره تأیید می‌شود.'
+            : '';
+    const grade = Array.isArray(opts.gradeOptions) && opts.gradeOptions.length
+      ? D.select(
+          [{ value: '', label: '— انتخاب نشده —' }].concat(opts.gradeOptions.map((name) => ({ value: name, label: name }))),
+          q.grade || ''
+        )
+      : null;
+    const subject = D.input({ value: q.subject || '', placeholder: 'درس' });
+    const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
+    const chapter = D.input({ value: q.chapter || '', placeholder: 'فصل' });
+    const difficulty = D.select(
+      [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((value) => ({ value: value, label: value }))),
+      q.difficulty || ''
+    );
+    const explanation = D.textarea({ rows: 2, value: q.explanation || '', placeholder: 'توضیح یا معیار تصحیح (اختیاری)' });
+
+    const optionsArea = D.textarea({ rows: Math.max(2, (q.options || []).length), value: (q.options || []).join('\n'), placeholder: 'هر گزینه در یک خط' });
+    const correct = D.select([], '');
+    const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
+    const caseSensitive = h('input', { type: 'checkbox', checked: q.caseSensitive === true });
+    const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
+      q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+    let correctIndexes = Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [];
+    const multiCorrectHost = h('div', { class: 'cmq-field-block' });
+    const pairs = D.textarea({
+      rows: Math.max(2, (q.pairs || []).length),
+      value: (q.pairs || []).map((pair) => pair.left + ' | ' + pair.right).join('\n'),
+      placeholder: 'هر جفت در یک خط: مورد ستون اول | پاسخ ستون دوم'
+    });
+    const shuffle = h('input', { type: 'checkbox', checked: q.shuffleRight === true });
+    const numericAnswer = D.input({ type: 'number', step: 'any', dir: 'ltr', value: q.numericAnswer == null ? '' : String(q.numericAnswer) });
+    const tolerance = D.input({ type: 'number', min: '0', step: 'any', dir: 'ltr', value: String(q.tolerance || 0) });
+
+    function syncCorrectOptions() {
+      const lines = optionLines(optionsArea.value);
+      const previous = correct.value;
+      correct.textContent = '';
+      lines.forEach((line, i) => {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = U.faNum(i + 1) + '. ' + line;
+        correct.appendChild(option);
+      });
+      if (previous !== '' && Number(previous) < lines.length) correct.value = previous;
+      else if (q.correct != null && Number(q.correct) < lines.length) correct.value = String(q.correct);
+      else correct.value = '';
+    }
+
+    function syncMultiCorrect() {
+      const lines = optionLines(optionsArea.value);
+      correctIndexes = correctIndexes.filter((index) => index < lines.length);
+      multiCorrectHost.textContent = '';
+      const box = h('div', { class: 'chip-row' });
+      lines.forEach((line, i) => {
+        const check = h('input', { type: 'checkbox', checked: correctIndexes.indexOf(i) >= 0 });
+        check.addEventListener('change', () => {
+          if (check.checked) {
+            if (correctIndexes.indexOf(i) < 0) correctIndexes.push(i);
+          } else {
+            correctIndexes = correctIndexes.filter((index) => index !== i);
+          }
+          correctIndexes.sort((a, b) => a - b);
+          dirty();
+        });
+        box.appendChild(h('label', { class: 'inline tiny', style: { gap: '5px', minHeight: '44px' } },
+          check, h('span', { text: U.faNum(i + 1) + '. ' + line })
+        ));
+      });
+      multiCorrectHost.appendChild(D.field('پاسخ‌های صحیح *', box, 'برای نمره کامل، دانش‌آموز باید دقیقاً همین مجموعه را انتخاب کند.'));
+    }
+    optionsArea.addEventListener('input', () => {
+      syncCorrectOptions();
+      syncMultiCorrect();
+    });
+    syncCorrectOptions();
+    syncMultiCorrect();
+
+    const optionsBlock = h('div', { class: 'cmq-field-block' },
+      D.field('گزینه‌ها', optionsArea, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
+      D.field('گزینه صحیح', correct)
+    );
+    const acceptedBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ‌های پذیرفته‌شده', accepted),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, caseSensitive,
+        h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
+      )
+    );
+    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const matchingBlock = h('div', { class: 'cmq-field-block' },
+      D.field('جفت‌های تطبیق', pairs, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
+      h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
+        h('span', { text: 'ترتیب ستون دوم برای دانش‌آموز تصادفی شود.' })
+      )
+    );
+    const numericBlock = h('div', { class: 'cmq-field-block' },
+      h('div', { class: 'cmq-field-row' }, D.field('پاسخ عددی صحیح', numericAnswer), D.field('خطای مجاز', tolerance))
+    );
+
+    function syncTypeBlocks() {
+      const type = typeSelect.value;
+      optionsBlock.hidden = type !== 'mcq';
+      multiCorrectHost.hidden = type !== 'multi';
+      acceptedBlock.hidden = type !== 'short' && type !== 'fill';
+      tfBlock.hidden = type !== 'tf';
+      matchingBlock.hidden = type !== 'matching';
+      numericBlock.hidden = type !== 'numeric';
+    }
+    typeSelect.addEventListener('change', syncTypeBlocks);
+    syncTypeBlocks();
+
+    // Formula sources stay editable and are typeset here by the bundled offline
+    // renderer; an unsupported formula keeps its source instead of vanishing.
+    const formulas = D.textarea({
+      rows: Math.min(4, Math.max(2, (q.formulas || []).length)),
+      value: (q.formulas || []).join('\n'),
+      placeholder: 'هر فرمول LaTeX در یک خط (اختیاری)'
+    });
+    formulas.setAttribute('dir', 'ltr');
+    const formulaPreview = h('div', { class: 'cmq-formula-preview' });
+    const paintFormulas = () => {
+      formulaPreview.textContent = '';
+      CM.math.appendFormulas(formulaPreview, formulas.value.split(/\r?\n/).filter((line) => line.trim()));
+    };
+    formulas.addEventListener('input', paintFormulas);
+    paintFormulas();
+
+    const fields = h('div', { class: 'cmq-fields' },
+      D.field('متن سؤال', text),
+      h('div', { class: 'cmq-field-row' },
+        D.field('نوع سؤال', typeSelect),
+        D.field('بارم', points, scoreHint),
+        D.field('سطح دشواری', difficulty)
+      ),
+      optionsBlock,
+      multiCorrectHost,
+      acceptedBlock,
+      tfBlock,
+      matchingBlock,
+      numericBlock,
+      grade ? h('div', { class: 'cmq-field-row' }, D.field('پایه', grade), D.field('درس', subject)) : D.field('درس', subject),
+      h('div', { class: 'cmq-field-row' }, D.field('فصل', chapter), D.field('موضوع', topic)),
+      D.field('توضیح / معیار تصحیح', explanation),
+      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
+      formulaPreview
+    );
+    if (q.type === 'unsupported') {
+      fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
+    }
+
+    // Every field change marks the card dirty, so leaving the screen can warn
+    // before an unsaved edit is lost.
+    fields.addEventListener('input', dirty);
+    fields.addEventListener('change', dirty);
+
+    const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
+    card.appendChild(body);
+
+    function buildPatch() {
+      const type = typeSelect.value;
+      const patch = {
+        text: text.value,
+        type: type,
+        points: points.value === '' ? null : Number(points.value),
+        subject: subject.value,
+        topic: topic.value,
+        chapter: chapter.value,
+        difficulty: difficulty.value,
+        explanation: explanation.value,
+        formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
+      };
+      if (grade) patch.grade = grade.value;
+      if (type === 'mcq') {
+        patch.options = optionLines(optionsArea.value);
+        patch.correct = correct.value === '' ? null : Number(correct.value);
+      } else if (type === 'multi') {
+        patch.options = optionLines(optionsArea.value);
+        patch.correctIndexes = correctIndexes.slice();
+      } else if (type === 'tf') {
+        patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+      } else if (type === 'matching') {
+        patch.pairs = pairLines(pairs.value);
+        patch.shuffleRight = shuffle.checked;
+      } else if (type === 'numeric') {
+        patch.numericAnswer = numericAnswer.value === '' ? null : Number(numericAnswer.value);
+        patch.tolerance = Number(tolerance.value) || 0;
+      } else if (type === 'short' || type === 'fill') {
+        patch.acceptedAnswers = optionLines(accepted.value);
+        patch.caseSensitive = caseSensitive.checked;
+      } else if (type === 'essay') {
+        patch.options = [];
+        patch.correct = null;
+        patch.correctIndexes = [];
+        patch.pairs = [];
+        patch.numericAnswer = null;
+        patch.acceptedAnswers = [];
+      }
+      return patch;
+    }
+
+    const saveBtn = D.button('ذخیره تغییرات', {
+      small: true,
+      icon: 'check',
+      disabled: locked,
+      onclick: () => opts.onSave && opts.onSave(buildPatch())
+    });
+
+    const approveBtn = opts.approved
+      ? D.button('لغو تأیید', { variant: 'secondary', small: true, disabled: locked, onclick: () => opts.onApprove && opts.onApprove(false) })
+      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid' || opts.excluded, onclick: () => opts.onApprove && opts.onApprove(true) });
+
+    const hint = opts.excluded
+      ? 'این سؤال کنار گذاشته شده و منتقل نمی‌شود.'
+      : q.status === 'invalid'
+        ? 'تا رفع خطاها تأیید ممکن نیست.'
+        : opts.approved
+          ? 'این سؤال برای انتقال به بانک آماده است.'
+          : 'پس از بازبینی، این سؤال را تأیید کنید.';
+    card.appendChild(h('div', { class: 'cmq-q-foot' }, saveBtn, approveBtn, h('span', { class: 'tiny muted', text: hint })));
+    return card;
+  }
+
+  CM.cmqReviewCard = { render: render, statusChip: statusChip };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -26688,7 +28164,9 @@ input.runner-answer { min-height: 48px; }
           U.faNum(exam.questionCount) + ' سؤال',
           U.formatDate(exam.updatedAt)
         ].join(' · '),
-        status: exam.status
+        status: exam.status,
+        // The row is a button, so it must do what the exams page's preview does.
+        onclick: () => ctx().withBusy(null, () => previewExam(exam.id))()
       })),
       examsAction: { label: 'همه آزمون‌ها', onclick: () => refresh('exams') },
       emptyExams: { title: 'هنوز آزمونی ساخته نشده است.', text: 'از بخش آزمون‌ها یک پیش‌نویس بسازید.' },
@@ -28174,43 +29652,10 @@ input.runner-answer { min-height: 48px; }
   // ----------------------------------------------------------------- import
 
   // Maps a reviewed CMQ draft to the question payload the server stores. The
-  // question model keeps the bounded inline image set (path, mime, size and
-  // data URL), so package images travel with their question; every other field
-  // mirrors the offline CMQ → bank mapping.
-  function cmqPayload(draft, manifest) {
-    const grade = manifest && manifest.source ? manifest.source.grade : '';
-    return {
-      text: draft.text,
-      type: draft.type,
-      subject: draft.subject || '',
-      grade: S.GRADES.indexOf(grade) >= 0 ? grade : '',
-      chapter: draft.chapter || '',
-      topic: draft.topic || '',
-      difficulty: draft.difficulty || 'آسان',
-      // A score the PDF states is kept exactly; the caller never sends a draft
-      // without a usable score, so there is no silent fallback here.
-      points: CM.scoring.readScore(draft.points).value,
-      // `pdf` keeps the value locked in the exam builder; a teacher value or an
-      // accepted AI suggestion stays adjustable.
-      scoreState: draft.scoreState === 'pdf' ? 'pdf' : (draft.scoreState === 'suggested' ? 'suggested' : 'teacher'),
-      explanation: draft.explanation || '',
-      options: draft.options || [],
-      correct: draft.correct,
-      correctIndexes: draft.correctIndexes || [],
-      pairs: draft.pairs || [],
-      shuffleRight: draft.shuffleRight === true,
-      numericAnswer: draft.numericAnswer,
-      tolerance: draft.tolerance || 0,
-      caseSensitive: draft.caseSensitive === true,
-      acceptedAnswers: draft.acceptedAnswers || [],
-      // Formula sources travel with the question in server mode too, so a
-      // reload shows the same typeset content the package carried.
-      formulas: draft.formulas || [],
-      tags: ['CMQ'],
-      assets: (draft.assets || [])
-        .filter((asset) => asset && asset.dataUrl)
-        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl }))
-    };
+  // mapping itself lives in the shared core (`CM.CMQ.toServerPayload`) so the
+  // offline tests can pin every field; this is only the call site.
+  function cmqPayload(draft, report) {
+    return CM.CMQ.toServerPayload(draft, report);
   }
 
   function copyText(text) {
@@ -28226,7 +29671,6 @@ input.runner-answer { min-height: 48px; }
     const prompt = CM.CMQ_PROMPT;
     const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input' });
     const reportHost = h('div');
-    let parsed = null;
 
     function messages(rows) {
       return (rows || [])
@@ -28236,251 +29680,50 @@ input.runner-answer { min-height: 48px; }
         .join(' — ');
     }
 
-    async function addToBank(button) {
-      const all = parsed.questions || [];
-      // Statuses are re-derived because the teacher may have just fixed a score.
-      all.forEach((row) => {
-        row.status = CM.CMQ.deriveStatus(row);
-      });
-      const scoreless = all.filter((row) => CM.scoring.readScore(row.points).state !== 'ok');
-      if (scoreless.length) {
-        D.toast(
-          U.faNum(scoreless.length) + ' سؤال بارم معتبر ندارد و منتقل نمی‌شود؛ بارم را تعیین یا پیشنهاد را تأیید کنید.',
-          'error'
-        );
-      }
-      const drafts = all.filter((row) => row.status !== 'invalid');
-      if (!drafts.length) {
-        D.toast('سؤال قابل انتقالی در این بسته نیست.', 'error');
+    async function handleFile(file) {
+      reportHost.textContent = '';
+      if (!file) return;
+      if (!/\.zip$/i.test(String(file.name || ''))) {
+        D.toast('فقط بسته ZIP با پسوند ‎.zip‎ پذیرفته می‌شود.', 'error');
         return;
       }
-      button.disabled = true;
-      let created = 0;
-      const skipped = [];
+      const busy = D.notice('در حال بررسی ساختار و اعتبار بسته…', 'info');
+      reportHost.appendChild(busy);
       try {
-        // The API accepts a bounded batch; large or image-heavy packages are
-        // split by both count and payload size so one oversized request cannot
-        // fail the whole import.
-        const payloads = drafts.map((draft) => cmqPayload(draft, parsed.manifest));
-        const chunks = [];
-        let current = [];
-        let bytes = 0;
-        payloads.forEach((payload) => {
-          const size = JSON.stringify(payload).length;
-          if (current.length && (current.length >= 20 || bytes + size > 3 * 1024 * 1024)) {
-            chunks.push(current);
-            current = [];
-            bytes = 0;
-          }
-          current.push(payload);
-          bytes += size;
+        const bytes = await D.readFileBuffer(file);
+        const parsed = await CM.CMQ.validatePackage(bytes, {
+          thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review }
         });
-        if (current.length) chunks.push(current);
-        for (const questions of chunks) {
-          const result = await client().post(wsPath('/questions/import'), { questions: questions });
-          created += result.created || questions.length;
-          (result.warnings || []).forEach((row) => skipped.push(row));
-        }
-        D.toast(U.faNum(created) + ' سؤال به بانک سؤال افزوده شد.', 'success');
-        if (skipped.length) {
-          D.toast(
-            U.faNum(skipped.length) + ' تصویر منتقل نشد (' + skipped.slice(0, 2).map((row) => row.path || row.message).join('، ') + ')؛ آن را کوچک‌تر یا دستی پیوست کنید.',
-            'error'
+        // Oversized package images are re-encoded here when the browser can, so
+        // they are not silently dropped from the reviewed question.
+        if (parsed.ok && CM.CMQ.optimizeAssets) await CM.CMQ.optimizeAssets(parsed);
+        reportHost.textContent = '';
+        if (!parsed.ok) {
+          reportHost.appendChild(
+            ctx().errorBox('بسته پذیرفته نشد (' + U.faNum((parsed.errors || []).length) + ' خطا): ' + messages(parsed.errors))
           );
-        }
-        refresh('questions');
-      } catch (error) {
-        D.toast(error.message || 'ورود سؤال‌ها انجام نشد.', 'error');
-      } finally {
-        button.disabled = false;
-      }
-    }
-
-    const SCORE_BADGES = {
-      pdf: { text: 'از PDF', tone: 'green' },
-      teacher: { text: 'دستی', tone: 'gray' },
-      suggested: { text: 'پیشنهادی — تأیید کنید', tone: 'violet' },
-      missing: { text: 'نامشخص', tone: 'orange' },
-      invalid: { text: 'نامعتبر', tone: 'red' }
-    };
-
-    /**
-     * Asks the existing AI gateway for a score. The answer only fills the
-     * field as a suggestion; nothing is stored until the teacher transfers the
-     * question to the bank. Without a working AI service the field stays
-     * editable by hand.
-     */
-    async function suggestScore(row, button) {
-      button.disabled = true;
-      try {
-        const prompt = CM.scoring.suggestionPrompt(row);
-        const result = await client().post('/ai/generate', {
-          feature: 'exam.score_suggestion',
-          system: prompt.system,
-          prompt: prompt.prompt,
-          json: true,
-          maxTokens: 120
-        });
-        const reply = result && result.json != null ? JSON.stringify(result.json) : result && result.text;
-        const points = CM.scoring.readSuggestion(reply);
-        if (points == null) {
-          D.toast('پاسخ هوش مصنوعی خوانا نبود؛ بارم را دستی وارد کنید.', 'error');
           return;
         }
-        row.points = points;
-        row.scoreState = 'suggested';
-        row.scoreRaw = null;
-        row.status = CM.CMQ.deriveStatus(row);
-        D.toast('بارم پیشنهادی ' + U.faNum(points) + ' است؛ با انتقال به بانک آن را تأیید می‌کنید.', 'success');
-        drawReport();
+        await openReview(body, parsed, String(file.name || ''));
       } catch (error) {
-        D.toast('سرویس هوش مصنوعی در دسترس نیست؛ بارم را دستی وارد کنید.', 'error');
-      } finally {
-        button.disabled = false;
+        reportHost.textContent = '';
+        reportHost.appendChild(ctx().errorBox(error.message || 'خواندن بسته ممکن نشد.'));
       }
     }
 
-    /** Editable score cell: the exact value, its source and an AI suggestion. */
-    function scoreCell(row) {
-      const input = D.input({
-        type: 'number',
-        min: '0.25',
-        max: '100',
-        step: 'any',
-        dir: 'ltr',
-        value: row.points == null ? '' : String(row.points),
-        placeholder: 'بارم'
-      });
-      input.addEventListener('change', () => {
-        const scored = CM.scoring.readScore(input.value);
-        row.points = scored.state === 'ok' ? scored.value : null;
-        row.scoreState = scored.state === 'ok' ? 'teacher' : scored.state;
-        row.scoreRaw = scored.state === 'ok' ? null : input.value;
-        row.status = CM.CMQ.deriveStatus(row);
-        drawReport();
-      });
-      const badge = SCORE_BADGES[row.scoreState] || SCORE_BADGES.missing;
-      const wrap = h(
-        'div',
-        { class: 'inline', style: { gap: '6px', flexWrap: 'nowrap' } },
-        input,
-        D.badge(badge.text, badge.tone)
-      );
-      if (row.scoreState === 'missing' || row.scoreState === 'invalid' || row.scoreState === 'suggested') {
-        wrap.appendChild(
-          D.button('پیشنهاد AI', {
-            variant: 'ghost',
-            small: true,
-            onclick: (event) => suggestScore(row, event.currentTarget)
-          })
-        );
-      }
-      return wrap;
-    }
-
-    function drawReport() {
-      reportHost.textContent = '';
-      if (!parsed) return;
-      const drafts = parsed.questions || [];
-      // Every status is re-derived so a score the teacher just fixed is
-      // reflected in the counts, the filter and the transfer button.
-      drafts.forEach((row) => {
-        row.status = CM.CMQ.deriveStatus(row);
-      });
-      const counts = { high: 0, review: 0, invalid: 0 };
-      drafts.forEach((row) => {
-        counts[row.status] = (counts[row.status] || 0) + 1;
-      });
-      if (parsed.errors && parsed.errors.length) {
-        reportHost.appendChild(ctx().errorBox('بسته پذیرفته نشد (' + U.faNum(parsed.errors.length) + ' خطا): ' + messages(parsed.errors)));
-      }
-      // Per-question warnings (an image that could not be carried, a missing or
-      // invalid score) belong in the report too — nothing disappears silently.
-      const questionWarnings = [];
-      drafts.forEach((draft, index) => {
-        (draft.warnings || []).forEach((row) => {
-          if (row && row.code && (row.code.indexOf('ASSET_') === 0 || row.code.indexOf('SCORE_') === 0)) {
-            questionWarnings.push({ message: 'سؤال ' + U.faNum(index + 1) + ': ' + row.message });
-          }
-        });
-      });
-      const allWarnings = (parsed.warnings || []).concat(questionWarnings);
-      if (allWarnings.length) {
-        reportHost.appendChild(ctx().infoBox(U.faNum(allWarnings.length) + ' هشدار: ' + messages(allWarnings)));
-      }
-      if (!parsed.ok) return;
-      const importable = drafts.filter((row) => row.status !== 'invalid');
-      reportHost.appendChild(
-        h('div', { class: 'chip-row', style: { marginTop: '10px' } },
-          D.badge(U.faNum(drafts.length) + ' سؤال', 'violet'),
-          D.badge(U.faNum(counts.high || 0) + ' مطمئن', 'green'),
-          D.badge(U.faNum(counts.review || 0) + ' نیازمند بازبینی', 'orange'),
-          D.badge(U.faNum(counts.invalid || 0) + ' ناقص', 'red')
-        )
-      );
-      if (drafts.length) {
-        reportHost.appendChild(
-          D.dataTable({
-            columns: [
-              { title: 'متن', render: (row) => String(row.text || '').slice(0, 80) },
-              { title: 'نوع', render: (row) => typeLabel(row.type) },
-              { title: 'بارم', render: (row) => scoreCell(row) },
-              {
-                title: 'تصویر',
-                render: (row) => {
-                  const list = row.assets || [];
-                  if (!list.length) return '—';
-                  const carried = list.filter((asset) => asset && asset.dataUrl).length;
-                  return D.badge(U.faNum(carried) + ' از ' + U.faNum(list.length), carried === list.length ? 'green' : 'orange');
-                }
-              },
-              {
-                title: 'وضعیت',
-                render: (row) =>
-                  D.badge(
-                    row.status === 'high' ? 'مطمئن' : row.status === 'review' ? 'بازبینی' : 'ناقص',
-                    row.status === 'high' ? 'green' : row.status === 'review' ? 'orange' : 'red'
-                  )
-              }
-            ],
-            rows: drafts.slice(0, 50)
-          })
-        );
-      }
-      reportHost.appendChild(
-        h('div', { class: 'btn-row' },
-          D.button('افزودن ' + U.faNum(importable.length) + ' سؤال به بانک', {
-            disabled: !importable.length,
-            onclick: (event) => addToBank(event.currentTarget)
-          })
-        )
-      );
-    }
-
-    async function readFile() {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
-      reportHost.textContent = '';
-      reportHost.appendChild(h('div', { class: 'loading', text: 'در حال بررسی بسته…' }));
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        parsed = await CM.CMQ.validatePackage(bytes, { thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review } });
-        // Shrink oversized package images before they would be dropped.
-        if (parsed.ok && CM.CMQ.optimizeAssets) await CM.CMQ.optimizeAssets(parsed);
-      } catch (error) {
-        parsed = { ok: false, errors: [{ message: error.message || 'خواندن بسته ممکن نشد.' }], warnings: [], questions: [] };
-      }
-      drawReport();
-    }
-
-    fileInput.addEventListener('change', readFile);
+    fileInput.addEventListener('change', () => handleFile(fileInput.files && fileInput.files[0]));
 
     ctx().setView(body, [
-      ctx().pageHead('ورود از CMQ', 'بسته استاندارد سؤال را بررسی و سپس به بانک سؤال سرور اضافه کنید.'),
+      ctx().pageHead('ورود از CMQ', 'بسته استاندارد سؤال را بررسی کنید؛ هیچ سؤالی بدون تأیید صریح شما به بانک سؤال منتقل نمی‌شود.', [
+        D.button('بانک سؤال', { variant: 'secondary', icon: 'bank', onclick: () => refresh('questions') })
+      ]),
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'بسته CMQ' }), D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')),
-        h('p', { class: 'muted small', text: 'بسته باید شامل manifest.json و questions.json باشد. سؤال‌های ناقص منتقل نمی‌شوند. تصاویر کوچک بسته (تا ۲۰۰ کیلوبایت هر فایل و ۱٫۵ مگابایت در کل بسته) همراه سؤال به بانک منتقل می‌شوند؛ تصاویر بزرگ‌تر باید با نشانی رسانه پیوست شوند.' }),
-        D.field('فایل بسته (ZIP)', fileInput),
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'بسته CMQ' }),
+          D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')
+        ),
+        h('p', { class: 'muted', text: 'فایل ZIP شامل manifest.json، questions.json و پوشه assets. اعتبارسنجی در همین مرورگر انجام می‌شود و نتیجهٔ آن فقط «قابل بازبینی» است، نه تأیید آموزشی.' }),
+        fileInput,
         reportHost
       ),
       h('div', { class: 'card' },
@@ -28498,6 +29741,324 @@ input.runner-answer { min-height: 48px; }
         )
       )
     ]);
+  }
+
+  /**
+   * Opens the server-side review session for a validated package and renders the
+   * per-question review screen.
+   *
+   * The session id comes from the server and every approval is recorded against
+   * it, so an approval given here can never authorize an import from another
+   * session, teacher or workspace.
+   */
+  async function openReview(body, parsed, fileName) {
+    let review;
+    try {
+      const created = await client().post(wsPath('/cmq-reviews'), { sourceFile: fileName });
+      review = created.review;
+    } catch (error) {
+      D.toast(error.message || 'شروع جلسه بازبینی ممکن نشد.', 'error');
+      return;
+    }
+    const session = CM.CMQReview.create(parsed, { reviewId: review.id, sourceFile: fileName });
+    renderReviewScreen(body, session, review);
+  }
+
+  const REVIEW_FILTERS = [
+    { value: 'all', label: 'همه سؤال‌ها' },
+    { value: 'pending', label: 'در انتظار تأیید' },
+    { value: 'review', label: 'نیازمند بازبینی' },
+    { value: 'invalid', label: 'ناقص / نامعتبر' },
+    { value: 'approved', label: 'تأییدشده' },
+    { value: 'excluded', label: 'کنارگذاشته‌شده' }
+  ];
+
+  /**
+   * The Server Mode review screen.
+   *
+   * Cards are built once and kept as DOM nodes: an action re-renders only the
+   * card it happened on and reordering moves the existing nodes, so an unsaved
+   * edit in another question is never thrown away by a click somewhere else.
+   */
+  function renderReviewScreen(body, session, review) {
+    const dirty = new Set();
+    const cardByKey = new Map();
+    const filter = D.select(REVIEW_FILTERS, 'all');
+    const summaryHost = h('div', { class: 'chip-row', style: { marginBottom: '10px' } });
+    const progressHost = h('div', { class: 'muted small' });
+    const listHost = h('div', { class: 'cmq-review-list' });
+    const importButton = D.button('انتقال سؤال‌های تأییدشده', {
+      icon: 'download',
+      onclick: (event) => finalImport(event.currentTarget)
+    });
+    const backButton = D.button('بازگشت', {
+      variant: 'ghost',
+      icon: 'arrowRight',
+      onclick: async () => {
+        if (dirty.size) {
+          const ok = await D.confirmDialog({
+            title: 'تغییرات ذخیره‌نشده',
+            message: U.faNum(dirty.size) + ' سؤال تغییر ذخیره‌نشده دارد.',
+            detail: 'با بازگشت، این تغییرات از دست می‌رود. برای نگه‌داشتن آن‌ها ابتدا «ذخیره تغییرات» را بزنید.',
+            danger: true,
+            confirmText: 'بازگشت بدون ذخیره'
+          });
+          if (!ok) return;
+        }
+        refresh('import');
+      }
+    });
+
+    function itemByKey(key) {
+      return session.items.find((row) => row.key === key);
+    }
+
+    function matchesFilter(item) {
+      const value = filter.value;
+      if (value === 'all') return true;
+      if (value === 'pending') return !item.approved && !item.excluded && item.draft.status !== 'invalid';
+      if (value === 'review') return item.draft.status === 'review';
+      if (value === 'invalid') return item.draft.status === 'invalid';
+      if (value === 'approved') return item.approved;
+      if (value === 'excluded') return item.excluded;
+      return true;
+    }
+
+    function updateSummary() {
+      const counts = CM.CMQReview.summarize(session);
+      summaryHost.textContent = '';
+      D.append(summaryHost, [
+        D.badge(U.faNum(counts.total) + ' سؤال', 'violet'),
+        D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
+        D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
+        D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
+        D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
+        D.badge(U.faNum(counts.excluded) + ' کنارگذاشته', counts.excluded ? 'gray' : 'gray'),
+        counts.imported ? D.badge(U.faNum(counts.imported) + ' منتقل‌شده', 'violet') : null
+      ]);
+      progressHost.textContent = counts.total
+        ? 'پیشرفت بازبینی: ' + U.faNum(counts.approved + counts.excluded + counts.imported) + ' از ' + U.faNum(counts.total) +
+          ' سؤال تعیین تکلیف شده — ' + U.faNum(counts.importable) + ' سؤال آمادهٔ انتقال است.'
+        : '';
+      importButton.textContent = '';
+      importButton.appendChild(D.icon('download', 16));
+      importButton.appendChild(document.createTextNode(' انتقال ' + U.faNum(counts.importable) + ' سؤال تأییدشده'));
+      importButton.disabled = counts.importable === 0;
+      session.items.forEach((item) => {
+        const node = cardByKey.get(item.key);
+        if (node) node.style.display = matchesFilter(item) ? '' : 'none';
+      });
+    }
+
+    function buildCard(item) {
+      return CM.cmqReviewCard.render({
+        draft: item.draft,
+        index: session.items.indexOf(item),
+        total: session.items.length,
+        approved: item.approved,
+        excluded: item.excluded,
+        gradeOptions: S.GRADES,
+        onDirty: () => dirty.add(item.key),
+        onSave: (patch) => saveItem(item, patch),
+        onApprove: (approved) => (approved ? approveItem(item) : revokeItem(item)),
+        onExclude: (excluded) => excludeItem(item, excluded),
+        onMove: (delta) => moveItem(item, delta)
+      });
+    }
+
+    function refreshCard(item) {
+      const next = buildCard(item);
+      const current = cardByKey.get(item.key);
+      if (current && current.parentNode) current.parentNode.replaceChild(next, current);
+      cardByKey.set(item.key, next);
+      next.style.display = matchesFilter(item) ? '' : 'none';
+      updateSummary();
+    }
+
+    function syncOrder() {
+      session.items.forEach((item) => {
+        const node = cardByKey.get(item.key);
+        if (node) listHost.appendChild(node);
+      });
+      session.items.forEach((item) => {
+        const node = cardByKey.get(item.key);
+        if (!node) return;
+        const index = node.querySelector('.cmq-q-index');
+        if (index) index.textContent = U.faNum(session.items.indexOf(item) + 1);
+      });
+      updateSummary();
+    }
+
+    async function approveItem(item) {
+      try {
+        const result = await client().post(wsPath('/cmq-reviews/' + review.id + '/approvals'), {
+          draftKey: item.key,
+          question: CM.CMQ.toServerPayload(item.draft, session.report),
+          position: session.items.indexOf(item)
+        });
+        const applied = CM.CMQReview.approve(session, item.key, result && result.approval ? result.approval.contentHash : null);
+        if (!applied.approved) {
+          D.toast('این سؤال قابل تأیید نیست؛ ابتدا خطاهای آن را برطرف کنید.', 'error');
+          return;
+        }
+        dirty.delete(item.key);
+        const warnings = (result && result.warnings) || [];
+        if (warnings.length) {
+          D.toast('سؤال تأیید شد، با ' + U.faNum(warnings.length) + ' هشدار: ' + messages(warnings), 'error');
+        } else {
+          D.toast('سؤال تأیید شد.', 'success');
+        }
+        refreshCard(item);
+      } catch (error) {
+        D.toast(error.message || 'تأیید سؤال انجام نشد.', 'error');
+      }
+    }
+
+    async function revokeItem(item) {
+      try {
+        await client().del(wsPath('/cmq-reviews/' + review.id + '/approvals/' + encodeURIComponent(item.key)));
+      } catch (error) {
+        D.toast(error.message || 'لغو تأیید انجام نشد.', 'error');
+        return;
+      }
+      CM.CMQReview.revoke(session, item.key);
+      D.toast('تأیید سؤال لغو شد.', 'success');
+      refreshCard(item);
+    }
+
+    async function saveItem(item, patch) {
+      const wasApproved = item.approved;
+      CM.CMQReview.update(session, item.key, patch);
+      dirty.delete(item.key);
+      // The server-side approval was given for the previous content, so it is
+      // withdrawn here as well: the import route would refuse the new content
+      // anyway, and the teacher should see that the question needs a new review.
+      if (wasApproved) {
+        try {
+          await client().del(wsPath('/cmq-reviews/' + review.id + '/approvals/' + encodeURIComponent(item.key)));
+        } catch (error) {
+          D.toast('تأیید قبلی لغو نشد: ' + (error.message || ''), 'error');
+        }
+      }
+      D.toast(
+        wasApproved ? 'تغییرات ذخیره شد؛ این سؤال برای انتقال باید دوباره تأیید شود.' : 'تغییرات سؤال ذخیره شد.',
+        'success'
+      );
+      refreshCard(item);
+    }
+
+    async function excludeItem(item, excluded) {
+      if (excluded && item.approved) {
+        try {
+          await client().del(wsPath('/cmq-reviews/' + review.id + '/approvals/' + encodeURIComponent(item.key)));
+        } catch (error) {
+          D.toast(error.message || 'کنارگذاشتن سؤال انجام نشد.', 'error');
+          return;
+        }
+      }
+      CM.CMQReview.exclude(session, item.key, excluded);
+      D.toast(excluded ? 'سؤال از ورود کنار گذاشته شد.' : 'سؤال به فهرست بازبینی بازگشت.', 'success');
+      refreshCard(item);
+    }
+
+    function moveItem(item, delta) {
+      if (dirty.has(item.key)) {
+        D.toast('ابتدا تغییرات این سؤال را ذخیره کنید.', 'error');
+        return;
+      }
+      const result = CM.CMQReview.move(session, item.key, delta);
+      if (!result.moved) return;
+      syncOrder();
+    }
+
+    async function finalImport(button) {
+      const items = CM.CMQReview.importable(session);
+      if (!items.length) {
+        D.toast('هیچ سؤال تأییدشده‌ای برای انتقال وجود ندارد.', 'error');
+        return;
+      }
+      const ok = await D.confirmDialog({
+        title: 'انتقال به بانک سؤال',
+        message: U.faNum(items.length) + ' سؤال تأییدشده به بانک سؤال اضافه می‌شود.',
+        detail: 'فقط سؤال‌هایی منتقل می‌شوند که خودتان تأیید کرده‌اید. سؤال‌های تأییدنشده، ناقص و کنارگذاشته‌شده منتقل نمی‌شوند و آزمون‌های منتشرشده تغییری نمی‌کنند.',
+        confirmText: 'انتقال'
+      });
+      if (!ok) return;
+      button.disabled = true;
+      let created = 0;
+      const warnings = [];
+      try {
+        // The API accepts a bounded batch; large or image-heavy packages are
+        // split by both count and payload size so one oversized request cannot
+        // fail the whole import. Every chunk still carries the session id, so
+        // each question is checked against its own approval.
+        const chunks = [];
+        let current = [];
+        let bytes = 0;
+        CM.CMQReview.payloads(session).forEach((payload) => {
+          const size = JSON.stringify(payload).length;
+          if (current.length && (current.length >= 20 || bytes + size > 3 * 1024 * 1024)) {
+            chunks.push(current);
+            current = [];
+            bytes = 0;
+          }
+          current.push(payload);
+          bytes += size;
+        });
+        if (current.length) chunks.push(current);
+        for (const questions of chunks) {
+          const result = await client().post(wsPath('/questions/import'), { reviewId: session.reviewId, questions: questions });
+          created += result.created || questions.length;
+          (result.warnings || []).forEach((row) => warnings.push(row));
+          CM.CMQReview.markImported(session, questions.map((row) => row.draftKey));
+        }
+        D.toast(U.faNum(created) + ' سؤال به بانک سؤال افزوده شد.', 'success');
+        if (warnings.length) {
+          D.toast(
+            U.faNum(warnings.length) + ' تصویر منتقل نشد (' + messages(warnings) + ')؛ آن را کوچک‌تر یا دستی پیوست کنید.',
+            'error'
+          );
+        }
+        refresh('questions');
+      } catch (error) {
+        D.toast(error.message || 'ورود سؤال‌ها انجام نشد.', 'error');
+        button.disabled = false;
+        // Whatever was imported before the failure is already in the bank; the
+        // screen reflects it instead of implying a clean slate.
+        session.items.forEach((item) => refreshCard(item));
+      }
+    }
+
+    filter.addEventListener('change', updateSummary);
+
+    ctx().setView(body, [
+      ctx().pageHead(
+        'بازبینی بسته: ' + (session.sourceFile || 'CMQ'),
+        'هر سؤال را بازبینی، در صورت نیاز ویرایش و سپس صریحاً تأیید کنید؛ فقط سؤال‌های تأییدشده منتقل می‌شوند.',
+        [backButton]
+      ),
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'خلاصهٔ بسته' }),
+          D.badge('جلسه بازبینی ' + String(review.id).slice(0, 8), 'gray'),
+          filter
+        ),
+        summaryHost,
+        progressHost,
+        (session.report.warnings || []).length
+          ? ctx().infoBox(U.faNum(session.report.warnings.length) + ' هشدار بسته: ' + messages(session.report.warnings))
+          : null,
+        h('div', { class: 'btn-row', style: { marginTop: '10px' } }, importButton)
+      ),
+      listHost
+    ]);
+
+    session.items.forEach((item) => {
+      const node = buildCard(item);
+      cardByKey.set(item.key, node);
+      listHost.appendChild(node);
+    });
+    updateSummary();
   }
 
   // ------------------------------------------------------------------ exams
@@ -28536,6 +30097,9 @@ input.runner-answer { min-height: 48px; }
     // دهم تا دوازدهم split into شاخه/رشته before the subject list.
     const branchSelect = D.select([], '');
     const fieldSelect = D.select([], '');
+    // The exam's subject narrows the question picker; fillSubjects() below owns
+    // its options and is called once the taxonomy has been resolved.
+    const subjectSelect = D.select([], '');
     const branchField = D.field('شاخه تحصیلی', branchSelect);
     const fieldField = D.field('رشته تحصیلی', fieldSelect);
     function fillSelectNames(select, names, selected, placeholder) {
@@ -29233,7 +30797,9 @@ input.runner-answer { min-height: 48px; }
   }
 
   function openAssignmentEdit(row) {
-    const due = D.input({ type: 'datetime-local', value: row.dueAt ? new Date(row.dueAt).toISOString().slice(0, 16) : '' });
+    // A datetime-local input reads local time; formatting through UTC would
+    // shift the deadline by the timezone offset (3:30 in Iran) on save.
+    const due = D.input({ type: 'datetime-local', value: row.dueAt ? U.toLocalInputValue(row.dueAt) : '' });
     const active = h('input', { type: 'checkbox', checked: row.active });
     const m = D.modal({
       title: 'ویرایش تخصیص',
@@ -29333,6 +30899,9 @@ input.runner-answer { min-height: 48px; }
     const select = D.select(ordered.map((exam) => ({ value: exam.id, label: exam.title })), ordered[0] ? ordered[0].id : '');
     const tableHost = h('div');
     const reportHost = h('div');
+    // The error slot for a failed exam switch, kept apart from the sheets and
+    // the stats so a stale selection never survives under a new exam.
+    const errorHost = h('div');
     const toolbar = h('div', { class: 'inline' });
     let current = null;
 
@@ -29508,6 +31077,9 @@ input.runner-answer { min-height: 48px; }
     }
 
     async function releaseAll() {
+      // A switch clears `current` while the new exam loads (and on failure), so
+      // the toolbar button must do nothing instead of reading a null report.
+      if (!current) return;
       const pending = (current.rows || []).filter((row) => !row.released && row.score != null);
       if (!pending.length) {
         D.toast('نتیجه منتشرنشده‌ای برای انتشار نیست.', 'info');
@@ -29529,14 +31101,32 @@ input.runner-answer { min-height: 48px; }
     }
 
     async function load() {
+      ctx().setView(errorHost, []);
       if (!select.value) {
+        current = null;
         setEmpty();
         return;
       }
-      const [rows, report] = await Promise.all([
-        client().get('/exams/' + select.value + '/submissions'),
-        client().get('/exams/' + select.value + '/report')
-      ]);
+      // The selection changed, so nothing from the previously selected exam may
+      // stay on screen — not even while the new one loads.
+      current = null;
+      ctx().setView(reportHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
+      let rows;
+      let report;
+      try {
+        [rows, report] = await Promise.all([
+          client().get('/exams/' + select.value + '/submissions'),
+          client().get('/exams/' + select.value + '/report')
+        ]);
+      } catch (error) {
+        // A failed switch must not leave the previous exam's sheets and stats
+        // under the newly selected exam; only the server's message stays.
+        ctx().setView(reportHost, []);
+        ctx().setView(tableHost, []);
+        ctx().setView(errorHost, ctx().errorBox(error.message || 'بارگذاری نتایج این آزمون ممکن نشد.'));
+        return;
+      }
       current = report;
       ctx().setView(tableHost, rows.length
         ? D.dataTable({
@@ -29588,6 +31178,7 @@ input.runner-answer { min-height: 48px; }
     ctx().setView(body, [
       ctx().pageHead('نتایج و تصحیح', 'نمره‌دهی، نهایی‌سازی، انتشار نتیجه و خروجی گزارش'),
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'انتخاب آزمون' }), select, toolbar)),
+      errorHost,
       reportHost,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'پاسخ‌برگ‌ها' })), tableHost)
     ]);
@@ -29763,6 +31354,68 @@ input.runner-answer { min-height: 48px; }
       })();
     }
 
+    // account security ------------------------------------------------------
+    // The teacher's own password and sessions: the same session-scoped
+    // endpoints the student portal uses, with the errors shown inline here.
+    const currentPassword = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'گذرواژه فعلی' });
+    const newPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'گذرواژه جدید' });
+    const confirmPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'تکرار گذرواژه جدید' });
+    const securityErrorHost = h('div');
+    const changePasswordButton = D.button('تغییر گذرواژه', {
+      icon: 'shield',
+      onclick: async () => {
+        securityErrorHost.textContent = '';
+        if (!currentPassword.value || !newPassword.value || !confirmPassword.value) {
+          securityErrorHost.appendChild(D.notice('گذرواژه فعلی، گذرواژه جدید و تکرار آن را وارد کنید.', 'error'));
+          return;
+        }
+        if (newPassword.value.length < 8) {
+          securityErrorHost.appendChild(D.notice('گذرواژه جدید باید حداقل ۸ نویسه باشد.', 'error'));
+          return;
+        }
+        if (newPassword.value !== confirmPassword.value) {
+          securityErrorHost.appendChild(D.notice('تکرار گذرواژه جدید با گذرواژه جدید مطابقت ندارد.', 'error'));
+          return;
+        }
+        D.setBusy(changePasswordButton, true);
+        try {
+          // The server revokes the other sessions; this one stays usable.
+          await client().post('/auth/password', { currentPassword: currentPassword.value, newPassword: newPassword.value });
+          currentPassword.value = '';
+          newPassword.value = '';
+          confirmPassword.value = '';
+          D.toast('گذرواژه تغییر کرد و نشست‌های دیگر بسته شدند.', 'success');
+        } catch (error) {
+          securityErrorHost.appendChild(D.notice((error && error.message) || 'تغییر گذرواژه ممکن نشد.', 'error'));
+        } finally {
+          D.setBusy(changePasswordButton, false);
+        }
+      }
+    });
+    const logoutAllButton = D.button('خروج از همه دستگاه‌ها', {
+      variant: 'ghost',
+      icon: 'logout',
+      onclick: async () => {
+        const ok = await D.confirmDialog({
+          title: 'خروج از همه دستگاه‌ها',
+          message: 'همه نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند.',
+          detail: 'برای ورود دوباره باید در همه دستگاه‌ها گذرواژه را وارد کنید.',
+          danger: true,
+          confirmText: 'خروج از همه'
+        });
+        if (!ok) return;
+        D.setBusy(logoutAllButton, true);
+        try {
+          await client().post('/auth/logout-all');
+          D.toast('همه نشست‌ها بسته شد.', 'success');
+          await ctx().logout();
+        } catch (error) {
+          securityErrorHost.appendChild(D.notice((error && error.message) || 'خروج از همه دستگاه‌ها ممکن نشد.', 'error'));
+          D.setBusy(logoutAllButton, false);
+        }
+      }
+    });
+
     const importInput = h('input', { type: 'file', accept: '.json,application/json', class: 'input' });
     const exportButton = D.button('دریافت پشتیبان JSON', {
       variant: 'secondary',
@@ -29857,6 +31510,19 @@ input.runner-answer { min-height: 48px; }
           D.field('نقش', inviteRole),
           h('div', { class: 'btn-row' }, inviteButton)
         )
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'امنیت حساب' })),
+        h('p', { class: 'muted small', text: 'گذرواژهٔ خود را تغییر دهید یا همه نشست‌ها را ببندید. با تغییر گذرواژه، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند.' }),
+        h('div', { class: 'form-grid' },
+          D.field('گذرواژه فعلی', currentPassword),
+          D.field('گذرواژه جدید', newPassword, 'حداقل ۸ نویسه.'),
+          D.field('تکرار گذرواژه جدید', confirmPassword)
+        ),
+        securityErrorHost,
+        h('div', { class: 'btn-row' }, changePasswordButton, logoutAllButton)
       ),
       h(
         'div',
@@ -41638,6 +43304,7 @@ input.runner-answer { min-height: 48px; }
     busy: false,
     attempt: null,
     studentTab: 'exams',
+    studentSeq: 0,
     studentWorkspaceId: '',
     timer: null,
     onDemo: null
@@ -41645,6 +43312,33 @@ input.runner-answer { min-height: 48px; }
 
   function app() {
     return root.document.getElementById('app');
+  }
+
+  /**
+   * Right-column order for a matching question on the student sheet.
+   *
+   * The frozen exam snapshot always ships the right column sorted by pair id,
+   * so a question that asked for a shuffled right column is shuffled here, at
+   * render time — the snapshot itself is never rewritten. The shuffle is
+   * seeded from the attempt and question ids, so every re-render of the same
+   * view (and a resumed attempt) shows exactly the same order; the answer map
+   * is keyed by pair id, never by position, so a stable order is all the
+   * selection state needs.
+   */
+  function matchingRightOptions(attemptId, question) {
+    const list = (question && question.rightOptions ? question.rightOptions : []).slice();
+    if (!question || question.shuffleRight !== true || list.length < 2) return list;
+    let seed = 0;
+    const key = String(attemptId || '') + '|' + String(question.id || '');
+    for (let i = 0; i < key.length; i += 1) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const swap = seed % (i + 1);
+      const tmp = list[i];
+      list[i] = list[swap];
+      list[swap] = tmp;
+    }
+    return list;
   }
 
   function setView(host, children) {
@@ -41698,7 +43392,8 @@ input.runner-answer { min-height: 48px; }
     renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
 
-  function shellHeader(title, subtitle) {
+  function shellHeader(title, subtitle, options) {
+    const opts = options || {};
     return h(
       'header',
       { class: 'topbar' },
@@ -41706,13 +43401,15 @@ input.runner-answer { min-height: 48px; }
         'div',
         { class: 'brand' },
         D.logo('brand-logo', 32),
-        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small', text: subtitle }) : null)
+        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small' }, subtitle) : null)
       ),
       h(
         'div',
         { class: 'inline' },
         h('span', { class: 'badge badge-green', text: 'متصل به سرور' }),
-        CM.notificationCenter
+        // The student shell has no inbox: /notifications refuses student
+        // accounts, so a bell there would only ever show an error.
+        opts.bell !== false && CM.notificationCenter
           ? CM.notificationCenter.bell({
               scope: 'admin',
               onOpen: (item) => {
@@ -42114,6 +43811,27 @@ input.runner-answer { min-height: 48px; }
   }
 
   /**
+   * The student's participation title and delivered-exam count. Both are
+   * computed by the server for the signed-in account and are read-only; this
+   * client never counts an exam or sends a count of its own.
+   */
+  async function loadParticipationTitle() {
+    try {
+      return await state.client.get('/student/titles');
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** The student's name with their current title right beside it. */
+  function studentIdentity(me, titles) {
+    return h('span', { class: 'student-identity' },
+      h('span', { text: 'دانش‌آموز: ' + me.student.fullName }),
+      CM.studentTitle ? CM.studentTitle.badge(titles) : null
+    );
+  }
+
+  /**
    * The workspaces this student may act in. One global account can belong to
    * several teachers; choosing a workspace narrows the two student tabs to it
    * without creating a second account or a third tab.
@@ -42225,12 +43943,21 @@ input.runner-answer { min-height: 48px; }
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
+    // A fast tab switch must not let a slower earlier render paint over the
+    // tab the student is looking at now.
+    const seq = ++state.studentSeq;
+    // The title and its counter are the server's own numbers, read for the
+    // signed-in account; a failed read leaves the title out rather than guess.
+    const titles = await loadParticipationTitle();
+    if (seq !== state.studentSeq) return;
     setView(host, [
-      shellHeader('ایکس درس', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('ایکس درس', studentIdentity(me, titles), { bell: false }),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');
     body.textContent = '';
+    const titleCard = CM.studentTitle ? CM.studentTitle.card(titles) : null;
+    if (titleCard) body.appendChild(titleCard);
     const tabs = h('div', { class: 'tabs student-tabs', role: 'tablist' },
       h('button', {
         type: 'button',
@@ -42239,6 +43966,13 @@ input.runner-answer { min-height: 48px; }
         'aria-selected': state.studentTab === 'exams' ? 'true' : 'false',
         onclick: () => renderStudent('exams')
       }, h('span', { text: 'آزمون‌های من' })),
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state.studentTab === 'performance' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'performance' ? 'true' : 'false',
+        onclick: () => renderStudent('performance')
+      }, h('span', { text: 'عملکرد من' })),
       h('button', {
         type: 'button',
         class: 'tab' + (state.studentTab === 'games' ? ' active' : ''),
@@ -42265,6 +43999,17 @@ input.runner-answer { min-height: 48px; }
         .catch((error) => setView(pane, errorBox((error && error.message) || 'دریافت تاریخچهٔ امنیتی ممکن نشد.')));
       return;
     }
+    if (state.studentTab === 'performance') {
+      // Every figure comes from the server's own released results; the module
+      // only draws them and opens the existing result sheet.
+      CM.studentPerformance.render({
+        host: pane,
+        client: state.client,
+        workspaceId: state.studentWorkspaceId,
+        onOpenResult: showResult
+      });
+      return;
+    }
     if (state.studentTab === 'games') {
       CM.gamePlayer.renderStudentGames({
         host: pane,
@@ -42277,6 +44022,7 @@ input.runner-answer { min-height: 48px; }
     }
     try {
       const all = await state.client.get('/student/assignments');
+      if (seq !== state.studentSeq) return;
       const assignments = all.filter((row) => !state.studentWorkspaceId || row.workspaceId === state.studentWorkspaceId);
       setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
@@ -42284,7 +44030,7 @@ input.runner-answer { min-height: 48px; }
           h('div', { class: 'card-head' },
             h('h3', { text: row.examTitle }),
             h('div', { class: 'inline' },
-              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus ? 'orange' : 'violet'),
+              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : row.closed ? 'پایان مهلت' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus || row.closed ? 'orange' : 'violet'),
               row.released ? D.badge('نتیجه منتشرشده', 'green') : null
             )
           ),
@@ -42331,7 +44077,13 @@ input.runner-answer { min-height: 48px; }
   }
 
   async function showResult(attemptId) {
-    const result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    let result;
+    try {
+      result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    } catch (error) {
+      D.toast((error && error.message) || 'دریافت نتیجه ممکن نشد.', 'error');
+      return;
+    }
     const modal = D.modal({ title: 'نتیجه آزمون', size: 'lg' });
     if (!result.released) {
       modal.body.appendChild(infoBox(result.message || 'نتیجه هنوز منتشر نشده است.'));
@@ -42342,7 +44094,7 @@ input.runner-answer { min-height: 48px; }
       D.statCard('نمره', U.faNum(result.result.score) + ' از ' + U.faNum(result.result.total)),
       D.statCard('درصد', U.faNum(result.result.percentage) + '٪')
     ));
-    result.result.answers.forEach((answer, index) => {
+    (result.result.answers || []).forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
@@ -42391,13 +44143,18 @@ input.runner-answer { min-height: 48px; }
     const flags = new Set(attempt.flags || []);
     let active = 0;
     let remaining = attempt.remainingSeconds;
+    // Countdown anchored to the server's own clock: a wrong device clock or a
+    // throttled background tab cannot stretch the exam past its expiry.
+    const serverOffset = attempt.serverNow ? Date.parse(attempt.serverNow) - Date.now() : 0;
+    const deadline = attempt.expiresAt ? Date.parse(attempt.expiresAt) : null;
 
     function tick() {
-      if (remaining == null) {
+      if (remaining == null || !deadline) {
         timerLabel.textContent = 'بدون محدودیت زمانی';
         return;
       }
-      const safe = Math.max(0, remaining);
+      remaining = Math.max(0, Math.round((deadline - (Date.now() + serverOffset)) / 1000));
+      const safe = remaining;
       const minutes = Math.floor(safe / 60);
       const seconds = safe % 60;
       timerLabel.textContent = 'زمان باقی‌مانده: ' + U.faNum(minutes) + ':' + U.faNum(String(seconds).padStart(2, '0'));
@@ -42406,7 +44163,6 @@ input.runner-answer { min-height: 48px; }
         timerLabel.textContent = 'زمان به پایان رسید — در حال ارسال خودکار';
         submit(true);
       }
-      remaining -= 1;
     }
 
     const navHost = h('div', { class: 'chip-row' });
@@ -42422,21 +44178,33 @@ input.runner-answer { min-height: 48px; }
       });
     }
 
+    // Saves still in flight. Submitting waits for them, so the last typed
+    // answer cannot be graded as blank.
+    const inflight = new Set();
     async function save(questionId, value) {
       // The local answer is updated first: a second gesture (the next checkbox
       // or the next matching row) must build on what the student just chose,
       // not on the state captured when the question was rendered.
       answers[questionId] = value;
       renderNav();
-      try {
-        await state.client.put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value });
-      } catch (error) {
-        D.toast(error.message, 'error');
-      }
+      const request = state.client
+        .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
+        .catch((error) => {
+          D.toast(error.message, 'error');
+        })
+        .finally(() => inflight.delete(request));
+      inflight.add(request);
+      return request;
     }
 
     function renderQuestion() {
       const question = attempt.exam.questions[active];
+      // An exam published without questions must not crash the sheet; the
+      // student can still deliver it (the server grades it as it is).
+      if (!question) {
+        setView(questionHost, h('div', { class: 'card' }, D.emptyState('این آزمون سؤالی ندارد؛ می‌توانید پاسخ‌ها را ارسال کنید.')));
+        return;
+      }
       const current = answers[question.id];
       const body = h('div', { class: 'card' });
       body.appendChild(h('div', { class: 'card-head' },
@@ -42455,7 +44223,9 @@ input.runner-answer { min-height: 48px; }
           }))
       ));
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
-      body.appendChild(D.formulas(question));
+      // `formulas()` answers null when the question has none, so append through
+      // the null-safe helper: a plain appendChild(null) failed the whole sheet.
+      D.append(body, D.formulas(question));
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
@@ -42489,10 +44259,12 @@ input.runner-answer { min-height: 48px; }
           );
         });
       } else if (question.type === 'matching') {
+        // q.shuffleRight is honoured at render time; the snapshot stays frozen.
+        const rightOptions = matchingRightOptions(attempt.id, question);
         (question.pairs || []).forEach((pair) => {
           const selected = answers[question.id] && typeof answers[question.id] === 'object' ? answers[question.id][pair.id] || '' : '';
           const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
-            (question.rightOptions || []).map((option) => ({ value: option.id, label: option.text }))
+            rightOptions.map((option) => ({ value: option.id, label: option.text }))
           );
           // D.select takes the selected value as its second argument; the
           // saved answer must stay selected after the question re-renders.
@@ -42524,14 +44296,23 @@ input.runner-answer { min-height: 48px; }
       questionHost.appendChild(footer);
     }
 
+    let submitting = false;
     async function submit(auto) {
+      // One submission per sheet: a double click or the timer firing during a
+      // manual submit must not send the sheet twice.
+      if (submitting) return;
       if (!auto && !root.confirm('پاسخ‌های خود را نهایی می‌کنید؟ پس از ارسال امکان ویرایش نیست.')) return;
+      submitting = true;
       try {
+        // Pressing the button blurs the last field, which starts its save.
+        // Wait for every pending save before finalizing the sheet.
+        await Promise.all(Array.from(inflight));
         const result = await state.client.post('/student/attempts/' + attempt.id + '/submit');
         if (state.timer) clearInterval(state.timer);
         D.toast(result.expired ? 'زمان آزمون پایان یافت و پاسخ‌ها ارسال شد.' : 'پاسخ‌های شما ثبت شد.', 'success');
         renderStudent();
       } catch (error) {
+        submitting = false;
         D.toast(error.message, 'error');
       }
     }
@@ -42564,9 +44345,10 @@ input.runner-answer { min-height: 48px; }
     pageHead: pageHead,
     logout: logout,
     renderTeacher: renderTeacher,
-    enterSession: enterSession
+    enterSession: enterSession,
+    renderAuth: renderAuth
   };
-  CM.server = { start: start, state: state };
+  CM.server = { start: start, state: state, matchingRightOptions: matchingRightOptions };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>

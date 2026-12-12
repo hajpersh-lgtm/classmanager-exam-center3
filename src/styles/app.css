@@ -1669,7 +1669,7 @@ input.runner-answer { min-height: 48px; }
   .hero h1 { font-size: 19px; }
   .hero-art { width: 76px; height: 76px; }
   .hero-art img { width: 54px; height: 54px; border-radius: var(--radius); }
-  .dash-grid { grid-template-columns: 1fr; }
+  .dash-grid { grid-template-columns: minmax(0, 1fr); }
   .topbar-page { font-size: 15px; }
 }
 @media (max-width: 480px) {
