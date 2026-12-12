@@ -82,6 +82,12 @@ export interface CmqStampOptions {
   importedAt?: string;
   /** Re-reading an already stored block: keep its own timestamps. */
   preserveTimestamps?: boolean;
+  /**
+   * The server compared the stored answer with the submitted one and they
+   * differ. Only this — never a client's own `provenance` claim — can move the
+   * answer state to `teacher_confirmed`.
+   */
+  answerChanged?: boolean;
 }
 
 const LIMITS = {
@@ -215,14 +221,34 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
   };
 }
 
+/** The answer keys a teacher's review can rewrite. */
+const ANSWER_KEYS = ['correct', 'correctIndexes', 'pairs', 'numericAnswer', 'tolerance', 'acceptedAnswers'] as const;
+
+/**
+ * Whether an edit actually rewrote the answer.
+ *
+ * Both sides must already be normalized (`normalizeQuestionDraft`), so a legacy
+ * row's missing default and the same default the schema now fills in compare
+ * equal. Points, text and taxonomy are deliberately not answer keys: fixing a
+ * typo or a score is not a review of the answer.
+ */
+export function answerChanged(before: unknown, after: unknown): boolean {
+  const a: Record<string, unknown> = isPlainObject(before) ? before : {};
+  const b: Record<string, unknown> = isPlainObject(after) ? after : {};
+  return ANSWER_KEYS.some((key) => JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null));
+}
+
 /**
  * Applies a teacher's edit to an already stored block.
  *
  * The source facts are measurements of the original import and stay exactly as
  * they were stored. The one legitimate change during review is the answer's
- * provenance: a teacher who rewrites the answer confirms it. A client can not
- * use an edit to downgrade a confirmed answer or to attach a different package,
- * a different confidence, or a different import moment.
+ * provenance, and the server decides it: `teacher_confirmed` is set only when
+ * `options.answerChanged` is true, i.e. when the submitted answer really differs
+ * from the stored one. A client that merely sends `provenance: "teacher_confirmed"`
+ * changes nothing, so the confirmation can not be forged. A client can not use
+ * an edit to downgrade a confirmed answer or to attach a different package, a
+ * different confidence, or a different import moment either.
  */
 export function mergeCmqProvenance(
   existing: unknown,
@@ -230,10 +256,22 @@ export function mergeCmqProvenance(
   options: CmqStampOptions = {}
 ): CmqProvenance | null {
   const stored = sanitizeCmqProvenance(existing, { preserveTimestamps: true });
-  if (!stored) return sanitizeCmqProvenance(incoming, options);
-  if (!isPlainObject(incoming)) return stored;
-  const claim = typeof incoming.provenance === 'string' ? incoming.provenance.trim().toLowerCase() : '';
-  if (claim === 'teacher_confirmed' && stored.provenance !== 'teacher_confirmed') {
+  const confirmed = options.answerChanged === true;
+
+  if (!stored) {
+    // A question with no import record (written by hand, or imported before the
+    // block existed) has nothing the server could have reviewed. Its first
+    // block is accepted, but a self-asserted confirmation is not: without a real
+    // answer change that claim degrades to `unknown`.
+    const adopted = sanitizeCmqProvenance(incoming, options);
+    if (!adopted) return null;
+    if (adopted.provenance === 'teacher_confirmed' && !confirmed) {
+      return { ...adopted, provenance: 'unknown' };
+    }
+    return adopted;
+  }
+
+  if (confirmed && stored.provenance !== 'teacher_confirmed') {
     return { ...stored, provenance: 'teacher_confirmed' };
   }
   return stored;

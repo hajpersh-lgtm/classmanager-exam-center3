@@ -219,6 +219,20 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(edited.body.cmq.importBatchId, importedCmq.importBatchId);
     assert.equal(edited.body.cmq.provenance, 'explicit', 'an edit that does not touch the answer leaves the state alone');
 
+    // Claiming the confirmation is not a review: the server compares the stored
+    // answer with the submitted one, and nothing changed here.
+    const forged = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      { cmq: { provenance: 'teacher_confirmed' } },
+      owner.token
+    );
+    assert.equal(forged.status, 200, JSON.stringify(forged.body));
+    assert.equal(forged.body.cmq.provenance, 'explicit', 'a bare confirmation claim must not confirm the answer');
+    const forgedStored = await storedPayload(importedId);
+    assert.equal(forgedStored.cmq.provenance, 'explicit', 'the database kept the original state');
+
     // Rewriting the answer confirms it — and that confirmation is terminal.
     const confirmed = await helpers.api(
       ctx,

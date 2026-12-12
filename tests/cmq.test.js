@@ -694,3 +694,86 @@ test('a state document written before CMQ gains an empty imports collection', ()
   assert.equal(migrated.state.imports.length, 0);
   assert.equal(migrated.state.questions.length, 0);
 });
+
+/*
+ * The reviewed draft -> server payload mapping.
+ *
+ * Server mode sends the same questions the offline bank stores, so this mapping
+ * is the boundary between the two: a field that is dropped here silently stops
+ * reaching the server, and the provenance/confidence block only survives if
+ * every source fact is carried over. The server re-validates the block and
+ * stamps the import moment itself, so the client must not send those.
+ */
+test('the server payload mapping carries every package fact into the import payload', () => {
+  const draft = {
+    cmqId: 'q-12',
+    type: 'mcq',
+    text: 'نیروی وارد بر جسم برابر است با',
+    subject: 'ریاضی',
+    chapter: 'فصل اول',
+    topic: 'نیرو',
+    difficulty: 'آسان',
+    points: 2,
+    scoreState: 'pdf',
+    explanation: 'توضیح',
+    options: ['جرم × شتاب', 'جرم ÷ شتاب', 'شتاب ÷ جرم'],
+    correct: 1,
+    formulas: ['F = m a'],
+    provenance: 'inferred',
+    originalType: 'single_choice',
+    page: 4,
+    confidence: { overall: 0.91, text: 0.9, options: 0.8, answer: 0.7, score: 0.9, image: null },
+    assets: [
+      { path: 'img/a.png', mime: 'image/png', size: 120, dataUrl: 'data:image/png;base64,AAA' },
+      { path: 'img/b.png', mime: 'image/png', size: 99 }
+    ]
+  };
+  const report = {
+    packageHash: 'b'.repeat(64),
+    manifest: {
+      source: { fileName: 'physics-final.pdf', grade: 'ششم' },
+      extraction: { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' }
+    }
+  };
+
+  const payload = CM.CMQ.toServerPayload(draft, report);
+
+  // The academic question itself.
+  assert.equal(payload.type, 'mcq');
+  assert.equal(payload.text, draft.text);
+  assert.equal(payload.subject, 'ریاضی');
+  assert.equal(payload.grade, 'ششم', 'the grade comes from the package manifest');
+  assert.equal(payload.points, 2);
+  assert.equal(payload.scoreState, 'pdf', 'a PDF score stays locked');
+  assert.equal(payload.correct, 1);
+  assert.deepEqual(payload.options, draft.options);
+  assert.deepEqual(payload.formulas, ['F = m a']);
+  assert.deepEqual(payload.tags, ['CMQ']);
+
+  // Only a bounded inline image travels; one without a data URL is dropped.
+  assert.equal(payload.assets.length, 1);
+  assert.equal(payload.assets[0].path, 'img/a.png');
+
+  // The provenance block.
+  assert.equal(payload.cmq.packageHash, report.packageHash);
+  assert.equal(payload.cmq.sourceFile, 'physics-final.pdf');
+  assert.equal(payload.cmq.questionId, 'q-12', 'the question keeps its id inside the package');
+  assert.equal(payload.cmq.originalType, 'single_choice');
+  assert.equal(payload.cmq.page, 4);
+  assert.equal(payload.cmq.provenance, 'inferred');
+  assert.deepEqual(payload.cmq.extraction, report.manifest.extraction);
+  assert.equal(payload.cmq.confidence.answer, 0.7);
+  assert.equal(payload.cmq.importedAt, undefined, 'the client never sends the import moment');
+  assert.equal(payload.cmq.importBatchId, undefined, 'the server mints the batch id');
+});
+
+test('the server payload mapping drops a grade the schema does not know', () => {
+  const payload = CM.CMQ.toServerPayload(
+    { cmqId: 'q-1', type: 'tf', text: 'آسمان آبی است', correct: true, points: 1 },
+    { manifest: { source: { grade: 'سیزدهم' } } }
+  );
+  assert.equal(payload.grade, '');
+  assert.equal(payload.cmq.packageHash, null, 'a package without a hash sends none');
+  assert.equal(payload.cmq.sourceFile, '', 'a manifest without a file name sends none');
+  assert.equal(payload.cmq.provenance, 'unknown', 'a draft without a state is not given one');
+});

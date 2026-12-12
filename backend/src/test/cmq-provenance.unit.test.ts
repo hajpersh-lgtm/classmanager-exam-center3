@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  answerChanged,
   carryCmqProvenance,
   mergeCmqProvenance,
   sanitizeCmqProvenance
@@ -166,10 +167,43 @@ test('editing a question can not rewrite the stored source facts', () => {
 
 test('a teacher who rewrites the answer promotes the answer provenance, and it stays confirmed', () => {
   const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
-  const confirmed = mergeCmqProvenance(stored, { provenance: 'teacher_confirmed' })!;
+  const confirmed = mergeCmqProvenance(stored, undefined, { answerChanged: true })!;
   assert.equal(confirmed.provenance, 'teacher_confirmed');
   const downgraded = mergeCmqProvenance(confirmed, { provenance: 'explicit' })!;
   assert.equal(downgraded.provenance, 'teacher_confirmed', 'an edit can not walk a confirmed answer back');
+});
+
+test('a client can not confirm an answer by asserting the provenance itself', () => {
+  const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
+  const forged = mergeCmqProvenance(stored, { provenance: 'teacher_confirmed' })!;
+  assert.equal(forged.provenance, 'inferred', 'only a real answer change confirms the answer');
+  assert.equal(forged.confidence!.overall, stored.confidence!.overall, 'the measurement is untouched');
+  assert.equal(forged.importedAt, stored.importedAt);
+});
+
+test('a self-asserted confirmation on a question with no import record is not trusted', () => {
+  const adopted = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }))!;
+  assert.equal(adopted.provenance, 'unknown', 'nothing was imported, so nothing was reviewed');
+  const confirmed = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), { answerChanged: true })!;
+  assert.equal(confirmed.provenance, 'teacher_confirmed');
+});
+
+test('answerChanged sees the answer only, not the text or the score', () => {
+  const base = {
+    text: 'الف',
+    points: 1,
+    correct: 0,
+    correctIndexes: [],
+    pairs: [],
+    numericAnswer: null,
+    tolerance: 0,
+    acceptedAnswers: []
+  };
+  assert.equal(answerChanged(base, { ...base, text: 'ب', points: 3 }), false, 'a text or score edit is not an answer review');
+  assert.equal(answerChanged(base, { ...base, correct: 1 }), true);
+  assert.equal(answerChanged(base, { ...base, acceptedAnswers: ['x'] }), true);
+  assert.equal(answerChanged(base, { ...base, tolerance: 0.5 }), true);
+  assert.equal(answerChanged(base, { ...base, pairs: [{ left: 'a', right: 'b' }] }), true);
 });
 
 test('an edit that sends no provenance block leaves the stored one untouched', () => {

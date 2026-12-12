@@ -16,7 +16,7 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
-import { CmqStampOptions, mergeCmqProvenance, sanitizeCmqProvenance } from './cmq-provenance';
+import { answerChanged, CmqStampOptions, mergeCmqProvenance, sanitizeCmqProvenance } from './cmq-provenance';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -896,8 +896,13 @@ export class QuestionsController {
     // Provenance/confidence the CMQ package carried. A question without any
     // keeps no block at all — nothing is invented, and a legacy package keeps
     // importing exactly as before.
+    // Only a real rewrite of the answer may promote the answer state to
+    // `teacher_confirmed`; the server decides that by comparing the stored
+    // answer with the submitted one, never by trusting the client's claim.
     const cmq = existing
-      ? mergeCmqProvenance(existing.cmq, (input || {}).cmq)
+      ? mergeCmqProvenance(existing.cmq, (input || {}).cmq, {
+          answerChanged: answerChanged(shared.schema.normalizeQuestionDraft(existing), draft)
+        })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;
     Object.assign(draft, shared.taxonomy.classification(draft));
