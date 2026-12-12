@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { config } from '../../config';
 import { BackupExecutor } from './backup.executor';
 import { BackupRestoreService } from './backup-restore.service';
@@ -111,18 +111,90 @@ export class BackupRunner implements OnApplicationBootstrap, OnModuleDestroy {
           AND (heartbeat_at IS NULL OR heartbeat_at < now() - interval '2 minutes')
         RETURNING id`
     );
-    const [restores] = await this.dataSource.query(
-      `UPDATE backup_restore_jobs
-          SET status = CASE WHEN cutover_committed_at IS NOT NULL THEN 'completed' ELSE 'rolled_back' END,
-              stage = 'interrupted', progress = 100, completed_at = now(), heartbeat_at = now(),
-              error_code = CASE WHEN cutover_committed_at IS NOT NULL THEN '' ELSE 'INTERRUPTED' END,
-              error_message = CASE WHEN cutover_committed_at IS NOT NULL THEN '' ELSE 'عملیات بازیابی پیش از تعویض متوقف شد؛ پایگاه داده تغییر نکرد.' END
-        WHERE status IN ('running', 'validating')
-          AND (heartbeat_at IS NULL OR heartbeat_at < now() - interval '2 minutes')
-        RETURNING id`
-    );
+    // A restore that committed its cutover replaced the whole database — and
+    // with it `audit_events`, so the request and completion events this
+    // operation wrote before the cutover are gone. If the process died between
+    // the commit and the moment it closed the job, the job is reported
+    // completed with no record of what it did. The events are re-written here,
+    // in the transaction that closes the job, and only when they are missing:
+    // a second reconciliation (a restart, another tick, a crash before commit)
+    // adds nothing, and a crash rolls the replay and the status back together.
+    const [restores] = await this.dataSource.transaction(async (manager) => {
+      const committed: Array<{ id: string; backup_id: string; actor_user_id: string | null }> = await manager.query(
+        `SELECT id, backup_id, actor_user_id
+           FROM backup_restore_jobs
+          WHERE status IN ('running', 'validating')
+            AND cutover_committed_at IS NOT NULL
+            AND (heartbeat_at IS NULL OR heartbeat_at < now() - interval '2 minutes')
+          ORDER BY created_at
+            FOR UPDATE`
+      );
+      for (const job of committed) {
+        // One savepoint per job: a replay that cannot be written (an old backup
+        // whose audit table has another shape, say) must not abort the
+        // reconciliation and leave the job stuck as running — that would block
+        // every later restore through the one-active-restore index.
+        await manager.query('SAVEPOINT restore_audit');
+        try {
+          await this.replayRestoreAudit(manager, job);
+          await manager.query('RELEASE SAVEPOINT restore_audit');
+        } catch (error) {
+          await manager.query('ROLLBACK TO SAVEPOINT restore_audit');
+          this.logger.warn(`Restore ${job.id} audit replay skipped: ${(error as Error).message}`);
+        }
+      }
+      return manager.query(
+        `UPDATE backup_restore_jobs
+            SET status = CASE WHEN cutover_committed_at IS NOT NULL THEN 'completed' ELSE 'rolled_back' END,
+                stage = 'interrupted', progress = 100, completed_at = now(), heartbeat_at = now(),
+                error_code = CASE WHEN cutover_committed_at IS NOT NULL THEN '' ELSE 'INTERRUPTED' END,
+                error_message = CASE WHEN cutover_committed_at IS NOT NULL THEN '' ELSE 'عملیات بازیابی پیش از تعویض متوقف شد؛ پایگاه داده تغییر نکرد.' END
+          WHERE status IN ('running', 'validating')
+            AND (heartbeat_at IS NULL OR heartbeat_at < now() - interval '2 minutes')
+          RETURNING id`
+      );
+    });
     const total = backups.length + verifications.length + restores.length;
     if (total) this.logger.log(`Reconciled ${total} interrupted backup operation(s).`);
+  }
+
+  /**
+   * Records a restored installation's own restore operation after the fact.
+   *
+   * The cutover replaced `audit_events`, so nothing this operation wrote before
+   * it survives; both events are written again here, with the same actions the
+   * normal path uses and a `recovered` marker, and only when the job has no such
+   * event yet. That check is what makes a repeated reconciliation idempotent.
+   */
+  private async replayRestoreAudit(
+    manager: EntityManager,
+    job: { id: string; backup_id: string; actor_user_id: string | null }
+  ): Promise<void> {
+    const existing: Array<{ action: string }> = await manager.query(
+      `SELECT action FROM audit_events
+        WHERE entity_id = $1
+          AND action IN ('admin.backup.restore.requested', 'admin.backup.restore.completed')`,
+      [job.id]
+    );
+    const recorded = new Set(existing.map((row) => row.action));
+    const missing = [
+      { action: 'admin.backup.restore.requested', metadata: { backupId: job.backup_id, replay: true, recovered: true } },
+      { action: 'admin.backup.restore.completed', metadata: { backupId: job.backup_id, recovered: true } }
+    ].filter((event) => !recorded.has(event.action));
+    if (!missing.length) return;
+    // The restored database may not contain the operator who started the job.
+    let actor = job.actor_user_id || null;
+    if (actor) {
+      const present = await manager.query(`SELECT 1 FROM users WHERE id = $1 LIMIT 1`, [actor]);
+      if (!present.length) actor = null;
+    }
+    for (const event of missing) {
+      await manager.query(
+        `INSERT INTO audit_events (actor_user_id, action, entity, entity_id, metadata, ip)
+         VALUES ($1, $2, 'backup_restore', $3, $4::jsonb, '')`,
+        [actor, event.action, job.id, JSON.stringify(event.metadata)]
+      );
+    }
   }
 
   private async processNext(): Promise<boolean> {

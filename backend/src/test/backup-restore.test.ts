@@ -697,6 +697,56 @@ test('backup & restore centre — encrypted snapshots, verification and safe res
     assert.equal(done[0].status, 'completed');
     const after = await ctx.dataSource.query(`SELECT full_name FROM students WHERE id = $1`, [ids.studentId]);
     assert.equal(after[0].full_name, before[0].full_name);
+
+    // The cutover replaced audit_events, so the operation's own record was
+    // lost with it. Recovery writes it again, marked as recovered...
+    const restoredAudit = await ctx.dataSource.query(
+      `SELECT action, metadata FROM audit_events WHERE entity_id = $1 ORDER BY action`,
+      [committed[0].id]
+    );
+    assert.deepEqual(
+      restoredAudit.map((row: any) => row.action),
+      ['admin.backup.restore.completed', 'admin.backup.restore.requested'],
+      'a committed restore reconciled after a crash still records what it did'
+    );
+    assert.equal(restoredAudit[0].metadata.recovered, true, 'the replayed events say they were recovered');
+    // ...and a restore that never committed has no completion to record.
+    const rolledAudit = await ctx.dataSource.query(`SELECT action FROM audit_events WHERE entity_id = $1`, [
+      interrupted[0].id
+    ]);
+    assert.deepEqual(rolledAudit, [], 'a rolled back restore records no completion');
+
+    // Running the reconciliation again, and a job whose events already exist,
+    // add nothing: the replay is idempotent, not a second history.
+    const alreadyAudited = await ctx.dataSource.query(
+      `INSERT INTO backup_restore_jobs
+         (backup_id, status, stage, progress, reason, actor_user_id, target_environment, heartbeat_at, cutover_committed_at)
+       VALUES ($1,'running','cutover',95,'آزمون تکرار',$2,'development', now() - interval '10 minutes', now() - interval '9 minutes')
+       RETURNING id`,
+      [state.goodBackupId, (await ctx.dataSource.query(`SELECT id FROM users WHERE is_platform_admin = true LIMIT 1`))[0].id]
+    );
+    await ctx.dataSource.query(
+      `INSERT INTO audit_events (action, entity, entity_id, metadata) VALUES
+         ('admin.backup.restore.requested','backup_restore',$1,'{}'::jsonb),
+         ('admin.backup.restore.completed','backup_restore',$1,'{}'::jsonb)`,
+      [alreadyAudited[0].id]
+    );
+    await runner.recoverInterrupted();
+    await runner.recoverInterrupted();
+    const committedEvents = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1`,
+      [committed[0].id]
+    );
+    assert.equal(committedEvents[0].count, 2, 'a repeated recovery does not duplicate the audit trail');
+    const existingEvents = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1`,
+      [alreadyAudited[0].id]
+    );
+    assert.equal(existingEvents[0].count, 2, 'an event that already exists is never written a second time');
+    const repeated = await ctx.dataSource.query(`SELECT status FROM backup_restore_jobs WHERE id = $1`, [
+      alreadyAudited[0].id
+    ]);
+    assert.equal(repeated[0].status, 'completed');
   });
 
   await t.test('the migration rolls back and re-applies cleanly', async () => {

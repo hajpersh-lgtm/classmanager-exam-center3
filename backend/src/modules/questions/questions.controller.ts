@@ -403,6 +403,11 @@ export class QuestionsController {
    * excluded, foreign or changed question rejects the whole request before
    * anything is written, so a partial or unapproved import can never happen —
    * including when a client calls this route directly with a forged body.
+   *
+   * An approval is one-shot, and that includes under concurrency: the approvals
+   * are re-read and consumed inside the import transaction, under a lock on the
+   * review session, so of two simultaneous requests that started with the same
+   * approvals only one can consume them.
    */
   @Post('workspaces/:workspaceId/questions/import')
   async importMany(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
@@ -415,6 +420,9 @@ export class QuestionsController {
     // One import request is one batch: the id is minted here, never taken from
     // the client, and stamped into every question that carries provenance.
     const importBatchId = randomUUID();
+    // This read refuses an unapproved request early; it is not what authorizes
+    // the import. The approvals are re-read and consumed inside the transaction
+    // below, where the claim is atomic.
     const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
     const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
     const warnings: Array<{ code: string; path: string; message: string }> = [];
@@ -447,7 +455,52 @@ export class QuestionsController {
     }
     // One transaction: either every approved question is stored and its approval
     // consumed, or nothing at all is written.
+    //
+    // The approvals are re-read here, inside the transaction and under a row
+    // lock, because a read before it is not a claim: two requests that both see
+    // the same unconsumed approval would both insert the question. Every import
+    // of one session locks that session's row first, so concurrent imports are
+    // serialized on it and the later one finds the approval already consumed.
+    // The order is always session row then approval rows, and no other route
+    // takes the session lock, so this cannot deadlock.
     const saved = await this.dataSource.transaction(async (tx) => {
+      const locked = await tx
+        .getRepository(CmqImportReview)
+        .createQueryBuilder('review')
+        .setLock('pessimistic_write')
+        .where('review.id = :id', { id: review.id })
+        .getOne();
+      if (!locked || locked.workspaceId !== workspaceId || locked.teacherId !== actor) {
+        throw errors.notFound('جلسه بازبینی پیدا نشد.');
+      }
+      if (locked.status !== 'open') throw errors.conflict('این جلسه بازبینی بسته شده است.');
+      if (approvalExpired(locked.expiresAt)) {
+        throw errors.conflict('جلسه بازبینی منقضی شده است؛ بسته را دوباره بارگذاری کنید.');
+      }
+      // Under the same lock the approvals the request needs are read again: one
+      // another request already consumed is simply gone from this transaction,
+      // so this request is refused before it writes anything.
+      const live = await tx
+        .getRepository(CmqImportApproval)
+        .createQueryBuilder('approval')
+        .setLock('pessimistic_write')
+        .where('approval.review_id = :reviewId', { reviewId: review.id })
+        .andWhere('approval.workspace_id = :workspaceId', { workspaceId })
+        .andWhere('approval.teacher_id = :teacherId', { teacherId: actor })
+        .andWhere('approval.draft_key IN (:...draftKeys)', { draftKeys: prepared.map((item) => item.draftKey) })
+        .getMany();
+      const liveByKey = new Map(live.map((row) => [row.draftKey, row]));
+      for (const item of prepared) {
+        const approval = liveByKey.get(item.draftKey);
+        if (!approval) {
+          throw errors.forbidden('این سؤال تأیید معلم ندارد و به بانک سؤال منتقل نمی‌شود.');
+        }
+        if (approvalContentHash(item.payload) !== approval.contentHash) {
+          throw errors.conflict('محتوای این سؤال پس از تأیید تغییر کرده است؛ دوباره بازبینی و تأیید کنید.', {
+            draftKey: item.draftKey
+          });
+        }
+      }
       const created: any[] = [];
       for (const item of prepared) {
         const row = await tx.getRepository(Question).save({
@@ -473,7 +526,7 @@ export class QuestionsController {
       await tx.getRepository(CmqImportReview).update(
         { id: review.id },
         {
-          importedCount: (review.importedCount || 0) + created.length,
+          importedCount: (locked.importedCount || 0) + created.length,
           status: remaining === 0 ? 'imported' : 'open',
           updatedAt: new Date()
         }
