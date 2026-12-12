@@ -42,6 +42,14 @@ DATABASE_URL_TEST=postgres://…/cmec_test node --test --test-concurrency=1 dist
 
 روی این شاخه، نتیجه‌ی واقعی این دستورها در `docs/R9-STAGING-READINESS.md` ثبت شده است.
 
+- سوئیت بک‌اند برای هر تست یک دیتابیس موقت می‌سازد و در پایان با
+  `DROP DATABASE … WITH (FORCE)` پاک می‌کند. پس `DATABASE_URL_TEST` باید به یک پستگرس
+  **موقت و اختصاصی** اشاره کند، نه به نمونه‌ی Staging و نه به نمونه‌ای که خود برنامه روی آن
+  اجرا می‌شود؛ در غیر این صورت لاگ همان سرور با `FATAL: terminating connection due to
+  administrator command` (نتیجه‌ی `DROP … WITH (FORCE)`) و خطاهای عمدی مسیرهای منفی
+  (`not-a-uuid`، نقض قید یکتایی) پر می‌شود. این خطاها رفتار برنامه نیستند و ترجمه‌ی آن‌ها
+  در `backend/src/common/errors.ts` پوشش داده شده است.
+
 ## ۳. دیتابیس و role مستقل Staging
 
 با superuser پستگرس (فقط یک‌بار، روی دیتابیس **Staging**):
