@@ -242,9 +242,19 @@ function confirmationSigningInput(
 }
 
 /**
+ * Whether this instance can authenticate a confirmation at all. Without a
+ * usable key the server must not issue one: an unsigned `teacher_confirmed`
+ * record looks verified but proves nothing, so the answer state stays where it
+ * was and the caller reports the configuration problem instead.
+ */
+export function confirmationSigningAvailable(): boolean {
+  return !!config.cmqConfirmationKey;
+}
+
+/**
  * Signs a confirmation record with the server's confirmation key. Returns null
- * when no key is configured; the record is then stored unsigned and can not be
- * trusted after a restore.
+ * when no key is configured — the caller must then record no confirmation
+ * rather than an unsigned one.
  */
 export function signConfirmation(
   questionRowId: string,
@@ -255,24 +265,38 @@ export function signConfirmation(
   return crypto.createHmac('sha256', key).update(confirmationSigningInput(questionRowId, confirmation)).digest('hex');
 }
 
+/** Every key a stored signature may have been issued with: current, then previous. */
+function confirmationVerificationKeys(): Buffer[] {
+  const current = config.cmqConfirmationKey;
+  return current ? [current, ...config.cmqConfirmationPreviousKeys] : [];
+}
+
 /**
  * Whether a confirmation record really was issued by this server for this
  * question. A missing key, a missing signature or any edited field returns
  * false: the record is unverifiable, never assumed authentic.
+ *
+ * A signature made before a rotation still verifies while the old root secret
+ * is listed in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`, so rotating the key does
+ * not silently invalidate legitimate historical confirmations.
  */
 export function verifyConfirmationSignature(
   questionRowId: string,
   confirmation: { by: string; at: string; method: string; signature?: string | null }
 ): boolean {
-  const key = config.cmqConfirmationKey;
+  const keys = confirmationVerificationKeys();
   const signature = typeof confirmation.signature === 'string' ? confirmation.signature.trim() : '';
-  if (!key || !questionRowId || !CONFIRMATION_SIGNATURE.test(signature)) return false;
-  const expected = crypto
-    .createHmac('sha256', key)
-    .update(confirmationSigningInput(questionRowId, confirmation))
-    .digest();
+  if (!keys.length || !questionRowId || !CONFIRMATION_SIGNATURE.test(signature)) return false;
+  const input = confirmationSigningInput(questionRowId, confirmation);
   const provided = Buffer.from(signature, 'hex');
-  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+  let valid = false;
+  // Every candidate key is compared, in constant time, so the loop neither
+  // short-circuits on the matching key nor leaks which one it was.
+  for (const key of keys) {
+    const expected = crypto.createHmac('sha256', key).update(input).digest();
+    if (expected.length === provided.length && crypto.timingSafeEqual(provided, expected)) valid = true;
+  }
+  return valid;
 }
 
 /**
@@ -429,7 +453,25 @@ export function mergeCmqProvenance(
     // The signature binds the reviewer, the moment and the method to this
     // question's row, so a later backup file can not alter any of them.
     const signature = options.questionRowId ? signConfirmation(options.questionRowId, confirmation) : null;
+    // Fail closed: without a usable key (or a row to bind the signature to) the
+    // server can not prove a confirmation, so it records none. The block comes
+    // back unchanged, which keeps the answer state and every source fact.
+    if (!signature) return block;
     return { ...block, provenance: 'teacher_confirmed', confirmation: { ...confirmation, signature } };
+  };
+
+  /**
+   * A stored `teacher_confirmed` is trusted only while it still proves itself
+   * for this row. When a key is available and the record does not verify — a
+   * row written before signatures existed, or one signed under another key — it
+   * drops to `unknown` with the claim kept in `sourceProvenance`, and a later
+   * genuine review signs it again.
+   */
+  const trustworthy = (block: CmqProvenance): CmqProvenance => {
+    if (block.provenance !== 'teacher_confirmed' || !block.confirmation) return block;
+    if (!options.questionRowId || !confirmationSigningAvailable()) return block;
+    if (verifyConfirmationSignature(options.questionRowId, block.confirmation)) return block;
+    return { ...block, provenance: 'unknown', confirmation: null };
   };
 
   if (!stored) {
@@ -442,8 +484,11 @@ export function mergeCmqProvenance(
     return confirmed ? stamp(adopted) : adopted;
   }
 
-  if (confirmed && stored.provenance !== 'teacher_confirmed') return stamp(stored);
-  return stored;
+  const base = trustworthy(stored);
+  // A confirmation is terminal: an ordinary edit neither renews it nor
+  // downgrades it, so its original reviewer and moment are never rewritten.
+  if (!confirmed || base.provenance === 'teacher_confirmed') return base;
+  return stamp(base);
 }
 
 /**
@@ -451,9 +496,17 @@ export function mergeCmqProvenance(
  * import, shared-exam receipt). The copy keeps the original source attribution
  * verbatim; the copy relationship itself is recorded by the row's own
  * `sourceQuestionId`/`sourceSharedExamId`, never by rewriting provenance.
+ *
+ * A confirmation does not travel: its signature is bound to the *source* row,
+ * so on a brand-new row it could never verify. The copy therefore keeps the
+ * claim (`sourceProvenance`) and starts as `unknown` instead of inheriting a
+ * confirmation no teacher made for it.
  */
 export function carryCmqProvenance(source: unknown): CmqProvenance | null {
-  return sanitizeCmqProvenance(source, { preserveTimestamps: true });
+  const block = sanitizeCmqProvenance(source, { preserveTimestamps: true });
+  if (!block) return null;
+  if (block.provenance !== 'teacher_confirmed') return block;
+  return { ...block, provenance: 'unknown', confirmation: null };
 }
 
 /**

@@ -7,6 +7,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { CM, setup } = require('./support/harness');
 const { buildZip, entry } = require('./support/zip');
 
@@ -776,4 +778,22 @@ test('the server payload mapping drops a grade the schema does not know', () => 
   assert.equal(payload.cmq.packageHash, null, 'a package without a hash sends none');
   assert.equal(payload.cmq.sourceFile, '', 'a manifest without a file name sends none');
   assert.equal(payload.cmq.provenance, 'unknown', 'a draft without a state is not given one');
+});
+
+test('the confirmation signing key is server-only and never referenced by the frontend', () => {
+  const root = path.resolve(__dirname, '..');
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|mjs|html|css|json)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(path.join(root, 'src'));
+  assert.ok(files.length > 50, 'the frontend source tree was actually scanned');
+  const offenders = files.filter((file) =>
+    /CMQ_CONFIRMATION_HMAC_KEY|cmqConfirmationKey|cmq-confirmation-v1/.test(fs.readFileSync(file, 'utf8'))
+  );
+  assert.deepEqual(offenders, [], 'the signing key stays on the server and never enters a browser bundle');
 });

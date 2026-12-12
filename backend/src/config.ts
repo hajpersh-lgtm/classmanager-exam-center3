@@ -92,25 +92,51 @@ export const config = {
   get nationalCodeEncKey(): string { return process.env.NATIONAL_CODE_ENC_KEY || ''; },
   /**
    * The HMAC key that authenticates a stored CMQ answer confirmation, so a
-   * workspace backup file can never fabricate one. It is derived from an
-   * existing server secret with a domain-separated label (`cmq-confirmation-v1`)
-   * or supplied explicitly with `CMQ_CONFIRMATION_HMAC_KEY`; either way it is a
-   * server-only value that never reaches a backup, a response or a log.
+   * workspace backup file can never fabricate one. It is derived with a
+   * domain-separated label (`cmq-confirmation-v1`) from `CMQ_CONFIRMATION_HMAC_KEY`
+   * when that is set, and only otherwise from `NATIONAL_CODE_HMAC_KEY`. Either
+   * way it is a server-only value that never reaches a backup, a response or a
+   * log.
    *
-   * `null` means no usable secret is configured. Signing is then unavailable and
-   * a confirmation is stored unsigned; on restore such a record is unverifiable
-   * and is downgraded to `unknown` rather than trusted (see `cmq-provenance.ts`).
+   * `null` means no usable secret is configured, and the caller must then issue
+   * no confirmation at all: an unsigned `teacher_confirmed` record would look
+   * verified while proving nothing (see `cmq-provenance.ts`). A dedicated key
+   * that is present but unusable is deliberately *not* replaced by the fallback
+   * — silently signing with a different secret than the operator configured
+   * would make every later verification depend on the wrong key.
    */
   get cmqConfirmationKey(): Buffer | null {
-    const explicit = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
-    const root = explicit.length >= MIN_NATIONAL_CODE_KEY_LENGTH
-      ? explicit
-      : String(process.env.NATIONAL_CODE_HMAC_KEY || '').trim();
-    if (root.length < MIN_NATIONAL_CODE_KEY_LENGTH) return null;
-    // HMAC-based key derivation: a distinct 32-byte key from the same root,
-    // so the confirmation key is never the raw secret and never the national
-    // code lookup key itself.
-    return crypto.createHmac('sha256', root).update('cmq-confirmation-v1').digest();
+    const root = cmqRootKey();
+    return root ? deriveConfirmationKey(root.root) : null;
+  },
+  /** Where the active key comes from; the source, never the key itself. */
+  get cmqConfirmationKeySource(): 'dedicated' | 'fallback' | 'none' {
+    const root = cmqRootKey();
+    return root ? root.source : 'none';
+  },
+  /**
+   * Root secrets a confirmation signed *before* a rotation may still verify
+   * against (`CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`, comma or space separated).
+   * Verification only: new confirmations are always signed with the current key,
+   * so a rotation keeps historical confirmations verifiable instead of
+   * silently downgrading every one of them.
+   */
+  get cmqConfirmationPreviousKeys(): Buffer[] {
+    return String(process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS || '')
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter((value) => value.length >= MIN_NATIONAL_CODE_KEY_LENGTH)
+      .map(deriveConfirmationKey);
+  },
+  /**
+   * A short, non-reversible label for the active key, safe to print at boot so
+   * an operator can confirm which key an instance loaded without the value ever
+   * reaching a log. Two instances that agree on this fingerprint sign and verify
+   * each other's confirmations.
+   */
+  get cmqConfirmationKeyFingerprint(): string | null {
+    const key = this.cmqConfirmationKey;
+    return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 12) : null;
   },
   // Legacy student login is opt-in only during an explicitly controlled migration.
   get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
@@ -146,6 +172,47 @@ export const config = {
   }
 };
 export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
+
+/** Domain-separation label: the confirmation key is never the raw secret. */
+const CMQ_CONFIRMATION_KEY_LABEL = 'cmq-confirmation-v1';
+
+/**
+ * The root secret the CMQ confirmation key is derived from.
+ *
+ * A dedicated key wins whenever it is set, and a dedicated key that is set but
+ * too short yields `null` instead of falling through to the fallback: an
+ * operator who configured a dedicated secret must never be silently served by a
+ * different one. Only an absent or empty dedicated key falls back.
+ */
+function cmqRootKey(): { root: string; source: 'dedicated' | 'fallback' } | null {
+  const dedicated = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
+  if (dedicated) {
+    return dedicated.length >= MIN_NATIONAL_CODE_KEY_LENGTH ? { root: dedicated, source: 'dedicated' } : null;
+  }
+  const fallback = String(process.env.NATIONAL_CODE_HMAC_KEY || '').trim();
+  return fallback.length >= MIN_NATIONAL_CODE_KEY_LENGTH ? { root: fallback, source: 'fallback' } : null;
+}
+
+/** A distinct 32-byte HMAC-SHA256 key, derived from one root secret. */
+function deriveConfirmationKey(root: string): Buffer {
+  return crypto.createHmac('sha256', root).update(CMQ_CONFIRMATION_KEY_LABEL).digest();
+}
+
+/**
+ * Why CMQ answer confirmations cannot be signed, or `null` when they can.
+ * A missing key is a real capability loss, not a silent degradation: the API
+ * refuses to record a confirmation until it is fixed (see `cmq-provenance.ts`).
+ */
+export function cmqConfirmationKeyProblem(): string | null {
+  const dedicated = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
+  if (dedicated && dedicated.length < MIN_NATIONAL_CODE_KEY_LENGTH) {
+    return `CMQ_CONFIRMATION_HMAC_KEY is set but shorter than ${MIN_NATIONAL_CODE_KEY_LENGTH} characters, so it is unusable and is not replaced by another secret. Generate one with: openssl rand -base64 48`;
+  }
+  if (!cmqRootKey()) {
+    return 'No CMQ confirmation signing key is configured (CMQ_CONFIRMATION_HMAC_KEY, or NATIONAL_CODE_HMAC_KEY as a fallback), so teacher answer confirmations are not issued.';
+  }
+  return null;
+}
 
 export type CookieSameSite = 'lax' | 'strict' | 'none';
 
@@ -249,6 +316,19 @@ export function assertConfig() {
   if (databaseProblem) throw new Error(databaseProblem);
   const badPort = portProblem(process.env.PORT);
   if (badPort) throw new Error(`${badPort} See docs/ENVIRONMENT-VARIABLES.md.`);
+  // A missing or unusable confirmation key does not stop the API from serving,
+  // but it stops it from ever recording a teacher confirmation, so the state is
+  // reported at every boot. The fingerprint identifies the loaded key without
+  // disclosing it: two instances that print the same one can verify each
+  // other's confirmations.
+  const confirmationProblem = cmqConfirmationKeyProblem();
+  if (confirmationProblem) {
+    // eslint-disable-next-line no-console
+    console.warn(`[security] ${confirmationProblem} Teacher answer confirmations will not be recorded until it is fixed.`);
+  } else {
+    // eslint-disable-next-line no-console
+    console.info(`[security] CMQ confirmation signing key: source=${config.cmqConfirmationKeySource} fingerprint=${config.cmqConfirmationKeyFingerprint}`);
+  }
   if (!config.isProd) return;
   const keys: Array<[string, string]> = [
     ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],

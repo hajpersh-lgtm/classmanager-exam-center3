@@ -1117,4 +1117,157 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.ok(row, 'the question is in the admin directory');
     assert.equal(row.cmq.questionId, 'q-1');
   });
+
+  await t.test('the confirmation signing key fails closed, rotates safely and never leaks', async () => {
+    const DEDICATED = 'cmq-integration-dedicated-confirmation-root-2026-abcdef';
+    const ROTATED = 'cmq-integration-rotated-confirmation-root-2026-uvwxyz';
+    const savedDedicated = process.env.CMQ_CONFIRMATION_HMAC_KEY;
+    const savedPrevious = process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS;
+    // The app reads these at request time, so one suite can cover the whole
+    // configuration matrix against the same running server.
+    const setKeys = (dedicated?: string, previous?: string) => {
+      if (dedicated === undefined) delete process.env.CMQ_CONFIRMATION_HMAC_KEY;
+      else process.env.CMQ_CONFIRMATION_HMAC_KEY = dedicated;
+      if (previous === undefined) delete process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS;
+      else process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS = previous;
+    };
+    try {
+      const owner = await teacher('Provenance Key Owner');
+      const imported = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${owner.workspaceId}/questions/import`,
+        {
+          questions: [
+            cmqQuestion({
+              text: 'سؤال کلید امضا',
+              cmq: { ...cmqQuestion().cmq, questionId: 'q-key', provenance: 'inferred' }
+            })
+          ]
+        },
+        owner.token
+      );
+      assert.equal(imported.status, 201, JSON.stringify(imported.body));
+      const questionId = imported.body.questions[0].id as string;
+
+      // 1) A dedicated key that is set but unusable: the edit is saved, no
+      //    confirmation is issued, and the response says why.
+      setKeys('too-short-to-sign');
+      const unsignable = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { correct: 2 }, owner.token);
+      assert.equal(unsignable.status, 200, JSON.stringify(unsignable.body));
+      assert.ok(
+        (unsignable.body.warnings || []).some((warning: any) => warning.code === 'CMQ_CONFIRMATION_UNAVAILABLE'),
+        'the API reports that the confirmation could not be signed'
+      );
+      assert.equal(unsignable.body.cmq.provenance, 'inferred', 'no trusted confirmation is claimed');
+      assert.equal(unsignable.body.cmq.confirmation, null);
+      const unsignableStored = await storedPayload(questionId);
+      assert.equal(unsignableStored.correct, 2, 'the answer change itself is stored');
+      assert.equal(unsignableStored.cmq.provenance, 'inferred');
+      assert.equal(unsignableStored.cmq.confirmation, null, 'no unsigned confirmation record is written');
+      const auditAfterEdit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+        [questionId]
+      );
+      assert.equal(auditAfterEdit[0].count, 0, 'no confirmation event is claimed');
+
+      // 2) A usable dedicated key: the same review is signed and audited.
+      setKeys(DEDICATED);
+      const confirmed = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { correct: 1 }, owner.token);
+      assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+      assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
+      assert.equal(confirmed.body.cmq.confirmation.by, owner.userId, 'the server names the reviewer');
+      assert.match(confirmed.body.cmq.confirmation.signature, /^[a-f0-9]{64}$/);
+      assert.equal((confirmed.body.warnings || []).length, 0, 'a signed review needs no warning');
+      const confirmedAt = confirmed.body.cmq.confirmation.at;
+      const signature = confirmed.body.cmq.confirmation.signature;
+      const auditAfterConfirm = await ctx.dataSource.query(
+        `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+        [questionId]
+      );
+      assert.equal(auditAfterConfirm[0].count, 1, 'the review is audited');
+
+      // 3) An ordinary edit neither downgrades nor re-stamps it.
+      const textOnly = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { text: 'متن ویرایش‌شده سؤال' }, owner.token);
+      assert.equal(textOnly.status, 200, JSON.stringify(textOnly.body));
+      assert.equal(textOnly.body.cmq.provenance, 'teacher_confirmed', 'an ordinary edit can not downgrade it');
+      assert.equal(textOnly.body.cmq.confirmation.at, confirmedAt, 'and does not invent a new review moment');
+      assert.equal(textOnly.body.cmq.confirmation.signature, signature, 'the signature is carried, not renewed');
+
+      // 4) A copy is a new row and never inherits the confirmation.
+      const duplicated = await helpers.api(ctx, 'POST', `/questions/${questionId}/duplicate`, {}, owner.token);
+      assert.ok([200, 201].includes(duplicated.status), JSON.stringify(duplicated.body));
+      assert.equal(duplicated.body.cmq.provenance, 'unknown', 'a copy was never reviewed');
+      assert.equal(duplicated.body.cmq.confirmation, null);
+      assert.equal(duplicated.body.cmq.sourceProvenance, 'inferred', 'the attribution still travels');
+      const duplicateStored = await storedPayload(duplicated.body.id);
+      assert.equal(duplicateStored.cmq.confirmation, null, 'the stored copy carries no confirmation');
+
+      // 5) A backup carries the signature, never the key.
+      const exported = await helpers.api(ctx, 'GET', `/workspaces/${owner.workspaceId}/export`, undefined, owner.token);
+      assert.equal(exported.status, 200, JSON.stringify(exported.body));
+      const backup = exported.body;
+      const encodedBackup = JSON.stringify(backup);
+      assert.equal(encodedBackup.includes(DEDICATED), false, 'the signing key never reaches a backup');
+      assert.equal(encodedBackup.includes(signature), true, 'the signature does');
+      const confirmedRow = backup.questions.find((row: any) => row.id === questionId);
+      assert.ok(confirmedRow, 'the confirmed question is in the backup');
+      assert.equal(confirmedRow.payload.cmq.provenance, 'teacher_confirmed');
+
+      // 6) After a rotation that keeps the old root listed, a restore still
+      //    proves the historical confirmation.
+      setKeys(ROTATED, DEDICATED);
+      const receiver = await teacher('Provenance Rotated Receiver');
+      const trimmed = {
+        ...backup,
+        questions: [confirmedRow],
+        exams: [],
+        assignments: [],
+        attempts: [],
+        answers: [],
+        grading: [],
+        results: []
+      };
+      await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [questionId]);
+      const rotated = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${receiver.workspaceId}/import`,
+        { confirm: true, backup: trimmed },
+        receiver.token
+      );
+      assert.equal(rotated.status, 201, JSON.stringify(rotated.body));
+      assert.equal(rotated.body.imported.confirmationsRestored, 1, 'the previous key keeps history verifiable');
+      const rotatedDetail = await helpers.api(ctx, 'GET', `/questions/${questionId}`, undefined, receiver.token);
+      assert.equal(rotatedDetail.body.cmq.provenance, 'teacher_confirmed');
+      assert.equal(rotatedDetail.body.cmq.confirmation.at, confirmedAt, 'the historical moment is kept');
+      assert.equal(JSON.stringify(rotatedDetail.body).includes(ROTATED), false, 'no signing key in an API response');
+
+      // 7) Once the old root is gone the same backup downgrades instead of
+      //    trusting a record this instance can not prove.
+      setKeys(ROTATED);
+      const receiver2 = await teacher('Provenance Lost Key Receiver');
+      await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [questionId]);
+      const downgraded = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${receiver2.workspaceId}/import`,
+        { confirm: true, backup: trimmed },
+        receiver2.token
+      );
+      assert.equal(downgraded.status, 201, JSON.stringify(downgraded.body));
+      assert.equal(downgraded.body.imported.confirmationsDropped, 1);
+      const downgradedDetail = await helpers.api(ctx, 'GET', `/questions/${questionId}`, undefined, receiver2.token);
+      assert.equal(downgradedDetail.body.cmq.provenance, 'unknown', 'an unprovable confirmation is not trusted');
+      assert.equal(downgradedDetail.body.cmq.confirmation, null);
+      assert.equal(downgradedDetail.body.cmq.sourceProvenance, 'inferred', 'the source claim survives');
+      const auditAfterRestores = await ctx.dataSource.query(
+        `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+        [questionId]
+      );
+      assert.equal(auditAfterRestores[0].count, auditAfterConfirm[0].count, 'a restore is not a new review');
+    } finally {
+      setKeys(savedDedicated, savedPrevious);
+    }
+  });
 });

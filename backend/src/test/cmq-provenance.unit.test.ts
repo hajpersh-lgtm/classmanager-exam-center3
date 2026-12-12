@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   answerChanged,
   carryCmqProvenance,
+  confirmationSigningAvailable,
   mergeCmqProvenance,
   sanitizeCmqProvenance,
   signConfirmation,
   verifyConfirmationSignature,
   verifyRestoredCmqProvenance
 } from '../modules/questions/cmq-provenance';
+import { config, cmqConfirmationKeyProblem } from '../config';
 
 // The confirmation signature needs a server-side key; the suite uses a fixed one.
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -229,15 +231,17 @@ test('an edit body can not forge or rewrite the confirmation record', () => {
   const confirmed = mergeCmqProvenance(stored, undefined, {
     answerChanged: true,
     confirmedBy: 'user-teacher-1',
-    importedAt: '2026-02-03T04:05:06.000Z'
+    importedAt: '2026-02-03T04:05:06.000Z',
+    questionRowId: 'row-1'
   })!;
+  assert.match(confirmed.confirmation!.signature!, /^[a-f0-9]{64}$/, 'the genuine confirmation is signed');
   const forged = mergeCmqProvenance(
     confirmed,
     {
       provenance: 'teacher_confirmed',
       confirmation: { by: 'user-attacker', at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
     },
-    { answerChanged: true, confirmedBy: 'user-attacker', importedAt: '2030-01-01T00:00:00.000Z' }
+    { answerChanged: true, confirmedBy: 'user-attacker', importedAt: '2030-01-01T00:00:00.000Z', questionRowId: 'row-1' }
   )!;
   assert.deepEqual(forged.confirmation, confirmed.confirmation, 'a confirmed answer keeps its original reviewer and moment');
 });
@@ -262,12 +266,22 @@ test('a client can not confirm an answer by asserting the provenance itself', ()
 test('a self-asserted confirmation on a question with no import record is not trusted', () => {
   const adopted = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }))!;
   assert.equal(adopted.provenance, 'unknown', 'nothing was imported, so nothing was reviewed');
-  const confirmed = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), {
+  // A review without a row to bind the signature to can not be proven either, so
+  // the server records none rather than an unsigned record.
+  const unbound = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), {
     answerChanged: true,
     confirmedBy: 'user-teacher-1'
   })!;
+  assert.equal(unbound.provenance, 'unknown', 'an unbound confirmation is not stored');
+  assert.equal(unbound.confirmation, null);
+  const confirmed = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), {
+    answerChanged: true,
+    confirmedBy: 'user-teacher-1',
+    questionRowId: 'row-1'
+  })!;
   assert.equal(confirmed.provenance, 'teacher_confirmed');
   assert.equal(confirmed.confirmation!.by, 'user-teacher-1');
+  assert.match(confirmed.confirmation!.signature!, /^[a-f0-9]{64}$/);
 });
 
 test('answerChanged sees the answer only, not the text or the score', () => {
@@ -377,4 +391,204 @@ test('a restored unsigned legacy confirmation is downgraded and its claim preser
   assert.equal(restored.confirmation, null);
   assert.equal(restored.sourceProvenance, 'teacher_confirmed');
   assert.equal(restored.sourceFile, 'old.pdf', 'the rest of the source record is intact');
+});
+
+// ------------------------------------------------ the confirmation signing key
+//
+// A `teacher_confirmed` record is only worth anything if the server can prove
+// it issued one, so the key that signs it is a release-critical dependency.
+// These cases pin the whole configuration matrix down: what happens with no
+// key, with an empty one, with a dedicated one that is too short, with the
+// fallback, and across a rotation and several instances.
+
+const DEDICATED_KEY = 'cmq-confirmation-dedicated-root-secret-2026-abcdefghij';
+const ROTATED_KEY = 'cmq-confirmation-rotated-root-secret-2026-klmnopqrstuv';
+const FALLBACK_KEY = 'cmq-confirmation-fallback-root-secret-2026-0123456789';
+const REVIEW = { by: 'user-teacher-1', at: '2026-02-03T04:05:06.000Z', method: 'answer_change' };
+
+/** Runs `run` with exactly these environment values, then restores them. */
+function withKeys(keys: Record<string, string | undefined>, run: () => void) {
+  const saved = new Map<string, string | undefined>();
+  for (const [name, value] of Object.entries(keys)) {
+    saved.set(name, process.env[name]);
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  try {
+    run();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+/** The stored block a package with a stated provenance produces. */
+function importedBlock(provenance = 'inferred') {
+  return sanitizeCmqProvenance(complete({ provenance }), { importBatchId: 'batch-1' })!;
+}
+
+test('with no signing key at all, a review issues no trusted confirmation', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: undefined, NATIONAL_CODE_HMAC_KEY: undefined, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(confirmationSigningAvailable(), false);
+    assert.match(String(cmqConfirmationKeyProblem()), /no cmq confirmation signing key/i);
+    const merged = mergeCmqProvenance(importedBlock('explicit'), undefined, {
+      answerChanged: true,
+      confirmedBy: REVIEW.by,
+      questionRowId: 'row-1'
+    })!;
+    assert.equal(merged.provenance, 'explicit', 'the answer state is left exactly as it was');
+    assert.equal(merged.confirmation, null, 'no unsigned confirmation record is invented');
+    assert.equal(merged.sourceProvenance, 'explicit');
+    assert.equal(merged.packageHash, HASH, 'every source fact is untouched');
+  });
+});
+
+test('an empty dedicated key falls back to the national-code key and still signs', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: '   ', NATIONAL_CODE_HMAC_KEY: FALLBACK_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(config.cmqConfirmationKeySource, 'fallback');
+    assert.equal(confirmationSigningAvailable(), true);
+    assert.equal(cmqConfirmationKeyProblem(), null);
+    const signature = signConfirmation('row-1', REVIEW)!;
+    assert.match(signature, /^[a-f0-9]{64}$/, 'a full HMAC-SHA256 digest');
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature }), true);
+  });
+});
+
+test('a dedicated key that is set but too short disables signing instead of borrowing another secret', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: 'too-short', NATIONAL_CODE_HMAC_KEY: FALLBACK_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(config.cmqConfirmationKey, null, 'the fallback is deliberately not used');
+    assert.match(String(cmqConfirmationKeyProblem()), /shorter than 32/);
+    assert.equal(signConfirmation('row-1', REVIEW), null);
+    const merged = mergeCmqProvenance(importedBlock(), undefined, {
+      answerChanged: true,
+      confirmedBy: REVIEW.by,
+      questionRowId: 'row-1'
+    })!;
+    assert.equal(merged.provenance, 'inferred', 'a real review is not recorded as an unprovable confirmation');
+    assert.equal(merged.confirmation, null);
+  });
+});
+
+test('a dedicated key signs independently of the fallback key', () => {
+  let fallbackSignature = '';
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: undefined, NATIONAL_CODE_HMAC_KEY: FALLBACK_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    fallbackSignature = signConfirmation('row-1', REVIEW)!;
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, NATIONAL_CODE_HMAC_KEY: FALLBACK_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(config.cmqConfirmationKeySource, 'dedicated');
+    const signature = signConfirmation('row-1', REVIEW)!;
+    assert.notEqual(signature, fallbackSignature, 'the dedicated key is not the fallback key');
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature }), true);
+    assert.equal(
+      verifyConfirmationSignature('row-1', { ...REVIEW, signature: fallbackSignature }),
+      false,
+      'a signature made with another root does not verify here'
+    );
+  });
+});
+
+test('a rotation keeps older signatures verifiable through the previous key', () => {
+  let before = '';
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    before = signConfirmation('row-1', REVIEW)!;
+  });
+  // Rotated with the old root dropped: the historical signature is unprovable.
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: ROTATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature: before }), false);
+  });
+  // Rotated with the old root listed: history still verifies, new records use
+  // the current key.
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: ROTATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: DEDICATED_KEY }, () => {
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature: before }), true);
+    const after = signConfirmation('row-1', REVIEW)!;
+    assert.notEqual(after, before, 'new confirmations are signed with the current key');
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature: after }), true);
+  });
+});
+
+test('instances sharing one key accept each other, instances with different keys do not', () => {
+  let instanceA = '';
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    instanceA = signConfirmation('row-1', REVIEW)!;
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(signConfirmation('row-1', REVIEW), instanceA, 'the same key and input give the same signature');
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature: instanceA }), true);
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: ROTATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(verifyConfirmationSignature('row-1', { ...REVIEW, signature: instanceA }), false);
+  });
+});
+
+test('a stored confirmation signed under another key is dropped on the next edit', () => {
+  let confirmed: ReturnType<typeof mergeCmqProvenance> = null;
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    confirmed = mergeCmqProvenance(importedBlock(), undefined, {
+      answerChanged: true,
+      confirmedBy: REVIEW.by,
+      importedAt: REVIEW.at,
+      questionRowId: 'row-1'
+    });
+  });
+  assert.equal(confirmed!.provenance, 'teacher_confirmed');
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const kept = mergeCmqProvenance(confirmed, undefined, { questionRowId: 'row-1' })!;
+    assert.equal(kept.provenance, 'teacher_confirmed', 'the right key keeps it confirmed');
+    assert.equal(kept.confirmation!.at, REVIEW.at, 'and never renews the moment');
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: ROTATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const dropped = mergeCmqProvenance(confirmed, undefined, { questionRowId: 'row-1' })!;
+    assert.equal(dropped.provenance, 'unknown', 'an unprovable confirmation is not carried forward');
+    assert.equal(dropped.confirmation, null);
+    assert.equal(dropped.sourceProvenance, 'inferred', 'the source claim survives');
+  });
+});
+
+test('a copy keeps the attribution but never inherits a confirmation', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const confirmed = mergeCmqProvenance(importedBlock(), undefined, {
+      answerChanged: true,
+      confirmedBy: REVIEW.by,
+      questionRowId: 'row-1'
+    })!;
+    assert.equal(confirmed.provenance, 'teacher_confirmed');
+    const copy = carryCmqProvenance(confirmed)!;
+    assert.equal(copy.provenance, 'unknown', 'a copy is a new row and was never reviewed');
+    assert.equal(copy.confirmation, null);
+    assert.equal(copy.sourceProvenance, confirmed.sourceProvenance, 'the claim still travels');
+    assert.equal(copy.packageHash, HASH);
+    assert.equal(copy.importedAt, confirmed.importedAt, 'the original import moment is kept');
+  });
+});
+
+test('a stored confirmation never carries the signing key', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const confirmed = mergeCmqProvenance(importedBlock(), undefined, {
+      answerChanged: true,
+      confirmedBy: REVIEW.by,
+      questionRowId: 'row-1'
+    })!;
+    const encoded = JSON.stringify(confirmed);
+    assert.equal(encoded.includes(DEDICATED_KEY), false, 'the root secret is never stored');
+    assert.equal(encoded.includes(config.cmqConfirmationKey!.toString('hex')), false, 'nor the derived key');
+    assert.match(confirmed.confirmation!.signature!, /^[a-f0-9]{64}$/);
+  });
+});
+
+test('the key fingerprint identifies the loaded key without disclosing it', () => {
+  let dedicated = '';
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    dedicated = String(config.cmqConfirmationKeyFingerprint);
+    assert.match(dedicated, /^[a-f0-9]{12}$/);
+    assert.equal(dedicated.includes(DEDICATED_KEY.slice(0, 8)), false);
+    assert.equal(config.cmqConfirmationKey!.toString('hex').startsWith(dedicated), false);
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: ROTATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.notEqual(config.cmqConfirmationKeyFingerprint, dedicated, 'a different key has a different fingerprint');
+  });
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    assert.equal(config.cmqConfirmationKeyFingerprint, dedicated, 'the same key always has the same fingerprint');
+  });
 });

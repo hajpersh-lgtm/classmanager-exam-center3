@@ -99,6 +99,63 @@ lookup key and the decryption key, so a production boot with
 Both procedures are operator work, not a restart: there is no built-in re-key tool in 3.0.0
 (see `docs/KNOWN-LIMITATIONS.md`).
 
+## CMQ answer confirmations
+
+A CMQ question can carry a teacher confirmation — the record that an authenticated teacher
+actually reviewed its answer inside Xdars. That record is signed with a server-only HMAC, so a
+workspace backup file can never fabricate one (see `docs/CMQ_STANDARD_SPEC.md`).
+
+| Variable | Required | Format | Purpose / behaviour when missing |
+| --- | --- | --- | --- |
+| `CMQ_CONFIRMATION_HMAC_KEY` | **Production** (recommended; ≥ 32 chars) | high-entropy secret, server-only | Root secret the confirmation key is derived from (HMAC-SHA256 with the `cmq-confirmation-v1` label, so the signing key is never the raw value). Set but **shorter than 32 characters** → it is unusable and is *not* replaced by another secret: signing is disabled, no confirmation is issued, and the boot log says so. Empty or absent → the key is derived from `NATIONAL_CODE_HMAC_KEY` instead. |
+| `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` | no | one or more root secrets, comma- or space-separated | Root secrets a confirmation signed *before* a rotation may still verify against. Verification only: new confirmations always use the current key. Drop an entry once no backup or row can still carry a signature made with it. |
+
+**Behaviour when no usable key exists.** The API still serves, still imports and still saves an
+answer edit, but it never writes a `teacher_confirmed` record it can not prove: the answer state
+is left as it was, `sourceProvenance` is untouched, no `question.answer_confirmed` event is
+audited, and the edit response carries the warning `CMQ_CONFIRMATION_UNAVAILABLE`. That is
+deliberate: an unsigned confirmation would look verified while proving nothing.
+
+**Generating the key.** Use one value per environment and never share it between preview and
+production:
+
+```sh
+openssl rand -base64 48    # 64 characters, well above the 32-character minimum
+```
+
+**Keeping it stable.** The key must be identical on every instance (every Passenger worker, every
+container replica) and must survive restarts and deployments: set it once in the host's
+environment/secret store and never regenerate it on boot. Losing it does not corrupt data, but
+every confirmation signed with it becomes unverifiable, so restores of those rows downgrade to
+`unknown` (the claim in `sourceProvenance` is preserved). Keep a copy in the same offline secret
+store as `BACKUP_ENCRYPTION_KEY`, because restoring a workspace archive on another host needs the
+same key to keep its confirmations trusted.
+
+**Verifying which key an instance loaded.** At boot the API logs one line:
+
+```
+[security] CMQ confirmation signing key: source=dedicated fingerprint=3f9a1c0b7d24
+```
+
+The fingerprint is a truncated SHA-256 of the derived key — it identifies the key without
+disclosing it. All instances must print the same fingerprint, and `source` must be `dedicated` in
+production. A `[security] ... Teacher answer confirmations will not be recorded` line means the
+key is missing or unusable.
+
+**Rotating the key.** Rotations are safe and do not need a data migration:
+
+1. Put the current value in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` and the new value in
+   `CMQ_CONFIRMATION_HMAC_KEY`, then restart every instance together.
+2. Historical confirmations keep verifying (restores still trust them) while new confirmations are
+   signed with the new key.
+3. After the retention period you accept for old backups — or once you no longer need to restore
+   an archive written before the rotation — remove the old value from
+   `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`.
+
+Do not rotate by editing the value in place without listing the old one: a confirmation whose
+signature no longer verifies is downgraded to `unknown` on restore, which is safe but loses the
+proof.
+
 ## AI gateway (optional)
 
 | Variable | Default | Behaviour when empty |

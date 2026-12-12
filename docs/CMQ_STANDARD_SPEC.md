@@ -289,29 +289,43 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   `confirmation: { by, at, method: "answer_change", signature }` — the teacher id from the session,
   the server clock, an HMAC `signature`, and a `question.answer_confirmed` audit event. Text,
   points, taxonomy and metadata edits never confirm, a confirmed answer keeps its original
-  confirmation record, and it can never be downgraded.
+  confirmation record, and it can never be downgraded. Only the owner-teacher edit route issues a
+  confirmation: an administrator moderating someone else's question passes no reviewer, so a
+  moderation edit never confirms an answer and never audits one either.
 - **A backup can not forge a confirmation.** A workspace backup is JSON a manager can edit, so a
   structurally valid `confirmation` record is not proof on its own. The server signs the
   confirmation with a server-only HMAC over `by`, `at`, `method` and the question's row id (key
-  derived from the national-code HMAC secret with the `cmq-confirmation-v1` label, or set
-  explicitly with `CMQ_CONFIRMATION_HMAC_KEY`). On restore a `teacher_confirmed` block is kept only
-  when that signature verifies against the row it is restored to; an unsigned, altered or
-  re-targeted record is downgraded to `unknown` with `sourceProvenance` and every other source fact
-  preserved. A genuine export/import round trip keeps a valid confirmation with its original
-  reviewer and moment, and the restore is never reported as a new teacher review (no
+  derived with the `cmq-confirmation-v1` label from `CMQ_CONFIRMATION_HMAC_KEY`, or from the
+  national-code HMAC secret only when no dedicated key is set). On restore a `teacher_confirmed`
+  block is kept only when that signature verifies against the row it is restored to; an unsigned,
+  altered or re-targeted record is downgraded to `unknown` with `sourceProvenance` and every other
+  source fact preserved. A genuine export/import round trip keeps a valid confirmation with its
+  original reviewer and moment, and the restore is never reported as a new teacher review (no
   `question.answer_confirmed` event is emitted). The signing secret never appears in the backup,
-  a response or a downloadable file. Rotating `NATIONAL_CODE_HMAC_KEY` (without setting a stable
-  `CMQ_CONFIRMATION_HMAC_KEY`) makes older signatures unverifiable, so those restores downgrade to
-  `unknown` rather than trust them; set `CMQ_CONFIRMATION_HMAC_KEY` to keep the key independent.
+  a response or a downloadable file.
+- **No key, no confirmation.** If no usable signing key is configured (nothing at all, or a
+  dedicated key that is present but shorter than 32 characters — which is never silently replaced
+  by another secret) the server issues no confirmation: the answer edit is still saved, the answer
+  state and `sourceProvenance` stay as they were, no audit event is written, and the response
+  carries the `CMQ_CONFIRMATION_UNAVAILABLE` warning. An unsigned `teacher_confirmed` record would
+  look verified while proving nothing, so it is never stored.
+- **Rotation is safe.** Signatures made before a rotation keep verifying while the old root secret
+  is listed in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`; new confirmations are always signed with the
+  current key. A rotation that drops the old root without that list does not corrupt anything — the
+  affected confirmations simply become unprovable and restore as `unknown`. See
+  `docs/ENVIRONMENT-VARIABLES.md`.
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
-- **Copies keep the attribution.** Duplicating a question, importing from the shared bank and
-  receiving a shared exam all carry the original block verbatim; the copy relationship is the
-  row's `source_question_id`/`source_shared_exam_id`, never a rewrite of the provenance.
+- **Copies keep the attribution, never the confirmation.** Duplicating a question and receiving a
+  shared exam carry the original block over; the copy relationship is the row's
+  `source_question_id`/`source_shared_exam_id`, never a rewrite of the provenance. A confirmation
+  does not travel: its signature is bound to the source row id, so on a new row it could never
+  verify. The copy keeps the claim in `sourceProvenance` and starts as `unknown` instead of
+  inheriting a confirmation no teacher made for it.
 - **Frozen and hidden where it should be.** A published exam snapshot keeps the block it was
   published with (and so does each student attempt). It is never part of the content hash used
   for duplicate detection, never indexed for search, never shown in the shared bank, and never
