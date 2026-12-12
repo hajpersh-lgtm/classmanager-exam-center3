@@ -2249,3 +2249,36 @@ input.runner-answer { min-height: 48px; }
   .kv-row { flex-direction: column; gap: 2px; }
   .kv-row dd { text-align: right; }
 }
+
+/* Student performance («عملکرد من») */
+.perf-chart .chart-svg { width: 100%; height: auto; display: block; }
+.perf-chart-wrap { overflow-x: auto; }
+.perf-point { cursor: pointer; outline: none; }
+.perf-point circle { transition: fill .15s ease; }
+.perf-point:hover circle, .perf-point:focus-visible circle { fill: var(--brand-50); }
+.perf-bars { display: grid; gap: 10px; }
+.perf-bar-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 58px;
+  grid-template-areas: 'label value' 'track track'; gap: 4px 10px; align-items: center;
+}
+.perf-bar-label { grid-area: label; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
+.perf-bar-label b { font-size: var(--text-sm); color: var(--ink); overflow-wrap: anywhere; }
+.perf-bar-value { grid-area: value; text-align: left; color: var(--ink-2); }
+.perf-bar-track { grid-area: track; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.perf-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7c4df6, #e64a8d); }
+.perf-advice { display: grid; gap: 10px; }
+.perf-advice-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.perf-advice-item .grow { flex: 1; min-width: 0; }
+.perf-advice-item p { margin: 4px 0 0; line-height: 1.9; }
+.perf-exam-list { display: grid; gap: 10px; }
+.perf-exam { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.perf-exam-score { display: grid; gap: 2px; justify-items: end; text-align: left; }
+.perf-exam-score strong { font-size: var(--text-lg); color: var(--ink); }
+.perf-notes { display: grid; gap: 8px; margin-top: 12px; }
+@media (max-width: 640px) {
+  .perf-exam { grid-template-columns: minmax(0, 1fr); }
+  .perf-exam-score { justify-items: start; text-align: right; }
+}
