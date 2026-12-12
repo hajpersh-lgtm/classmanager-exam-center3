@@ -894,6 +894,12 @@
 
     function renderQuestion() {
       const question = attempt.exam.questions[active];
+      // An exam published without questions must not crash the sheet; the
+      // student can still deliver it (the server grades it as it is).
+      if (!question) {
+        setView(questionHost, h('div', { class: 'card' }, D.emptyState('این آزمون سؤالی ندارد؛ می‌توانید پاسخ‌ها را ارسال کنید.')));
+        return;
+      }
       const current = answers[question.id];
       const body = h('div', { class: 'card' });
       body.appendChild(h('div', { class: 'card-head' },
