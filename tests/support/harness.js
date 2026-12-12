@@ -28,6 +28,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'auth.js',
   'cmq.js',
   'cmq-prompt.js',
+  'cmq-review-session.js',
   'service.js',
   'import-service.js'
 ].forEach((file) => require(path.join(core, file)));

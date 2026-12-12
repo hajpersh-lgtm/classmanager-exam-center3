@@ -115,6 +115,35 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     };
   }
 
+  /**
+   * Imports a batch the way the Server Mode review screen does: a review session
+   * is opened, every question is approved individually, and the import then
+   * references those approvals. The route refuses anything else, so every
+   * positive import in this suite goes through this helper.
+   */
+  async function importApproved(actor: { token: string; workspaceId: string }, questions: any[]) {
+    const created = await helpers.api(ctx, 'POST', `/workspaces/${actor.workspaceId}/cmq-reviews`, {}, actor.token);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const reviewId = created.body.review.id as string;
+    for (let index = 0; index < questions.length; index += 1) {
+      const approved = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+        { draftKey: `q-${index + 1}`, question: questions[index], position: index },
+        actor.token
+      );
+      assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    }
+    return helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/questions/import`,
+      { reviewId, questions: questions.map((question, index) => ({ draftKey: `q-${index + 1}`, question })) },
+      actor.token
+    );
+  }
+
   async function storedPayload(questionId: string) {
     const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
     assert.equal(rows.length, 1, 'the question row exists');
@@ -129,13 +158,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   let publishedExamId = '';
 
   await t.test('an import stores the package provenance and confidence in PostgreSQL', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      { questions: [cmqQuestion()] },
-      owner.token
-    );
+    const imported = await importApproved(owner, [cmqQuestion()]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     assert.equal(imported.body.created, 1);
     const created = imported.body.questions[0];
@@ -285,20 +308,12 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('missing confidence stays missing and an unknown answer stays unknown', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      {
-        questions: [
+    const imported = await importApproved(owner, [
           cmqQuestion({
             text: 'سؤالی که استخراج‌گر در آن مطمئن نبود',
             cmq: { provenance: 'unknown', sourceFile: 'scan.pdf', questionId: 'q-unknown' }
           })
-        ]
-      },
-      owner.token
-    );
+        ]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const question = imported.body.questions[0];
     assert.equal(question.cmq.provenance, 'unknown');
@@ -311,13 +326,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('a legacy package without metadata imports exactly as before', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      { questions: [{ type: 'mcq', text: 'سؤال بسته قدیمی', options: ['الف', 'ب'], correct: 0, points: 1 }] },
-      owner.token
-    );
+    const imported = await importApproved(owner, [{ type: 'mcq', text: 'سؤال بسته قدیمی', options: ['الف', 'ب'], correct: 0, points: 1 }]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const question = imported.body.questions[0];
     assert.equal(question.cmq, undefined, 'nothing is invented for a package that carries no provenance');
@@ -327,12 +336,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('malformed and oversized metadata is dropped, never stored', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      {
-        questions: [
+    const imported = await importApproved(owner, [
           { type: 'mcq', text: 'فراداده رشته‌ای', options: ['الف', 'ب'], correct: 0, points: 1, cmq: 'explicit' },
           {
             type: 'mcq',
@@ -362,10 +366,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
               confirmation: { by: { nested: 'not-an-id' }, at: 'not-a-date', method: 'whatever' }
             }
           }
-        ]
-      },
-      owner.token
-    );
+        ]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     assert.equal(imported.body.created, 4, 'a bad metadata block never fails the whole import');
     assert.equal(imported.body.questions[0].cmq, undefined);
@@ -386,12 +387,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('a package that claims a teacher confirmation can not certify it', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      {
-        questions: [
+    const imported = await importApproved(owner, [
           cmqQuestion({
             text: 'سؤالی که بسته ادعا می‌کند معلم تأییدش کرده است',
             cmq: {
@@ -401,10 +397,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
               confirmation: { by: other.userId, at: '1999-01-01T00:00:00.000Z', method: 'answer_change' }
             }
           })
-        ]
-      },
-      owner.token
-    );
+        ]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const question = imported.body.questions[0];
     assert.equal(question.cmq.provenance, 'unknown', 'an import can not confirm itself');
@@ -447,13 +440,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('a row stored before confirmations were verified is read back as a claim', async () => {
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${owner.workspaceId}/questions/import`,
-      { questions: [cmqQuestion({ text: 'سؤال پیش از قاعده تأیید', cmq: { ...cmqQuestion().cmq, questionId: 'q-legacy-claim' } })] },
-      owner.token
-    );
+    const imported = await importApproved(owner, [cmqQuestion({ text: 'سؤال پیش از قاعده تأیید', cmq: { ...cmqQuestion().cmq, questionId: 'q-legacy-claim' } })]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const id = imported.body.questions[0].id;
     // The shape a row written before this rule has: a claim, no record behind it.
@@ -730,12 +717,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
 
   await t.test('workspace backup and restore carry the provenance block', async () => {
     const exporter = await teacher('Provenance Exporter');
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${exporter.workspaceId}/questions/import`,
-      {
-        questions: [
+    const imported = await importApproved(exporter, [
           cmqQuestion({
             text: 'سؤال پشتیبان',
             cmq: {
@@ -748,10 +730,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
               confidence: { overall: 0.66, text: 0.7, answer: 0.66 }
             }
           })
-        ]
-      },
-      exporter.token
-    );
+        ]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const source = imported.body.questions[0];
 
@@ -816,20 +795,12 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
 
   await t.test('a backup restores the source claim and the confirmation separately', async () => {
     const exporter = await teacher('Provenance Backup Confirmed');
-    const imported = await helpers.api(
-      ctx,
-      'POST',
-      `/workspaces/${exporter.workspaceId}/questions/import`,
-      {
-        questions: [
+    const imported = await importApproved(exporter, [
           cmqQuestion({
             text: 'سؤال پشتیبان تأییدشده',
             cmq: { ...cmqQuestion().cmq, questionId: 'q-backup-confirmed', provenance: 'teacher_confirmed' }
           })
-        ]
-      },
-      exporter.token
-    );
+        ]);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const source = imported.body.questions[0];
     assert.equal(source.cmq.provenance, 'unknown', 'the claim arrives unverified');
@@ -907,20 +878,12 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     // Five genuine, server-signed confirmations, each for its own question id.
     const created: Array<{ id: string; confirmedAt: string }> = [];
     for (const label of ['a', 'b', 'c', 'd', 'e']) {
-      const imported = await helpers.api(
-        ctx,
-        'POST',
-        `/workspaces/${exporter.workspaceId}/questions/import`,
-        {
-          questions: [
+      const imported = await importApproved(exporter, [
             cmqQuestion({
               text: `سؤال امضاشده ${label}`,
               cmq: { ...cmqQuestion().cmq, questionId: `q-sig-${label}`, provenance: 'inferred' }
             })
-          ]
-        },
-        exporter.token
-      );
+          ]);
       assert.equal(imported.status, 201, JSON.stringify(imported.body));
       const id = imported.body.questions[0].id as string;
       const confirmed = await helpers.api(ctx, 'PATCH', `/questions/${id}`, { correct: 2 }, exporter.token);
@@ -1133,20 +1096,12 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     };
     try {
       const owner = await teacher('Provenance Key Owner');
-      const imported = await helpers.api(
-        ctx,
-        'POST',
-        `/workspaces/${owner.workspaceId}/questions/import`,
-        {
-          questions: [
+      const imported = await importApproved(owner, [
             cmqQuestion({
               text: 'سؤال کلید امضا',
               cmq: { ...cmqQuestion().cmq, questionId: 'q-key', provenance: 'inferred' }
             })
-          ]
-        },
-        owner.token
-      );
+          ]);
       assert.equal(imported.status, 201, JSON.stringify(imported.body));
       const questionId = imported.body.questions[0].id as string;
 

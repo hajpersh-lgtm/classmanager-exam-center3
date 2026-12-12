@@ -32,6 +32,7 @@ import { PlatformOperations1700000003000 } from './1700000003000-PlatformOperati
 import { SupportNotifications1700000003100 } from './1700000003100-SupportNotifications';
 import { HealthMonitoring1700000003200 } from './1700000003200-HealthMonitoring';
 import { BackupRestore1700000003300 } from './1700000003300-BackupRestore';
+import { CmqImportApproval1700000003400 } from './1700000003400-CmqImportApproval';
 
 /**
  * The one migration registry.
@@ -75,5 +76,6 @@ export const MIGRATIONS = [
   PlatformOperations1700000003000,
   SupportNotifications1700000003100,
   HealthMonitoring1700000003200,
-  BackupRestore1700000003300
+  BackupRestore1700000003300,
+  CmqImportApproval1700000003400
 ];

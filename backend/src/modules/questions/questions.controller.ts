@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
-import { Question, QuestionReport, User, Workspace } from '../../database/entities';
+import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -25,6 +25,13 @@ import {
   sanitizeCmqProvenance,
   verifyRestoredCmqProvenance
 } from './cmq-provenance';
+import {
+  approvalContentHash,
+  approvalExpired,
+  IMPORT_REVIEW_TTL_MS,
+  MAX_IMPORT_QUESTIONS,
+  readDraftKey
+} from './cmq-import-approval';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -53,6 +60,8 @@ export class QuestionsController {
     @InjectRepository(QuestionReport) private readonly reports: Repository<QuestionReport>,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
     @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(CmqImportReview) private readonly reviews: Repository<CmqImportReview>,
+    @InjectRepository(CmqImportApproval) private readonly approvals: Repository<CmqImportApproval>,
     private readonly admin: PlatformAdminService,
     private readonly reauth: ReauthService,
     private readonly dedup: DedupService,
@@ -241,36 +250,272 @@ export class QuestionsController {
     return rows.map((row) => this.view(row, false));
   }
 
+  // ------------------------------------------- CMQ import review (Server Mode)
+
+  /**
+   * Opens one review session for one CMQ package.
+   *
+   * The session is what binds a later approval to this particular review: an
+   * approval given in one session can never authorize an import through
+   * another. It belongs to the signed-in teacher and the workspace, and expires
+   * on its own, so an abandoned review leaves nothing that could be replayed.
+   */
+  @Post('workspaces/:workspaceId/cmq-reviews')
+  async openCmqReview(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const review = await this.reviews.save({
+      workspaceId,
+      teacherId: actor,
+      sourceFile: String((body && body.sourceFile) || '').trim().slice(0, 180),
+      status: 'open',
+      importedCount: 0,
+      expiresAt: new Date(Date.now() + IMPORT_REVIEW_TTL_MS)
+    });
+    return { review: this.reviewView(review) };
+  }
+
+  /** The approvals this teacher has given in this session (for resuming it). */
+  @Get('workspaces/:workspaceId/cmq-reviews/:reviewId')
+  async readCmqReview(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('reviewId') reviewId: string
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const review = await this.reviews.findOne({ where: { id: String(reviewId) } });
+    if (!review || review.workspaceId !== workspaceId || review.teacherId !== actor) {
+      throw errors.notFound('جلسه بازبینی پیدا نشد.');
+    }
+    const rows = await this.approvals.find({
+      where: { reviewId: review.id, workspaceId, teacherId: actor },
+      order: { position: 'ASC', approvedAt: 'ASC' }
+    });
+    return {
+      review: this.reviewView(review),
+      approvals: rows.map((row) => ({
+        draftKey: row.draftKey,
+        contentHash: row.contentHash,
+        position: row.position,
+        approvedAt: row.approvedAt
+      }))
+    };
+  }
+
+  /**
+   * Records one explicit teacher approval of one reviewed question.
+   *
+   * The submitted draft is validated by the same pipeline the import uses, so a
+   * question whose blocking problems are not fixed can never be approved — and
+   * the approval stores the hash of the *validated* content, so the approval is
+   * bound to exactly what the teacher reviewed. Nothing about the actor, the
+   * workspace or the moment comes from the request.
+   */
+  @Post('workspaces/:workspaceId/cmq-reviews/:reviewId/approvals')
+  async approveCmqDraft(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('reviewId') reviewId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const review = await this.usableReview(actor, workspaceId, reviewId);
+    const draftKey = readDraftKey(body && body.draftKey);
+    const question = body && body.question;
+    if (!question || typeof question !== 'object') {
+      throw errors.validation('محتوای سؤال برای تأیید ارسال نشده است.');
+    }
+    // Full validation: a question that can not be imported can not be approved.
+    const { draft, warnings } = await this.validate(question, actor, undefined, { importBatchId: review.id });
+    const contentHash = approvalContentHash(draft);
+    const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
+      ? body.position
+      : 0;
+    const approvedAt = new Date();
+    const existing = await this.approvals.findOne({ where: { reviewId: review.id, draftKey } });
+    if (existing) {
+      // A re-approval after an edit replaces the record: the old content hash
+      // stops existing, so the previous approval can never authorize anything.
+      await this.approvals.update(
+        { id: existing.id },
+        { contentHash, position, approvedAt, consumedAt: null }
+      );
+    } else {
+      await this.approvals.save({
+        reviewId: review.id,
+        workspaceId,
+        teacherId: actor,
+        draftKey,
+        contentHash,
+        position,
+        approvedAt
+      });
+    }
+    await this.audit.record({
+      workspaceId,
+      actorUserId: actor,
+      action: 'cmq.question_approved',
+      entity: 'cmq_import_review',
+      entityId: review.id,
+      metadata: { draftKey, contentHash }
+    });
+    return { approval: { draftKey, contentHash, approvedAt: approvedAt.toISOString(), position }, warnings };
+  }
+
+  /** Withdraws an approval before the import; the question is simply not sent. */
+  @Delete('workspaces/:workspaceId/cmq-reviews/:reviewId/approvals/:draftKey')
+  async revokeCmqApproval(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('reviewId') reviewId: string,
+    @Param('draftKey') draftKey: string
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const review = await this.reviews.findOne({ where: { id: String(reviewId) } });
+    if (!review || review.workspaceId !== workspaceId || review.teacherId !== actor) {
+      throw errors.notFound('جلسه بازبینی پیدا نشد.');
+    }
+    const key = readDraftKey(String(draftKey));
+    await this.approvals.delete({ reviewId: review.id, draftKey: key, workspaceId, teacherId: actor });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: actor,
+      action: 'cmq.question_approval_revoked',
+      entity: 'cmq_import_review',
+      entityId: review.id,
+      metadata: { draftKey: key }
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Transfers a reviewed package to the question bank.
+   *
+   * Every question needs its own approval in this review session, given by this
+   * teacher in this workspace, for exactly this content. A single unapproved,
+   * excluded, foreign or changed question rejects the whole request before
+   * anything is written, so a partial or unapproved import can never happen —
+   * including when a client calls this route directly with a forged body.
+   */
   @Post('workspaces/:workspaceId/questions/import')
   async importMany(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string, @Body() body: any) {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
-    const rows: any[] = Array.isArray(body?.questions) ? body.questions : [];
-    if (!rows.length) throw errors.validation('فهرست سؤال‌ها خالی است.');
-    if (rows.length > 500) throw errors.validation('حداکثر ۵۰۰ سؤال در هر بار وارد کردن.');
-    const saved: any[] = [];
-    const warnings: Array<{ code: string; path: string; message: string }> = [];
+    const review = await this.usableReview(actor, workspaceId, body && body.reviewId);
+    const items: any[] = Array.isArray(body && body.questions) ? body.questions : [];
+    if (!items.length) throw errors.validation('فهرست سؤال‌ها خالی است.');
+    if (items.length > MAX_IMPORT_QUESTIONS) throw errors.validation('حداکثر ۵۰۰ سؤال در هر بار وارد کردن.');
     // One import request is one batch: the id is minted here, never taken from
     // the client, and stamped into every question that carries provenance.
     const importBatchId = randomUUID();
-    for (const row of rows) {
-      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(row, actor, undefined, { importBatchId });
+    const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
+    const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
+    const warnings: Array<{ code: string; path: string; message: string }> = [];
+    const prepared: Array<{ draftKey: string; payload: any; searchText: string }> = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const draftKey = readDraftKey(item && item.draftKey);
+      if (seen.has(draftKey)) throw errors.validation('یک سؤال دو بار در همین درخواست ارسال شده است.', { draftKey });
+      seen.add(draftKey);
+      const approval = approvedByKey.get(draftKey);
+      if (!approval) {
+        throw errors.forbidden('این سؤال تأیید معلم ندارد و به بانک سؤال منتقل نمی‌شود.');
+      }
+      // The payload is re-validated from scratch: an approval proves the teacher
+      // reviewed this content, never that the content is valid.
+      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(
+        item && item.question,
+        actor,
+        undefined,
+        { importBatchId }
+      );
+      // Bound to the exact reviewed content: an edit after approval, a swapped
+      // answer key or a different question changes the hash and no longer
+      // authorizes an import.
+      if (approvalContentHash(payload) !== approval.contentHash) {
+        throw errors.conflict('محتوای این سؤال پس از تأیید تغییر کرده است؛ دوباره بازبینی و تأیید کنید.', { draftKey });
+      }
       rowWarnings.forEach((warning) => warnings.push(warning));
-      const created = await this.questions.save({
-        workspaceId,
-        type: payload.type,
-        payload,
-        searchText,
-        status: 'active',
-        visibility: 'private',
-        publishStatus: 'private',
-        bankVersion: 1,
-        createdBy: actor
-      });
-      saved.push(this.view(created));
+      prepared.push({ draftKey, payload, searchText });
     }
-    await this.audit.record({ workspaceId, actorUserId: actor, action: 'questions.imported', entity: 'question', metadata: { count: saved.length } });
+    // One transaction: either every approved question is stored and its approval
+    // consumed, or nothing at all is written.
+    const saved = await this.dataSource.transaction(async (tx) => {
+      const created: any[] = [];
+      for (const item of prepared) {
+        const row = await tx.getRepository(Question).save({
+          workspaceId,
+          type: item.payload.type,
+          payload: item.payload,
+          searchText: item.searchText,
+          status: 'active',
+          visibility: 'private',
+          publishStatus: 'private',
+          bankVersion: 1,
+          createdBy: actor
+        });
+        created.push(this.view(row));
+      }
+      // A consumed approval leaves no permanent record: the import itself is the
+      // lasting fact, and the audit trail names the review it came from.
+      await tx.getRepository(CmqImportApproval).delete({
+        reviewId: review.id,
+        draftKey: In(prepared.map((item) => item.draftKey))
+      });
+      const remaining = await tx.getRepository(CmqImportApproval).count({ where: { reviewId: review.id } });
+      await tx.getRepository(CmqImportReview).update(
+        { id: review.id },
+        {
+          importedCount: (review.importedCount || 0) + created.length,
+          status: remaining === 0 ? 'imported' : 'open',
+          updatedAt: new Date()
+        }
+      );
+      return created;
+    });
+    await this.audit.record({
+      workspaceId,
+      actorUserId: actor,
+      action: 'questions.imported',
+      entity: 'question',
+      metadata: { count: saved.length, reviewId: review.id }
+    });
     return { created: saved.length, questions: saved, warnings };
+  }
+
+  /** The review session this request may act on, or the reason it may not. */
+  private async usableReview(actor: string, workspaceId: string, reviewId: unknown) {
+    const id = String(reviewId == null ? '' : reviewId).trim();
+    if (!isUuid(id)) throw errors.validation('جلسه بازبینی معتبر نیست؛ بسته را دوباره بارگذاری کنید.');
+    const review = await this.reviews.findOne({ where: { id } });
+    // A session of another teacher or another workspace is indistinguishable
+    // from a missing one.
+    if (!review || review.workspaceId !== workspaceId || review.teacherId !== actor) {
+      throw errors.notFound('جلسه بازبینی پیدا نشد.');
+    }
+    if (review.status !== 'open') throw errors.conflict('این جلسه بازبینی بسته شده است.');
+    if (approvalExpired(review.expiresAt)) {
+      throw errors.conflict('جلسه بازبینی منقضی شده است؛ بسته را دوباره بارگذاری کنید.');
+    }
+    return review;
+  }
+
+  private reviewView(review: CmqImportReview) {
+    return {
+      id: review.id,
+      sourceFile: review.sourceFile,
+      status: review.status,
+      importedCount: review.importedCount,
+      expiresAt: review.expiresAt,
+      createdAt: review.createdAt
+    };
   }
 
   // -------------------------------------------------------------- shared bank

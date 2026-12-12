@@ -440,7 +440,10 @@ test('teacher password recovery — issue, reset, security and migration', async
     // A newer migration may be registered after this one, so roll back until
     // this migration's own table is gone (bounded, so a broken `down` fails the
     // assertion instead of spinning).
-    for (let attempt = 0; attempt < 10 && (await table()).length > 0; attempt += 1) {
+    // The bound is generous enough for the migrations registered after this one
+    // (it grows with the schema) while still failing on a `down` that never
+    // drops the table.
+    for (let attempt = 0; attempt < 20 && (await table()).length > 0; attempt += 1) {
       await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     }
     assert.equal((await table()).length, 0, 'down drops the recovery table and its indexes');

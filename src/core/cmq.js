@@ -1204,6 +1204,9 @@
         next.warnings.push(issue('SCORE_INVALID', 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).', 'warn'));
       }
     }
+    // The package's grade can be corrected during review; an unsupported value
+    // is ignored instead of being stored.
+    if (p.grade != null && CM.schema.GRADES.indexOf(p.grade) >= 0) next.grade = p.grade;
     if (p.subject != null) next.subject = U.safeText(p.subject, 60);
     if (p.topic != null) next.topic = U.safeText(p.topic, 60);
     if (p.chapter != null) next.chapter = U.safeText(p.chapter, 120);
@@ -1243,7 +1246,11 @@
       text: draft.text,
       type: draft.type,
       subject: draft.subject || '',
-      grade: CM.schema.GRADES.indexOf(grade) >= 0 ? grade : '',
+      // The teacher may correct the package's grade during review; without a
+      // correction the manifest's grade is used exactly as before.
+      grade: CM.schema.GRADES.indexOf(draft.grade) >= 0
+        ? draft.grade
+        : (CM.schema.GRADES.indexOf(grade) >= 0 ? grade : ''),
       chapter: draft.chapter || '',
       topic: draft.topic || '',
       difficulty: draft.difficulty || 'آسان',
