@@ -111,7 +111,6 @@ CMEC_API_BASE=              # خالی در تک‌مبدأ
 AI_PROVIDER=                # خالی — AI خاموش می‌ماند
 AI_MODEL=
 AI_API_KEY=
-STUDENT_LEGACY_LOGIN=0
 ```
 
 `SUPER_ADMIN_BOOTSTRAP_SECRET` فقط در پنجره‌ی §۷ ست می‌شود.

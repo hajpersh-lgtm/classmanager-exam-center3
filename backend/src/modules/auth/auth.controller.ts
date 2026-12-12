@@ -32,12 +32,16 @@ class TeacherLoginDto {
 }
 
 class StudentLoginDto {
-  /** Final contract: the global national code and the account password. */
+  /** The only sign-in contract: the global national code and the account password. */
   @IsOptional() @IsString() nationalCode?: string;
   @IsOptional() @IsString() password?: string;
-  /** Transitional contract (STUDENT_LEGACY_LOGIN): teacher-chosen username. */
+  /**
+   * The retired sign-in shapes are still *accepted* by this DTO so an old
+   * client receives the same 401 as a wrong password instead of a 400
+   * validation error. They are ignored: the service signs a student in only
+   * by national code, and nothing in the codebase reads these fields.
+   */
   @IsOptional() @IsString() username?: string;
-  /** Legacy contract (accounts created before usernames existed). */
   @IsOptional() @IsString() workspace?: string;
   @IsOptional() @IsString() code?: string;
   @IsOptional() @IsString() pin?: string;
@@ -118,11 +122,9 @@ function identityOf(principal: Principal): { userId?: string; studentId?: string
  * that normalize to the same code land in one bucket.
  */
 function studentIdentity(dto: StudentLoginDto): string {
-  return dto.nationalCode != null
-    ? `nc:${nationalCodeHmac(dto.nationalCode)}`
-    : dto.username != null
-      ? String(dto.username).trim().toLowerCase()
-      : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+  // A request with no national code (the retired username or workspace+code
+  // shapes) shares one bucket: every such attempt is refused anyway.
+  return dto.nationalCode != null ? `nc:${nationalCodeHmac(dto.nationalCode)}` : 'nc:missing';
 }
 
 /** The per-address sign-in limiter key for a student attempt. */

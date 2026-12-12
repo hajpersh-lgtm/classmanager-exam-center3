@@ -42,11 +42,11 @@ Xdars ships in two forms with different boundaries. Read the section that matche
   operator (super admin or database). Plan for an out-of-band support channel.
 - **No email at all.** Teacher registration, approval and rejection are in-app only; nothing
   is sent to the user's address.
-- **`STUDENT_LEGACY_LOGIN` defaults to `0`.** Production therefore accepts national-code sign-in
-  only. The older username+password and workspace-code+PIN paths remain available only while the
-  operator sets `1` for a controlled migration window; keep it on until every student account has
-  a national code — otherwise students who never registered one can no longer sign in.
-  National-code sign-in is always available either way.
+- **National code + password is the only student sign-in.** The older username+password and
+  workspace-code+PIN paths are removed from the code, not switched off, so no setting can
+  re-enable them. A student account with no national code therefore cannot sign in until its
+  teacher attaches one (`PATCH /api/v1/students/:id` with `nationalCode`); the account's data,
+  memberships and results are unaffected.
 - **National-code keys cannot be rotated in place.** There is no re-keying tool: rotating
   `NATIONAL_CODE_HMAC_KEY` breaks every existing lookup, and replacing `NATIONAL_CODE_ENC_KEY`
   makes the stored ciphertext unreadable. See `docs/ENVIRONMENT-VARIABLES.md`.

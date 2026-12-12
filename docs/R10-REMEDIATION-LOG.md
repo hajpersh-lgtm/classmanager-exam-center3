@@ -281,3 +281,47 @@ node tools/package-release.mjs
 
 و `docs/RELEASE-3.0.0-SHA256SUMS` به‌روزرسانی شد. `tests/release-hashes.test.js` این را تضمین
 می‌کند.
+
+---
+
+## R10-F1 — ورود دانش‌آموز با نام کاربری و «فضای کاری + کد + PIN» با یک متغیر محیطی بازمی‌شد
+
+| | |
+| --- | --- |
+| فایل | `backend/src/modules/auth/auth.service.ts`، `backend/src/modules/auth/auth.controller.ts`، `backend/src/config.ts` |
+| شدت | **Medium** |
+| وضعیت | **رفع شد — حذف دائمی، نه خاموش‌کردن** |
+
+**وضعیت پیش از اصلاح.** `loginStudent` سه شکل ورود داشت: کد ملی + رمز (قرارداد نهایی)،
+نام کاربری + رمز (`loginStudentByUsername`) و «فضای کاری + کد + PIN» (`loginStudentLegacy`).
+دو شکل دوم فقط با `STUDENT_LEGACY_LOGIN=1` فعال می‌شدند.
+
+**اثر واقعی.** یک متغیر محیطی می‌توانست هویت دانش‌آموز را از «کد ملی، یکتا در کل سامانه» به
+«نام کاربری انتخابی معلم» برگرداند: نام کاربری نه کد ملی دارد، نه یکتایی سراسری، و نه
+همان سطل محدودیت نرخ را می‌خورد. هر نسخه‌ی اشتباه از `.env`، یا یک `docker run -e`، مسیر
+ضعیف‌تر را روی Production باز می‌کرد — بدون هیچ تغییری در کد و بدون هیچ تستی که مانع شود.
+
+**اصلاح.**
+
+- `loginStudentByUsername` و `loginStudentLegacy` از سرویس حذف شدند؛ `loginStudent` اکنون
+  تنها `loginStudentByNationalCode` را صدا می‌زند. درخواستی که فقط فیلدهای بازنشسته را دارد،
+  بدون کد ملی به همان مسیر می‌رسد و **دقیقاً همان ۴۰۱ عمومی** را می‌گیرد.
+- DTO همان فیلدها را می‌پذیرد (نه بیشتر) تا کلاینت قدیمی به‌جای `400 VALIDATION` همان `401`
+  را ببیند؛ هیچ کدی این فیلدها را نمی‌خواند.
+- `config.studentLegacyLogin` و هشدار boot حذف شدند؛ کلید از `.env.production.example`،
+  `.env.staging.example` و مستندات (`ENVIRONMENT-VARIABLES`، `MIGRATION`، `STUDENT-IDENTITY`،
+  `KNOWN-LIMITATIONS`، `RELEASE-3.0.0`، `R9-*`، `DEPLOYMENT-CPANEL`، `API-CONTRACTS`) پاک شد.
+- رکورد audit ورود دانش‌آموز همان `workspaceId` را نگه می‌دارد، پس `auth.student.login` هنوز
+  در گزارش audit معلم دیده می‌شود (این رگرسیون در اجرای `integration` گرفته و رفع شد).
+- ورود با کد ملی، dummy hash (زمان پاسخ یکسان) و محدودیت نرخ دست‌نخورده ماندند.
+
+**حساب‌های قدیمی.** داده‌ی حساب (نام کاربری، عضویت‌ها، تلاش‌ها، نتایج) حذف یا بازنویسی نشد.
+حسابی که کد ملی ندارد تا زمانی که معلم از `PATCH /api/v1/students/:id` با `nationalCode`
+کد ملی را ثبت کند نمی‌تواند وارد شود؛ مسیر مهاجرت در `docs/STUDENT-IDENTITY.md` و
+`docs/MIGRATION.md` به‌روزرسانی شد.
+
+**تست Regression.** `backend/src/test/student-login-contract.test.ts` (۶ زیرتست، روی HTTP واقعی):
+نام کاربری + رمز صحیح → ۴۰۱ بدون توکن، «فضای کاری + کد + PIN» → ۴۰۱، کد ملی + رمز → ۲۰۱،
+بدنه‌ی رد شدن دقیقاً برابر بدنه‌ی کد ملی نادرست، و کل فایل با `STUDENT_LEGACY_LOGIN=1` اجرا
+می‌شود تا ثابت شود این متغیر دیگر هیچ کاری نمی‌کند. تست‌های موجودِ ورود دانش‌آموز در
+`integration` و سوئیت‌های تحلیلی از نام کاربری به کد ملی منتقل شدند (پوشش کم نشد).

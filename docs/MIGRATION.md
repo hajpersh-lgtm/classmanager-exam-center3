@@ -186,8 +186,11 @@ number of legacy students (they register a national code after the upgrade).
    ```
 6. **Start the new image** and check `/api/v1/health/ready`. Starting, restarting or
    recreating the container does not apply migrations.
-7. **Smoke test**: a pre-upgrade teacher signs in; a pre-upgrade student still signs in with
-   their existing method (`STUDENT_LEGACY_LOGIN=1`); one exam and one result open correctly.
+7. **Smoke test**: a pre-upgrade teacher signs in; a pre-upgrade student signs in with their
+   national code and password. An account that has no national code yet is given one by its
+   teacher (`PATCH /api/v1/students/:id` with `nationalCode`) before the student signs in; the
+   retired username and workspace+code+PIN shapes answer 401. One exam and one result open
+   correctly.
 8. Only then re-open the deployment to students.
 
 ### 1.5 Rollback

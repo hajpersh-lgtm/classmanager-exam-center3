@@ -13,6 +13,7 @@ import {
   apiChunked,
   uniqueEmail,
   uniqueUsername,
+  uniqueNationalCode,
   activateTeacherFixture,
   resetAuthLimits,
   TestContext
@@ -41,10 +42,6 @@ process.env.NATIONAL_CODE_ENC_KEY = 'integration-national-code-encryption-key-20
 // because NODE_ENV is "test"; no external provider is contacted anywhere.
 const AI_TEST_KEY = 'sk-test-ai-credential-sentinel';
 process.env.NODE_ENV = 'test';
-// The suite covers the controlled migration window: production defaults the
-// legacy username sign-in off, but it must keep working while existing accounts
-// are moved to national codes, so the tests enable it explicitly.
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.AI_PROVIDER = 'mock';
 process.env.AI_MODEL = 'mock-model-1';
 process.env.AI_API_KEY = AI_TEST_KEY;
@@ -192,28 +189,31 @@ test('Xdars API — integration', async (t) => {
     const clsB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class B' }, state.teacher.accessToken);
     state.classB = clsB.body;
 
+    const studentOneCode = uniqueNationalCode();
+    const studentTwoCode = uniqueNationalCode();
+
     const student = await api(
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Student One', classId: cls.body.id, username: uniqueUsername('one'), password: 'Student123' },
+      { fullName: 'Student One', classId: cls.body.id, nationalCode: studentOneCode, username: uniqueUsername('one'), password: 'Student123' },
       state.teacher.accessToken
     );
     assert.equal(student.status, 201);
     assert.ok(student.body.username, 'the teacher-chosen username is stored');
     assert.equal(student.body.password, undefined, 'no password is ever returned');
     assert.equal(student.body.pin, undefined, 'the server no longer mints a PIN');
-    state.student = { ...student.body, password: 'Student123' };
+    state.student = { ...student.body, password: 'Student123', nationalCode: studentOneCode };
 
     const studentB = await api(
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Student Two', classId: clsB.body.id, username: uniqueUsername('two'), password: 'Student456' },
+      { fullName: 'Student Two', classId: clsB.body.id, nationalCode: studentTwoCode, username: uniqueUsername('two'), password: 'Student456' },
       state.teacher.accessToken
     );
     assert.equal(studentB.status, 201);
-    state.studentB = { ...studentB.body, password: 'Student456' };
+    state.studentB = { ...studentB.body, password: 'Student456', nationalCode: studentTwoCode };
 
     const dupUsername = await api(
       ctx,
@@ -342,18 +342,26 @@ test('Xdars API — integration', async (t) => {
     assert.equal(classes.body.some((row: any) => row.name === name), false, 'the rejected class was never created');
   });
 
-  await t.test('student login uses the teacher-chosen username and password', async () => {
-    const bad = await api(ctx, 'POST', '/auth/student/login', { username: state.student.username, password: 'wrong-password' });
-    assert.equal(bad.status, 401);
-    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
-    assert.equal(unknown.status, 401);
-    assert.equal(unknown.body.error.message, bad.body.error.message, 'failures never reveal which username exists');
-
-    const ok = await api(ctx, 'POST', '/auth/student/login', {
-      username: state.student.username.toUpperCase(),
+  await t.test('a student signs in only with the national code and password', async () => {
+    // The teacher-chosen username stays on the roster, but it is not a
+    // credential: the retired shape answers exactly like a wrong password and
+    // never issues a session.
+    const byUsername = await api(ctx, 'POST', '/auth/student/login', {
+      username: state.student.username,
       password: state.student.password
     });
-    assert.equal(ok.status, 201);
+    assert.equal(byUsername.status, 401, JSON.stringify(byUsername.body));
+    assert.equal(byUsername.body.accessToken, undefined, 'no session is issued for a username');
+
+    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.error.message, byUsername.body.error.message, 'failures never reveal which username exists');
+
+    const ok = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.student.nationalCode,
+      password: state.student.password
+    });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
     assert.ok(ok.body.student.id);
     assert.equal(ok.body.student.username, state.student.username);
     state.studentToken = ok.body.accessToken;
@@ -733,18 +741,21 @@ test('Xdars API — integration', async (t) => {
     );
   });
 
-  await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {
+  await t.test('the retired workspace + code + PIN sign-in is refused', async () => {
     const legacy = await api(ctx, 'POST', '/auth/student/login', {
       workspace: state.slug,
       code: state.studentB.code,
       pin: state.studentB.password
     });
-    assert.equal(legacy.status, 201);
-    assert.ok(legacy.body.accessToken);
+    assert.equal(legacy.status, 401, JSON.stringify(legacy.body));
+    assert.equal(legacy.body.accessToken, undefined, 'no session is issued for workspace + code + PIN');
   });
 
   await t.test('teacher resets a password and the old session stops working', async () => {
-    const login = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const login = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(login.status, 201);
     const oldToken = login.body.accessToken;
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 200);
@@ -761,9 +772,15 @@ test('Xdars API — integration', async (t) => {
     assert.equal(reset.body.pin, undefined);
 
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 401, 'old sessions are revoked');
-    const oldPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const oldPassword = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(oldPassword.status, 401);
-    const newPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'NewPass456' });
+    const newPassword = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: 'NewPass456'
+    });
     assert.equal(newPassword.status, 201);
     state.studentB.password = 'NewPass456';
     state.studentBToken = newPassword.body.accessToken;
@@ -795,11 +812,17 @@ test('Xdars API — integration', async (t) => {
 
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.studentBToken)).status, 401, 'open session is revoked');
 
-    const blocked = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const blocked = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(blocked.status, 403);
     assert.match(blocked.body.error.message, /غیرفعال/);
 
-    const wrong = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'not-the-password' });
+    const wrong = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: 'not-the-password'
+    });
     assert.equal(wrong.status, 401, 'a wrong password never reveals the account state');
 
     const enabled = await api(
@@ -820,7 +843,10 @@ test('Xdars API — integration', async (t) => {
       [state.studentB.id, state.workspaceId]
     );
     assert.equal(reactivatedEnrollment[0].status, 'active', 'reactivation restores the membership');
-    assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/student/login', { nationalCode: state.studentB.nationalCode, password: state.studentB.password })).status,
+      201
+    );
   });
 
   await t.test('teacher accounts cannot be created without a strong password', async () => {
@@ -911,7 +937,10 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('a student cannot read or answer another student’s attempt', async () => {
-    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const otherLogin = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     state.studentBToken = otherLogin.body.accessToken;
     const read = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentBToken);
     assert.equal(read.status, 403);
@@ -2678,7 +2707,7 @@ test('Xdars API — integration', async (t) => {
 
   await t.test('games: students and teachers cannot read each other’s data', async () => {
     const studentBLogin = await api(ctx, 'POST', '/auth/student/login', {
-      username: state.studentB.username,
+      nationalCode: state.studentB.nationalCode,
       password: state.studentB.password
     });
     assert.equal(studentBLogin.status, 201);

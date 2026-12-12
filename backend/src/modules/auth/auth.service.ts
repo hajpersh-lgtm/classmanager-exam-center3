@@ -20,7 +20,6 @@ import { FeatureFlagsService } from '../features/feature-flags.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AuthEventsService } from './auth-events.service';
 import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
-import { normalizeUsername } from './student-account';
 import { publicUser } from './public-user';
 import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
 import {
@@ -594,27 +593,17 @@ export class AuthService {
 
   // ---------------------------------------------------------------- students
 
-  async loginStudent(
-    input: { nationalCode?: string; password?: string; username?: string; workspace?: string; code?: string; pin?: string },
-    meta: Meta
-  ) {
-    // The product contract is national code + password. The two older shapes
-    // stay available only while the migration flag is on.
-    if (input.nationalCode != null) {
-      return this.loginStudentByNationalCode(input.nationalCode, input.password, meta);
-    }
-    if (input.username != null || input.password != null) {
-      if (!config.studentLegacyLogin) {
-        await this.recordLoginFailure('method_disabled', meta);
-        throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
-      }
-      return this.loginStudentByUsername(input.username, input.password, meta);
-    }
-    if (!config.studentLegacyLogin) {
-      await this.recordLoginFailure('method_disabled', meta);
-      throw errors.unauthorized('کد ملی یا رمز عبور نادرست است.');
-    }
-    return this.loginStudentLegacy(input.workspace || '', input.code || '', input.pin || '', meta);
+  /**
+   * The only student sign-in: one global identity, keyed by the national code.
+   *
+   * The teacher-chosen username and the pre-username workspace+code+PIN shapes
+   * are removed from the codebase, not switched off by a setting, so no
+   * environment variable can re-open them. A request that sends those fields
+   * instead of a national code falls through to the national-code path with no
+   * code: it answers exactly like a wrong password and issues no session.
+   */
+  async loginStudent(input: { nationalCode?: string; password?: string }, meta: Meta) {
+    return this.loginStudentByNationalCode(input.nationalCode, input.password, meta);
   }
 
   /** The final sign-in: one global identity, keyed by the national code. */
@@ -655,6 +644,9 @@ export class AuthService {
     const session = await this.issue(null, student.id, null, meta);
     await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
     await this.audit.record({
+      // The sign-in stays visible in the student's home workspace audit trail,
+      // exactly as it was before the username path was removed.
+      workspaceId: student.workspaceId || undefined,
       actorStudentId: student.id,
       action: 'auth.student.login',
       entity: 'student',
@@ -668,106 +660,6 @@ export class AuthService {
       ip: meta.ip,
       userAgent: meta.userAgent,
       metadata: { method: 'national_code' }
-    });
-    return this.studentSession(student, session);
-  }
-
-  /**
-   * Transitional sign-in with the teacher-chosen username. Off by default; the
-   * operator enables it with STUDENT_LEGACY_LOGIN=1 only for a controlled
-   * migration window while existing accounts are moved to national codes.
-   */
-  private async loginStudentByUsername(usernameInput: unknown, passwordInput: unknown, meta: Meta) {
-    const generic = errors.unauthorized('نام کاربری یا رمز عبور نادرست است.');
-    const username = normalizeUsername(usernameInput);
-    const password = String(passwordInput == null ? '' : passwordInput);
-    if (!username || !password) {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-
-    const student = await this.students
-      .createQueryBuilder('s')
-      .where('lower(s.username) = :username', { username })
-      .getOne();
-    const credential = student ? await this.credentials.findOne({ where: { studentId: student.id } }) : null;
-    // Same dummy-hash rule as the national-code path: an unknown username must
-    // cost the same work as a wrong password.
-    const passwordOk = verifySecret(password, credential ? credential.passwordHash : DUMMY_PASSWORD_HASH);
-    if (!student || !credential || !passwordOk) {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-
-    if (student.status !== 'active') {
-      await this.recordLoginFailure('account_inactive', meta, { studentId: student.id });
-      throw errors.forbidden('حساب دانش‌آموزی شما غیرفعال است. برای فعال‌سازی با معلم خود تماس بگیرید.');
-    }
-
-    const session = await this.issue(null, student.id, null, meta);
-    await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
-    await this.audit.record({
-      workspaceId: student.workspaceId || undefined,
-      actorStudentId: student.id,
-      action: 'auth.student.login',
-      entity: 'student',
-      entityId: student.id,
-      metadata: { method: 'username' },
-      ip: meta.ip
-    });
-    await this.events.record({
-      studentId: student.id,
-      eventType: 'login.success',
-      outcome: 'success',
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      metadata: { method: 'username' }
-    });
-    return this.studentSession(student, session);
-  }
-
-  /** Legacy sign-in (workspace slug + code + PIN) for accounts created before usernames. */
-  private async loginStudentLegacy(workspaceInput: string, codeInput: string, pinInput: string, meta: Meta) {
-    const workspaceKey = String(workspaceInput || '').trim();
-    const workspace = await this.workspaces.findOne({
-      where: [{ slug: workspaceKey.toLowerCase() }, { slug: workspaceKey }]
-    });
-    const generic = errors.unauthorized('کد دانش‌آموزی یا رمز ورود نادرست است.');
-    if (!workspace || workspace.status !== 'active') {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-
-    const student = await this.students.findOne({
-      where: { workspaceId: workspace.id, code: String(codeInput || '').trim().toUpperCase() }
-    });
-    if (!student || student.status !== 'active') {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-    const credential = await this.credentials.findOne({ where: { studentId: student.id } });
-    if (!credential || !verifySecret(String(pinInput || ''), credential.passwordHash)) {
-      await this.recordLoginFailure('invalid_credentials', meta);
-      throw generic;
-    }
-
-    const session = await this.issue(null, student.id, null, meta);
-    await this.students.update({ id: student.id }, { lastLoginAt: new Date() });
-    await this.audit.record({
-      workspaceId: workspace.id,
-      actorStudentId: student.id,
-      action: 'auth.student.login.legacy',
-      entity: 'student',
-      entityId: student.id,
-      ip: meta.ip
-    });
-    await this.events.record({
-      studentId: student.id,
-      eventType: 'login.success',
-      outcome: 'success',
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      metadata: { method: 'legacy' }
     });
     return this.studentSession(student, session);
   }

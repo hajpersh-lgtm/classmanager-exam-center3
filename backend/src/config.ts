@@ -138,8 +138,6 @@ export const config = {
     const key = this.cmqConfirmationKey;
     return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 12) : null;
   },
-  // Legacy student login is opt-in only during an explicitly controlled migration.
-  get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
   version: APP_VERSION,
   apiVersion: 'v1',
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes(),
@@ -387,12 +385,5 @@ export function assertConfig() {
   if (config.cookieSameSite === 'none') {
     // eslint-disable-next-line no-console
     console.warn('[security] COOKIE_SAMESITE=none: session cookies are sent cross-site. Two subdomains of one domain do not need this; keep the default lax unless the page and API are genuinely cross-site.');
-  }
-  // The legacy username sign-in is a migration switch, never a production
-  // default. It keeps working when an operator opts in explicitly, but the
-  // decision is recorded loudly so it cannot be forgotten.
-  if (config.studentLegacyLogin) {
-    // eslint-disable-next-line no-console
-    console.warn('[security] STUDENT_LEGACY_LOGIN=1: the legacy student sign-in is enabled. Turn it off once every account has a national code.');
   }
 }
