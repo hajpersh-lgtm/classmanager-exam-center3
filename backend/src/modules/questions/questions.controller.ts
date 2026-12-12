@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
@@ -15,6 +16,15 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
+import {
+  answerChanged,
+  carryCmqProvenance,
+  CmqStampOptions,
+  confirmationSigningAvailable,
+  mergeCmqProvenance,
+  sanitizeCmqProvenance,
+  verifyRestoredCmqProvenance
+} from './cmq-provenance';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -99,7 +109,16 @@ export class QuestionsController {
     const actor = userId(principal);
     const admin = await this.admin.superAdminOrNull(actor);
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
-    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), actor);
+    // The stored payload is passed as the baseline: an edit can never rewrite
+    // the provenance or confidence the import recorded.
+    const { draft: payload, warnings, searchText, answerConfirmed, confirmationUnavailable } = await this.validate(
+      Object.assign({}, row.payload, body),
+      actor,
+      row.payload,
+      // The confirmation is bound to this question's own row id and to the
+      // signed-in teacher. This is the only route that issues one.
+      { questionRowId: id, confirmedBy: actor }
+    );
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
     const rejected = row.publishStatus === 'rejected';
@@ -123,6 +142,28 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
+    // A review that confirmed the answer is its own event: the row says who
+    // confirmed it and when, and the audit trail says it happened.
+    if (answerConfirmed) {
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: actor,
+        action: 'question.answer_confirmed',
+        entity: 'question',
+        entityId: id,
+        metadata: { method: 'answer_change' }
+      });
+    }
+    // The answer really changed, but this instance has no usable signing key, so
+    // no confirmation could be issued. The edit itself is saved; the response
+    // names what is missing instead of pretending the answer was reviewed.
+    if (confirmationUnavailable) {
+      warnings.push({
+        code: 'CMQ_CONFIRMATION_UNAVAILABLE',
+        path: '',
+        message: 'تأیید معلم ثبت نشد: کلید امضای تأییدهای CMQ روی سرور تنظیم نشده است. تغییر پاسخ ذخیره شد، اما تا تنظیم CMQ_CONFIRMATION_HMAC_KEY هیچ تأییدی صادر نمی‌شود.'
+      });
+    }
     return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
   }
 
@@ -136,6 +177,11 @@ export class QuestionsController {
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
     const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
     delete payload.clientId;
+    // A copy is a new row, so a confirmation signed for the source row can never
+    // verify here: the copy keeps the attribution and starts unconfirmed.
+    const provenance = carryCmqProvenance(payload.cmq);
+    if (provenance) payload.cmq = provenance;
+    else delete payload.cmq;
     Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
       workspaceId: row.workspaceId,
@@ -204,8 +250,11 @@ export class QuestionsController {
     if (rows.length > 500) throw errors.validation('حداکثر ۵۰۰ سؤال در هر بار وارد کردن.');
     const saved: any[] = [];
     const warnings: Array<{ code: string; path: string; message: string }> = [];
+    // One import request is one batch: the id is minted here, never taken from
+    // the client, and stamped into every question that carries provenance.
+    const importBatchId = randomUUID();
     for (const row of rows) {
-      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(row, actor);
+      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(row, actor, undefined, { importBatchId });
       rowWarnings.forEach((warning) => warnings.push(warning));
       const created = await this.questions.save({
         workspaceId,
@@ -618,7 +667,15 @@ export class QuestionsController {
     await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
-    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), admin.id);
+    // Moderation is not a review of the answer, so no `confirmedBy` is passed:
+    // an admin edit never issues a teacher confirmation, even when it changes
+    // the answer, and it can not downgrade one either.
+    const { draft: payload, warnings, searchText } = await this.validate(
+      Object.assign({}, row.payload, body),
+      admin.id,
+      row.payload,
+      { questionRowId: id }
+    );
     await this.questions.update(
       { id },
       { payload, searchText, type: payload.type, bankVersion: (row.bankVersion || 1) + 1, updatedAt: new Date() }
@@ -868,7 +925,15 @@ export class QuestionsController {
     return new Set(rows.map((row) => row.source));
   }
 
-  private async validate(input: any, actor?: string | null) {
+  /**
+   * Validates one incoming question and returns the payload the server stores.
+   *
+   * `existing` is the payload already in the database (an edit), which makes the
+   * provenance block immutable: the import's own record is carried over instead
+   * of being replaced by whatever the client sent. On a fresh write the block is
+   * sanitized from the request and stamped with a server timestamp.
+   */
+  private async validate(input: any, actor?: string | null, existing?: any, stamp: CmqStampOptions = {}) {
     // Canonicalize against the shared taxonomy first, registering a legacy value
     // so an old question can always be saved again without losing its category.
     const canonical = await this.taxonomy.canonicalizePayload(Object.assign({}, input || {}), actor || null);
@@ -878,8 +943,38 @@ export class QuestionsController {
     if (input && input.id) draft.clientId = String(input.id).slice(0, 64);
     const media = this.mediaAssets(input);
     if (media.assets.length) draft.assets = media.assets;
+    // Provenance/confidence the CMQ package carried. A question without any
+    // keeps no block at all — nothing is invented, and a legacy package keeps
+    // importing exactly as before.
+    // Only a real rewrite of the answer by an authenticated teacher may promote
+    // the answer state to `teacher_confirmed`; the server decides that by
+    // comparing the stored answer with the submitted one and by naming the
+    // reviewer from the session, never by trusting the client's claim.
+    // The reviewer comes from the route, never from the body: only the
+    // owner-teacher edit passes `confirmedBy`, so no other path can claim one.
+    const reviewer = stamp.confirmedBy || null;
+    const answerRewritten = existing
+      ? answerChanged(shared.schema.normalizeQuestionDraft(existing), draft)
+      : false;
+    const cmq = existing
+      ? mergeCmqProvenance(existing.cmq, (input || {}).cmq, {
+          answerChanged: answerRewritten,
+          confirmedBy: reviewer,
+          questionRowId: stamp.questionRowId || null
+        })
+      : sanitizeCmqProvenance((input || {}).cmq, stamp);
+    if (cmq) draft.cmq = cmq;
     Object.assign(draft, shared.taxonomy.classification(draft));
-    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft) };
+    // A confirmation this edit just established is audited by the caller. The
+    // moment is unique to one confirmation, so comparing it tells a new review
+    // from an edit that merely carried the stored record along.
+    const previousConfirmation = existing && existing.cmq && existing.cmq.confirmation ? existing.cmq.confirmation.at : null;
+    const answerConfirmed = !!(cmq && cmq.confirmation && cmq.confirmation.at !== previousConfirmation);
+    // An authenticated teacher rewrote the answer, but no confirmation was
+    // recorded: the server has no usable signing key, so it refused to issue an
+    // unprovable one. The caller reports it instead of implying a review landed.
+    const confirmationUnavailable = !!(answerRewritten && reviewer && cmq && cmq.provenance !== 'teacher_confirmed');
+    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft), answerConfirmed, confirmationUnavailable };
   }
 
   /**
@@ -976,6 +1071,17 @@ export class QuestionsController {
       canonicalQuestionId: row.canonicalQuestionId || null
     };
     if (!includeAssets) delete out.assets;
+    // A block written before confirmations were verified may still claim a
+    // teacher confirmation it can not prove, and a row copied from another one
+    // carries a signature bound to that other row. Reading it back through the
+    // restore rule — verified against *this* row's id — keeps the API honest
+    // without rewriting stored history: an unprovable confirmation falls back to
+    // `unknown` while the claim stays readable in `sourceProvenance`.
+    if (payload.cmq) {
+      const cmq = verifyRestoredCmqProvenance(payload.cmq, row.id);
+      if (cmq) out.cmq = cmq;
+      else delete out.cmq;
+    }
     return out;
   }
 

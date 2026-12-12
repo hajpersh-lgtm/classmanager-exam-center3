@@ -1228,6 +1228,64 @@
     return next;
   }
 
+  /**
+   * The question payload server mode sends for a reviewed draft.
+   *
+   * The review screen's draft becomes the API payload here, in one testable
+   * place, instead of only inside the teacher UI. The provenance/confidence
+   * block travels with the question; the server re-validates every field of it
+   * and stamps the import moment itself.
+   */
+  function toServerPayload(draft, report) {
+    const manifest = (report && report.manifest) || {};
+    const grade = manifest.source ? manifest.source.grade : '';
+    return {
+      text: draft.text,
+      type: draft.type,
+      subject: draft.subject || '',
+      grade: CM.schema.GRADES.indexOf(grade) >= 0 ? grade : '',
+      chapter: draft.chapter || '',
+      topic: draft.topic || '',
+      difficulty: draft.difficulty || 'آسان',
+      // A score the PDF states is kept exactly; the caller never sends a draft
+      // without a usable score, so there is no silent fallback here.
+      points: CM.scoring.readScore(draft.points).value,
+      // `pdf` keeps the value locked in the exam builder; a teacher value or an
+      // accepted AI suggestion stays adjustable.
+      scoreState: draft.scoreState === 'pdf' ? 'pdf' : (draft.scoreState === 'suggested' ? 'suggested' : 'teacher'),
+      explanation: draft.explanation || '',
+      options: draft.options || [],
+      correct: draft.correct,
+      correctIndexes: draft.correctIndexes || [],
+      pairs: draft.pairs || [],
+      shuffleRight: draft.shuffleRight === true,
+      numericAnswer: draft.numericAnswer,
+      tolerance: draft.tolerance || 0,
+      caseSensitive: draft.caseSensitive === true,
+      acceptedAnswers: draft.acceptedAnswers || [],
+      // Formula sources travel with the question in server mode too, so a
+      // reload shows the same typeset content the package carried.
+      formulas: draft.formulas || [],
+      tags: ['CMQ'],
+      assets: (draft.assets || [])
+        .filter((asset) => asset && asset.dataUrl)
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl })),
+      // Where the question came from and how sure the extractor was. The server
+      // re-validates every field and stamps the import moment itself, so a
+      // package can never talk its way into a stronger provenance claim.
+      cmq: {
+        packageHash: (report && report.packageHash) || null,
+        sourceFile: (manifest.source && manifest.source.fileName) || '',
+        questionId: draft.cmqId || '',
+        originalType: draft.originalType || '',
+        page: draft.page == null ? null : draft.page,
+        extraction: manifest.extraction || null,
+        provenance: draft.provenance || 'unknown',
+        confidence: draft.confidence || null
+      }
+    };
+  }
+
   CM.CMQ = {
     FORMAT,
     SCHEMA_VERSION,
@@ -1245,6 +1303,7 @@
     deriveStatus,
     createDraftQuestion,
     applyDraftPatch,
+    toServerPayload,
     normalizeConfidence,
     summarize,
     extOf,

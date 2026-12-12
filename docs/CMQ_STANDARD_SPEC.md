@@ -163,6 +163,12 @@ The format separates what the document says from what the model guessed:
 | `teacher_confirmed` | a human set or corrected the answer (set by Exam Center after an edit) |
 | `unknown` | no answer available in the source; `value` must be `null` |
 
+Inside a package, `teacher_confirmed` is only a **claim**: the package can be written or edited
+outside Xdars, so a field in it cannot prove that a teacher reviewed the answer. The server
+keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the trusted
+`provenance` field only after an authenticated teacher actually reviews the answer in server
+mode (see §10).
+
 An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state, and an
 answer is never invented to fill a gap. Approval is always a separate, explicit teacher
 action.
@@ -234,7 +240,98 @@ response's `warnings` list so the teacher is told which file did not travel. Ove
 are first re-encoded in the browser (WebP/JPEG, downscaled only as far as needed); an image
 that still cannot fit keeps an explicit warning instead of disappearing.
 
-## 10. Versioning
+## 10. Persisted provenance in server mode
+
+The offline workspace keeps provenance and confidence on its own draft. Server mode stores the
+same facts with the question, in `questions.payload.cmq`, so they survive editing, copying,
+publishing and backup/restore instead of living only in the review screen.
+
+```json
+{
+  "version": 1,
+  "packageId": "imp_…",              // the client's review batch, when it had one
+  "packageHash": "sha256 of the zip",
+  "sourceFile": "physics-final.pdf", // from manifest.source.fileName
+  "questionId": "q-12",              // the question's own id inside the package
+  "originalType": "single_choice",   // the CMQ type as the source stated it
+  "page": 4,
+  "extraction": { "provider": "…", "model": "…", "promptVersion": "…" },
+  "sourceProvenance": "explicit",    // what the package claimed, kept verbatim
+  "provenance": "explicit",          // what the server trusts (see the rules below)
+  "confirmation": null,              // written only by an authenticated teacher review
+  "confidence": { "overall": 0.91, "text": 0.94, "options": 0.9, "answer": 0.88, "score": 0.92, "image": 0.7 },
+  "importedAt": "2026-01-02T03:04:05.000Z",
+  "importBatchId": "server-side uuid of the import request"
+}
+```
+
+Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
+
+- **Allow-list only.** A fixed set of keys is kept; every string is bounded, `packageHash` must
+  be a SHA-256 digest, `page` must be a positive integer, and `provenance` must be one of the
+  four states in §6. Anything else is dropped. A block larger than 4 KB is refused outright
+  rather than truncated, and a malformed block never fails the import — the question is stored
+  without provenance.
+- **The server stamps the import.** `importedAt` and `importBatchId` come from the server; a
+  client value for either is ignored, so an import can not be back-dated or attributed to
+  another batch.
+- **Absence is preserved.** A package that stated no confidence stores `confidence: null` and a
+  missing/unknown answer stores `provenance: "unknown"`. Nothing is defaulted to a high value.
+  A package with no provenance at all stores no `cmq` key — the payload of a legacy package or a
+  hand-written question is byte-for-byte what it always was.
+- **A claim is not a confirmation.** A package's `teacher_confirmed` is kept in
+  `sourceProvenance` and the trusted `provenance` starts at `unknown`. No package, create body or
+  edit body can supply a `confirmation`, so neither the reviewing teacher nor the moment can be
+  forged. A stored block that claims a confirmation without a record is read back the same way,
+  so rows written before this rule are never silently trusted.
+- **Only a real review confirms.** When an authenticated teacher with edit rights actually changes
+  the answer, the server stores `provenance: "teacher_confirmed"` with
+  `confirmation: { by, at, method: "answer_change", signature }` — the teacher id from the session,
+  the server clock, an HMAC `signature`, and a `question.answer_confirmed` audit event. Text,
+  points, taxonomy and metadata edits never confirm, a confirmed answer keeps its original
+  confirmation record, and it can never be downgraded. Only the owner-teacher edit route issues a
+  confirmation: an administrator moderating someone else's question passes no reviewer, so a
+  moderation edit never confirms an answer and never audits one either.
+- **A backup can not forge a confirmation.** A workspace backup is JSON a manager can edit, so a
+  structurally valid `confirmation` record is not proof on its own. The server signs the
+  confirmation with a server-only HMAC over `by`, `at`, `method` and the question's row id (key
+  derived with the `cmq-confirmation-v1` label from `CMQ_CONFIRMATION_HMAC_KEY`, or from the
+  national-code HMAC secret only when no dedicated key is set). On restore a `teacher_confirmed`
+  block is kept only when that signature verifies against the row it is restored to; an unsigned,
+  altered or re-targeted record is downgraded to `unknown` with `sourceProvenance` and every other
+  source fact preserved. A genuine export/import round trip keeps a valid confirmation with its
+  original reviewer and moment, and the restore is never reported as a new teacher review (no
+  `question.answer_confirmed` event is emitted). The signing secret never appears in the backup,
+  a response or a downloadable file.
+- **No key, no confirmation.** If no usable signing key is configured (nothing at all, or a
+  dedicated key that is present but shorter than 32 characters — which is never silently replaced
+  by another secret) the server issues no confirmation: the answer edit is still saved, the answer
+  state and `sourceProvenance` stay as they were, no audit event is written, and the response
+  carries the `CMQ_CONFIRMATION_UNAVAILABLE` warning. An unsigned `teacher_confirmed` record would
+  look verified while proving nothing, so it is never stored.
+- **Rotation is safe.** Signatures made before a rotation keep verifying while the old root secret
+  is listed in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`; new confirmations are always signed with the
+  current key. A rotation that drops the old root without that list does not corrupt anything — the
+  affected confirmations simply become unprovable and restore as `unknown`. See
+  `docs/ENVIRONMENT-VARIABLES.md`.
+- **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
+  carries the block over untouched; the original measurement, the package identity and the import
+  moment are never rewritten.
+- **Ownership is not provenance.** The importing teacher and workspace are the row's own
+  `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
+  and a package can not name either.
+- **Copies keep the attribution, never the confirmation.** Duplicating a question and receiving a
+  shared exam carry the original block over; the copy relationship is the row's
+  `source_question_id`/`source_shared_exam_id`, never a rewrite of the provenance. A confirmation
+  does not travel: its signature is bound to the source row id, so on a new row it could never
+  verify. The copy keeps the claim in `sourceProvenance` and starts as `unknown` instead of
+  inheriting a confirmation no teacher made for it.
+- **Frozen and hidden where it should be.** A published exam snapshot keeps the block it was
+  published with (and so does each student attempt). It is never part of the content hash used
+  for duplicate detection, never indexed for search, never shown in the shared bank, and never
+  included in a student-facing projection.
+
+## 11. Versioning
 
 - `MAJOR` — breaking change; a consumer rejects a different major version.
 - `MINOR` — additive fields or new question types; older consumers keep unknown fields and
