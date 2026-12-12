@@ -12,6 +12,7 @@ import { GamesModule } from './modules/games/games.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { SharedExamsModule } from './modules/shared-exams/shared-exams.module';
 import { AttemptsModule } from './modules/attempts/attempts.module';
+import { ParticipationTitlesModule } from './modules/titles/titles.module';
 import { DataModule } from './modules/data/data.module';
 import { AiModule } from './modules/ai/ai.module';
 import { DedupModule } from './modules/dedup/dedup.module';
@@ -56,6 +57,8 @@ import { BackupModule } from './modules/backup/backup.module';
     ExamsModule,
     SharedExamsModule,
     AttemptsModule,
+    // The student's own participation counter and title.
+    ParticipationTitlesModule,
     // The student's own performance overview («عملکرد من»).
     PerformanceModule,
     AnalyticsModule,

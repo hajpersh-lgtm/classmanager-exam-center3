@@ -94,7 +94,7 @@
         'div',
         { class: 'brand' },
         D.logo('brand-logo', 32),
-        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small', text: subtitle }) : null)
+        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small' }, subtitle) : null)
       ),
       h(
         'div',
@@ -502,6 +502,27 @@
   }
 
   /**
+   * The student's participation title and delivered-exam count. Both are
+   * computed by the server for the signed-in account and are read-only; this
+   * client never counts an exam or sends a count of its own.
+   */
+  async function loadParticipationTitle() {
+    try {
+      return await state.client.get('/student/titles');
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** The student's name with their current title right beside it. */
+  function studentIdentity(me, titles) {
+    return h('span', { class: 'student-identity' },
+      h('span', { text: 'دانش‌آموز: ' + me.student.fullName }),
+      CM.studentTitle ? CM.studentTitle.badge(titles) : null
+    );
+  }
+
+  /**
    * The workspaces this student may act in. One global account can belong to
    * several teachers; choosing a workspace narrows the two student tabs to it
    * without creating a second account or a third tab.
@@ -613,12 +634,17 @@
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
+    // The title and its counter are the server's own numbers, read for the
+    // signed-in account; a failed read leaves the title out rather than guess.
+    const titles = await loadParticipationTitle();
     setView(host, [
-      shellHeader('ایکس درس', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('ایکس درس', studentIdentity(me, titles)),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');
     body.textContent = '';
+    const titleCard = CM.studentTitle ? CM.studentTitle.card(titles) : null;
+    if (titleCard) body.appendChild(titleCard);
     const tabs = h('div', { class: 'tabs student-tabs', role: 'tablist' },
       h('button', {
         type: 'button',
