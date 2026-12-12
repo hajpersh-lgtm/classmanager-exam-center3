@@ -629,6 +629,13 @@
       }, h('span', { text: 'آزمون‌های من' })),
       h('button', {
         type: 'button',
+        class: 'tab' + (state.studentTab === 'performance' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'performance' ? 'true' : 'false',
+        onclick: () => renderStudent('performance')
+      }, h('span', { text: 'عملکرد من' })),
+      h('button', {
+        type: 'button',
         class: 'tab' + (state.studentTab === 'games' ? ' active' : ''),
         role: 'tab',
         'aria-selected': state.studentTab === 'games' ? 'true' : 'false',
@@ -651,6 +658,17 @@
     if (state.studentTab === 'security') {
       CM.accountSecurity.render({ host: pane, client: state.client, scope: 'student' })
         .catch((error) => setView(pane, errorBox((error && error.message) || 'دریافت تاریخچهٔ امنیتی ممکن نشد.')));
+      return;
+    }
+    if (state.studentTab === 'performance') {
+      // Every figure comes from the server's own released results; the module
+      // only draws them and opens the existing result sheet.
+      CM.studentPerformance.render({
+        host: pane,
+        client: state.client,
+        workspaceId: state.studentWorkspaceId,
+        onOpenResult: showResult
+      });
       return;
     }
     if (state.studentTab === 'games') {
