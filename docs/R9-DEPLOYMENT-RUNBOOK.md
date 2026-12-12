@@ -116,6 +116,27 @@ STUDENT_LEGACY_LOGIN=0
 
 `SUPER_ADMIN_BOOTSTRAP_SECRET` فقط در پنجره‌ی §۷ ست می‌شود.
 
+### ۶.۱ چرا `NODE_ENV=production` در Staging اجباری است
+
+Staging همان کد Production است و باید همان وضعیت امنیتی را هم اجرا کند. هر مقدار جز
+`production` یعنی «رفتار توسعه»:
+
+- **کوکی نشست:** فقط با `production` کوکی‌ها `Secure` می‌شوند؛ در غیر این صورت همان کوکی روی
+  HTTP هم فرستاده می‌شود و آزمون TLS بی‌معنا می‌شود.
+- **گارد Origin:** در `production` هر درخواست تغییردهنده با Origin بیگانه یا غایب (در حضور
+  کوکی نشست) با ۴۰۳ رد می‌شود؛ در حالت توسعه این گارد خاموش است.
+- **CORS:** تنها `APP_ORIGIN` پذیرفته می‌شود؛ wildcard رد می‌شود و `credentials` فقط با
+  allowlist صریح روشن است. اگر `APP_ORIGIN` دامنه‌ی Staging نباشد، صفحه‌ی Staging به API خودش
+  دسترسی ندارد.
+- **TLS/HSTS:** HSTS فقط روی TLS ارسال می‌شود و پشت LiteSpeed به `TRUST_PROXY=1` وابسته است؛
+  بدون گواهی معتبر، Secure cookie و HSTS عملاً آزموده نمی‌شوند.
+- **کلید کد ملی:** در `production` نبودِ `NATIONAL_CODE_HMAC_KEY`/`NATIONAL_CODE_ENC_KEY`
+  بوت را متوقف می‌کند؛ همین است که تفکیک کلیدها را اجباری می‌کند.
+
+**تست‌ها هرگز روی Staging یا Production اجرا نمی‌شوند.** سوئیت بک‌اند برای هر تست دیتابیس
+موقت می‌سازد و با `DROP DATABASE … WITH (FORCE)` حذف می‌کند؛ `DATABASE_URL_TEST` باید به یک
+پستگرس موقت و مستقل اشاره کند (§۲).
+
 ## ۷. Migration و bootstrap (یک‌بار برای هر محیط)
 
 ```sh

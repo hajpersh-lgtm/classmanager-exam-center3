@@ -32,8 +32,9 @@
 هیچ تستی حذف، Skip یا تضعیف نشد. دیتابیس تست پس از اجرا حذف شد و نقش موقتی در کلاستر
 باقی نمانده است (فقط role برنامه: `xdars`).
 
-> PostgreSQL 18 در این محیط اجرا نشد؛ پوشش PG18 در CI همان کد (PR #75) سبز بود، اما در این
-> شاخه مجدداً اجرا نشده است. پایلوت روی PG16 است.
+> اجرای مجدد این بررسی روی یک کانتینر پستگرس **۱۶٫۱۶ موقت و جدا از نمونه‌ی برنامه** انجام شد
+> (۶۰۵ از ۶۰۵ pass)؛ لاگ نمونه‌ی برنامه آلوده نشد. PostgreSQL 18 اینجا اجرا نشد، اما جاب CI
+> «Backend tests (PostgreSQL 18, Node.js 24)» روی همین SHA سبز است. پایلوت روی PG16 است.
 
 ### ۱.۲ آرتیفکت نسخه مستقل ۳٫۰٫۰
 
@@ -94,6 +95,49 @@
 نکته‌ی مهم: اگر Staging با `NODE_ENV=staging` اجرا شود، کد آن را «توسعه» می‌بیند: کوکی `Secure`
 خاموش، گارد Origin خاموش و بررسی کلید کد ملی خاموش می‌شود. بنابراین Staging **باید**
 `NODE_ENV=production` داشته باشد و تفکیک از طریق دیتابیس، کلیدها، دامنه و پوشه‌ی پشتیبان انجام شود.
+
+## ۳.۱ وضعیت «Classify release risk» در CI
+
+جاب `Classify release risk from the diff` روی این PR **عامدانه قرمز است** و نباید با دور زدن
+سیاست سبز شود.
+
+| مورد | نتیجه |
+| --- | --- |
+| ابزار | `tools/classify-risk.mjs` — Default Deny، محاسبه فقط از diff، بدون ورودی برچسب |
+| شش فایل `docs/*.md` | **Low** (rule: `docs`) |
+| `.env.production.example`، `.env.staging.example` و `.gitignore` | **High** (rule: `unknown-path`) |
+| طبقه‌ی کل | **High** → خروج با کد ۲: «must not be released without a human decision» |
+
+دلیل: این دو مسیر در allowlist ابزار نیستند و Default Deny هر مسیر ناشناخته را High می‌کند.
+این رفتار **درست** است، نه نقص: فایل‌های نمونه‌ی environment همان جایی هستند که مقادیر واقعی
+Production (دامنه، DSN، کلیدها) از آن‌ها کپی می‌شود.
+
+**استثنای محدود بررسی و رد شد.** فنی است که برای همین دو مسیر دقیق یک entry با «بررسی محتوای
+Placeholder» (به سبک همان گارد CSS) اضافه شود، اما:
+
+1. خود `tools/classify-risk.mjs` در allowlist نیست، پس تغییرش **High Risk** است و این PR را
+   هرگز سبز نمی‌کند.
+2. هر استثنا برای `.env.*.example` یک کنترل امنیتی را برای همه‌ی PRهای آینده تضعیف می‌کند:
+   تغییر قالب environment بدون تصمیم انسانی از دروازه رد می‌شود، در حالی که یک بررسی متنی
+   نمی‌تواند «Placeholder» را از «مقدار واقعیِ ضعیف» با قطعیت تشخیص دهد.
+
+**تصمیم لازم:** Merge این PR نیازمند تصمیم صریح مالک است — همان چیزی که خود ابزار می‌خواهد.
+اگر مالک استثنا را می‌خواهد، باید PR جداگانه و مستقل روی خود ابزار، با تست اختصاصی، انجام شود.
+
+## ۳.۲ بازبینی امنیتی فایل‌های نمونه‌ی environment
+
+| بررسی | `.env.production.example` | `.env.staging.example` |
+| --- | --- | --- |
+| مقدار واقعی Secret / رمز / کلید خصوصی | ندارد | ندارد |
+| مقادیر حساس | همه کامنت یا خالی (`NATIONAL_CODE_*`، `BACKUP_ENCRYPTION_KEY`، `CMQ_CONFIRMATION_*`، `SUPER_ADMIN_BOOTSTRAP_SECRET`) | همان |
+| Placeholderها | `USER:PASSWORD@HOST/DATABASE`، `your-domain.example`، `<CPANEL_USER>`، `<STRONG_PASSWORD>` | `******`، `staging.example.com`، `<CPANEL_USER>` |
+| تفاوت دو محیط | Production: `exam.xdars.ir`، `/var/lib/xdars-backups`، scheduler روشن | Staging: دامنه‌ی جدا، `xdars_staging`، پوشه‌ی پشتیبان جدا، `BACKUP_SCHEDULER=0` |
+| AI | خالی (خاموش) | خالی (خاموش) |
+| `NODE_ENV` | `production` | `production` (با توضیح چرایی) |
+
+- فایل `.env` واقعی در Git نیست: تنها دو فایل `*.example` ردیابی می‌شوند.
+- `.gitignore` سخت‌تر شد: `.env.*` نادیده گرفته می‌شود و فقط `!.env.*.example` استثناست، تا
+  `.env.staging` و `.env.local` واقعی نتوانند تصادفی commit شوند.
 
 ## ۴. نسخه‌ی مستقل در برابر نسخه‌ی سرور
 

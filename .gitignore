@@ -2,7 +2,9 @@ node_modules/
 *.log
 .DS_Store
 .env
-.env.production
+.env.*
+# Real environment files never reach git; only the committed *.example templates do.
+!.env.*.example
 
 # Generated backend build output (the Docker image compiles from source).
 backend/dist/
