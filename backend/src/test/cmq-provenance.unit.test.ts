@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  carryCmqProvenance,
+  mergeCmqProvenance,
+  sanitizeCmqProvenance
+} from '../modules/questions/cmq-provenance';
+
+/**
+ * The CMQ provenance block is the only place a client can hand the server a
+ * claim about where a question came from. These cases pin down the trust model:
+ * an allow-list of keys, bounded values, a server-stamped import moment, and an
+ * immutable record once it has been stored.
+ */
+
+const HASH = 'a'.repeat(64);
+
+function complete(overrides: Record<string, any> = {}) {
+  return {
+    packageHash: HASH,
+    sourceFile: 'physics-final.pdf',
+    questionId: 'q-12',
+    originalType: 'single_choice',
+    page: 3,
+    extraction: { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' },
+    provenance: 'explicit',
+    confidence: { overall: 0.91, text: 0.94, options: 0.9, answer: 0.88, score: 0.92, image: 0.7 },
+    ...overrides
+  };
+}
+
+test('a complete package record is kept with every source fact', () => {
+  const block = sanitizeCmqProvenance(complete(), { importBatchId: 'batch-1', importedAt: '2026-01-02T03:04:05.000Z' });
+  assert.ok(block);
+  assert.equal(block.version, 1);
+  assert.equal(block.packageHash, HASH);
+  assert.equal(block.sourceFile, 'physics-final.pdf');
+  assert.equal(block.questionId, 'q-12');
+  assert.equal(block.originalType, 'single_choice');
+  assert.equal(block.page, 3);
+  assert.deepEqual(block.extraction, { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' });
+  assert.equal(block.provenance, 'explicit');
+  assert.deepEqual(block.confidence, {
+    overall: 0.91,
+    text: 0.94,
+    options: 0.9,
+    answer: 0.88,
+    score: 0.92,
+    image: 0.7
+  });
+  assert.equal(block.importedAt, '2026-01-02T03:04:05.000Z');
+  assert.equal(block.importBatchId, 'batch-1');
+});
+
+test('a package that stated no confidence keeps its absence instead of a default', () => {
+  const block = sanitizeCmqProvenance(complete({ confidence: undefined, provenance: 'unknown' }));
+  assert.ok(block, 'the question identity alone is worth keeping');
+  assert.equal(block.confidence, null, 'missing confidence is stored as null, never as 1');
+  assert.equal(block.provenance, 'unknown', 'an unknown answer stays unknown');
+});
+
+test('an unrecognized provenance claim is recorded as unknown, not trusted', () => {
+  const block = sanitizeCmqProvenance(complete({ provenance: 'certainly-correct' }));
+  assert.ok(block);
+  assert.equal(block.provenance, 'unknown');
+});
+
+test('confidence values are clamped into the unit interval and non-numbers are dropped', () => {
+  const block = sanitizeCmqProvenance(complete({ confidence: { overall: 1.9, text: -0.4, answer: 'nonsense' } }));
+  assert.ok(block && block.confidence);
+  assert.equal(block.confidence.overall, 1);
+  assert.equal(block.confidence.text, 0);
+  assert.equal(block.confidence.answer, null);
+  assert.equal(block.confidence.options, null);
+});
+
+test('a missing overall confidence is the minimum of what the package did state', () => {
+  const block = sanitizeCmqProvenance(complete({ confidence: { text: 0.9, answer: 0.55, score: 0.8 } }));
+  assert.ok(block && block.confidence);
+  assert.equal(block.confidence.overall, 0.55, 'a derived overall can never inflate a weak field');
+});
+
+test('an oversized block is refused rather than truncated into a half-truth', () => {
+  const block = sanitizeCmqProvenance(complete({ sourceFile: 'x'.repeat(5000) }));
+  assert.equal(block, null);
+});
+
+test('a legacy package or a manual question carries no block at all', () => {
+  assert.equal(sanitizeCmqProvenance(undefined), null);
+  assert.equal(sanitizeCmqProvenance(null), null);
+  assert.equal(sanitizeCmqProvenance({}), null, 'an empty object invents nothing');
+  assert.equal(sanitizeCmqProvenance({ provenance: 'unknown' }), null, 'a bare unknown state is not a provenance record');
+  assert.equal(sanitizeCmqProvenance('explicit'), null);
+  assert.equal(sanitizeCmqProvenance([1, 2, 3]), null);
+});
+
+test('the server stamps the import moment and batch, ignoring client values', () => {
+  const block = sanitizeCmqProvenance(
+    complete({ importedAt: '1999-01-01T00:00:00.000Z', importBatchId: 'client-batch' }),
+    { importBatchId: 'server-batch', importedAt: '2026-05-06T07:08:09.000Z' }
+  );
+  assert.ok(block);
+  assert.equal(block.importedAt, '2026-05-06T07:08:09.000Z', 'a package cannot back-date its import');
+  assert.equal(block.importBatchId, 'server-batch', 'the batch id is minted by the server');
+});
+
+test('client-supplied identity and unknown keys are never stored', () => {
+  const block: any = sanitizeCmqProvenance(
+    complete({ importedBy: 'user-123', workspaceId: 'ws-other', createdBy: 'someone', verified: true })
+  );
+  assert.ok(block);
+  assert.equal(block.importedBy, undefined);
+  assert.equal(block.workspaceId, undefined);
+  assert.equal(block.createdBy, undefined);
+  assert.equal(block.verified, undefined);
+  assert.deepEqual(
+    Object.keys(block).sort(),
+    [
+      'confidence',
+      'extraction',
+      'importBatchId',
+      'importedAt',
+      'originalType',
+      'packageHash',
+      'packageId',
+      'page',
+      'provenance',
+      'questionId',
+      'sourceFile',
+      'version'
+    ].sort()
+  );
+});
+
+test('a package hash that is not a sha-256 digest is dropped', () => {
+  assert.equal(sanitizeCmqProvenance(complete({ packageHash: 'not-a-hash' }))!.packageHash, null);
+  assert.equal(sanitizeCmqProvenance(complete({ packageHash: 'B'.repeat(64) }))!.packageHash, 'b'.repeat(64));
+});
+
+test('a page number outside the allowed range is dropped', () => {
+  assert.equal(sanitizeCmqProvenance(complete({ page: 0 }))!.page, null);
+  assert.equal(sanitizeCmqProvenance(complete({ page: -3 }))!.page, null);
+  assert.equal(sanitizeCmqProvenance(complete({ page: 2.5 }))!.page, null);
+  assert.equal(sanitizeCmqProvenance(complete({ page: 10_000_000 }))!.page, null);
+  assert.equal(sanitizeCmqProvenance(complete({ page: '4' }))!.page, 4);
+});
+
+test('editing a question can not rewrite the stored source facts', () => {
+  const stored = sanitizeCmqProvenance(complete(), { importBatchId: 'batch-1', importedAt: '2026-01-02T03:04:05.000Z' })!;
+  const merged = mergeCmqProvenance(stored, complete({
+    packageHash: 'f'.repeat(64),
+    sourceFile: 'other.pdf',
+    questionId: 'q-99',
+    page: 40,
+    confidence: { overall: 0.2 },
+    importedAt: '2030-01-01T00:00:00.000Z'
+  }))!;
+  assert.equal(merged.packageHash, HASH, 'the package identity survives an edit');
+  assert.equal(merged.sourceFile, 'physics-final.pdf');
+  assert.equal(merged.questionId, 'q-12');
+  assert.equal(merged.page, 3);
+  assert.equal(merged.confidence!.overall, 0.91, 'confidence is a measurement, not an editable field');
+  assert.equal(merged.importedAt, '2026-01-02T03:04:05.000Z');
+  assert.equal(merged.importBatchId, 'batch-1');
+});
+
+test('a teacher who rewrites the answer promotes the answer provenance, and it stays confirmed', () => {
+  const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
+  const confirmed = mergeCmqProvenance(stored, { provenance: 'teacher_confirmed' })!;
+  assert.equal(confirmed.provenance, 'teacher_confirmed');
+  const downgraded = mergeCmqProvenance(confirmed, { provenance: 'explicit' })!;
+  assert.equal(downgraded.provenance, 'teacher_confirmed', 'an edit can not walk a confirmed answer back');
+});
+
+test('an edit that sends no provenance block leaves the stored one untouched', () => {
+  const stored = sanitizeCmqProvenance(complete(), { importBatchId: 'b' })!;
+  const merged = mergeCmqProvenance(stored, undefined)!;
+  assert.deepEqual(merged, stored);
+});
+
+test('a question without a stored block adopts the block a first import sent', () => {
+  const merged = mergeCmqProvenance(undefined, complete({ provenance: 'inferred' }), { importBatchId: 'b' });
+  assert.ok(merged);
+  assert.equal(merged.provenance, 'inferred');
+  assert.equal(merged.importBatchId, 'b');
+});
+
+test('a copy keeps the original attribution and its original timestamps', () => {
+  const stored = sanitizeCmqProvenance(complete(), { importBatchId: 'batch-1', importedAt: '2026-01-02T03:04:05.000Z' })!;
+  const copy = carryCmqProvenance(stored)!;
+  assert.deepEqual(copy, stored, 'the copy attributes the content to its original import');
+});

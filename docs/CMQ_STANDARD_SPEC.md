@@ -234,7 +234,58 @@ response's `warnings` list so the teacher is told which file did not travel. Ove
 are first re-encoded in the browser (WebP/JPEG, downscaled only as far as needed); an image
 that still cannot fit keeps an explicit warning instead of disappearing.
 
-## 10. Versioning
+## 10. Persisted provenance in server mode
+
+The offline workspace keeps provenance and confidence on its own draft. Server mode stores the
+same facts with the question, in `questions.payload.cmq`, so they survive editing, copying,
+publishing and backup/restore instead of living only in the review screen.
+
+```json
+{
+  "version": 1,
+  "packageId": "imp_…",              // the client's review batch, when it had one
+  "packageHash": "sha256 of the zip",
+  "sourceFile": "physics-final.pdf", // from manifest.source.fileName
+  "questionId": "q-12",              // the question's own id inside the package
+  "originalType": "single_choice",   // the CMQ type as the source stated it
+  "page": 4,
+  "extraction": { "provider": "…", "model": "…", "promptVersion": "…" },
+  "provenance": "explicit",
+  "confidence": { "overall": 0.91, "text": 0.94, "options": 0.9, "answer": 0.88, "score": 0.92, "image": 0.7 },
+  "importedAt": "2026-01-02T03:04:05.000Z",
+  "importBatchId": "server-side uuid of the import request"
+}
+```
+
+Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
+
+- **Allow-list only.** A fixed set of keys is kept; every string is bounded, `packageHash` must
+  be a SHA-256 digest, `page` must be a positive integer, and `provenance` must be one of the
+  four states in §6. Anything else is dropped. A block larger than 4 KB is refused outright
+  rather than truncated, and a malformed block never fails the import — the question is stored
+  without provenance.
+- **The server stamps the import.** `importedAt` and `importBatchId` come from the server; a
+  client value for either is ignored, so an import can not be back-dated or attributed to
+  another batch.
+- **Absence is preserved.** A package that stated no confidence stores `confidence: null` and a
+  missing/unknown answer stores `provenance: "unknown"`. Nothing is defaulted to a high value.
+  A package with no provenance at all stores no `cmq` key — the payload of a legacy package or a
+  hand-written question is byte-for-byte what it always was.
+- **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
+  carries the block over untouched. The one permitted change is promoting `provenance` to
+  `teacher_confirmed` when the answer is edited; a confirmed answer can never be downgraded.
+- **Ownership is not provenance.** The importing teacher and workspace are the row's own
+  `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
+  and a package can not name either.
+- **Copies keep the attribution.** Duplicating a question, importing from the shared bank and
+  receiving a shared exam all carry the original block verbatim; the copy relationship is the
+  row's `source_question_id`/`source_shared_exam_id`, never a rewrite of the provenance.
+- **Frozen and hidden where it should be.** A published exam snapshot keeps the block it was
+  published with (and so does each student attempt). It is never part of the content hash used
+  for duplicate detection, never indexed for search, never shown in the shared bank, and never
+  included in a student-facing projection.
+
+## 11. Versioning
 
 - `MAJOR` — breaking change; a consumer rejects a different major version.
 - `MINOR` — additive fields or new question types; older consumers keep unknown fields and

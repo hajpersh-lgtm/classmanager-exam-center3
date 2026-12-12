@@ -1,0 +1,685 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+
+/**
+ * R2 — CMQ provenance and confidence across the whole server-side lifecycle.
+ *
+ * Everything here runs against real PostgreSQL through the real HTTP API: the
+ * assertions read back what the database actually stored, not what a response
+ * claimed. The suite creates its own throwaway database, so it never touches the
+ * main integration suite's schema.
+ *
+ * Proven here, in order: an import persists the package's provenance and
+ * confidence; a new session reads the same record; a teacher's edit (and a
+ * forged edit body) can never rewrite it; a missing confidence stays missing and
+ * an unknown answer stays unknown; a legacy package imports with no block at
+ * all; malformed and oversized metadata is dropped; another teacher can neither
+ * read nor inject it; a duplicate and a shared-bank copy keep the original
+ * attribution; a published exam freezes it and students never receive it;
+ * workspace backup/restore carries it; the admin projection shows it.
+ *
+ * If the database cannot be created the suite fails — it never skips, because a
+ * skipped run would hide a real regression.
+ */
+process.env.NATIONAL_CODE_HMAC_KEY =
+  process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-provenance-national-code-hmac-key-2026';
+process.env.NATIONAL_CODE_ENC_KEY =
+  process.env.NATIONAL_CODE_ENC_KEY || 'cmq-provenance-national-code-encryption-key-2026';
+const BOOTSTRAP_SECRET = 'cmq-provenance-bootstrap-secret-2026-very-long';
+process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
+
+const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://******@localhost:55432/cmec_test';
+const DB_NAME = `cmec_cmq_${process.pid}_${randomBytes(3).toString('hex')}_test`;
+
+function withDatabase(url: string, name: string): string {
+  const match = /^(postgres(?:ql)?:\/\/[^/]+\/)[^?]*(\?.*)?$/i.exec(url);
+  if (!match) throw new Error('DATABASE_URL_TEST must look like postgres://user:pass@host:5432/database');
+  return `${match[1]}${name}${match[2] || ''}`;
+}
+
+const PACKAGE_HASH = 'b'.repeat(64);
+
+function cmqQuestion(overrides: Record<string, any> = {}) {
+  return {
+    type: 'mcq',
+    text: 'نیروی وارد بر جسم برابر است با',
+    grade: 'ششم',
+    subject: 'ریاضی',
+    chapter: 'فصل اول',
+    topic: 'نیرو',
+    difficulty: 'آسان',
+    points: 2,
+    options: ['جرم × شتاب', 'جرم ÷ شتاب', 'شتاب ÷ جرم'],
+    correct: 0,
+    formulas: ['F = m a'],
+    cmq: {
+      packageHash: PACKAGE_HASH,
+      sourceFile: 'physics-final.pdf',
+      questionId: 'q-1',
+      originalType: 'single_choice',
+      page: 4,
+      extraction: { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' },
+      provenance: 'explicit',
+      confidence: { overall: 0.93, text: 0.95, options: 0.92, answer: 0.9, score: 0.88 }
+    },
+    ...overrides
+  };
+}
+
+test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL', async (t) => {
+  const testUrl = withDatabase(BASE_URL, DB_NAME);
+  // The helpers read these when they load, so they must be set before the import.
+  process.env.DATABASE_URL_TEST = testUrl;
+  process.env.DATABASE_URL = testUrl;
+
+  const admin = new Client({ connectionString: BASE_URL });
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE ${DB_NAME}`);
+  } catch (error: any) {
+    await admin.end();
+    throw new Error(`cannot create the CMQ provenance test database (${error?.code || error?.message})`);
+  }
+
+  const helpers = await import('./helpers');
+  await helpers.prepareDatabase();
+  const ctx = await helpers.startApp();
+  t.after(async () => {
+    await ctx.app.close();
+    await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
+    await admin.end();
+  });
+
+  async function teacher(label: string) {
+    await helpers.resetAuthLimits(ctx);
+    const email = helpers.uniqueEmail('cmq');
+    const password = 'Secret12345';
+    const registered = await helpers.api(ctx, 'POST', '/auth/teacher/register', {
+      name: label,
+      email,
+      password,
+      workspaceName: label + ' workspace'
+    });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    await helpers.activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email, password });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    return {
+      token: login.body.accessToken as string,
+      workspaceId: registered.body.workspace.id as string,
+      userId: registered.body.user.id as string,
+      email,
+      password
+    };
+  }
+
+  async function storedPayload(questionId: string) {
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
+    assert.equal(rows.length, 1, 'the question row exists');
+    return rows[0].payload;
+  }
+
+  const owner = await teacher('Provenance Owner');
+  const other = await teacher('Provenance Other');
+
+  let importedId = '';
+  let importedCmq: any = null;
+  let publishedExamId = '';
+
+  await t.test('an import stores the package provenance and confidence in PostgreSQL', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      { questions: [cmqQuestion()] },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.created, 1);
+    const created = imported.body.questions[0];
+    importedId = created.id;
+    importedCmq = created.cmq;
+
+    assert.ok(created.cmq, 'the response carries the stored provenance block');
+    assert.equal(created.cmq.provenance, 'explicit');
+    assert.equal(created.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(created.cmq.sourceFile, 'physics-final.pdf');
+    assert.equal(created.cmq.questionId, 'q-1');
+    assert.equal(created.cmq.originalType, 'single_choice');
+    assert.equal(created.cmq.page, 4);
+    assert.deepEqual(created.cmq.extraction, { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' });
+    assert.equal(created.cmq.confidence.overall, 0.93);
+    assert.equal(created.cmq.confidence.answer, 0.9);
+    // The server, not the client, records when and in which batch this arrived.
+    assert.match(created.cmq.importBatchId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    assert.ok(Math.abs(Date.parse(created.cmq.importedAt) - Date.now()) < 5 * 60 * 1000, 'the import moment is the server clock');
+    assert.equal(created.cmq.importedBy, undefined, 'the importing teacher is the row owner, not a client claim');
+
+    const payload = await storedPayload(created.id);
+    assert.equal(payload.cmq.questionId, 'q-1', 'the provenance is in the jsonb payload, not only the response');
+    assert.equal(payload.cmq.confidence.answer, 0.9);
+    assert.equal(payload.cmq.importedAt, created.cmq.importedAt);
+
+    // The content identity used by duplicate detection ignores provenance: two
+    // imports of the same question are still the same question.
+    assert.equal(payload.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(JSON.stringify(payload.cmq).includes('createdBy'), false);
+  });
+
+  await t.test('a new session reads the same provenance from the bank', async () => {
+    await helpers.resetAuthLimits(ctx);
+    const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email: owner.email, password: owner.password });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    const token = login.body.accessToken;
+
+    const detail = await helpers.api(ctx, 'GET', `/questions/${importedId}`, undefined, token);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.deepEqual(detail.body.cmq, importedCmq, 'the detail route returns exactly what was stored');
+
+    const list = await helpers.api(ctx, 'GET', `/workspaces/${owner.workspaceId}/questions?page=1&pageSize=50`, undefined, token);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const row = list.body.items.find((item: any) => item.id === importedId);
+    assert.ok(row, 'the imported question is in the bank list');
+    assert.deepEqual(row.cmq, importedCmq, 'a bank list row carries the same provenance');
+  });
+
+  await t.test('an edit can never rewrite the import record', async () => {
+    const edited = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      {
+        text: 'نیروی وارد بر جسم (ویرایش‌شده) برابر است با',
+        points: 3,
+        difficulty: 'دشوار',
+        // A stale or hostile client trying to replace the source record.
+        cmq: {
+          provenance: 'explicit',
+          packageHash: 'f'.repeat(64),
+          sourceFile: 'forged.pdf',
+          questionId: 'q-999',
+          page: 99,
+          confidence: { overall: 0.1 },
+          importedAt: '1999-01-01T00:00:00.000Z',
+          importedBy: 'someone-else'
+        }
+      },
+      owner.token
+    );
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.points, 3, 'the academic edit itself applied');
+    assert.equal(edited.body.cmq.packageHash, PACKAGE_HASH, 'the package identity survives');
+    assert.equal(edited.body.cmq.sourceFile, 'physics-final.pdf');
+    assert.equal(edited.body.cmq.questionId, 'q-1');
+    assert.equal(edited.body.cmq.page, 4);
+    assert.equal(edited.body.cmq.confidence.overall, 0.93, 'confidence is a measurement, not an editable field');
+    assert.equal(edited.body.cmq.importedAt, importedCmq.importedAt, 'the import moment can not be back-dated');
+    assert.equal(edited.body.cmq.importBatchId, importedCmq.importBatchId);
+    assert.equal(edited.body.cmq.provenance, 'explicit', 'an edit that does not touch the answer leaves the state alone');
+
+    // Rewriting the answer confirms it — and that confirmation is terminal.
+    const confirmed = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      { correct: 2, cmq: { provenance: 'teacher_confirmed' } },
+      owner.token
+    );
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
+    assert.equal(confirmed.body.cmq.questionId, 'q-1');
+    assert.equal(confirmed.body.cmq.confidence.answer, 0.9);
+
+    const downgrade = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      { text: 'متن تازه', cmq: { provenance: 'explicit' } },
+      owner.token
+    );
+    assert.equal(downgrade.status, 200, JSON.stringify(downgrade.body));
+    assert.equal(downgrade.body.cmq.provenance, 'teacher_confirmed', 'a confirmed answer can not be walked back');
+
+    importedCmq = downgrade.body.cmq;
+    const payload = await storedPayload(importedId);
+    assert.equal(payload.cmq.provenance, 'teacher_confirmed', 'the database agrees with the response');
+  });
+
+  await t.test('missing confidence stays missing and an unknown answer stays unknown', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      {
+        questions: [
+          cmqQuestion({
+            text: 'سؤالی که استخراج‌گر در آن مطمئن نبود',
+            cmq: { provenance: 'unknown', sourceFile: 'scan.pdf', questionId: 'q-unknown' }
+          })
+        ]
+      },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const question = imported.body.questions[0];
+    assert.equal(question.cmq.provenance, 'unknown');
+    assert.equal(question.cmq.confidence, null, 'an absent confidence is never replaced by a high default');
+    assert.equal(question.cmq.sourceFile, 'scan.pdf');
+
+    const payload = await storedPayload(question.id);
+    assert.equal(payload.cmq.confidence, null);
+    assert.equal(payload.cmq.provenance, 'unknown');
+  });
+
+  await t.test('a legacy package without metadata imports exactly as before', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      { questions: [{ type: 'mcq', text: 'سؤال بسته قدیمی', options: ['الف', 'ب'], correct: 0, points: 1 }] },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const question = imported.body.questions[0];
+    assert.equal(question.cmq, undefined, 'nothing is invented for a package that carries no provenance');
+    const payload = await storedPayload(question.id);
+    assert.equal('cmq' in payload, false, 'the stored payload has no provenance key at all');
+    assert.equal(payload.text, 'سؤال بسته قدیمی');
+  });
+
+  await t.test('malformed and oversized metadata is dropped, never stored', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      {
+        questions: [
+          { type: 'mcq', text: 'فراداده رشته‌ای', options: ['الف', 'ب'], correct: 0, points: 1, cmq: 'explicit' },
+          {
+            type: 'mcq',
+            text: 'فراداده بیش از حد بزرگ',
+            options: ['الف', 'ب'],
+            correct: 0,
+            points: 1,
+            cmq: { sourceFile: 'x'.repeat(6000), questionId: 'q-big' }
+          },
+          {
+            type: 'mcq',
+            text: 'فراداده با ادعای فضای کاری دیگر',
+            options: ['الف', 'ب'],
+            correct: 0,
+            points: 1,
+            cmq: { questionId: 'q-claim', workspaceId: other.workspaceId, importedBy: other.userId, createdBy: other.userId }
+          }
+        ]
+      },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.created, 3, 'a bad metadata block never fails the whole import');
+    assert.equal(imported.body.questions[0].cmq, undefined);
+    assert.equal(imported.body.questions[1].cmq, undefined, 'an oversized block is refused rather than truncated');
+
+    const claimed = imported.body.questions[2];
+    assert.equal(claimed.cmq.questionId, 'q-claim');
+    assert.equal(claimed.cmq.workspaceId, undefined, 'a package can not name a workspace');
+    assert.equal(claimed.cmq.importedBy, undefined, 'a package can not name an importer');
+    assert.equal(claimed.cmq.createdBy, undefined);
+    const payload = await storedPayload(claimed.id);
+    assert.equal(payload.cmq.workspaceId, undefined);
+  });
+
+  await t.test('another teacher can neither read nor inject this provenance', async () => {
+    assert.ok(
+      [403, 404].includes((await helpers.api(ctx, 'GET', `/questions/${importedId}`, undefined, other.token)).status),
+      'a foreign question is not readable'
+    );
+    const foreignEdit = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      { text: 'تخریب از سوی معلم دیگر', cmq: { provenance: 'explicit' } },
+      other.token
+    );
+    assert.ok([403, 404].includes(foreignEdit.status), JSON.stringify(foreignEdit.body));
+
+    const foreignImport = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      { questions: [cmqQuestion({ cmq: { questionId: 'q-injected', provenance: 'explicit' } })] },
+      other.token
+    );
+    assert.equal(foreignImport.status, 403, 'a non-manager can not import into this workspace');
+
+    // Writing into their own workspace while claiming the owner's ids in the body
+    // changes nothing: the row owner comes from the session, the workspace from
+    // the path, and the claimed ids never reach the payload.
+    const spoof = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${other.workspaceId}/questions`,
+      Object.assign(cmqQuestion({ text: 'سؤال با ادعای مالکیت' }), { workspaceId: owner.workspaceId, createdBy: owner.userId }),
+      other.token
+    );
+    assert.equal(spoof.status, 201, JSON.stringify(spoof.body));
+    const rows = await ctx.dataSource.query('SELECT workspace_id, created_by, payload FROM questions WHERE id = $1', [
+      spoof.body.id
+    ]);
+    assert.equal(rows[0].workspace_id, other.workspaceId);
+    assert.equal(rows[0].created_by, other.userId);
+    assert.equal(rows[0].payload.cmq.questionId, 'q-1');
+
+    const original = await storedPayload(importedId);
+    assert.equal(original.cmq.questionId, 'q-1', 'the owner’s provenance is untouched');
+    assert.notEqual(original.text, 'تخریب از سوی معلم دیگر');
+  });
+
+  await t.test('a duplicate keeps its source attribution and records the copy', async () => {
+    const original = await storedPayload(importedId);
+    const copy = await helpers.api(ctx, 'POST', `/questions/${importedId}/duplicate`, {}, owner.token);
+    assert.equal(copy.status, 201, JSON.stringify(copy.body));
+    assert.notEqual(copy.body.id, importedId);
+    assert.equal(copy.body.sourceQuestionId, importedId, 'the copy relationship is recorded on the row');
+    assert.equal(copy.body.cmq.questionId, 'q-1', 'the copy still says which package question it came from');
+    assert.equal(copy.body.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(copy.body.cmq.importedAt, original.cmq.importedAt);
+
+    const copyPayload = await storedPayload(copy.body.id);
+    assert.equal(copyPayload.cmq.questionId, 'q-1');
+
+    // Copying never mutates the source row.
+    const after = await storedPayload(importedId);
+    assert.deepEqual(after, original, 'the original record is not touched by a copy');
+  });
+
+  await t.test('the shared bank hides provenance and a shared copy keeps it', async () => {
+    const published = await helpers.api(ctx, 'POST', `/questions/${importedId}/publish`, {}, owner.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+
+    const shared = await helpers.api(
+      ctx,
+      'GET',
+      `/questions/shared?workspaceId=${other.workspaceId}&limit=100`,
+      undefined,
+      other.token
+    );
+    assert.equal(shared.status, 200, JSON.stringify(shared.body));
+    const row = shared.body.find((item: any) => item.id === importedId);
+    assert.ok(row, 'the published question is in the shared bank');
+    assert.equal(row.cmq, undefined, 'internal provenance is not exposed to other teachers');
+    assert.equal(JSON.stringify(row).includes(PACKAGE_HASH), false);
+
+    const importedShared = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${other.workspaceId}/questions/from-shared/${importedId}`,
+      {},
+      other.token
+    );
+    assert.equal(importedShared.status, 201, JSON.stringify(importedShared.body));
+    assert.equal(importedShared.body.sourceQuestionId, importedId, 'the received copy records where it came from');
+    assert.equal(importedShared.body.cmq.questionId, 'q-1', 'the original source attribution travels with the copy');
+    assert.equal(importedShared.body.cmq.sourceFile, 'physics-final.pdf');
+    assert.equal(importedShared.body.cmq.importedAt, importedCmq.importedAt);
+
+    const copyPayload = await storedPayload(importedShared.body.id);
+    assert.equal(copyPayload.cmq.packageHash, PACKAGE_HASH);
+
+    const original = await storedPayload(importedId);
+    assert.equal(original.cmq.importedAt, importedCmq.importedAt, 'the shared copy did not mutate the source row');
+  });
+
+  await t.test('a published exam freezes provenance and students never receive it', async () => {
+    const klass = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/classes`,
+      { name: 'کلاس فراداده' },
+      owner.token
+    );
+    assert.equal(klass.status, 201, JSON.stringify(klass.body));
+    const username = helpers.uniqueUsername('cmqstudent');
+    const nationalCode = helpers.fixtureNationalCode(Number(String(Date.now()).slice(-6)));
+    const student = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/students`,
+      { fullName: 'دانش‌آموز فراداده', classId: klass.body.id, username, nationalCode, password: 'Student123' },
+      owner.token
+    );
+    assert.equal(student.status, 201, JSON.stringify(student.body));
+
+    const exam = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/exams`,
+      {
+        title: 'آزمون فراداده',
+        grade: 'ششم',
+        subject: 'ریاضی',
+        durationMinutes: 10,
+        questions: [{ questionId: importedId, points: 3 }]
+      },
+      owner.token
+    );
+    assert.equal(exam.status, 201, JSON.stringify(exam.body));
+    publishedExamId = exam.body.id;
+    const published = await helpers.api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, owner.token);
+    assert.ok([200, 201].includes(published.status), JSON.stringify(published.body));
+
+    const snapshots = await ctx.dataSource.query('SELECT published_snapshot FROM exams WHERE id = $1', [exam.body.id]);
+    const frozen = snapshots[0].published_snapshot.questions[0];
+    assert.equal(frozen.cmq.questionId, 'q-1', 'the frozen snapshot keeps the provenance it was published with');
+    assert.equal(frozen.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(frozen.cmq.provenance, 'teacher_confirmed');
+
+    const preview = await helpers.api(ctx, 'GET', `/exams/${exam.body.id}/preview`, undefined, owner.token);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    // The preview hands the teacher the frozen keys separately; provenance lives
+    // with the keys, never in the student-shaped projection.
+    assert.equal(preview.body.keys[0].cmq.questionId, 'q-1', 'the teacher preview shows the frozen provenance');
+    assert.equal(preview.body.exam.questions[0].cmq, undefined);
+
+    const assignment = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/assignments`,
+      { examId: exam.body.id, classId: klass.body.id },
+      owner.token
+    );
+    assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
+
+    await helpers.resetAuthLimits(ctx);
+    const studentLogin = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'Student123' });
+    assert.equal(studentLogin.status, 201, JSON.stringify(studentLogin.body));
+    const start = await helpers.api(
+      ctx,
+      'POST',
+      `/student/assignments/${assignment.body.id}/start`,
+      {},
+      studentLogin.body.accessToken
+    );
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    const delivered = start.body.attempt.exam.questions[0];
+    assert.equal(delivered.cmq, undefined, 'the student projection carries no provenance');
+    const serialized = JSON.stringify(start.body);
+    assert.equal(serialized.includes(PACKAGE_HASH), false);
+    assert.equal(serialized.includes('physics-final.pdf'), false);
+    assert.equal(serialized.includes('confidence'), false);
+    // The frozen historical snapshot is untouched by any later bank edit.
+    const attemptRows = await ctx.dataSource.query('SELECT snapshot FROM exam_attempts WHERE id = $1', [
+      start.body.attempt.id
+    ]);
+    assert.equal(attemptRows[0].snapshot.questions[0].cmq.questionId, 'q-1', 'the attempt keeps its own frozen provenance');
+  });
+
+  await t.test('a received shared exam keeps the provenance of its questions', async () => {
+    const bank = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/shared-exams`,
+      {
+        examId: publishedExamId,
+        field: 'ریاضی و فیزیک',
+        chapter: 'عدد و رقم',
+        topic: 'جمع',
+        difficulty: 'متوسط',
+        description: 'آزمون فراداده'
+      },
+      owner.token
+    );
+    assert.equal(bank.status, 201, JSON.stringify(bank.body));
+
+    const received = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${other.workspaceId}/shared-exams/${bank.body.id}/import`,
+      {},
+      other.token
+    );
+    assert.ok([200, 201].includes(received.status), JSON.stringify(received.body));
+
+    const copies = await ctx.dataSource.query(
+      `SELECT q.payload
+         FROM questions q
+         JOIN exam_questions eq ON eq.question_id = q.id
+         JOIN exams e ON e.id = eq.exam_id
+        WHERE e.workspace_id = $1 AND e.source_shared_exam_id = $2`,
+      [other.workspaceId, bank.body.id]
+    );
+    assert.equal(copies.length, 1, 'the received exam has its own copy of the question');
+    assert.equal(copies[0].payload.cmq.questionId, 'q-1', 'the copy keeps the original source attribution');
+    assert.equal(copies[0].payload.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(copies[0].payload.cmq.sourceFile, 'physics-final.pdf');
+
+    const source = await storedPayload(importedId);
+    assert.equal(source.cmq.questionId, 'q-1', 'receiving the exam did not touch the designer’s question');
+  });
+
+  await t.test('workspace backup and restore carry the provenance block', async () => {
+    const exporter = await teacher('Provenance Exporter');
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${exporter.workspaceId}/questions/import`,
+      {
+        questions: [
+          cmqQuestion({
+            text: 'سؤال پشتیبان',
+            cmq: {
+              packageHash: 'c'.repeat(64),
+              sourceFile: 'backup-source.pdf',
+              questionId: 'q-backup',
+              originalType: 'single_choice',
+              page: 7,
+              provenance: 'inferred',
+              confidence: { overall: 0.66, text: 0.7, answer: 0.66 }
+            }
+          })
+        ]
+      },
+      exporter.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const source = imported.body.questions[0];
+
+    const exported = await helpers.api(ctx, 'GET', `/workspaces/${exporter.workspaceId}/export`, undefined, exporter.token);
+    assert.equal(exported.status, 200, JSON.stringify(exported.body));
+    const backup = exported.body;
+    const exportedQuestion = backup.questions.find((row: any) => row.id === source.id);
+    assert.ok(exportedQuestion, 'the question is in the backup');
+    assert.equal(exportedQuestion.payload.cmq.questionId, 'q-backup');
+    assert.equal(exportedQuestion.payload.cmq.provenance, 'inferred');
+
+    // A restore is a recovery: the row it replaces is gone. Removing the source
+    // question is what makes the import insert it again (the restore is keyed by
+    // the exported id and skips rows that still exist).
+    await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [source.id]);
+
+    const receiver = await teacher('Provenance Restore');
+    const restored = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/import`,
+      { confirm: true, backup },
+      receiver.token
+    );
+    assert.equal(restored.status, 201, JSON.stringify(restored.body));
+    const restoredDetail = await helpers.api(ctx, 'GET', `/questions/${source.id}`, undefined, receiver.token);
+    assert.equal(restoredDetail.status, 200, JSON.stringify(restoredDetail.body));
+    assert.equal(restoredDetail.body.cmq.questionId, 'q-backup');
+    assert.equal(restoredDetail.body.cmq.provenance, 'inferred');
+    assert.equal(restoredDetail.body.cmq.confidence.overall, 0.66);
+    assert.equal(restoredDetail.body.cmq.importedAt, source.cmq.importedAt, 'a restore keeps the original import moment');
+
+    // A tampered backup is untrusted input: an oversized provenance block is
+    // dropped on the way in, and the question itself still restores.
+    const tampered = JSON.parse(JSON.stringify(backup));
+    const tamperedId = randomUUID();
+    tampered.questions = [
+      {
+        ...tampered.questions[0],
+        id: tamperedId,
+        payload: { ...tampered.questions[0].payload, cmq: { sourceFile: 'z'.repeat(6000), questionId: 'q-tampered' } }
+      }
+    ];
+    tampered.exams = [];
+    tampered.assignments = [];
+    tampered.attempts = [];
+    tampered.answers = [];
+    tampered.grading = [];
+    tampered.results = [];
+    const third = await teacher('Provenance Tampered');
+    const tamperedImport = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${third.workspaceId}/import`,
+      { confirm: true, backup: tampered },
+      third.token
+    );
+    assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
+    const tamperedPayload = await storedPayload(tamperedId);
+    assert.equal('cmq' in tamperedPayload, false, 'an oversized provenance block in a backup is not stored');
+  });
+
+  await t.test('the admin projection carries the provenance an administrator needs', async () => {
+    const adminEmail = helpers.uniqueEmail('super');
+    const adminPassword = 'SuperSecret12345!';
+    const boot = await helpers.api(
+      ctx,
+      'POST',
+      '/admin/bootstrap',
+      { name: 'مدیر کل فراداده', email: adminEmail, password: adminPassword },
+      undefined,
+      { 'x-super-admin-bootstrap-secret': BOOTSTRAP_SECRET }
+    );
+    assert.equal(boot.status, 201, JSON.stringify(boot.body));
+
+    const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email: adminEmail, password: adminPassword });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    const token = login.body.accessToken;
+    const changed = await helpers.api(
+      ctx,
+      'POST',
+      '/auth/password',
+      { currentPassword: adminPassword, newPassword: 'BrandNewSuperSecret123!' },
+      token
+    );
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+
+    const detail = await helpers.api(ctx, 'GET', `/admin/questions/${importedId}`, undefined, token);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.cmq.questionId, 'q-1', 'the admin projection sees the same provenance');
+    assert.equal(detail.body.cmq.packageHash, PACKAGE_HASH);
+    assert.equal(detail.body.owner.workspaceId, owner.workspaceId, 'and the owning workspace');
+
+    const directory = await helpers.api(ctx, 'GET', '/admin/questions?status=active&page=1&pageSize=50', undefined, token);
+    assert.equal(directory.status, 200, JSON.stringify(directory.body));
+    const row = directory.body.items.find((item: any) => item.id === importedId);
+    assert.ok(row, 'the question is in the admin directory');
+    assert.equal(row.cmq.questionId, 'q-1');
+  });
+});

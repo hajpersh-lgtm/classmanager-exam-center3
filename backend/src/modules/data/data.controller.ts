@@ -20,6 +20,7 @@ import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
+import { sanitizeCmqProvenance } from '../questions/cmq-provenance';
 import { config } from '../../config';
 
 /**
@@ -33,6 +34,21 @@ const ENROLLMENT_STATUSES = ['active', 'pending', 'rejected', 'removed'];
 function teacher(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+/**
+ * A restored question keeps the CMQ provenance block it was exported with, but
+ * the block is re-validated first: a backup file is untrusted input, so an
+ * oversized or malformed record is dropped instead of being stored verbatim.
+ */
+function restoredPayload(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  const row: Record<string, any> = { ...(payload as Record<string, any>) };
+  if (!('cmq' in row)) return row;
+  const provenance = sanitizeCmqProvenance(row.cmq, { preserveTimestamps: true });
+  if (provenance) row.cmq = provenance;
+  else delete row.cmq;
+  return row;
 }
 
 /**
@@ -283,6 +299,7 @@ export class DataController {
           .into(Question)
           .values({
             ...row,
+            payload: restoredPayload(row.payload),
             workspaceId,
             visibility: 'private',
             publishStatus: 'private',

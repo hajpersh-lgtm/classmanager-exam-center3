@@ -1941,8 +1941,9 @@
   // question model keeps the bounded inline image set (path, mime, size and
   // data URL), so package images travel with their question; every other field
   // mirrors the offline CMQ → bank mapping.
-  function cmqPayload(draft, manifest) {
-    const grade = manifest && manifest.source ? manifest.source.grade : '';
+  function cmqPayload(draft, report) {
+    const manifest = (report && report.manifest) || {};
+    const grade = manifest.source ? manifest.source.grade : '';
     return {
       text: draft.text,
       type: draft.type,
@@ -1973,7 +1974,20 @@
       tags: ['CMQ'],
       assets: (draft.assets || [])
         .filter((asset) => asset && asset.dataUrl)
-        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl }))
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl })),
+      // Where the question came from and how sure the extractor was. The server
+      // re-validates every field and stamps the import moment itself, so a
+      // package can never talk its way into a stronger provenance claim.
+      cmq: {
+        packageHash: report.packageHash || null,
+        sourceFile: (manifest.source && manifest.source.fileName) || '',
+        questionId: draft.cmqId || '',
+        originalType: draft.originalType || '',
+        page: draft.page == null ? null : draft.page,
+        extraction: manifest.extraction || null,
+        provenance: draft.provenance || 'unknown',
+        confidence: draft.confidence || null
+      }
     };
   }
 
@@ -2025,7 +2039,7 @@
         // The API accepts a bounded batch; large or image-heavy packages are
         // split by both count and payload size so one oversized request cannot
         // fail the whole import.
-        const payloads = drafts.map((draft) => cmqPayload(draft, parsed.manifest));
+        const payloads = drafts.map((draft) => cmqPayload(draft, parsed));
         const chunks = [];
         let current = [];
         let bytes = 0;
