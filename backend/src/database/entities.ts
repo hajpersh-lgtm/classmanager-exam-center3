@@ -1393,6 +1393,52 @@ export class BackupSetting {
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
+/**
+ * One teacher's review of one CMQ package, in Server Mode.
+ *
+ * A review session exists only so an approval can be bound to the session it
+ * was given in: an approval from one session can never authorize an import
+ * through another. It is created by the server, belongs to exactly one
+ * workspace and teacher, and expires; nothing here is trusted from a client.
+ */
+@Entity('cmq_import_reviews')
+export class CmqImportReview {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
+  /** The package file the review started from, for the audit trail only. */
+  @Column({ name: 'source_file', type: 'varchar', length: 180, default: '' }) sourceFile: string;
+  /** open | imported — a closed review can not approve anything more. */
+  @Column({ type: 'varchar', length: 20, default: 'open' }) status: string;
+  @Column({ name: 'imported_count', type: 'int', default: 0 }) importedCount: number;
+  @Column({ name: 'expires_at', ...ts }) expiresAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One explicit teacher approval of one reviewed question.
+ *
+ * `content_hash` is computed by the server from the validated draft, so the
+ * approval is bound to the exact reviewed content: an edit after approval makes
+ * the hash at import time differ and the approval stops authorizing anything.
+ * The row is removed once the question is imported — an approval that never
+ * led to an import leaves nothing permanent behind.
+ */
+@Entity('cmq_import_approvals')
+@Unique('cmq_import_approvals_review_draft_uq', ['reviewId', 'draftKey'])
+export class CmqImportApproval {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'review_id', type: 'uuid' }) reviewId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
+  @Column({ name: 'draft_key', type: 'varchar', length: 64 }) draftKey: string;
+  @Column({ name: 'content_hash', type: 'varchar', length: 64 }) contentHash: string;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ name: 'approved_at', ...ts }) approvedAt: Date;
+  @Column({ name: 'consumed_at', ...ts, nullable: true }) consumedAt: Date | null;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -1459,5 +1505,7 @@ export const ENTITIES = [
   BackupRecord,
   BackupRestoreJob,
   BackupDownloadToken,
-  BackupSetting
+  BackupSetting,
+  CmqImportReview,
+  CmqImportApproval
 ];

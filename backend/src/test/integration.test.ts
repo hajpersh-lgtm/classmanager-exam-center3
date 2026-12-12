@@ -1775,21 +1775,41 @@ test('Xdars API — integration', async (t) => {
       'base64'
     );
     const dataUrl = 'data:image/png;base64,' + png.toString('base64');
-    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
-      questions: [
-        {
-          type: 'mcq',
-          text: 'شکل زیر چه رنگی است؟',
-          options: ['قرمز', 'آبی'],
-          correct: 0,
-          assets: [
-            { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
-            { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
-          ]
-        }
+    // The import route only stores questions the teacher approved one by one in
+    // a review session, so this fixture opens a session and approves the draft
+    // first — exactly what the review screen does.
+    const imageDraft = {
+      type: 'mcq',
+      text: 'شکل زیر چه رنگی است؟',
+      options: ['قرمز', 'آبی'],
+      correct: 0,
+      assets: [
+        { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
+        { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
       ]
+    };
+    const review = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews`,
+      {},
+      state.teacher.accessToken
+    );
+    assert.equal(review.status, 201, JSON.stringify(review.body));
+    const reviewId = review.body.review.id as string;
+    const approval = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question: imageDraft },
+      state.teacher.accessToken
+    );
+    assert.equal(approval.status, 201, JSON.stringify(approval.body));
+    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
+      reviewId,
+      questions: [{ draftKey: 'q-1', question: imageDraft }]
     }, state.teacher.accessToken);
-    assert.equal(imported.status, 201);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const question = imported.body.questions[0];
     assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
 
