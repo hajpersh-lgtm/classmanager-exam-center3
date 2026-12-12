@@ -9,7 +9,7 @@ Two migration paths exist and they are independent:
 
 ## 1. Server schema migrations
 
-Fourteen migrations live in `backend/src/database/migrations`, applied in filename order by
+Thirty-five migrations live in `backend/src/database/migrations`, applied in registry order by
 `npm run migrate` (`node dist/database/run-migrations.js`). The runner records each applied
 migration in the `migrations` table and skips it afterwards, so a restart is a no-op. Each
 migration runs in its own transaction (`transaction: 'each'`): a failing migration rolls itself
