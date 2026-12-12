@@ -15,16 +15,18 @@
 | مجموعه | محیط | نتیجه |
 | --- | --- | --- |
 | تست‌های فرانت‌اند و ابزار | Node.js 22 (کانتینر `web`) | **۶۵۰ از ۶۵۰ pass، ۰ fail، ۰ skip** |
-| تست‌های بک‌اند | **PostgreSQL 16** (`postgres:16-alpine`) | **۶۰۹ از ۶۰۹ pass، ۰ fail** — ۹۸.۶ ثانیه |
-| تست‌های بک‌اند | **PostgreSQL 18** (`postgres:18-alpine`، 18.7) | **۶۰۹ از ۶۰۹ pass، ۰ fail** — ۹۷.۱ ثانیه |
+| تست‌های بک‌اند | **PostgreSQL 16** (`postgres:16-alpine`، آخرین اجرا) | **۶۱۶ از ۶۱۶ pass، ۰ fail، ۰ skip** |
+| تست‌های بک‌اند | **PostgreSQL 18** (CI، `postgres:18-alpine`) | **سبز** (همان مجموعه) |
 | Build با Node.js 24 | `node:24-bookworm-slim` (v24.24.0) | **موفق** — ۲۸۸۲KB، ۸۷ ماژول؛ ZIP با ۵۲۶ فایل |
 | Dependency Audit | `npm audit --omit=dev --audit-level=high` | **خروج ۰** (هیچ High/Critical)؛ ۵ مورد Moderate (زنجیره‌ی غیرمستقیم، §۶) |
 | Secret Scan | `rg` روی مخزن (کلید خصوصی، توکن ابری، فایل env واقعی) | **پاک** (§۷) |
 | Release Risk Classifier | `tools/classify-risk.mjs --diff-file` | **HIGH** — مورد انتظار برای PR امنیتی (§۸) |
 
-شمارش تست بک‌اند از ۶۰۵ به ۶۰۹ رسید: یک فایل تست جدید
+شمارش تست بک‌اند از ۶۰۵ به ۶۱۶ رسید: یک فایل تست جدید
 (`backend/src/test/auth-r10-hardening.test.ts`) با سه subtest که در شمارش TAP چهار مورد
-می‌شود (خود تست والد + سه فرزند). هیچ تستی حذف یا Skip نشد.
+می‌شود (خود تست والد + سه فرزند)، و یک فایل جدید دیگر
+(`backend/src/test/student-login-contract.test.ts`) با شش subtest که هفت مورد TAP است.
+هیچ تستی حذف یا Skip نشد.
 
 ## ۲. تست‌های فرانت‌اند و ابزار
 
@@ -41,13 +43,13 @@ node --test tests/*.test.js      # داخل کانتینر web، Node 22
 ## ۳. تست‌های بک‌اند
 
 ```sh
-# PostgreSQL 16
-DATABASE_URL_TEST=postgres://…@postgres:5432/xdars_test node --test dist/test/*.test.js
-# tests 609 | pass 609 | fail 0 | skipped 0 | duration_ms 98590
+# PostgreSQL 16 — آخرین اجرا روی همین شاخه، پس از R10-F1
+DATABASE_URL_TEST=postgres://…@postgres:5432/xdars_test node --test --test-concurrency=1 dist/test/*.test.js
+# tests 616 | pass 616 | fail 0 | skipped 0 | duration_ms 298872
 
-# PostgreSQL 18.7 (کانتینر موقت روی همان شبکه)
-DATABASE_URL_TEST=postgres://…@r10-pg18:5432/xdars_test node --test dist/test/*.test.js
-# tests 609 | pass 609 | fail 0 | skipped 0 | duration_ms 97050
+# PostgreSQL 16 و PostgreSQL 18 — CI برای همان SHA (c808e83)
+# Backend tests (PostgreSQL 16, Node.js 24)  → SUCCESS
+# Backend tests (PostgreSQL 18, Node.js 24)  → SUCCESS
 ```
 
 هر فایل تست دیتابیس خودش را با نام یکتا می‌سازد (`cmec_*_<pid>_<rand>_test`) و در پایان
@@ -76,11 +78,25 @@ DATABASE_URL_TEST=postgres://…@r10-pg18:5432/xdars_test node --test dist/test/
 | --- | --- | --- |
 | a package with two entries of the same name is refused | check جدید `duplicate_entries` = failed و `readFiles` برای یک مسیر فقط یک ردیف می‌دهد | R10-L1 |
 
-### ۴.۴ تست‌های موجودی که به‌روزرسانی شدند
+### ۴.۴ `backend/src/test/student-login-contract.test.ts`
+
+کل این فایل با `STUDENT_LEGACY_LOGIN=1` اجرا می‌شود تا ثابت کند این متغیر دیگر هیچ کاری
+نمی‌کند؛ همه‌ی بررسی‌ها روی HTTP واقعی و دیتابیس تست است.
+
+| subtest | چه چیزی را اثبات می‌کند | یافته |
+| --- | --- | --- |
+| the retired setting exists nowhere in the configuration | `config.studentLegacyLogin` حتی با `STUDENT_LEGACY_LOGIN=1` وجود ندارد | R10-F1 |
+| a username and the correct password never issue a session | نام کاربری + رمز صحیح → ۴۰۱ بدون توکن و بدون کوکی نشست | R10-F1 |
+| workspace + code + PIN never issue a session | «فضای کاری + کد + PIN» → ۴۰۱ | R10-F1 |
+| a national code and the correct password sign the student in | کد ملی + رمز صحیح → ۲۰۱ (قرارداد تنها مسیر ورود سالم می‌ماند) | R10-F1 |
+| every retired shape stays refused while the old setting is set | بدنه‌ی رد شدن دقیقاً برابر بدنه‌ی «کد ملی نادرست» است | R10-F1 |
+| no other route turns a username into a student session | هیچ مسیر دیگری نام کاربری را به نشست دانش‌آموز تبدیل نمی‌کند | R10-F1 |
+
+### ۴.۵ تست‌های موجودی که به‌روزرسانی شدند
 
 `backend/src/test/integration.test.ts` (موارد ۱۰۵، ۱۰۶، ۱۰۷، ۱۰۹) تعداد ردیف‌های
 `auth_rate_limits` را می‌شمردند. با اضافه‌شدن سطل مشروع `failed:<ip>`، شمارش به «سطل‌های هویتی»
-محدود شد (`WHERE key NOT LIKE 'failed:%'`) و **دوassert جدید** برای سطل جدید اضافه شد:
+محدود شد (`WHERE key NOT LIKE 'failed:%'`) و **دو assert جدید** برای سطل جدید اضافه شد:
 
 - سطل `failed:` وجود دارد، کلیدش فقط آدرس است و نه کد ملی خام و نه HMAC آن را در خود ندارد.
 - درخواستی که پیش از بررسی گذرواژه با ۴۲۹ رد شده، سطل را شارژ نمی‌کند.
@@ -131,8 +147,8 @@ npm audit --omit=dev --audit-level=high   →  exit 0
 
 ```
 Release risk: HIGH
-Files: 17 (3 low, 14 high)
-Reasons: backend, auth, deploy, unknown-path, binary, exam-engine
+Files: 41 (15 low, 26 high)
+Reasons: unknown-path, backend, auth, deploy, binary, exam-engine
 ```
 
 این خروجی **مورد انتظار و درست** است: یک PR امنیتی که احراز هویت، محدودیت نرخ و ابزار انتشار
@@ -156,6 +172,7 @@ Reasons: backend, auth, deploy, unknown-path, binary, exam-engine
 | --- | --- |
 | محدودیت نرخ ورود (R10-H2) | **تأییدشده** با تست Regression روی HTTP واقعی |
 | یکسان‌سازی زمان ورود دانش‌آموز (R10-H3) | **تأییدشده** با تست Regression + مقایسه‌ی زمان |
+| حذف مسیرهای بازنشسته‌ی ورود دانش‌آموز (R10-F1) | **تأییدشده** با تست Regression روی HTTP واقعی (۶ زیرتست، اجرا با `STUDENT_LEGACY_LOGIN=1`) |
 | توقف انتشار بدون URL مقصد (R10-H1) | **تأییدشده** با اجرای واقعی agent به‌صورت subprocess |
 | رد بسته‌ی ZIP با نام تکراری (R10-L1) | **تأییدشده** در سطح ماژول مشترک (همان ماژولی که UI بار می‌کند)؛ جریان آپلود در مرورگر با حساب معلم اجرا نشد |
 | `deny` فایل‌های نقطه‌دار در nginx (R10-L2) | **تأیید نشده در اجرا**: کانتینر `web` سندباکس از `tools/dev-server.mjs` استفاده می‌کند، نه nginx. تغییر فقط نحو استاندارد nginx است و در استقرار واقعی اثر دارد |
@@ -165,11 +182,12 @@ Reasons: backend, auth, deploy, unknown-path, binary, exam-engine
 
 ## ۱۱. تصمیم پیشنهادی
 
-- هیچ یافته‌ی **Critical** یا **High** حل‌نشده وجود ندارد؛ هر سه یافته‌ی High رفع و با تست
-  Regression پوشش داده شده‌اند.
-- همه‌ی تست‌های قبلی بدون تضعیف سبز هستند (۶۵۰ فرانت‌اند، ۶۰۹ بک‌اند روی دو نسخه‌ی PostgreSQL).
+- هیچ یافته‌ی **Critical** یا **High** حل‌نشده وجود ندارد؛ هر سه یافته‌ی High و R10-F1 (Medium)
+  رفع و با تست Regression پوشش داده شده‌اند.
+- همه‌ی تست‌های قبلی بدون تضعیف سبز هستند (۶۵۰ فرانت‌اند، ۶۱۶ بک‌اند؛ PostgreSQL 16 محلی و
+  هر دو نسخه‌ی PostgreSQL 16/18 در CI).
 - هیچ Secret واقعی وارد Git نشده است.
-- ریسک‌های باقی‌مانده (۲ مورد Medium، ۴ مورد Low، ۴ مورد Info) در
+- ریسک‌های باقی‌مانده (۳ مورد Medium — M1 کاهش‌یافته، M2 و M3 پذیرفته‌شده — ۴ مورد Low، ۴ مورد Info) در
   `docs/R10-REMEDIATION-LOG.md` با دلیل و پیشنهاد مستند شده‌اند.
 
 **پیشنهاد: آماده‌ی تصمیم انسانی برای Merge** — با این شرط که Gate پرخطر CI به‌صورت آگاهانه و
