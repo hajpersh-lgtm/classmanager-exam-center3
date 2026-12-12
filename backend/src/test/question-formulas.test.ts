@@ -24,21 +24,60 @@ function withDatabase(url: string, name: string): string {
   return `${match[1]}${name}${match[2] || ''}`;
 }
 
+/** A connection URL with its password removed, safe to put in a failure message. */
+function redacted(url: string): string {
+  return url.replace(/\/\/([^:/@]+):[^@]*@/, '//$1:***@');
+}
+
+/** The error as a short readable string for an actionable failure message. */
+function describeError(error: any): string {
+  const code = error && error.code ? String(error.code) + ': ' : '';
+  return code + String((error && (error.message || error)) || 'unknown error');
+}
+
 test('question formulas — persistence, snapshots and student attempts', async (t) => {
   const testUrl = withDatabase(BASE_URL, DB_NAME);
   // The helpers read these when they load, so they must be set before the import.
   process.env.DATABASE_URL_TEST = testUrl;
   process.env.DATABASE_URL = testUrl;
 
+  // This test proves formula persistence against real PostgreSQL, so it must
+  // never pass without its own database. A failure here is a test failure with
+  // the reason and the fix, never a skip and never an early success.
   const admin = new Client({ connectionString: BASE_URL });
-  await admin.connect();
+  try {
+    await admin.connect();
+  } catch (error: any) {
+    await admin.end().catch(() => {});
+    throw new Error(
+      `cannot connect to the test PostgreSQL at ${redacted(BASE_URL)} (${describeError(error)}). ` +
+        'Start the test database and re-run `npm test` from backend/.'
+    );
+  }
   try {
     await admin.query(`CREATE DATABASE ${DB_NAME}`);
   } catch (error: any) {
-    await admin.end();
-    if (error?.code === '42P04') return;
-    t.skip(`cannot create a test database (${error?.code || error?.message})`);
-    return;
+    if (error?.code !== '42P04') {
+      await admin.end().catch(() => {});
+      throw new Error(
+        `cannot create the isolated test database ${DB_NAME} on ${redacted(BASE_URL)} (${describeError(error)}). ` +
+          'The role in DATABASE_URL_TEST must be allowed to CREATE DATABASE (the CI postgres superuser is); ' +
+          'point the test at such a server instead of skipping it.'
+      );
+    }
+    // 42P04 duplicate_database: this exact pid+random name can only be a
+    // database left behind by an interrupted run. Replace it, so the test never
+    // runs on stale schema or rows and never passes on a duplicate.
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
+      await admin.query(`CREATE DATABASE ${DB_NAME}`);
+    } catch (retryError: any) {
+      await admin.end().catch(() => {});
+      throw new Error(
+        `a leftover test database ${DB_NAME} exists and could not be replaced (${describeError(retryError)}). ` +
+          `Drop it manually (DROP DATABASE ${DB_NAME} WITH (FORCE)) and re-run the test.`
+      );
+    }
   }
 
   const helpers = await import('./helpers');
