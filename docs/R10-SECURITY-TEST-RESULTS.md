@@ -44,17 +44,29 @@ node --test tests/*.test.js      # داخل کانتینر web، Node 22
 
 ```sh
 # PostgreSQL 16 — آخرین اجرا روی همین شاخه، پس از R10-F1
-DATABASE_URL_TEST=postgres://…@postgres:5432/xdars_test node --test --test-concurrency=1 dist/test/*.test.js
-# tests 616 | pass 616 | fail 0 | skipped 0 | duration_ms 298872
+# روی یک نمونه‌ی موقت و جداگانه‌ی postgres:16-alpine در همان شبکه‌ی Compose،
+# نه سرویس دیتابیس اپ (`postgres`)؛ پس از اجرا حذف شد.
+DATABASE_URL_TEST=postgres://…@test-db:5432/xdars_test node --test --test-concurrency=1 dist/test/*.test.js
+# tests 616 | pass 616 | fail 0 | skipped 0 | duration_ms 286708
 
-# PostgreSQL 16 و PostgreSQL 18 — CI برای همان SHA (c808e83)
+# PostgreSQL 16 و PostgreSQL 18 — CI برای SHA نهایی (bdf6852)
 # Backend tests (PostgreSQL 16, Node.js 24)  → SUCCESS
 # Backend tests (PostgreSQL 18, Node.js 24)  → SUCCESS
+# Frontend tests                             → SUCCESS
+# cPanel build (Node.js 24)                  → SUCCESS
+# Classify release risk from the diff        → FAILURE (HIGH — تصمیم انسانی، §۸)
 ```
 
-هر فایل تست دیتابیس خودش را با نام یکتا می‌سازد (`cmec_*_<pid>_<rand>_test`) و در پایان
-`DROP DATABASE … WITH (FORCE)` می‌کند؛ `prepareDatabase` هم اگر نام دیتابیس به `_test`
-ختم نشود از اجرا امتناع می‌کند. بنابراین هیچ دیتابیس واقعی در معرض پاک شدن نبود.
+بخشی از فایل‌های تست دیتابیس یکتای خودشان را می‌سازند (`cmec_*_<pid>_<rand>_test`) و در پایان
+`DROP DATABASE … WITH (FORCE)` می‌کنند؛ بقیه با `prepareDatabase` شِمای `public` همان دیتابیس
+`*_test` را از نو می‌سازند. `prepareDatabase` اگر نام دیتابیس به `_test` ختم نشود از اجرا
+امتناع می‌کند. بنابراین هیچ دیتابیس واقعی در معرض پاک شدن نبود.
+
+سوئیت عمداً روی یک نمونه‌ی موقت مجزا اجرا می‌شود: `DROP DATABASE … WITH (FORCE)` و ریست شِما
+اتصال‌های باز را خاتمه می‌دهد و اگر روی سرویس دیتابیس اپ اجرا شود، لاگ آن سرویس پر از
+`FATAL: terminating connection due to administrator command` و checkpointهای اجباری می‌شود
+(بدون هیچ خطای واقعی اپ). در اجرای نهایی، لاگ سرویس `postgres` اپ در تمام مدت سوئیت هیچ
+خطایی نداشت.
 
 ## ۴. تست‌های Regression جدید
 
