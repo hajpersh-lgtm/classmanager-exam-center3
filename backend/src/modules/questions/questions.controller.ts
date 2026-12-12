@@ -763,7 +763,12 @@ export class QuestionsController {
       subject: String(payload.subject || ''),
       ownerUserId: actor,
       workspaceId: row.workspaceId,
-      detectedBy: actor
+      detectedBy: actor,
+      // The earliest published row of a hash is the original: publishing an
+      // older question must withdraw the already-published copies of it, never
+      // the question being published.
+      selfCreatedAt: row.createdAt,
+      selfTitle: String(payload.text || '').replace(/\s+/g, ' ').trim().slice(0, 200)
     });
     let duplicate: { canonicalId: string; canonicalTitle: string } | null = null;
     if (dedup.exact) {
@@ -781,8 +786,28 @@ export class QuestionsController {
         metadata: { canonicalId: dedup.exact.id }
       });
     }
+    // This question is itself the earliest published row of its content: it
+    // stays public and the later copies are the ones withdrawn. Withdraw-only:
+    // no row is deleted or merged, a copy only loses its place in the bank.
+    const withdrewDuplicates = [];
+    for (const copy of dedup.later) {
+      await this.questions.update(
+        { id: copy.id },
+        { publicationState: 'duplicate', canonicalQuestionId: id, updatedAt: new Date() }
+      );
+      withdrewDuplicates.push({ id: copy.id, title: copy.title });
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: actor,
+        action: 'question.duplicate_withdrawn',
+        entity: 'question',
+        entityId: copy.id,
+        metadata: { canonicalId: id }
+      });
+    }
     return Object.assign(this.view(await this.questions.findOneOrFail({ where: { id } })), {
       duplicate,
+      withdrewDuplicates,
       similar: dedup.similar.map((item) => ({ id: item.id, title: item.title, score: Number(item.score.toFixed(3)) }))
     });
   }

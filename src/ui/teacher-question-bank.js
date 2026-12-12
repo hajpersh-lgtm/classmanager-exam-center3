@@ -69,6 +69,50 @@
       .filter(Boolean);
   }
 
+  // Matching pairs travel through the «جفت‌ها» textarea one line per pair, and a
+  // stored side may itself contain '=' (a formula like «x = 5»). The separator
+  // the serializer writes is therefore marked with a zero-width space: the
+  // textarea still shows the familiar `left = right`, and because the parser
+  // strips the mark it can never survive into pair content, so the split is
+  // never ambiguous. A line the teacher types by hand keeps the plain '=' and
+  // is parsed exactly as before.
+  const PAIR_MARK = '​';
+  const PAIR_SEP = PAIR_MARK + ' = ' + PAIR_MARK;
+
+  /** Stored pairs → textarea text: one `left = right` line per pair. */
+  function pairsToText(pairs) {
+    return (Array.isArray(pairs) ? pairs : [])
+      .map((pair) => ((pair && pair.left) || '') + PAIR_SEP + ((pair && pair.right) || ''))
+      .join('\n');
+  }
+
+  /**
+   * One textarea line → the two sides. Both formats are accepted: the marked
+   * separator written by pairsToText (sides may contain '=') and the plain
+   * `left = right` a teacher types, which still splits on the first '='.
+   */
+  function parsePairLine(line) {
+    const raw = String(line == null ? '' : line);
+    if (raw.indexOf(PAIR_MARK) < 0) {
+      const parts = raw.split('=');
+      return { left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+    }
+    // The first mark ends the left side; the '=' after it is the separator
+    // itself, so every later '=' belongs to the right side.
+    const cut = raw.indexOf(PAIR_MARK);
+    const tail = raw.slice(cut).replace(/\u200b/g, '');
+    const separator = tail.indexOf('=');
+    return {
+      left: raw.slice(0, cut).replace(/\u200b/g, '').trim(),
+      right: (separator >= 0 ? tail.slice(separator + 1) : tail).trim()
+    };
+  }
+
+  /** Textarea text → pairs, dropping lines that lost a side. */
+  function parsePairsText(value) {
+    return splitLines(value).map(parsePairLine).filter((pair) => pair.left && pair.right);
+  }
+
   function debounce(fn, wait) {
     let timer = null;
     return function () {
@@ -284,7 +328,7 @@
         controls.tolerance = D.input({ type: 'number', step: 'any', min: '0', value: String(data.tolerance || 0) });
         dynamic.appendChild(h('div', { class: 'form-grid' }, D.field('پاسخ عددی *', controls.answer), D.field('تلورانس مجاز', controls.tolerance)));
       } else if (type === 'matching') {
-        controls.pairs = D.textarea({ rows: 4, value: existingPairs.map((pair) => pair.left + ' = ' + (pair.right || '')).join('\n'), placeholder: 'هر خط: چپ = راست' });
+        controls.pairs = D.textarea({ rows: 4, value: pairsToText(existingPairs), placeholder: 'هر خط: چپ = راست' });
         dynamic.appendChild(D.field('جفت‌ها *', controls.pairs));
       } else {
         dynamic.appendChild(D.notice('این سؤال پس از ارسال با تصحیح دستی معلم نمره می‌گیرد.', 'info'));
@@ -312,9 +356,9 @@
       } else if (type === 'matching') {
         payload.pairs = splitLines(controls.pairs.value)
           .map((line, index) => {
-            const parts = line.split('=');
+            const sides = parsePairLine(line);
             const reuse = existingPairs[index] && existingPairs[index].id;
-            return { id: reuse || 'p' + (index + 1) + '_' + Date.now().toString(36), left: (parts[0] || '').trim(), right: (parts[1] || '').trim() };
+            return { id: reuse || 'p' + (index + 1) + '_' + Date.now().toString(36), left: sides.left, right: sides.right };
           })
           .filter((pair) => pair.left && pair.right);
       }
@@ -1342,6 +1386,9 @@
     openForm: openForm,
     openPicker: openPicker,
     openDetail: openDetail,
-    openAddToExam: openAddToExam
+    openAddToExam: openAddToExam,
+    // The matching-pair textarea round-trip, exposed for the regression tests.
+    pairsToText: pairsToText,
+    parsePairsText: parsePairsText
   };
 })(typeof window !== 'undefined' ? window : globalThis);
