@@ -20,9 +20,8 @@ import { Client } from 'pg';
  *     left untouched;
  *  5. three parallel submits of one attempt deliver exactly one sheet (one
  *     grading record, stable status) and five parallel answer saves all succeed
- *     with a readable last value — this scenario currently reports two real
- *     product defects (see the two comments inside it: the answer save and the
- *     submit both race), so it is red whenever the race is lost;
+ *     with a readable last value — the regression test for the atomic answer
+ *     upsert and the single-claim `in_progress` → `submitted` transition;
  *  6. an attempt that expires without a submit is not a participation: the
  *     server closes and grades it on the next read and the title counter stays
  *     where it was.
@@ -452,14 +451,12 @@ test('student portal R6 — hard deadlines, workspace tenancy, role and concurre
     assert.equal(started.status, 201, JSON.stringify(started.body));
     const attemptId = started.body.attempt.id as string;
 
-    // Five parallel writes of the same answer.
-    // Product defect found here (kept as a failing assertion on purpose):
-    // AttemptsService.saveAnswer reads the answer row and then inserts it, so
-    // when several first-time saves for one question run at once they collide on
-    // `exam_answers (attempt_id, question_id)` and one caller gets 409 CONFLICT
-    // ("این داده با یک محدودیت پایگاه داده در تضاد است") instead of a saved
-    // answer. A repeat of an answer that already exists only takes the update
-    // path, which is why a single sequential save never shows it.
+    // Five parallel writes of the same answer. AttemptsService.saveAnswer used
+    // to read the answer row and then insert it, so first-time saves racing for
+    // one question collided on `exam_answers (attempt_id, question_id)` and a
+    // caller got 409 CONFLICT ("این داده با یک محدودیت پایگاه داده در تضاد است").
+    // The single `INSERT ... ON CONFLICT (attempt_id, question_id) DO UPDATE`
+    // makes every one of them a saved answer, whatever order they land in.
     const values = [0, 1, 2, 3, 0];
     const saves = await Promise.all(
       values.map((value) =>
@@ -515,16 +512,13 @@ test('student portal R6 — hard deadlines, workspace tenancy, role and concurre
     assert.equal(again.status, 200, JSON.stringify(again.body));
     assert.equal(again.body.status, 'submitted', 'the final status is stable on a later read');
 
-    // Product defect found here (kept as a failing assertion on purpose):
-    // POST /student/attempts/:id/submit has no row lock and no atomic state
-    // transition. Every concurrent request reads `in_progress` first and then
-    // runs a full grading pass of its own, so more than one caller is told it
+    // POST /student/attempts/:id/submit used to have no row lock and no atomic
+    // state transition: every concurrent request read `in_progress` first and
+    // ran a full grading pass of its own, so more than one caller was told it
     // delivered the sheet (observed: all three answered 201 with
-    // `duplicate: false`), and the requests that instead collide on the
-    // `grading_records.attempt_id` unique index reach the client as 409
-    // CONFLICT ("این داده با یک محدودیت پایگاه داده در تضاد است") instead of a
-    // duplicate. The row itself is protected by that unique index, so the damage
-    // is a wrong answer and a spurious error, not a duplicated grading record.
+    // `duplicate: false`). The conditional `UPDATE ... WHERE status =
+    // 'in_progress'` claim inside gradeAttempt lets exactly one request win and
+    // answers the others as duplicates.
     const firstDeliveries = submits.filter((res) => res.body && res.body.duplicate === false);
     assert.equal(
       firstDeliveries.length,
