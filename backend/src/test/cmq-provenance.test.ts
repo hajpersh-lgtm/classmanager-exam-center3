@@ -901,6 +901,185 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(tamperedPayload.cmq.confirmation, null);
   });
 
+  await t.test('a modified backup can not forge or replay a teacher confirmation', async () => {
+    const exporter = await teacher('Provenance Signature Owner');
+
+    // Five genuine, server-signed confirmations, each for its own question id.
+    const created: Array<{ id: string; confirmedAt: string }> = [];
+    for (const label of ['a', 'b', 'c', 'd', 'e']) {
+      const imported = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${exporter.workspaceId}/questions/import`,
+        {
+          questions: [
+            cmqQuestion({
+              text: `سؤال امضاشده ${label}`,
+              cmq: { ...cmqQuestion().cmq, questionId: `q-sig-${label}`, provenance: 'inferred' }
+            })
+          ]
+        },
+        exporter.token
+      );
+      assert.equal(imported.status, 201, JSON.stringify(imported.body));
+      const id = imported.body.questions[0].id as string;
+      const confirmed = await helpers.api(ctx, 'PATCH', `/questions/${id}`, { correct: 2 }, exporter.token);
+      assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+      assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
+      created.push({ id, confirmedAt: confirmed.body.cmq.confirmation.at });
+    }
+
+    const exported = await helpers.api(ctx, 'GET', `/workspaces/${exporter.workspaceId}/export`, undefined, exporter.token);
+    assert.equal(exported.status, 200, JSON.stringify(exported.body));
+    const backup = exported.body;
+    const rowFor = (id: string) => backup.questions.find((row: any) => row.id === id);
+    for (const { id } of created) {
+      const row = rowFor(id);
+      assert.ok(row, 'the confirmed question is in the backup');
+      assert.equal(row.payload.cmq.confirmation.by, exporter.userId);
+      assert.match(row.payload.cmq.confirmation.signature, /^[a-f0-9]{64}$/, 'the backup carries a server signature');
+    }
+
+    // Every tampered copy restores into one fresh workspace; a restore is keyed
+    // by the exported id, so only one question per id is ever inserted.
+    const receiver = await teacher('Provenance Signature Receiver');
+    async function restoreSingle(questionRow: any) {
+      const trimmed = JSON.parse(JSON.stringify(backup));
+      trimmed.questions = [questionRow];
+      trimmed.exams = [];
+      trimmed.assignments = [];
+      trimmed.attempts = [];
+      trimmed.answers = [];
+      trimmed.grading = [];
+      trimmed.results = [];
+      const res = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${receiver.workspaceId}/import`,
+        { confirm: true, backup: trimmed },
+        receiver.token
+      );
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      return res.body;
+    }
+    async function readRestored(id: string) {
+      const detail = await helpers.api(ctx, 'GET', `/questions/${id}`, undefined, receiver.token);
+      assert.equal(detail.status, 200, JSON.stringify(detail.body));
+      return detail.body.cmq;
+    }
+
+    const [a, b, c, d, e] = created;
+    // Free each genuine id so a restore can insert it; the backup already has it.
+    for (const row of [a, b, c, e]) await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [row.id]);
+
+    // 1) A genuine, untouched confirmation survives a real round trip.
+    const auditBefore = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+      [a.id]
+    );
+    const genuine = await restoreSingle(rowFor(a.id));
+    assert.equal(genuine.imported.confirmationsRestored, 1);
+    const genuineCmq = await readRestored(a.id);
+    assert.equal(genuineCmq.provenance, 'teacher_confirmed', 'a genuine signed confirmation is preserved');
+    assert.equal(genuineCmq.confirmation.by, exporter.userId);
+    assert.equal(genuineCmq.confirmation.at, a.confirmedAt, 'the historical moment is kept, not re-stamped');
+    const genuineAudit = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+      [a.id]
+    );
+    assert.equal(genuineAudit[0].count, auditBefore[0].count, 'a restore is not a new teacher review');
+
+    // 2) Only the actor changed.
+    const actorRow = rowFor(b.id);
+    const actorImport = await restoreSingle({
+      ...actorRow,
+      payload: {
+        ...actorRow.payload,
+        cmq: { ...actorRow.payload.cmq, confirmation: { ...actorRow.payload.cmq.confirmation, by: other.userId } }
+      }
+    });
+    assert.equal(actorImport.imported.confirmationsDropped, 1);
+    const actorCmq = await readRestored(b.id);
+    assert.equal(actorCmq.provenance, 'unknown', 'a changed actor invalidates the signature');
+    assert.equal(actorCmq.confirmation, null);
+    assert.equal(actorCmq.sourceProvenance, 'inferred', 'the source claim survives');
+
+    // 3) Only the timestamp changed.
+    const atRow = rowFor(c.id);
+    await restoreSingle({
+      ...atRow,
+      payload: {
+        ...atRow.payload,
+        cmq: { ...atRow.payload.cmq, confirmation: { ...atRow.payload.cmq.confirmation, at: '2030-01-01T00:00:00.000Z' } }
+      }
+    });
+    const atCmq = await readRestored(c.id);
+    assert.equal(atCmq.provenance, 'unknown', 'a changed moment invalidates the signature');
+    assert.equal(atCmq.confirmation, null);
+
+    // 4) The question identity changed (new row id, signature kept).
+    const movedId = randomUUID();
+    await restoreSingle({ ...rowFor(d.id), id: movedId });
+    const idCmq = await readRestored(movedId);
+    assert.equal(idCmq.provenance, 'unknown', 'a confirmation does not follow a changed question id');
+    assert.equal(idCmq.confirmation, null);
+
+    // 5) A confirmation that names another user.
+    const otherRow = rowFor(e.id);
+    await restoreSingle({
+      ...otherRow,
+      payload: {
+        ...otherRow.payload,
+        cmq: { ...otherRow.payload.cmq, confirmation: { ...otherRow.payload.cmq.confirmation, by: other.userId } }
+      }
+    });
+    const otherCmq = await readRestored(e.id);
+    assert.equal(otherCmq.provenance, 'unknown', 'a confirmation for another user is not trusted');
+    assert.equal(otherCmq.confirmation, null);
+
+    // 6) A forged but structurally valid record with no signature.
+    const forgedId = randomUUID();
+    const forgedBase = rowFor(a.id);
+    await restoreSingle({
+      ...forgedBase,
+      id: forgedId,
+      payload: {
+        ...forgedBase.payload,
+        cmq: {
+          ...forgedBase.payload.cmq,
+          questionId: 'q-forged-sig',
+          provenance: 'teacher_confirmed',
+          confirmation: { by: exporter.userId, at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
+        }
+      }
+    });
+    const forgedCmq = await readRestored(forgedId);
+    assert.equal(forgedCmq.provenance, 'unknown', 'a structurally valid record without a signature is not proof');
+    assert.equal(forgedCmq.confirmation, null);
+
+    // 7) An unsigned legacy backup that only claims a confirmation.
+    const legacyId = randomUUID();
+    await restoreSingle({
+      ...forgedBase,
+      id: legacyId,
+      payload: {
+        ...forgedBase.payload,
+        cmq: {
+          version: 1,
+          sourceFile: 'legacy.pdf',
+          questionId: 'q-legacy-sig',
+          sourceProvenance: 'teacher_confirmed',
+          provenance: 'teacher_confirmed',
+          importedAt: '2026-01-01T00:00:00.000Z'
+        }
+      }
+    });
+    const legacyCmq = await readRestored(legacyId);
+    assert.equal(legacyCmq.provenance, 'unknown', 'an unsigned legacy claim is downgraded');
+    assert.equal(legacyCmq.sourceProvenance, 'teacher_confirmed', 'the claim is preserved');
+    assert.equal(legacyCmq.confirmation, null);
+  });
+
   await t.test('the admin projection carries the provenance an administrator needs', async () => {
     const adminEmail = helpers.uniqueEmail('super');
     const adminPassword = 'SuperSecret12345!';

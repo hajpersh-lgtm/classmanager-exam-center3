@@ -286,10 +286,23 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   so rows written before this rule are never silently trusted.
 - **Only a real review confirms.** When an authenticated teacher with edit rights actually changes
   the answer, the server stores `provenance: "teacher_confirmed"` with
-  `confirmation: { by, at, method: "answer_change" }` — the teacher id from the session, the server
-  clock, and a `question.answer_confirmed` audit event. Text, points, taxonomy and metadata edits
-  never confirm, a confirmed answer keeps its original confirmation record, and it can never be
-  downgraded.
+  `confirmation: { by, at, method: "answer_change", signature }` — the teacher id from the session,
+  the server clock, an HMAC `signature`, and a `question.answer_confirmed` audit event. Text,
+  points, taxonomy and metadata edits never confirm, a confirmed answer keeps its original
+  confirmation record, and it can never be downgraded.
+- **A backup can not forge a confirmation.** A workspace backup is JSON a manager can edit, so a
+  structurally valid `confirmation` record is not proof on its own. The server signs the
+  confirmation with a server-only HMAC over `by`, `at`, `method` and the question's row id (key
+  derived from the national-code HMAC secret with the `cmq-confirmation-v1` label, or set
+  explicitly with `CMQ_CONFIRMATION_HMAC_KEY`). On restore a `teacher_confirmed` block is kept only
+  when that signature verifies against the row it is restored to; an unsigned, altered or
+  re-targeted record is downgraded to `unknown` with `sourceProvenance` and every other source fact
+  preserved. A genuine export/import round trip keeps a valid confirmation with its original
+  reviewer and moment, and the restore is never reported as a new teacher review (no
+  `question.answer_confirmed` event is emitted). The signing secret never appears in the backup,
+  a response or a downloadable file. Rotating `NATIONAL_CODE_HMAC_KEY` (without setting a stable
+  `CMQ_CONFIRMATION_HMAC_KEY`) makes older signatures unverifiable, so those restores downgrade to
+  `unknown` rather than trust them; set `CMQ_CONFIRMATION_HMAC_KEY` to keep the key independent.
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.

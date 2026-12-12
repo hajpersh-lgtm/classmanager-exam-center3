@@ -90,6 +90,28 @@ export const config = {
   get superAdminBootstrapSecret(): string { return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || ''; },
   get nationalCodeHmacKey(): string { return process.env.NATIONAL_CODE_HMAC_KEY || ''; },
   get nationalCodeEncKey(): string { return process.env.NATIONAL_CODE_ENC_KEY || ''; },
+  /**
+   * The HMAC key that authenticates a stored CMQ answer confirmation, so a
+   * workspace backup file can never fabricate one. It is derived from an
+   * existing server secret with a domain-separated label (`cmq-confirmation-v1`)
+   * or supplied explicitly with `CMQ_CONFIRMATION_HMAC_KEY`; either way it is a
+   * server-only value that never reaches a backup, a response or a log.
+   *
+   * `null` means no usable secret is configured. Signing is then unavailable and
+   * a confirmation is stored unsigned; on restore such a record is unverifiable
+   * and is downgraded to `unknown` rather than trusted (see `cmq-provenance.ts`).
+   */
+  get cmqConfirmationKey(): Buffer | null {
+    const explicit = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
+    const root = explicit.length >= MIN_NATIONAL_CODE_KEY_LENGTH
+      ? explicit
+      : String(process.env.NATIONAL_CODE_HMAC_KEY || '').trim();
+    if (root.length < MIN_NATIONAL_CODE_KEY_LENGTH) return null;
+    // HMAC-based key derivation: a distinct 32-byte key from the same root,
+    // so the confirmation key is never the raw secret and never the national
+    // code lookup key itself.
+    return crypto.createHmac('sha256', root).update('cmq-confirmation-v1').digest();
+  },
   // Legacy student login is opt-in only during an explicitly controlled migration.
   get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
   version: APP_VERSION,

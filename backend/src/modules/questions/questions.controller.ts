@@ -106,7 +106,9 @@ export class QuestionsController {
     const { draft: payload, warnings, searchText, answerConfirmed } = await this.validate(
       Object.assign({}, row.payload, body),
       actor,
-      row.payload
+      row.payload,
+      // The confirmation signature is bound to this question's own row id.
+      { questionRowId: id }
     );
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
@@ -641,7 +643,12 @@ export class QuestionsController {
     await this.reauth.verify(admin.id, REAUTH_SCOPES.QUESTION_MODERATE, reauthToken);
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
-    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), admin.id, row.payload);
+    const { draft: payload, warnings, searchText } = await this.validate(
+      Object.assign({}, row.payload, body),
+      admin.id,
+      row.payload,
+      { questionRowId: id }
+    );
     await this.questions.update(
       { id },
       { payload, searchText, type: payload.type, bankVersion: (row.bankVersion || 1) + 1, updatedAt: new Date() }
@@ -919,7 +926,8 @@ export class QuestionsController {
     const cmq = existing
       ? mergeCmqProvenance(existing.cmq, (input || {}).cmq, {
           answerChanged: answerChanged(shared.schema.normalizeQuestionDraft(existing), draft),
-          confirmedBy: actor || null
+          confirmedBy: actor || null,
+          questionRowId: stamp.questionRowId || null
         })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;

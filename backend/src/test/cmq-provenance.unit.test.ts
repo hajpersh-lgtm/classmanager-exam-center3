@@ -4,8 +4,15 @@ import {
   answerChanged,
   carryCmqProvenance,
   mergeCmqProvenance,
-  sanitizeCmqProvenance
+  sanitizeCmqProvenance,
+  signConfirmation,
+  verifyConfirmationSignature,
+  verifyRestoredCmqProvenance
 } from '../modules/questions/cmq-provenance';
+
+// The confirmation signature needs a server-side key; the suite uses a fixed one.
+process.env.NATIONAL_CODE_HMAC_KEY =
+  process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-provenance-unit-hmac-key-2026-0123456789';
 
 /**
  * The CMQ provenance block is the only place a client can hand the server a
@@ -174,16 +181,16 @@ test('a teacher who rewrites the answer promotes the answer provenance, and it s
   const confirmed = mergeCmqProvenance(stored, undefined, {
     answerChanged: true,
     confirmedBy: 'user-teacher-1',
-    importedAt: '2026-02-03T04:05:06.000Z'
+    importedAt: '2026-02-03T04:05:06.000Z',
+    questionRowId: 'row-1'
   })!;
   assert.equal(confirmed.provenance, 'teacher_confirmed');
-  assert.deepEqual(confirmed.confirmation, {
-    by: 'user-teacher-1',
-    at: '2026-02-03T04:05:06.000Z',
-    method: 'answer_change'
-  });
+  assert.equal(confirmed.confirmation!.by, 'user-teacher-1');
+  assert.equal(confirmed.confirmation!.at, '2026-02-03T04:05:06.000Z');
+  assert.equal(confirmed.confirmation!.method, 'answer_change');
+  assert.match(confirmed.confirmation!.signature!, /^[a-f0-9]{64}$/, 'the server signs the confirmation for this row');
   assert.equal(confirmed.sourceProvenance, 'inferred', 'the package claim is still readable');
-  const downgraded = mergeCmqProvenance(confirmed, { provenance: 'explicit' })!;
+  const downgraded = mergeCmqProvenance(confirmed, { provenance: 'explicit' }, { questionRowId: 'row-1' })!;
   assert.equal(downgraded.provenance, 'teacher_confirmed', 'an edit can not walk a confirmed answer back');
   assert.deepEqual(downgraded.confirmation, confirmed.confirmation, 'the confirmation record survives later edits');
 });
@@ -298,4 +305,76 @@ test('a copy keeps the original attribution and its original timestamps', () => 
   const stored = sanitizeCmqProvenance(complete(), { importBatchId: 'batch-1', importedAt: '2026-01-02T03:04:05.000Z' })!;
   const copy = carryCmqProvenance(stored)!;
   assert.deepEqual(copy, stored, 'the copy attributes the content to its original import');
+});
+
+test('a confirmation signature binds the reviewer, moment, method and question id', () => {
+  const confirmation = { by: 'user-teacher-1', at: '2026-02-03T04:05:06.000Z', method: 'answer_change' };
+  const signature = signConfirmation('row-1', confirmation)!;
+  assert.match(signature, /^[a-f0-9]{64}$/);
+  assert.equal(verifyConfirmationSignature('row-1', { ...confirmation, signature }), true);
+  assert.equal(verifyConfirmationSignature('row-1', { ...confirmation, by: 'user-attacker', signature }), false, 'the actor is bound');
+  assert.equal(verifyConfirmationSignature('row-1', { ...confirmation, at: '2030-01-01T00:00:00.000Z', signature }), false, 'the moment is bound');
+  assert.equal(verifyConfirmationSignature('row-1', { ...confirmation, method: 'text_edit', signature }), false, 'the method is bound');
+  assert.equal(verifyConfirmationSignature('row-2', { ...confirmation, signature }), false, 'a signature is bound to one question');
+  assert.equal(verifyConfirmationSignature('row-1', { ...confirmation }), false, 'an unsigned record proves nothing');
+});
+
+test('a restored confirmation is trusted only when its signature verifies', () => {
+  const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
+  const confirmed = mergeCmqProvenance(stored, undefined, {
+    answerChanged: true,
+    confirmedBy: 'user-teacher-1',
+    importedAt: '2026-02-03T04:05:06.000Z',
+    questionRowId: 'row-1'
+  })!;
+
+  const kept = verifyRestoredCmqProvenance(confirmed, 'row-1')!;
+  assert.equal(kept.provenance, 'teacher_confirmed', 'a genuine signature survives a restore');
+  assert.equal(kept.confirmation!.by, 'user-teacher-1');
+
+  const actorChanged = verifyRestoredCmqProvenance(
+    { ...confirmed, confirmation: { ...confirmed.confirmation, by: 'user-attacker' } },
+    'row-1'
+  )!;
+  assert.equal(actorChanged.provenance, 'unknown', 'a changed actor invalidates the proof');
+  assert.equal(actorChanged.confirmation, null);
+  assert.equal(actorChanged.sourceProvenance, 'inferred', 'the source claim is preserved');
+
+  const moved = verifyRestoredCmqProvenance(confirmed, 'row-2')!;
+  assert.equal(moved.provenance, 'unknown', 'a confirmation does not follow a changed question id');
+  assert.equal(moved.confirmation, null);
+});
+
+test('a forged structurally valid confirmation is dropped and stays unknown on re-read', () => {
+  const forged = {
+    version: 1,
+    questionId: 'q-forged',
+    sourceProvenance: 'explicit',
+    provenance: 'teacher_confirmed',
+    confirmation: { by: 'user-attacker', at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
+  };
+  const restored = verifyRestoredCmqProvenance(forged, 'row-x')!;
+  assert.equal(restored.provenance, 'unknown', 'a structurally valid record without a signature is not proof');
+  assert.equal(restored.confirmation, null);
+  assert.equal(restored.sourceProvenance, 'explicit');
+  // Re-reading the downgraded block, as the API view does, must not re-promote it.
+  const reread = sanitizeCmqProvenance(restored, { preserveTimestamps: true })!;
+  assert.equal(reread.provenance, 'unknown');
+  assert.equal(reread.confirmation, null);
+});
+
+test('a restored unsigned legacy confirmation is downgraded and its claim preserved', () => {
+  const legacy = {
+    version: 1,
+    sourceFile: 'old.pdf',
+    questionId: 'q-old',
+    sourceProvenance: 'teacher_confirmed',
+    provenance: 'teacher_confirmed',
+    confirmation: { by: 'user-teacher-1', at: '2026-01-01T00:00:00.000Z', method: 'answer_change' }
+  };
+  const restored = verifyRestoredCmqProvenance(legacy, 'row-legacy')!;
+  assert.equal(restored.provenance, 'unknown');
+  assert.equal(restored.confirmation, null);
+  assert.equal(restored.sourceProvenance, 'teacher_confirmed');
+  assert.equal(restored.sourceFile, 'old.pdf', 'the rest of the source record is intact');
 });

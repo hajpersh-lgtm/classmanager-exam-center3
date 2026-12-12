@@ -22,6 +22,10 @@
  *     it also stores a `confirmation` record naming the teacher and the server
  *     clock. The server writes it; a package or an edit body can never supply
  *     one, so the actor and the moment can not be forged.
+ *   - The confirmation carries a server-only HMAC over its fields and the
+ *     question's row id. A workspace backup is editable JSON, so on restore a
+ *     confirmation is trusted only when that signature verifies; an unsigned or
+ *     altered record is downgraded to `unknown` with its claim preserved.
  *   - Once stored, the *source facts* (package, question identity, extraction
  *     origin, confidence) are immutable. A teacher editing the answer can only
  *     promote the answer state to `teacher_confirmed`; the original measurement
@@ -34,6 +38,9 @@
  * the content hash used for duplicate detection, it is not part of the search
  * haystack, and it is never included in a student-facing projection.
  */
+
+import crypto from 'node:crypto';
+import { config } from '../../config';
 
 /** The four answer-provenance states the CMQ contract defines. */
 export const CMQ_PROVENANCE_STATES = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'] as const;
@@ -57,6 +64,13 @@ export interface CmqConfirmation {
   at: string;
   /** Which authenticated action confirmed it. */
   method: CmqConfirmationMethod;
+  /**
+   * The server's HMAC over `by`, `at`, `method` and the question's row id.
+   * `null` when no signing key is configured. A record whose signature does not
+   * verify against the question it is attached to proves nothing, so a backup
+   * file that edits any of those fields is rejected on restore.
+   */
+  signature: string | null;
 }
 
 export interface CmqConfidence {
@@ -128,6 +142,11 @@ export interface CmqStampOptions {
    * server can not name who reviewed it.
    */
   confirmedBy?: string | null;
+  /**
+   * The question row's own server id, which the confirmation signature is bound
+   * to. Taken from the stored row, never from a request body or a backup file.
+   */
+  questionRowId?: string | null;
 }
 
 const LIMITS = {
@@ -143,6 +162,8 @@ const LIMITS = {
 };
 
 const HASH = /^[a-f0-9]{64}$/i;
+/** A confirmation signature is a hex HMAC-SHA256 digest. */
+const CONFIRMATION_SIGNATURE = /^[a-f0-9]{64}$/i;
 
 function isPlainObject(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -208,9 +229,58 @@ function normalizeState(raw: unknown): CmqProvenanceState {
 }
 
 /**
+ * The exact bytes a confirmation signature covers: the record's own fields and
+ * the question row it belongs to. Changing any of them — the reviewer, the
+ * moment, the method or the question identity — produces a different digest, so
+ * a signature copied from another record can never verify here.
+ */
+function confirmationSigningInput(
+  questionRowId: string,
+  confirmation: { by: string; at: string; method: string }
+): string {
+  return JSON.stringify(['cmq-confirmation-v1', questionRowId, confirmation.by, confirmation.at, confirmation.method]);
+}
+
+/**
+ * Signs a confirmation record with the server's confirmation key. Returns null
+ * when no key is configured; the record is then stored unsigned and can not be
+ * trusted after a restore.
+ */
+export function signConfirmation(
+  questionRowId: string,
+  confirmation: { by: string; at: string; method: string }
+): string | null {
+  const key = config.cmqConfirmationKey;
+  if (!key || !questionRowId) return null;
+  return crypto.createHmac('sha256', key).update(confirmationSigningInput(questionRowId, confirmation)).digest('hex');
+}
+
+/**
+ * Whether a confirmation record really was issued by this server for this
+ * question. A missing key, a missing signature or any edited field returns
+ * false: the record is unverifiable, never assumed authentic.
+ */
+export function verifyConfirmationSignature(
+  questionRowId: string,
+  confirmation: { by: string; at: string; method: string; signature?: string | null }
+): boolean {
+  const key = config.cmqConfirmationKey;
+  const signature = typeof confirmation.signature === 'string' ? confirmation.signature.trim() : '';
+  if (!key || !questionRowId || !CONFIRMATION_SIGNATURE.test(signature)) return false;
+  const expected = crypto
+    .createHmac('sha256', key)
+    .update(confirmationSigningInput(questionRowId, confirmation))
+    .digest();
+  const provided = Buffer.from(signature, 'hex');
+  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+}
+
+/**
  * A stored confirmation record, or null when any part of it is missing.
  * `by` and `at` are both required: a record that does not say who reviewed the
- * answer and when proves nothing, so it is dropped rather than partly kept.
+ * answer and when proves nothing, so it is dropped rather than partly kept. The
+ * signature is kept only when it has the shape of an HMAC digest; whether it is
+ * authentic is decided against the question row (see `verifyConfirmationSignature`).
  */
 function normalizeConfirmation(raw: unknown): CmqConfirmation | null {
   if (!isPlainObject(raw)) return null;
@@ -220,7 +290,11 @@ function normalizeConfirmation(raw: unknown): CmqConfirmation | null {
     : null;
   const at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : null;
   if (!by || !method || !at) return null;
-  return { by, at, method };
+  const signature =
+    typeof raw.signature === 'string' && CONFIRMATION_SIGNATURE.test(raw.signature.trim())
+      ? raw.signature.trim().toLowerCase()
+      : null;
+  return { by, at, method, signature };
 }
 
 /**
@@ -259,12 +333,17 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
   // body or an edit body can not hand the server one, so neither the teacher nor
   // the moment can be forged.
   const confirmation = options.preserveTimestamps ? normalizeConfirmation(raw.confirmation) : null;
+  // A stored block may carry a trusted state the server deliberately set below
+  // the source claim — a restore downgrades an unverifiable `teacher_confirmed`
+  // to `unknown` while keeping the claim. Re-deriving it from `sourceProvenance`
+  // would silently re-promote it, so a stored `unknown` stays unknown.
+  const storedTrusted = options.preserveTimestamps ? normalizeState(raw.provenance) : null;
   // A confirmation record is the only thing that makes the trusted state
   // `teacher_confirmed`. A claim without one is not a confirmation: the trusted
   // state stays unknown while the claim survives in `sourceProvenance`.
   const provenance: CmqProvenanceState = confirmation
     ? 'teacher_confirmed'
-    : sourceProvenance === 'teacher_confirmed'
+    : sourceProvenance === 'teacher_confirmed' || storedTrusted === 'unknown'
       ? 'unknown'
       : sourceProvenance;
   const confidence = normalizeConfidence(raw.confidence);
@@ -341,11 +420,17 @@ export function mergeCmqProvenance(
   // made the change. Either half alone proves nothing.
   const confirmed = options.answerChanged === true && !!actor;
 
-  const stamp = (block: CmqProvenance): CmqProvenance => ({
-    ...block,
-    provenance: 'teacher_confirmed',
-    confirmation: { by: actor as string, at: options.importedAt || new Date().toISOString(), method: 'answer_change' }
-  });
+  const stamp = (block: CmqProvenance): CmqProvenance => {
+    const confirmation = {
+      by: actor as string,
+      at: options.importedAt || new Date().toISOString(),
+      method: 'answer_change' as CmqConfirmationMethod
+    };
+    // The signature binds the reviewer, the moment and the method to this
+    // question's row, so a later backup file can not alter any of them.
+    const signature = options.questionRowId ? signConfirmation(options.questionRowId, confirmation) : null;
+    return { ...block, provenance: 'teacher_confirmed', confirmation: { ...confirmation, signature } };
+  };
 
   if (!stored) {
     // A question with no import record (written by hand, or imported before the
@@ -369,4 +454,26 @@ export function mergeCmqProvenance(
  */
 export function carryCmqProvenance(source: unknown): CmqProvenance | null {
   return sanitizeCmqProvenance(source, { preserveTimestamps: true });
+}
+
+/**
+ * The trusted provenance block read from an untrusted store — a workspace
+ * backup file being restored.
+ *
+ * A backup is JSON a workspace manager can edit, so a structurally valid
+ * `confirmation` record is not proof on its own. A `teacher_confirmed` block is
+ * kept only when its signature verifies against the question row it is being
+ * restored to; otherwise the block is downgraded to `unknown` and the
+ * confirmation is dropped, while `sourceProvenance` and every other source fact
+ * stay exactly as they were. A block that was not `teacher_confirmed` is
+ * unaffected, so an `explicit`/`inferred`/`unknown` import restores as before.
+ */
+export function verifyRestoredCmqProvenance(raw: unknown, questionRowId: string): CmqProvenance | null {
+  const block = sanitizeCmqProvenance(raw, { preserveTimestamps: true });
+  if (!block) return null;
+  if (block.provenance !== 'teacher_confirmed') return block;
+  const authentic = !!block.confirmation && verifyConfirmationSignature(questionRowId, block.confirmation);
+  if (authentic) return block;
+  // Unverifiable: never report a confirmation the server can not prove.
+  return { ...block, provenance: 'unknown', confirmation: null };
 }
