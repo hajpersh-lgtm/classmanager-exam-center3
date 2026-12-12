@@ -1352,7 +1352,10 @@ export class GamesService {
     let row: GameAttempt;
     try {
       row = await this.attempts.save({
-        workspaceId: student.workspaceId,
+        // The attempt belongs to the workspace that assigned the game, which is
+        // the one a manager must belong to in order to read its result. The
+        // student's own legacy workspace may be a different teacher's.
+        workspaceId: assignment.workspaceId,
         assignmentId,
         gameId: assignment.gameId,
         studentId: student.id,
@@ -1396,7 +1399,8 @@ export class GamesService {
       row.contentToken = issued.token;
     }
     await this.audit.record({
-      workspaceId: student.workspaceId,
+      // Same tenant as the attempt row, so the audit trail matches who may read it.
+      workspaceId: assignment.workspaceId,
       actorStudentId: student.id,
       action: 'game.attempt.started',
       entity: 'game_attempt',

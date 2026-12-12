@@ -107,7 +107,10 @@ export class AttemptsService {
       throw errors.expired('مهلت شرکت در این آزمون به پایان رسیده است.');
     }
     const durationMs = (Number(exam.durationMinutes) || 0) * 60000;
-    const expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
+    // The assignment deadline is a hard stop: an attempt started moments before
+    // it must not keep running for the full duration past the teacher's due date.
+    let expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
+    if (assignment.dueAt && (!expiresAt || assignment.dueAt.getTime() < expiresAt.getTime())) expiresAt = assignment.dueAt;
 
     const attempt = await this.attempts.save({
       workspaceId: assignment.workspaceId,
@@ -155,12 +158,16 @@ export class AttemptsService {
     const answer = this.validateAnswer(question as any, value);
 
     await this.dataSource.transaction(async (tx) => {
-      const existing = await tx.findOne(ExamAnswer, { where: { attemptId, questionId } });
-      if (existing) {
-        await tx.update(ExamAnswer, { id: existing.id }, { answer: answer as any, updatedAt: new Date() });
-      } else {
-        await tx.insert(ExamAnswer, { attemptId, questionId, answer: answer as any, flagged: false });
-      }
+      // Upsert on the (attempt, question) unique key: two simultaneous saves of
+      // the same question (a double tap, a retry) both succeed, last value wins,
+      // instead of one of them failing on the key.
+      await tx.query(
+        `INSERT INTO exam_answers (attempt_id, question_id, answer, flagged)
+         VALUES ($1, $2, $3::jsonb, false)
+         ON CONFLICT ON CONSTRAINT answers_attempt_question_uq
+         DO UPDATE SET answer = EXCLUDED.answer, updated_at = now()`,
+        [attemptId, questionId, JSON.stringify(answer === undefined ? null : answer)]
+      );
       await tx.update(ExamAttempt, { id: attemptId }, { lastSeenAt: new Date(), updatedAt: new Date() });
     });
 
@@ -176,9 +183,15 @@ export class AttemptsService {
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
     if (!findSnapshotQuestion(snapshot, questionId)) throw errors.validation('سؤال در این آزمون وجود ندارد.');
 
-    const existing = await this.answers.findOne({ where: { attemptId, questionId } });
-    if (existing) await this.answers.update({ id: existing.id }, { flagged, updatedAt: new Date() });
-    else await this.answers.insert({ attemptId, questionId, answer: null as any, flagged });
+    // Same upsert as saveAnswer: flagging a question that a save is creating
+    // at the same moment must not fail on the (attempt, question) key.
+    await this.dataSource.query(
+      `INSERT INTO exam_answers (attempt_id, question_id, answer, flagged)
+       VALUES ($1, $2, NULL, $3)
+       ON CONFLICT ON CONSTRAINT answers_attempt_question_uq
+       DO UPDATE SET flagged = EXCLUDED.flagged, updated_at = now()`,
+      [attemptId, questionId, flagged]
+    );
     return { questionId, flagged };
   }
 
@@ -197,7 +210,18 @@ export class AttemptsService {
       return { expired: true, duplicate: false, status: 'expired', submission: record ? this.teacherSummary(record) : null };
     }
 
-    const graded = await this.gradeAttempt(attempt, { finalize: false });
+    // The claim inside gradeAttempt makes the in_progress → submitted
+    // transition atomic, so two simultaneous submits grade the sheet once.
+    const graded = await this.gradeAttempt(attempt, { finalize: false, claim: true });
+    if (!graded) {
+      const fresh = await this.attempts.findOne({ where: { id: attempt.id } });
+      const record = await this.grading.findOne({ where: { attemptId } });
+      return {
+        duplicate: true,
+        status: fresh ? fresh.status : 'submitted',
+        submission: record ? this.teacherSummary(record) : null
+      };
+    }
     return { duplicate: false, expired: false, status: graded.status, submission: this.studentSubmission(graded) };
   }
 
@@ -651,7 +675,12 @@ export class AttemptsService {
     if (attempt.expiresAt && attempt.expiresAt.getTime() <= effective.getTime()) {
       const fresh = await this.attempts.findOne({ where: { id: attempt.id } });
       if (fresh && fresh.status === 'in_progress') {
-        await this.gradeAttempt(fresh, { finalize: false, expired: true });
+        const graded = await this.gradeAttempt(fresh, { finalize: false, expired: true, claim: true });
+        if (!graded) {
+          // A concurrent request finalized this attempt first; report its state.
+          const current = await this.attempts.findOne({ where: { id: attempt.id } });
+          if (current && current.status !== 'expired') return { expired: false, attempt: current };
+        }
       }
       return { expired: true, attempt: fresh || attempt };
     }
@@ -659,7 +688,10 @@ export class AttemptsService {
     return { expired: false, attempt };
   }
 
-  private async gradeAttempt(attempt: ExamAttempt, options: { finalize: boolean; expired?: boolean }) {
+  private async gradeAttempt(
+    attempt: ExamAttempt,
+    options: { finalize: boolean; expired?: boolean; claim?: boolean }
+  ): Promise<GradingRecord | null> {
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
     const answers = await this.answers.find({ where: { attemptId: attempt.id } });
     const byQuestion = new Map(answers.map((row) => [row.questionId, row.answer]));
@@ -693,7 +725,28 @@ export class AttemptsService {
     const status = pending > 0 ? 'pending_manual' : 'graded';
     const now = new Date();
 
+    // `claim` makes finalizing a one-winner transition: the conditional update
+    // only matches while the attempt is still in progress, so a second
+    // simultaneous request leaves the winner's grading record untouched.
+    let claimed = true;
     await this.dataSource.transaction(async (tx) => {
+      if (options.claim) {
+        const claim = await tx
+          .createQueryBuilder()
+          .update(ExamAttempt)
+          .set({
+            status: options.expired ? 'expired' : 'submitted',
+            submittedAt: attempt.submittedAt || now,
+            lastSeenAt: now,
+            updatedAt: now
+          })
+          .where('id = :id AND status = :status', { id: attempt.id, status: 'in_progress' })
+          .execute();
+        if (!claim.affected) {
+          claimed = false;
+          return;
+        }
+      }
       const existing = await tx.findOne(GradingRecord, { where: { attemptId: attempt.id } });
       const values: any = {
         autoScore: String(autoScore),
@@ -719,6 +772,7 @@ export class AttemptsService {
       );
     });
 
+    if (!claimed) return null;
     return this.grading.findOneOrFail({ where: { attemptId: attempt.id } });
   }
 
