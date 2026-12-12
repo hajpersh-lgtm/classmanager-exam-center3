@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 
 /**
- * R3 — concurrent Server-Mode imports on real PostgreSQL.
+ * R3 — concurrent Server-Mode imports and review mutations on real PostgreSQL.
  *
  * An approval is a one-shot authorization: the import that consumes it must be
  * the only import that can ever use it. Reading the approvals before the
@@ -20,7 +20,11 @@ import { Client } from 'pg';
  *  - a transaction that fails mid-import leaves the approvals intact for a
  *    legitimate retry,
  *  - the review's status and imported count stay correct,
- *  - a sequential replay is still refused.
+ *  - a sequential replay is still refused,
+ *  - an approval or revocation that races an import is serialized on the
+ *    review session row: it either wins before the import or is refused, never
+ *    writing an approval into a closed session, never deleting a consumed one
+ *    and never auditing a revocation that did not happen.
  *
  * Nothing here is mocked: every request goes through the real HTTP API, and
  * every assertion reads what the database actually stored.
@@ -140,6 +144,101 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
     items: Array<{ draftKey: string; question: any }>
   ) {
     return helpers.api(ctx, 'POST', `/workspaces/${actor.workspaceId}/questions/import`, { reviewId, questions: items }, actor.token);
+  }
+
+  function revoke(actor: { token: string; workspaceId: string }, reviewId: string, draftKey: string) {
+    return helpers.api(
+      ctx,
+      'DELETE',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals/${encodeURIComponent(draftKey)}`,
+      undefined,
+      actor.token
+    );
+  }
+
+  /** Every approval row of one session, as the database actually holds it. */
+  async function approvalRows(reviewId: string) {
+    return ctx.dataSource.query(
+      `SELECT draft_key AS "draftKey", content_hash AS "contentHash", position
+         FROM cmq_import_approvals WHERE review_id = $1 ORDER BY draft_key`,
+      [reviewId]
+    );
+  }
+
+  /** Every audit event of one action for one review session. */
+  async function auditEvents(action: string, reviewId: string) {
+    return ctx.dataSource.query(
+      `SELECT metadata FROM audit_events WHERE action = $1 AND entity_id = $2 ORDER BY created_at, id`,
+      [action, reviewId]
+    );
+  }
+
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * Holds one write inside its own transaction with a real database trigger, so
+   * a request that arrives in that window is genuinely concurrent with it.
+   *
+   * The race this suite has to prove is a *window*, not a lucky schedule: the
+   * import must be observed after it consumed the approval but before it closed
+   * the session, and an approval/revocation must be observed after it passed its
+   * early read but before it wrote. A trigger that sleeps inside the statement
+   * widens exactly that window — no application code is changed and nothing is
+   * mocked; both requests still go through the real HTTP API and the real
+   * PostgreSQL locks.
+   */
+  async function withSlowWrite(
+    kind: 'import' | 'approval' | 'revocation',
+    text: string,
+    run: () => Promise<void>
+  ) {
+    const literal = `'${text.replace(/'/g, "''")}'`;
+    const sleep = 'PERFORM pg_sleep(0.4);';
+    const triggers = {
+      // The question insert is the last write of an import: while it sleeps the
+      // session is locked, its approval consumed and its status not yet closed.
+      import: {
+        table: 'questions',
+        sql: `
+          CREATE OR REPLACE FUNCTION cmq_test_slow_write() RETURNS trigger AS $f$
+          BEGIN
+            IF NEW.payload->>'text' = ${literal} THEN ${sleep} END IF;
+            RETURN NEW;
+          END;
+          $f$ LANGUAGE plpgsql;
+          CREATE TRIGGER cmq_test_slow_write_trg BEFORE INSERT ON questions
+          FOR EACH ROW EXECUTE FUNCTION cmq_test_slow_write();`
+      },
+      // The approval write itself, while it holds the review session lock.
+      approval: {
+        table: 'cmq_import_approvals',
+        sql: `
+          CREATE OR REPLACE FUNCTION cmq_test_slow_write() RETURNS trigger AS $f$
+          BEGIN ${sleep} RETURN NEW; END;
+          $f$ LANGUAGE plpgsql;
+          CREATE TRIGGER cmq_test_slow_write_trg BEFORE INSERT OR UPDATE ON cmq_import_approvals
+          FOR EACH ROW EXECUTE FUNCTION cmq_test_slow_write();`
+      },
+      // The revocation's delete, while it holds the review session lock.
+      revocation: {
+        table: 'cmq_import_approvals',
+        sql: `
+          CREATE OR REPLACE FUNCTION cmq_test_slow_write() RETURNS trigger AS $f$
+          BEGIN ${sleep} RETURN OLD; END;
+          $f$ LANGUAGE plpgsql;
+          CREATE TRIGGER cmq_test_slow_write_trg BEFORE DELETE ON cmq_import_approvals
+          FOR EACH ROW EXECUTE FUNCTION cmq_test_slow_write();`
+      }
+    } as const;
+    const { table, sql } = triggers[kind];
+    await ctx.dataSource.query(sql);
+    try {
+      await run();
+    } finally {
+      await ctx.dataSource.query(
+        `DROP TRIGGER IF EXISTS cmq_test_slow_write_trg ON ${table}; DROP FUNCTION IF EXISTS cmq_test_slow_write();`
+      );
+    }
   }
 
   /** How many rows in this workspace carry exactly this question text. */
@@ -378,5 +477,271 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
     assert.equal(review.importedCount, 2, 'the imported count adds up across both imports');
     assert.equal(await textCount(owner.workspaceId, first.text), 1);
     assert.equal(await textCount(owner.workspaceId, second.text), 1);
+  });
+
+  // ------------------------------------------- final approval racing the import
+
+  await t.test('a final approval racing the import is never inserted into a closed session', async () => {
+    // Order 1 — the import is inside its transaction (approval consumed, session
+    // not yet closed) when the final approval arrives. The approval is decided
+    // on the locked session row and must be refused.
+    for (let round = 0; round < 3; round += 1) {
+      const reviewId = await openReview(owner, `race-final-approval-import-${round}.pdf`);
+      const first = cmqQuestion({ text: `سؤال پیش از تأیید نهایی ${round}` });
+      const last = cmqQuestion({ text: `سؤال تأیید نهایی ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', first, 0)).status, 201);
+
+      let imported: any;
+      let approved: any;
+      await withSlowWrite('import', first.text, async () => {
+        const importing = importBatch(owner, reviewId, [{ draftKey: 'q-1', question: first }]);
+        await pause(80);
+        approved = await approve(owner, reviewId, 'q-2', last, 1);
+        imported = await importing;
+      });
+
+      assert.equal(imported.status, 201, `round ${round}: the approved draft still imports (${JSON.stringify(imported.body)})`);
+      assert.equal(approved.status, 409, `round ${round}: the approval is refused once the session is closed (got ${approved.status})`);
+      assert.equal((await approvalRows(reviewId)).length, 0, `round ${round}: no approval may be inserted after the session closed`);
+      assert.equal(await textCount(owner.workspaceId, first.text), 1, `round ${round}: the approved draft exists once`);
+      assert.equal(await textCount(owner.workspaceId, last.text), 0, `round ${round}: an approval imports nothing by itself`);
+      assert.equal((await reviewRow(reviewId)).status, 'imported', `round ${round}: the import closed the session`);
+      assert.equal((await auditEvents('cmq.question_approved', reviewId)).length, 1, `round ${round}: only the committed approval is audited`);
+    }
+
+    // Order 2 — the approval takes the session lock first and holds it while it
+    // is written, so the import waits and may then consume it.
+    for (let round = 0; round < 2; round += 1) {
+      const reviewId = await openReview(owner, `race-final-approval-approve-${round}.pdf`);
+      const first = cmqQuestion({ text: `سؤال پیش از تأیید نهایی ب ${round}` });
+      const last = cmqQuestion({ text: `سؤال تأیید نهایی الف ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', first, 0)).status, 201);
+
+      let approving: any;
+      let imported: any;
+      await withSlowWrite('approval', last.text, async () => {
+        const approvingRequest = approve(owner, reviewId, 'q-2', last, 1);
+        await pause(80);
+        imported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: first }]);
+        approving = await approvingRequest;
+      });
+
+      assert.equal(approving.status, 201, `round ${round}: the approval wins the lock (${JSON.stringify(approving.body)})`);
+      assert.equal(imported.status, 201, `round ${round}: the waiting import then runs (${JSON.stringify(imported.body)})`);
+      assert.equal((await reviewRow(reviewId)).status, 'open', `round ${round}: the surviving approval keeps the session open`);
+      assert.equal((await approvalRows(reviewId)).length, 1, `round ${round}: the surviving approval exists once`);
+      const consumed = await importBatch(owner, reviewId, [{ draftKey: 'q-2', question: last }]);
+      assert.equal(consumed.status, 201, `round ${round}: the import may consume the approval that won`);
+      assert.equal(await textCount(owner.workspaceId, last.text), 1, `round ${round}: the approval authorized exactly one import`);
+    }
+  });
+
+  // ---------------------------------------- re-approval racing the import
+
+  await t.test('re-approving a draft while it imports never authorizes the edited content', async () => {
+    // Order 1 — the import consumed the original approval and is still inside
+    // its transaction: the re-approval must not claim success on it.
+    for (let round = 0; round < 3; round += 1) {
+      const reviewId = await openReview(owner, `race-reapproval-import-${round}.pdf`);
+      const original = cmqQuestion({ text: `سؤال اصلی بازتأیید ${round}` });
+      const edited = cmqQuestion({ text: `سؤال ویرایش‌شده بازتأیید ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', original, 0)).status, 201);
+
+      let imported: any;
+      let reapproved: any;
+      await withSlowWrite('import', original.text, async () => {
+        const importing = importBatch(owner, reviewId, [{ draftKey: 'q-1', question: original }]);
+        await pause(80);
+        reapproved = await approve(owner, reviewId, 'q-1', edited, 0);
+        imported = await importing;
+      });
+
+      assert.equal(imported.status, 201, `round ${round}: the approved content imports (${JSON.stringify(imported.body)})`);
+      assert.equal(reapproved.status, 409, `round ${round}: a re-approval after the import is refused (got ${reapproved.status})`);
+      assert.equal((await approvalRows(reviewId)).length, 0, `round ${round}: the consumed approval is not resurrected`);
+      assert.equal(await textCount(owner.workspaceId, original.text), 1);
+      assert.equal(await textCount(owner.workspaceId, edited.text), 0, `round ${round}: the edited content was never imported`);
+      assert.equal((await reviewRow(reviewId)).status, 'imported');
+    }
+
+    // Order 2 — the re-approval replaces the hash first, so the import of the
+    // content it superseded is refused and stores nothing.
+    for (let round = 0; round < 2; round += 1) {
+      const reviewId = await openReview(owner, `race-reapproval-content-${round}.pdf`);
+      const original = cmqQuestion({ text: `سؤال اصلی بازتأیید ب ${round}` });
+      const edited = cmqQuestion({ text: `سؤال ویرایش‌شده بازتأیید ب ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', original, 0)).status, 201);
+
+      let reapproving: any;
+      let importing: any;
+      await withSlowWrite('approval', edited.text, async () => {
+        const reapprovingRequest = approve(owner, reviewId, 'q-1', edited, 0);
+        await pause(80);
+        importing = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: original }]);
+        reapproving = await reapprovingRequest;
+      });
+
+      assert.equal(reapproving.status, 201, `round ${round}: the re-approval succeeds (${JSON.stringify(reapproving.body)})`);
+      assert.equal(importing.status, 409, `round ${round}: the import of the superseded content is refused (got ${importing.status})`);
+      const rows = await approvalRows(reviewId);
+      assert.equal(rows.length, 1, `round ${round}: exactly one approval remains`);
+      assert.equal(rows[0].contentHash, reapproving.body.approval.contentHash, `round ${round}: the surviving hash is the reviewed content`);
+      assert.equal(await textCount(owner.workspaceId, original.text), 0);
+      assert.equal(await textCount(owner.workspaceId, edited.text), 0);
+      // The surviving approval authorizes exactly the edited content.
+      const consumed = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: edited }]);
+      assert.equal(consumed.status, 201, `round ${round}: the surviving approval authorizes the edited content`);
+      assert.equal(await textCount(owner.workspaceId, edited.text), 1);
+    }
+  });
+
+  // --------------------------------------------- revocation racing the import
+
+  await t.test('a revocation racing the import never claims a consumed approval', async () => {
+    // Order 1 — the import already consumed the approval and is still inside
+    // its transaction: the revocation must not report or audit a withdrawal.
+    for (let round = 0; round < 3; round += 1) {
+      const reviewId = await openReview(owner, `race-revoke-import-${round}.pdf`);
+      const question = cmqQuestion({ text: `سؤال لغو هم‌زمان ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', question)).status, 201);
+
+      let imported: any;
+      let revoked: any;
+      await withSlowWrite('import', question.text, async () => {
+        const importing = importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
+        await pause(80);
+        revoked = await revoke(owner, reviewId, 'q-1');
+        imported = await importing;
+      });
+
+      assert.equal(imported.status, 201, `round ${round}: the import consumed the approval (${JSON.stringify(imported.body)})`);
+      assert.ok([404, 409].includes(revoked.status), `round ${round}: a lost revocation is a conflict or not found (got ${revoked.status})`);
+      assert.equal(await textCount(owner.workspaceId, question.text), 1);
+      assert.equal((await auditEvents('cmq.question_approval_revoked', reviewId)).length, 0, `round ${round}: a refused revocation writes no audit event`);
+      assert.equal((await approvalRows(reviewId)).length, 0, `round ${round}: the consumed approval is not resurrected`);
+    }
+
+    // Order 2 — the revocation holds the session lock first, so the import
+    // finds no approval left and stores nothing.
+    for (let round = 0; round < 2; round += 1) {
+      const reviewId = await openReview(owner, `race-revoke-first-${round}.pdf`);
+      const question = cmqQuestion({ text: `سؤال لغو پیش‌دست ${round}` });
+      assert.equal((await approve(owner, reviewId, 'q-1', question)).status, 201);
+
+      let revoking: any;
+      let imported: any;
+      await withSlowWrite('revocation', question.text, async () => {
+        const revokingRequest = revoke(owner, reviewId, 'q-1');
+        await pause(80);
+        imported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
+        revoking = await revokingRequest;
+      });
+
+      assert.equal(revoking.status, 200, `round ${round}: the revocation wins the lock (${JSON.stringify(revoking.body)})`);
+      assert.ok([403, 409].includes(imported.status), `round ${round}: the import has no approval left (got ${imported.status})`);
+      assert.equal(await textCount(owner.workspaceId, question.text), 0, `round ${round}: nothing was imported`);
+      const revocations = await auditEvents('cmq.question_approval_revoked', reviewId);
+      assert.equal(revocations.length, 1, `round ${round}: the committed revocation is audited once`);
+      assert.equal(revocations[0].metadata.draftKey, 'q-1');
+    }
+  });
+
+  // ------------------------------------- two simultaneous approvals of one draft
+
+  await t.test('two simultaneous approvals of one draft leave exactly one approval', async () => {
+    // Same content: the two requests describe the same reviewed question.
+    for (let round = 0; round < 4; round += 1) {
+      const reviewId = await openReview(owner, `race-double-approval-${round}.pdf`);
+      const question = cmqQuestion({ text: `سؤال تأیید دوگانه ${round}` });
+      const [first, second] = await Promise.all([
+        approve(owner, reviewId, 'q-1', question, 2),
+        approve(owner, reviewId, 'q-1', question, 2)
+      ]);
+      assert.equal(first.status, 201, JSON.stringify(first.body));
+      assert.equal(second.status, 201, JSON.stringify(second.body));
+      assert.equal(first.body.approval.contentHash, second.body.approval.contentHash, `round ${round}: identical content hashes identically`);
+      const rows = await approvalRows(reviewId);
+      assert.equal(rows.length, 1, `round ${round}: exactly one logical approval row`);
+      assert.equal(rows[0].contentHash, first.body.approval.contentHash, `round ${round}: the final hash is the reviewed content`);
+      assert.equal(rows[0].position, 2, `round ${round}: the final position is the one both requests sent`);
+      const events = await auditEvents('cmq.question_approved', reviewId);
+      assert.equal(events.length, 2, `round ${round}: both approvals are audited`);
+      for (const event of events) {
+        assert.equal(event.metadata.contentHash, rows[0].contentHash, `round ${round}: no audit event carries another hash`);
+      }
+      // The single approval authorizes exactly one import.
+      const imported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
+      assert.equal(imported.status, 201, JSON.stringify(imported.body));
+      const replay = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
+      assert.equal(replay.status, 409, JSON.stringify(replay.body));
+      assert.equal(await textCount(owner.workspaceId, question.text), 1, `round ${round}: the draft exists once`);
+    }
+
+    // Different content: the approval that committed last is the one that
+    // counts, and it authorizes only its own content.
+    for (let round = 0; round < 3; round += 1) {
+      const reviewId = await openReview(owner, `race-double-content-${round}.pdf`);
+      const left = cmqQuestion({ text: `سؤال دوگانه چپ ${round}` });
+      const right = cmqQuestion({ text: `سؤال دوگانه راست ${round}` });
+      const [a, b] = await Promise.all([approve(owner, reviewId, 'q-1', left, 0), approve(owner, reviewId, 'q-1', right, 0)]);
+      assert.equal(a.status, 201, JSON.stringify(a.body));
+      assert.equal(b.status, 201, JSON.stringify(b.body));
+      const rows = await approvalRows(reviewId);
+      assert.equal(rows.length, 1, `round ${round}: still one row`);
+      const hashes = [a.body.approval.contentHash, b.body.approval.contentHash];
+      assert.ok(hashes.includes(rows[0].contentHash), `round ${round}: the surviving hash belongs to one of the two approvals`);
+      const winner = rows[0].contentHash === hashes[0] ? left : right;
+      const loser = winner === left ? right : left;
+      const refused = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: loser }]);
+      assert.equal(refused.status, 409, `round ${round}: the superseded content is refused (${refused.status})`);
+      assert.equal(await textCount(owner.workspaceId, loser.text), 0, `round ${round}: the superseded content was not imported`);
+      const accepted = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: winner }]);
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+      assert.equal(await textCount(owner.workspaceId, winner.text), 1, `round ${round}: the reviewed content is imported once`);
+    }
+  });
+
+  // ------------------------------------ mutations against unusable sessions
+
+  await t.test('approval and revocation are refused on an expired session, with no mutation', async () => {
+    const reviewId = await openReview(owner, 'expired-mutations.pdf');
+    const question = cmqQuestion({ text: 'سؤال جلسه منقضی برای تغییر' });
+    const other = cmqQuestion({ text: 'سؤال دیگر جلسه منقضی' });
+    assert.equal((await approve(owner, reviewId, 'q-1', question)).status, 201);
+    await ctx.dataSource.query(`UPDATE cmq_import_reviews SET expires_at = now() - interval '1 minute' WHERE id = $1`, [
+      reviewId
+    ]);
+
+    const approved = await approve(owner, reviewId, 'q-2', other);
+    assert.equal(approved.status, 409, JSON.stringify(approved.body));
+    const revoked = await revoke(owner, reviewId, 'q-1');
+    assert.equal(revoked.status, 409, JSON.stringify(revoked.body));
+
+    const rows = await approvalRows(reviewId);
+    assert.equal(rows.length, 1, 'the existing approval is untouched');
+    assert.equal(rows[0].draftKey, 'q-1');
+    assert.equal((await auditEvents('cmq.question_approved', reviewId)).length, 1, 'no approval audit was added');
+    assert.equal((await auditEvents('cmq.question_approval_revoked', reviewId)).length, 0, 'no revocation was audited');
+    assert.equal(await textCount(owner.workspaceId, other.text), 0, 'nothing was imported');
+  });
+
+  await t.test('approval and revocation are refused on an already-imported session', async () => {
+    const reviewId = await openReview(owner, 'imported-mutations.pdf');
+    const question = cmqQuestion({ text: 'سؤال جلسه واردشده' });
+    const other = cmqQuestion({ text: 'سؤال پس از ورود' });
+    assert.equal((await approve(owner, reviewId, 'q-1', question)).status, 201);
+    const imported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal((await reviewRow(reviewId)).status, 'imported');
+
+    const approved = await approve(owner, reviewId, 'q-2', other);
+    assert.equal(approved.status, 409, JSON.stringify(approved.body));
+    const revoked = await revoke(owner, reviewId, 'q-1');
+    assert.equal(revoked.status, 409, JSON.stringify(revoked.body));
+
+    assert.equal((await approvalRows(reviewId)).length, 0, 'no approval was added or resurrected');
+    assert.equal(await textCount(owner.workspaceId, other.text), 0, 'nothing new was imported');
+    assert.equal((await auditEvents('cmq.question_approved', reviewId)).length, 1, 'only the original approval is audited');
+    assert.equal((await auditEvents('cmq.question_approval_revoked', reviewId)).length, 0, 'a refused revocation is not audited');
   });
 });

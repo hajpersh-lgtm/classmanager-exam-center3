@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -338,37 +338,58 @@ export class QuestionsController {
       ? body.position
       : 0;
     const approvedAt = new Date();
-    const existing = await this.approvals.findOne({ where: { reviewId: review.id, draftKey } });
-    if (existing) {
-      // A re-approval after an edit replaces the record: the old content hash
-      // stops existing, so the previous approval can never authorize anything.
-      await this.approvals.update(
-        { id: existing.id },
-        { contentHash, position, approvedAt, consumedAt: null }
+    // The approval is written under the same protocol as the import: the review
+    // row is locked first, the session is re-checked, and only then is the
+    // approval inserted or replaced — in one transaction, with its audit event.
+    // A read before it (`usableReview`) refuses an obviously unusable session
+    // early; it is not the claim, because a session can be imported, closed or
+    // expired between that read and this write. Serializing on the session row
+    // is what makes "no approval exists for an imported session" a fact.
+    await this.dataSource.transaction(async (tx) => {
+      const locked = await this.lockUsableReview(tx, actor, workspaceId, review.id);
+      // The unique (review_id, draft_key) constraint is the final word on one
+      // logical approval per draft: two simultaneous approvals of the same
+      // draft serialize on the session lock above and this upsert leaves one
+      // row, whose hash is the reviewed content of the approval that committed
+      // last. The old hash stops existing, so it can never authorize anything.
+      await tx.getRepository(CmqImportApproval).upsert(
+        {
+          reviewId: locked.id,
+          workspaceId,
+          teacherId: actor,
+          draftKey,
+          contentHash,
+          position,
+          approvedAt,
+          consumedAt: null
+        },
+        ['reviewId', 'draftKey']
       );
-    } else {
-      await this.approvals.save({
-        reviewId: review.id,
-        workspaceId,
-        teacherId: actor,
-        draftKey,
-        contentHash,
-        position,
-        approvedAt
-      });
-    }
-    await this.audit.record({
-      workspaceId,
-      actorUserId: actor,
-      action: 'cmq.question_approved',
-      entity: 'cmq_import_review',
-      entityId: review.id,
-      metadata: { draftKey, contentHash }
+      await this.audit.record(
+        {
+          workspaceId,
+          actorUserId: actor,
+          action: 'cmq.question_approved',
+          entity: 'cmq_import_review',
+          entityId: locked.id,
+          metadata: { draftKey, contentHash }
+        },
+        tx
+      );
     });
     return { approval: { draftKey, contentHash, approvedAt: approvedAt.toISOString(), position }, warnings };
   }
 
-  /** Withdraws an approval before the import; the question is simply not sent. */
+  /**
+   * Withdraws an approval before the import; the question is simply not sent.
+   *
+   * Revocation is a mutation of the review session, so it takes the same lock
+   * as the import and in the same order (session row, then the approval row).
+   * A revocation that loses the race to an import therefore finds a closed
+   * session or a consumed approval and reports that, instead of claiming it
+   * withdrew an authorization the import had already used — and its audit event
+   * commits with the deletion, so a refused revocation leaves no trace.
+   */
   @Delete('workspaces/:workspaceId/cmq-reviews/:reviewId/approvals/:draftKey')
   async revokeCmqApproval(
     @CurrentPrincipal() principal: Principal,
@@ -378,19 +399,31 @@ export class QuestionsController {
   ) {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
-    const review = await this.reviews.findOne({ where: { id: String(reviewId) } });
-    if (!review || review.workspaceId !== workspaceId || review.teacherId !== actor) {
-      throw errors.notFound('جلسه بازبینی پیدا نشد.');
-    }
+    // Early refusal only; the authoritative check happens under the lock below.
+    const review = await this.usableReview(actor, workspaceId, reviewId);
     const key = readDraftKey(String(draftKey));
-    await this.approvals.delete({ reviewId: review.id, draftKey: key, workspaceId, teacherId: actor });
-    await this.audit.record({
-      workspaceId,
-      actorUserId: actor,
-      action: 'cmq.question_approval_revoked',
-      entity: 'cmq_import_review',
-      entityId: review.id,
-      metadata: { draftKey: key }
+    await this.dataSource.transaction(async (tx) => {
+      const locked = await this.lockUsableReview(tx, actor, workspaceId, review.id);
+      const deleted = await tx
+        .getRepository(CmqImportApproval)
+        .delete({ reviewId: locked.id, draftKey: key, workspaceId, teacherId: actor });
+      if (!deleted.affected) {
+        // The import consumed this approval while the revocation waited for the
+        // session lock: there is nothing left to withdraw, so this is not a
+        // successful revocation and it must not be audited as one.
+        throw errors.notFound('تأییدی برای این سؤال پیدا نشد؛ احتمالاً پیش‌تر وارد شده است.');
+      }
+      await this.audit.record(
+        {
+          workspaceId,
+          actorUserId: actor,
+          action: 'cmq.question_approval_revoked',
+          entity: 'cmq_import_review',
+          entityId: locked.id,
+          metadata: { draftKey: key }
+        },
+        tx
+      );
     });
     return { ok: true };
   }
@@ -461,22 +494,12 @@ export class QuestionsController {
     // the same unconsumed approval would both insert the question. Every import
     // of one session locks that session's row first, so concurrent imports are
     // serialized on it and the later one finds the approval already consumed.
-    // The order is always session row then approval rows, and no other route
-    // takes the session lock, so this cannot deadlock.
+    // Approval and revocation take the same two locks in the same order, so
+    // this cannot deadlock.
     const saved = await this.dataSource.transaction(async (tx) => {
-      const locked = await tx
-        .getRepository(CmqImportReview)
-        .createQueryBuilder('review')
-        .setLock('pessimistic_write')
-        .where('review.id = :id', { id: review.id })
-        .getOne();
-      if (!locked || locked.workspaceId !== workspaceId || locked.teacherId !== actor) {
-        throw errors.notFound('جلسه بازبینی پیدا نشد.');
-      }
-      if (locked.status !== 'open') throw errors.conflict('این جلسه بازبینی بسته شده است.');
-      if (approvalExpired(locked.expiresAt)) {
-        throw errors.conflict('جلسه بازبینی منقضی شده است؛ بسته را دوباره بارگذاری کنید.');
-      }
+      // Same protocol as approval and revocation: session row first, re-checked
+      // on the locked row, then the approval rows it needs.
+      const locked = await this.lockUsableReview(tx, actor, workspaceId, review.id);
       // Under the same lock the approvals the request needs are read again: one
       // another request already consumed is simply gone from this transaction,
       // so this request is refused before it writes anything.
@@ -541,6 +564,36 @@ export class QuestionsController {
       metadata: { count: saved.length, reviewId: review.id }
     });
     return { created: saved.length, questions: saved, warnings };
+  }
+
+  /**
+   * The one locking protocol every mutation of a review session uses.
+   *
+   * The review row is locked `FOR UPDATE` first, always, so approving,
+   * revoking and importing one session are serialized: an approval can never be
+   * inserted after the import closed the session, a revocation can never delete
+   * an approval the import is consuming, and two imports can never consume the
+   * same approval. Every route takes the session row and then the approval
+   * rows, in that order, so this can not deadlock. Ownership, open status and
+   * expiry are all decided on the locked row, never on an earlier read.
+   */
+  private async lockUsableReview(tx: EntityManager, actor: string, workspaceId: string, reviewId: string) {
+    const review = await tx
+      .getRepository(CmqImportReview)
+      .createQueryBuilder('review')
+      .setLock('pessimistic_write')
+      .where('review.id = :id', { id: reviewId })
+      .getOne();
+    // A session of another teacher or another workspace is indistinguishable
+    // from a missing one.
+    if (!review || review.workspaceId !== workspaceId || review.teacherId !== actor) {
+      throw errors.notFound('جلسه بازبینی پیدا نشد.');
+    }
+    if (review.status !== 'open') throw errors.conflict('این جلسه بازبینی بسته شده است.');
+    if (approvalExpired(review.expiresAt)) {
+      throw errors.conflict('جلسه بازبینی منقضی شده است؛ بسته را دوباره بارگذاری کنید.');
+    }
+    return review;
   }
 
   /** The review session this request may act on, or the reason it may not. */
