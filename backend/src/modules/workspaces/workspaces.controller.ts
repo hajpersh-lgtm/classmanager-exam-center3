@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res
 import type { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
-import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length, MaxLength } from 'class-validator';
 import {
   ClassRoom,
   Exam,
@@ -76,14 +76,14 @@ class WorkspaceDto {
 }
 
 class ClassDto {
-  @IsString() @Length(1, 160) name: string;
-  @IsOptional() @IsString() subject?: string;
-  @IsOptional() @IsString() grade?: string;
+  @IsString() @Length(1, 160, { message: 'نام کلاس باید بین ۱ تا ۱۶۰ نویسه باشد.' }) name: string;
+  @IsOptional() @IsString() @MaxLength(120, { message: 'درس کلاس باید حداکثر ۱۲۰ نویسه باشد.' }) subject?: string;
+  @IsOptional() @IsString() @MaxLength(40, { message: 'پایهٔ کلاس باید حداکثر ۴۰ نویسه باشد.' }) grade?: string;
 }
 
 class StudentDto {
-  @IsString() @Length(1, 160) fullName: string;
-  @IsOptional() @IsString() code?: string;
+  @IsString() @Length(1, 160, { message: 'نام کامل دانش‌آموز باید بین ۱ تا ۱۶۰ نویسه باشد.' }) fullName: string;
+  @IsOptional() @IsString() @MaxLength(40, { message: 'کد دانش‌آموزی باید حداکثر ۴۰ نویسه باشد.' }) code?: string;
   @IsOptional() @IsUUID() classId?: string | null;
   /** The global sign-in identity; when present, no username is needed. */
   @IsOptional() @IsString() nationalCode?: string;
@@ -571,6 +571,12 @@ export class WorkspacesController {
         const fresh = enrollment ? await this.enrollments.findOne({ where: { id: enrollment.id } }) : null;
         return this.publicStudent(await this.students.findOneOrFail({ where: { id: studentId } }), fresh || undefined);
       }
+      // An administrative suspension is platform-wide and only a platform
+      // admin may lift it; a teacher must never silently undo it from the edit
+      // form (the admin twin writes `suspendedAt` alongside the status).
+      if (row.suspendedAt) {
+        throw errors.conflict('حساب این دانش‌آموز توسط مدیر کل معلق شده است؛ فعال‌سازی آن فقط توسط مدیر کل انجام می‌شود.');
+      }
       patch.status = 'active';
       if (enrollment) {
         await this.enrollments.update({ id: enrollment.id }, { status: 'active', updatedAt: new Date() });
@@ -623,9 +629,16 @@ export class WorkspacesController {
           .catch(() => false)
       : false;
     if (!ownsIdentity) {
-      throw errors.forbidden(
-        'این دانش‌آموز به چند معلم متصل است؛ تغییر رمز فقط توسط معلم سازندهٔ حساب یا خود دانش‌آموز انجام می‌شود.'
-      );
+      // Mirror of the national-code ownership rule: once the identity-owning
+      // teacher's membership is gone, the single active membership that
+      // remains is the student's only link to a teacher, so that teacher may
+      // hand over a new password instead of dead-ending the reset forever.
+      const activeMemberships = await this.enrollments.count({ where: { studentId, status: 'active' } });
+      if (activeMemberships !== 1) {
+        throw errors.forbidden(
+          'این دانش‌آموز به چند معلم متصل است؛ تغییر رمز فقط توسط معلم سازندهٔ حساب یا خود دانش‌آموز انجام می‌شود.'
+        );
+      }
     }
     const password = assertPassword(body?.password);
     await this.credentials.save({
@@ -663,6 +676,13 @@ export class WorkspacesController {
         issues.push({ row: index + 1, message: 'نام دانش‌آموز خالی است.' });
         continue;
       }
+      // Widths are checked before anything is written, so an over-long row is
+      // reported per row instead of crashing the whole import after the earlier
+      // rows were already committed.
+      if (fullName.length > 160) {
+        issues.push({ row: index + 1, message: 'نام دانش‌آموز باید حداکثر ۱۶۰ نویسه باشد.' });
+        continue;
+      }
       // Every imported student gets a global identity keyed by national code;
       // the legacy teacher-chosen username path is never used for new rows.
       let password: string;
@@ -694,6 +714,10 @@ export class WorkspacesController {
         continue;
       }
       const code = String(row.code || '').trim().toUpperCase() || (await this.uniqueCode(id));
+      if (code.length > 40) {
+        issues.push({ row: index + 1, message: 'کد دانش‌آموزی باید حداکثر ۴۰ نویسه باشد.' });
+        continue;
+      }
       const exists = await this.enrollments.findOne({ where: { workspaceId: id, localCode: code } });
       if (exists) {
         issues.push({ row: index + 1, message: 'کد دانش‌آموزی تکراری است.' });

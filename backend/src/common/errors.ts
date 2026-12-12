@@ -104,6 +104,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
 
     const dbCode = (exception as any)?.code;
+    // A value that exceeds its column's width (string too long) is a client
+    // mistake, not a server fault: it is reported as validation feedback in
+    // Persian instead of surfacing as a 500.
+    if (dbCode === '22001') {
+      return res.status(HttpStatus.BAD_REQUEST).json({
+        error: { code: 'VALIDATION_FAILED', message: 'مقدار وارد‌شده بیش از حد مجاز طولانی است.' }
+      });
+    }
     // A malformed identifier (for example a non-UUID path segment) reaches the
     // database as an invalid text representation. That is a missing resource,
     // not a server fault, so callers get a 404 instead of a 500.

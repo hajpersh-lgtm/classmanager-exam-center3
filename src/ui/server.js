@@ -36,6 +36,33 @@
     return root.document.getElementById('app');
   }
 
+  /**
+   * Right-column order for a matching question on the student sheet.
+   *
+   * The frozen exam snapshot always ships the right column sorted by pair id,
+   * so a question that asked for a shuffled right column is shuffled here, at
+   * render time — the snapshot itself is never rewritten. The shuffle is
+   * seeded from the attempt and question ids, so every re-render of the same
+   * view (and a resumed attempt) shows exactly the same order; the answer map
+   * is keyed by pair id, never by position, so a stable order is all the
+   * selection state needs.
+   */
+  function matchingRightOptions(attemptId, question) {
+    const list = (question && question.rightOptions ? question.rightOptions : []).slice();
+    if (!question || question.shuffleRight !== true || list.length < 2) return list;
+    let seed = 0;
+    const key = String(attemptId || '') + '|' + String(question.id || '');
+    for (let i = 0; i < key.length; i += 1) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const swap = seed % (i + 1);
+      const tmp = list[i];
+      list[i] = list[swap];
+      list[swap] = tmp;
+    }
+    return list;
+  }
+
   function setView(host, children) {
     host.textContent = '';
     (Array.isArray(children) ? children : [children]).forEach((child) => child && host.appendChild(child));
@@ -952,10 +979,12 @@
           );
         });
       } else if (question.type === 'matching') {
+        // q.shuffleRight is honoured at render time; the snapshot stays frozen.
+        const rightOptions = matchingRightOptions(attempt.id, question);
         (question.pairs || []).forEach((pair) => {
           const selected = answers[question.id] && typeof answers[question.id] === 'object' ? answers[question.id][pair.id] || '' : '';
           const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
-            (question.rightOptions || []).map((option) => ({ value: option.id, label: option.text }))
+            rightOptions.map((option) => ({ value: option.id, label: option.text }))
           );
           // D.select takes the selected value as its second argument; the
           // saved answer must stay selected after the question re-renders.
@@ -1039,5 +1068,5 @@
     enterSession: enterSession,
     renderAuth: renderAuth
   };
-  CM.server = { start: start, state: state };
+  CM.server = { start: start, state: state, matchingRightOptions: matchingRightOptions };
 })(typeof window !== 'undefined' ? window : globalThis);

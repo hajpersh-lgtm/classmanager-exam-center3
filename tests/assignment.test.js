@@ -277,3 +277,24 @@ test('moving the device clock backwards does not extend an active attempt', () =
   assert.equal(sync.closed, 1);
   assert.equal(CM.store.getState().submissions.length, 1);
 });
+
+test('the assignment edit form shows the stored deadline in local time, not UTC', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
+  const editLine = source.split('\n').find((line) => line.includes("type: 'datetime-local'") && line.includes('row.dueAt'));
+  assert.ok(editLine, 'the edit modal builds a datetime-local value from row.dueAt');
+  // A datetime-local input reads local time: formatting through toISOString
+  // would shift the saved deadline by the timezone offset (3:30 in Iran).
+  assert.match(editLine, /U\.toLocalInputValue\(row\.dueAt\)/);
+  assert.equal(/toISOString\(\)\.slice\(0, ?16\)/.test(editLine), false);
+
+  // The shared helper formats in the machine's local zone and round-trips
+  // back to the same instant, so saving the untouched value changes nothing.
+  const instant = '2026-03-21T14:30:00.000Z';
+  const local = CM.util.toLocalInputValue(instant);
+  const d = new Date(instant);
+  const pad = (n) => String(n).padStart(2, '0');
+  assert.equal(local, d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()));
+  assert.equal(CM.util.fromLocalInputValue(local), instant);
+});

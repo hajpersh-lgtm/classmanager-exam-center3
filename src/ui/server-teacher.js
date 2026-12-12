@@ -452,7 +452,9 @@
           U.faNum(exam.questionCount) + ' سؤال',
           U.formatDate(exam.updatedAt)
         ].join(' · '),
-        status: exam.status
+        status: exam.status,
+        // The row is a button, so it must do what the exams page's preview does.
+        onclick: () => ctx().withBusy(null, () => previewExam(exam.id))()
       })),
       examsAction: { label: 'همه آزمون‌ها', onclick: () => refresh('exams') },
       emptyExams: { title: 'هنوز آزمونی ساخته نشده است.', text: 'از بخش آزمون‌ها یک پیش‌نویس بسازید.' },
@@ -2383,6 +2385,9 @@
     // دهم تا دوازدهم split into شاخه/رشته before the subject list.
     const branchSelect = D.select([], '');
     const fieldSelect = D.select([], '');
+    // The exam's subject narrows the question picker; fillSubjects() below owns
+    // its options and is called once the taxonomy has been resolved.
+    const subjectSelect = D.select([], '');
     const branchField = D.field('شاخه تحصیلی', branchSelect);
     const fieldField = D.field('رشته تحصیلی', fieldSelect);
     function fillSelectNames(select, names, selected, placeholder) {
@@ -3080,7 +3085,9 @@
   }
 
   function openAssignmentEdit(row) {
-    const due = D.input({ type: 'datetime-local', value: row.dueAt ? new Date(row.dueAt).toISOString().slice(0, 16) : '' });
+    // A datetime-local input reads local time; formatting through UTC would
+    // shift the deadline by the timezone offset (3:30 in Iran) on save.
+    const due = D.input({ type: 'datetime-local', value: row.dueAt ? U.toLocalInputValue(row.dueAt) : '' });
     const active = h('input', { type: 'checkbox', checked: row.active });
     const m = D.modal({
       title: 'ویرایش تخصیص',
@@ -3180,6 +3187,9 @@
     const select = D.select(ordered.map((exam) => ({ value: exam.id, label: exam.title })), ordered[0] ? ordered[0].id : '');
     const tableHost = h('div');
     const reportHost = h('div');
+    // The error slot for a failed exam switch, kept apart from the sheets and
+    // the stats so a stale selection never survives under a new exam.
+    const errorHost = h('div');
     const toolbar = h('div', { class: 'inline' });
     let current = null;
 
@@ -3376,14 +3386,32 @@
     }
 
     async function load() {
+      ctx().setView(errorHost, []);
       if (!select.value) {
+        current = null;
         setEmpty();
         return;
       }
-      const [rows, report] = await Promise.all([
-        client().get('/exams/' + select.value + '/submissions'),
-        client().get('/exams/' + select.value + '/report')
-      ]);
+      // The selection changed, so nothing from the previously selected exam may
+      // stay on screen — not even while the new one loads.
+      current = null;
+      ctx().setView(reportHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
+      let rows;
+      let report;
+      try {
+        [rows, report] = await Promise.all([
+          client().get('/exams/' + select.value + '/submissions'),
+          client().get('/exams/' + select.value + '/report')
+        ]);
+      } catch (error) {
+        // A failed switch must not leave the previous exam's sheets and stats
+        // under the newly selected exam; only the server's message stays.
+        ctx().setView(reportHost, []);
+        ctx().setView(tableHost, []);
+        ctx().setView(errorHost, ctx().errorBox(error.message || 'بارگذاری نتایج این آزمون ممکن نشد.'));
+        return;
+      }
       current = report;
       ctx().setView(tableHost, rows.length
         ? D.dataTable({
@@ -3435,6 +3463,7 @@
     ctx().setView(body, [
       ctx().pageHead('نتایج و تصحیح', 'نمره‌دهی، نهایی‌سازی، انتشار نتیجه و خروجی گزارش'),
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'انتخاب آزمون' }), select, toolbar)),
+      errorHost,
       reportHost,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'پاسخ‌برگ‌ها' })), tableHost)
     ]);
@@ -3610,6 +3639,68 @@
       })();
     }
 
+    // account security ------------------------------------------------------
+    // The teacher's own password and sessions: the same session-scoped
+    // endpoints the student portal uses, with the errors shown inline here.
+    const currentPassword = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'گذرواژه فعلی' });
+    const newPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'گذرواژه جدید' });
+    const confirmPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'تکرار گذرواژه جدید' });
+    const securityErrorHost = h('div');
+    const changePasswordButton = D.button('تغییر گذرواژه', {
+      icon: 'shield',
+      onclick: async () => {
+        securityErrorHost.textContent = '';
+        if (!currentPassword.value || !newPassword.value || !confirmPassword.value) {
+          securityErrorHost.appendChild(D.notice('گذرواژه فعلی، گذرواژه جدید و تکرار آن را وارد کنید.', 'error'));
+          return;
+        }
+        if (newPassword.value.length < 8) {
+          securityErrorHost.appendChild(D.notice('گذرواژه جدید باید حداقل ۸ نویسه باشد.', 'error'));
+          return;
+        }
+        if (newPassword.value !== confirmPassword.value) {
+          securityErrorHost.appendChild(D.notice('تکرار گذرواژه جدید با گذرواژه جدید مطابقت ندارد.', 'error'));
+          return;
+        }
+        D.setBusy(changePasswordButton, true);
+        try {
+          // The server revokes the other sessions; this one stays usable.
+          await client().post('/auth/password', { currentPassword: currentPassword.value, newPassword: newPassword.value });
+          currentPassword.value = '';
+          newPassword.value = '';
+          confirmPassword.value = '';
+          D.toast('گذرواژه تغییر کرد و نشست‌های دیگر بسته شدند.', 'success');
+        } catch (error) {
+          securityErrorHost.appendChild(D.notice((error && error.message) || 'تغییر گذرواژه ممکن نشد.', 'error'));
+        } finally {
+          D.setBusy(changePasswordButton, false);
+        }
+      }
+    });
+    const logoutAllButton = D.button('خروج از همه دستگاه‌ها', {
+      variant: 'ghost',
+      icon: 'logout',
+      onclick: async () => {
+        const ok = await D.confirmDialog({
+          title: 'خروج از همه دستگاه‌ها',
+          message: 'همه نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند.',
+          detail: 'برای ورود دوباره باید در همه دستگاه‌ها گذرواژه را وارد کنید.',
+          danger: true,
+          confirmText: 'خروج از همه'
+        });
+        if (!ok) return;
+        D.setBusy(logoutAllButton, true);
+        try {
+          await client().post('/auth/logout-all');
+          D.toast('همه نشست‌ها بسته شد.', 'success');
+          await ctx().logout();
+        } catch (error) {
+          securityErrorHost.appendChild(D.notice((error && error.message) || 'خروج از همه دستگاه‌ها ممکن نشد.', 'error'));
+          D.setBusy(logoutAllButton, false);
+        }
+      }
+    });
+
     const importInput = h('input', { type: 'file', accept: '.json,application/json', class: 'input' });
     const exportButton = D.button('دریافت پشتیبان JSON', {
       variant: 'secondary',
@@ -3704,6 +3795,19 @@
           D.field('نقش', inviteRole),
           h('div', { class: 'btn-row' }, inviteButton)
         )
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'امنیت حساب' })),
+        h('p', { class: 'muted small', text: 'گذرواژهٔ خود را تغییر دهید یا همه نشست‌ها را ببندید. با تغییر گذرواژه، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند.' }),
+        h('div', { class: 'form-grid' },
+          D.field('گذرواژه فعلی', currentPassword),
+          D.field('گذرواژه جدید', newPassword, 'حداقل ۸ نویسه.'),
+          D.field('تکرار گذرواژه جدید', confirmPassword)
+        ),
+        securityErrorHost,
+        h('div', { class: 'btn-row' }, changePasswordButton, logoutAllButton)
       ),
       h(
         'div',

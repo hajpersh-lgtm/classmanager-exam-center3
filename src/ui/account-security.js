@@ -202,7 +202,8 @@
       h('div', { class: 'card-head' }, h('h3', { text: 'تاریخچهٔ رویدادهای امنیتی' }), countBadge),
       listHost
     ));
-    // The student's own controls; the teacher workspace has its own settings page.
+    // The student's own controls; the teacher workspace has its own «امنیت حساب»
+    // card on its settings screen (src/ui/server-teacher.js).
     if (scope === 'student') host.appendChild(studentControls(client));
 
     function showError(message) {

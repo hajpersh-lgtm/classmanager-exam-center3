@@ -53,7 +53,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     await admin.end();
   });
 
-  async function teacher(name: string, firstName: string, lastName: string) {
+  async function teacher(name: string, firstName: string, lastName: string, displayName?: string) {
     await helpers.resetAuthLimits(ctx);
     const email = helpers.uniqueEmail('bank');
     const password = 'Secret12345';
@@ -65,7 +65,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     });
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
     await helpers.activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
-    await helpers.ensureTeacherProfile(ctx, registered.body.user.id, { firstName, lastName });
+    await helpers.ensureTeacherProfile(ctx, registered.body.user.id, { firstName, lastName, displayName });
     const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     return {
@@ -137,6 +137,46 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     assert.equal(detail.status, 200);
     assert.equal(JSON.stringify(detail.body).includes('nationalCode'), false);
     assert.equal(JSON.stringify(detail.body).includes('@example.com'), false);
+  });
+
+  await t.test('the bank shows the display name, never the real first + last name', async () => {
+    const penName = await teacher('PenName', 'زهرا', 'مخفی‌کننده', 'دبیر ناشناس');
+    const question = await mcqQuestion(penName, 'حاصل ۵ + ۵ چند است؟');
+    const exam = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${penName.workspaceId}/exams`,
+      { title: 'آزمون با نام نمایشی', grade: 'پنجم', subject: 'ریاضی', durationMinutes: 10, questions: [{ questionId: question.id, points: 1 }] },
+      penName.token
+    );
+    assert.equal(exam.status, 201, JSON.stringify(exam.body));
+    const published = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${penName.workspaceId}/shared-exams`,
+      { examId: exam.body.id, difficulty: 'آسان' },
+      penName.token
+    );
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.designer.name, 'دبیر ناشناس');
+    // The receiving teacher sees the same display name in the bank list, and
+    // the real first + last name never leaves the designer's account.
+    const list = await helpers.api(ctx, 'GET', `/shared-exams?workspaceId=${receiver.workspaceId}`, undefined, receiver.token);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const row = list.body.items.find((item: any) => item.id === published.body.id);
+    assert.ok(row, 'the display-name exam is in the bank');
+    assert.equal(row.designer.name, 'دبیر ناشناس');
+    assert.equal(JSON.stringify(list.body).includes('زهرا مخفی‌کننده'), false, 'the real first + last name leaked to the bank');
+    // A bank search by the display name still finds the exam.
+    const search = await helpers.api(
+      ctx,
+      'GET',
+      `/shared-exams?workspaceId=${receiver.workspaceId}&q=${encodeURIComponent('ناشناس')}`,
+      undefined,
+      receiver.token
+    );
+    assert.equal(search.status, 200, JSON.stringify(search.body));
+    assert.ok(search.body.items.some((item: any) => item.id === published.body.id), 'searching the display name finds the exam');
   });
 
   await t.test('the full question text and answer key are previewed before receiving', async () => {

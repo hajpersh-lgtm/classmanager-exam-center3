@@ -183,6 +183,15 @@ export class EnrollmentsController {
     await this.access.requireManager(userId, workspaceId);
     const enrollment = await this.enrollments.findOne({ where: { id: enrollmentId, workspaceId } });
     if (!enrollment) throw errors.notFound('درخواست عضویت پیدا نشد.');
+    // Mirrors the admin twin: only a pending request can be approved, so a
+    // rejected, removed or already-active membership is never re-activated.
+    if (enrollment.status !== 'pending') throw errors.conflict('فقط درخواست عضویت در انتظار قابل تأیید است.');
+    // An administrative suspension is platform-wide; approving a membership
+    // must not silently undo it (only a platform admin may lift it).
+    const student = await this.students.findOne({ where: { id: enrollment.studentId } });
+    if (student?.suspendedAt) {
+      throw errors.conflict('حساب این دانش‌آموز توسط مدیر کل معلق شده است؛ فعال‌سازی آن فقط توسط مدیر کل انجام می‌شود.');
+    }
     // Approval is the moment the membership becomes real, so the class rule is
     // enforced here as well: a request made before the class rule existed still
     // cannot activate an unassigned student.

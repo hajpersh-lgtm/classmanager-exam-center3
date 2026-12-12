@@ -41,6 +41,9 @@
     const base = opts.base || baseUrl();
     const listeners = new Set();
     let csrfToken = '';
+    // One in-flight refresh shared by every request that hits an expired
+    // access token at the same moment (a dashboard loads several at once).
+    let refreshing = null;
 
     function notify(event) {
       listeners.forEach((fn) => {
@@ -50,6 +53,39 @@
           /* listener errors never break the request */
         }
       });
+    }
+
+    /**
+     * The calls that prove credentials: a rejected sign-in or a failed renewal
+     * is the answer, never a stale token to replay. Everything else — including
+     * the `/auth/me` session probe on page load — may be renewed and retried.
+     */
+    function isSignInPath(path) {
+      return /(^|\/)(login|register|refresh)$/.test(String(path));
+    }
+
+    /**
+     * Trades the refresh cookie for a new session. The cookie is scoped to
+     * `/api/v1/auth`, so this is the only call that can renew an expired
+     * access token; the new CSRF token is kept for the replay.
+     */
+    async function refreshSession() {
+      if (!fetchImpl) return false;
+      try {
+        const response = await fetchImpl(base + '/auth/refresh', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: '{}'
+        });
+        if (!response.ok) return false;
+        const text = await response.text();
+        const payload = text ? JSON.parse(text) : null;
+        if (payload && payload.csrfToken) csrfToken = payload.csrfToken;
+        return true;
+      } catch (err) {
+        return false;
+      }
     }
 
     async function request(method, path, body, options) {
@@ -88,6 +124,18 @@
       }
 
       if (!response.ok) {
+        // An expired access token is recoverable: renew the session once and
+        // replay the request, instead of dropping the teacher to the sign-in
+        // screen (and losing the open form) in the middle of a task. Auth
+        // calls themselves are never replayed — a rejected sign-in is final.
+        if (response.status === 401 && !(options && options.retried) && !isSignInPath(path)) {
+          if (!refreshing) {
+            refreshing = refreshSession().finally(() => {
+              refreshing = null;
+            });
+          }
+          if (await refreshing) return request(method, path, body, Object.assign({}, options, { retried: true }));
+        }
         const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
         const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || 'درخواست انجام نشد.';
         const error = new Error(message);

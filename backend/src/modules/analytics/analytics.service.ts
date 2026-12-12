@@ -18,8 +18,12 @@ import { ExamSnapshot, SnapshotQuestion, correctAnswerText, studentAnswerText } 
 const U = shared.util;
 const A = shared.analytics;
 
-/** A submitted or expired answer sheet is the only valid analytics sample. */
-const VALID_ATTEMPT_STATUSES = ['submitted', 'expired'];
+/**
+ * A handed-in answer sheet is the only valid analytics sample. `graded` is the
+ * state finalising a sheet moves it to, so it must stay in this list: leaving it
+ * out emptied every report the moment a teacher finalised grading.
+ */
+const VALID_ATTEMPT_STATUSES = ['submitted', 'graded', 'expired'];
 
 interface AnalyticsQuery {
   classId?: string;
