@@ -41,6 +41,8 @@ test('a complete package record is kept with every source fact', () => {
   assert.equal(block.page, 3);
   assert.deepEqual(block.extraction, { provider: 'gemini', model: 'gemini-2.0', promptVersion: '3' });
   assert.equal(block.provenance, 'explicit');
+  assert.equal(block.sourceProvenance, 'explicit');
+  assert.equal(block.confirmation, null, 'an import confirms nothing by itself');
   assert.deepEqual(block.confidence, {
     overall: 0.91,
     text: 0.94,
@@ -118,6 +120,7 @@ test('client-supplied identity and unknown keys are never stored', () => {
     Object.keys(block).sort(),
     [
       'confidence',
+      'confirmation',
       'extraction',
       'importBatchId',
       'importedAt',
@@ -128,6 +131,7 @@ test('client-supplied identity and unknown keys are never stored', () => {
       'provenance',
       'questionId',
       'sourceFile',
+      'sourceProvenance',
       'version'
     ].sort()
   );
@@ -167,10 +171,77 @@ test('editing a question can not rewrite the stored source facts', () => {
 
 test('a teacher who rewrites the answer promotes the answer provenance, and it stays confirmed', () => {
   const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
-  const confirmed = mergeCmqProvenance(stored, undefined, { answerChanged: true })!;
+  const confirmed = mergeCmqProvenance(stored, undefined, {
+    answerChanged: true,
+    confirmedBy: 'user-teacher-1',
+    importedAt: '2026-02-03T04:05:06.000Z'
+  })!;
   assert.equal(confirmed.provenance, 'teacher_confirmed');
+  assert.deepEqual(confirmed.confirmation, {
+    by: 'user-teacher-1',
+    at: '2026-02-03T04:05:06.000Z',
+    method: 'answer_change'
+  });
+  assert.equal(confirmed.sourceProvenance, 'inferred', 'the package claim is still readable');
   const downgraded = mergeCmqProvenance(confirmed, { provenance: 'explicit' })!;
   assert.equal(downgraded.provenance, 'teacher_confirmed', 'an edit can not walk a confirmed answer back');
+  assert.deepEqual(downgraded.confirmation, confirmed.confirmation, 'the confirmation record survives later edits');
+});
+
+test('an import that claims a teacher confirmation keeps it as a claim, never as a confirmation', () => {
+  const block = sanitizeCmqProvenance(complete({ provenance: 'teacher_confirmed' }), { importBatchId: 'b' })!;
+  assert.equal(block.sourceProvenance, 'teacher_confirmed', 'the claim the package made is preserved');
+  assert.equal(block.provenance, 'unknown', 'a package can not certify that a teacher reviewed it');
+  assert.equal(block.confirmation, null);
+  assert.equal(block.sourceFile, 'physics-final.pdf', 'the rest of the source record is untouched');
+});
+
+test('a package can not hand the server a confirmation record of its own', () => {
+  const block = sanitizeCmqProvenance(
+    complete({
+      provenance: 'teacher_confirmed',
+      confirmation: { by: 'user-someone-else', at: '1999-01-01T00:00:00.000Z', method: 'answer_change' }
+    }),
+    { importBatchId: 'b' }
+  )!;
+  assert.equal(block.confirmation, null, 'the actor and the moment are the server’s to write');
+  assert.equal(block.provenance, 'unknown');
+});
+
+test('a confirmation needs the reviewer, not only a changed answer', () => {
+  const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
+  const anonymous = mergeCmqProvenance(stored, undefined, { answerChanged: true })!;
+  assert.equal(anonymous.provenance, 'inferred', 'an answer change nobody can be named for proves nothing');
+  assert.equal(anonymous.confirmation, null);
+  const emptyActor = mergeCmqProvenance(stored, undefined, { answerChanged: true, confirmedBy: '   ' })!;
+  assert.equal(emptyActor.provenance, 'inferred');
+});
+
+test('an edit body can not forge or rewrite the confirmation record', () => {
+  const stored = sanitizeCmqProvenance(complete({ provenance: 'inferred' }), { importBatchId: 'b' })!;
+  const confirmed = mergeCmqProvenance(stored, undefined, {
+    answerChanged: true,
+    confirmedBy: 'user-teacher-1',
+    importedAt: '2026-02-03T04:05:06.000Z'
+  })!;
+  const forged = mergeCmqProvenance(
+    confirmed,
+    {
+      provenance: 'teacher_confirmed',
+      confirmation: { by: 'user-attacker', at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
+    },
+    { answerChanged: true, confirmedBy: 'user-attacker', importedAt: '2030-01-01T00:00:00.000Z' }
+  )!;
+  assert.deepEqual(forged.confirmation, confirmed.confirmation, 'a confirmed answer keeps its original reviewer and moment');
+});
+
+test('a legacy block that only claims a confirmation is read back as a claim', () => {
+  // A row stored before the server verified confirmations carries no record.
+  const legacy = complete({ provenance: 'teacher_confirmed' });
+  const block = sanitizeCmqProvenance(legacy, { preserveTimestamps: true })!;
+  assert.equal(block.sourceProvenance, 'teacher_confirmed');
+  assert.equal(block.provenance, 'unknown', 'without a record the stored claim is not a verified review');
+  assert.equal(block.confirmation, null);
 });
 
 test('a client can not confirm an answer by asserting the provenance itself', () => {
@@ -184,8 +255,12 @@ test('a client can not confirm an answer by asserting the provenance itself', ()
 test('a self-asserted confirmation on a question with no import record is not trusted', () => {
   const adopted = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }))!;
   assert.equal(adopted.provenance, 'unknown', 'nothing was imported, so nothing was reviewed');
-  const confirmed = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), { answerChanged: true })!;
+  const confirmed = mergeCmqProvenance(undefined, complete({ provenance: 'teacher_confirmed' }), {
+    answerChanged: true,
+    confirmedBy: 'user-teacher-1'
+  })!;
   assert.equal(confirmed.provenance, 'teacher_confirmed');
+  assert.equal(confirmed.confirmation!.by, 'user-teacher-1');
 });
 
 test('answerChanged sees the answer only, not the text or the score', () => {

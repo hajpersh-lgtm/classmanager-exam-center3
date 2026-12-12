@@ -40,6 +40,9 @@ function teacher(principal: Principal): string {
  * A restored question keeps the CMQ provenance block it was exported with, but
  * the block is re-validated first: a backup file is untrusted input, so an
  * oversized or malformed record is dropped instead of being stored verbatim.
+ * The same rule covers the trust fields: a well-formed confirmation record
+ * restores with the block, while a fabricated or partial one is dropped and the
+ * answer falls back to the unverified claim in `sourceProvenance`.
  */
 function restoredPayload(payload: unknown): unknown {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;

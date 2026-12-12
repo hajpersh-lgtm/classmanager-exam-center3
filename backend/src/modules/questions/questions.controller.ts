@@ -103,7 +103,11 @@ export class QuestionsController {
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
     // The stored payload is passed as the baseline: an edit can never rewrite
     // the provenance or confidence the import recorded.
-    const { draft: payload, warnings, searchText } = await this.validate(Object.assign({}, row.payload, body), actor, row.payload);
+    const { draft: payload, warnings, searchText, answerConfirmed } = await this.validate(
+      Object.assign({}, row.payload, body),
+      actor,
+      row.payload
+    );
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
     const rejected = row.publishStatus === 'rejected';
@@ -127,6 +131,18 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
+    // A review that confirmed the answer is its own event: the row says who
+    // confirmed it and when, and the audit trail says it happened.
+    if (answerConfirmed) {
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: actor,
+        action: 'question.answer_confirmed',
+        entity: 'question',
+        entityId: id,
+        metadata: { method: 'answer_change' }
+      });
+    }
     return { ...this.view(await this.questions.findOneOrFail({ where: { id } })), warnings };
   }
 
@@ -896,17 +912,24 @@ export class QuestionsController {
     // Provenance/confidence the CMQ package carried. A question without any
     // keeps no block at all — nothing is invented, and a legacy package keeps
     // importing exactly as before.
-    // Only a real rewrite of the answer may promote the answer state to
-    // `teacher_confirmed`; the server decides that by comparing the stored
-    // answer with the submitted one, never by trusting the client's claim.
+    // Only a real rewrite of the answer by an authenticated teacher may promote
+    // the answer state to `teacher_confirmed`; the server decides that by
+    // comparing the stored answer with the submitted one and by naming the
+    // reviewer from the session, never by trusting the client's claim.
     const cmq = existing
       ? mergeCmqProvenance(existing.cmq, (input || {}).cmq, {
-          answerChanged: answerChanged(shared.schema.normalizeQuestionDraft(existing), draft)
+          answerChanged: answerChanged(shared.schema.normalizeQuestionDraft(existing), draft),
+          confirmedBy: actor || null
         })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;
     Object.assign(draft, shared.taxonomy.classification(draft));
-    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft) };
+    // A confirmation this edit just established is audited by the caller. The
+    // moment is unique to one confirmation, so comparing it tells a new review
+    // from an edit that merely carried the stored record along.
+    const previousConfirmation = existing && existing.cmq && existing.cmq.confirmation ? existing.cmq.confirmation.at : null;
+    const answerConfirmed = !!(cmq && cmq.confirmation && cmq.confirmation.at !== previousConfirmation);
+    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft), answerConfirmed };
   }
 
   /**
@@ -1003,6 +1026,16 @@ export class QuestionsController {
       canonicalQuestionId: row.canonicalQuestionId || null
     };
     if (!includeAssets) delete out.assets;
+    // A block written before confirmations were verified may still claim a
+    // teacher confirmation it can not prove. Reading it through the same rules
+    // the server writes with keeps the API honest without rewriting stored
+    // history: the trusted state falls back to `unknown` and the claim stays
+    // readable in `sourceProvenance`.
+    if (payload.cmq) {
+      const cmq = sanitizeCmqProvenance(payload.cmq, { preserveTimestamps: true });
+      if (cmq) out.cmq = cmq;
+      else delete out.cmq;
+    }
     return out;
   }
 

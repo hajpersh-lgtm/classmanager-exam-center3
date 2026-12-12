@@ -14,10 +14,19 @@
  *     checked; a block that does not fit is dropped, never repaired by guessing.
  *   - `importedAt` and `importBatchId` are stamped by the server. A client
  *     value for either is ignored, so an import moment can not be back-dated.
+ *   - A package's `teacher_confirmed` is a *claim*, not a verified review: the
+ *     package can be written or edited outside Xdars, so the server records the
+ *     claim in `sourceProvenance` and keeps the trusted answer state `unknown`
+ *     until an authenticated teacher confirms the answer inside Xdars.
+ *   - Only that authenticated action sets `provenance: "teacher_confirmed"`, and
+ *     it also stores a `confirmation` record naming the teacher and the server
+ *     clock. The server writes it; a package or an edit body can never supply
+ *     one, so the actor and the moment can not be forged.
  *   - Once stored, the *source facts* (package, question identity, extraction
- *     origin, confidence) are immutable. A teacher editing the text, answers or
- *     points can only promote the answer state to `teacher_confirmed`; the
- *     original measurement is never rewritten or erased.
+ *     origin, confidence) are immutable. A teacher editing the answer can only
+ *     promote the answer state to `teacher_confirmed`; the original measurement
+ *     is never rewritten or erased, and an edit that leaves the answer alone
+ *     changes nothing about the provenance.
  *   - A missing confidence stays missing (`confidence: null`) and an unknown
  *     provenance stays `unknown`. Nothing is defaulted to a high confidence.
  *
@@ -32,6 +41,23 @@ export type CmqProvenanceState = (typeof CMQ_PROVENANCE_STATES)[number];
 
 /** The per-field confidence measurements a package may state. */
 export const CMQ_CONFIDENCE_FIELDS = ['overall', 'text', 'options', 'answer', 'score', 'image'] as const;
+
+/** The authenticated teacher actions that can confirm an answer. */
+export const CMQ_CONFIRMATION_METHODS = ['answer_change'] as const;
+export type CmqConfirmationMethod = (typeof CMQ_CONFIRMATION_METHODS)[number];
+
+/**
+ * The record of the authenticated teacher action that confirmed an answer.
+ * Written by the server only — never accepted from a package or an edit body.
+ */
+export interface CmqConfirmation {
+  /** The authenticated user whose review confirmed the answer. */
+  by: string;
+  /** Server clock at the moment of the confirmation. */
+  at: string;
+  /** Which authenticated action confirmed it. */
+  method: CmqConfirmationMethod;
+}
 
 export interface CmqConfidence {
   overall: number | null;
@@ -65,8 +91,16 @@ export interface CmqProvenance {
   page: number | null;
   /** Which extractor produced the question (from the package manifest). */
   extraction: CmqExtraction | null;
-  /** Where the answer key came from: stated, inferred, confirmed or unknown. */
+  /** The answer state the source package claimed. Kept verbatim; never trusted alone. */
+  sourceProvenance: CmqProvenanceState;
+  /**
+   * The answer state the server trusts. `teacher_confirmed` here always has a
+   * `confirmation` record behind it; a claimed confirmation the server could not
+   * verify stays `unknown` here and lives on in `sourceProvenance`.
+   */
   provenance: CmqProvenanceState;
+  /** The authenticated teacher action that confirmed the answer, or null. */
+  confirmation: CmqConfirmation | null;
   /** Extraction confidence, or null when the source stated none. */
   confidence: CmqConfidence | null;
   /** Server clock at the moment the question was written. */
@@ -88,6 +122,12 @@ export interface CmqStampOptions {
    * answer state to `teacher_confirmed`.
    */
   answerChanged?: boolean;
+  /**
+   * The authenticated user performing that review, taken from the session and
+   * never from the request body. Without it the answer is not confirmed: the
+   * server can not name who reviewed it.
+   */
+  confirmedBy?: string | null;
 }
 
 const LIMITS = {
@@ -98,6 +138,7 @@ const LIMITS = {
   questionId: 80,
   originalType: 40,
   extraction: 80,
+  actor: 64,
   page: 100000
 };
 
@@ -167,9 +208,29 @@ function normalizeState(raw: unknown): CmqProvenanceState {
 }
 
 /**
+ * A stored confirmation record, or null when any part of it is missing.
+ * `by` and `at` are both required: a record that does not say who reviewed the
+ * answer and when proves nothing, so it is dropped rather than partly kept.
+ */
+function normalizeConfirmation(raw: unknown): CmqConfirmation | null {
+  if (!isPlainObject(raw)) return null;
+  const by = text(raw.by, LIMITS.actor);
+  const method = typeof raw.method === 'string' && (CMQ_CONFIRMATION_METHODS as readonly string[]).includes(raw.method)
+    ? (raw.method as CmqConfirmationMethod)
+    : null;
+  const at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : null;
+  if (!by || !method || !at) return null;
+  return { by, at, method };
+}
+
+/**
  * Turns whatever arrived into the bounded record the server is willing to store.
  * Returns null when there is nothing meaningful to keep, so a legacy package or
  * a manual question simply carries no provenance block at all.
+ *
+ * A source that claims `teacher_confirmed` keeps that claim in
+ * `sourceProvenance`, but the trusted `provenance` starts at `unknown`: only an
+ * authenticated teacher review (see `mergeCmqProvenance`) can confirm it.
  */
 export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {}): CmqProvenance | null {
   if (!isPlainObject(raw)) return null;
@@ -190,12 +251,27 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
   const originalType = text(raw.originalType, LIMITS.originalType);
   const page = normalizePage(raw.page);
   const extraction = normalizeExtraction(raw.extraction);
-  const provenance = normalizeState(raw.provenance);
+  // The claim is what the source said, kept whether or not the server trusts it.
+  // A stored block already carries the claim in `sourceProvenance`; a package
+  // only ever sends `provenance`.
+  const sourceProvenance = normalizeState(raw.sourceProvenance ?? raw.provenance);
+  // A confirmation record is read back from storage only. A package, a create
+  // body or an edit body can not hand the server one, so neither the teacher nor
+  // the moment can be forged.
+  const confirmation = options.preserveTimestamps ? normalizeConfirmation(raw.confirmation) : null;
+  // A confirmation record is the only thing that makes the trusted state
+  // `teacher_confirmed`. A claim without one is not a confirmation: the trusted
+  // state stays unknown while the claim survives in `sourceProvenance`.
+  const provenance: CmqProvenanceState = confirmation
+    ? 'teacher_confirmed'
+    : sourceProvenance === 'teacher_confirmed'
+      ? 'unknown'
+      : sourceProvenance;
   const confidence = normalizeConfidence(raw.confidence);
 
   // Nothing but an "unknown" answer state: not a provenance record.
   const meaningful = !!(packageId || packageHash || sourceFile || questionId || originalType || page || extraction || confidence) ||
-    provenance !== 'unknown';
+    sourceProvenance !== 'unknown';
   if (!meaningful) return null;
 
   const importedAt = options.preserveTimestamps && typeof raw.importedAt === 'string' && !Number.isNaN(Date.parse(raw.importedAt))
@@ -214,7 +290,9 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
     originalType,
     page,
     extraction,
+    sourceProvenance,
     provenance,
+    confirmation,
     confidence,
     importedAt,
     importBatchId
@@ -244,9 +322,11 @@ export function answerChanged(before: unknown, after: unknown): boolean {
  * The source facts are measurements of the original import and stay exactly as
  * they were stored. The one legitimate change during review is the answer's
  * provenance, and the server decides it: `teacher_confirmed` is set only when
- * `options.answerChanged` is true, i.e. when the submitted answer really differs
- * from the stored one. A client that merely sends `provenance: "teacher_confirmed"`
- * changes nothing, so the confirmation can not be forged. A client can not use
+ * `options.answerChanged` is true and `options.confirmedBy` names the
+ * authenticated reviewer, i.e. when the submitted answer really differs from the
+ * stored one and the server knows who submitted it. A client that merely sends
+ * `provenance: "teacher_confirmed"`, or a `confirmation` of its own, changes
+ * nothing, so the confirmation can not be forged. A client can not use
  * an edit to downgrade a confirmed answer or to attach a different package, a
  * different confidence, or a different import moment either.
  */
@@ -256,24 +336,28 @@ export function mergeCmqProvenance(
   options: CmqStampOptions = {}
 ): CmqProvenance | null {
   const stored = sanitizeCmqProvenance(existing, { preserveTimestamps: true });
-  const confirmed = options.answerChanged === true;
+  const actor = text(options.confirmedBy, LIMITS.actor);
+  // A review only counts when the server saw the answer change *and* knows who
+  // made the change. Either half alone proves nothing.
+  const confirmed = options.answerChanged === true && !!actor;
+
+  const stamp = (block: CmqProvenance): CmqProvenance => ({
+    ...block,
+    provenance: 'teacher_confirmed',
+    confirmation: { by: actor as string, at: options.importedAt || new Date().toISOString(), method: 'answer_change' }
+  });
 
   if (!stored) {
     // A question with no import record (written by hand, or imported before the
     // block existed) has nothing the server could have reviewed. Its first
     // block is accepted, but a self-asserted confirmation is not: without a real
-    // answer change that claim degrades to `unknown`.
+    // answer change that claim stays a claim in `sourceProvenance`.
     const adopted = sanitizeCmqProvenance(incoming, options);
     if (!adopted) return null;
-    if (adopted.provenance === 'teacher_confirmed' && !confirmed) {
-      return { ...adopted, provenance: 'unknown' };
-    }
-    return adopted;
+    return confirmed ? stamp(adopted) : adopted;
   }
 
-  if (confirmed && stored.provenance !== 'teacher_confirmed') {
-    return { ...stored, provenance: 'teacher_confirmed' };
-  }
+  if (confirmed && stored.provenance !== 'teacher_confirmed') return stamp(stored);
   return stored;
 }
 

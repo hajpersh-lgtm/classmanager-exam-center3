@@ -245,6 +245,23 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
     assert.equal(confirmed.body.cmq.questionId, 'q-1');
     assert.equal(confirmed.body.cmq.confidence.answer, 0.9);
+    // The confirmation names the authenticated teacher and the server clock —
+    // the edit body only carried a provenance claim, which was ignored.
+    assert.equal(confirmed.body.cmq.confirmation.by, owner.userId, 'the reviewer is the signed-in teacher');
+    assert.equal(confirmed.body.cmq.confirmation.method, 'answer_change');
+    assert.ok(
+      Math.abs(Date.parse(confirmed.body.cmq.confirmation.at) - Date.now()) < 5 * 60 * 1000,
+      'the confirmation moment is the server clock'
+    );
+    assert.equal(confirmed.body.cmq.sourceProvenance, 'explicit', 'the package claim is still readable');
+
+    const auditRows = await ctx.dataSource.query(
+      `SELECT action, actor_user_id FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+      [importedId]
+    );
+    assert.equal(auditRows.length, 1, 'the confirmation is audited');
+    assert.equal(auditRows[0].actor_user_id, owner.userId);
+    const confirmedAt = confirmed.body.cmq.confirmation.at;
 
     const downgrade = await helpers.api(
       ctx,
@@ -255,6 +272,12 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     );
     assert.equal(downgrade.status, 200, JSON.stringify(downgrade.body));
     assert.equal(downgrade.body.cmq.provenance, 'teacher_confirmed', 'a confirmed answer can not be walked back');
+    assert.equal(downgrade.body.cmq.confirmation.at, confirmedAt, 'the original confirmation record is kept');
+    const laterAudit = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE entity_id = $1 AND action = 'question.answer_confirmed'`,
+      [importedId]
+    );
+    assert.equal(laterAudit[0].count, 1, 'an edit that changes nothing about the answer records no new confirmation');
 
     importedCmq = downgrade.body.cmq;
     const payload = await storedPayload(importedId);
@@ -326,13 +349,25 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
             correct: 0,
             points: 1,
             cmq: { questionId: 'q-claim', workspaceId: other.workspaceId, importedBy: other.userId, createdBy: other.userId }
+          },
+          {
+            type: 'mcq',
+            text: 'فراداده با ادعای تأیید و رکورد جعلی',
+            options: ['الف', 'ب'],
+            correct: 0,
+            points: 1,
+            cmq: {
+              questionId: 'q-confirm-claim',
+              provenance: 'teacher_confirmed',
+              confirmation: { by: { nested: 'not-an-id' }, at: 'not-a-date', method: 'whatever' }
+            }
           }
         ]
       },
       owner.token
     );
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
-    assert.equal(imported.body.created, 3, 'a bad metadata block never fails the whole import');
+    assert.equal(imported.body.created, 4, 'a bad metadata block never fails the whole import');
     assert.equal(imported.body.questions[0].cmq, undefined);
     assert.equal(imported.body.questions[1].cmq, undefined, 'an oversized block is refused rather than truncated');
 
@@ -343,6 +378,100 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(claimed.cmq.createdBy, undefined);
     const payload = await storedPayload(claimed.id);
     assert.equal(payload.cmq.workspaceId, undefined);
+
+    const confirmClaim = imported.body.questions[3];
+    assert.equal(confirmClaim.cmq.provenance, 'unknown', 'a claim of confirmation is not a confirmation');
+    assert.equal(confirmClaim.cmq.sourceProvenance, 'teacher_confirmed');
+    assert.equal(confirmClaim.cmq.confirmation, null, 'a malformed confirmation record is dropped, not repaired');
+  });
+
+  await t.test('a package that claims a teacher confirmation can not certify it', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      {
+        questions: [
+          cmqQuestion({
+            text: 'سؤالی که بسته ادعا می‌کند معلم تأییدش کرده است',
+            cmq: {
+              ...cmqQuestion().cmq,
+              questionId: 'q-self-certified',
+              provenance: 'teacher_confirmed',
+              confirmation: { by: other.userId, at: '1999-01-01T00:00:00.000Z', method: 'answer_change' }
+            }
+          })
+        ]
+      },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const question = imported.body.questions[0];
+    assert.equal(question.cmq.provenance, 'unknown', 'an import can not confirm itself');
+    assert.equal(question.cmq.sourceProvenance, 'teacher_confirmed', 'the claim is preserved, not destroyed');
+    assert.equal(question.cmq.confirmation, null, 'a package can not name a reviewer');
+
+    const payload = await storedPayload(question.id);
+    assert.equal(payload.cmq.provenance, 'unknown');
+    assert.equal(payload.cmq.sourceProvenance, 'teacher_confirmed');
+    assert.equal(payload.cmq.confirmation, null);
+
+    // A text edit that also sends a confirmation record confirms nothing.
+    const forged = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${question.id}`,
+      {
+        text: 'متن ویرایش‌شده',
+        cmq: {
+          provenance: 'teacher_confirmed',
+          confirmation: { by: other.userId, at: '1999-01-01T00:00:00.000Z', method: 'answer_change' }
+        }
+      },
+      owner.token
+    );
+    assert.equal(forged.status, 200, JSON.stringify(forged.body));
+    assert.equal(forged.body.cmq.provenance, 'unknown', 'a text edit is not a review of the answer');
+    assert.equal(forged.body.cmq.confirmation, null);
+    const forgedStored = await storedPayload(question.id);
+    assert.equal(forgedStored.cmq.confirmation, null, 'the forged record never reached the database');
+
+    // The same claim, plus a real answer change by the signed-in teacher, confirms it.
+    const confirmed = await helpers.api(ctx, 'PATCH', `/questions/${question.id}`, { correct: 2 }, owner.token);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
+    assert.equal(confirmed.body.cmq.confirmation.by, owner.userId);
+    assert.equal(confirmed.body.cmq.confirmation.method, 'answer_change');
+    assert.notEqual(confirmed.body.cmq.confirmation.at, '1999-01-01T00:00:00.000Z', 'the package can not set the moment');
+    assert.equal(confirmed.body.cmq.sourceProvenance, 'teacher_confirmed', 'the original claim survives the confirmation');
+  });
+
+  await t.test('a row stored before confirmations were verified is read back as a claim', async () => {
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      { questions: [cmqQuestion({ text: 'سؤال پیش از قاعده تأیید', cmq: { ...cmqQuestion().cmq, questionId: 'q-legacy-claim' } })] },
+      owner.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const id = imported.body.questions[0].id;
+    // The shape a row written before this rule has: a claim, no record behind it.
+    await ctx.dataSource.query(
+      `UPDATE questions
+          SET payload = payload || '{"cmq":{"version":1,"sourceFile":"old.pdf","questionId":"q-legacy-claim","provenance":"teacher_confirmed","importedAt":"2026-01-01T00:00:00.000Z"}}'::jsonb
+        WHERE id = $1`,
+      [id]
+    );
+
+    const detail = await helpers.api(ctx, 'GET', `/questions/${id}`, undefined, owner.token);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.cmq.provenance, 'unknown', 'an unverified legacy claim is not reported as a confirmation');
+    assert.equal(detail.body.cmq.sourceProvenance, 'teacher_confirmed', 'the claim itself is still readable');
+    assert.equal(detail.body.cmq.confirmation, null);
+
+    const stored = await storedPayload(id);
+    assert.equal(stored.cmq.provenance, 'teacher_confirmed', 'reading a row never rewrites its stored history');
   });
 
   await t.test('another teacher can neither read nor inject this provenance', async () => {
@@ -358,6 +487,25 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
       other.token
     );
     assert.ok([403, 404].includes(foreignEdit.status), JSON.stringify(foreignEdit.body));
+
+    // A changed answer in a foreign workspace is still refused, so nobody can
+    // confirm an answer on someone else's behalf.
+    const foreignConfirm = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${importedId}`,
+      {
+        correct: 1,
+        cmq: {
+          provenance: 'teacher_confirmed',
+          confirmation: { by: other.userId, at: new Date().toISOString(), method: 'answer_change' }
+        }
+      },
+      other.token
+    );
+    assert.ok([403, 404].includes(foreignConfirm.status), JSON.stringify(foreignConfirm.body));
+    const untouched = await storedPayload(importedId);
+    assert.equal(untouched.cmq.confirmation.by, owner.userId, 'the owner’s confirmation is untouched');
 
     const foreignImport = await helpers.api(
       ctx,
@@ -523,11 +671,18 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(serialized.includes(PACKAGE_HASH), false);
     assert.equal(serialized.includes('physics-final.pdf'), false);
     assert.equal(serialized.includes('confidence'), false);
+    assert.equal(serialized.includes('sourceProvenance'), false);
+    assert.equal(serialized.includes('confirmation'), false);
     // The frozen historical snapshot is untouched by any later bank edit.
     const attemptRows = await ctx.dataSource.query('SELECT snapshot FROM exam_attempts WHERE id = $1', [
       start.body.attempt.id
     ]);
     assert.equal(attemptRows[0].snapshot.questions[0].cmq.questionId, 'q-1', 'the attempt keeps its own frozen provenance');
+    assert.equal(
+      attemptRows[0].snapshot.questions[0].cmq.confirmation.by,
+      owner.userId,
+      'the frozen snapshot keeps who confirmed the answer'
+    );
   });
 
   await t.test('a received shared exam keeps the provenance of its questions', async () => {
@@ -657,6 +812,93 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
     const tamperedPayload = await storedPayload(tamperedId);
     assert.equal('cmq' in tamperedPayload, false, 'an oversized provenance block in a backup is not stored');
+  });
+
+  await t.test('a backup restores the source claim and the confirmation separately', async () => {
+    const exporter = await teacher('Provenance Backup Confirmed');
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${exporter.workspaceId}/questions/import`,
+      {
+        questions: [
+          cmqQuestion({
+            text: 'سؤال پشتیبان تأییدشده',
+            cmq: { ...cmqQuestion().cmq, questionId: 'q-backup-confirmed', provenance: 'teacher_confirmed' }
+          })
+        ]
+      },
+      exporter.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const source = imported.body.questions[0];
+    assert.equal(source.cmq.provenance, 'unknown', 'the claim arrives unverified');
+    assert.equal(source.cmq.sourceProvenance, 'teacher_confirmed');
+
+    const confirmed = await helpers.api(ctx, 'PATCH', `/questions/${source.id}`, { correct: 2 }, exporter.token);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    assert.equal(confirmed.body.cmq.provenance, 'teacher_confirmed');
+    assert.equal(confirmed.body.cmq.confirmation.by, exporter.userId);
+    const confirmedAt = confirmed.body.cmq.confirmation.at;
+
+    const exported = await helpers.api(ctx, 'GET', `/workspaces/${exporter.workspaceId}/export`, undefined, exporter.token);
+    assert.equal(exported.status, 200, JSON.stringify(exported.body));
+    const backup = exported.body;
+    const row = backup.questions.find((item: any) => item.id === source.id);
+    assert.ok(row, 'the confirmed question is in the backup');
+    assert.equal(row.payload.cmq.confirmation.by, exporter.userId, 'the backup carries who confirmed it');
+    assert.equal(row.payload.cmq.sourceProvenance, 'teacher_confirmed', 'and the claim it arrived with');
+
+    await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [source.id]);
+    const receiver = await teacher('Provenance Backup Receiver');
+    const restored = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/import`,
+      { confirm: true, backup },
+      receiver.token
+    );
+    assert.equal(restored.status, 201, JSON.stringify(restored.body));
+    const detail = await helpers.api(ctx, 'GET', `/questions/${source.id}`, undefined, receiver.token);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.cmq.provenance, 'teacher_confirmed', 'a restore keeps a verified confirmation');
+    assert.equal(detail.body.cmq.confirmation.by, exporter.userId);
+    assert.equal(detail.body.cmq.confirmation.at, confirmedAt);
+    assert.equal(detail.body.cmq.sourceProvenance, 'teacher_confirmed');
+
+    // A tampered backup can not turn a claim into a confirmation: the malformed
+    // record is dropped and the claim stays a claim.
+    const tampered = JSON.parse(JSON.stringify(backup));
+    const tamperedId = randomUUID();
+    tampered.questions = [
+      {
+        ...row,
+        id: tamperedId,
+        payload: {
+          ...row.payload,
+          cmq: { ...row.payload.cmq, confirmation: { by: 42, at: 'not-a-date', method: 'whatever' } }
+        }
+      }
+    ];
+    tampered.exams = [];
+    tampered.assignments = [];
+    tampered.attempts = [];
+    tampered.answers = [];
+    tampered.grading = [];
+    tampered.results = [];
+    const third = await teacher('Provenance Backup Forged');
+    const tamperedImport = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${third.workspaceId}/import`,
+      { confirm: true, backup: tampered },
+      third.token
+    );
+    assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
+    const tamperedPayload = await storedPayload(tamperedId);
+    assert.equal(tamperedPayload.cmq.provenance, 'unknown', 'a fabricated confirmation is not trusted');
+    assert.equal(tamperedPayload.cmq.sourceProvenance, 'teacher_confirmed');
+    assert.equal(tamperedPayload.cmq.confirmation, null);
   });
 
   await t.test('the admin projection carries the provenance an administrator needs', async () => {

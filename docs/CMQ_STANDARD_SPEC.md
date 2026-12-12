@@ -163,6 +163,12 @@ The format separates what the document says from what the model guessed:
 | `teacher_confirmed` | a human set or corrected the answer (set by Exam Center after an edit) |
 | `unknown` | no answer available in the source; `value` must be `null` |
 
+Inside a package, `teacher_confirmed` is only a **claim**: the package can be written or edited
+outside Xdars, so a field in it cannot prove that a teacher reviewed the answer. The server
+keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the trusted
+`provenance` field only after an authenticated teacher actually reviews the answer in server
+mode (see §10).
+
 An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state, and an
 answer is never invented to fill a gap. Approval is always a separate, explicit teacher
 action.
@@ -250,7 +256,9 @@ publishing and backup/restore instead of living only in the review screen.
   "originalType": "single_choice",   // the CMQ type as the source stated it
   "page": 4,
   "extraction": { "provider": "…", "model": "…", "promptVersion": "…" },
-  "provenance": "explicit",
+  "sourceProvenance": "explicit",    // what the package claimed, kept verbatim
+  "provenance": "explicit",          // what the server trusts (see the rules below)
+  "confirmation": null,              // written only by an authenticated teacher review
   "confidence": { "overall": 0.91, "text": 0.94, "options": 0.9, "answer": 0.88, "score": 0.92, "image": 0.7 },
   "importedAt": "2026-01-02T03:04:05.000Z",
   "importBatchId": "server-side uuid of the import request"
@@ -271,9 +279,20 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   missing/unknown answer stores `provenance: "unknown"`. Nothing is defaulted to a high value.
   A package with no provenance at all stores no `cmq` key — the payload of a legacy package or a
   hand-written question is byte-for-byte what it always was.
+- **A claim is not a confirmation.** A package's `teacher_confirmed` is kept in
+  `sourceProvenance` and the trusted `provenance` starts at `unknown`. No package, create body or
+  edit body can supply a `confirmation`, so neither the reviewing teacher nor the moment can be
+  forged. A stored block that claims a confirmation without a record is read back the same way,
+  so rows written before this rule are never silently trusted.
+- **Only a real review confirms.** When an authenticated teacher with edit rights actually changes
+  the answer, the server stores `provenance: "teacher_confirmed"` with
+  `confirmation: { by, at, method: "answer_change" }` — the teacher id from the session, the server
+  clock, and a `question.answer_confirmed` audit event. Text, points, taxonomy and metadata edits
+  never confirm, a confirmed answer keeps its original confirmation record, and it can never be
+  downgraded.
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
-  carries the block over untouched. The one permitted change is promoting `provenance` to
-  `teacher_confirmed` when the answer is edited; a confirmed answer can never be downgraded.
+  carries the block over untouched; the original measurement, the package identity and the import
+  moment are never rewritten.
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
