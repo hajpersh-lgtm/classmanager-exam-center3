@@ -17,6 +17,7 @@ import { DataModule } from './modules/data/data.module';
 import { AiModule } from './modules/ai/ai.module';
 import { DedupModule } from './modules/dedup/dedup.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { PerformanceModule } from './modules/performance/performance.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { FeaturesModule } from './modules/features/features.module';
 import { SettingsModule } from './modules/settings/settings.module';
@@ -58,6 +59,8 @@ import { BackupModule } from './modules/backup/backup.module';
     AttemptsModule,
     // The student's own participation counter and title.
     ParticipationTitlesModule,
+    // The student's own performance overview («عملکرد من»).
+    PerformanceModule,
     AnalyticsModule,
     DataModule,
     DedupModule,
