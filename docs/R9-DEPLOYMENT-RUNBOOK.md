@@ -201,6 +201,13 @@ curl -sI https://<staging-host>/api/v1/health | grep -i cache-control   # no-sto
 | داده | کاملاً ساختگی و قابل پاک‌سازی | داده‌ی واقعی معلمان |
 | AI | خاموش | خاموش |
 | انتشار | دستی/آزمایشی | فقط از مسیر تأییدشده‌ی انتشار |
+| agent انتشار | همان ابزار، با `CMEC_HEALTH_BASE_URL=<staging>/api/v1` | پیش‌فرض ابزار `https://exam.xdars.ir/api/v1` |
+
+> **هشدار تفکیک:** `deploy/cpanel/agent/apply-release.mjs` وقتی `CMEC_HEALTH_BASE_URL` ست
+> نباشد، سلامت انتشار را از **Production** می‌پرسد (`probeHealth` با شرط تطابق commit). روی
+> Staging این متغیر باید صریحاً به دامنه‌ی Staging اشاره کند، وگرنه نتیجه‌ی سلامت از محیط
+> اشتباه خوانده می‌شود. این متغیر را با `CMEC_APP_ROOT`/`CMEC_STAGING_ROOT`/`CMEC_AGENT_ROOT`
+> همان محیط هم‌راستا کنید.
 
 ## ۱۲. آنچه در این مرحله انجام نشده است
 

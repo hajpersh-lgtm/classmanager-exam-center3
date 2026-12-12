@@ -126,6 +126,7 @@
 - [ ] حساب ادمین Staging مستقل از Production است (ایمیل و گذرواژه‌ی متفاوت؛ bootstrap فقط روی Staging اجرا می‌شود).
 - [ ] هیچ پوشه‌ی پشتیبان، مسیر فایل یا برنامه‌ی cPanel بین دو محیط مشترک نیست.
 - [ ] در env هر محیط هیچ میزبان، DSN یا دامنه‌ای از محیط دیگر تکرار نشده است.
+- [ ] اگر agent انتشار (`deploy/cpanel/agent/apply-release.mjs`) روی Staging استفاده می‌شود، `CMEC_HEALTH_BASE_URL` صریحاً به API همان Staging ست شده است — پیش‌فرض ابزار `https://exam.xdars.ir/api/v1` (Production) است.
 - [ ] هیچ مقدار واقعی در Git نیست؛ همه از secret manager هاست می‌آیند.
 
 ## ۱۲. آنچه هنوز از مالک لازم است
