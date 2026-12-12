@@ -184,7 +184,8 @@ export class SharedExamAdminService {
               type: question.type,
               text: question.text,
               points: Number(question.points) || 0,
-              optionCount: Array.isArray(question.options) ? question.options.length : 0
+              optionCount: Array.isArray(question.options) ? question.options.length : 0,
+              formulas: Array.isArray(question.formulas) ? question.formulas : []
             }))
           : []
       }

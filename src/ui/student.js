@@ -496,6 +496,7 @@
       const text = h('div', { class: 'runner-question', style: { whiteSpace: 'pre-wrap' }, text: q.text });
       questionHost.appendChild(head);
       questionHost.appendChild(text);
+      questionHost.appendChild(D.formulas(q));
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 

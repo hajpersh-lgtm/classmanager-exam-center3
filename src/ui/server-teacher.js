@@ -1641,6 +1641,14 @@
     }
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // Formula sources (LaTeX), one per line. They are preserved on every save
+    // and typeset by the bundled offline renderer.
+    const formulas = D.textarea({
+      rows: 2,
+      value: Array.isArray(data.formulas) ? data.formulas.join('\n') : '',
+      placeholder: 'هر فرمول LaTeX در یک خط (اختیاری)'
+    });
+    formulas.setAttribute('dir', 'ltr');
     // A new question starts on the teacher's profile grade and last subject;
     // editing keeps the question's own classification.
     const seeds = question
@@ -1754,7 +1762,8 @@
         chapter: taxonomyValues.chapter,
         topic: taxonomyValues.topic,
         difficulty: difficulty.value,
-        explanation: explanation.value.trim()
+        explanation: explanation.value.trim(),
+        formulas: splitLines(formulas.value)
       };
       if (type === 'mcq' || type === 'multi') {
         payload.options = splitLines(controls.options.value);
@@ -1831,6 +1840,7 @@
     D.append(m.body, [
       D.field('نوع سؤال', typeSelect),
       D.field('متن سؤال *', text, 'متن آزاد است؛ فرمول را با نمادهای استاندارد یا LaTeX بنویسید.'),
+      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       taxonomy.el,
       D.field('سطح', difficulty),
       dynamic,
@@ -1957,6 +1967,9 @@
       tolerance: draft.tolerance || 0,
       caseSensitive: draft.caseSensitive === true,
       acceptedAnswers: draft.acceptedAnswers || [],
+      // Formula sources travel with the question in server mode too, so a
+      // reload shows the same typeset content the package carried.
+      formulas: draft.formulas || [],
       tags: ['CMQ'],
       assets: (draft.assets || [])
         .filter((asset) => asset && asset.dataUrl)
@@ -2719,6 +2732,7 @@
               { class: 'grow' },
               h('b', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + typeLabel(question.type) + ' (' + U.faNum(question.points) + ' نمره)' }),
               h('div', { text: question.text }),
+              D.formulas(question),
               media,
               gallery,
               h('small', { class: 'muted', text: 'کلید: ' + answerKeyText(key) + options })
@@ -3120,6 +3134,7 @@
               D.badge(U.faNum(question.points) + ' نمره', 'violet')
             ),
             h('p', { text: question.text }),
+            D.formulas(question),
             h('p', { class: 'muted', text: 'پاسخ دانش‌آموز: ' + (answerText || '—') }),
             h('p', { class: 'muted', text: 'کلید: ' + (question.correctAnswer || '—') }),
             score ? D.field('نمره دستی (۰ تا ' + U.faNum(question.points) + ')', score) : h('p', { text: 'نمره خودکار: ' + U.faNum(question.earned) })

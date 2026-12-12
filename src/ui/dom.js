@@ -536,6 +536,16 @@
     );
   }
 
+  /**
+   * Typeset formula block for a question, or null when it has none — so a
+   * question written before formulas existed renders exactly as it did.
+   */
+  function formulas(question) {
+    if (!CM.math || typeof CM.math.appendFormulas !== 'function') return null;
+    const host = h('div');
+    return CM.math.appendFormulas(host, question && question.formulas) ? host : null;
+  }
+
   CM.dom = {
     h: h,
     append: append,
@@ -566,6 +576,7 @@
     assetGallery: assetGallery,
     logo: logo,
     mark: mark,
-    notice: notice
+    notice: notice,
+    formulas: formulas
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -535,6 +535,7 @@
     });
     D.append(m.body, [
       h('p', { class: 'question-text', text: row.text }),
+      D.formulas(row),
       metaChips(row),
       optionsView(row),
       h('div', { class: 'notice notice-info bank-answer' }, h('span', { text: 'کلید پاسخ: ' + answerKeyText(row) })),

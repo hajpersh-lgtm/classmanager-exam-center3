@@ -928,6 +928,13 @@ input.runner-answer { min-height: 48px; }
 .cmq-source-block b { display: block; font-size: 11.5px; margin-bottom: 4px; }
 .cmq-source .cmq-issue-list { font-size: 11px; }
 .cmq-formula { display: block; direction: ltr; text-align: left; background: #f5f2fb; border-radius: 8px; padding: 6px 8px; margin-bottom: 5px; font-size: 11.5px; overflow-x: auto; }
+/* Typeset formula blocks (bundled KaTeX). The block is LTR while the question
+   around it stays RTL; a long formula scrolls instead of overflowing. */
+.math-formulas { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 10px; }
+.math-formula { direction: ltr; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
+.math-formula .katex-display { margin: 0; }
+.math-formula .katex { font-size: 1.15em; }
+.math-fallback { display: block; margin: 0; background: transparent; padding: 0; }
 .cmq-confidence { margin: 8px 0 4px; }
 .cmq-confidence-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; margin-bottom: 6px; }
 .cmq-confidence-rows { display: grid; gap: 5px; }
