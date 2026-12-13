@@ -20,6 +20,8 @@ export interface SnapshotQuestion {
   caseSensitive?: boolean;
   shuffleRight?: boolean;
   mediaUrl?: string;
+  /** LaTeX sources typeset by the bundled offline renderer. */
+  formulas?: string[];
   assets?: Array<{ path: string; mime: string; size?: number; dataUrl: string }>;
   subject?: string;
   difficulty?: string;
@@ -112,6 +114,9 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
         out.shuffleRight = q.shuffleRight === true;
       }
       if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
+      // Formulas are part of what the student must read, so they travel in the
+      // student projection exactly as the snapshot froze them.
+      if (Array.isArray(q.formulas) && q.formulas.length) out.formulas = q.formulas.slice();
       if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
       return out;
     })

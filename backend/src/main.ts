@@ -62,7 +62,7 @@ async function bootstrap() {
   app.enableCors(corsOptions());
   // In production a browser write must come from the application origin. The
   // local preview and tooling stay free to call the API from other ports.
-  if (config.isProd) app.use(originGuard());
+  if (config.secureDeployment) app.use(originGuard());
 
   const server = app.getHttpAdapter().getInstance();
   server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));

@@ -26,6 +26,7 @@
     busy: false,
     attempt: null,
     studentTab: 'exams',
+    studentSeq: 0,
     studentWorkspaceId: '',
     timer: null,
     onDemo: null
@@ -33,6 +34,33 @@
 
   function app() {
     return root.document.getElementById('app');
+  }
+
+  /**
+   * Right-column order for a matching question on the student sheet.
+   *
+   * The frozen exam snapshot always ships the right column sorted by pair id,
+   * so a question that asked for a shuffled right column is shuffled here, at
+   * render time — the snapshot itself is never rewritten. The shuffle is
+   * seeded from the attempt and question ids, so every re-render of the same
+   * view (and a resumed attempt) shows exactly the same order; the answer map
+   * is keyed by pair id, never by position, so a stable order is all the
+   * selection state needs.
+   */
+  function matchingRightOptions(attemptId, question) {
+    const list = (question && question.rightOptions ? question.rightOptions : []).slice();
+    if (!question || question.shuffleRight !== true || list.length < 2) return list;
+    let seed = 0;
+    const key = String(attemptId || '') + '|' + String(question.id || '');
+    for (let i = 0; i < key.length; i += 1) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const swap = seed % (i + 1);
+      const tmp = list[i];
+      list[i] = list[swap];
+      list[swap] = tmp;
+    }
+    return list;
   }
 
   function setView(host, children) {
@@ -86,7 +114,8 @@
     renderAuth(wasStudent ? 'student-login' : 'teacher-login');
   }
 
-  function shellHeader(title, subtitle) {
+  function shellHeader(title, subtitle, options) {
+    const opts = options || {};
     return h(
       'header',
       { class: 'topbar' },
@@ -94,13 +123,15 @@
         'div',
         { class: 'brand' },
         D.logo('brand-logo', 32),
-        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small', text: subtitle }) : null)
+        h('div', null, h('strong', { text: title }), subtitle ? h('div', { class: 'muted small' }, subtitle) : null)
       ),
       h(
         'div',
         { class: 'inline' },
         h('span', { class: 'badge badge-green', text: 'متصل به سرور' }),
-        CM.notificationCenter
+        // The student shell has no inbox: /notifications refuses student
+        // accounts, so a bell there would only ever show an error.
+        opts.bell !== false && CM.notificationCenter
           ? CM.notificationCenter.bell({
               scope: 'admin',
               onOpen: (item) => {
@@ -502,6 +533,27 @@
   }
 
   /**
+   * The student's participation title and delivered-exam count. Both are
+   * computed by the server for the signed-in account and are read-only; this
+   * client never counts an exam or sends a count of its own.
+   */
+  async function loadParticipationTitle() {
+    try {
+      return await state.client.get('/student/titles');
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** The student's name with their current title right beside it. */
+  function studentIdentity(me, titles) {
+    return h('span', { class: 'student-identity' },
+      h('span', { text: 'دانش‌آموز: ' + me.student.fullName }),
+      CM.studentTitle ? CM.studentTitle.badge(titles) : null
+    );
+  }
+
+  /**
    * The workspaces this student may act in. One global account can belong to
    * several teachers; choosing a workspace narrows the two student tabs to it
    * without creating a second account or a third tab.
@@ -613,12 +665,21 @@
     const me = state.session;
     state.studentTab = tab || state.studentTab || 'exams';
     const host = app();
+    // A fast tab switch must not let a slower earlier render paint over the
+    // tab the student is looking at now.
+    const seq = ++state.studentSeq;
+    // The title and its counter are the server's own numbers, read for the
+    // signed-in account; a failed read leaves the title out rather than guess.
+    const titles = await loadParticipationTitle();
+    if (seq !== state.studentSeq) return;
     setView(host, [
-      shellHeader('ایکس درس', 'دانش‌آموز: ' + me.student.fullName),
+      shellHeader('ایکس درس', studentIdentity(me, titles), { bell: false }),
       h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری…' }))
     ]);
     const body = host.querySelector('.page');
     body.textContent = '';
+    const titleCard = CM.studentTitle ? CM.studentTitle.card(titles) : null;
+    if (titleCard) body.appendChild(titleCard);
     const tabs = h('div', { class: 'tabs student-tabs', role: 'tablist' },
       h('button', {
         type: 'button',
@@ -627,6 +688,13 @@
         'aria-selected': state.studentTab === 'exams' ? 'true' : 'false',
         onclick: () => renderStudent('exams')
       }, h('span', { text: 'آزمون‌های من' })),
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state.studentTab === 'performance' ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state.studentTab === 'performance' ? 'true' : 'false',
+        onclick: () => renderStudent('performance')
+      }, h('span', { text: 'عملکرد من' })),
       h('button', {
         type: 'button',
         class: 'tab' + (state.studentTab === 'games' ? ' active' : ''),
@@ -653,6 +721,17 @@
         .catch((error) => setView(pane, errorBox((error && error.message) || 'دریافت تاریخچهٔ امنیتی ممکن نشد.')));
       return;
     }
+    if (state.studentTab === 'performance') {
+      // Every figure comes from the server's own released results; the module
+      // only draws them and opens the existing result sheet.
+      CM.studentPerformance.render({
+        host: pane,
+        client: state.client,
+        workspaceId: state.studentWorkspaceId,
+        onOpenResult: showResult
+      });
+      return;
+    }
     if (state.studentTab === 'games') {
       CM.gamePlayer.renderStudentGames({
         host: pane,
@@ -665,6 +744,7 @@
     }
     try {
       const all = await state.client.get('/student/assignments');
+      if (seq !== state.studentSeq) return;
       const assignments = all.filter((row) => !state.studentWorkspaceId || row.workspaceId === state.studentWorkspaceId);
       setView(pane, [
         pageHead('آزمون‌های من', 'آزمون‌های تخصیص‌یافته به کلاس شما'),
@@ -672,7 +752,7 @@
           h('div', { class: 'card-head' },
             h('h3', { text: row.examTitle }),
             h('div', { class: 'inline' },
-              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus ? 'orange' : 'violet'),
+              D.badge(row.attemptStatus === 'in_progress' ? 'در حال اجرا' : row.attemptStatus === 'graded' ? 'تصحیح‌شده' : row.attemptStatus === 'submitted' ? 'ارسال‌شده' : row.attemptStatus === 'expired' ? 'منقضی' : row.closed ? 'پایان مهلت' : 'آماده', row.attemptStatus === 'graded' ? 'green' : row.attemptStatus || row.closed ? 'orange' : 'violet'),
               row.released ? D.badge('نتیجه منتشرشده', 'green') : null
             )
           ),
@@ -719,7 +799,13 @@
   }
 
   async function showResult(attemptId) {
-    const result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    let result;
+    try {
+      result = await state.client.get('/student/attempts/' + attemptId + '/result');
+    } catch (error) {
+      D.toast((error && error.message) || 'دریافت نتیجه ممکن نشد.', 'error');
+      return;
+    }
     const modal = D.modal({ title: 'نتیجه آزمون', size: 'lg' });
     if (!result.released) {
       modal.body.appendChild(infoBox(result.message || 'نتیجه هنوز منتشر نشده است.'));
@@ -730,7 +816,7 @@
       D.statCard('نمره', U.faNum(result.result.score) + ' از ' + U.faNum(result.result.total)),
       D.statCard('درصد', U.faNum(result.result.percentage) + '٪')
     ));
-    result.result.answers.forEach((answer, index) => {
+    (result.result.answers || []).forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
@@ -779,13 +865,18 @@
     const flags = new Set(attempt.flags || []);
     let active = 0;
     let remaining = attempt.remainingSeconds;
+    // Countdown anchored to the server's own clock: a wrong device clock or a
+    // throttled background tab cannot stretch the exam past its expiry.
+    const serverOffset = attempt.serverNow ? Date.parse(attempt.serverNow) - Date.now() : 0;
+    const deadline = attempt.expiresAt ? Date.parse(attempt.expiresAt) : null;
 
     function tick() {
-      if (remaining == null) {
+      if (remaining == null || !deadline) {
         timerLabel.textContent = 'بدون محدودیت زمانی';
         return;
       }
-      const safe = Math.max(0, remaining);
+      remaining = Math.max(0, Math.round((deadline - (Date.now() + serverOffset)) / 1000));
+      const safe = remaining;
       const minutes = Math.floor(safe / 60);
       const seconds = safe % 60;
       timerLabel.textContent = 'زمان باقی‌مانده: ' + U.faNum(minutes) + ':' + U.faNum(String(seconds).padStart(2, '0'));
@@ -794,7 +885,6 @@
         timerLabel.textContent = 'زمان به پایان رسید — در حال ارسال خودکار';
         submit(true);
       }
-      remaining -= 1;
     }
 
     const navHost = h('div', { class: 'chip-row' });
@@ -810,21 +900,33 @@
       });
     }
 
+    // Saves still in flight. Submitting waits for them, so the last typed
+    // answer cannot be graded as blank.
+    const inflight = new Set();
     async function save(questionId, value) {
       // The local answer is updated first: a second gesture (the next checkbox
       // or the next matching row) must build on what the student just chose,
       // not on the state captured when the question was rendered.
       answers[questionId] = value;
       renderNav();
-      try {
-        await state.client.put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value });
-      } catch (error) {
-        D.toast(error.message, 'error');
-      }
+      const request = state.client
+        .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
+        .catch((error) => {
+          D.toast(error.message, 'error');
+        })
+        .finally(() => inflight.delete(request));
+      inflight.add(request);
+      return request;
     }
 
     function renderQuestion() {
       const question = attempt.exam.questions[active];
+      // An exam published without questions must not crash the sheet; the
+      // student can still deliver it (the server grades it as it is).
+      if (!question) {
+        setView(questionHost, h('div', { class: 'card' }, D.emptyState('این آزمون سؤالی ندارد؛ می‌توانید پاسخ‌ها را ارسال کنید.')));
+        return;
+      }
       const current = answers[question.id];
       const body = h('div', { class: 'card' });
       body.appendChild(h('div', { class: 'card-head' },
@@ -843,6 +945,9 @@
           }))
       ));
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
+      // `formulas()` answers null when the question has none, so append through
+      // the null-safe helper: a plain appendChild(null) failed the whole sheet.
+      D.append(body, D.formulas(question));
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
@@ -876,10 +981,12 @@
           );
         });
       } else if (question.type === 'matching') {
+        // q.shuffleRight is honoured at render time; the snapshot stays frozen.
+        const rightOptions = matchingRightOptions(attempt.id, question);
         (question.pairs || []).forEach((pair) => {
           const selected = answers[question.id] && typeof answers[question.id] === 'object' ? answers[question.id][pair.id] || '' : '';
           const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
-            (question.rightOptions || []).map((option) => ({ value: option.id, label: option.text }))
+            rightOptions.map((option) => ({ value: option.id, label: option.text }))
           );
           // D.select takes the selected value as its second argument; the
           // saved answer must stay selected after the question re-renders.
@@ -911,14 +1018,23 @@
       questionHost.appendChild(footer);
     }
 
+    let submitting = false;
     async function submit(auto) {
+      // One submission per sheet: a double click or the timer firing during a
+      // manual submit must not send the sheet twice.
+      if (submitting) return;
       if (!auto && !root.confirm('پاسخ‌های خود را نهایی می‌کنید؟ پس از ارسال امکان ویرایش نیست.')) return;
+      submitting = true;
       try {
+        // Pressing the button blurs the last field, which starts its save.
+        // Wait for every pending save before finalizing the sheet.
+        await Promise.all(Array.from(inflight));
         const result = await state.client.post('/student/attempts/' + attempt.id + '/submit');
         if (state.timer) clearInterval(state.timer);
         D.toast(result.expired ? 'زمان آزمون پایان یافت و پاسخ‌ها ارسال شد.' : 'پاسخ‌های شما ثبت شد.', 'success');
         renderStudent();
       } catch (error) {
+        submitting = false;
         D.toast(error.message, 'error');
       }
     }
@@ -951,7 +1067,8 @@
     pageHead: pageHead,
     logout: logout,
     renderTeacher: renderTeacher,
-    enterSession: enterSession
+    enterSession: enterSession,
+    renderAuth: renderAuth
   };
-  CM.server = { start: start, state: state };
+  CM.server = { start: start, state: state, matchingRightOptions: matchingRightOptions };
 })(typeof window !== 'undefined' ? window : globalThis);

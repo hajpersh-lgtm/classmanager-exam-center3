@@ -1,0 +1,183 @@
+/*
+ * Server-mode CMQ review session — the reviewable state behind the teacher's
+ * per-question review screen.
+ *
+ * The rules that matter live here, not in the DOM, so they are pinned by tests:
+ *
+ *  - a draft starts unapproved; validation success never approves anything,
+ *  - an edit always withdraws the approval, because the approval was given for
+ *    the previous content (the server enforces the same rule by hash),
+ *  - an invalid draft can not be approved at all,
+ *  - excluding a draft withdraws its approval,
+ *  - reordering never changes approval, only the final import order,
+ *  - the importable set is exactly the approved, not-excluded, still-valid
+ *    drafts, in the teacher's current order.
+ *
+ * Nothing here talks to the network; the caller persists approvals and sends
+ * the final import, and the server re-checks all of it independently.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+  const Q = CM.CMQ;
+
+  function find(session, key) {
+    const item = (session.items || []).find((row) => row.key === key);
+    if (!item) throw new Error('سؤال موردنظر در این بازبینی پیدا نشد.');
+    return item;
+  }
+
+  /** Builds a session from a validated package report. Nothing is approved. */
+  function create(report, options) {
+    const opts = options || {};
+    // The manifest's grade is the review's starting value; the teacher may
+    // correct it per question and the corrected value is what gets imported.
+    const manifestGrade = report && report.manifest && report.manifest.source ? report.manifest.source.grade : '';
+    const items = (report && report.questions ? report.questions : []).map((draft, index) => {
+      draft.order = index;
+      if (!draft.grade) draft.grade = manifestGrade || '';
+      draft.status = Q.deriveStatus(draft);
+      return {
+        key: 'q-' + (index + 1),
+        draft: draft,
+        approved: false,
+        approvalHash: null,
+        excluded: false,
+        imported: false
+      };
+    });
+    return {
+      reviewId: opts.reviewId || '',
+      sourceFile: opts.sourceFile || '',
+      report: report || {},
+      items: items
+    };
+  }
+
+  function summarize(session) {
+    const counts = {
+      total: 0,
+      high: 0,
+      review: 0,
+      invalid: 0,
+      approved: 0,
+      excluded: 0,
+      imported: 0,
+      importable: 0
+    };
+    (session.items || []).forEach((item) => {
+      counts.total += 1;
+      const status = item.draft.status;
+      if (counts[status] != null) counts[status] += 1;
+      if (item.approved) counts.approved += 1;
+      if (item.excluded) counts.excluded += 1;
+      if (item.imported) counts.imported += 1;
+      if (isImportable(item)) counts.importable += 1;
+    });
+    return counts;
+  }
+
+  function isImportable(item) {
+    return !!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid');
+  }
+
+  /**
+   * Applies a teacher edit. The draft is patched by the same function the
+   * offline workspace uses, so validation is identical, and the approval is
+   * withdrawn because it was given for the content that no longer exists.
+   */
+  function update(session, key, patch) {
+    const item = find(session, key);
+    item.draft = Q.applyDraftPatch(item.draft, patch || {});
+    item.draft.status = Q.deriveStatus(item.draft);
+    item.approved = false;
+    item.approvalHash = null;
+    return item;
+  }
+
+  /**
+   * Records the teacher's approval. Returns `{ approved, reason }`; an invalid
+   * draft, an excluded draft or an imported one can not be approved.
+   */
+  function approve(session, key, contentHash) {
+    const item = find(session, key);
+    if (item.imported) return { approved: false, reason: 'imported' };
+    if (item.excluded) return { approved: false, reason: 'excluded' };
+    if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
+    item.approved = true;
+    item.approvalHash = contentHash || null;
+    return { approved: true, reason: null };
+  }
+
+  function revoke(session, key) {
+    const item = find(session, key);
+    item.approved = false;
+    item.approvalHash = null;
+    return item;
+  }
+
+  /** Excluding a question also withdraws any approval it had. */
+  function exclude(session, key, excluded) {
+    const item = find(session, key);
+    item.excluded = excluded !== false;
+    if (item.excluded) {
+      item.approved = false;
+      item.approvalHash = null;
+    }
+    return item;
+  }
+
+  /** Moves one draft by `delta` places; approval state is untouched. */
+  function move(session, key, delta) {
+    const index = session.items.findIndex((row) => row.key === key);
+    if (index < 0) return { moved: false };
+    const target = index + (Number(delta) || 0);
+    if (target < 0 || target >= session.items.length) return { moved: false };
+    const moved = session.items.splice(index, 1)[0];
+    session.items.splice(target, 0, moved);
+    session.items.forEach((item, order) => {
+      item.draft.order = order;
+    });
+    return { moved: true, order: target };
+  }
+
+  /** The questions this session may import, in the teacher's current order. */
+  function importable(session) {
+    return (session.items || []).filter(isImportable);
+  }
+
+  /** The exact request body for the import route. */
+  function payloads(session) {
+    return importable(session).map((item) => ({
+      draftKey: item.key,
+      question: Q.toServerPayload(item.draft, session.report)
+    }));
+  }
+
+  /** Marks the drafts a completed (chunked) import actually stored. */
+  function markImported(session, keys) {
+    const set = new Set(keys || []);
+    (session.items || []).forEach((item) => {
+      if (set.has(item.key)) {
+        item.imported = true;
+        item.approved = false;
+        item.approvalHash = null;
+      }
+    });
+    return session;
+  }
+
+  CM.CMQReview = {
+    create: create,
+    summarize: summarize,
+    isImportable: isImportable,
+    update: update,
+    approve: approve,
+    revoke: revoke,
+    exclude: exclude,
+    move: move,
+    importable: importable,
+    payloads: payloads,
+    markImported: markImported
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

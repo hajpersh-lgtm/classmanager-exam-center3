@@ -104,7 +104,7 @@ Endpoints (all under `/api/v1`, guarded by session + database-resolved Super Adm
 | Check | Command (inside the compose services) | Result |
 | --- | --- | --- |
 | Backend build | `api: npm run build` | PASS |
-| Backend tests | `api: DATABASE_URL_TEST=postgres://…/cmec_test STUDENT_LEGACY_LOGIN=1 npm test` | **307/307 PASS** |
+| Backend tests | `api: DATABASE_URL_TEST=postgres://…/cmec_test npm test` | **PASS** |
 | Frontend build | `web: node build.mjs` | PASS — `Built dist/Xdars_v3.0.0.html (1749 KB, 60 modules)` |
 | Frontend tests | `web: node --test tests/*.test.js` | **461 pass / 3 fail / 1 skip** |
 
@@ -187,7 +187,7 @@ never touch real data.
 - `APP_ORIGIN`, `TRUST_PROXY`, `PORT`, `NODE_ENV`
 - Optional: `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`, `COOKIE_SAMESITE`,
   `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_DAYS`, `CMEC_API_ORIGIN`, `CMEC_API_BASE`,
-  `CMEC_REPO_ROOT`, `CMEC_STATIC_ROOT`, `STUDENT_LEGACY_LOGIN`.
+  `CMEC_REPO_ROOT`, `CMEC_STATIC_ROOT`.
 
 Full reference: `docs/ENVIRONMENT-VARIABLES.md`.
 

@@ -23,9 +23,6 @@ import { Client } from 'pg';
  *  - authentication-event visibility after revocation and the existing
  *    retention job leaving audit rows untouched.
  */
-// The fixture student signs in with the transitional username contract; the
-// production default stays national-code-only.
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'security-audit-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'security-audit-national-code-encryption-key-2026';
 const BOOTSTRAP_SECRET = 'security-audit-bootstrap-secret-2026-very-long';
@@ -147,9 +144,9 @@ test('security and audit center — audit explorer, immutability and sessions', 
     workspaceId: '',
     token: ''
   };
-  let student: { id: string; username: string; password: string; token: string } = {
+  let student: { id: string; nationalCode: string; password: string; token: string } = {
     id: '',
-    username: '',
+    nationalCode: '',
     password: 'Student123',
     token: ''
   };
@@ -180,18 +177,18 @@ test('security and audit center — audit explorer, immutability and sessions', 
   async function makeStudent() {
     const cls = await api(ctx, 'POST', `/workspaces/${teacher.workspaceId}/classes`, { name: 'کلاس حسابرسی' }, teacher.token);
     assert.equal(cls.status, 201, JSON.stringify(cls.body));
-    const username = helpers.uniqueUsername('audit-student');
+    const nationalCode = helpers.uniqueNationalCode();
     const created = await api(
       ctx,
       'POST',
       `/workspaces/${teacher.workspaceId}/students`,
-      { fullName: 'دانش‌آموز حسابرسی', classId: cls.body.id, username, password: student.password },
+      { fullName: 'دانش‌آموز حسابرسی', classId: cls.body.id, nationalCode, password: student.password },
       teacher.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
-    const login = await api(ctx, 'POST', '/auth/student/login', { username, password: student.password });
+    const login = await api(ctx, 'POST', '/auth/student/login', { nationalCode, password: student.password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
-    student = { id: created.body.id, username, password: student.password, token: login.body.accessToken };
+    student = { id: created.body.id, nationalCode, password: student.password, token: login.body.accessToken };
   }
 
   await t.test('bootstrap creates the single super admin', async () => {

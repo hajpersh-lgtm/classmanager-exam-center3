@@ -90,6 +90,22 @@ const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });
 fs.cpSync(path.join(root, 'src', 'styles'), path.join(publicSourceDir, 'styles'), { recursive: true });
 fs.cpSync(path.join(root, 'src', 'assets'), path.join(publicSourceDir, 'assets'), { recursive: true });
+// The vendored KaTeX stylesheet stays a stylesheet link (its JavaScript is
+// already in the bundle), so the public tree must carry that CSS and the woff2
+// fonts it points at — otherwise the published page typesets formulas without
+// their fonts and metrics. Same path the page requests.
+const vendorDir = path.join(publicSourceDir, 'vendor', 'katex');
+fs.mkdirSync(vendorDir, { recursive: true });
+fs.copyFileSync(path.join(root, 'src', 'vendor', 'katex', 'katex.min.css'), path.join(vendorDir, 'katex.min.css'));
+fs.cpSync(path.join(root, 'src', 'vendor', 'katex', 'fonts'), path.join(vendorDir, 'fonts'), { recursive: true });
+// A stylesheet the page asks for but the public tree lacks would ship a broken
+// page, so the build refuses instead of publishing it.
+const missingStylesheets = [...publicHtml.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)]
+  .map((match) => match[1])
+  .filter((href) => !fs.existsSync(path.join(outputDir, href)));
+if (missingStylesheets.length) {
+  throw new Error('Stylesheet missing from the public tree: ' + missingStylesheets.join(', '));
+}
 process.stdout.write(
   'Built public frontend: ' + sources.length + ' modules -> public/assets/app.js (' +
   bundle.length + ' -> ' + minified.code.length + ' bytes)\n'

@@ -89,6 +89,7 @@
       { class: 'question-preview' },
       h('h4', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + (CM.schema.QUESTION_TYPES[question.type] ? CM.schema.QUESTION_TYPES[question.type].label : question.type) + ' (' + U.faNum(question.points) + ' نمره)' }),
       h('div', { class: 'preview-text', text: question.text }),
+      D.formulas(question),
       options.length
         ? h(
             'div',

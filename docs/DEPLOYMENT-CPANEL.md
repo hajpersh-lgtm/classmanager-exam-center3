@@ -212,7 +212,6 @@ repository. Set them in cPanel's environment for the application.
 | `GAME_CONTENT_TOKEN_CLEANUP_MINUTES` | no | `15` |
 | `SUPER_ADMIN_BOOTSTRAP_SECRET` | one time | long random value; remove it once the platform admin exists (`docs/SUPER_ADMIN.md`) |
 | `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, `AI_PROVIDER_SETTINGS`, `AI_DAILY_REQUEST_LIMIT` | no | leave **empty/unset**. AI stays disabled, exactly as in the current release |
-| `STUDENT_LEGACY_LOGIN` | no | `0` (national-code sign-in only) |
 
 `APP_ORIGIN` is validated at boot: a missing value, a `*`, a non-https origin or a path
 stops the process with an explanatory message instead of serving with a weakened policy.
@@ -277,9 +276,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO xdars_exam_a
 ALTER DATABASE xdars_exam OWNER TO xdars_exam_app;   -- simplest and sufficient for a dedicated DB
 ```
 
-The application is the only client of this database. Do not point it at the Blitz
-database, and do not run migrations against any database that is not the dedicated
-Exam Center one.
+The application is the only client of this database. Do not run migrations against
+any database that is not the dedicated Exam Center one.
 
 **No superuser step is required for the migrations.** They create no extension the server
 has to provide: `gen_random_uuid()` is core, and `pg_trgm` is optional — installed when the
@@ -314,8 +312,14 @@ postgresql://xdars_exam_app:URL_ENCODED_PASSWORD@/xdars_exam?host=%2Fvar%2Frun%2
 - quote the whole value in the shell, because the URL contains `&`.
 
 `psql "$DATABASE_URL" -c 'select current_user, current_database()'`,
-`deploy/cpanel/migrate.sh --yes` and the API all read the same value: the API only requires
-the string to start with `postgres://` or `postgresql://`, so no code change is involved.
+`deploy/cpanel/migrate.sh --yes` and the API all read the same value: the API requires the
+string to start with `postgres://` or `postgresql://`. The migration gate parses the same
+value and accepts this socket form because the `host` parameter names an **absolute** socket
+directory (`/var/run/postgresql`); the database name is still read from the path, so
+`xdars_exam` needs the same `CMEC_MIGRATE_CONFIRM=yes` decision as any other real database.
+A URL with an empty host and no absolute `host` parameter — or a relative one, which the
+driver would read as a TCP host name — is refused with exit code 2 before any connection is
+opened, exactly like a URL that does not parse (`docs/MIGRATION.md` §1.3.1).
 A socket connection never leaves the host, so no `sslmode` is needed.
 
 ## 8. Migration runbook
@@ -542,8 +546,6 @@ The following were **not** executed in this environment and are not claimed as w
 6. **Node.js 24 on the host.** CI runs `deploy/cpanel/build.sh` itself on Node.js 24 (job
    *cPanel build (Node.js 24)*) and asserts the release tree, but the host's own Node 24
    build is cPanel's, with its nodevenv and its npm.
-7. **`class.xdars.ir` and the Blitz deployment.** Untouched by this change; the Blitz
-   container path (`Dockerfile`, `deploy/start.sh`, `deploy/nginx.conf`) is unchanged.
 
 ## 16. Troubleshooting
 

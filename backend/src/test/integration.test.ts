@@ -13,6 +13,7 @@ import {
   apiChunked,
   uniqueEmail,
   uniqueUsername,
+  uniqueNationalCode,
   activateTeacherFixture,
   resetAuthLimits,
   TestContext
@@ -41,10 +42,6 @@ process.env.NATIONAL_CODE_ENC_KEY = 'integration-national-code-encryption-key-20
 // because NODE_ENV is "test"; no external provider is contacted anywhere.
 const AI_TEST_KEY = 'sk-test-ai-credential-sentinel';
 process.env.NODE_ENV = 'test';
-// The suite covers the controlled migration window: production defaults the
-// legacy username sign-in off, but it must keep working while existing accounts
-// are moved to national codes, so the tests enable it explicitly.
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.AI_PROVIDER = 'mock';
 process.env.AI_MODEL = 'mock-model-1';
 process.env.AI_API_KEY = AI_TEST_KEY;
@@ -192,28 +189,31 @@ test('Xdars API — integration', async (t) => {
     const clsB = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/classes`, { name: 'Class B' }, state.teacher.accessToken);
     state.classB = clsB.body;
 
+    const studentOneCode = uniqueNationalCode();
+    const studentTwoCode = uniqueNationalCode();
+
     const student = await api(
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Student One', classId: cls.body.id, username: uniqueUsername('one'), password: 'Student123' },
+      { fullName: 'Student One', classId: cls.body.id, nationalCode: studentOneCode, username: uniqueUsername('one'), password: 'Student123' },
       state.teacher.accessToken
     );
     assert.equal(student.status, 201);
     assert.ok(student.body.username, 'the teacher-chosen username is stored');
     assert.equal(student.body.password, undefined, 'no password is ever returned');
     assert.equal(student.body.pin, undefined, 'the server no longer mints a PIN');
-    state.student = { ...student.body, password: 'Student123' };
+    state.student = { ...student.body, password: 'Student123', nationalCode: studentOneCode };
 
     const studentB = await api(
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/students`,
-      { fullName: 'Student Two', classId: clsB.body.id, username: uniqueUsername('two'), password: 'Student456' },
+      { fullName: 'Student Two', classId: clsB.body.id, nationalCode: studentTwoCode, username: uniqueUsername('two'), password: 'Student456' },
       state.teacher.accessToken
     );
     assert.equal(studentB.status, 201);
-    state.studentB = { ...studentB.body, password: 'Student456' };
+    state.studentB = { ...studentB.body, password: 'Student456', nationalCode: studentTwoCode };
 
     const dupUsername = await api(
       ctx,
@@ -342,18 +342,26 @@ test('Xdars API — integration', async (t) => {
     assert.equal(classes.body.some((row: any) => row.name === name), false, 'the rejected class was never created');
   });
 
-  await t.test('student login uses the teacher-chosen username and password', async () => {
-    const bad = await api(ctx, 'POST', '/auth/student/login', { username: state.student.username, password: 'wrong-password' });
-    assert.equal(bad.status, 401);
-    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
-    assert.equal(unknown.status, 401);
-    assert.equal(unknown.body.error.message, bad.body.error.message, 'failures never reveal which username exists');
-
-    const ok = await api(ctx, 'POST', '/auth/student/login', {
-      username: state.student.username.toUpperCase(),
+  await t.test('a student signs in only with the national code and password', async () => {
+    // The teacher-chosen username stays on the roster, but it is not a
+    // credential: the retired shape answers exactly like a wrong password and
+    // never issues a session.
+    const byUsername = await api(ctx, 'POST', '/auth/student/login', {
+      username: state.student.username,
       password: state.student.password
     });
-    assert.equal(ok.status, 201);
+    assert.equal(byUsername.status, 401, JSON.stringify(byUsername.body));
+    assert.equal(byUsername.body.accessToken, undefined, 'no session is issued for a username');
+
+    const unknown = await api(ctx, 'POST', '/auth/student/login', { username: 'nobody.here', password: 'whatever' });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.body.error.message, byUsername.body.error.message, 'failures never reveal which username exists');
+
+    const ok = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.student.nationalCode,
+      password: state.student.password
+    });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
     assert.ok(ok.body.student.id);
     assert.equal(ok.body.student.username, state.student.username);
     state.studentToken = ok.body.accessToken;
@@ -733,18 +741,21 @@ test('Xdars API — integration', async (t) => {
     );
   });
 
-  await t.test('legacy code + PIN sign-in still works for pre-existing accounts', async () => {
+  await t.test('the retired workspace + code + PIN sign-in is refused', async () => {
     const legacy = await api(ctx, 'POST', '/auth/student/login', {
       workspace: state.slug,
       code: state.studentB.code,
       pin: state.studentB.password
     });
-    assert.equal(legacy.status, 201);
-    assert.ok(legacy.body.accessToken);
+    assert.equal(legacy.status, 401, JSON.stringify(legacy.body));
+    assert.equal(legacy.body.accessToken, undefined, 'no session is issued for workspace + code + PIN');
   });
 
   await t.test('teacher resets a password and the old session stops working', async () => {
-    const login = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const login = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(login.status, 201);
     const oldToken = login.body.accessToken;
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 200);
@@ -761,9 +772,15 @@ test('Xdars API — integration', async (t) => {
     assert.equal(reset.body.pin, undefined);
 
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, oldToken)).status, 401, 'old sessions are revoked');
-    const oldPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const oldPassword = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(oldPassword.status, 401);
-    const newPassword = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'NewPass456' });
+    const newPassword = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: 'NewPass456'
+    });
     assert.equal(newPassword.status, 201);
     state.studentB.password = 'NewPass456';
     state.studentBToken = newPassword.body.accessToken;
@@ -795,11 +812,17 @@ test('Xdars API — integration', async (t) => {
 
     assert.equal((await api(ctx, 'GET', '/auth/me', undefined, state.studentBToken)).status, 401, 'open session is revoked');
 
-    const blocked = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const blocked = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     assert.equal(blocked.status, 403);
     assert.match(blocked.body.error.message, /غیرفعال/);
 
-    const wrong = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: 'not-the-password' });
+    const wrong = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: 'not-the-password'
+    });
     assert.equal(wrong.status, 401, 'a wrong password never reveals the account state');
 
     const enabled = await api(
@@ -820,7 +843,10 @@ test('Xdars API — integration', async (t) => {
       [state.studentB.id, state.workspaceId]
     );
     assert.equal(reactivatedEnrollment[0].status, 'active', 'reactivation restores the membership');
-    assert.equal((await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password })).status, 201);
+    assert.equal(
+      (await api(ctx, 'POST', '/auth/student/login', { nationalCode: state.studentB.nationalCode, password: state.studentB.password })).status,
+      201
+    );
   });
 
   await t.test('teacher accounts cannot be created without a strong password', async () => {
@@ -911,7 +937,10 @@ test('Xdars API — integration', async (t) => {
   });
 
   await t.test('a student cannot read or answer another student’s attempt', async () => {
-    const otherLogin = await api(ctx, 'POST', '/auth/student/login', { username: state.studentB.username, password: state.studentB.password });
+    const otherLogin = await api(ctx, 'POST', '/auth/student/login', {
+      nationalCode: state.studentB.nationalCode,
+      password: state.studentB.password
+    });
     state.studentBToken = otherLogin.body.accessToken;
     const read = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}`, undefined, state.studentBToken);
     assert.equal(read.status, 403);
@@ -1775,21 +1804,41 @@ test('Xdars API — integration', async (t) => {
       'base64'
     );
     const dataUrl = 'data:image/png;base64,' + png.toString('base64');
-    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
-      questions: [
-        {
-          type: 'mcq',
-          text: 'شکل زیر چه رنگی است؟',
-          options: ['قرمز', 'آبی'],
-          correct: 0,
-          assets: [
-            { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
-            { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
-          ]
-        }
+    // The import route only stores questions the teacher approved one by one in
+    // a review session, so this fixture opens a session and approves the draft
+    // first — exactly what the review screen does.
+    const imageDraft = {
+      type: 'mcq',
+      text: 'شکل زیر چه رنگی است؟',
+      options: ['قرمز', 'آبی'],
+      correct: 0,
+      assets: [
+        { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
+        { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
       ]
+    };
+    const review = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews`,
+      {},
+      state.teacher.accessToken
+    );
+    assert.equal(review.status, 201, JSON.stringify(review.body));
+    const reviewId = review.body.review.id as string;
+    const approval = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question: imageDraft },
+      state.teacher.accessToken
+    );
+    assert.equal(approval.status, 201, JSON.stringify(approval.body));
+    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
+      reviewId,
+      questions: [{ draftKey: 'q-1', question: imageDraft }]
     }, state.teacher.accessToken);
-    assert.equal(imported.status, 201);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const question = imported.body.questions[0];
     assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
 
@@ -2658,7 +2707,7 @@ test('Xdars API — integration', async (t) => {
 
   await t.test('games: students and teachers cannot read each other’s data', async () => {
     const studentBLogin = await api(ctx, 'POST', '/auth/student/login', {
-      username: state.studentB.username,
+      nationalCode: state.studentB.nationalCode,
       password: state.studentB.password
     });
     assert.equal(studentBLogin.status, 201);
@@ -3789,7 +3838,21 @@ test('Xdars API — integration', async (t) => {
   /** A failed sign-in: the limiter counts the attempt before the code is checked. */
   const studentAttempt = (nationalCode: string) =>
     api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'wrong-password' });
-  const limiterRows = async () => ctx.dataSource.query('SELECT key, count AS hits FROM auth_rate_limits');
+  // The address+identity window is the only *hard* per-identity limit since
+  // R11 removed the account-wide lock (R10-M2). The address-only failure budget
+  // and the account-wide failure counter that feeds the sign-in delay are
+  // asserted separately, so counting them here would hide which window a case
+  // is exercising.
+  const limiterRows = async () =>
+    ctx.dataSource.query(
+      `SELECT key, count AS hits FROM auth_rate_limits WHERE key NOT LIKE 'failed:%' AND key NOT LIKE 'acctfail:%'`
+    );
+  /** The R10 address-wide failure budget. Carries the address and nothing else. */
+  const failureRows = async () =>
+    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key LIKE 'failed:%'`);
+  /** The R11 account-wide failure counter: delay input only, never a refusal. */
+  const accountFailureRows = async () =>
+    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key LIKE 'acctfail:%'`);
 
   await t.test('the sign-in limiter never stores a raw national code', async () => {
     await resetAuthLimits(ctx);
@@ -3797,18 +3860,32 @@ test('Xdars API — integration', async (t) => {
     assert.equal((await studentAttempt(code)).status, 401);
 
     const rows = await limiterRows();
-    // Two buckets: the client address and the account itself, so a distributed
-    // attempt cannot multiply its budget by changing address.
-    assert.equal(rows.length, 2);
-    const address = rows.find(
-      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
-    );
-    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
-    assert.ok(address && account, 'both limiter buckets exist');
+    // One hard window: the client address plus the identity it claims. R11
+    // removed the account-wide *lock* bucket, because anyone could fill it and
+    // lock a named victim out (R10-M2).
+    assert.equal(rows.length, 1);
+    const address = rows[0];
+    assert.ok(String(address.key).startsWith('student:'), 'the hard window is keyed by address and identity');
     assert.equal(JSON.stringify(rows).includes(code), false, 'no limiter record carries the raw code');
     const identity = `nc:${nationalCodeHmac(code)}`;
     assert.ok(String(address.key).endsWith(`:${identity}`), 'the address bucket is keyed by the HMAC');
-    assert.equal(account.key, `student:acct:${identity}`);
+    const locked = await ctx.dataSource.query(`SELECT key FROM auth_rate_limits WHERE key LIKE '%:acct:%'`);
+    assert.deepEqual(locked, [], 'there must be no account-wide lock bucket');
+
+    // The address-wide failure budget is a second record: it must exist, be
+    // keyed on the address alone, and carry no part of the identity.
+    const budget = await failureRows();
+    assert.equal(budget.length, 1, 'the address failure budget is recorded');
+    assert.ok(String(budget[0].key).startsWith('failed:'), 'the budget is keyed by the address');
+    assert.equal(String(budget[0].key).includes(code), false, 'the budget carries no raw code');
+    assert.equal(String(budget[0].key).includes(identity), false, 'the budget carries no identity');
+
+    // The account-wide counter is delay input only; it is keyed by the HMAC and
+    // never by the raw code.
+    const account = await accountFailureRows();
+    assert.equal(account.length, 1, 'the account-wide failure counter is recorded');
+    assert.equal(account[0].key, `acctfail:student:${identity}`);
+    assert.equal(JSON.stringify(account).includes(code), false, 'the counter carries no raw code');
   });
 
   await t.test('Persian, Arabic and ASCII digits share one limiter bucket', async () => {
@@ -3817,8 +3894,9 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 2, 'all three written forms land in the same buckets');
+    assert.equal(rows.length, 1, 'all three written forms land in the same bucket');
     rows.forEach((row: any) => assert.equal(Number(row.hits), 3));
+    (await accountFailureRows()).forEach((row: any) => assert.equal(Number(row.hits), 3));
   });
 
   await t.test('spaces and separators share the same limiter bucket', async () => {
@@ -3827,7 +3905,7 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 2, 'separators do not create extra buckets');
+    assert.equal(rows.length, 1, 'separators do not create extra buckets');
     rows.forEach((row: any) => assert.equal(Number(row.hits), 4));
   });
 
@@ -3862,15 +3940,17 @@ test('Xdars API — integration', async (t) => {
     }
     assert.equal((await studentAttempt('001-234-5679')).status, 429, 'the eleventh attempt is blocked');
     const rows = await limiterRows();
-    assert.equal(rows.length, 2);
-    const address = rows.find(
-      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
-    );
-    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
+    assert.equal(rows.length, 1, 'one address+identity window, no account-wide lock');
+    const address = rows[0];
     // The address window is checked first, so the blocked request is counted
-    // there but never reaches the account window.
+    // there but never reaches the credential check.
     assert.equal(Number(address.hits), 11);
-    assert.equal(Number(account.hits), 10);
+    const account = await accountFailureRows();
+    assert.equal(Number(account[0].hits), 10, 'only a verified credential check charges the account counter');
+    // The eleventh request was refused by the address window before any
+    // password was verified, so it never charged the failure budget.
+    const budget = await failureRows();
+    assert.equal(Number(budget[0].hits), 10, 'a request refused before the credential check is not charged');
     await resetAuthLimits(ctx);
   });
 

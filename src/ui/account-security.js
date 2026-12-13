@@ -202,6 +202,9 @@
       h('div', { class: 'card-head' }, h('h3', { text: 'تاریخچهٔ رویدادهای امنیتی' }), countBadge),
       listHost
     ));
+    // The student's own controls; the teacher workspace has its own «امنیت حساب»
+    // card on its settings screen (src/ui/server-teacher.js).
+    if (scope === 'student') host.appendChild(studentControls(client));
 
     function showError(message) {
       countBadge.textContent = '—';
@@ -258,6 +261,65 @@
     }
 
     return draw();
+  }
+
+  /**
+   * A student's own account controls. Both endpoints read the identity from the
+   * session, so nothing here decides who may change which password or session.
+   */
+  function studentControls(client) {
+    const current = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'گذرواژه فعلی' });
+    const next = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'گذرواژه جدید' });
+    const errorHost = h('div');
+    const save = D.button('تغییر گذرواژه', {
+      icon: 'shield',
+      onclick: async () => {
+        errorHost.textContent = '';
+        if (!current.value || !next.value) {
+          errorHost.appendChild(D.notice('گذرواژه فعلی و گذرواژه جدید را وارد کنید.', 'error'));
+          return;
+        }
+        if (next.value.length < 8) {
+          errorHost.appendChild(D.notice('گذرواژه جدید باید حداقل ۸ نویسه باشد.', 'error'));
+          return;
+        }
+        D.setBusy(save, true);
+        try {
+          await client.post('/auth/student/password', { currentPassword: current.value, newPassword: next.value });
+          current.value = '';
+          next.value = '';
+          D.toast('گذرواژه تغییر کرد و نشست‌های دیگر بسته شدند.', 'success');
+        } catch (error) {
+          errorHost.appendChild(D.notice((error && error.message) || 'تغییر گذرواژه ممکن نشد.', 'error'));
+        } finally {
+          D.setBusy(save, false);
+        }
+      }
+    });
+    const endAll = D.button('خروج از همهٔ دستگاه‌ها', {
+      variant: 'ghost',
+      icon: 'logout',
+      onclick: async () => {
+        if (!root.confirm('همهٔ نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند. ادامه می‌دهید؟')) return;
+        D.setBusy(endAll, true);
+        try {
+          await client.post('/auth/logout-all');
+          D.toast('همهٔ نشست‌ها بسته شد.', 'success');
+          if (CM.serverCtx && CM.serverCtx.renderAuth) CM.serverCtx.renderAuth('student-login');
+        } catch (error) {
+          D.setBusy(endAll, false);
+          D.toast((error && error.message) || 'خروج از همهٔ دستگاه‌ها ممکن نشد.', 'error');
+        }
+      }
+    });
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'کنترل حساب' })),
+      h('p', { class: 'muted', text: 'گذرواژهٔ خود را تغییر دهید یا همهٔ نشست‌ها را ببندید. با تغییر گذرواژه، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند.' }),
+      D.field('گذرواژه فعلی', current),
+      D.field('گذرواژه جدید', next, 'حداقل ۸ نویسه.'),
+      errorHost,
+      h('div', { class: 'btn-row' }, save, endAll)
+    );
   }
 
   CM.accountSecurity = {

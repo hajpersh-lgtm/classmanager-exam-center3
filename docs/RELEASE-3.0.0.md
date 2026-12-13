@@ -30,14 +30,15 @@ drop-in restart:
 
 | Artifact | Size | Built from |
 | --- | --- | --- |
-| `dist/Xdars_v3.0.0.html` | 1883 KB, 66 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.0.zip` | 371 files | `node tools/package-release.mjs` on this commit |
+| `dist/Xdars_v3.0.0.html` | 2881 KB, 87 inlined modules | `node build.mjs` on this commit |
+| `dist/xdars-3.0.0.zip` | 517 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and were rebuilt together for the global
 student, class and relationship management change, so the ZIP carries the same
 standalone HTML as `dist/`. `build.mjs` and `package-release.mjs` refuse to run
-when `package.json`, `src/core/version.js` and `backend/src/version.ts` disagree, and the ZIP
-refuses any `Xdars_v*.html` that is not the current version.
+when `package.json` and `src/core/version.js` disagree; `tests/version.test.js` enforces the
+remaining mirrors (`backend/package.json`, `backend/package-lock.json`, `backend/src/version.ts`).
+The ZIP refuses any `Xdars_v*.html` that is not the current version.
 
 The incorrect `Xdars_v2.2.1.html` / `xdars-2.2.1.zip` artifacts were removed: they predate the
 version 2 backup logic and are superseded by 3.0.0. The older `Xdars_v2.0.0.html`,
@@ -125,9 +126,10 @@ is not the reviewed release candidate.
 4. **Run the pre-flight SQL** in `docs/MIGRATION.md` §1.3, above all the platform-admin count.
 5. **Create the first super admin** through the bootstrap route and remove
    `SUPER_ADMIN_BOOTSTRAP_SECRET` afterwards.
-6. **Confirm the legacy sign-in window.** `STUDENT_LEGACY_LOGIN` defaults to `0`, so production
-   accepts national-code sign-in only. If any student account has not registered a national code
-   yet, set `1` for the migration window and return it to `0` once every account is migrated.
+6. **Confirm student sign-in is national-code only.** The username and workspace+code+PIN student
+   sign-in paths are removed from the code; no setting re-enables them. Any student account
+   without a national code gets one attached by its teacher (`PATCH /api/v1/students/:id` with
+   `nationalCode`) before the student can sign in.
 7. **Publish the release** — no deployment was performed.
 
 ## Not automatically verified in this release

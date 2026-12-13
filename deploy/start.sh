@@ -14,6 +14,16 @@
 # container instead of serving without an API.
 set -euo pipefail
 
+# Node.js 24 is the image's runtime (the Dockerfile asserts it at build time as
+# well). Asserting it here makes the running container verifiable: a base image
+# that slipped back to another major refuses to serve instead of half-working.
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "$NODE_MAJOR" != "24" ]; then
+  echo "This image requires Node.js 24, found $(node --version)." >&2
+  exit 1
+fi
+echo "runtime: node $(node --version), uid $(id -u)"
+
 # Render the page CSP before anything listens. The template carries one
 # placeholder for the connect-src directive; deploy/csp.js validates
 # CMEC_API_ORIGIN (https origin only, no wildcard, no path) and CMEC_API_BASE,

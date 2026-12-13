@@ -82,8 +82,8 @@ export class BackupRestoreService {
       compatible: blockers.length === 0,
       blockers,
       warnings,
-      requiresProductionConfirmation: config.isProd,
-      confirmationText: config.isProd ? 'RESTORE' : '',
+      requiresProductionConfirmation: config.secureDeployment,
+      confirmationText: config.secureDeployment ? 'RESTORE' : '',
       safetyBackupRequired: true,
       cutover: 'transactional',
       exclusions: (record.manifest as any)?.excluded || []
@@ -106,7 +106,7 @@ export class BackupRestoreService {
     if (target !== config.nodeEnv) {
       throw errors.validation('محیط هدف را دقیقاً همان‌طور که نمایش داده شد تأیید کنید.');
     }
-    if (config.isProd) {
+    if (config.secureDeployment) {
       if (input.confirmProduction !== true || String(input.confirmationText || '') !== 'RESTORE') {
         throw errors.validation('برای بازیابی در محیط تولید، تأیید جداگانه و عبارت RESTORE الزامی است.');
       }
@@ -262,17 +262,15 @@ export class BackupRestoreService {
       await queryRunner.commitTransaction();
       committed = true;
 
-      await this.dataSource.query(
-        `UPDATE backup_restore_jobs
-            SET status = 'completed', stage = 'completed', progress = 100,
-                completed_at = now(), heartbeat_at = now(), error_code = '', error_message = ''
-          WHERE id = $1`,
-        [job.id]
-      );
       // The cutover replaced audit_events with the backup's own history, so the
       // request event written before the cutover is gone. It is written again
       // after the commit, together with the completion event, so the restored
       // installation still carries the full record of this operation.
+      //
+      // Both events are written *before* the job is reported as completed: a job
+      // an operator (or the API) can already see as completed must carry the
+      // record of what it did, so nothing may observe the final status in the
+      // window before its audit rows exist.
       await this.recordSafe(job.actor_user_id, {
         action: 'admin.backup.restore.requested',
         entityId: job.id,
@@ -288,11 +286,25 @@ export class BackupRestoreService {
         entityId: job.id,
         metadata: { backupId: record.id, safetyBackupId: safety.id, ...applied.validation }
       });
+      await this.dataSource.query(
+        `UPDATE backup_restore_jobs
+            SET status = 'completed', stage = 'completed', progress = 100,
+                completed_at = now(), heartbeat_at = now(), error_code = '', error_message = ''
+          WHERE id = $1`,
+        [job.id]
+      );
     } catch (error) {
       if (queryRunner && !committed) await queryRunner.rollbackTransaction().catch(() => undefined);
       const safe = sanitizeBackupFailure(error);
       this.logger.warn(`Restore ${job.id} failed with ${safe.code}`);
       const status = committed ? 'completed' : cutoverStarted ? 'rolled_back' : 'failed';
+      // Same rule as the success path: the outcome is recorded before the job
+      // reports it, so a terminal status is never observable without its event.
+      await this.recordSafe(job.actor_user_id, {
+        action: status === 'rolled_back' ? 'admin.backup.restore.rolled_back' : 'admin.backup.restore.failed',
+        entityId: job.id,
+        metadata: { backupId: record.id, code: safe.code, cutoverStarted }
+      });
       await this.dataSource.query(
         `UPDATE backup_restore_jobs
             SET status = $2, stage = $2, progress = 100, completed_at = now(), heartbeat_at = now(),
@@ -300,11 +312,6 @@ export class BackupRestoreService {
           WHERE id = $1`,
         [job.id, status, safe.code, safe.message]
       );
-      await this.recordSafe(job.actor_user_id, {
-        action: status === 'rolled_back' ? 'admin.backup.restore.rolled_back' : 'admin.backup.restore.failed',
-        entityId: job.id,
-        metadata: { backupId: record.id, code: safe.code, cutoverStarted }
-      });
     } finally {
       if (queryRunner) await queryRunner.release().catch(() => undefined);
     }

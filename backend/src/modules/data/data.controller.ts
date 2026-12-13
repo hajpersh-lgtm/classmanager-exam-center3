@@ -20,6 +20,7 @@ import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
+import { verifyRestoredCmqProvenance } from '../questions/cmq-provenance';
 import { config } from '../../config';
 
 /**
@@ -33,6 +34,41 @@ const ENROLLMENT_STATUSES = ['active', 'pending', 'rejected', 'removed'];
 function teacher(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+type RestoredConfirmation = 'none' | 'restored' | 'dropped';
+
+interface RestoredPayload {
+  payload: unknown;
+  /** Whether a teacher confirmation in the file survived or was rejected. */
+  confirmation: RestoredConfirmation;
+}
+
+/**
+ * A restored question keeps the CMQ provenance block it was exported with, but
+ * the block is re-validated first: a backup file is untrusted input, so an
+ * oversized or malformed record is dropped instead of being stored verbatim.
+ *
+ * A confirmation record is trusted only when its server signature verifies
+ * against the question row it is restored to. A backup file is JSON a workspace
+ * manager can edit, so a structurally valid `{ by, at, method }` proves nothing
+ * on its own: an unsigned, altered or re-targeted record is dropped and the
+ * answer falls back to `unknown` with the original claim kept in
+ * `sourceProvenance`.
+ */
+function restoredPayload(payload: unknown, questionRowId: string): RestoredPayload {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { payload, confirmation: 'none' };
+  }
+  const row: Record<string, any> = { ...(payload as Record<string, any>) };
+  if (!('cmq' in row)) return { payload: row, confirmation: 'none' };
+  const claimedConfirmation = !!(row.cmq && typeof row.cmq === 'object' && row.cmq.confirmation);
+  const provenance = verifyRestoredCmqProvenance(row.cmq, questionRowId);
+  if (provenance) row.cmq = provenance;
+  else delete row.cmq;
+  let confirmation: RestoredConfirmation = 'none';
+  if (claimedConfirmation) confirmation = provenance?.provenance === 'teacher_confirmed' ? 'restored' : 'dropped';
+  return { payload: row, confirmation };
 }
 
 /**
@@ -216,7 +252,25 @@ export class DataController {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
     }
 
-    const summary = { classes: 0, students: 0, enrollments: 0, questions: 0, games: 0, exams: 0, assignments: 0, attempts: 0, answers: 0, grading: 0, results: 0, rejected: 0 };
+    const summary = {
+      classes: 0,
+      students: 0,
+      enrollments: 0,
+      questions: 0,
+      games: 0,
+      exams: 0,
+      assignments: 0,
+      attempts: 0,
+      answers: 0,
+      grading: 0,
+      results: 0,
+      rejected: 0,
+      // How many teacher confirmations a restore accepted or rejected. A
+      // restored confirmation is historical: it keeps its original reviewer and
+      // moment and never counts as a new review (see the audit event below).
+      confirmationsRestored: 0,
+      confirmationsDropped: 0
+    };
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
@@ -276,13 +330,17 @@ export class DataController {
       for (const row of rows(payload.questions)) {
         // A backup is untrusted input: it may restore question content, but it
         // can never restore a shared/published state (that is a server decision
-        // made through the publish endpoint and its validation).
+        // made through the publish endpoint and its validation). The provenance
+        // block is re-validated against this row's id, so a confirmation the
+        // server did not sign for this question is dropped, not trusted.
+        const restored = restoredPayload(row.payload, String(row?.id || ''));
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Question)
           .values({
             ...row,
+            payload: restored.payload,
             workspaceId,
             visibility: 'private',
             publishStatus: 'private',
@@ -295,6 +353,8 @@ export class DataController {
           .orIgnore()
           .execute();
         summary.questions += result.identifiers.length;
+        if (restored.confirmation === 'restored') summary.confirmationsRestored += 1;
+        else if (restored.confirmation === 'dropped') summary.confirmationsDropped += 1;
       }
       for (const row of rows(payload.games)) {
         const result = await tx

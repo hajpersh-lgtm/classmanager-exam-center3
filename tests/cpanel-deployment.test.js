@@ -286,7 +286,6 @@ test('the production environment example lists every required variable', () => {
     'SUPER_ADMIN_BOOTSTRAP_SECRET',
     'NATIONAL_CODE_HMAC_KEY',
     'NATIONAL_CODE_ENC_KEY',
-    'STUDENT_LEGACY_LOGIN',
     'GAME_CONTENT_TOKEN_CLEANUP_MINUTES',
     'CMEC_REPO_ROOT',
     'CMEC_STATIC_ROOT',

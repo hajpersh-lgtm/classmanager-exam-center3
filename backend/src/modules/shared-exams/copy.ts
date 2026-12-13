@@ -1,6 +1,7 @@
 import { EntityManager } from 'typeorm';
 import { Exam, ExamQuestion, Question, SharedExamImport } from '../../database/entities';
 import { shared } from '../../shared/engine';
+import { carryCmqProvenance } from '../questions/cmq-provenance';
 
 /**
  * Turning a frozen bank snapshot into an exam inside a receiving workspace.
@@ -19,6 +20,11 @@ import { shared } from '../../shared/engine';
 export function questionPayload(source: any) {
   const draft: any = shared.schema.normalizeQuestionDraft(Object.assign({}, source));
   if (Array.isArray(source.assets) && source.assets.length) draft.assets = source.assets;
+  // The frozen snapshot carries the provenance the question was imported with;
+  // the received copy keeps it. The copy relationship itself is the shared-exam
+  // import ledger, so the payload's attribution is never rewritten.
+  const provenance = carryCmqProvenance(source.cmq);
+  if (provenance) draft.cmq = provenance;
   Object.assign(draft, shared.taxonomy.classification(draft));
   return draft;
 }

@@ -1,0 +1,53 @@
+name: Main branch release guard
+
+# Report-only. On every push to main, and whenever the CI workflow completes on
+# main, this guard checks the CI result for the exact commit and opens, updates
+# or closes a single "release blocked" issue. A passing re-run for the same
+# commit, or a passing run for a newer main head, resolves a stale alert.
+#
+# It never blocks a merge: GitHub Free cannot enforce merge blocking, so this is
+# a visible signal, not a gate. A GitHub API failure fails the job loudly rather
+# than passing silently.
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+# One guard at a time: a push run and the workflow_run for the same CI run must
+# not race to create, update or close the alert.
+concurrency:
+  group: main-guard
+  cancel-in-progress: false
+
+# Least privilege at the workflow level; the single job below adds exactly the
+# scopes it needs.
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Verify CI passed for the pushed commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read # checkout the guard script and read the main head
+      actions: read # read the CI workflow runs for this commit
+      issues: write # open, update or close the release-blocked issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      TARGET_SHA: ${{ github.event.after || github.event.workflow_run.head_sha }}
+      GITHUB_SERVER_URL: ${{ github.server_url }}
+      GUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify CI and report a blocked release
+        run: node tools/main-guard.mjs

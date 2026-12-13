@@ -261,6 +261,11 @@ export function statePayloadProblems(payload, now = Date.now()) {
   else if (Date.parse(payload.issuedAt) - now > FUTURE_SKEW_MS) problems.push('issuedAt is in the future');
   if (typeof payload.stateId !== 'string' || !STATE_ID_RE.test(payload.stateId)) problems.push('stateId is not a 128-bit hex id');
   if (typeof payload.lastResult !== 'string' || !STATE_RESULTS.has(payload.lastResult)) problems.push('lastResult is not a known result');
+  // Absent on a state written before R11 (accepted for compatibility); when
+  // present it must name a real environment, so two hosts can never be confused.
+  if (payload.environment !== undefined && !RELEASE_ENVIRONMENTS.includes(payload.environment)) {
+    problems.push('environment is not a known release environment');
+  }
   if (payload.lastCommit !== null && !isSha(payload.lastCommit)) problems.push('lastCommit is not a full 40-character SHA');
   if (payload.lastWorkflowRun !== null && typeof payload.lastWorkflowRun !== 'string') problems.push('lastWorkflowRun is not a run pair');
   if (payload.deployedSha === null) {
@@ -654,6 +659,9 @@ function removeFile(appRoot, rel) {
 }
 
 async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit) {
+  // Fail closed: without an explicit target the probe would have to guess, and
+  // guessing here means certifying the wrong environment.
+  if (!baseUrl) return { ok: false, error: 'CMEC_HEALTH_BASE_URL is not set; there is no target environment to probe' };
   const deadline = Date.now() + timeoutMs;
   let detail = 'no attempt made';
   while (Date.now() < deadline) {
@@ -876,11 +884,35 @@ export async function applyRelease(options) {
 
 /* ------------------------------------------------------------------- driver */
 
+/**
+ * The environments a release agent may run in. A host states its own identity
+ * in CMEC_ENV; the value is written into the signed state so a staging host
+ * can never inherit a production baseline (or the reverse).
+ */
+export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
+
 function config() {
+  const dryRun = process.argv.includes('--dry-run');
+  const environmentRaw = String(process.env.CMEC_ENV || '').trim().toLowerCase();
+  if (environmentRaw && !RELEASE_ENVIRONMENTS.includes(environmentRaw)) {
+    throw new Error(`CMEC_ENV="${process.env.CMEC_ENV}" is not a known release environment; use production or staging`);
+  }
+  if (!environmentRaw && !dryRun) {
+    // Fail-closed: a real release must name its environment. Without it the
+    // signed state cannot distinguish the two hosts, which is exactly how a
+    // staging release could be certified against production's state.
+    throw new Error('CMEC_ENV is not set; a real release must state production or staging');
+  }
+  const environment = environmentRaw;
   const appRoot = process.env.CMEC_APP_ROOT || '/home/xdars/xdars';
   const stagingRoot = process.env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy';
   const agentRoot = process.env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent';
+  const roots = [appRoot, stagingRoot, agentRoot].map((value) => path.resolve(value));
+  if (new Set(roots).size !== roots.length) {
+    throw new Error('CMEC_APP_ROOT, CMEC_STAGING_ROOT and CMEC_AGENT_ROOT must be three different directories');
+  }
   return {
+    environment,
     appRoot,
     stagingRoot,
     agentRoot,
@@ -888,7 +920,11 @@ function config() {
     deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
     stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
     restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
-    healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1',
+    // Deliberately has no default. A release must prove the environment it just
+    // changed is healthy; a fallback would point the probe at Production on any
+    // other host, so a staging release would be certified — or skipped as
+    // "already deployed", or rolled back — on Production's health.
+    healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
     healthTimeoutMs: Number(process.env.CMEC_HEALTH_TIMEOUT_MS || 90000),
     healthIntervalMs: Number(process.env.CMEC_HEALTH_INTERVAL_MS || 3000),
     rollbackHealthTimeoutMs: Number(process.env.CMEC_ROLLBACK_HEALTH_TIMEOUT_MS || 30000),
@@ -997,6 +1033,15 @@ function previousStatePayload(ctx) {
     process.stderr.write(`release agent: the previous ${STATE_FILE} is not trusted (${verified.reason}); the state chain restarts\n`);
     return {};
   }
+  // A state signed for another environment is authentic but not a baseline for
+  // this one. Refusing it restarts this host's chain instead of letting a
+  // staging release inherit production's deployed commit.
+  if (verified.payload.environment && ctx.environment && verified.payload.environment !== ctx.environment) {
+    process.stderr.write(
+      `release agent: the previous ${STATE_FILE} belongs to "${verified.payload.environment}", not "${ctx.environment}"; the state chain restarts\n`
+    );
+    return {};
+  }
   return verified.payload;
 }
 
@@ -1007,6 +1052,7 @@ function writeReport(ctx, release, report) {
     at: new Date().toISOString(),
     directory: release.name,
     appRoot: ctx.appRoot,
+    environment: ctx.environment,
     workflowRun: release.manifest && typeof release.manifest.workflowRun === 'string' ? release.manifest.workflowRun : null,
     ...report,
   };
@@ -1022,6 +1068,7 @@ function writeReport(ctx, release, report) {
     stateId: crypto.randomBytes(16).toString('hex'),
     issuedAt: payload.at,
     agent: ctx.agentRoot,
+    environment: ctx.environment,
     deployedSha: previous.deployedSha ?? null,
     deployedAt: previous.deployedAt ?? null,
     deployedSequence: previous.deployedSequence ?? 0,
@@ -1158,6 +1205,17 @@ export async function main(argv = process.argv.slice(2)) {
 
   if (!fs.existsSync(path.join(ctx.appRoot, 'deploy', 'cpanel', 'server.js'))) {
     process.stderr.write(`release agent: ${ctx.appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)\n`);
+    return 2;
+  }
+
+  // A real release proves its own environment is healthy afterwards, so the
+  // target must be stated, not guessed. Refusing here means the check happens
+  // before a single file is copied. A dry run publishes nothing and never
+  // probes, so it stays usable without the URL.
+  if (!ctx.dryRun && !ctx.healthBaseUrl) {
+    process.stderr.write(
+      'release agent: CMEC_HEALTH_BASE_URL is not set; refusing to release without an explicit target-environment health URL\n',
+    );
     return 2;
   }
 

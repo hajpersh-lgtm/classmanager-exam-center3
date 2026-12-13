@@ -301,6 +301,7 @@
       tolerance: draft.tolerance || 0,
       caseSensitive: draft.caseSensitive === true,
       acceptedAnswers: draft.acceptedAnswers || [],
+      formulas: draft.formulas || [],
       tags: ['CMQ'],
       assets: (draft.assets || []).map((asset) => ({
         path: asset.path,

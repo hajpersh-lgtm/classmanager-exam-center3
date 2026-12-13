@@ -372,6 +372,7 @@
     function renderPayload(payload) {
       const rows = [];
       rows.push(h('p', { class: 'question-text', text: payload.text || '—' }));
+      rows.push(D.formulas(payload));
       const options = Array.isArray(payload.options) ? payload.options : [];
       if (options.length) {
         const correct = Array.isArray(payload.correctIndexes) && payload.correctIndexes.length

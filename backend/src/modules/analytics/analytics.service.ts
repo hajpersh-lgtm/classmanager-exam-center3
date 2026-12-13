@@ -18,8 +18,12 @@ import { ExamSnapshot, SnapshotQuestion, correctAnswerText, studentAnswerText } 
 const U = shared.util;
 const A = shared.analytics;
 
-/** A submitted or expired answer sheet is the only valid analytics sample. */
-const VALID_ATTEMPT_STATUSES = ['submitted', 'expired'];
+/**
+ * A handed-in answer sheet is the only valid analytics sample. `graded` is the
+ * state finalising a sheet moves it to, so it must stay in this list: leaving it
+ * out emptied every report the moment a teacher finalised grading.
+ */
+const VALID_ATTEMPT_STATUSES = ['submitted', 'graded', 'expired'];
 
 interface AnalyticsQuery {
   classId?: string;
@@ -642,15 +646,40 @@ export class AnalyticsService {
       // A subject filter narrows the comparison to exams of that subject; the
       // current exam only appears when it belongs to the same subject.
       .filter((row) => (subject ? row.subject === subject : true));
-    const points: any[] = [];
-    for (const row of published) {
-      const attempts = await this.attempts.find({ where: { examId: row.id, workspaceId } });
-      const valid = attempts
+    // One attempts query and one grading query for every published exam in the
+    // trend, instead of two per exam. A workspace with 40 published exams used
+    // to issue 80 queries just to draw this series; it now issues two.
+    const publishedIds = published.map((row) => row.id);
+    const allAttempts = publishedIds.length
+      ? await this.attempts.find({ where: { examId: In(publishedIds), workspaceId } })
+      : [];
+    const attemptsByExam = new Map<string, ExamAttempt[]>();
+    allAttempts.forEach((attempt) => {
+      const list = attemptsByExam.get(attempt.examId);
+      if (list) list.push(attempt);
+      else attemptsByExam.set(attempt.examId, [attempt]);
+    });
+    const validByExam = new Map<string, ExamAttempt[]>();
+    const validIds: string[] = [];
+    published.forEach((row) => {
+      const valid = (attemptsByExam.get(row.id) || [])
         .filter((attempt) => VALID_ATTEMPT_STATUSES.includes(attempt.status))
         .filter((attempt) => (classId ? classOfAttempt(attempt) === classId : true));
-      if (!valid.length) continue;
-      const records = await this.grading.find({ where: { attemptId: In(valid.map((attempt) => attempt.id)) } });
-      const percentages = records
+      if (!valid.length) return;
+      validByExam.set(row.id, valid);
+      valid.forEach((attempt) => validIds.push(attempt.id));
+    });
+    const allRecords = validIds.length
+      ? await this.grading.find({ where: { attemptId: In(validIds) } })
+      : [];
+    const recordByAttemptId = new Map(allRecords.map((record) => [record.attemptId, record]));
+    const points: any[] = [];
+    for (const row of published) {
+      const valid = validByExam.get(row.id);
+      if (!valid) continue;
+      const percentages = valid
+        .map((attempt) => recordByAttemptId.get(attempt.id))
+        .filter((record): record is GradingRecord => !!record)
         .map((record) => {
           const total = Number(record.maxScore);
           return total > 0 ? U.roundTo((Number(record.total) / total) * 100, 1) : null;

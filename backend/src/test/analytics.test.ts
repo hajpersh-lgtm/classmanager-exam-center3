@@ -14,11 +14,6 @@ import { Client } from 'pg';
  * student's own previous exam, the teaching plan only suggests measured
  * weaknesses, and a teacher can never read another workspace's analytics.
  */
-// The fixtures sign students in with the teacher-chosen username, so the
-// transitional legacy sign-in must be on — the same flag integration.test.ts
-// sets. Without it the student login answers 401 on a CI runner that has no
-// STUDENT_LEGACY_LOGIN in its environment.
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'analytics-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'analytics-national-code-encryption-key-2026';
 
@@ -101,17 +96,17 @@ test('exam analytics — class, question, student and teaching analysis', async 
   }
 
   async function createStudent(owner: Owner, fullName: string, classId: string) {
-    const username = helpers.uniqueUsername('analytics');
+    const nationalCode = helpers.uniqueNationalCode();
     const password = 'Student123';
     const created = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/students`,
-      { fullName, classId, username, password },
+      { fullName, classId, nationalCode, password },
       owner.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
-    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { username, password });
+    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     return { id: created.body.id as string, token: login.body.accessToken as string, fullName };
   }

@@ -25,7 +25,6 @@ import { Client } from 'pg';
 process.env.NODE_ENV = 'test';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'phase-h-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'phase-h-national-code-encryption-key-2026';
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.AI_PROVIDER = 'mock';
 process.env.AI_MODEL = 'mock-model-1';
 process.env.AI_API_KEY = '******';

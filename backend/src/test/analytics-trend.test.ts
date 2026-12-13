@@ -12,7 +12,6 @@ import { Client } from 'pg';
  * an exam not assigned to the chosen class is not a point of its trend, and
  * switching the filter changes nothing that is stored.
  */
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'analytics-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'analytics-national-code-encryption-key-2026';
 
@@ -119,17 +118,17 @@ test('exam analytics — class trend isolates each class of a shared exam', asyn
   }
 
   async function createStudent(owner: Owner, fullName: string, classId: string) {
-    const username = helpers.uniqueUsername('trend');
+    const nationalCode = helpers.uniqueNationalCode();
     const password = 'Student123';
     const created = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/students`,
-      { fullName, classId, username, password },
+      { fullName, classId, nationalCode, password },
       owner.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
-    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { username, password });
+    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     return { id: created.body.id as string, token: login.body.accessToken as string };
   }

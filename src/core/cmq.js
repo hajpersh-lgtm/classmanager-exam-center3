@@ -644,10 +644,9 @@
       warnings.push(issue('ASSET_LIMIT', 'تعداد تصاویر سؤال بیش از حد مجاز است؛ بقیه نادیده گرفته شد.', 'warn'));
     }
 
-    const formulas = (Array.isArray(q.formulas) ? q.formulas : [])
-      .map((f) => U.safeText(typeof f === 'string' ? f : (f && f.latex) || '', 500))
-      .filter(Boolean)
-      .slice(0, 20);
+    // Bounded, normalized by the shared schema so the offline review, the
+    // server payload and the bank all carry exactly the same sources.
+    const formulas = CM.schema.normalizeFormulas(q.formulas);
 
     const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
     if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است.', 'warn'));
@@ -1121,7 +1120,7 @@
       difficulty: CM.schema.DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : '',
       explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
       page: null,
-      formulas: [],
+      formulas: CM.schema.normalizeFormulas(data.formulas),
       assets: [],
       provenance: 'teacher_confirmed',
       confidence: { overall: null, text: null, options: null, answer: null, score: null, image: null },
@@ -1186,6 +1185,9 @@
       const list = Array.isArray(p.acceptedAnswers) ? p.acceptedAnswers : String(p.acceptedAnswers).split(/\r?\n|\|/);
       next.acceptedAnswers = list.map((a) => U.safeText(a, 300)).filter(Boolean);
     }
+    // Formula sources stay editable during review; they are bounded by the
+    // shared schema and never parsed here.
+    if (p.formulas != null) next.formulas = CM.schema.normalizeFormulas(p.formulas);
     if (Object.prototype.hasOwnProperty.call(p, 'points')) {
       const scored = CM.scoring.readScore(p.points);
       next.points = scored.state === 'ok' ? scored.value : null;
@@ -1202,6 +1204,9 @@
         next.warnings.push(issue('SCORE_INVALID', 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).', 'warn'));
       }
     }
+    // The package's grade can be corrected during review; an unsupported value
+    // is ignored instead of being stored.
+    if (p.grade != null && CM.schema.GRADES.indexOf(p.grade) >= 0) next.grade = p.grade;
     if (p.subject != null) next.subject = U.safeText(p.subject, 60);
     if (p.topic != null) next.topic = U.safeText(p.topic, 60);
     if (p.chapter != null) next.chapter = U.safeText(p.chapter, 120);
@@ -1226,6 +1231,68 @@
     return next;
   }
 
+  /**
+   * The question payload server mode sends for a reviewed draft.
+   *
+   * The review screen's draft becomes the API payload here, in one testable
+   * place, instead of only inside the teacher UI. The provenance/confidence
+   * block travels with the question; the server re-validates every field of it
+   * and stamps the import moment itself.
+   */
+  function toServerPayload(draft, report) {
+    const manifest = (report && report.manifest) || {};
+    const grade = manifest.source ? manifest.source.grade : '';
+    return {
+      text: draft.text,
+      type: draft.type,
+      subject: draft.subject || '',
+      // The teacher may correct the package's grade during review; without a
+      // correction the manifest's grade is used exactly as before.
+      grade: CM.schema.GRADES.indexOf(draft.grade) >= 0
+        ? draft.grade
+        : (CM.schema.GRADES.indexOf(grade) >= 0 ? grade : ''),
+      chapter: draft.chapter || '',
+      topic: draft.topic || '',
+      difficulty: draft.difficulty || 'آسان',
+      // A score the PDF states is kept exactly; the caller never sends a draft
+      // without a usable score, so there is no silent fallback here.
+      points: CM.scoring.readScore(draft.points).value,
+      // `pdf` keeps the value locked in the exam builder; a teacher value or an
+      // accepted AI suggestion stays adjustable.
+      scoreState: draft.scoreState === 'pdf' ? 'pdf' : (draft.scoreState === 'suggested' ? 'suggested' : 'teacher'),
+      explanation: draft.explanation || '',
+      options: draft.options || [],
+      correct: draft.correct,
+      correctIndexes: draft.correctIndexes || [],
+      pairs: draft.pairs || [],
+      shuffleRight: draft.shuffleRight === true,
+      numericAnswer: draft.numericAnswer,
+      tolerance: draft.tolerance || 0,
+      caseSensitive: draft.caseSensitive === true,
+      acceptedAnswers: draft.acceptedAnswers || [],
+      // Formula sources travel with the question in server mode too, so a
+      // reload shows the same typeset content the package carried.
+      formulas: draft.formulas || [],
+      tags: ['CMQ'],
+      assets: (draft.assets || [])
+        .filter((asset) => asset && asset.dataUrl)
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl })),
+      // Where the question came from and how sure the extractor was. The server
+      // re-validates every field and stamps the import moment itself, so a
+      // package can never talk its way into a stronger provenance claim.
+      cmq: {
+        packageHash: (report && report.packageHash) || null,
+        sourceFile: (manifest.source && manifest.source.fileName) || '',
+        questionId: draft.cmqId || '',
+        originalType: draft.originalType || '',
+        page: draft.page == null ? null : draft.page,
+        extraction: manifest.extraction || null,
+        provenance: draft.provenance || 'unknown',
+        confidence: draft.confidence || null
+      }
+    };
+  }
+
   CM.CMQ = {
     FORMAT,
     SCHEMA_VERSION,
@@ -1243,6 +1310,7 @@
     deriveStatus,
     createDraftQuestion,
     applyDraftPatch,
+    toServerPayload,
     normalizeConfidence,
     summarize,
     extOf,

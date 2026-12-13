@@ -928,6 +928,13 @@ input.runner-answer { min-height: 48px; }
 .cmq-source-block b { display: block; font-size: 11.5px; margin-bottom: 4px; }
 .cmq-source .cmq-issue-list { font-size: 11px; }
 .cmq-formula { display: block; direction: ltr; text-align: left; background: #f5f2fb; border-radius: 8px; padding: 6px 8px; margin-bottom: 5px; font-size: 11.5px; overflow-x: auto; }
+/* Typeset formula blocks (bundled KaTeX). The block is LTR while the question
+   around it stays RTL; a long formula scrolls instead of overflowing. */
+.math-formulas { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 10px; }
+.math-formula { direction: ltr; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
+.math-formula .katex-display { margin: 0; }
+.math-formula .katex { font-size: 1.15em; }
+.math-fallback { display: block; margin: 0; background: transparent; padding: 0; }
 .cmq-confidence { margin: 8px 0 4px; }
 .cmq-confidence-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; margin-bottom: 6px; }
 .cmq-confidence-rows { display: grid; gap: 5px; }
@@ -937,6 +944,11 @@ input.runner-answer { min-height: 48px; }
 .cmq-bar i { display: block; height: 100%; background: var(--blue); border-radius: 6px; }
 .cmq-q-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px 14px; border-top: 1px solid var(--line); margin-top: 12px; }
 .cmq-q-foot .tiny { margin-inline-start: auto; }
+/* Server-mode review: the cards stack in one column and an excluded question
+   stays readable but visibly out of the transfer. */
+.cmq-review-list { display: grid; gap: 14px; }
+.cmq-q.is-excluded { opacity: 0.62; }
+.cmq-q.is-excluded .cmq-q-index { background: #efeef3; }
 .asset-gallery { display: grid; gap: 8px; }
 .asset-figure { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-xs); overflow: hidden; background: #fff; }
 .asset-figure img { display: block; width: 100%; max-height: 260px; object-fit: contain; background: #fff; }
@@ -1657,7 +1669,7 @@ input.runner-answer { min-height: 48px; }
   .hero h1 { font-size: 19px; }
   .hero-art { width: 76px; height: 76px; }
   .hero-art img { width: 54px; height: 54px; border-radius: var(--radius); }
-  .dash-grid { grid-template-columns: 1fr; }
+  .dash-grid { grid-template-columns: minmax(0, 1fr); }
   .topbar-page { font-size: 15px; }
 }
 @media (max-width: 480px) {
@@ -2150,6 +2162,9 @@ input.runner-answer { min-height: 48px; }
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 16px; box-shadow: var(--shadow-lg); z-index: 60;
 }
+/* The panel opens through its `hidden` attribute, so the author display rule
+   above must not win over it — otherwise the popover would always be open. */
+.notif-panel[hidden] { display: none; }
 .notif-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 12px 14px; border-bottom: 1px solid var(--line);
@@ -2236,4 +2251,69 @@ input.runner-answer { min-height: 48px; }
   .kv-list { grid-template-columns: 1fr; }
   .kv-row { flex-direction: column; gap: 2px; }
   .kv-row dd { text-align: right; }
+}
+
+/* ==========================================================================
+   Student participation title — a personal encouragement, never a ranking.
+   The badge sits beside the student's name; the card states the delivered
+   exam count and the distance to the next title. Both are drawn from the
+   server's own count (GET /student/titles).
+   ========================================================================== */
+/* Name and title share one line: a long name is ellipsised rather than pushed
+   under the title, so the header keeps its height on a phone. */
+.student-identity { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+.student-identity > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.student-title-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+  background: var(--grad-brand-soft); color: var(--brand-700); border: 1px solid var(--brand-200);
+  font-size: 10.5px; font-weight: var(--weight-semibold); white-space: nowrap; flex: 0 0 auto;
+}
+.student-title-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--grad-brand); flex-shrink: 0; }
+
+.student-title-card { display: grid; gap: 10px; }
+.student-title-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.student-title-now { display: grid; gap: 2px; min-width: 0; }
+.student-title-caption { font-size: 10.5px; color: var(--muted); }
+.student-title-value { font-size: var(--text-lg); color: var(--ink); letter-spacing: -0.2px; }
+.student-title-count { display: flex; align-items: baseline; gap: 6px; color: var(--muted); font-size: 11px; }
+.student-title-number { font-size: 22px; color: var(--brand-700); letter-spacing: -0.4px; }
+.student-title-track { height: 7px; border-radius: 999px; background: #f1ecfb; overflow: hidden; display: flex; }
+.student-title-fill { display: block; height: 100%; border-radius: 999px; background: var(--grad-brand); }
+.student-title-next { margin: 0; font-size: 11.5px; color: var(--muted); }
+@media (max-width: 640px) {
+  .student-title-main { align-items: flex-start; }
+  .student-title-number { font-size: 20px; }
+}
+
+/* Student performance («عملکرد من») */
+.perf-chart .chart-svg { width: 100%; height: auto; display: block; }
+.perf-chart-wrap { overflow-x: auto; }
+.perf-point { cursor: pointer; outline: none; }
+.perf-point circle { transition: fill .15s ease; }
+.perf-point:hover circle, .perf-point:focus-visible circle { fill: var(--brand-50); }
+.perf-bars { display: grid; gap: 10px; }
+.perf-bar-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 58px;
+  grid-template-areas: 'label value' 'track track'; gap: 4px 10px; align-items: center;
+}
+.perf-bar-label { grid-area: label; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
+.perf-bar-label b { font-size: var(--text-sm); color: var(--ink); overflow-wrap: anywhere; }
+.perf-bar-value { grid-area: value; text-align: left; color: var(--ink-2); }
+.perf-bar-track { grid-area: track; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.perf-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7c4df6, #e64a8d); }
+.perf-advice { display: grid; gap: 10px; }
+.perf-advice-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.perf-advice-item .grow { flex: 1; min-width: 0; }
+.perf-advice-item p { margin: 4px 0 0; line-height: 1.9; }
+.perf-exam-list { display: grid; gap: 10px; }
+.perf-exam { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.perf-exam-score { display: grid; gap: 2px; justify-items: end; text-align: left; }
+.perf-exam-score strong { font-size: var(--text-lg); color: var(--ink); }
+.perf-notes { display: grid; gap: 8px; margin-top: 12px; }
+@media (max-width: 640px) {
+  .perf-exam { grid-template-columns: minmax(0, 1fr); }
+  .perf-exam-score { justify-items: start; text-align: right; }
 }

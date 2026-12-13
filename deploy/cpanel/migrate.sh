@@ -39,4 +39,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
 fi
 
 echo "==> applying pending migrations (records are kept in the migrations table)"
+# The runner itself now refuses a non-temporary target without this explicit
+# confirmation. `--yes` above is the operator's decision, so it is translated
+# here instead of asking for the same answer twice.
+CMEC_MIGRATE_CONFIRM=yes
+export CMEC_MIGRATE_CONFIRM
 exec node dist/database/run-migrations.js

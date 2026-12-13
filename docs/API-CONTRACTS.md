@@ -30,7 +30,8 @@ Codes: `VALIDATION`, `NOT_FOUND`, `DUPLICATE`, `IN_USE`, `FORBIDDEN`, `UNAUTHORI
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/auth/login` | Email/code + password (or school code + PIN). Sets session cookie. |
+| POST | `/auth/teacher/login` | Email + password. Sets the session cookies. |
+| POST | `/auth/student/login` | National code + password **only**; the retired username and workspace+code+PIN shapes answer `401`. Sets the session cookies. |
 | POST | `/auth/logout` | Revokes the session. |
 | GET | `/auth/session` | `{ user: { id, role, workspaceIds } }` or `401`. |
 | POST | `/auth/refresh` | Rotates the session token. |

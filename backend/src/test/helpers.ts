@@ -53,6 +53,10 @@ export async function startApp(): Promise<TestContext> {
   // Same global pipeline as main.ts, so tests exercise the real request path.
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
+  // Mirrors main.ts: only a deployment behind a trusted proxy reads the client
+  // address from X-Forwarded-For. Suites about per-address behaviour set
+  // TRUST_PROXY=1 for their own process, exactly as such a deployment does.
+  if (process.env.TRUST_PROXY === '1') app.getHttpAdapter().getInstance().set('trust proxy', 1);
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const base = url.replace('[::1]', '127.0.0.1') + '/api/v1';
@@ -215,6 +219,19 @@ export function fixtureNationalCode(seed: number): string {
   return digits + String(remainder < 2 ? remainder : 11 - remainder);
 }
 
+const fixtureStudentCodeBase = 20000000 + Math.floor(Math.random() * 50000000);
+let fixtureStudentCodeSeed = 0;
+
+/**
+ * A valid Iranian national code for a fixture student, unique within this test
+ * process. The random base keeps the code space clear of the fixed seeds the
+ * suites use for their own fixtures.
+ */
+export function uniqueNationalCode(): string {
+  fixtureStudentCodeSeed += 1;
+  return fixtureNationalCode(fixtureStudentCodeBase + fixtureStudentCodeSeed);
+}
+
 let fixtureProfileSeed = 0;
 
 /**
@@ -225,7 +242,7 @@ let fixtureProfileSeed = 0;
 export async function ensureTeacherProfile(
   ctx: TestContext,
   userId: string,
-  overrides: { firstName?: string; lastName?: string; phone?: string; grade?: string } = {}
+  overrides: { firstName?: string; lastName?: string; phone?: string; grade?: string; displayName?: string } = {}
 ) {
   // Imported lazily: the national-code keys are read at call time.
   const { encryptNationalCode, lastFour, nationalCodeHmac } = await import('../modules/auth/national-code');
@@ -234,8 +251,8 @@ export async function ensureTeacherProfile(
   const phone = overrides.phone || '0912' + String(1000000 + fixtureProfileSeed).slice(-7);
   await ctx.dataSource.query(
     `INSERT INTO teacher_profiles
-       (user_id, first_name, last_name, national_code_hmac, national_code_enc, national_code_last4, phone, grade, completed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+       (user_id, first_name, last_name, national_code_hmac, national_code_enc, national_code_last4, phone, grade, display_name, completed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
      ON CONFLICT (user_id) DO UPDATE SET
        first_name = EXCLUDED.first_name,
        last_name = EXCLUDED.last_name,
@@ -244,6 +261,7 @@ export async function ensureTeacherProfile(
        national_code_last4 = EXCLUDED.national_code_last4,
        phone = EXCLUDED.phone,
        grade = EXCLUDED.grade,
+       display_name = CASE WHEN EXCLUDED.display_name = '' THEN teacher_profiles.display_name ELSE EXCLUDED.display_name END,
        completed_at = now(),
        updated_at = now()`,
     [
@@ -254,7 +272,8 @@ export async function ensureTeacherProfile(
       encryptNationalCode(code),
       lastFour(code),
       phone,
-      overrides.grade == null ? 'ششم' : overrides.grade
+      overrides.grade == null ? 'ششم' : overrides.grade,
+      overrides.displayName || ''
     ]
   );
 }

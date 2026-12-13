@@ -23,6 +23,14 @@ when `NODE_ENV=production`. **Optional** — the feature degrades in a stated wa
 | `ACCESS_TOKEN_MINUTES` | no (default `30`) | integer | Access-token lifetime. |
 | `REFRESH_TOKEN_DAYS` | no (default `30`) | integer | Refresh-token lifetime. |
 | `TRUST_PROXY` | no (default off) | `1` \| anything else | Set to `1` only behind a reverse proxy/load balancer that sets `X-Forwarded-For`. Otherwise rate limiting would key every request to the proxy's IP, and HSTS would never be sent. A production boot without it logs `[security] TRUST_PROXY is not 1`; the cPanel/LiteSpeed deployment requires `1`. |
+| `CMEC_ENV` | no (inferred) | `production` \| `staging` \| `development` \| `test` | The deployment's own identity, independent of the Node runtime. `production` and `staging` turn on the production controls (Secure cookies, cross-origin write guard, national-code key assertions) even when `NODE_ENV` was forgotten; `development`/`test` switch them off and log that override. Unset is inferred from deployment signals (an https-only `APP_ORIGIN` with `TRUST_PROXY=1`). Any other value refuses to boot instead of being guessed around. Release tooling reads the same variable to bind a signed release state to its host. |
+| `DB_POOL_MAX` | no (default `10`) | integer `1`–`100` | Maximum PostgreSQL connections per process (API, test harness, migration runner). The pool also fails a request after 10 s instead of queueing it forever, and releases idle connections after 30 s. An out-of-range or non-numeric value falls back to 10. |
+| `AUTH_BEARER_TOKENS` | no (default on) | `1`/`true`/`on`/`yes` \| `0`/`false`/`off`/`no` | Whether a sign-in/refresh response still carries `accessToken`/`refreshToken` in its JSON body. The shipped client authenticates with the httpOnly cookies only, so `AUTH_BEARER_TOKENS=0` removes the tokens from every response body and proxy log; leave it unset while a Bearer client is still in use. A non-boolean value is reported and the default (tokens in the body) is kept. |
+| `CMEC_MIGRATE_CONFIRM` | only for `npm run migrate` on a real database | `yes` | The raw migration runner refuses a target whose database name is not an exact `*_test` / `*_ci` name unless this variable is `yes`. `NODE_ENV`/`CMEC_ENV` never bypass the gate; an unparseable `DATABASE_URL` is refused too. `deploy/cpanel/migrate.sh --yes` sets it for you. Without it the runner exits with code 2 before connecting. See `docs/MIGRATION.md` §1.3.1. |
+| `AUTH_DELAY_AFTER` | no | integer ≥ 1 (default `4`) | Failures on one address+account before sign-in starts adding a delay. |
+| `AUTH_DELAY_STEP_MS` | no | integer 0–5000 (default `250`) | Growth per failure beyond `AUTH_DELAY_AFTER`. `0` disables the delay entirely. |
+| `AUTH_DELAY_MAX_MS` | no | integer 0–10000 (default `2000`) | Hard ceiling on the sign-in delay, so a victim of a distributed attempt is slowed but never blocked. |
+| `AUTH_ACCOUNT_SOFT_LIMIT` | no | integer ≥ 1 (default `30`) | Account-wide failures (across all addresses) that add one extra delay step. This is **not** a lock: the account-wide budget never refuses a sign-in (R10-M2). |
 | `CMEC_REPO_ROOT` | no (default: process cwd) | absolute path | Where `src/core/*.js` (the shared grading engine) and `deploy/csp.js` are read from. The image sets `/app`; only change it if the working directory changes. |
 | `CMEC_STATIC_ROOT` | no (default: empty) | absolute path to the built page, e.g. `/home/user/xdars/public` | Makes this process serve the built page in front of the API, for a host without a reverse proxy (cPanel/LiteSpeed + Passenger). Empty keeps the process API-only, as in the image where nginx serves the page. See `docs/DEPLOYMENT-CPANEL.md`. |
 | `GAME_CONTENT_TOKEN_CLEANUP_MINUTES` | no (default `15`) | integer, `0` disables | Interval of the expired game-content-token sweep. |
@@ -33,8 +41,11 @@ when `NODE_ENV=production`. **Optional** — the feature degrades in a stated wa
 | --- | --- | --- | --- |
 | `NATIONAL_CODE_HMAC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | Keyed HMAC-SHA256 of the normalized national code. It is the lookup key, the uniqueness key and the rate-limit bucket key. Missing in production → the API refuses to start. Missing outside production → the first national-code call fails with `NATIONAL_CODE_HMAC_KEY is not configured`. |
 | `NATIONAL_CODE_ENC_KEY` | **Production** (≥ 32 chars) | high-entropy secret | AES-256-GCM key (derived to 32 bytes with SHA-256) for the displayable ciphertext of the national code. Missing → same behaviour as above. |
-| `STUDENT_LEGACY_LOGIN` | no (default `0`) | `1` \| `0` | `0` (default) retires the previous username+password and workspace-code+PIN student sign-in; national-code sign-in is always enabled. Set `1` only for a controlled migration window while existing accounts are moved to national codes. |
 | `SUPER_ADMIN_BOOTSTRAP_SECRET` | no | high-entropy secret | Enables the one-time super-admin bootstrap route (`X-Super-Admin-Bootstrap-Secret` header). Empty → the route answers 403 and no super admin can be created this way. Remove/rotate it once the first super admin exists. |
+
+Student sign-in is national code + password **only**, and it has no environment variable: the
+older username+password and workspace+code+PIN paths are removed from the code, so there is
+nothing to switch on.
 
 ### Two-subdomain deployment (page and API on separate hosts)
 
@@ -98,6 +109,63 @@ lookup key and the decryption key, so a production boot with
 
 Both procedures are operator work, not a restart: there is no built-in re-key tool in 3.0.0
 (see `docs/KNOWN-LIMITATIONS.md`).
+
+## CMQ answer confirmations
+
+A CMQ question can carry a teacher confirmation — the record that an authenticated teacher
+actually reviewed its answer inside Xdars. That record is signed with a server-only HMAC, so a
+workspace backup file can never fabricate one (see `docs/CMQ_STANDARD_SPEC.md`).
+
+| Variable | Required | Format | Purpose / behaviour when missing |
+| --- | --- | --- | --- |
+| `CMQ_CONFIRMATION_HMAC_KEY` | **Production** (recommended; ≥ 32 chars) | high-entropy secret, server-only | Root secret the confirmation key is derived from (HMAC-SHA256 with the `cmq-confirmation-v1` label, so the signing key is never the raw value). Set but **shorter than 32 characters** → it is unusable and is *not* replaced by another secret: signing is disabled, no confirmation is issued, and the boot log says so. Empty or absent → the key is derived from `NATIONAL_CODE_HMAC_KEY` instead. |
+| `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` | no | one or more root secrets, comma- or space-separated | Root secrets a confirmation signed *before* a rotation may still verify against. Verification only: new confirmations always use the current key. Drop an entry once no backup or row can still carry a signature made with it. |
+
+**Behaviour when no usable key exists.** The API still serves, still imports and still saves an
+answer edit, but it never writes a `teacher_confirmed` record it can not prove: the answer state
+is left as it was, `sourceProvenance` is untouched, no `question.answer_confirmed` event is
+audited, and the edit response carries the warning `CMQ_CONFIRMATION_UNAVAILABLE`. That is
+deliberate: an unsigned confirmation would look verified while proving nothing.
+
+**Generating the key.** Use one value per environment and never share it between preview and
+production:
+
+```sh
+openssl rand -base64 48    # 64 characters, well above the 32-character minimum
+```
+
+**Keeping it stable.** The key must be identical on every instance (every Passenger worker, every
+container replica) and must survive restarts and deployments: set it once in the host's
+environment/secret store and never regenerate it on boot. Losing it does not corrupt data, but
+every confirmation signed with it becomes unverifiable, so restores of those rows downgrade to
+`unknown` (the claim in `sourceProvenance` is preserved). Keep a copy in the same offline secret
+store as `BACKUP_ENCRYPTION_KEY`, because restoring a workspace archive on another host needs the
+same key to keep its confirmations trusted.
+
+**Verifying which key an instance loaded.** At boot the API logs one line:
+
+```
+[security] CMQ confirmation signing key: source=dedicated fingerprint=3f9a1c0b7d24
+```
+
+The fingerprint is a truncated SHA-256 of the derived key — it identifies the key without
+disclosing it. All instances must print the same fingerprint, and `source` must be `dedicated` in
+production. A `[security] ... Teacher answer confirmations will not be recorded` line means the
+key is missing or unusable.
+
+**Rotating the key.** Rotations are safe and do not need a data migration:
+
+1. Put the current value in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` and the new value in
+   `CMQ_CONFIRMATION_HMAC_KEY`, then restart every instance together.
+2. Historical confirmations keep verifying (restores still trust them) while new confirmations are
+   signed with the new key.
+3. After the retention period you accept for old backups — or once you no longer need to restore
+   an archive written before the rotation — remove the old value from
+   `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`.
+
+Do not rotate by editing the value in place without listing the old one: a confirmation whose
+signature no longer verifies is downgraded to `unknown` on restore, which is safe but loses the
+proof.
 
 ## AI gateway (optional)
 

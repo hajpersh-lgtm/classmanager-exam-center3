@@ -818,6 +818,11 @@ export class SharedExamsController {
 
   private async designerName(userId: string) {
     const profile = await this.profiles.findOne({ where: { userId } });
+    // The display name is the teacher's chosen public identity: when it is set,
+    // the bank never carries the real first/last name. The name chain below is
+    // the fallback for a teacher who has not picked one.
+    const shown = profile ? String(profile.displayName || '').trim() : '';
+    if (shown) return shown.slice(0, 160);
     const name = profile ? [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim() : '';
     if (name) return name.slice(0, 160);
     const user = await this.users.findOne({ where: { id: userId } });

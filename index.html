@@ -12,6 +12,9 @@
 <script src="/src/ui/recovery-token.js" data-early-recovery></script>
 <link rel="icon" type="image/png" sizes="64x64" href="/src/assets/xdars-icon-64.png">
 <link rel="apple-touch-icon" href="/src/assets/xdars-icon-192.png">
+<!-- Offline KaTeX (JS, CSS and woff2 fonts live in src/vendor): formulas never
+     depend on a CDN, and the standalone build inlines the same files. -->
+<link rel="stylesheet" href="/src/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/src/styles/app.css">
 </head>
 <body>
@@ -27,6 +30,8 @@
 <script src="/src/core/admin.js"></script>
 <script src="/src/core/jalali.js"></script>
 <script src="/src/core/schema.js"></script>
+<script src="/src/vendor/katex/katex.min.js"></script>
+<script src="/src/core/math.js"></script>
 <script src="/src/core/scoring.js"></script>
 <script src="/src/core/analytics.js"></script>
 <script src="/src/core/curriculum.js"></script>
@@ -45,6 +50,7 @@
 <script src="/src/core/auth.js"></script>
 <script src="/src/core/cmq.js"></script>
 <script src="/src/core/cmq-prompt.js"></script>
+<script src="/src/core/cmq-review-session.js"></script>
 <script src="/src/core/service.js"></script>
 <script src="/src/core/api.js"></script>
 <script src="/src/core/teacher-defaults.js"></script>
@@ -69,12 +75,15 @@
 <script src="/src/ui/teacher-question-bank.js"></script>
 <script src="/src/ui/shared-exam-bank.js"></script>
 <script src="/src/ui/student.js"></script>
+<script src="/src/ui/student-title.js"></script>
+<script src="/src/ui/student-performance.js"></script>
 <script src="/src/ui/game-player.js"></script>
 <script src="/src/ui/game-builder.js"></script>
 <script src="/src/ui/game-bank.js"></script>
 <script src="/src/ui/game-upload.js"></script>
 <script src="/src/ui/game-assignments.js"></script>
 <script src="/src/ui/account-security.js"></script>
+<script src="/src/ui/cmq-review-card.js"></script>
 <script src="/src/ui/server-teacher.js"></script>
 <script src="/src/ui/support-center.js"></script>
 <script src="/src/ui/super-admin-dashboard.js"></script>

@@ -49,8 +49,72 @@ function resolvePort(): number {
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   get isProd(): boolean { return process.env.NODE_ENV === 'production'; },
+  /**
+   * The deployment's own identity (`CMEC_ENV`), separate from the Node runtime
+   * flag. Staging and production are distinct values so a host can never be
+   * mistaken for the other, and release tooling reads the same variable.
+   * `null` means unset; an unrecognised value is reported by `assertConfig()`
+   * and refuses to boot instead of being guessed around.
+   */
+  get deploymentEnv(): 'production' | 'staging' | 'development' | 'test' | null {
+    const raw = String(process.env.CMEC_ENV || '').trim().toLowerCase();
+    if (!raw) return null;
+    return raw === 'production' || raw === 'staging' || raw === 'development' || raw === 'test' ? raw : null;
+  },
+  /** The raw `CMEC_ENV` value when it is not a known one, else `null`. */
+  get deploymentEnvInvalid(): string | null {
+    const raw = String(process.env.CMEC_ENV || '').trim();
+    if (!raw || this.deploymentEnv) return null;
+    return raw;
+  },
+  /**
+   * A host that forgot `NODE_ENV` must not silently run without the production
+   * controls. An https-only origin allowlist behind a trusted proxy cannot
+   * describe a developer's machine, so that combination is treated as a
+   * deployment signal.
+   */
+  get deploymentSignals(): boolean {
+    const origins = String(process.env.APP_ORIGIN || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    return origins.length > 0
+      && origins.every((origin) => /^https:\/\//i.test(origin))
+      && process.env.TRUST_PROXY === '1';
+  },
+  /**
+   * True when the production security controls must apply: Secure cookies, the
+   * cross-origin write guard, the national-code key assertions and the restore
+   * confirmation. Fail-closed by design — `NODE_ENV=production`, an explicit
+   * `CMEC_ENV=production|staging`, or deployment signals all turn it on. Only
+   * an explicit `CMEC_ENV=development|test` can override the inference, and
+   * that override is reported at boot.
+   */
+  get secureDeployment(): boolean {
+    if (this.isProd) return true;
+    const env = this.deploymentEnv;
+    if (env === 'production' || env === 'staging') return true;
+    if (env === 'development' || env === 'test') return false;
+    return this.deploymentSignals;
+  },
   get port(): number { return resolvePort(); },
   get databaseUrl(): string { return resolveDatabaseUrl(); },
+  /**
+   * Connection pool bounds shared by the API, the test harness and the
+   * migration runner.
+   *
+   * `max` keeps the number of PostgreSQL backends predictable on a small host
+   * (`DB_POOL_MAX`, default 10 — the previous implicit default). The important
+   * addition is `connectionTimeoutMillis`: without it a saturated pool queues a
+   * request forever instead of failing it, so a slow query could hold an HTTP
+   * request open with no bound. `idleTimeoutMillis` releases idle connections
+   * instead of keeping them for the driver's one-second default.
+   */
+  get dbPoolOptions(): { max: number; idleTimeoutMillis: number; connectionTimeoutMillis: number } {
+    const raw = Number(process.env.DB_POOL_MAX);
+    const max = Number.isFinite(raw) && raw >= 1 && raw <= 100 ? Math.trunc(raw) : 10;
+    return { max, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000 };
+  },
   // Read at access time, like every other deployment value, so a boot check
   // sees the value the process actually runs with.
   get appOrigin(): string { return process.env.APP_ORIGIN || 'http://localhost:3000'; },
@@ -74,6 +138,29 @@ export const config = {
   },
   trustProxy: process.env.TRUST_PROXY === '1',
   /**
+   * Whether a sign-in/refresh response still carries the access and refresh
+   * tokens in its JSON body (`AUTH_BEARER_TOKENS`, default on).
+   *
+   * The shipped web client already authenticates with the httpOnly cookies only
+   * (`credentials: 'include'`; `src/core/api.js` never stores a token), so an
+   * operator can set `AUTH_BEARER_TOKENS=0` to stop a token from ever appearing
+   * in a response body or a proxy log. Default-on keeps every existing Bearer
+   * client working: the flag is the staged migration switch, not a behaviour
+   * change on its own.
+   */
+  get bearerTokensInBody(): boolean {
+    const raw = String(process.env.AUTH_BEARER_TOKENS || '').trim().toLowerCase();
+    if (!raw) return true;
+    return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
+  },
+  /** A non-boolean value is reported instead of silently deciding the mode. */
+  get bearerTokensSettingProblem(): string | null {
+    const raw = String(process.env.AUTH_BEARER_TOKENS || '').trim().toLowerCase();
+    if (!raw) return null;
+    const known = ['1', 'true', 'on', 'yes', '0', 'false', 'off', 'no'];
+    return known.includes(raw) ? null : `AUTH_BEARER_TOKENS="${raw}" is not a boolean; keeping the default (tokens in the body).`;
+  },
+  /**
    * Repository root the process reads `src/core/*` and `deploy/csp.js` from.
    * The image sets `/app`; a Passenger application runs from its own root.
    */
@@ -90,8 +177,54 @@ export const config = {
   get superAdminBootstrapSecret(): string { return process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || ''; },
   get nationalCodeHmacKey(): string { return process.env.NATIONAL_CODE_HMAC_KEY || ''; },
   get nationalCodeEncKey(): string { return process.env.NATIONAL_CODE_ENC_KEY || ''; },
-  // Legacy student login is opt-in only during an explicitly controlled migration.
-  get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
+  /**
+   * The HMAC key that authenticates a stored CMQ answer confirmation, so a
+   * workspace backup file can never fabricate one. It is derived with a
+   * domain-separated label (`cmq-confirmation-v1`) from `CMQ_CONFIRMATION_HMAC_KEY`
+   * when that is set, and only otherwise from `NATIONAL_CODE_HMAC_KEY`. Either
+   * way it is a server-only value that never reaches a backup, a response or a
+   * log.
+   *
+   * `null` means no usable secret is configured, and the caller must then issue
+   * no confirmation at all: an unsigned `teacher_confirmed` record would look
+   * verified while proving nothing (see `cmq-provenance.ts`). A dedicated key
+   * that is present but unusable is deliberately *not* replaced by the fallback
+   * — silently signing with a different secret than the operator configured
+   * would make every later verification depend on the wrong key.
+   */
+  get cmqConfirmationKey(): Buffer | null {
+    const root = cmqRootKey();
+    return root ? deriveConfirmationKey(root.root) : null;
+  },
+  /** Where the active key comes from; the source, never the key itself. */
+  get cmqConfirmationKeySource(): 'dedicated' | 'fallback' | 'none' {
+    const root = cmqRootKey();
+    return root ? root.source : 'none';
+  },
+  /**
+   * Root secrets a confirmation signed *before* a rotation may still verify
+   * against (`CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`, comma or space separated).
+   * Verification only: new confirmations are always signed with the current key,
+   * so a rotation keeps historical confirmations verifiable instead of
+   * silently downgrading every one of them.
+   */
+  get cmqConfirmationPreviousKeys(): Buffer[] {
+    return String(process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS || '')
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter((value) => value.length >= MIN_NATIONAL_CODE_KEY_LENGTH)
+      .map(deriveConfirmationKey);
+  },
+  /**
+   * A short, non-reversible label for the active key, safe to print at boot so
+   * an operator can confirm which key an instance loaded without the value ever
+   * reaching a log. Two instances that agree on this fingerprint sign and verify
+   * each other's confirmations.
+   */
+  get cmqConfirmationKeyFingerprint(): string | null {
+    const key = this.cmqConfirmationKey;
+    return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 12) : null;
+  },
   version: APP_VERSION,
   apiVersion: 'v1',
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes(),
@@ -124,6 +257,47 @@ export const config = {
   }
 };
 export const MIN_NATIONAL_CODE_KEY_LENGTH = 32;
+
+/** Domain-separation label: the confirmation key is never the raw secret. */
+const CMQ_CONFIRMATION_KEY_LABEL = 'cmq-confirmation-v1';
+
+/**
+ * The root secret the CMQ confirmation key is derived from.
+ *
+ * A dedicated key wins whenever it is set, and a dedicated key that is set but
+ * too short yields `null` instead of falling through to the fallback: an
+ * operator who configured a dedicated secret must never be silently served by a
+ * different one. Only an absent or empty dedicated key falls back.
+ */
+function cmqRootKey(): { root: string; source: 'dedicated' | 'fallback' } | null {
+  const dedicated = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
+  if (dedicated) {
+    return dedicated.length >= MIN_NATIONAL_CODE_KEY_LENGTH ? { root: dedicated, source: 'dedicated' } : null;
+  }
+  const fallback = String(process.env.NATIONAL_CODE_HMAC_KEY || '').trim();
+  return fallback.length >= MIN_NATIONAL_CODE_KEY_LENGTH ? { root: fallback, source: 'fallback' } : null;
+}
+
+/** A distinct 32-byte HMAC-SHA256 key, derived from one root secret. */
+function deriveConfirmationKey(root: string): Buffer {
+  return crypto.createHmac('sha256', root).update(CMQ_CONFIRMATION_KEY_LABEL).digest();
+}
+
+/**
+ * Why CMQ answer confirmations cannot be signed, or `null` when they can.
+ * A missing key is a real capability loss, not a silent degradation: the API
+ * refuses to record a confirmation until it is fixed (see `cmq-provenance.ts`).
+ */
+export function cmqConfirmationKeyProblem(): string | null {
+  const dedicated = String(process.env.CMQ_CONFIRMATION_HMAC_KEY || '').trim();
+  if (dedicated && dedicated.length < MIN_NATIONAL_CODE_KEY_LENGTH) {
+    return `CMQ_CONFIRMATION_HMAC_KEY is set but shorter than ${MIN_NATIONAL_CODE_KEY_LENGTH} characters, so it is unusable and is not replaced by another secret. Generate one with: openssl rand -base64 48`;
+  }
+  if (!cmqRootKey()) {
+    return 'No CMQ confirmation signing key is configured (CMQ_CONFIRMATION_HMAC_KEY, or NATIONAL_CODE_HMAC_KEY as a fallback), so teacher answer confirmations are not issued.';
+  }
+  return null;
+}
 
 export type CookieSameSite = 'lax' | 'strict' | 'none';
 
@@ -227,7 +401,49 @@ export function assertConfig() {
   if (databaseProblem) throw new Error(databaseProblem);
   const badPort = portProblem(process.env.PORT);
   if (badPort) throw new Error(`${badPort} See docs/ENVIRONMENT-VARIABLES.md.`);
-  if (!config.isProd) return;
+  // A missing or unusable confirmation key does not stop the API from serving,
+  // but it stops it from ever recording a teacher confirmation, so the state is
+  // reported at every boot. The fingerprint identifies the loaded key without
+  // disclosing it: two instances that print the same one can verify each
+  // other's confirmations.
+  const confirmationProblem = cmqConfirmationKeyProblem();
+  if (confirmationProblem) {
+    // eslint-disable-next-line no-console
+    console.warn(`[security] ${confirmationProblem} Teacher answer confirmations will not be recorded until it is fixed.`);
+  } else {
+    // eslint-disable-next-line no-console
+    console.info(`[security] CMQ confirmation signing key: source=${config.cmqConfirmationKeySource} fingerprint=${config.cmqConfirmationKeyFingerprint}`);
+  }
+  const bearerProblem = config.bearerTokensSettingProblem;
+  if (bearerProblem) {
+    // eslint-disable-next-line no-console
+    console.warn(`[security] ${bearerProblem}`);
+  }
+  const invalidEnv = config.deploymentEnvInvalid;
+  if (invalidEnv) {
+    // A typo must never decide the security posture by accident.
+    throw new Error(
+      `CMEC_ENV="${invalidEnv}" is not a known environment. Use production, staging, development or test. See docs/ENVIRONMENT-VARIABLES.md.`
+    );
+  }
+  if (!config.isProd && config.deploymentSignals) {
+    // Fail-closed: an https-only origin allowlist behind a trusted proxy cannot
+    // describe a developer's machine, so the production controls below are
+    // enforced even when NODE_ENV was forgotten. An explicit CMEC_ENV is the
+    // only way to override that inference, and the override is reported.
+    if (config.secureDeployment) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[security] NODE_ENV is "${config.nodeEnv}" but this host looks deployed (https-only APP_ORIGIN behind TRUST_PROXY=1): production security controls are enforced anyway. Set NODE_ENV=production on this host.`
+      );
+    } else {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[security] NODE_ENV is "${config.nodeEnv}" and CMEC_ENV="${config.deploymentEnv}" keeps production security controls OFF on a host that looks deployed. Set NODE_ENV=production (or CMEC_ENV=production) on a real host.`
+      );
+    }
+  }
+  if (!config.secureDeployment) return;
   const keys: Array<[string, string]> = [
     ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],
     ['NATIONAL_CODE_ENC_KEY', config.nationalCodeEncKey]
@@ -265,12 +481,5 @@ export function assertConfig() {
   if (config.cookieSameSite === 'none') {
     // eslint-disable-next-line no-console
     console.warn('[security] COOKIE_SAMESITE=none: session cookies are sent cross-site. Two subdomains of one domain do not need this; keep the default lax unless the page and API are genuinely cross-site.');
-  }
-  // The legacy username sign-in is a migration switch, never a production
-  // default. It keeps working when an operator opts in explicitly, but the
-  // decision is recorded loudly so it cannot be forgotten.
-  if (config.studentLegacyLogin) {
-    // eslint-disable-next-line no-console
-    console.warn('[security] STUDENT_LEGACY_LOGIN=1: the legacy student sign-in is enabled. Turn it off once every account has a national code.');
   }
 }

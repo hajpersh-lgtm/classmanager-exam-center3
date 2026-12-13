@@ -224,22 +224,32 @@ async function startHealth({ appRoot, stale = false, down = false }) {
   };
 }
 
-function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
+function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [], dropEnv = [] }) {
+  const env = {
+    ...process.env,
+    // R11: a real release must state its environment identity. A host is one
+    // of production/staging; tests act as a production host unless a case
+    // drops the value to prove the refusal.
+    CMEC_ENV: 'production',
+    CMEC_APP_ROOT: appRoot,
+    CMEC_STAGING_ROOT: staging,
+    CMEC_AGENT_ROOT: agentDirOf(staging),
+    CMEC_STATE_KEY_FILE: keyFileOf(staging),
+    CMEC_HEALTH_BASE_URL: healthBase,
+    CMEC_HEALTH_TIMEOUT_MS: '2000',
+    CMEC_HEALTH_INTERVAL_MS: '100',
+    CMEC_ROLLBACK_HEALTH_TIMEOUT_MS: '1500',
+    ...extraEnv,
+  };
+  // `null` means "the operator never set it", which is the state the agent has
+  // to refuse: a release without a stated target would otherwise probe
+  // Production and certify the wrong environment.
+  if (healthBase === null) delete env.CMEC_HEALTH_BASE_URL;
+  for (const key of dropEnv) delete env[key];
   return spawnSync(process.execPath, [AGENT, ...args], {
     encoding: 'utf8',
     timeout: 90000,
-    env: {
-      ...process.env,
-      CMEC_APP_ROOT: appRoot,
-      CMEC_STAGING_ROOT: staging,
-      CMEC_AGENT_ROOT: agentDirOf(staging),
-      CMEC_STATE_KEY_FILE: keyFileOf(staging),
-      CMEC_HEALTH_BASE_URL: healthBase,
-      CMEC_HEALTH_TIMEOUT_MS: '2000',
-      CMEC_HEALTH_INTERVAL_MS: '100',
-      CMEC_ROLLBACK_HEALTH_TIMEOUT_MS: '1500',
-      ...extraEnv,
-    },
+    env,
   });
 }
 
@@ -403,9 +413,31 @@ test('a valid release is applied, and host files outside the release survive', t
     assert.equal(state.payload.lastResult, 'applied');
     assert.equal(state.payload.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
     assert.equal(state.payload.sequence, 1, 'the first state is sequence 1');
+    assert.equal(state.payload.environment, 'production', 'the signed state records the environment identity');
   } finally {
     await health.close();
   }
+});
+
+test('a release is refused when the target health URL is not stated', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging });
+
+  // No CMEC_HEALTH_BASE_URL: the agent used to fall back to the Production API,
+  // so a staging release would be certified — or skipped as already deployed —
+  // on Production's health. It must refuse before touching the app root.
+  const refused = runAgent({ appRoot, staging, healthBase: null });
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /CMEC_HEALTH_BASE_URL/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the previous release is untouched');
+  assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report claims a result');
+  assert.equal(exists(staging, `incoming/${COMMIT}/release.tar.gz`), true, 'the package stays staged');
+
+  // A dry run publishes nothing and never probes, so it keeps working without
+  // the URL — that is what the FTPS staging dry-run workflow relies on.
+  const dry = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'] });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(reportOf(staging).result, 'dry_run');
 });
 
 test('a re-uploaded commit that is already live is a no-op', tarTest, async () => {
@@ -1541,4 +1573,170 @@ test('a failing git diff blocks the release instead of reading as no change', ()
   assert.equal(attested.status, 0, attested.stdout + attested.stderr);
   assert.match(attested.summary, /\*\*HIGH\*\*/);
   assert.match(attested.summary, /could not be computed/);
+});
+
+/* ------------------------------------------------ environment identity (R11) */
+
+test('a real release must state its environment identity', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+
+    // Without CMEC_ENV the signed state could not say which host it belongs
+    // to, so a staging and a production host could share a baseline. Refuse.
+    const missing = runAgent({ appRoot, staging, healthBase: health.base, dropEnv: ['CMEC_ENV'] });
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.match(missing.stderr, /CMEC_ENV is not set/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the refusal happens before any copy');
+    assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report claims a result');
+
+    const unknown = runAgent({ appRoot, staging, healthBase: health.base, extraEnv: { CMEC_ENV: 'prodution' } });
+    assert.equal(unknown.status, 2, unknown.stderr);
+    assert.match(unknown.stderr, /not a known release environment/);
+
+    // The staging dry-run workflow publishes nothing, so it stays usable
+    // without a stated environment (the behaviour the workflow relies on).
+    const dry = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'], dropEnv: ['CMEC_ENV'] });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(reportOf(staging).result, 'dry_run');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a signed state from another environment is not a baseline for this one', tarTest, async () => {
+  const { appRoot, staging, agentRoot, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { signDeployedState } = await loadAgent();
+    // Same signing key, wrong identity: authentic, but not this host's state.
+    const stagingState = signDeployedState(statePayload({ environment: 'staging' }), key.privateKey);
+    fs.writeFileSync(path.join(agentRoot, 'state.json'), JSON.stringify(stagingState, null, 2));
+
+    buildRelease({ staging, commit: COMMIT });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    // A noop would have skipped the copy; the chain restart must apply it.
+    assert.equal(reportOf(staging).result, 'applied');
+
+    const state = JSON.parse(fs.readFileSync(path.join(agentRoot, 'state.json'), 'utf8'));
+    assert.equal(state.payload.environment, 'production');
+    assert.equal(state.payload.deployedSha, COMMIT);
+    assert.equal(state.payload.sequence, 1, 'the chain restarted under the production identity');
+  } finally {
+    await health.close();
+  }
+});
+
+test('the workflow verifier rejects a state from the other environment', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+
+  const productionState = signDeployedState(statePayload({ environment: 'production' }), privateKey);
+  const matching = verifyBaseline({
+    document: productionState,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    expectedEnvironment: 'production',
+  });
+  assert.equal(matching.problem, null, matching.problem);
+  assert.equal(matching.baseline, COMMIT);
+
+  const mismatched = verifyBaseline({
+    document: productionState,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    expectedEnvironment: 'staging',
+  });
+  assert.equal(mismatched.baseline, null);
+  assert.match(mismatched.problem, /belongs to "production", not "staging"/);
+});
+
+test('the publish workflow states the environment it verifies and gates for', () => {
+  // The verifier can only bind a state to an environment when the caller says
+  // which one it is. Without the flag the R11 check is inert and a staging
+  // state would be accepted as a production baseline, so the wiring is pinned
+  // here rather than left to review.
+  const text = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  const invocations = text.split('tools/verify-deployed-state.mjs').slice(1);
+  assert.equal(invocations.length, 2, 'publish.yml has the two expected verify-deployed-state invocations');
+  for (const invocation of invocations) {
+    const command = invocation.split('\n').slice(0, 9).join('\n');
+    assert.match(command, /--environment production/, `each invocation states its expected environment: ${command}`);
+  }
+});
+
+test('the gate is scoped to the environment it is told to evaluate', async () => {
+  const { evaluateGate } = await loadVerify();
+  const base = { baseline: COMMIT, problem: '', migrationsChanged: false, migrationPreapproved: false };
+
+  // Stating the environment never opens the gate by itself.
+  assert.equal(evaluateGate({ ...base, environment: 'production' }).allowed, true);
+  const changed = evaluateGate({ ...base, migrationsChanged: true, environment: 'production' });
+  assert.equal(changed.allowed, false);
+  assert.equal(changed.highRisk, true);
+
+  // A typo, an empty value or a non-release identity is refused, not ignored:
+  // that is what stops a step copied from production from silently gating as
+  // production on a staging host.
+  for (const environment of ['prodution', '', '   ', 'development', 'test']) {
+    const refused = evaluateGate({ ...base, environment });
+    assert.equal(refused.allowed, false, JSON.stringify(environment));
+    assert.equal(refused.highRisk, true);
+    assert.match(refused.reason, /not a release environment/);
+  }
+
+  // Unstated keeps the documented behaviour the direct callers rely on.
+  assert.equal(evaluateGate(base).allowed, true);
+});
+
+test('the verify CLI honours --environment, the flag publish.yml passes', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const tool = path.join(root, 'tools/verify-deployed-state.mjs');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-verify-cli-'));
+  try {
+    const stateFile = path.join(work, 'deployed.json');
+    const keyFile = path.join(work, 'state-public-key.pem');
+    const runsFile = path.join(work, 'publish-runs.json');
+    fs.writeFileSync(stateFile, JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), privateKey)));
+    fs.writeFileSync(keyFile, publicKeyPem);
+    fs.writeFileSync(runsFile, JSON.stringify([PUBLISH_RUN_A]));
+    const args = ['--state', stateFile, '--public-key', keyFile, '--runs', runsFile, '--current-run', '9999'];
+
+    const production = spawnSync(process.execPath, [tool, ...args, '--environment', 'production'], { encoding: 'utf8' });
+    assert.equal(production.status, 0, production.stdout + production.stderr);
+    assert.equal(JSON.parse(production.stdout).baseline, COMMIT);
+
+    // The same authentic state is not a staging baseline.
+    const staging = spawnSync(process.execPath, [tool, ...args, '--environment', 'staging'], { encoding: 'utf8' });
+    assert.equal(staging.status, 1, staging.stdout + staging.stderr);
+    const verdict = JSON.parse(staging.stdout);
+    assert.equal(verdict.baseline, null);
+    assert.match(verdict.problem, /belongs to "production", not "staging"/);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the gate CLI refuses an unknown environment before it decides anything', () => {
+  const tool = path.join(root, 'tools/verify-deployed-state.mjs');
+  const args = ['--gate', '--baseline', COMMIT, '--problem', '', '--migrations-changed', '0', '--migration-preapproved', 'false'];
+
+  const production = spawnSync(process.execPath, [tool, ...args, '--environment', 'production'], { encoding: 'utf8' });
+  assert.equal(production.status, 0, production.stdout + production.stderr);
+  assert.equal(JSON.parse(production.stdout).allowed, true);
+
+  // The staging host's invocation is the same command with its own identity.
+  const staging = spawnSync(process.execPath, [tool, ...args, '--environment', 'staging'], { encoding: 'utf8' });
+  assert.equal(staging.status, 0, staging.stdout + staging.stderr);
+  assert.equal(JSON.parse(staging.stdout).allowed, true);
+
+  const unknown = spawnSync(process.execPath, [tool, ...args, '--environment', 'prodution'], { encoding: 'utf8' });
+  assert.equal(unknown.status, 1, unknown.stdout + unknown.stderr);
+  assert.match(JSON.parse(unknown.stdout).reason, /not a release environment/);
 });
