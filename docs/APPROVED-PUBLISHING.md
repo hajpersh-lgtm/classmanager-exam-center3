@@ -54,44 +54,43 @@ it, and a cron agent on the host validates and applies it.
    report before uploading, and the agent re-validates the package and answers `noop` when that
    exact commit is already live and healthy.
 
-## Independent human approval (GitHub Environment + CODEOWNERS)
+## Owner-only manual approval (GitHub Free compatible)
 
-The PR risk check (`Classify release risk from the diff`) is a **gate, not an approval**. On this
-repository it reports **HIGH** for any change that touches authentication, the database layer,
-deployment or the image, and that result is never lowered: the classifier is not disabled, no
-sensitive path is removed from it, and the diff is not shaped to make it pass. The decision a High
-Risk change needs is made by a person, through settings that live outside the pull request's own
-code, so a workflow edit inside the same PR cannot remove them.
+This private repository does not have paid GitHub deployment protection. Production
+publishing therefore uses an explicit, owner-only manual gate in `publish.yml`:
 
-1. **Protected environment on the release job.** `publish.yml` names the environment
-   `production`. Create it once under **Settings → Environments → New environment → `production`**
-   and set:
-   - **Required reviewers** — the release owner(s) (up to six). Every run of the publish job then
-     stops at *Waiting for approval* until one of them approves it in the run summary.
-   - **Deployment branches and tags → Selected branches → `main`** only, so the environment cannot
-     be reached from a feature branch.
-   - Optionally a **wait timer**, so an approval given by mistake can still be cancelled before the
-     job starts.
-   The environment needs no secrets of its own today: the approval itself is the control.
-2. **CODEOWNERS** (`.github/CODEOWNERS`) names the owner of the sensitive paths — `backend/src/modules/auth/`,
-   `backend/src/database/`, `backend/src/config.ts`, `Dockerfile`, `deploy/`,
-   `compose.production.yaml` and `.github/`. Enable **Settings → Branches → `main` → Require a
-   review from Code Owners** inside the existing protection rule (together with *Require a pull
-   request before merging*) to make those reviews mandatory. Without that rule the file still
-   records ownership, but it blocks nothing.
+- The publish job runs only for `workflow_dispatch` on `main`.
+- The job-level condition checks both the `confirm_production_deploy` checkbox and
+  `github.actor == 'hajpersh-lgtm'` before any build, FTPS secret access or upload.
+- The run is tied to the exact immutable `github.sha` selected when the owner starts it.
+  The workflow independently requires a successful CI run for that exact commit.
+- `migration_preapproved` remains a separate operator attestation. It must only be
+  checked after the production database has been backed up and any required migrations
+  have been reviewed and applied manually.
+- Workflow concurrency prevents overlapping production publishes.
 
-Neither control is part of the PR diff, so they survive any change a contributor makes to a
-workflow file, and the risk classifier keeps reporting HIGH exactly as computed.
+No GitHub Environment, paid plan, public repository, or automatic deployment is required.
+The deployment-state signature, replay protection, High Risk migration gate, FTPS
+certificate verification, host-agent report matching, health check and rollback remain
+unchanged.
 
-One-time check by an administrator:
+**Important trust boundary:** this is a single-owner approval, not an independent
+second-person review. Because GitHub Free cannot enforce branch protection on this
+private repository, keep repository write access limited to `hajpersh-lgtm`. A person
+with write access who can merge workflow changes could otherwise alter the in-repository
+gate. CODEOWNERS files alone are advisory unless GitHub enforces their reviews.
 
-- **Actions → Approved production publish → Run workflow** on `main` **without** ticking
-  `confirm_production_deploy`: the publish job is skipped by its `if:` guard and no approval is
-  requested.
-- Run it again **with** the confirmation ticked: the run pauses at *Review pending* and names the
-  required reviewer; nothing is built, uploaded or applied until that approval is given.
-- Open a pull request that touches `backend/src/modules/auth/`: GitHub requests a review from the
-  owner listed in `CODEOWNERS`.
+### Operator flow
+
+1. Confirm the intended commit is on `main` and its CI run has succeeded.
+2. Open **Actions → Approved production publish → Run workflow** and select `main`.
+3. Check `confirm_production_deploy` only when you intend to publish that exact commit.
+4. Check `migration_preapproved` only after a verified production backup and manual
+   migration review/application, when migrations changed or no authenticated baseline exists.
+5. Read the risk summary. An unknown, unsigned, replayed or inconsistent host baseline
+   remains High Risk; the workflow never invents a baseline or runs migrations.
+6. A successful run requires the host agent to apply the exact commit and return a matching
+   report with a passing health check. `dry_run` is never accepted as publication.
 
 ## GitHub Actions secrets
 
