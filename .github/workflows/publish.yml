@@ -1,6 +1,11 @@
 name: Approved production publish
 
 # Publishes one explicitly approved commit to exam.xdars.ir over explicit FTPS.
+# The only trigger is workflow_dispatch: the repository owner must start it on
+# main, enter the exact selected commit SHA, and explicitly confirm production.
+# A credential-free guard validates the event, ref, actor, confirmation and SHA
+# before the publish job can access any deployment secret. GitHub Environments
+# and paid approval features are intentionally not used.
 #
 # The host has no SSH. GitHub Actions can only reach the FTP account, and that
 # account is chrooted to /home/xdars/xdars-deploy, so this workflow never writes
@@ -28,6 +33,10 @@ name: Approved production publish
 on:
   workflow_dispatch:
     inputs:
+      expected_commit_sha:
+        description: "Full 40-character SHA of the selected main commit; must exactly match this dispatch"
+        type: string
+        required: true
       confirm_production_deploy:
         description: "I approve publishing this tested commit to exam.xdars.ir"
         type: boolean
@@ -48,22 +57,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate_dispatch:
+    name: Validate owner-approved main dispatch
+    runs-on: ubuntu-latest
+    # This gate uses no token, repository secrets, or protected environment.
+    permissions: {}
+    steps:
+      - name: Require authorized main dispatch and exact commit
+        env:
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+          CONFIRM_PRODUCTION_DEPLOY: ${{ inputs.confirm_production_deploy }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::Production publishing is allowed only through workflow_dispatch."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Select the main branch; production dispatches from any other ref are rejected."
+            exit 1
+          fi
+          if [[ "$GITHUB_ACTOR" != "$GITHUB_REPOSITORY_OWNER" || "$TRIGGERING_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]]; then
+            echo "::error::Only the repository owner may start or rerun a production publish."
+            exit 1
+          fi
+          if [[ "$CONFIRM_PRODUCTION_DEPLOY" != "true" ]]; then
+            echo "::error::Explicitly confirm the production deployment."
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_commit_sha must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [[ "$EXPECTED_COMMIT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::expected_commit_sha does not match the selected main commit."
+            exit 1
+          fi
+          echo "Owner dispatch validated for exact main commit $GITHUB_SHA."
+
   publish:
     name: Build, upload, and verify production
-    if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy
-    # The human approval lives in repository settings, not in this diff: the
-    # `production` environment must carry a Required reviewer and a main-only
-    # deployment branch rule, so the job waits for an approval before it reads
-    # a single secret. See docs/APPROVED-PUBLISHING.md
-    # § "Independent human approval".
-    environment: production
+    needs: validate_dispatch
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.confirm_production_deploy && needs.validate_dispatch.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout the exact approved commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.expected_commit_sha }}
           fetch-depth: 0
 
       - name: Require a successful CI run for this exact commit
