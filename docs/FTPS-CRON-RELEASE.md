@@ -35,9 +35,10 @@ Everything the agent owns lives in one directory, separated by purpose:
 └── agent.log             the cron redirect
 ```
 
-This is the layout the host **must** have. As of the current `main`, the format-2 `apply-release.mjs`
-and `release-signing.pub` are not installed on the host yet, so those two rows are the target state,
-not the running one — see *Upgrading the host agent (required before the next publish)*.
+This is the layout the host **must** have. The format-2 `apply-release.mjs` exists only on the
+`secure-package-provenance` PR branch, and neither it nor `release-signing.pub` is installed on the
+host yet, so those two rows are the target state, not the running one — see *Upgrading the host agent
+(required before the next publish)*.
 
 ### The signed baseline
 
@@ -123,20 +124,23 @@ Where this actually stands matters, so it is stated in four separate states rath
 
 | State | Status |
 | --- | --- |
-| **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. Present on `main`. |
-| **2. CI verified** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules, **not** the host. |
-| **3. Workflow isolation implemented** | The staging dry run is local-only — no repository secret, no upload client, no remote path. This half needs nothing from the host and is effective as soon as the workflow is on `main`. |
-| **4. Production activation** | **Pending.** No host-side provenance enforcement exists until the format-2 agent and the matching `release-signing.pub` are installed on the host *and* a publish has been verified end to end. See *Upgrading the host agent* below. |
+| **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. Implemented on the `secure-package-provenance` PR branch; not yet merged into `main`. |
+| **2. CI verified on the PR branch** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules on the PR branch, **not** the host and not `main`. |
+| **3. Workflow isolation implemented** | The staging dry run is local-only — no repository secret, no upload client, no remote path. This half needs nothing from the host, but it is **not active on `main`**: `main` still carries the staging workflow that uploads into `incoming/<sha>`. It takes effect only when this PR is merged. |
+| **4. Production activation** | **Pending.** Host-side provenance enforcement waits on the host-agent upgrade and the public-key installation: the format-2 agent and the matching `release-signing.pub` must be installed on the host, and then a publish verified end to end. See *Upgrading the host agent* below. |
 
-Read the rest of this section as a description of the **shipped code** and of what the host will
-enforce once step 4 is done — not as a report of the running host. Until then, the only production
-protection actually in force is the workflow isolation in row 3.
+Read the rest of this section as a description of the **code on the `secure-package-provenance` PR
+branch** and of what the host will enforce once step 4 is done — not as a report of the running host.
+On `main` today neither level is in force: the staging workflow still uploads into `incoming/<sha>`,
+and the installed agent understands only format 1. Level 1 becomes active when this PR is merged;
+level 2 only after the host is upgraded.
 
 The audit finding is therefore addressed on two independent levels:
 
 1. **The staging dry run no longer uploads anything** (see *Staging dry run: local validation only*
    below). It holds no FTP credential, installs no upload client, and cannot write to the production
-   staging area, a pending production package, manifest or report. This level is active now.
+   staging area, a pending production package, manifest or report. This level is active on the PR
+   branch and on `main` only once this PR is merged.
 2. **The host applies only a signed package** — implemented and CI-verified, but **not yet active**:
    an agent installed before this change refuses a format-2 package outright, and the upgraded agent
    is not on the host yet. The boundary is a signature, not a field:
@@ -213,7 +217,8 @@ blocked until the host is upgraded**:
    including the `BEGIN`/`END` lines), then delete the local copy.
 3. Upload `release-signing.pub` to `/home/xdars/xdars-deploy-agent/release-signing.pub` (`644`).
    The private key never goes to the host.
-4. Replace `/home/xdars/xdars-deploy-agent/apply-release.mjs` with the version from `main`
+4. Replace `/home/xdars/xdars-deploy-agent/apply-release.mjs` with the format-2 version — from
+   `main` once this PR is merged, or from the `secure-package-provenance` branch before that
    (`chmod 700`).
 5. Run the cron command once with `--dry-run` and confirm it starts without error and reports
    `"no production-eligible release is pending"` (or validates a staging package).
@@ -552,7 +557,8 @@ Set these in the cron command only if the host differs from the defaults:
 13. **Once the format-2 agent is installed, the provenance gate is the only way in.** No environment
     variable, workflow input or manifest field makes an unsigned package eligible. If
     `release-signing.pub` is missing, unreadable or from another key, every production release is
-    refused with a report that says exactly that. This describes the shipped agent's rules; on a host
+    refused with a report that says exactly that. This describes the format-2 agent's rules (the
+    version on the `secure-package-provenance` PR branch, not yet on `main` or on the host); on a host
     still running the older agent the effective outcome is the same refusal, for a blunter reason
     (it does not understand format 2 at all).
 14. **A replay inside the freshness window is still possible.** Someone with FTP write access can
@@ -579,8 +585,8 @@ Set these in the cron command only if the host differs from the defaults:
 - [ ] `/home/xdars/xdars-deploy-agent/release-signing.pub` holds the public half of
       `RELEASE_PROVENANCE_KEY`, is `644`, and is **not** visible over FTP. Without it every
       production package is refused.
-- [ ] `apply-release.mjs` is the manifest-format-2 version from `main` (the release that added
-      signed provenance), not an earlier copy.
+- [ ] `apply-release.mjs` is the manifest-format-2 version (from `main` once this PR is merged,
+      otherwise from the `secure-package-provenance` branch), not an earlier copy.
 - [ ] Cron job created and its command runs `--dry-run` without error.
 - [ ] `ls /home/xdars/nodevenv` confirms the Node.js binary path in the cron command.
 - [ ] A backup of `/home/xdars/xdars` exists.
