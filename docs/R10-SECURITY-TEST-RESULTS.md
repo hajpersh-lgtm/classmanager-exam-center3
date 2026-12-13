@@ -4,6 +4,8 @@
 | --- | --- |
 | شاخه | `security-r10-hardening` |
 | SHA مبنا | `87c9972079fa55dc6abf46c7ed1aec3bbce1d104` |
+| SHA اجرای محلی تست‌ها (کد) | `c808e83` — آخرین commit کد؛ `bdf6852` و `d0d3b1a` فقط مستندات‌اند |
+| SHA نهایی / CI | `d0d3b1a3f7ee539a9b2c5a262fad69abff6f073a` |
 | تاریخ اجرا | 2026-12-12 |
 | نوع | اجرای کامل مجموعه‌ی موجود + تست‌های Regression جدید |
 
@@ -14,9 +16,9 @@
 
 | مجموعه | محیط | نتیجه |
 | --- | --- | --- |
-| تست‌های فرانت‌اند و ابزار | Node.js 22 (کانتینر `web`) | **۶۵۰ از ۶۵۰ pass، ۰ fail، ۰ skip** |
-| تست‌های بک‌اند | **PostgreSQL 16** (`postgres:16-alpine`، آخرین اجرا) | **۶۱۶ از ۶۱۶ pass، ۰ fail، ۰ skip** |
-| تست‌های بک‌اند | **PostgreSQL 18** (CI، `postgres:18-alpine`) | **سبز** (همان مجموعه) |
+| تست‌های فرانت‌اند و ابزار | Node.js 22 (کانتینر `web`)، اجرای محلی روی درخت نهایی | **۶۵۰ از ۶۵۰ pass، ۰ fail، ۰ skip** |
+| تست‌های بک‌اند | **PostgreSQL 16** (`postgres:16-alpine`، نمونه‌ی موقت مجزا)، کد `c808e83` | **۶۱۶ از ۶۱۶ pass، ۰ fail، ۰ skip** |
+| تست‌های بک‌اند | **PostgreSQL 18** (CI روی `d0d3b1a`، `postgres:18-alpine`) | **SUCCESS** (همان مجموعه) |
 | Build با Node.js 24 | `node:24-bookworm-slim` (v24.24.0) | **موفق** — ۲۸۸۲KB، ۸۷ ماژول؛ ZIP با ۵۲۶ فایل |
 | Dependency Audit | `npm audit --omit=dev --audit-level=high` | **خروج ۰** (هیچ High/Critical)؛ ۵ مورد Moderate (زنجیره‌ی غیرمستقیم، §۶) |
 | Secret Scan | `rg` روی مخزن (کلید خصوصی، توکن ابری، فایل env واقعی) | **پاک** (§۷) |
@@ -31,7 +33,7 @@
 ## ۲. تست‌های فرانت‌اند و ابزار
 
 ```sh
-node --test tests/*.test.js      # داخل کانتینر web، Node 22
+node --test tests/*.test.js      # داخل کانتینر web، Node 22 — روی درخت نهایی HEAD (d0d3b1a)
 # tests 650 | pass 650 | fail 0 | skipped 0
 ```
 
@@ -43,19 +45,27 @@ node --test tests/*.test.js      # داخل کانتینر web، Node 22
 ## ۳. تست‌های بک‌اند
 
 ```sh
-# PostgreSQL 16 — آخرین اجرا روی همین شاخه، پس از R10-F1
-# روی یک نمونه‌ی موقت و جداگانه‌ی postgres:16-alpine در همان شبکه‌ی Compose،
+# ---- اجرای محلی (این شاخه) ----
+# کدِ اجراشده: c808e83، آخرین commit کد. دو commit بعدی (bdf6852 و d0d3b1a) فقط docs هستند؛
+# diff مسیرهای backend/، src/، tests/، tools/، deploy/، Dockerfile، build.mjs و package.json
+# بین c808e83 و d0d3b1a خالی است، پس این اجرا برای HEAD نهایی هم معتبر است.
+# PostgreSQL 16 روی یک نمونه‌ی موقت و جداگانه‌ی postgres:16-alpine در همان شبکه‌ی Compose،
 # نه سرویس دیتابیس اپ (`postgres`)؛ پس از اجرا حذف شد.
 DATABASE_URL_TEST=postgres://…@test-db:5432/xdars_test node --test --test-concurrency=1 dist/test/*.test.js
 # tests 616 | pass 616 | fail 0 | skipped 0 | duration_ms 286708
 
-# PostgreSQL 16 و PostgreSQL 18 — CI برای SHA نهایی (bdf6852)
-# Backend tests (PostgreSQL 16, Node.js 24)  → SUCCESS
-# Backend tests (PostgreSQL 18, Node.js 24)  → SUCCESS
-# Frontend tests                             → SUCCESS
-# cPanel build (Node.js 24)                  → SUCCESS
-# Classify release risk from the diff        → FAILURE (HIGH — تصمیم انسانی، §۸)
+# ---- CI روی HEAD نهایی (d0d3b1a) — پنج بررسی فنی ----
+# Frontend tests                                  → SUCCESS
+# cPanel build (Node.js 24)                       → SUCCESS
+# Backend tests (PostgreSQL 16, Node.js 24)       → SUCCESS
+# Backend tests (PostgreSQL 18, Node.js 24)       → SUCCESS
+# Docker image and persistent-volume configuration → SUCCESS
+# Classify release risk from the diff             → FAILURE (HIGH — تصمیم انسانی، §۸)
 ```
+
+این دو منبع را با هم اشتباه نگیرید: عدد **۶۱۶** فقط از اجرای محلی روی کد `c808e83` می‌آید؛
+CI همان مجموعه را روی `d0d3b1a` اجرا و تأیید می‌کند ولی تعداد تست‌ها را در این سند گزارش
+نمی‌کند. عدد **۶۵۰** فرانت‌اند از اجرای محلی روی درخت نهایی `d0d3b1a` است.
 
 بخشی از فایل‌های تست دیتابیس یکتای خودشان را می‌سازند (`cmec_*_<pid>_<rand>_test`) و در پایان
 `DROP DATABASE … WITH (FORCE)` می‌کنند؛ بقیه با `prepareDatabase` شِمای `public` همان دیتابیس
@@ -196,11 +206,18 @@ Reasons: unknown-path, backend, auth, deploy, binary, exam-engine
 
 - هیچ یافته‌ی **Critical** یا **High** حل‌نشده وجود ندارد؛ هر سه یافته‌ی High و R10-F1 (Medium)
   رفع و با تست Regression پوشش داده شده‌اند.
-- همه‌ی تست‌های قبلی بدون تضعیف سبز هستند (۶۵۰ فرانت‌اند، ۶۱۶ بک‌اند؛ PostgreSQL 16 محلی و
-  هر دو نسخه‌ی PostgreSQL 16/18 در CI).
+- همه‌ی تست‌های قبلی بدون تضعیف سبز هستند: ۶۵۰ فرانت‌اند و ۶۱۶ بک‌اند در اجرای محلی؛ و در CI
+  روی `d0d3b1a` هر پنج بررسی فنی (Frontend، cPanel build، Backend روی PostgreSQL 16 و 18،
+  Docker image و persistent-volume) SUCCESS است. تنها بررسی قرمز، Risk Classifier با HIGH است
+  که طبق طراحی نیازمند تصمیم انسانی است، نه شکست تست.
 - هیچ Secret واقعی وارد Git نشده است.
-- ریسک‌های باقی‌مانده (۳ مورد Medium — M1 کاهش‌یافته، M2 و M3 پذیرفته‌شده — ۴ مورد Low، ۴ مورد Info) در
-  `docs/R10-REMEDIATION-LOG.md` با دلیل و پیشنهاد مستند شده‌اند.
+- ریسک‌های باز حذف نشده‌اند و همه با وضعیت و اقدام لازم باقی می‌مانند
+  (`docs/R10-REMEDIATION-LOG.md`): **M1** کاهش‌یافته ولی باز (fail-closed کردن `NODE_ENV`
+  نیازمند تصمیم مالک محصول)، **M2** پذیرفته‌شده (جایگزینی قفل حساب‌محور با تأخیر نمایی یا
+  شمارش آدرس‌های متمایز)، **M3** پذیرفته‌شده (حذف توکن از بدنه در R11 با پرچم صریح و مهاجرت
+  کلاینت)، **L3** باز (متغیر اجباری هویت محیطی برای agent انتشار)، **L4** باز (دروازه‌ی تأیید
+  برای `npm run migrate`)، **L5** باز (کاربر غیر root در ایمیج Production)، **L6** باز (ساخت
+  مبدأ CSP بازی از `APP_ORIGIN`). به‌علاوه R10-I1 تا R10-I4 به‌عنوان Info مستند شده‌اند.
 
 **پیشنهاد: آماده‌ی تصمیم انسانی برای Merge** — با این شرط که Gate پرخطر CI به‌صورت آگاهانه و
 توسط بازبین انسانی تأیید شود، و سه مورد زیر پیش از انتشار بعدی بررسی شوند:
