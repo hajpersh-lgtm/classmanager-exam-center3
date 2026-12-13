@@ -57,8 +57,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # No job-level `name:` here on purpose: the release verifier anchors the
+  # replay check on this workflow's single job-level name, which must stay on
+  # the publish job below.
   validate_dispatch:
-    name: Validate owner-approved main dispatch
     runs-on: ubuntu-latest
     # This gate uses no token, repository secrets, or protected environment.
     permissions: {}
