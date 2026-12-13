@@ -1,8 +1,17 @@
 name: FTPS staging dry-run
 
-# Builds and uploads a release package to the isolated FTP staging area.
-# The host cron agent is already configured with --dry-run, so it validates
-# the manifest/archive and writes a dry_run report without touching the app.
+# Builds and uploads a *staging* release package to the FTP staging area.
+#
+# The package this workflow produces is deliberately not production-eligible: it
+# is packed on the `staging` channel and carries no provenance signature. The
+# production agent applies only a package signed by the approved publish
+# workflow (publish.yml) with the RELEASE_PROVENANCE_KEY secret, which this
+# workflow never receives, so a package staged here is refused before its
+# archive is read — even when its commit, hashes and file list are valid.
+#
+# A dry run therefore needs an agent running with --dry-run (a staging host,
+# CMEC_ENV=staging). Against a production host the agent answers `rejected`,
+# which this workflow reports as the expected refusal instead of a timeout.
 # This workflow NEVER approves or performs a production deployment.
 on:
   workflow_dispatch:
@@ -84,7 +93,8 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF" \
             --workflow-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
-            --app-version "$(node -p 'require("./package.json").version')"
+            --app-version "$(node -p 'require("./package.json").version')" \
+            --channel staging
 
       - name: Upload package to isolated FTPS staging
         env:
@@ -116,18 +126,27 @@ jobs:
             echo "bye"
           } > "$RUNNER_TEMP/ftps-report.txt"
 
-          matches='const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(r.commit===process.argv[2]&&r.workflowRun===process.argv[3]&&r.result==="dry_run"?0:1)}catch{process.exit(1)}'
+          # 0 = this run's dry_run report, 3 = the agent refused the package,
+          # 1 = nothing for this commit/run yet. A refusal is final: a staging
+          # package is never production-eligible, so waiting cannot help.
+          classify='const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(r.commit!==process.argv[2]||r.workflowRun!==process.argv[3])process.exit(1);if(r.result==="dry_run")process.exit(0);if(r.result==="rejected")process.exit(3);process.exit(1)}catch{process.exit(1)}'
           deadline=$((SECONDS + REPORT_TIMEOUT_SECONDS))
+          status=1
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$RUNNER_TEMP/report.json"
             LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-report.txt" > "$RUNNER_TEMP/report.json" 2>/dev/null || true
-            if node -e "$matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
-              break
+            status=0
+            node -e "$classify" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN" || status=$?
+            if [ "$status" -eq 0 ]; then break; fi
+            if [ "$status" -eq 3 ]; then
+              echo "::error::The host agent refused this staging package (rejected). That is the expected outcome on a production host: only a package signed by the approved publish workflow is applied. Point the dry run at a staging host whose agent runs with --dry-run."
+              node -e 'const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const e of r.errors||[])console.error("- "+e)}catch{}' "$RUNNER_TEMP/report.json" || true
+              exit 1
             fi
             sleep 30
           done
 
-          if ! node -e "$matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
+          if [ "$status" -ne 0 ]; then
             echo "::error::No matching dry_run report arrived. Check cPanel Cron and agent.log. The package remains in staging only."
             exit 1
           fi

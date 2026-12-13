@@ -16,6 +16,7 @@
  *   node --test tests/ftps-release.test.js
  */
 const test = require('node:test');
+const { before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -30,6 +31,14 @@ const AGENT = path.join(root, 'deploy/cpanel/agent/apply-release.mjs');
 const PACKAGER = path.join(root, 'tools/package-cpanel-release.mjs');
 const loadAgent = () => import(pathToFileURL(AGENT).href);
 const loadPackager = () => import(pathToFileURL(PACKAGER).href);
+
+// The fixtures sign packages with the real packager, so a "valid production
+// package" in these tests is built exactly the way publish.yml builds one.
+const modules = { agent: null, packager: null };
+before(async () => {
+  modules.agent = await loadAgent();
+  modules.packager = await loadPackager();
+});
 
 const TAR_AVAILABLE = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0;
 const tarTest = { skip: TAR_AVAILABLE ? false : 'tar is not installed here' };
@@ -77,8 +86,29 @@ function makeWorkspace() {
   fs.mkdirSync(agentRoot, { recursive: true });
   seedApp(appRoot);
   const key = makeSigningKey(agentRoot);
-  return { base, appRoot, staging, agentRoot, key };
+  const release = makeReleaseSigningKey(agentRoot);
+  return { base, appRoot, staging, agentRoot, key, release };
 }
+
+/**
+ * The workflow's release signing key. In production the private half exists
+ * only as the RELEASE_PROVENANCE_KEY GitHub Actions secret; the fixtures keep
+ * both halves so a package can be signed exactly as publish.yml signs it, and
+ * the agent is given only the public half, in its own directory, exactly as the
+ * host has it.
+ */
+function makeReleaseSigningKey(agentRoot) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const keyFile = path.join(agentRoot, 'release-signing.key');
+  const publicFile = path.join(agentRoot, 'release-signing.pub');
+  fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  fs.chmodSync(keyFile, 0o600);
+  fs.writeFileSync(publicFile, publicKey.export({ type: 'spki', format: 'pem' }));
+  return { keyFile, publicFile, privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
+
+/** Where the release signing key lives for a workspace made by makeWorkspace(). */
+const releaseKeyFileOf = (staging) => path.join(agentDirOf(staging), 'release-signing.key');
 
 /** The agent directory that belongs to a staging root made by makeWorkspace(). */
 const agentDirOf = (staging) => path.join(path.dirname(staging), 'agent');
@@ -117,6 +147,10 @@ function buildRelease({
   files = {},
   builtAt = '2026-01-01T00:00:00.000Z',
   workflowRun = WORKFLOW_RUN_A,
+  channel = 'production',
+  signed = true,
+  provenanceOverrides = {},
+  manifestOverrides = {},
 }) {
   const dir = path.join(staging, 'incoming', commit);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -131,19 +165,65 @@ function buildRelease({
   const archive = path.join(dir, 'release.tar.gz');
   const tar = spawnSync('tar', ['-czf', archive, '-C', tree, '.'], { encoding: 'utf8' });
   if (tar.status !== 0) throw new Error(tar.stderr);
-  const manifest = {
-    format: 1,
+  const body = {
+    format: 2,
+    channel,
     commit,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
     builtAt,
     workflowRun,
     migrationFiles: [],
     archive: { name: 'release.tar.gz', sha256: sha256File(archive), size: fs.statSync(archive).size },
     fileCount: entries.length,
     files: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+    ...manifestOverrides,
   };
+  // A staging package carries no provenance at all: it is never
+  // production-eligible, which is exactly what the agent enforces.
+  const manifest =
+    channel === 'production' && signed
+      ? { ...body, provenance: signFixtureProvenance(staging, body, provenanceOverrides) }
+      : body;
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   fs.rmSync(tree, { recursive: true, force: true });
-  return { dir, manifest, archive };
+  return { dir, manifest, body, archive };
+}
+
+/** Signs a manifest body with the workflow key, exactly as publish.yml does. */
+function signFixtureProvenance(staging, body, overrides = {}) {
+  const [runId, runAttempt] = String(body.workflowRun).split('/');
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+  return modules.packager.signReleaseProvenance(body, {
+    privateKey,
+    repository: body.repository,
+    repositoryOwner: 'hgd',
+    workflow: '.github/workflows/publish.yml',
+    event: 'workflow_dispatch',
+    ref: body.ref,
+    runId,
+    runAttempt,
+    actor: 'hgd',
+    triggeringActor: 'hgd',
+    ...overrides,
+  });
+}
+
+/** Re-signs an edited provenance payload, as a holder of the key would. */
+function resignProvenance(manifest, privateKey, mutate) {
+  const provenance = JSON.parse(JSON.stringify(manifest.provenance));
+  mutate(provenance.payload);
+  provenance.keyId = modules.agent.keyIdOf(crypto.createPublicKey(privateKey));
+  provenance.signature = crypto
+    .sign(null, Buffer.from(modules.agent.canonicalJson(provenance.payload), 'utf8'), privateKey)
+    .toString('base64');
+  return { ...manifest, provenance };
+}
+
+/** Writes an edited manifest back into the staged directory. */
+function rewriteManifest(dir, manifest) {
+  fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
 }
 
 /*
@@ -235,6 +315,9 @@ function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [], drop
     CMEC_STAGING_ROOT: staging,
     CMEC_AGENT_ROOT: agentDirOf(staging),
     CMEC_STATE_KEY_FILE: keyFileOf(staging),
+    // The fixtures build packages for this repository, and the agent trusts the
+    // provenance only when it names the repository this host releases from.
+    CMEC_RELEASE_REPOSITORY: 'hgd/xdars',
     CMEC_HEALTH_BASE_URL: healthBase,
     CMEC_HEALTH_TIMEOUT_MS: '2000',
     CMEC_HEALTH_INTERVAL_MS: '100',
@@ -260,9 +343,15 @@ const reportOf = (staging, commit = COMMIT) =>
 
 test('a well-formed manifest is accepted and every malformed variant is refused', async () => {
   const { validateManifest } = await loadAgent();
-  const good = {
-    format: 1,
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const options = { provenance: { publicKey, repository: 'hgd/xdars' } };
+  const body = {
+    format: 2,
+    channel: 'production',
     commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
     archive: { name: 'release.tar.gz', sha256: sha256('x'), size: 10 },
     fileCount: 5,
     files: [
@@ -273,19 +362,32 @@ test('a well-formed manifest is accepted and every malformed variant is refused'
       { path: 'backend/dist/modules/health/health.controller.js', sha256: sha256('e'), size: 1 },
     ],
   };
-  assert.equal(validateManifest(good, COMMIT).ok, true);
+  const good = {
+    ...body,
+    provenance: modules.packager.signReleaseProvenance(body, {
+      privateKey,
+      repository: 'hgd/xdars',
+      repositoryOwner: 'hgd',
+      ref: 'refs/heads/main',
+      runId: '1000',
+      runAttempt: '1',
+      actor: 'hgd',
+      triggeringActor: 'hgd',
+    }),
+  };
+  assert.equal(validateManifest(good, COMMIT, options).ok, true);
 
   const broken = (mutate) => {
     const copy = JSON.parse(JSON.stringify(good));
     mutate(copy);
-    const result = validateManifest(copy, COMMIT);
+    const result = validateManifest(copy, COMMIT, options);
     assert.equal(result.ok, false, 'this manifest must be refused');
     return result.errors.join(' ');
   };
 
   assert.match(broken((m) => { m.format = 99; }), /unsupported manifest format/);
   assert.match(broken((m) => { m.commit = 'abc'; }), /full 40-character/);
-  assert.match(validateManifest(good, OTHER_COMMIT).errors.join(' '), /does not match the directory/);
+  assert.match(validateManifest(good, OTHER_COMMIT, options).errors.join(' '), /does not match the directory/);
   assert.match(broken((m) => { m.archive.sha256 = 'nope'; }), /archive sha256/);
   assert.match(broken((m) => { m.archive.size = 0; }), /archive size/);
   assert.match(broken((m) => { m.files = []; }), /file list is empty/);
@@ -1739,4 +1841,258 @@ test('the gate CLI refuses an unknown environment before it decides anything', (
   const unknown = spawnSync(process.execPath, [tool, ...args, '--environment', 'prodution'], { encoding: 'utf8' });
   assert.equal(unknown.status, 1, unknown.stdout + unknown.stderr);
   assert.match(JSON.parse(unknown.stdout).reason, /not a release environment/);
+});
+
+/* --------------------------------------------- release provenance (P0-1) */
+
+/*
+ * P0-1: the staging dry run uploads into the same `incoming/<sha>` directory
+ * the production cron reads, so "which workflow produced this package" cannot
+ * be a manifest field — whoever can upload a package can write one. The
+ * manifest is signed with a key that exists only in the owner-gated publish
+ * job, and these cases pin every way a package can fail to prove it came from
+ * that workflow: no provenance, a staging channel, a forged owner, another
+ * run, another key, a tampered body or signature, an old format, a replay, and
+ * a host with no trusted key at all.
+ */
+
+/** Runs the agent on a dead health URL: a refused package never probes. */
+const runRefusingAgent = (appRoot, staging) =>
+  runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+
+test('a production package signed by the approved workflow is applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.channel, 'production');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a package built by the real packager is applied by the agent', tarTest, async () => {
+  const { appRoot, staging, release } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const checkout = buildFakeCheckout();
+    const built = modules.packager.packageRelease({
+      root: checkout,
+      outDir: path.join(checkout, 'release'),
+      commit: COMMIT,
+      repository: 'hgd/xdars',
+      ref: 'refs/heads/main',
+      workflowRun: WORKFLOW_RUN_A,
+      channel: 'production',
+      provenance: {
+        privateKey: release.privateKey,
+        repository: 'hgd/xdars',
+        repositoryOwner: 'hgd',
+        ref: 'refs/heads/main',
+        runId: '1000',
+        runAttempt: '1',
+        actor: 'hgd',
+        triggeringActor: 'hgd',
+      },
+    });
+    const dir = path.join(staging, 'incoming', COMMIT);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(built.archivePath, path.join(dir, 'release.tar.gz'));
+    fs.copyFileSync(built.manifestPath, path.join(dir, 'manifest.json'));
+
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'the producer and the agent agree on the signed contract');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a package staged by the staging dry run is refused and never applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, channel: 'staging' });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const report = reportOf(staging);
+  assert.equal(report.result, 'rejected');
+  assert.equal(report.channel, 'staging');
+  assert.match(report.errors.join(' '), /never applied/);
+  assert.match(report.errors.join(' '), /publish\.yml/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing was written');
+  assert.equal(exists(appRoot, '.deployed-sha'), false);
+});
+
+test('the production scanner never selects a staging-only package', async () => {
+  const { staging } = makeWorkspace();
+  const { pendingReleases, selectPendingRelease } = await loadAgent();
+
+  buildRelease({ staging, channel: 'staging', builtAt: '2026-02-01T00:00:00.000Z' });
+  const stagingOnly = pendingReleases(path.join(staging, 'incoming'));
+  assert.equal(stagingOnly.length, 1);
+  const refused = selectPendingRelease(stagingOnly);
+  assert.equal(refused.candidate, null, 'a staging package is never a production candidate');
+  assert.equal(refused.refused.length, 1);
+  // A dry run may look at it; a real release never may.
+  assert.equal(selectPendingRelease(stagingOnly, { allowStaging: true }).candidate.name, COMMIT);
+
+  // Even when a staging upload is newer, the production package is the one a
+  // real release acts on.
+  buildRelease({ staging, builtAt: '2026-01-01T00:00:00.000Z' });
+  buildRelease({ staging, commit: OTHER_COMMIT, channel: 'staging', builtAt: '2026-03-01T00:00:00.000Z' });
+  const mixed = pendingReleases(path.join(staging, 'incoming'));
+  const selected = selectPendingRelease(mixed);
+  assert.equal(selected.candidate.manifest.commit, COMMIT);
+  assert.equal(selected.refused.length, 1);
+  assert.equal(selected.refused[0].release.manifest.commit, OTHER_COMMIT);
+});
+
+test('a dry run validates a staging package and still publishes nothing', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, channel: 'staging' });
+  const result = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'] });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'dry_run');
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package whose provenance names another owner is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, provenanceOverrides: { actor: 'collaborator', triggeringActor: 'collaborator' } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const report = reportOf(staging);
+  assert.equal(report.result, 'rejected');
+  assert.match(report.errors.join(' '), /the provenance actor/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package whose provenance names another workflow run is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+  rewriteManifest(
+    built.dir,
+    resignProvenance(built.manifest, privateKey, (payload) => {
+      payload.runId = '9999';
+      payload.runAttempt = '7';
+      payload.workflowRun = '9999/7';
+    }),
+  );
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /the provenance workflow run/);
+});
+
+test('a production package with no provenance is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, signed: false });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /no provenance/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package signed by a key this host does not trust is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const untrusted = crypto.generateKeyPairSync('ed25519').privateKey;
+  buildRelease({ staging, provenanceOverrides: { privateKey: untrusted } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /different key/);
+});
+
+test('a tampered manifest body is refused: the signed digest no longer matches', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const edited = JSON.parse(JSON.stringify(built.manifest));
+  edited.archive.sha256 = sha256('a different archive');
+  rewriteManifest(built.dir, edited);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /manifest digest/);
+});
+
+test('a tampered signature is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const edited = JSON.parse(JSON.stringify(built.manifest));
+  edited.provenance.signature = Buffer.from('not the real signature').toString('base64');
+  rewriteManifest(built.dir, edited);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /signature does not match/);
+});
+
+test('an old format-1 package cannot bypass the provenance gate', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const legacy = {
+    format: 1,
+    commit: built.manifest.commit,
+    builtAt: built.manifest.builtAt,
+    workflowRun: built.manifest.workflowRun,
+    migrationFiles: [],
+    archive: built.manifest.archive,
+    fileCount: built.manifest.files.length,
+    files: built.manifest.files,
+  };
+  rewriteManifest(built.dir, legacy);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  // It never even reaches the archive: an unsigned manifest claims no channel
+  // this agent releases, so the scanner refuses it outright.
+  assert.match(reportOf(staging).errors.join(' '), /never applied/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+
+  // The manifest validator refuses the format itself, with the reason spelled
+  // out, so an operator is never left guessing why an old package is refused.
+  const { validateManifest } = await loadAgent();
+  const verdict = validateManifest(legacy, COMMIT, { allowStaging: true });
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.errors.join(' '), /unsupported manifest format/);
+});
+
+test('a replayed package older than the freshness window is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const issuedAt = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  buildRelease({ staging, provenanceOverrides: { issuedAt } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /older than/);
+});
+
+test('a host without the release public key refuses every production package', tarTest, async () => {
+  const { appRoot, staging, release } = makeWorkspace();
+  fs.rmSync(release.publicFile);
+  buildRelease({ staging });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /no trusted release signing key/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('the workflows keep the provenance contract', () => {
+  const publish = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  const staging = fs.readFileSync(path.join(root, '.github/workflows/staging-dry-run.yml'), 'utf8');
+
+  assert.match(publish, /--channel production/, 'the publish workflow signs a production package');
+  assert.match(publish, /--provenance-key-file/, 'the publish workflow signs with the release key');
+  assert.match(publish, /secrets\.RELEASE_PROVENANCE_KEY/, 'the key comes from a repository secret');
+
+  assert.match(staging, /--channel staging/, 'the staging dry run packages the staging channel');
+  assert.doesNotMatch(staging, /secrets\.RELEASE_PROVENANCE_KEY/, 'the staging dry run never receives the signing key');
+  assert.doesNotMatch(staging, /--provenance-key-file/, 'the staging dry run cannot sign');
 });

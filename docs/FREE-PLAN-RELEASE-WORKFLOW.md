@@ -107,6 +107,10 @@ that applies a release, `deploy/cpanel/agent/apply-release.mjs`, is installed at
 `/home/xdars/xdars-deploy-agent/apply-release.mjs`, **outside** that chroot, and runs on a cron
 every five minutes. It:
 
+* verifies the manifest's signed provenance against the release public key installed next to it, and
+  applies only a package signed by the approved publish workflow for this repository, this run and
+  this commit — a staging package, an unsigned package, another workflow's package or an old
+  format-1 manifest is refused before its archive is read;
 * validates the manifest and every archive member, refusing links, absolute paths, `..` traversals
   and any `.env` file;
 * checks every path component from the application root down before a backup, write, rename or
@@ -122,7 +126,13 @@ The full host description, including the one-time cPanel setup, is in
 [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md).
 
 `.github/workflows/staging-dry-run.yml` reuses the same path with a `--dry-run` agent: it validates
-a package without touching the application root. It is dispatch-only and cannot publish.
+a package without touching the application root. It is dispatch-only and cannot publish — and since
+the release-provenance change that is enforced, not just documented: the package it uploads is on
+the `staging` channel and carries no signature (the workflow never receives
+`RELEASE_PROVENANCE_KEY`), so the production agent refuses it on that basis alone. A dry run
+therefore needs a staging host (`CMEC_ENV=staging`) or a host whose cron runs the agent with
+`--dry-run`; against a production host it now reports the refusal immediately instead of waiting
+for a report that will never come.
 
 ## 3. Proposed: two-stage prepare / deploy approval
 

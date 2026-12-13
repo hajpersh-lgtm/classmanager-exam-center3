@@ -14,19 +14,41 @@
  *     --commit "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
  *     --workflow-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
  *
+ * The default channel is `staging`, which produces a package the production
+ * agent never applies. Only the owner-gated publish workflow passes
+ * `--channel production --provenance-key-file <RELEASE_PROVENANCE_KEY file>`,
+ * which adds the Ed25519 provenance block the host verifies before applying.
+ *
  * Output:
  *   <out>/tree/            the exact files the host will receive
  *   <out>/release.tar.gz   those files, archived
- *   <out>/manifest.json    commit, checksums, sizes — uploaded last
+ *   <out>/manifest.json    channel, commit, checksums, sizes and (production
+ *                          only) the signed provenance — uploaded last
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// The canonicalizer and key id must be byte-identical to the ones the host
+// agent verifies with, so the signing side imports them from the agent instead
+// of keeping a second copy that could drift. Importing has no side effects.
+import { canonicalJson, keyIdOf } from '../deploy/cpanel/agent/apply-release.mjs';
 
-export const MANIFEST_FORMAT = 1;
+/**
+ * Manifest format 2 adds the release channel and, on the production channel, a
+ * signed provenance block. The host agent refuses format 1 outright, so an
+ * older package can never be applied as a production release.
+ */
+export const MANIFEST_FORMAT = 2;
 export const ARCHIVE_NAME = 'release.tar.gz';
+
+export const PRODUCTION_CHANNEL = 'production';
+export const RELEASE_CHANNELS = [PRODUCTION_CHANNEL, 'staging'];
+export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
+export const PROVENANCE_FORMAT = 1;
+export const PROVENANCE_SCHEMA = 'cmec-release-provenance/1';
+export const PROVENANCE_ALGORITHM = 'ed25519';
 
 /**
  * The runtime tree a Passenger application needs. Keep this in step with the
@@ -58,6 +80,80 @@ export const REQUIRED_FILES = [
 const SKIPPED_DIRECTORIES = new Set(['.bin']);
 
 const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/**
+ * The digest a provenance signature covers: the canonical JSON of the manifest
+ * with its provenance block removed. Changing the archive digest, the file
+ * list, the commit or the run id changes this value, so the signature stops
+ * verifying — that is what binds the signature to the package.
+ */
+export function manifestDigest(manifest) {
+  const body = { ...manifest };
+  delete body.provenance;
+  return crypto.createHash('sha256').update(canonicalJson(body), 'utf8').digest('hex');
+}
+
+/**
+ * Signs a production package's provenance with the release key.
+ *
+ * The key exists only as the `RELEASE_PROVENANCE_KEY` GitHub Actions secret in
+ * the owner-gated publish job of the approved workflow. Nothing else — the
+ * staging dry run included — can produce this signature, which is why the host
+ * agent can trust the package's channel and run identity.
+ */
+export function signReleaseProvenance(body, provenance = {}) {
+  const {
+    privateKey,
+    repository,
+    repositoryOwner,
+    workflow = PRODUCTION_WORKFLOW,
+    event = 'workflow_dispatch',
+    ref,
+    runId,
+    runAttempt,
+    actor,
+    triggeringActor,
+    issuedAt = new Date().toISOString(),
+  } = provenance;
+  if (!privateKey || privateKey.asymmetricKeyType !== 'ed25519') {
+    throw new Error('a production package needs an Ed25519 release signing key (RELEASE_PROVENANCE_KEY)');
+  }
+  const missing = Object.entries({ repository, repositoryOwner, ref, runId, runAttempt, actor, triggeringActor })
+    .filter(([, value]) => value === undefined || value === null || value === '')
+    .map(([name]) => name);
+  if (missing.length > 0) throw new Error(`a production package needs provenance ${missing.join(', ')}`);
+
+  const workflowRun = `${runId}/${runAttempt}`;
+  if (body.workflowRun !== workflowRun) {
+    throw new Error(`the manifest workflowRun ${JSON.stringify(body.workflowRun)} does not match the provenance run ${workflowRun}`);
+  }
+  const payload = {
+    schema: PROVENANCE_SCHEMA,
+    channel: PRODUCTION_CHANNEL,
+    repository,
+    repositoryOwner,
+    workflow,
+    event,
+    ref,
+    commit: body.commit,
+    runId: String(runId),
+    runAttempt: String(runAttempt),
+    workflowRun,
+    actor,
+    triggeringActor,
+    archiveSha256: body.archive && body.archive.sha256,
+    manifestDigest: manifestDigest(body),
+    issuedAt,
+  };
+  const signature = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), privateKey);
+  return {
+    format: PROVENANCE_FORMAT,
+    algorithm: PROVENANCE_ALGORITHM,
+    keyId: keyIdOf(crypto.createPublicKey(privateKey)),
+    payload,
+    signature: signature.toString('base64'),
+  };
+}
 
 /**
  * Copies the runtime subset of `root` into `treeDir`, skipping symlinks (a
@@ -175,10 +271,23 @@ export function packageRelease(options) {
     workflowRun = '',
     appVersion = '',
     tarBin = 'tar',
+    channel = 'staging',
+    provenance = null,
   } = options;
   if (!outDir) throw new Error('an output directory is required');
   if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error(`the commit must be a full 40-character lowercase SHA (got ${JSON.stringify(commit)})`);
+  }
+  if (!RELEASE_CHANNELS.includes(channel)) {
+    throw new Error(`the channel must be ${RELEASE_CHANNELS.join(' or ')} (got ${JSON.stringify(channel)})`);
+  }
+  // The safe default is staging: a package built without an explicit channel is
+  // never production-eligible, and a production package must carry a signature.
+  if (channel === PRODUCTION_CHANNEL && !provenance) {
+    throw new Error('a production package needs a signed provenance block; pass the release signing key and the run identity');
+  }
+  if (channel !== PRODUCTION_CHANNEL && provenance) {
+    throw new Error('a staging package must not carry production provenance; it is never production-eligible');
   }
 
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -194,8 +303,9 @@ export function packageRelease(options) {
   const archivePath = createArchive(treeDir, path.join(outDir, ARCHIVE_NAME), tarBin);
   const archiveStat = fs.statSync(archivePath);
   const shippedMigrations = migrationFiles(treeDir);
-  const manifest = {
+  const body = {
     format: MANIFEST_FORMAT,
+    channel,
     commit,
     repository,
     ref,
@@ -211,6 +321,7 @@ export function packageRelease(options) {
     skippedLinks: collected.skipped.length,
     files,
   };
+  const manifest = channel === PRODUCTION_CHANNEL ? { ...body, provenance: signReleaseProvenance(body, provenance) } : body;
   const manifestPath = path.join(outDir, 'manifest.json');
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return { outDir, treeDir, archivePath, manifestPath, manifest };
@@ -242,15 +353,44 @@ if (invokedDirectly) {
   try {
     const args = parseArgs(process.argv.slice(2));
     const commit = args.commit || process.env.GITHUB_SHA || '';
+    const repository = args.repository || process.env.GITHUB_REPOSITORY || '';
+    const ref = args.ref || process.env.GITHUB_REF || '';
+    const channel = typeof args.channel === 'string' ? args.channel : 'staging';
+    let provenance = null;
+    if (channel !== PRODUCTION_CHANNEL && args['provenance-key-file']) {
+      // Signing a staging package would only make the refusal confusing: it is
+      // never production-eligible, whatever it carries.
+      throw new Error('--provenance-key-file is only valid with --channel production; a staging package is never signed');
+    }
+    if (channel === PRODUCTION_CHANNEL) {
+      // The private key is the RELEASE_PROVENANCE_KEY secret, written to a
+      // 0600 file by the publish job for the length of the run.
+      const keyFile = args['provenance-key-file'];
+      if (!keyFile) throw new Error('a production package requires --provenance-key-file');
+      provenance = {
+        privateKey: crypto.createPrivateKey(fs.readFileSync(keyFile)),
+        repository,
+        repositoryOwner: process.env.GITHUB_REPOSITORY_OWNER || '',
+        workflow: args['provenance-workflow'] || PRODUCTION_WORKFLOW,
+        event: args['provenance-event'] || 'workflow_dispatch',
+        ref,
+        runId: process.env.GITHUB_RUN_ID || '',
+        runAttempt: process.env.GITHUB_RUN_ATTEMPT || '',
+        actor: process.env.GITHUB_ACTOR || '',
+        triggeringActor: process.env.GITHUB_TRIGGERING_ACTOR || '',
+      };
+    }
     const result = packageRelease({
       root: args.root || process.cwd(),
       outDir: args.out,
       commit,
-      repository: args.repository || process.env.GITHUB_REPOSITORY || '',
-      ref: args.ref || process.env.GITHUB_REF || '',
+      repository,
+      ref,
       workflowRun: args['workflow-run'] || '',
       appVersion: args['app-version'] || '',
       tarBin: args['tar-bin'] || 'tar',
+      channel,
+      provenance,
     });
     process.stdout.write(
       `${JSON.stringify({

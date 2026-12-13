@@ -12,14 +12,21 @@ it, and a cron agent on the host validates and applies it.
 1. **Build (GitHub Actions, ubuntu runner).** `deploy/cpanel/build.sh` produces the runtime tree
    (`public/`, `backend/dist/`, production `backend/node_modules/`, `src/core/`, `deploy/csp.js`,
    `deploy/cpanel/server.js`).
-2. **Package.** `tools/package-cpanel-release.mjs` writes `release.tar.gz` and a `manifest.json`
-   that lists every file with its SHA-256 and size.
+2. **Package and sign.** `tools/package-cpanel-release.mjs` writes `release.tar.gz` and a
+   `manifest.json` (format 2) that lists every file with its SHA-256 and size, states the
+   `production` channel, and carries an Ed25519 provenance block signed with
+   `RELEASE_PROVENANCE_KEY`. That block names this workflow, this run, this commit, the owner
+   dispatch and the digest of the manifest it signs. The workflow then re-validates the finished
+   package with the agent's own `validateManifest` before anything is uploaded.
 3. **Upload over explicit FTPS.** `release.tar.gz` first, `manifest.json` **last**, into
    `incoming/<commit>/`. A directory without a manifest is never processed.
 4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`, installed at
-   `/home/xdars/xdars-deploy-agent/apply-release.mjs` — **outside** the FTP chroot) validates the
-   manifest and the archive, backs up the files it is about to replace, copies the release in,
-   writes `.deployed-sha`, touches `tmp/restart.txt`, and waits for the health check.
+   `/home/xdars/xdars-deploy-agent/apply-release.mjs` — **outside** the FTP chroot) first verifies
+   the provenance signature against `release-signing.pub`. A package with no provenance, from the
+   staging channel, from another workflow, run or actor, signed by another key, with a tampered body
+   or signature, or in the old format 1 is refused before its archive is read. Only then does it
+   validate the manifest and the archive, back up the files it is about to replace, copy the release
+   in, write `.deployed-sha`, touch `tmp/restart.txt`, and wait for the health check.
 5. **Verify.** The workflow reads `incoming/<commit>/report.json` back over the same FTP account and
    accepts only `applied` or `noop`. The report must name this exact commit **and** this exact
    workflow run (`<run id>/<attempt>`); a report from an earlier attempt, from another commit or
@@ -86,6 +93,7 @@ Add these repository secrets under **Settings → Secrets and variables → Acti
 | `FTP_USERNAME` | the cPanel FTP account that is chrooted to `xdars-deploy` |
 | `FTP_PASSWORD` | that account's password |
 | `FTP_PORT` | `21` |
+| `RELEASE_PROVENANCE_KEY` | the Ed25519 **private** key this workflow signs a release manifest with (the whole PEM, `BEGIN`/`END` lines included). It exists only in the owner-gated publish job; the staging dry run never receives it. The matching public half is installed on the host as `release-signing.pub`, and the agent refuses any package it cannot verify. Without this secret the workflow stops before packaging: an unsigned package would be refused anyway. Generate it as described in [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md) and delete the local copy. |
 
 Repository **variables** (not secrets):
 

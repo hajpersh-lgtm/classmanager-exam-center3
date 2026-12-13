@@ -34,13 +34,26 @@
  *   <staging>/incoming/<commit>/manifest.json    uploaded LAST, by the workflow
  *   <staging>/incoming/<commit>/report.json      written here, read back over FTP
  *   <staging>/deployed.json                      signed copy of state.json for the workflow
+ *   <agent root>/release-signing.pub             public half of the workflow's release key
  *
  * The FTP account can write everything under the staging root, `deployed.json`
  * included, so that file is never authoritative: the workflow only accepts a
  * baseline from it when its Ed25519 signature verifies with a public key it
  * already trusts. The private key lives in the agent root, outside the chroot.
  *
- * A release is applied only when its manifest is well formed, its commit is a
+ * The same FTP account can write every package in `incoming/`, so the package
+ * itself is never taken at its word either. A manifest (format 2) states a
+ * channel and, for the production channel, carries a signed provenance block
+ * naming the approved publish workflow, its run, the owner dispatch and the
+ * exact manifest it signed. The signature is made with a key that exists only
+ * as a GitHub Actions secret in that workflow's owner-gated publish job, so a
+ * package staged by any other workflow — the staging dry run included — cannot
+ * be signed and is refused before a single file is read. The public half is
+ * installed here, outside the chroot, as `release-signing.pub`. An older,
+ * unsigned (format 1) manifest is refused outright: there is no fallback.
+ *
+ * A release is applied only when its channel is production, its provenance
+ * verifies with the installed key, its manifest is well formed, its commit is a
  * full 40-character SHA that matches its directory name, the archive checksum
  * matches, every archive member is a plain file or directory inside the allowed
  * release paths, and the extracted tree matches the manifest file-for-file.
@@ -79,13 +92,36 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const MANIFEST_FORMAT = 1;
+/**
+ * Manifest format 2 adds the release channel and, on the production channel, a
+ * signed provenance block. Format 1 is the old unsigned manifest: it is never
+ * production-eligible, so this agent refuses it instead of falling back to it.
+ */
+export const MANIFEST_FORMAT = 2;
 export const MANIFEST_FILE = 'manifest.json';
 export const REPORT_FILE = 'report.json';
 export const ARCHIVE_FILE = 'release.tar.gz';
 export const DEPLOYED_MIRROR_FILE = 'deployed.json';
 export const RELEASE_MANIFEST_FILE = '.release-manifest.json';
 export const DEPLOYED_SHA_FILE = '.deployed-sha';
+
+/** The only channel this agent will ever apply. */
+export const PRODUCTION_CHANNEL = 'production';
+export const RELEASE_CHANNELS = [PRODUCTION_CHANNEL, 'staging'];
+
+/**
+ * The approved publishing workflow and the shape of its provenance statement.
+ * The signing key exists only as a GitHub Actions secret in that workflow's
+ * owner-gated publish job, so no other workflow (the staging dry run included)
+ * can produce a package this agent accepts.
+ */
+export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
+export const PROVENANCE_FORMAT = 1;
+export const PROVENANCE_SCHEMA = 'cmec-release-provenance/1';
+export const PROVENANCE_ALGORITHM = 'ed25519';
+export const PROVENANCE_PUBLIC_KEY_FILE = 'release-signing.pub';
+export const DEFAULT_RELEASE_REPOSITORY = 'hajpersh-lgtm/classmanager-exam-center3';
+export const DEFAULT_RELEASE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Release paths: the only tree a manifest may write into. */
 const ALLOWED_ROOTS = ['public/', 'backend/dist/', 'backend/node_modules/', 'src/core/'];
@@ -248,6 +284,163 @@ export function signDeployedState(payload, privateKey) {
 const isSha = (value) => typeof value === 'string' && SHA_RE.test(value);
 const isTime = (value) => typeof value === 'string' && !Number.isNaN(Date.parse(value));
 const isCount = (value) => Number.isInteger(value) && value >= 0;
+const isDigest = (value) => typeof value === 'string' && DIGEST_RE.test(value);
+
+/* ------------------------------------------------- release provenance */
+
+/*
+ * Why a signature and not a manifest field
+ * ----------------------------------------
+ * The manifest sits in the FTP chroot, so `workflow`, `workflowRun` and even an
+ * `ownerApproved: true` field inside it prove nothing: whoever can upload a
+ * package can write any of them. What a staging dry-run upload cannot do is
+ * sign, because the signing key exists only as a GitHub Actions secret in the
+ * owner-gated publish job of the approved workflow.
+ *
+ * The signed statement is
+ *
+ *   { format, algorithm, keyId, payload, signature }
+ *
+ * where `signature` is the Ed25519 signature (base64) over the canonical JSON of
+ * `payload`, and `payload.manifestDigest` is the sha256 of the canonical JSON of
+ * the manifest with the provenance block removed. The digest is what binds the
+ * signature to the archive, the file list, the commit and the run id: changing
+ * any of them changes the digest, and the signature no longer verifies.
+ */
+
+/** Digest of a manifest's body: everything the provenance signature covers. */
+export function manifestDigest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+  const body = { ...manifest };
+  delete body.provenance;
+  return crypto.createHash('sha256').update(canonicalJson(body), 'utf8').digest('hex');
+}
+
+/** The channel a manifest claims, or null when it claims none this agent knows. */
+export function channelOf(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+  return typeof manifest.channel === 'string' && RELEASE_CHANNELS.includes(manifest.channel) ? manifest.channel : null;
+}
+
+/**
+ * Verifies a production package's provenance with the trusted release key.
+ * Returns { ok, errors, payload } and never throws on bad input: any problem
+ * means the package is not production-eligible, which is a rejection, not a
+ * crash.
+ */
+export function verifyReleaseProvenance(
+  manifest,
+  { publicKey = null, repository = DEFAULT_RELEASE_REPOSITORY, now = Date.now(), maxAgeMs = DEFAULT_RELEASE_MAX_AGE_MS } = {},
+) {
+  const provenance = manifest && typeof manifest === 'object' ? manifest.provenance : null;
+  if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
+    return {
+      ok: false,
+      payload: null,
+      errors: ['the release has no provenance: only a package signed by the approved publish workflow is production-eligible'],
+    };
+  }
+
+  const errors = [];
+  if (provenance.format !== PROVENANCE_FORMAT) {
+    errors.push(`unsupported provenance format ${JSON.stringify(provenance.format)}`);
+  }
+  if (provenance.algorithm !== PROVENANCE_ALGORITHM) {
+    errors.push(`unsupported provenance algorithm ${JSON.stringify(provenance.algorithm)}`);
+  }
+  const payload = provenance.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, payload: null, errors: [...errors, 'the provenance payload is missing'] };
+  }
+
+  if (!publicKey) {
+    return {
+      ok: false,
+      payload: null,
+      errors: [
+        ...errors,
+        `this host has no trusted release signing key (expected ${PROVENANCE_PUBLIC_KEY_FILE} in the agent root); no production release can be verified until it is installed`,
+      ],
+    };
+  }
+
+  if (provenance.keyId !== keyIdOf(publicKey)) {
+    errors.push('the provenance was signed by a different key than the one this host trusts');
+  }
+  if (typeof provenance.signature !== 'string' || provenance.signature === '') {
+    errors.push('the provenance signature is missing');
+  }
+  if (errors.length === 0) {
+    let verified = false;
+    try {
+      verified = crypto.verify(
+        null,
+        Buffer.from(canonicalJson(payload), 'utf8'),
+        publicKey,
+        Buffer.from(provenance.signature, 'base64'),
+      );
+    } catch {
+      verified = false;
+    }
+    if (!verified) errors.push('the provenance signature does not match its payload');
+  }
+
+  const expected = (label, actual, wanted) => {
+    if (actual !== wanted) errors.push(`${label} is ${JSON.stringify(actual)}, expected ${JSON.stringify(wanted)}`);
+  };
+  const owner = typeof repository === 'string' ? repository.split('/')[0] : null;
+  const archiveSha256 = manifest.archive && typeof manifest.archive === 'object' ? manifest.archive.sha256 : null;
+
+  expected('the provenance schema', payload.schema, PROVENANCE_SCHEMA);
+  expected('the provenance channel', payload.channel, PRODUCTION_CHANNEL);
+  expected('the provenance repository', payload.repository, repository);
+  expected('the provenance repository owner', payload.repositoryOwner, owner);
+  expected('the provenance workflow', payload.workflow, PRODUCTION_WORKFLOW);
+  expected('the provenance event', payload.event, 'workflow_dispatch');
+  expected('the provenance ref', payload.ref, 'refs/heads/main');
+  expected('the provenance actor', payload.actor, owner);
+  expected('the provenance triggering actor', payload.triggeringActor, owner);
+  expected('the provenance commit', payload.commit, manifest.commit);
+  expected('the provenance workflow run', payload.workflowRun, manifest.workflowRun);
+  expected('the provenance run id and attempt', `${payload.runId}/${payload.runAttempt}`, payload.workflowRun);
+  expected('the provenance archive digest', payload.archiveSha256, archiveSha256);
+  expected('the provenance manifest digest', payload.manifestDigest, manifestDigest(manifest));
+
+  if (!isDigest(payload.manifestDigest)) errors.push('the provenance manifest digest is not a sha256 digest');
+  if (!isTime(payload.issuedAt)) {
+    errors.push('the provenance issuedAt is not a timestamp');
+  } else {
+    const age = now - Date.parse(payload.issuedAt);
+    if (age < -FUTURE_SKEW_MS) errors.push('the provenance issuedAt is in the future');
+    else if (Number.isFinite(maxAgeMs) && maxAgeMs > 0 && age > maxAgeMs) {
+      errors.push(
+        `the provenance is older than ${Math.round(maxAgeMs / 3600000)} hours; re-run the approved publish workflow instead of applying a replayed package`,
+      );
+    }
+  }
+
+  return { ok: errors.length === 0, errors, payload };
+}
+
+/**
+ * Loads the public half of the workflow's release signing key. A missing file is
+ * not fatal — the agent still validates and refuses packages — but every
+ * production release is then rejected until the key is installed.
+ */
+export function loadReleasePublicKey(keyFile) {
+  let pem;
+  try {
+    pem = fs.readFileSync(keyFile);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const key = crypto.createPublicKey(pem);
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`the release signing public key ${keyFile} is ${key.asymmetricKeyType}; an Ed25519 key is required`);
+  }
+  return key;
+}
 
 /**
  * Schema and chain checks on a payload whose signature already verified. A
@@ -490,16 +683,41 @@ export function ensureParents(appRoot, rel) {
 
 /**
  * Validates a manifest against its own directory name.
+ *
+ * `options.provenance` carries what a production package has to prove:
+ * `{ publicKey, repository, maxAgeMs }`. `options.allowStaging` is set only for
+ * a `--dry-run` validation, which may inspect a staging package but never
+ * applies one. Everything else is refused, whatever its archive looks like.
+ *
  * Returns { ok, errors, manifest } — never throws on bad input.
  */
-export function validateManifest(manifest, directoryName) {
+export function validateManifest(manifest, directoryName, options = {}) {
+  const { provenance = null, allowStaging = false, now = Date.now() } = options;
   const errors = [];
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { ok: false, errors: ['manifest is not an object'], manifest: null };
   }
   if (manifest.format !== MANIFEST_FORMAT) {
-    errors.push(`unsupported manifest format ${JSON.stringify(manifest.format)} (this agent understands ${MANIFEST_FORMAT})`);
+    errors.push(
+      `unsupported manifest format ${JSON.stringify(manifest.format)} (this agent applies only format ${MANIFEST_FORMAT}; an older, unsigned manifest is never production-eligible)`,
+    );
   }
+
+  const channel = channelOf(manifest);
+  if (!channel) {
+    errors.push(`channel must be ${RELEASE_CHANNELS.join(' or ')}`);
+  } else if (channel === PRODUCTION_CHANNEL) {
+    const verdict = verifyReleaseProvenance(manifest, { ...(provenance || {}), now });
+    for (const problem of verdict.errors) errors.push(problem);
+  } else {
+    if (!allowStaging) {
+      errors.push('this package is not a production release: only a package signed by the approved publish workflow is ever applied');
+    }
+    if (manifest.provenance !== undefined) {
+      errors.push('a staging package must not carry production provenance');
+    }
+  }
+
   if (typeof manifest.commit !== 'string' || !SHA_RE.test(manifest.commit)) {
     errors.push('commit is not a full 40-character lowercase SHA');
   } else if (manifest.commit !== directoryName) {
@@ -911,6 +1129,11 @@ function config() {
   if (new Set(roots).size !== roots.length) {
     throw new Error('CMEC_APP_ROOT, CMEC_STAGING_ROOT and CMEC_AGENT_ROOT must be three different directories');
   }
+  const maxAgeRaw = process.env.CMEC_RELEASE_MAX_AGE_MS;
+  const releaseMaxAgeMs = maxAgeRaw === undefined || maxAgeRaw === '' ? DEFAULT_RELEASE_MAX_AGE_MS : Number(maxAgeRaw);
+  if (!Number.isFinite(releaseMaxAgeMs) || releaseMaxAgeMs <= 0) {
+    throw new Error('CMEC_RELEASE_MAX_AGE_MS must be a positive number of milliseconds');
+  }
   return {
     environment,
     appRoot,
@@ -919,6 +1142,13 @@ function config() {
     incomingDir: path.join(stagingRoot, 'incoming'),
     deployedMirrorPath: path.join(stagingRoot, DEPLOYED_MIRROR_FILE),
     stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+    // The public half of the key that signs production packages. It lives next
+    // to the agent, outside the FTP chroot, so the FTP account cannot replace it.
+    releasePublicKeyFile: process.env.CMEC_RELEASE_PUBLIC_KEY_FILE || path.join(agentRoot, PROVENANCE_PUBLIC_KEY_FILE),
+    // The one repository whose publish workflow may release to this host, and
+    // how old a signed package may be before it is treated as a replay.
+    releaseRepository: String(process.env.CMEC_RELEASE_REPOSITORY || DEFAULT_RELEASE_REPOSITORY).trim(),
+    releaseMaxAgeMs,
     restartFile: process.env.CMEC_RESTART_FILE || path.join(appRoot, 'tmp', 'restart.txt'),
     // Deliberately has no default. A release must prove the environment it just
     // changed is healthy; a fallback would point the probe at Production on any
@@ -982,7 +1212,7 @@ export function reportIsFinal(reportPath, manifest) {
   return manifestRun === reportRun;
 }
 
-function pendingReleases(incomingDir) {
+export function pendingReleases(incomingDir) {
   let entries;
   try {
     entries = fs.readdirSync(incomingDir, { withFileTypes: true });
@@ -1013,6 +1243,25 @@ function pendingReleases(incomingDir) {
   }
   pending.sort((a, b) => (a.builtAt === b.builtAt ? b.mtime - a.mtime : (a.builtAt < b.builtAt ? 1 : -1)));
   return pending;
+}
+
+/**
+ * Splits pending uploads into the one this run may act on and the ones it must
+ * refuse. Only the production channel is ever a candidate for a real release,
+ * so a staging dry-run package in the same `incoming/` directory is never
+ * selected — its channel alone disqualifies it, before any archive is read.
+ * A `--dry-run` validation may look at any channel; it still applies nothing.
+ */
+export function selectPendingRelease(pending, { allowStaging = false } = {}) {
+  const eligible = [];
+  const refused = [];
+  for (const release of pending) {
+    const channel = channelOf(release.manifest);
+    if (channel === PRODUCTION_CHANNEL || allowStaging) eligible.push(release);
+    else refused.push({ release, channel });
+  }
+  const [candidate = null, ...older] = eligible;
+  return { candidate, older, refused };
 }
 
 /**
@@ -1053,6 +1302,7 @@ function writeReport(ctx, release, report) {
     directory: release.name,
     appRoot: ctx.appRoot,
     environment: ctx.environment,
+    channel: channelOf(release.manifest),
     workflowRun: release.manifest && typeof release.manifest.workflowRun === 'string' ? release.manifest.workflowRun : null,
     ...report,
   };
@@ -1109,7 +1359,14 @@ function writeReport(ctx, release, report) {
 }
 
 async function processOne(ctx, release) {
-  const validation = validateManifest(release.manifest, release.name);
+  const validation = validateManifest(release.manifest, release.name, {
+    provenance: {
+      publicKey: ctx.releasePublicKey,
+      repository: ctx.releaseRepository,
+      maxAgeMs: ctx.releaseMaxAgeMs,
+    },
+    allowStaging: ctx.dryRun,
+  });
   if (!validation.ok) {
     return writeReport(ctx, release, { result: 'rejected', commit: release.manifest?.commit ?? null, errors: validation.errors });
   }
@@ -1227,6 +1484,24 @@ export async function main(argv = process.argv.slice(2)) {
     process.stderr.write(`release agent: ${error.message}\n`);
     return 2;
   }
+
+  // Without the workflow's public key nothing can prove a package came from the
+  // approved publish workflow, so production releases are refused rather than
+  // applied on an unverifiable claim. A missing key is a configuration the
+  // operator can see and fix; it is not a reason to stop validating (and
+  // refusing) the packages that arrive.
+  try {
+    ctx.releasePublicKey = loadReleasePublicKey(ctx.releasePublicKeyFile);
+  } catch (error) {
+    process.stderr.write(`release agent: ${error.message}\n`);
+    return 2;
+  }
+  if (!ctx.releasePublicKey) {
+    process.stderr.write(
+      `release agent: no release signing public key at ${ctx.releasePublicKeyFile}; every production release will be rejected until it is installed (see docs/FTPS-CRON-RELEASE.md)\n`,
+    );
+  }
+
   const lockPath = acquireLock(ctx.agentRoot, ctx.lockStaleMs);
   if (!lockPath) {
     process.stdout.write('release agent: another run holds the lock; nothing to do\n');
@@ -1235,7 +1510,25 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     const pending = pendingReleases(ctx.incomingDir);
     if (pending.length === 0) return 0;
-    const [candidate, ...older] = pending;
+    const { candidate, older, refused } = selectPendingRelease(pending, { allowStaging: ctx.dryRun });
+    // A package that is not a production release is refused with a report, so
+    // whoever staged it sees why, and it never lingers in `incoming/` looking
+    // like a release that is about to be applied.
+    for (const { release, channel } of refused) {
+      writeReport(ctx, release, {
+        result: 'rejected',
+        commit: release.manifest?.commit ?? null,
+        channel,
+        errors: [
+          `this package is ${channel ? `"${channel}"` : 'not a production release'} and is never applied: only a package signed by the approved publish workflow (${PRODUCTION_WORKFLOW}) is production-eligible`,
+        ],
+      });
+    }
+    if (!candidate) {
+      process.stdout.write('release agent: no production-eligible release is pending\n');
+      // A refused package is a real event: exit non-zero so cron reports it.
+      return refused.length > 0 ? 1 : 0;
+    }
     for (const release of older) {
       writeReport(ctx, release, {
         result: 'superseded',
