@@ -23,17 +23,16 @@ and the migration entry points. It does not cover application behaviour.
 ### What is on `main`, and what is only in an open pull request
 
 Three controls that are often assumed to be part of the release path are recorded below.
-`environment: production` is not one of them any more: the open R11 pull request (#84) removes it,
-and the publish job reads repository-level secrets directly.
+`environment: production` is not used: PR #84 has merged, and the publish job reads repository-level
+secrets and variables directly after the credential-free owner-dispatch guard.
 
-| Control | On `main` | In the open R11 pull request |
-| --- | --- | --- |
-| `environment: production` on the publish job | no | no — removed; the job reads repository-level secrets directly |
-| `.github/CODEOWNERS` | no | yes |
-| Runner-side `CMEC_MIGRATE_CONFIRM` requirement before migrating | no | yes |
+| Control | On `main` |
+| --- | --- |
+| `environment: production` on the publish job | no — repository-level secrets/variables are used after owner dispatch validation |
+| `.github/CODEOWNERS` | yes — records owners; it does not enforce review without branch protection |
+| Runner-side `CMEC_MIGRATE_CONFIRM` requirement before migrating | yes — `migrate.sh --yes` exports the confirmation for the runner |
 
-Everything below describes `main` unless it says otherwise. When those changes land, the sections
-they touch are marked, so the operator knows which behaviour to expect.
+Everything below describes the current `main` branch unless explicitly marked as proposed.
 
 ## 2. Verified release architecture today
 
@@ -66,8 +65,8 @@ Changing that classifier is out of scope for any release-tooling work.
 `pull_request` trigger. It runs only through **Actions → Approved production publish → Run
 workflow**, and only from `main`:
 
-* inputs: `confirm_production_deploy` and `migration_preapproved` (both booleans, both default
-  `false`);
+* inputs: `expected_commit_sha` (the full 40-character SHA selected for release),
+  `confirm_production_deploy` and `migration_preapproved` (the two booleans default to `false`);
 * the job's `if:` requires `github.ref == 'refs/heads/main'` **and**
   `inputs.confirm_production_deploy`;
 * `permissions:` are `contents: read` and `actions: read` — nothing writable;
@@ -76,7 +75,8 @@ workflow**, and only from `main`:
 
 ### 2.3 What the publish run does, in order
 
-1. **Checkout the exact approved commit** (`ref: ${{ github.sha }}`, full history).
+1. **Checkout the exact owner-selected commit** (`ref: ${{ inputs.expected_commit_sha }}`, full history).
+   The credential-free guard first requires this full SHA to match the selected `main` commit.
 2. **Require a successful CI run for this exact commit** — `gh run list --workflow ci.yml --commit
    "$GITHUB_SHA"` and a `jq` assertion that some run is `completed` and `successful`. No run, or a
    run that is still going, fails the publish.
@@ -218,9 +218,9 @@ operator action on the host:
 in [MIGRATION.md](MIGRATION.md) (§1.3 pre-flight, §1.4 production runbook); backup and restore are
 in [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md).
 
-**Not on `main`:** the open R11 pull request adds a second confirmation inside the runner itself —
-`CMEC_MIGRATE_CONFIRM` must be set for a non-temporary database, and `migrate.sh` sets it from the
-operator's `--yes`. Until that lands, the only confirmation is `--yes` in `migrate.sh`.
+**Implemented on `main`:** the runner requires `CMEC_MIGRATE_CONFIRM` for a non-temporary database.
+`deploy/cpanel/migrate.sh --yes` sets and exports this variable after the operator explicitly
+confirms, so the runner independently enforces the confirmation.
 
 ## 6. Rollback
 
