@@ -9,12 +9,15 @@ import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
 import { AuthEventsService } from './auth-events.service';
 import {
-  createAccountLimiter,
+  accountFailureRateLimitKey,
+  createAccountFailureCounter,
   createAuthLimiter,
   createFailureLimiter,
   createRefreshLimiter,
   DbRateLimiter,
-  failedLoginRateLimitKey
+  delay,
+  failedLoginRateLimitKey,
+  loginDelayMs
 } from './rate-limit';
 import { nationalCodeHmac } from './national-code';
 import { randomToken } from './password';
@@ -132,16 +135,20 @@ export function studentLoginRateLimitKey(ip: string, dto: StudentLoginDto): stri
   return `student:${ip}:${studentIdentity(dto)}`;
 }
 
-/** The same identity without the address, for the distributed-attempt window. */
-export function studentAccountRateLimitKey(dto: StudentLoginDto): string {
-  return `student:acct:${studentIdentity(dto)}`;
+/**
+ * The account-wide failure key. It feeds the bounded sign-in delay only and is
+ * never a refusal path, so an attacker can no longer lock a named victim out
+ * (R10-M2). The raw national code never reaches it: the key carries the HMAC.
+ */
+export function studentAccountFailureKey(dto: StudentLoginDto): string {
+  return accountFailureRateLimitKey(`student:${studentIdentity(dto)}`);
 }
 
 @Controller('auth')
 export class AuthController {
   private readonly limiter: DbRateLimiter;
   private readonly refreshLimiter: DbRateLimiter;
-  private readonly accountLimiter: DbRateLimiter;
+  private readonly accountFailures: DbRateLimiter;
   private readonly failureLimiter: DbRateLimiter;
 
   constructor(
@@ -151,7 +158,7 @@ export class AuthController {
   ) {
     this.limiter = createAuthLimiter(dataSource);
     this.refreshLimiter = createRefreshLimiter(dataSource);
-    this.accountLimiter = createAccountLimiter(dataSource);
+    this.accountFailures = createAccountFailureCounter(dataSource);
     this.failureLimiter = createFailureLimiter(dataSource);
   }
 
@@ -171,14 +178,44 @@ export class AuthController {
    * Charges the address-wide budget for a refused credential check. Only a 401
    * counts: a pending or suspended account answered a correct password, and a
    * request already refused by a limiter must not be charged twice.
+   *
+   * The same rejection feeds the account-wide counter, which only ever adds a
+   * delay. Neither write carries the password or the raw identifier.
    */
-  private async chargeFailure(error: unknown, m: { ip?: string; userAgent?: string }) {
+  private async chargeFailure(error: unknown, m: { ip?: string; userAgent?: string }, accountFailureKey: string) {
     if (!(error instanceof ApiError) || error.status !== 401) return;
     try {
       await this.failureLimiter.hit(failedLoginRateLimitKey(m.ip || ''));
     } catch {
       /* the next request is refused by assertAddressBudget */
     }
+    try {
+      await this.accountFailures.charge(accountFailureKey);
+    } catch {
+      /* the delay is best-effort; the request has already been answered */
+    }
+  }
+
+  /**
+   * R10-M2 — a bounded delay before the password is verified. It grows with the
+   * failures this address has spent on this identity, plus one step once the
+   * account-wide counter is high, and is capped by `AUTH_DELAY_MAX_MS`. It never
+   * refuses: the victim of a distributed attempt still signs in, only slower.
+   */
+  private async applyLoginDelay(sourceKey: string, accountFailureKey: string) {
+    const ms = loginDelayMs(await this.limiter.count(sourceKey), await this.accountFailures.count(accountFailureKey));
+    await delay(ms);
+  }
+
+  /**
+   * A successful sign-in clears both counters for this source: the address's
+   * budget for this identity, and the account-wide failure counter. The
+   * address-wide failure budget is left alone — it is keyed on the address
+   * only and is not this sign-in's to spend.
+   */
+  private async resetSource(sourceKey: string, accountFailureKey: string) {
+    await this.limiter.reset(sourceKey);
+    await this.accountFailures.reset(accountFailureKey);
   }
 
   @Post('teacher/register')
@@ -208,24 +245,23 @@ export class AuthController {
     const m = meta(req);
     const email = String(dto.email || '').trim().toLowerCase();
     const key = `teacher:${m.ip}:${email}`;
-    const accountKey = `teacher:acct:${email}`;
+    const accountKey = accountFailureRateLimitKey(`teacher:${email}`);
     try {
       await this.limiter.hit(key);
-      await this.accountLimiter.hit(accountKey);
     } catch (error) {
       await this.recordRateLimited('teacher', m);
       throw error;
     }
     await this.assertAddressBudget(m);
+    await this.applyLoginDelay(key, accountKey);
     let result;
     try {
       result = await this.auth.loginTeacher(dto, m);
     } catch (error) {
-      await this.chargeFailure(error, m);
+      await this.chargeFailure(error, m, accountKey);
       throw error;
     }
-    await this.limiter.reset(key);
-    await this.accountLimiter.reset(accountKey);
+    await this.resetSource(key, accountKey);
     return this.finish(res, result);
   }
 
@@ -233,24 +269,23 @@ export class AuthController {
   async studentLogin(@Body() dto: StudentLoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
     const m = meta(req);
     const key = studentLoginRateLimitKey(m.ip || '', dto);
-    const accountKey = studentAccountRateLimitKey(dto);
+    const accountKey = studentAccountFailureKey(dto);
     try {
       await this.limiter.hit(key);
-      await this.accountLimiter.hit(accountKey);
     } catch (error) {
       await this.recordRateLimited('student', m);
       throw error;
     }
     await this.assertAddressBudget(m);
+    await this.applyLoginDelay(key, accountKey);
     let result;
     try {
       result = await this.auth.loginStudent(dto, m);
     } catch (error) {
-      await this.chargeFailure(error, m);
+      await this.chargeFailure(error, m, accountKey);
       throw error;
     }
-    await this.limiter.reset(key);
-    await this.accountLimiter.reset(accountKey);
+    await this.resetSource(key, accountKey);
     return this.finish(res, result);
   }
 

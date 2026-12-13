@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM node:22-bookworm-slim AS build
+# Node.js 24 in both stages: it is the project standard (CI's backend matrix and
+# the cPanel build both run 24) and the runtime the image is tested against.
+FROM node:24-bookworm-slim AS build
 # Frontend build tooling (terser) is a root devDependency.
 #
 # A two-subdomain deployment builds the page for its API: the pair is validated
@@ -25,8 +27,12 @@ COPY tools/build-frontend.mjs ./tools/build-frontend.mjs
 COPY deploy/csp.js ./deploy/csp.js
 RUN node tools/build-frontend.mjs
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production PORT=4000 CMEC_REPO_ROOT=/app
+# Assert the runtime, not the tag: a base image that silently changes its major
+# version must fail the build here instead of surfacing as a runtime surprise.
+RUN node -e "const major=Number(process.versions.node.split('.')[0]); if(major!==24){console.error('this image requires Node.js 24, found '+process.versions.node); process.exit(1)}" \
+ && node --version
 RUN apt-get update && apt-get install -y --no-install-recommends nginx && rm -rf /var/lib/apt/lists/* && rm -f /etc/nginx/sites-enabled/default
 WORKDIR /app
 COPY --from=build /app/backend/package.json ./backend/package.json

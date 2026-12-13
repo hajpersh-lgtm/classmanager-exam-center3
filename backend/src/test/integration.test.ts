@@ -3838,15 +3838,21 @@ test('Xdars API — integration', async (t) => {
   /** A failed sign-in: the limiter counts the attempt before the code is checked. */
   const studentAttempt = (nationalCode: string) =>
     api(ctx, 'POST', '/auth/student/login', { nationalCode, password: 'wrong-password' });
-  // The two identity windows (address+identity, and account) are what these
-  // cases are about. R10 added a third, address-only bucket that is charged
-  // after a credential rejection; it is asserted separately, so counting it in
-  // here would only hide which window a case is exercising.
+  // The address+identity window is the only *hard* per-identity limit since
+  // R11 removed the account-wide lock (R10-M2). The address-only failure budget
+  // and the account-wide failure counter that feeds the sign-in delay are
+  // asserted separately, so counting them here would hide which window a case
+  // is exercising.
   const limiterRows = async () =>
-    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key NOT LIKE 'failed:%'`);
+    ctx.dataSource.query(
+      `SELECT key, count AS hits FROM auth_rate_limits WHERE key NOT LIKE 'failed:%' AND key NOT LIKE 'acctfail:%'`
+    );
   /** The R10 address-wide failure budget. Carries the address and nothing else. */
   const failureRows = async () =>
     ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key LIKE 'failed:%'`);
+  /** The R11 account-wide failure counter: delay input only, never a refusal. */
+  const accountFailureRows = async () =>
+    ctx.dataSource.query(`SELECT key, count AS hits FROM auth_rate_limits WHERE key LIKE 'acctfail:%'`);
 
   await t.test('the sign-in limiter never stores a raw national code', async () => {
     await resetAuthLimits(ctx);
@@ -3854,26 +3860,32 @@ test('Xdars API — integration', async (t) => {
     assert.equal((await studentAttempt(code)).status, 401);
 
     const rows = await limiterRows();
-    // Two buckets: the client address and the account itself, so a distributed
-    // attempt cannot multiply its budget by changing address.
-    assert.equal(rows.length, 2);
-    const address = rows.find(
-      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
-    );
-    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
-    assert.ok(address && account, 'both limiter buckets exist');
+    // One hard window: the client address plus the identity it claims. R11
+    // removed the account-wide *lock* bucket, because anyone could fill it and
+    // lock a named victim out (R10-M2).
+    assert.equal(rows.length, 1);
+    const address = rows[0];
+    assert.ok(String(address.key).startsWith('student:'), 'the hard window is keyed by address and identity');
     assert.equal(JSON.stringify(rows).includes(code), false, 'no limiter record carries the raw code');
     const identity = `nc:${nationalCodeHmac(code)}`;
     assert.ok(String(address.key).endsWith(`:${identity}`), 'the address bucket is keyed by the HMAC');
-    assert.equal(account.key, `student:acct:${identity}`);
+    const locked = await ctx.dataSource.query(`SELECT key FROM auth_rate_limits WHERE key LIKE '%:acct:%'`);
+    assert.deepEqual(locked, [], 'there must be no account-wide lock bucket');
 
-    // The address-wide failure budget is a third record: it must exist, be
+    // The address-wide failure budget is a second record: it must exist, be
     // keyed on the address alone, and carry no part of the identity.
     const budget = await failureRows();
     assert.equal(budget.length, 1, 'the address failure budget is recorded');
     assert.ok(String(budget[0].key).startsWith('failed:'), 'the budget is keyed by the address');
     assert.equal(String(budget[0].key).includes(code), false, 'the budget carries no raw code');
     assert.equal(String(budget[0].key).includes(identity), false, 'the budget carries no identity');
+
+    // The account-wide counter is delay input only; it is keyed by the HMAC and
+    // never by the raw code.
+    const account = await accountFailureRows();
+    assert.equal(account.length, 1, 'the account-wide failure counter is recorded');
+    assert.equal(account[0].key, `acctfail:student:${identity}`);
+    assert.equal(JSON.stringify(account).includes(code), false, 'the counter carries no raw code');
   });
 
   await t.test('Persian, Arabic and ASCII digits share one limiter bucket', async () => {
@@ -3882,8 +3894,9 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 2, 'all three written forms land in the same buckets');
+    assert.equal(rows.length, 1, 'all three written forms land in the same bucket');
     rows.forEach((row: any) => assert.equal(Number(row.hits), 3));
+    (await accountFailureRows()).forEach((row: any) => assert.equal(Number(row.hits), 3));
   });
 
   await t.test('spaces and separators share the same limiter bucket', async () => {
@@ -3892,7 +3905,7 @@ test('Xdars API — integration', async (t) => {
       assert.equal((await studentAttempt(form)).status, 401);
     }
     const rows = await limiterRows();
-    assert.equal(rows.length, 2, 'separators do not create extra buckets');
+    assert.equal(rows.length, 1, 'separators do not create extra buckets');
     rows.forEach((row: any) => assert.equal(Number(row.hits), 4));
   });
 
@@ -3927,15 +3940,13 @@ test('Xdars API — integration', async (t) => {
     }
     assert.equal((await studentAttempt('001-234-5679')).status, 429, 'the eleventh attempt is blocked');
     const rows = await limiterRows();
-    assert.equal(rows.length, 2);
-    const address = rows.find(
-      (row: any) => String(row.key).startsWith('student:') && !String(row.key).startsWith('student:acct:')
-    );
-    const account = rows.find((row: any) => String(row.key).startsWith('student:acct:'));
+    assert.equal(rows.length, 1, 'one address+identity window, no account-wide lock');
+    const address = rows[0];
     // The address window is checked first, so the blocked request is counted
-    // there but never reaches the account window.
+    // there but never reaches the credential check.
     assert.equal(Number(address.hits), 11);
-    assert.equal(Number(account.hits), 10);
+    const account = await accountFailureRows();
+    assert.equal(Number(account[0].hits), 10, 'only a verified credential check charges the account counter');
     // The eleventh request was refused by the address window before any
     // password was verified, so it never charged the failure budget.
     const budget = await failureRows();

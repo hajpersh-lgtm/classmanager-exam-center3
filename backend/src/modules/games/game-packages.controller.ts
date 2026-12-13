@@ -3,6 +3,8 @@ import type { Request, Response } from 'express';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { parseOrigins } from '../../common/cors';
+import { config } from '../../config';
 import { GamePackagesService } from './game-packages.service';
 
 function teacherId(principal: Principal): string {
@@ -56,6 +58,29 @@ export class GamePackagesController {
 }
 
 /**
+ * The sandboxed game document's own policy.
+ *
+ * `default-src` must name the concrete application origin: a sandboxed document
+ * has an opaque origin, where `'self'` matches nothing. It is built from the
+ * configured `APP_ORIGIN` list and never from the request's Host header, which
+ * a client controls (DNS rebinding, a rewriting proxy) and which would
+ * otherwise add an origin of its choosing to the policy.
+ */
+export function gameContentCsp(appOrigin: string): string {
+  const origins = parseOrigins(appOrigin).filter((origin) => /^https?:\/\/[^/?#\s;'"`<>\\]+$/i.test(origin));
+  const source = origins.length ? origins.join(' ') : "'self'";
+  return [
+    'sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads',
+    "default-src " + source + " data: blob: 'unsafe-inline' 'unsafe-eval'",
+    "connect-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'"
+  ].join('; ');
+}
+
+/**
  * Serves the files of an uploaded game inside the sandboxed iframe.
  *
  * Access is granted by the capability token in the path (the sandboxed iframe
@@ -67,25 +92,14 @@ export class GamePackagesController {
 export class GameContentController {
   constructor(private readonly packages: GamePackagesService) {}
 
-  private csp(req: Request): string {
-    const host = String(req.headers.host || '').replace(/[^A-Za-z0-9.:\-[\]]/g, '');
-    const origin = host ? 'https://' + host + ' http://' + host : "'self'";
-    return [
-      'sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-downloads',
-      "default-src " + origin + " data: blob: 'unsafe-inline' 'unsafe-eval'",
-      "connect-src 'none'",
-      "object-src 'none'",
-      "base-uri 'none'",
-      "form-action 'none'",
-      "frame-ancestors 'self'"
-    ].join('; ');
+  private csp(): string {
+    return gameContentCsp(config.appOrigin);
   }
 
   @Get('game-content/:token/*')
   async content(
     @Param('token') token: string,
     @Param('0') filePath: string,
-    @Req() req: Request,
     @Res() res: Response
   ) {
     const file = await this.packages.content(token, filePath);
@@ -93,7 +107,7 @@ export class GameContentController {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', this.csp(req));
+    res.setHeader('Content-Security-Policy', this.csp());
     res.status(200).send(file.content);
   }
 }
