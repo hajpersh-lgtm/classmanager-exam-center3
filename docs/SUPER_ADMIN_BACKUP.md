@@ -161,8 +161,9 @@ Store downloaded copies encrypted and offline.
 
 `POST /admin/backups/:id/restore` (`202`) starts a restore job. The dialog shows the
 preflight first (`GET /admin/backups/:id/restore-preflight`), which blocks when the archive is
-not verified, its schema version differs from the running database, its file is missing, or
-the encryption key is not configured.
+not verified, its file is missing, the encryption key is not configured, or its schema cannot
+be brought forward safely (see below). It reports `restoreMode` (`current` or `forward`) and
+`forwardMigrations`, the list of migrations the restore will replay.
 
 Requirements enforced by the API:
 
@@ -175,17 +176,62 @@ Pipeline (the job's `stage` column reports each step):
 1. **تهیهٔ نسخهٔ ایمنی** — a verified safety backup of the current state is taken first. A
    restore cannot start without it.
 2. **بازنویسی در محیط موقت** — the archive is applied inside one PostgreSQL transaction.
-   Replacement rows are invisible to every other session until the commit.
-3. **اعتبارسنجی** — row counts, asset references and constraints are checked inside the
-   same transaction.
+   Replacement rows are invisible to every other session until the commit. A same-version
+   archive is written straight into the live schema; an older archive is first rebuilt in a
+   staging schema (see the next section).
+3. **اعتبارسنجی** — row counts, byte totals, file references, tenant boundaries and
+   constraints are checked inside the same transaction.
 4. **تعویض اتمی** — the commit is the cutover. Any failure, crash or lost connection leaves
-   PostgreSQL to roll the whole transaction back; the job is marked `rolled_back` and the
-   previous state is untouched.
+   PostgreSQL to roll the whole transaction back; the job is marked `rolled_back` (a failure
+   before the cutover transaction opens is `failed`) and the previous state is untouched.
 
 Because the cutover transaction holds locks, run a restore in a maintenance window. Sessions
 are invalidated (the `refresh_sessions` table is not restored), so every user signs in again.
 A restore is recorded in the audit log (`admin.backup.restore.requested`,
-`.validated`, `.completed`, `.failed` / `.rolled_back`).
+`.validated`, `.completed`, `.failed` / `.rolled_back`, and `.cleanup_failed` if a staging
+schema could not be removed).
+
+### Historical backups and forward migration
+
+A backup taken before a later migration used to be refused outright, which made every
+recovery point expire the moment one migration shipped. The restore centre now brings an
+older archive forward instead, and it does so with the repository's own migrations rather
+than a hand-written approximation of them:
+
+1. an empty **staging schema** (`cmec_restore_<12 hex>`) is created inside the restore
+   transaction;
+2. the registered migrations are replayed into it, in order, up to the exact version the
+   backup was taken at — so the staging schema is the schema that produced the archive;
+3. the archive is loaded into that schema by the normal loader, which verifies row counts,
+   byte totals and file references;
+4. the remaining migrations run against the restored rows, in order;
+5. the result is validated: structural parity with the live schema, no table that held data
+   left empty, tenant boundaries and asset references intact;
+6. the rows are copied into the live schema, in dependency order, inside the same
+   transaction that created everything above. The commit is the cutover.
+
+The staging schema is dropped before the job is reported `completed`. If the process dies
+between the commit and that drop, the runner removes the leftover schema on its next start;
+a schema belonging to a restore that is still in flight is never touched.
+
+**Supported:** an archive whose recorded schema version is one of the migrations this release
+registers, at or below the running application's version — for example a schema-33 archive on
+a schema-34 release, or a schema-32 archive that predates the backup tables themselves.
+
+**Refused, with an actionable message in the preflight:**
+
+| Case | Code |
+| --- | --- |
+| The archive was taken by a *newer* release (downgrade) | `SCHEMA_AHEAD` |
+| The recorded version matches no registered migration | `UNKNOWN_SCHEMA_VERSION` |
+| The version is missing or unreadable | `INVALID_SCHEMA_VERSION` |
+| The database is not at the version this release expects | `SCHEMA_NOT_CURRENT` |
+| The archive is corrupt, truncated or carries an unexpected table | refused during the run (`CHECKSUM_MISMATCH`, `INCOMPATIBLE`) |
+| The restored data breaks tenant boundaries, or the promotion violates a live constraint | refused during the run (`TENANT_MISMATCH`, or the constraint error) |
+
+A forward restore takes longer than a same-version one: it replays every migration up to the
+archive's version, loads the rows, runs the remaining migrations and copies the result. Plan
+the maintenance window accordingly.
 
 ## Retention and schedule
 
@@ -207,7 +253,8 @@ recovery point. Automatic deletions are audited with `reason: 'retention'`.
    open **بازیابی**, read the preflight warnings, write the reason, confirm the password and
    type the environment name (and `RESTORE` in production).
 3. Watch the stages. If the job ends `rolled_back` or `failed`, the data is unchanged; read the
-   error, fix the cause (usually a schema-version mismatch) and try again.
+   error, fix the cause (a corrupt or truncated archive, an archive from a newer release, data
+   that breaks tenant boundaries, or a constraint the restored rows violate) and try again.
 4. After a successful restore, ask users to sign in again and check **مرکز سلامت**.
 
 **The panel does not start** (server lost, database unusable):
@@ -262,6 +309,26 @@ delete 60, settings 30.
   loses every archive; losing the key makes every archive useless even if the volume survives.
   Copy the key to the host's secret store and the archives off the host if they must survive a
   lost machine.
-- The automated suite proves the pipeline against a throwaway database and a temporary
-  directory. A production backup, restore or deletion has not been exercised, and this document
-  does not claim otherwise.
+- **A forward restore replays migrations inside a staging schema.** Migration DDL that tests
+  for an object by bare name (`pg_constraint WHERE conname = …`) can see the live schema while
+  it runs, so a constraint may be skipped in the staging schema. The promoted rows are still
+  inserted into the live tables, whose constraints are enforced, so data that violates one
+  fails the promotion and the whole transaction rolls back — it can never be committed. The
+  effect is a stricter failure, never a weaker restore.
+- **Verification is not a rehearsal.** `verify` decrypts the archive, re-computes every table
+  checksum and every row count, and re-checks the byte totals — it proves the archive is
+  intact, not that a restore into this database would succeed. The staged phase of a restore
+  is the only end-to-end check, and it runs as part of the restore itself. An automated
+  "verify by restoring into a disposable database" job is a future operational task; it needs
+  a second PostgreSQL instance, which shared hosting does not provide.
+- **Schema state is reported separately from readiness.** `/health/ready` answers for
+  connectivity only; the Super Admin health centre reports the schema state (`current`,
+  `pending`, `inconsistent`, `uninitialised`) by comparing applied migration *names* with the
+  registry, so a renamed or skipped migration is visible instead of being hidden by a row
+  count. Restore progress is reported by this centre (`activeRestore` in
+  `GET /admin/backups/overview`), not inferred from process health.
+- The automated suite proves the pipeline against throwaway databases and a temporary
+  directory, on PostgreSQL 16 and 18. A production backup, restore or deletion has not been
+  exercised, and this document does not claim otherwise. See
+  [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md) for exactly what is
+  implemented, tested, and still needs a host, a disposable environment or a human decision.

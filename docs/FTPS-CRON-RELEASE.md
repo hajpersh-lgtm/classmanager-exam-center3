@@ -35,8 +35,8 @@ Everything the agent owns lives in one directory, separated by purpose:
 └── agent.log             the cron redirect
 ```
 
-This is the layout the host **must** have. The format-2 `apply-release.mjs` exists only on the
-`secure-package-provenance` PR branch, and neither it nor `release-signing.pub` is installed on the
+This is the layout the host **must** have. The format-2 `apply-release.mjs` is on `main` (PR #85),
+and neither it nor `release-signing.pub` is installed on the
 host yet, so those two rows are the target state, not the running one — see *Upgrading the host agent
 (required before the next publish)*.
 
@@ -124,16 +124,15 @@ Where this actually stands matters, so it is stated in four separate states rath
 
 | State | Status |
 | --- | --- |
-| **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. Implemented on the `secure-package-provenance` PR branch; not yet merged into `main`. |
-| **2. CI verified on the PR branch** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules on the PR branch, **not** the host and not `main`. |
-| **3. Workflow isolation implemented** | The staging dry run is local-only — no repository secret, no upload client, no remote path. This half needs nothing from the host, but it is **not active on `main`**: `main` still carries the staging workflow that uploads into `incoming/<sha>`. It takes effect only when this PR is merged. |
+| **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. **Merged into `main`** at `fde526c` (PR #85). |
+| **2. CI verified** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules on `main`, **not** the host. |
+| **3. Workflow isolation active** | The staging dry run on `main` is local-only — no repository secret, no upload client, no remote path. It holds no FTP credential and cannot write to the production staging area. |
 | **4. Production activation** | **Pending.** Host-side provenance enforcement waits on the host-agent upgrade and the public-key installation: the format-2 agent and the matching `release-signing.pub` must be installed on the host, and then a publish verified end to end. See *Upgrading the host agent* below. |
 
-Read the rest of this section as a description of the **code on the `secure-package-provenance` PR
-branch** and of what the host will enforce once step 4 is done — not as a report of the running host.
-On `main` today neither level is in force: the staging workflow still uploads into `incoming/<sha>`,
-and the installed agent understands only format 1. Level 1 becomes active when this PR is merged;
-level 2 only after the host is upgraded.
+Read the rest of this section as a description of the **code on `main`** and of what the host will
+enforce once step 4 is done — not as a report of the running host. The workflow-isolation half is in
+force on `main` today; the host-side half is not: the installed agent understands only format 1, so
+a publish is still blocked until the host is upgraded.
 
 The audit finding is therefore addressed on two independent levels:
 

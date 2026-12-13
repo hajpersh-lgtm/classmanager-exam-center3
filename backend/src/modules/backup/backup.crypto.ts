@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 
 /**
  * Encrypted archive format for the Backup & Restore Center.
@@ -168,9 +169,16 @@ export async function* readJsonLines(
   plainHash: crypto.Hash
 ): AsyncGenerator<ParsedLine> {
   let buffer = '';
+  // A chunk boundary can fall inside a multi-byte UTF-8 sequence — Persian text
+  // and emoji make that likely — and decoding each chunk on its own would turn
+  // the split character into two replacement characters. That silently corrupts
+  // the row, which then fails its table checksum on verification and would be
+  // restored as mojibake. StringDecoder holds the incomplete tail until the
+  // next chunk completes it.
+  const decoder = new StringDecoder('utf8');
   for await (const chunk of chunks) {
     plainHash.update(chunk);
-    buffer += chunk.toString('utf8');
+    buffer += decoder.write(chunk as Buffer);
     if (buffer.length > MAX_LINE_BYTES) throw new Error('archive contains an oversized line');
     let index = buffer.indexOf('\n');
     while (index >= 0) {
@@ -180,6 +188,7 @@ export async function* readJsonLines(
       index = buffer.indexOf('\n');
     }
   }
+  buffer += decoder.end();
   if (buffer.trim()) yield parseLine(buffer);
 }
 

@@ -63,6 +63,15 @@ export function sanitizeBackupFailure(error: unknown): { code: string; message: 
   if (/BACKUP_ENCRYPTION_KEY/.test(message)) {
     return { code: 'KEY_UNAVAILABLE', message: 'کلید رمزنگاری پشتیبان در دسترس نیست؛ تا تنظیم آن، پشتیبان‌گیری و بررسی ممکن نیست.' };
   }
+  if (/forward migration .* failed|schema replay failed/i.test(message)) {
+    return { code: 'MIGRATION_FAILED', message: 'اجرای مهاجرت روی نسخهٔ موقت ناموفق بود؛ بازیابی متوقف شد و پایگاه داده بدون تغییر ماند.' };
+  }
+  if (/breaks tenant boundaries/i.test(message)) {
+    return { code: 'TENANT_MISMATCH', message: 'دادهٔ بازیابی‌شده مرز کارگاه‌ها یا مالکیت را نقض می‌کند؛ بازیابی انجام نشد و پایگاه داده تغییر نکرد.' };
+  }
+  if (/emptied tables that held data/i.test(message)) {
+    return { code: 'VALIDATION_FAILED', message: 'مهاجرت روی دادهٔ بازیابی‌شده جدولی را خالی کرد؛ بازیابی انجام نشد.' };
+  }
   if (/checksum mismatch|authentication|auth tag|tag/i.test(message)) {
     return { code: 'CHECKSUM_MISMATCH', message: 'مهر صحت فایل با محتوای آن نمی‌خواند؛ فایل تغییر کرده یا آسیب دیده است.' };
   }

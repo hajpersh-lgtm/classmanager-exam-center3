@@ -5,6 +5,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { MIN_NATIONAL_CODE_KEY_LENGTH, config } from '../../config';
 import { MIGRATIONS } from '../../database/migrations';
+import { migrationTimestamp } from '../backup/backup-restore-forward';
 import { PageResult, pageResult, parsePagination } from '../../common/pagination';
 import { OperationalErrorSample, recentOperationalErrors } from './error-buffer';
 
@@ -32,6 +33,37 @@ export type HealthStatus = 'healthy' | 'degraded' | 'unavailable';
 
 export const HEALTH_COMPONENTS = ['api', 'database', 'migrations', 'storage', 'configuration'] as const;
 export type HealthComponent = (typeof HEALTH_COMPONENTS)[number];
+
+/**
+ * The database's schema state, as a distinct concept from "the process
+ * answers" and "the database accepts a connection".
+ *
+ *  - `current`       every migration this release registers is applied, and no
+ *                    applied migration is unknown to this release;
+ *  - `pending`       the code is ahead of the database: registered migrations
+ *                    have not been applied;
+ *  - `inconsistent`  the database carries a migration this release does not
+ *                    know (an older release wrote it, or it was renamed);
+ *  - `uninitialised` there is no migration table at all;
+ *  - `unavailable`   the state could not be read.
+ *
+ * This is compared by migration *name*, not by counting rows: a renamed or
+ * replaced migration has the same count and a different schema.
+ */
+export type SchemaState = 'current' | 'pending' | 'inconsistent' | 'uninitialised' | 'unavailable';
+
+export interface SchemaReport {
+  state: SchemaState;
+  applied: number;
+  registered: number;
+  pending: number;
+  /** Registered migrations the database has not applied (most recent first). */
+  pendingMigrations: string[];
+  /** Applied migrations this release does not register. */
+  unknownMigrations: string[];
+  appliedVersion: number;
+  registeredVersion: number;
+}
 
 const COMPONENT_LABELS: Record<HealthComponent, string> = {
   api: 'سرویس API',
@@ -69,6 +101,8 @@ export interface HealthReport {
   version: string;
   checks: HealthCheck[];
   migrations: { applied: number; registered: number; pending: number } | null;
+  /** Schema readiness, kept separate from connectivity and from liveness. */
+  schema: SchemaReport | null;
   openIncidents: number | null;
   recentErrors: OperationalErrorSample[];
 }
@@ -129,6 +163,7 @@ export class HealthService {
   private cachedAt = 0;
   private inFlight: Promise<HealthReport> | null = null;
   private lastMigrations: HealthReport['migrations'] = null;
+  private lastSchema: SchemaReport | null = null;
   /**
    * Failures observed while PostgreSQL itself was unreachable. They cannot be
    * written at that moment, so they are held here and flushed as a closed
@@ -152,11 +187,21 @@ export class HealthService {
     return this.inFlight;
   }
 
-  /** Minimal readiness answer: is the database reachable right now? */
-  async readiness(): Promise<{ ready: boolean; checkedAt: string }> {
+  /**
+   * Minimal readiness answer. `ready` proves only that PostgreSQL accepts a
+   * query right now; it is deliberately not a statement about the schema. The
+   * schema state is returned alongside it (`current`, `pending`,
+   * `inconsistent`, …) so a caller that cares about schema currency can say so,
+   * and the public health controller keeps answering with `{ status }` only.
+   */
+  async readiness(): Promise<{ ready: boolean; schema: SchemaState | null; checkedAt: string }> {
     const report = await this.report(false);
     const database = report.checks.find((check) => check.component === 'database');
-    return { ready: Boolean(database && database.status !== 'unavailable'), checkedAt: report.checkedAt };
+    return {
+      ready: Boolean(database && database.status !== 'unavailable'),
+      schema: report.schema?.state ?? null,
+      checkedAt: report.checkedAt
+    };
   }
 
   /** Filtered, paginated incident history (operational, never the audit trail). */
@@ -214,6 +259,7 @@ export class HealthService {
       version: config.version,
       checks,
       migrations: this.lastMigrations,
+      schema: this.lastSchema,
       openIncidents: null,
       recentErrors: recentOperationalErrors()
     };
@@ -272,43 +318,96 @@ export class HealthService {
   private async checkMigrations(checkedAt: string, database: HealthCheck): Promise<HealthCheck> {
     if (database.status === 'unavailable') {
       this.lastMigrations = null;
+      this.lastSchema = null;
       return this.result('migrations', 'unavailable', 0, checkedAt, 'بدون اتصال به پایگاه داده، وضعیت مهاجرت‌ها قابل بررسی نیست.');
     }
     const started = process.hrtime.bigint();
-    const registered = MIGRATIONS.length;
+    // Compared by name, not by row count: the newest migration file in the
+    // repository proves nothing about what the database actually ran.
+    const registered = MIGRATIONS.map((migration) => String((migration as any)?.name || '')).filter(Boolean);
     try {
-      const rows = await this.dataSource.query('SELECT count(*)::int AS applied FROM migrations');
-      const applied = Number(rows?.[0]?.applied) || 0;
-      const pending = Math.max(0, registered - applied);
-      this.lastMigrations = { applied, registered, pending };
+      const rows = await this.dataSource.query('SELECT name FROM migrations ORDER BY timestamp, id');
+      const appliedNames = (rows as any[]).map((row) => String(row?.name || '')).filter(Boolean);
+      const appliedSet = new Set(appliedNames);
+      const registeredSet = new Set(registered);
+      const pendingMigrations = registered.filter((name) => !appliedSet.has(name));
+      const unknownMigrations = appliedNames.filter((name) => !registeredSet.has(name));
+      const appliedVersion = appliedNames.reduce((max, name) => Math.max(max, migrationTimestamp(name)), 0);
+      const registeredVersion = registered.reduce((max, name) => Math.max(max, migrationTimestamp(name)), 0);
+      const state: SchemaState = unknownMigrations.length
+        ? 'inconsistent'
+        : pendingMigrations.length
+          ? 'pending'
+          : 'current';
+      this.lastMigrations = {
+        applied: appliedNames.length,
+        registered: registered.length,
+        pending: pendingMigrations.length
+      };
+      this.lastSchema = {
+        state,
+        applied: appliedNames.length,
+        registered: registered.length,
+        pending: pendingMigrations.length,
+        pendingMigrations: pendingMigrations.slice(-5),
+        unknownMigrations: unknownMigrations.slice(0, 5),
+        appliedVersion,
+        registeredVersion
+      };
       const latencyMs = elapsedMs(started);
-      if (pending > 0) {
+      if (state === 'inconsistent') {
         return this.result(
           'migrations',
           'degraded',
           latencyMs,
           checkedAt,
-          `${pending} مهاجرت اعمال‌نشده باقی مانده است؛ کد از ساختار پایگاه داده جلوتر است.`
+          `${unknownMigrations.length} مهاجرت اعمال‌شده در این نسخهٔ کد شناخته نمی‌شود؛ وضعیت شِما با برنامه هم‌خوان نیست.`
         );
       }
-      if (applied > registered) {
+      if (state === 'pending') {
         return this.result(
           'migrations',
           'degraded',
           latencyMs,
           checkedAt,
-          'نسخهٔ پایگاه داده از این نسخهٔ کد جلوتر است؛ احتمال اجرای کد قدیمی روی پایگاه دادهٔ جدید.'
+          `${pendingMigrations.length} مهاجرت اعمال‌نشده باقی مانده است؛ کد از ساختار پایگاه داده جلوتر است.`
         );
       }
-      return this.result('migrations', 'healthy', latencyMs, checkedAt, 'همهٔ مهاجرت‌های شناخته‌شده اعمال شده‌اند.');
+      return this.result(
+        'migrations',
+        'healthy',
+        latencyMs,
+        checkedAt,
+        'همهٔ مهاجرت‌های شناخته‌شده اعمال شده‌اند و مهاجرت ناشناخته‌ای در پایگاه داده نیست.'
+      );
     } catch (error: any) {
       this.lastMigrations = null;
       const latencyMs = elapsedMs(started);
       // 42P01: the migrations table does not exist yet — an uninitialised
       // schema, not an unreachable database.
       if (error?.code === '42P01') {
+        this.lastSchema = {
+          state: 'uninitialised',
+          applied: 0,
+          registered: registered.length,
+          pending: registered.length,
+          pendingMigrations: registered.slice(-5),
+          unknownMigrations: [],
+          appliedVersion: 0,
+          registeredVersion: registered.reduce((max, name) => Math.max(max, migrationTimestamp(name)), 0)
+        };
         return this.result('migrations', 'degraded', latencyMs, checkedAt, 'ساختار پایگاه داده مقدار‌دهی نشده است؛ مهاجرت‌ها اجرا نشده‌اند.');
       }
+      this.lastSchema = {
+        state: 'unavailable',
+        applied: 0,
+        registered: registered.length,
+        pending: registered.length,
+        pendingMigrations: [],
+        unknownMigrations: [],
+        appliedVersion: 0,
+        registeredVersion: 0
+      };
       return this.result('migrations', 'unavailable', latencyMs, checkedAt, 'خواندن وضعیت مهاجرت‌ها ممکن نشد.');
     }
   }

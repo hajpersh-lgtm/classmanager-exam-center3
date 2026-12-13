@@ -39,7 +39,7 @@ worse in practice because a new migration has landed.
 | Areas audited | **15** (see §B) |
 | Feature rows re-assessed | **50** — 40 complete & verified · 5 partially implemented · 1 implemented-not-verified · 4 not implemented (3 intentional) |
 | Critical (P0) blockers | **0 open in code** — P0-1 is addressed on two independent levels, and they are **not** at the same stage. (a) *Workflow isolation — active now:* the staging dry run builds and validates its package locally and cannot upload anything, so a dry-run package has no path to production. (b) *Signed release provenance — implemented and CI-tested, not yet active on the host:* the agent applies only a package signed by the owner-gated publish job, once it is the format-2 agent with the matching `release-signing.pub`. Production publishing stays blocked until that upgrade is installed and verified; until then layer (b) enforces nothing on the host and layer (a) is the protection actually in force |
-| Release-blocking (P1) defects | **1** — a platform archive taken before the latest migration cannot be restored |
+| Release-blocking (P1) defects | **0 open** — P1-1 (an archive taken before the latest migration could not be restored) is closed in Phase 2: an older archive is now brought forward by replaying the repository's own migrations in an isolated staging schema and promoting the validated result. See §C.2 and [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md) |
 | Important incomplete functionality (P2) | **3** |
 | Polish / improvements (P3) | **8** (one of them is a designed gate, not a defect) |
 | CI on `4c70f68` | `CI` **success**, `Main branch release guard` **success** |
@@ -51,8 +51,10 @@ and covered by executed tests. The *release path* is **not** ready to be switche
 closed in code (signed release provenance, covered by executed regression tests), but the host
 agent must be upgraded and the release public key installed before the next publish — until then
 the agent refuses every package, which is the safe failure but still a blocked release path.
-P1-1 must be closed before the restore centre is relied on for disaster recovery of anything older
-than the current migration set.
+P1-1 is closed in code: the restore centre now brings an older archive forward instead of refusing
+it. What remains for disaster recovery is operational — a rehearsal on a copy of production, an
+RTO measurement, and the host-side prerequisites listed in
+[`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md).
 
 **What the product is not:** the AI Game Builder does not exist (intentionally disabled; no
 Groq integration exists anywhere in the repository), AI providers are not configured by
@@ -154,7 +156,7 @@ Legend: **CV** = COMPLETE & VERIFIED · **IV** = IMPLEMENTED BUT NOT FULLY VERIF
 | 39 | Feature flags & platform settings | **CV** | `feature-flags.registry.ts`, `platform-settings.service.ts`; flags default safe (`ai.generate`, `registration.teacher`, `games.html5_upload`) |
 | 40 | Backup & restore (workspace + platform), encrypted archives, safety backup, retention | **CV** | `backup-restore.service.ts` (single cutover transaction `:224-266`, advisory lock `:229`, bounded timeouts `:226-227`, cutover marker in the same tx `:252-260`), verified synchronous safety backup before cutover (`:206`), retention never drops the last valid point (`backup.service.ts:444-478`); `backup-restore.test.ts` (now including crash-recovery audit replay `:700-748`), `data-restore.test.ts` |
 | 41 | `exam_answers` in export/import; historical grading preserved | **CV** | `data-restore.test.ts:231,256`, `integration.test.ts:1426` |
-| 42 | **Restoring an older full archive** | **PI** | Still refused, and **stricter in practice than at the previous audit**: `backup-restore.service.ts:59-62` and `:195` throw on a schema-version mismatch, `backup.snapshot.ts:217-220` derives `schemaVersion` from the newest migration, and `:490-495` requires an exact table set in both directions. The new `1700000003400-CmqImportApproval` migration therefore invalidates every archive taken before it. See P1-1 |
+| 42 | **Restoring an older full archive** | **CV** (Phase 2) | At the time of this audit the centre refused any archive whose schema version differed from the running one, so the `1700000003400-CmqImportApproval` migration invalidated every earlier archive. Phase 2 replaced the equality check with a forward restore: the registered migrations are replayed into a staging schema up to the archive's version, the archive is loaded there, the remaining migrations run against the restored rows, the result is validated (schema parity, tenant boundaries, asset references) and promoted inside the same transaction. A newer or unknown schema is refused in preflight. `backup-restore-forward.ts`, `backup-restore-history.test.ts`. See §C.2 |
 | 43 | Backup persistence across container recreation | **IV** | Named volume `xdars-backup-archives` + `BACKUP_DIR` validated by the production compose config; no automated runtime test (P3-2) |
 | 44 | Migration safety and rollback | **CV** | `run-migrations.ts:84-152` refuses to connect unless the database is a throwaway `*_test`/`*_ci` one or `CMEC_MIGRATE_CONFIRM=yes` (unparseable URL fails closed; `migration-gate.test.ts` proves refusal with zero socket connections); `migrations.postgres.test.ts`, `migrations.resilience.test.ts`, `migrations.audit-rollback.test.ts` ("the audited migrations roll back and re-apply without losing rows"). The new CMQ approval migration has a real `down()` and is registered in `migrations/index.ts:79` |
 
@@ -267,6 +269,30 @@ table/column set actually written, accept additive migrations (missing tables on
 a genuinely incompatible archive in preflight with an actionable message. Extend
 `backup-restore.test.ts` with a legacy-archive case in both directions.
 
+**Status: closed in Phase 2.** The equality check is gone. A restore now decides with
+`planForwardRestore` (`backend/src/modules/backup/backup-restore-forward.ts`):
+
+- an archive from a **newer** schema is refused (`SCHEMA_AHEAD`) — there is no downgrade path,
+  and pretending otherwise would drop data;
+- an archive whose version matches **no registered migration** is refused
+  (`UNKNOWN_SCHEMA_VERSION`), as is one with no usable version;
+- a database that is not at the version the code expects is refused (`SCHEMA_NOT_CURRENT`);
+- an **older** archive is restored by replaying this repository's own migrations into an
+  isolated staging schema (`cmec_restore_<12 hex>`) up to the archive's version, loading the
+  archive there with the normal verifying loader, running the remaining migrations against the
+  restored rows, validating schema parity, tenant boundaries and asset references, and copying
+  the result into the live schema inside the same transaction. A failure at any step rolls the
+  whole transaction back.
+
+The recommended "store the table/column set actually written" is not needed and was not done:
+rebuilding the source schema from the migrations is stronger than tolerating a guessed
+difference, because the migrations themselves transform the data. `backup-restore-history.test.ts`
+covers a genuine schema-33 archive, a genuine schema-32 archive, a same-version archive, a
+newer schema, an unknown boundary, a truncated archive, an unexpected table, a tenant-boundary
+violation, a promotion that violates a live constraint, and a failing forward migration. The
+remaining limitation is operational, not functional: a real rehearsal on a copy of production
+has not been run (see [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md)).
+
 ### C.3 P2 — important incomplete functionality
 
 **P2-1 · Formulas render in 11 surfaces but not on result, review or grading screens.**
@@ -357,7 +383,7 @@ improvement.
 | # | Priority | Task | Problem / acceptance criteria | Depends on | Risk if deferred |
 | --- | --- | --- | --- | --- | --- |
 | **R1** | **P0** | Close the dry-run release bypass — **code done on `secure-package-provenance`; host agent upgrade pending** | Two layers, each sufficient, at different stages. (a) *Pending host activation:* signed release provenance (manifest format 2) — the publish workflow signs with `RELEASE_PROVENANCE_KEY` and the agent verifies with `release-signing.pub`, refusing a staging, unsigned, foreign, tampered, replayed or old-format package before it reads the archive; implemented and CI-tested, but the host still runs the format-1 agent, so nothing is enforced there yet. (b) *Active now:* the staging dry run builds and validates locally, holds no secret, installs no upload client and cannot write to the production staging area. Regression tests prove a staged dry-run package is neither selected nor applied, and that a dry-run validation leaves a production staging tree unchanged | host agent upgrade + `release-signing.pub` install | Publishing stays blocked until the host runs the new agent — safe, but unavailable |
-| **R2** | **P1** | Restore older full archives | Archive version is no longer derived from the newest migration; additive migrations are tolerated; an incompatible archive is refused in preflight with an actionable message; `backup-restore.test.ts` covers both | — | Disaster recovery depends on PostgreSQL dumps for anything older than the last migration |
+| **R2** | **P1** | Restore older full archives — **done in Phase 2** | An older archive is rebuilt in a staging schema by replaying the repository's migrations to the archive's version, forward-migrated, validated and promoted in one transaction; a newer or unknown schema is refused in preflight with an actionable message; `backup-restore-history.test.ts` covers both directions and every refusal. Remaining work is operational: a rehearsal on a copy of production and an RTO measurement | — | — (closed) |
 | **R3** | **P2** | Finish formula rendering | `formulas` is carried in the result/review and grading payloads and the existing helper is called in the four remaining surfaces; a test asserts each surface renders | R1 (unrelated, same release train) | Maths results and grading stay unreadable for teachers and students |
 | **R4** | **P2** | Reliability coefficient or an honest claim | KR-20 + α with a minimum-sample guard, or the docs stop claiming reliability | — | Teachers over-trust tests; the audit's own claim was wrong once already |
 | **R5** | **P2** | Read-only AI provider status | Admin route + panel section: provider, model, timeout, configured/not, last error class — never the key | — | Operators cannot self-diagnose AI |
@@ -463,7 +489,7 @@ the real agent and the real packager, but no workflow was dispatched and nothing
 | P2-1 formulas never typeset | **P2-1, narrowed** | KaTeX is bundled and wired into 11 surfaces (#68); four result/review/grading surfaces still print raw LaTeX |
 | P2-2 server-mode CMQ import drops formulas/provenance/confidence | **closed** | Persisted and sanitized server-side, frozen into exams (#69); answer confirmation is server-written, HMAC-signed and re-verified on read/restore |
 | P2-3 no server-mode CMQ review gate | **closed** | Per-question review → approve → import, with a server-computed content hash, row lock, and approval consumed in the import transaction (#70) |
-| P2-4 older full archive refused | **P1-1, raised** | Still refused, and the new CMQ migration now invalidates every earlier archive |
+| P2-4 older full archive refused | **closed (P1-1, Phase 2)** | The schema-equality gate was replaced by a staged forward restore that replays the real migrations and validates before promoting; a newer or unknown schema is still refused. Proven by `backup-restore-history.test.ts` on PostgreSQL 16 and 18 |
 | P2-5 no admin AI provider surface | **P2-2, unchanged** | No status route or panel section was added |
 | P3-1 … P3-6 | **P3-1 … P3-6, all still present** | Re-checked individually; P3-6 confirmed to be a designed gate |
 | — | **P0-1 (new, fixed in code; host activation pending)** | The staging dry-run workflow could stage a package the production cron would apply. The upload path is gone — the staging dry run now builds and validates locally without uploading anything, and that is in force today. Signed release provenance is implemented and CI-tested but enforces nothing on the host until the format-2 agent and `release-signing.pub` are installed, so publishing stays blocked in the meantime |
