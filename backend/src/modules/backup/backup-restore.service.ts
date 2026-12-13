@@ -82,8 +82,8 @@ export class BackupRestoreService {
       compatible: blockers.length === 0,
       blockers,
       warnings,
-      requiresProductionConfirmation: config.isProd,
-      confirmationText: config.isProd ? 'RESTORE' : '',
+      requiresProductionConfirmation: config.secureDeployment,
+      confirmationText: config.secureDeployment ? 'RESTORE' : '',
       safetyBackupRequired: true,
       cutover: 'transactional',
       exclusions: (record.manifest as any)?.excluded || []
@@ -106,7 +106,7 @@ export class BackupRestoreService {
     if (target !== config.nodeEnv) {
       throw errors.validation('محیط هدف را دقیقاً همان‌طور که نمایش داده شد تأیید کنید.');
     }
-    if (config.isProd) {
+    if (config.secureDeployment) {
       if (input.confirmProduction !== true || String(input.confirmationText || '') !== 'RESTORE') {
         throw errors.validation('برای بازیابی در محیط تولید، تأیید جداگانه و عبارت RESTORE الزامی است.');
       }

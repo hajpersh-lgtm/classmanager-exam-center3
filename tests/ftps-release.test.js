@@ -224,9 +224,13 @@ async function startHealth({ appRoot, stale = false, down = false }) {
   };
 }
 
-function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
+function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [], dropEnv = [] }) {
   const env = {
     ...process.env,
+    // R11: a real release must state its environment identity. A host is one
+    // of production/staging; tests act as a production host unless a case
+    // drops the value to prove the refusal.
+    CMEC_ENV: 'production',
     CMEC_APP_ROOT: appRoot,
     CMEC_STAGING_ROOT: staging,
     CMEC_AGENT_ROOT: agentDirOf(staging),
@@ -241,6 +245,7 @@ function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [] }) {
   // to refuse: a release without a stated target would otherwise probe
   // Production and certify the wrong environment.
   if (healthBase === null) delete env.CMEC_HEALTH_BASE_URL;
+  for (const key of dropEnv) delete env[key];
   return spawnSync(process.execPath, [AGENT, ...args], {
     encoding: 'utf8',
     timeout: 90000,
@@ -408,6 +413,7 @@ test('a valid release is applied, and host files outside the release survive', t
     assert.equal(state.payload.lastResult, 'applied');
     assert.equal(state.payload.deployedRun, WORKFLOW_RUN_A, 'the state names the publish run that deployed it');
     assert.equal(state.payload.sequence, 1, 'the first state is sequence 1');
+    assert.equal(state.payload.environment, 'production', 'the signed state records the environment identity');
   } finally {
     await health.close();
   }
@@ -1567,4 +1573,85 @@ test('a failing git diff blocks the release instead of reading as no change', ()
   assert.equal(attested.status, 0, attested.stdout + attested.stderr);
   assert.match(attested.summary, /\*\*HIGH\*\*/);
   assert.match(attested.summary, /could not be computed/);
+});
+
+/* ------------------------------------------------ environment identity (R11) */
+
+test('a real release must state its environment identity', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+
+    // Without CMEC_ENV the signed state could not say which host it belongs
+    // to, so a staging and a production host could share a baseline. Refuse.
+    const missing = runAgent({ appRoot, staging, healthBase: health.base, dropEnv: ['CMEC_ENV'] });
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.match(missing.stderr, /CMEC_ENV is not set/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the refusal happens before any copy');
+    assert.equal(exists(staging, `incoming/${COMMIT}/report.json`), false, 'no report claims a result');
+
+    const unknown = runAgent({ appRoot, staging, healthBase: health.base, extraEnv: { CMEC_ENV: 'prodution' } });
+    assert.equal(unknown.status, 2, unknown.stderr);
+    assert.match(unknown.stderr, /not a known release environment/);
+
+    // The staging dry-run workflow publishes nothing, so it stays usable
+    // without a stated environment (the behaviour the workflow relies on).
+    const dry = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'], dropEnv: ['CMEC_ENV'] });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(reportOf(staging).result, 'dry_run');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a signed state from another environment is not a baseline for this one', tarTest, async () => {
+  const { appRoot, staging, agentRoot, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { signDeployedState } = await loadAgent();
+    // Same signing key, wrong identity: authentic, but not this host's state.
+    const stagingState = signDeployedState(statePayload({ environment: 'staging' }), key.privateKey);
+    fs.writeFileSync(path.join(agentRoot, 'state.json'), JSON.stringify(stagingState, null, 2));
+
+    buildRelease({ staging, commit: COMMIT });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    // A noop would have skipped the copy; the chain restart must apply it.
+    assert.equal(reportOf(staging).result, 'applied');
+
+    const state = JSON.parse(fs.readFileSync(path.join(agentRoot, 'state.json'), 'utf8'));
+    assert.equal(state.payload.environment, 'production');
+    assert.equal(state.payload.deployedSha, COMMIT);
+    assert.equal(state.payload.sequence, 1, 'the chain restarted under the production identity');
+  } finally {
+    await health.close();
+  }
+});
+
+test('the workflow verifier rejects a state from the other environment', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyBaseline } = await loadVerify();
+
+  const productionState = signDeployedState(statePayload({ environment: 'production' }), privateKey);
+  const matching = verifyBaseline({
+    document: productionState,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    expectedEnvironment: 'production',
+  });
+  assert.equal(matching.problem, null, matching.problem);
+  assert.equal(matching.baseline, COMMIT);
+
+  const mismatched = verifyBaseline({
+    document: productionState,
+    publicKeyPem,
+    runs: [PUBLISH_RUN_A],
+    currentRunId: '9999',
+    expectedEnvironment: 'staging',
+  });
+  assert.equal(mismatched.baseline, null);
+  assert.match(mismatched.problem, /belongs to "production", not "staging"/);
 });

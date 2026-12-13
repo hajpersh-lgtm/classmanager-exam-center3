@@ -39,7 +39,8 @@ import { BackupModule } from './modules/backup/backup.module';
       migrations: MIGRATIONS,
       synchronize: false,
       migrationsRun: false,
-      logging: false
+      logging: false,
+      extra: config.dbPoolOptions
     }),
     AuditModule,
     AuthModule,

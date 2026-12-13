@@ -181,7 +181,7 @@ export function runHistoryProblem(payload, runs, currentRunId, contract = readPu
  * `baseline` is the only value the workflow may use, and it is non-null only
  * when every check passed.
  */
-export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, contract, now = Date.now() }) {
+export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, contract, expectedEnvironment = '', now = Date.now() }) {
   const empty = { ok: false, baseline: null, problem: null, reason: null, sequence: null, stateId: null, deployedSha: null, deployedRun: null, keyId: null };
   const { key, problem } = loadPublicKey(publicKeyPem);
   if (!key) return { ...empty, problem };
@@ -191,6 +191,20 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
   const verified = verifySignedState(document, key, { now });
   if (!verified.ok) return { ...empty, problem: `the host baseline is not authentic: ${verified.reason}` };
   const payload = verified.payload;
+  // R11: when the caller states which host it is talking to, a state signed for
+  // the other environment is not a baseline for this one, even though its
+  // signature is valid. A legacy state without the field is accepted only when
+  // no expectation is stated.
+  if (expectedEnvironment) {
+    const expected = String(expectedEnvironment).trim().toLowerCase();
+    const actual = payload.environment ? String(payload.environment) : '';
+    if (actual !== expected) {
+      return {
+        ...empty,
+        problem: `the host state belongs to "${actual || 'an unnamed environment'}", not "${expected}"`,
+      };
+    }
+  }
   const info = {
     sequence: payload.sequence,
     stateId: payload.stateId,
@@ -304,6 +318,7 @@ if (invokedDirectly) {
       publicKeyPem: readOrNull(args['public-key']) ?? '',
       runs,
       currentRunId: typeof args['current-run'] === 'string' ? args['current-run'] : '',
+      expectedEnvironment: typeof args.environment === 'string' ? args.environment : '',
       now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);

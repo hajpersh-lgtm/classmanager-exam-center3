@@ -48,14 +48,36 @@ export class AttemptsService {
     if (!workspaceIds.length) return [];
     const rows = await this.assignments.find({ where: { workspaceId: In(workspaceIds), active: true } });
     const visible = rows.filter((row) => eligibleFor(row, student.id, contexts));
+    if (!visible.length) return [];
     const now = new Date();
+    // Batched lookups: the previous shape ran one exam, one attempt, one
+    // grading and one result query per assignment, so a student with 40
+    // assignments issued ~160 queries on every portal load. Four queries total
+    // now, and the result is identical: same rows, same order, same fields.
+    const examRows = await this.exams.find({ where: { id: In(Array.from(new Set(visible.map((row) => row.examId)))) } });
+    const examById = new Map(examRows.map((exam) => [exam.id, exam]));
+    const published = visible.filter((row) => {
+      const exam = examById.get(row.examId);
+      return !!exam && exam.status === 'published';
+    });
+    const attemptRows = published.length
+      ? await this.attempts.find({ where: { assignmentId: In(published.map((row) => row.id)), studentId: student.id } })
+      : [];
+    const attemptByAssignment = new Map(attemptRows.map((attempt) => [attempt.assignmentId, attempt]));
+    const attemptIds = attemptRows.map((attempt) => attempt.id);
+    const records = attemptIds.length ? await this.grading.find({ where: { attemptId: In(attemptIds) } }) : [];
+    const recordByAttempt = new Map(records.map((record) => [record.attemptId, record]));
+    const releasedRows = attemptIds.length
+      ? await this.results.find({ where: { attemptId: In(attemptIds), withdrawnAt: IsNull() } })
+      : [];
+    const releasedByAttempt = new Map(releasedRows.map((row) => [row.attemptId, row]));
     const out: any[] = [];
-    for (const row of visible) {
-      const exam = await this.exams.findOne({ where: { id: row.examId } });
-      if (!exam || exam.status !== 'published') continue;
-      const attempt = await this.attempts.findOne({ where: { assignmentId: row.id, studentId: student.id } });
-      const submission = attempt ? await this.grading.findOne({ where: { attemptId: attempt.id } }) : null;
-      const released = attempt ? await this.activeResult(attempt.id) : null;
+    for (const row of published) {
+      const exam = examById.get(row.examId);
+      if (!exam) continue;
+      const attempt = attemptByAssignment.get(row.id) || null;
+      const submission = attempt ? recordByAttempt.get(attempt.id) || null : null;
+      const released = attempt ? releasedByAttempt.get(attempt.id) || null : null;
       out.push({
         assignmentId: row.id,
         workspaceId: row.workspaceId,

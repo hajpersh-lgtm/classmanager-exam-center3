@@ -393,7 +393,7 @@ export class AuthController {
    * `Secure` inside `cookiePolicy`, so it can never be emitted without it.
    */
   private sessionCookiePolicy() {
-    return cookiePolicy(config.cookieSameSite, config.isProd);
+    return cookiePolicy(config.cookieSameSite, config.secureDeployment);
   }
 
   private finish(res: Response, result: any) {
@@ -417,9 +417,7 @@ export class AuthController {
       ...policy,
       path: '/'
     });
-    return {
-      accessToken: result.accessToken,
-      refreshToken: result.refreshToken,
+    const body: Record<string, any> = {
       csrfToken: result.csrfToken,
       expiresAt: result.expiresAt,
       ...(result.user ? { user: result.user } : {}),
@@ -427,6 +425,14 @@ export class AuthController {
       ...(result.enrollments ? { enrollments: result.enrollments } : {}),
       ...(result.workspace !== undefined ? { workspace: result.workspace } : {})
     };
+    // The tokens are already in httpOnly cookies. `AUTH_BEARER_TOKENS=0` keeps
+    // them out of the body entirely (cookie-only clients), while the default
+    // keeps the existing Bearer contract working during the migration.
+    if (config.bearerTokensInBody) {
+      body.accessToken = result.accessToken;
+      body.refreshToken = result.refreshToken;
+    }
+    return body;
   }
 
   private clearCookies(res: Response) {

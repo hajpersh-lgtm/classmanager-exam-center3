@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { ClassRoom, Exam, ExamAssignment, ExamAttempt, Student } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -31,7 +31,7 @@ export class AssignmentsController {
   async list(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
     await this.access.requireMember(actor(principal), workspaceId);
     const rows = await this.assignments.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
-    return Promise.all(rows.map((row) => this.view(row)));
+    return this.views(rows);
   }
 
   @Post('workspaces/:workspaceId/assignments')
@@ -114,6 +114,56 @@ export class AssignmentsController {
     await this.assignments.delete({ id });
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.deleted', entity: 'assignment', entityId: id });
     return { ok: true, deleted: true };
+  }
+
+  /**
+   * The list shape for many assignments in a fixed number of queries. The old
+   * shape called `view()` per row (four queries each), so a teacher with 60
+   * assignments waited on ~240 round trips to open the assignments page.
+   */
+  private async views(rows: ExamAssignment[]) {
+    if (!rows.length) return [];
+    const examIds = Array.from(new Set(rows.map((row) => row.examId)));
+    const classIds = Array.from(new Set(rows.map((row) => row.classId).filter(Boolean) as string[]));
+    const studentIds = Array.from(new Set(rows.map((row) => row.studentId).filter(Boolean) as string[]));
+    const [exams, classes, students, attemptCounts] = await Promise.all([
+      this.exams.find({ where: { id: In(examIds) } }),
+      classIds.length ? this.classes.find({ where: { id: In(classIds) } }) : Promise.resolve([]),
+      studentIds.length ? this.students.find({ where: { id: In(studentIds) } }) : Promise.resolve([]),
+      this.attempts
+        .createQueryBuilder('attempt')
+        .select('attempt.assignment_id', 'id')
+        .addSelect('COUNT(*)', 'count')
+        .where('attempt.assignment_id IN (:...ids)', { ids: rows.map((row) => row.id) })
+        .groupBy('attempt.assignment_id')
+        .getRawMany()
+    ]);
+    const examById = new Map(exams.map((exam) => [exam.id, exam]));
+    const classById = new Map(classes.map((classroom) => [classroom.id, classroom]));
+    const studentById = new Map(students.map((student) => [student.id, student]));
+    const countByAssignment = new Map(attemptCounts.map((row) => [row.id, Number(row.count)]));
+    return rows.map((row) => {
+      const exam = examById.get(row.examId);
+      const classroom = row.classId ? classById.get(row.classId) : null;
+      const student = row.studentId ? studentById.get(row.studentId) : null;
+      return {
+        id: row.id,
+        workspaceId: row.workspaceId,
+        examId: row.examId,
+        examTitle: exam?.title || '',
+        examStatus: exam?.status || '',
+        duration: exam?.durationMinutes || 0,
+        classId: row.classId,
+        className: classroom?.name || '',
+        studentId: row.studentId,
+        studentName: student?.fullName || '',
+        type: row.type,
+        dueAt: row.dueAt,
+        active: row.active,
+        attemptCount: countByAssignment.get(row.id) || 0,
+        createdAt: row.createdAt
+      };
+    });
   }
 
   private async view(row: ExamAssignment) {
