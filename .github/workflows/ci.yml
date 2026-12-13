@@ -1,5 +1,9 @@
 name: CI
 
+# Least privilege: every CI job only reads the repository.
+permissions:
+  contents: read
+
 on:
   pull_request:
   push:
