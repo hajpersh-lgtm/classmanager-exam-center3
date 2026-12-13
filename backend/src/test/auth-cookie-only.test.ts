@@ -61,11 +61,16 @@ test('cookie-only sessions work with the body tokens switched off', async (t) =>
   const helpers = await import('./helpers');
   await helpers.prepareDatabase();
   const ctx = await helpers.startApp();
+  // `admin` is connected to the maintenance database (it creates and drops the
+  // test database), so assertions on application tables need their own client.
+  const sessionDb = new Client({ connectionString: testUrl });
+  await sessionDb.connect();
   const savedFlag = process.env.AUTH_BEARER_TOKENS;
   t.after(async () => {
     if (savedFlag === undefined) delete process.env.AUTH_BEARER_TOKENS;
     else process.env.AUTH_BEARER_TOKENS = savedFlag;
     await ctx.app.close();
+    await sessionDb.end();
     await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
     await admin.end();
   });
@@ -146,7 +151,7 @@ test('cookie-only sessions work with the body tokens switched off', async (t) =>
   assert.equal((await call('GET', '/auth/me', undefined, secondJar)).status, 200, 'the other session survives logout');
 
   // ---- expiry: a session past its expiry is refused -------------------------
-  await admin.query(
+  await sessionDb.query(
     `UPDATE refresh_sessions SET expires_at = now() - interval '1 minute' WHERE access_hash = $1`,
     [sha256(secondJar.cmec_at)]
   );

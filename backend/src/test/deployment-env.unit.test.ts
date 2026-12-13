@@ -81,7 +81,7 @@ test('CMEC_ENV=staging is a deployment identity even without the signals', () =>
     {
       NODE_ENV: undefined,
       CMEC_ENV: 'staging',
-      APP_ORIGIN: 'http://localhost:3000',
+      APP_ORIGIN: 'https://staging.xdars.ir',
       TRUST_PROXY: undefined,
       DATABASE_URL,
       NATIONAL_CODE_HMAC_KEY: HMAC_KEY,

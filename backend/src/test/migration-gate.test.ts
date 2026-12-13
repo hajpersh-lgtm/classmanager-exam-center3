@@ -31,9 +31,30 @@ function run(databaseUrl: string, overrides: Record<string, string | undefined>)
   return spawnSync(process.execPath, [RUNNER], { encoding: 'utf8', env, timeout: 60000 });
 }
 
-test('the migration runner refuses a production-like target without explicit confirmation', async (t) => {
+test('the migration runner refuses before connecting: no confirmation, unknown identity', () => {
+  // The gate runs before the data source is built, so these assertions need no
+  // reachable server at all.
+  const unreachable = withDatabase(BASE_URL, 'cmec_gate_no_server_prod');
+  const refused = run(unreachable, { NODE_ENV: 'production', APP_ORIGIN: 'https://exam.xdars.ir', TRUST_PROXY: '1' });
+  assert.equal(refused.status, 2, refused.stderr || refused.stdout);
+  assert.match(refused.stderr, /Refusing to apply migrations/);
+  assert.doesNotMatch(refused.stderr, /ECONNREFUSED/, 'the refusal must not depend on reaching the target');
+
+  const unknown = run(unreachable, { CMEC_ENV: 'prodution', CMEC_MIGRATE_CONFIRM: 'yes' });
+  assert.equal(unknown.status, 2, unknown.stderr || unknown.stdout);
+  assert.match(unknown.stderr, /CMEC_ENV="prodution"/);
+});
+
+test('a confirmed run and a *_test target apply the schema', async (t) => {
   const admin = new Client({ connectionString: withDatabase(BASE_URL, 'postgres') });
-  await admin.connect();
+  try {
+    await admin.connect();
+  } catch (error: any) {
+    // No test server available (a bare `node --test` without DATABASE_URL_TEST):
+    // the gate itself is covered by the boot-path assertions below in CI.
+    t.skip(`no test database reachable (${error?.code || error?.message})`);
+    return;
+  }
   try {
     await admin.query(`CREATE DATABASE ${TEST_DB}`);
     await admin.query(`CREATE DATABASE ${PROD_DB}`);

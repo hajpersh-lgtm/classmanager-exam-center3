@@ -153,6 +153,12 @@ test('hot list endpoints keep a flat query cost as rows grow', async (t) => {
 
   // A per-row query shape would add ~4 queries per new assignment and ~2 per
   // new published exam. Batching keeps the growth within a couple of queries.
+  t.diagnostic(
+    `student assignments: ${smallAssignments.queries} queries for 3 rows → ${largeAssignments.queries} for 12 rows`
+  );
+  t.diagnostic(
+    `exam analytics: ${smallAnalytics.queries} queries for 3 published exams → ${largeAnalytics.queries} for 12`
+  );
   const assignmentGrowth = largeAssignments.queries - smallAssignments.queries;
   assert.ok(
     assignmentGrowth <= 3,
