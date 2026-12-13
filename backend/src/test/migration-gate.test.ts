@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -95,6 +97,96 @@ test('the gate refuses before connecting: every non-temporary target needs confi
   const unknown = run(realTarget, { CMEC_ENV: 'prodution', CMEC_MIGRATE_CONFIRM: 'yes' });
   assert.equal(unknown.status, 2, unknown.stderr || unknown.stdout);
   assert.match(unknown.stderr, /CMEC_ENV="prodution"/);
+});
+
+/**
+ * TNTcloud reaches PostgreSQL over the Unix socket only, and libpq expresses
+ * that as an empty host plus `?host=%2Fvar%2Frun%2Fpostgresql`. The gate must
+ * parse that documented form instead of refusing it — and must stay exactly as
+ * strict about everything else: the database name still decides, and a `host`
+ * parameter that is not an absolute socket directory is not a socket.
+ */
+test('the gate accepts the socket-only URL TNTcloud uses, and nothing looser', () => {
+  const socket = (database: string, host = '%2Fvar%2Frun%2Fpostgresql') =>
+    `postgresql://xdars_exam_app:gate@/${database}?host=${host}&port=5432`;
+
+  // The documented production shape: refused without the operator's decision,
+  // and the refusal names the database it would have migrated.
+  for (const env of [{}, { NODE_ENV: 'production' }, { CMEC_ENV: 'development' }]) {
+    const refused = run(socket(PROD_DB), env);
+    assert.equal(refused.status, 2, JSON.stringify(env) + ': ' + (refused.stderr || refused.stdout));
+    assert.match(refused.stderr, /Refusing to apply migrations/);
+    assert.match(refused.stderr, new RegExp(PROD_DB));
+    assert.doesNotMatch(refused.stderr, /not a usable PostgreSQL URL/, 'the socket form is a usable URL');
+    assert.doesNotMatch(refused.stderr, /ENOENT|ECONNREFUSED/, 'the refusal must not depend on reaching the socket');
+  }
+
+  // The same socket target with the explicit confirmation gets past the gate and
+  // fails only on the connection (no server listens on the default socket here).
+  const confirmed = run(socket(PROD_DB), { CMEC_MIGRATE_CONFIRM: 'yes' });
+  assert.equal(confirmed.status, 1, confirmed.stderr || confirmed.stdout);
+  assert.doesNotMatch(confirmed.stderr, /Refusing to apply migrations/);
+  assert.match(confirmed.stderr, /Migration failed/);
+
+  // A throwaway name is disposable in the socket form too ...
+  for (const name of [TEST_DB, CI_DB]) {
+    const temporary = run(socket(name), { NODE_ENV: 'production' });
+    assert.equal(temporary.status, 1, `${name}: ${temporary.stderr || temporary.stdout}`);
+    assert.doesNotMatch(temporary.stderr, /Refusing to apply migrations/);
+  }
+  // ... but only an exact *_test / *_ci name.
+  const lookalike = run(socket('cmec_prod_test_old'), {});
+  assert.equal(lookalike.status, 2, lookalike.stderr || lookalike.stdout);
+  assert.match(lookalike.stderr, /Refusing to apply migrations/);
+
+  // An empty host needs the `host` parameter to name an absolute socket
+  // directory. Empty, relative and control-character values are not sockets,
+  // so the target has no reachable server and fails closed.
+  for (const host of ['', 'relative-socket', '%2Fvar%2Frun%2Fpostgresql%0A', '%20%2Fvar%2Frun%2Fpostgresql']) {
+    const refused = run(socket(PROD_DB, host), { CMEC_MIGRATE_CONFIRM: 'yes' });
+    assert.equal(refused.status, 2, `host=${host}: ${refused.stderr || refused.stdout}`);
+    assert.match(refused.stderr, /not a usable PostgreSQL URL/);
+  }
+
+  // No database name is no target, in the socket form as well.
+  const noDatabase = run('postgresql://gate@/?host=%2Fvar%2Frun%2Fpostgresql&port=5432', { CMEC_MIGRATE_CONFIRM: 'yes' });
+  assert.equal(noDatabase.status, 2, noDatabase.stderr || noDatabase.stdout);
+  assert.match(noDatabase.stderr, /not a usable PostgreSQL URL/);
+
+  // A TCP host next to a socket parameter is still a usable URL (the database
+  // name decides), so the gate refuses it for the right reason, not the parse.
+  const mixed = run('postgresql://gate:gate@127.0.0.1:1/cmec_mixed_prod?host=%2Fvar%2Frun%2Fpostgresql', {});
+  assert.equal(mixed.status, 2, mixed.stderr || mixed.stdout);
+  assert.match(mixed.stderr, /Refusing to apply migrations/);
+});
+
+test('a confirmed socket-form run connects over the Unix socket the URL names', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-pgsock-'));
+  const socketPath = path.join(directory, '.s.PGSQL.5432');
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  const url = (database: string) => `postgresql://gate:gate@/${database}?host=${encodeURIComponent(directory)}&port=5432`;
+  try {
+    // Refused before the driver runs: the counter stays at zero.
+    const refused = run(url(PROD_DB), { CMEC_ENV: 'development' });
+    assert.equal(refused.status, 2, refused.stderr || refused.stdout);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(connections, 0, 'the gate must refuse a socket target before the driver connects');
+
+    // With the operator's decision the URL is used as written: the driver opens
+    // the Unix socket this test is listening on, which is the proof that the
+    // percent-encoded `host` reaches it unchanged.
+    const confirmed = run(url(PROD_DB), { CMEC_MIGRATE_CONFIRM: 'yes' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.ok(connections >= 1, `a confirmed socket-form run must connect (status ${confirmed.status}): ${confirmed.stderr || confirmed.stdout}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('a refused run opens no database socket, and a confirmed one does', async () => {

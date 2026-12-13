@@ -147,6 +147,7 @@ Placeholder» (به سبک همان گارد CSS) اضافه شود، اما:
 | `config.isProd` فقط با `NODE_ENV=production` روشن می‌شود و `Secure`، گارد Origin و بررسی کلید را کنترل می‌کند | تأیید در کد (`backend/src/config.ts`، `main.ts`) |
 | هیچ میزبان یا DSN واقعی Production در کد اپ hardcode نشده است | تأیید با جست‌وجو در سورس |
 | **`deploy/cpanel/agent/apply-release.mjs` پیش‌فرض `CMEC_HEALTH_BASE_URL` را Production می‌گذارد** | **ریسک باقی‌مانده:** روی Staging باید صریحاً override شود؛ در ماتریس §۱۱ و رانبوک §۱۱ ثبت شد. پیش‌فرض ابزار تغییر نکرد (مسیر انتشار Production) |
+| **`CMEC_ENV` در دستور cron هاست** | روی Production مقدار `production` و روی Staging مقدار `staging`؛ بدون آن agent انتشار واقعی را با کد ۲ رد می‌کند و وضعیت امضاشده هویت محیط ندارد (`docs/FTPS-CRON-RELEASE.md` § «Create the cron job») |
 | `BACKUP_DIR` و کلیدهای کد ملی/CMQ مستقل‌اند | مستند در ماتریس §۵، §۶، §۱۰ |
 
 ## ۴. نسخه‌ی مستقل در برابر نسخه‌ی سرور

@@ -168,7 +168,8 @@ The runner refuses to touch a real database without an explicit decision, and it
 | --- | --- |
 | Database name matching `*_test` or `*_ci` (exact suffix, parsed from a well-formed `postgres://` URL) | yes |
 | Any other database name, whatever `NODE_ENV`/`CMEC_ENV` says | **no** — exit code 2 |
-| `DATABASE_URL` that does not parse, has no host, or has no database name | **no** — exit code 2 |
+| `DATABASE_URL` that does not parse, has no reachable server, or has no database name | **no** — exit code 2 |
+| The Unix-socket form `postgresql://user@/DBNAME?host=%2Fvar%2Frun%2Fpostgresql&port=5432` (TNTcloud) | the database name decides, exactly as above: `*_test`/`*_ci` yes, a real `DBNAME` **no** — exit code 2 |
 | Names that only look temporary (`_test`, `test`, `mydb_test2`, `MYDB_TEST`) | **no** — exit code 2 |
 
 - `CMEC_ENV=development` or `NODE_ENV=development` no longer bypasses the gate. R10 allowed
@@ -177,6 +178,11 @@ The runner refuses to touch a real database without an explicit decision, and it
 - `CMEC_MIGRATE_CONFIRM=yes` is the operator's statement that a backup was taken and verified
   (§1.4, step 2). `deploy/cpanel/migrate.sh --yes` sets it from its own `--yes`; it never asks
   twice.
+- The TNTcloud socket URL is a *usable* URL. Node's own `URL` parser refuses `userinfo@` with an
+  empty host, which is why the gate reads that shape explicitly: the socket directory comes from
+  the `host` parameter and must be an **absolute** path. An empty or relative `host` parameter
+  leaves the target with no reachable server and is refused (exit code 2), like any other
+  unparseable value.
 - A refused run creates no `migrations` table and opens no socket: the test suite proves this
   with a socket counter, not by reading the exit code alone.
 - The names are matched case-sensitively, because PostgreSQL folds an unquoted identifier to

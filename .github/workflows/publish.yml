@@ -177,11 +177,16 @@ jobs:
           fi
 
           printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+          # `--environment production` is what makes the R11 environment
+          # identity check real: a validly signed state written by a staging
+          # host belongs to another environment, so it is not a baseline here
+          # and the release is treated as High Risk (fail-closed).
           node tools/verify-deployed-state.mjs \
             --state "$RUNNER_TEMP/deployed.json" \
             --public-key "$RUNNER_TEMP/state-public-key.pem" \
             --runs "$RUNNER_TEMP/publish-runs.json" \
-            --current-run "$CURRENT_RUN_ID" > "$RUNNER_TEMP/baseline.json" || true
+            --current-run "$CURRENT_RUN_ID" \
+            --environment production > "$RUNNER_TEMP/baseline.json" || true
 
           baseline="$(node -p 'const v = require(process.argv[1]); v.baseline || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
           # One line only: the reason ends up in $GITHUB_ENV.
@@ -273,11 +278,15 @@ jobs:
           # One decision, in one tested place: the gate may pass without the
           # migration attestation only when the baseline is authenticated and no
           # migration file changed since it.
+          # The same expected environment as the baseline step, so the gate is
+          # scoped to the host it publishes to. An unknown or empty value is
+          # refused there, never ignored.
           node tools/verify-deployed-state.mjs --gate \
             --baseline "$baseline" \
             --problem "$baseline_problem" \
             --migrations-changed "$migrations_changed" \
-            --migration-preapproved "$MIGRATION_PREAPPROVED" > "$RUNNER_TEMP/gate.json" || true
+            --migration-preapproved "$MIGRATION_PREAPPROVED" \
+            --environment production > "$RUNNER_TEMP/gate.json" || true
           allowed="$(node -p 'const g = require(process.argv[1]); String(g.allowed)' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
           gate_reason="$(node -p 'const g = require(process.argv[1]); g.reason || ""' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
           if [ "$allowed" != "true" ]; then

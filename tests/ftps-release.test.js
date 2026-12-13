@@ -1655,3 +1655,88 @@ test('the workflow verifier rejects a state from the other environment', async (
   assert.equal(mismatched.baseline, null);
   assert.match(mismatched.problem, /belongs to "production", not "staging"/);
 });
+
+test('the publish workflow states the environment it verifies and gates for', () => {
+  // The verifier can only bind a state to an environment when the caller says
+  // which one it is. Without the flag the R11 check is inert and a staging
+  // state would be accepted as a production baseline, so the wiring is pinned
+  // here rather than left to review.
+  const text = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  const invocations = text.split('tools/verify-deployed-state.mjs').slice(1);
+  assert.equal(invocations.length, 2, 'publish.yml has the two expected verify-deployed-state invocations');
+  for (const invocation of invocations) {
+    const command = invocation.split('\n').slice(0, 9).join('\n');
+    assert.match(command, /--environment production/, `each invocation states its expected environment: ${command}`);
+  }
+});
+
+test('the gate is scoped to the environment it is told to evaluate', async () => {
+  const { evaluateGate } = await loadVerify();
+  const base = { baseline: COMMIT, problem: '', migrationsChanged: false, migrationPreapproved: false };
+
+  // Stating the environment never opens the gate by itself.
+  assert.equal(evaluateGate({ ...base, environment: 'production' }).allowed, true);
+  const changed = evaluateGate({ ...base, migrationsChanged: true, environment: 'production' });
+  assert.equal(changed.allowed, false);
+  assert.equal(changed.highRisk, true);
+
+  // A typo, an empty value or a non-release identity is refused, not ignored:
+  // that is what stops a step copied from production from silently gating as
+  // production on a staging host.
+  for (const environment of ['prodution', '', '   ', 'development', 'test']) {
+    const refused = evaluateGate({ ...base, environment });
+    assert.equal(refused.allowed, false, JSON.stringify(environment));
+    assert.equal(refused.highRisk, true);
+    assert.match(refused.reason, /not a release environment/);
+  }
+
+  // Unstated keeps the documented behaviour the direct callers rely on.
+  assert.equal(evaluateGate(base).allowed, true);
+});
+
+test('the verify CLI honours --environment, the flag publish.yml passes', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const tool = path.join(root, 'tools/verify-deployed-state.mjs');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-verify-cli-'));
+  try {
+    const stateFile = path.join(work, 'deployed.json');
+    const keyFile = path.join(work, 'state-public-key.pem');
+    const runsFile = path.join(work, 'publish-runs.json');
+    fs.writeFileSync(stateFile, JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), privateKey)));
+    fs.writeFileSync(keyFile, publicKeyPem);
+    fs.writeFileSync(runsFile, JSON.stringify([PUBLISH_RUN_A]));
+    const args = ['--state', stateFile, '--public-key', keyFile, '--runs', runsFile, '--current-run', '9999'];
+
+    const production = spawnSync(process.execPath, [tool, ...args, '--environment', 'production'], { encoding: 'utf8' });
+    assert.equal(production.status, 0, production.stdout + production.stderr);
+    assert.equal(JSON.parse(production.stdout).baseline, COMMIT);
+
+    // The same authentic state is not a staging baseline.
+    const staging = spawnSync(process.execPath, [tool, ...args, '--environment', 'staging'], { encoding: 'utf8' });
+    assert.equal(staging.status, 1, staging.stdout + staging.stderr);
+    const verdict = JSON.parse(staging.stdout);
+    assert.equal(verdict.baseline, null);
+    assert.match(verdict.problem, /belongs to "production", not "staging"/);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the gate CLI refuses an unknown environment before it decides anything', () => {
+  const tool = path.join(root, 'tools/verify-deployed-state.mjs');
+  const args = ['--gate', '--baseline', COMMIT, '--problem', '', '--migrations-changed', '0', '--migration-preapproved', 'false'];
+
+  const production = spawnSync(process.execPath, [tool, ...args, '--environment', 'production'], { encoding: 'utf8' });
+  assert.equal(production.status, 0, production.stdout + production.stderr);
+  assert.equal(JSON.parse(production.stdout).allowed, true);
+
+  // The staging host's invocation is the same command with its own identity.
+  const staging = spawnSync(process.execPath, [tool, ...args, '--environment', 'staging'], { encoding: 'utf8' });
+  assert.equal(staging.status, 0, staging.stdout + staging.stderr);
+  assert.equal(JSON.parse(staging.stdout).allowed, true);
+
+  const unknown = spawnSync(process.execPath, [tool, ...args, '--environment', 'prodution'], { encoding: 'utf8' });
+  assert.equal(unknown.status, 1, unknown.stdout + unknown.stderr);
+  assert.match(JSON.parse(unknown.stdout).reason, /not a release environment/);
+});
