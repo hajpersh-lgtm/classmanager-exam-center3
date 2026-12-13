@@ -22,12 +22,13 @@ and the migration entry points. It does not cover application behaviour.
 
 ### What is on `main`, and what is only in an open pull request
 
-Three controls that are often assumed to be part of the release path are **not on `main`** at the
-time of writing; they exist only in the open R11 pull request:
+Three controls that are often assumed to be part of the release path are recorded below.
+`environment: production` is not one of them any more: the open R11 pull request (#84) removes it,
+and the publish job reads repository-level secrets directly.
 
 | Control | On `main` | In the open R11 pull request |
 | --- | --- | --- |
-| `environment: production` on the publish job | no | yes |
+| `environment: production` on the publish job | no | no — removed; the job reads repository-level secrets directly |
 | `.github/CODEOWNERS` | no | yes |
 | Runner-side `CMEC_MIGRATE_CONFIRM` requirement before migrating | no | yes |
 
