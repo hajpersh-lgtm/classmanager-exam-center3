@@ -50,13 +50,11 @@ concurrency:
 jobs:
   publish:
     name: Build, upload, and verify production
-    if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy
-    # The human approval lives in repository settings, not in this diff: the
-    # `production` environment must carry a Required reviewer and a main-only
-    # deployment branch rule, so the job waits for an approval before it reads
-    # a single secret. See docs/APPROVED-PUBLISHING.md
-    # § "Independent human approval".
-    environment: production
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy && github.actor == 'hajpersh-lgtm'
+    # GitHub Free-compatible owner approval: only the repository owner may
+    # start this job manually from main after checking the explicit confirmation.
+    # Keep repository write access restricted to the owner; without paid branch
+    # protection, workflow changes merged by another writer are not independently gated.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
