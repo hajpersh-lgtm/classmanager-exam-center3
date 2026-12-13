@@ -286,6 +286,7 @@ None of these is configured today, and this document does not claim otherwise.
   repository.
 * A visibility guard that would notice a commit reaching `main` without a green CI run and open an
   issue about it. Such a guard would be **report-only**: on this plan it cannot block a merge.
-* The runner-side migration confirmation described at the end of section 5.
 
-Any of these can be added later without touching the classifier, the tests, or the host tooling.
+The runner-side migration confirmation is already implemented on `main` as described in section 5.2.
+The remaining items above are proposals or unavailable GitHub enforcement features; none is silently
+claimed to be active.
