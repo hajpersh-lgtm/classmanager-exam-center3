@@ -51,6 +51,12 @@ jobs:
   publish:
     name: Build, upload, and verify production
     if: github.ref == 'refs/heads/main' && inputs.confirm_production_deploy
+    # The human approval lives in repository settings, not in this diff: the
+    # `production` environment must carry a Required reviewer and a main-only
+    # deployment branch rule, so the job waits for an approval before it reads
+    # a single secret. See docs/APPROVED-PUBLISHING.md
+    # § "Independent human approval".
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

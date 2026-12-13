@@ -54,6 +54,45 @@ it, and a cron agent on the host validates and applies it.
    report before uploading, and the agent re-validates the package and answers `noop` when that
    exact commit is already live and healthy.
 
+## Independent human approval (GitHub Environment + CODEOWNERS)
+
+The PR risk check (`Classify release risk from the diff`) is a **gate, not an approval**. On this
+repository it reports **HIGH** for any change that touches authentication, the database layer,
+deployment or the image, and that result is never lowered: the classifier is not disabled, no
+sensitive path is removed from it, and the diff is not shaped to make it pass. The decision a High
+Risk change needs is made by a person, through settings that live outside the pull request's own
+code, so a workflow edit inside the same PR cannot remove them.
+
+1. **Protected environment on the release job.** `publish.yml` names the environment
+   `production`. Create it once under **Settings → Environments → New environment → `production`**
+   and set:
+   - **Required reviewers** — the release owner(s) (up to six). Every run of the publish job then
+     stops at *Waiting for approval* until one of them approves it in the run summary.
+   - **Deployment branches and tags → Selected branches → `main`** only, so the environment cannot
+     be reached from a feature branch.
+   - Optionally a **wait timer**, so an approval given by mistake can still be cancelled before the
+     job starts.
+   The environment needs no secrets of its own today: the approval itself is the control.
+2. **CODEOWNERS** (`.github/CODEOWNERS`) names the owner of the sensitive paths — `backend/src/modules/auth/`,
+   `backend/src/database/`, `backend/src/config.ts`, `Dockerfile`, `deploy/`,
+   `compose.production.yaml` and `.github/`. Enable **Settings → Branches → `main` → Require a
+   review from Code Owners** inside the existing protection rule (together with *Require a pull
+   request before merging*) to make those reviews mandatory. Without that rule the file still
+   records ownership, but it blocks nothing.
+
+Neither control is part of the PR diff, so they survive any change a contributor makes to a
+workflow file, and the risk classifier keeps reporting HIGH exactly as computed.
+
+One-time check by an administrator:
+
+- **Actions → Approved production publish → Run workflow** on `main` **without** ticking
+  `confirm_production_deploy`: the publish job is skipped by its `if:` guard and no approval is
+  requested.
+- Run it again **with** the confirmation ticked: the run pauses at *Review pending* and names the
+  required reviewer; nothing is built, uploaded or applied until that approval is given.
+- Open a pull request that touches `backend/src/modules/auth/`: GitHub requests a review from the
+  owner listed in `CODEOWNERS`.
+
 ## GitHub Actions secrets
 
 Add these repository secrets under **Settings → Secrets and variables → Actions**:

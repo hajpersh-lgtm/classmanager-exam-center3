@@ -75,6 +75,14 @@ jobs:
     env:
       DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/cmec_test
       POSTGRES_MAJOR: ${{ matrix.postgres }}
+      # Test-only identity keys for the suite. These are deliberately fake,
+      # public values: at least 32 characters (the application's minimum) and
+      # different from each other. They are NOT secrets and are never used by a
+      # real deployment, which supplies its own keys from its secret store.
+      # They are set for every matrix job (PostgreSQL 16 and 18), because a
+      # suite that exercises national codes cannot run without them.
+      NATIONAL_CODE_HMAC_KEY: ci-only-national-code-hmac-key-not-a-real-secret-0001
+      NATIONAL_CODE_ENC_KEY: ci-only-national-code-enc-key-not-a-real-secret-0002
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

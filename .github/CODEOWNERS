@@ -1,0 +1,23 @@
+# Code owners for the paths a release cannot ship without a second pair of eyes.
+#
+# GitHub only *requires* these reviews when the branch protection rule
+# "Require a review from Code Owners" is enabled for `main`. Until that rule is
+# on, this file records the owner of each sensitive path but does not block a
+# merge. See docs/APPROVED-PUBLISHING.md § "Independent human approval".
+
+# Authentication, sessions, rate limiting and the national-code identity keys.
+/backend/src/modules/auth/        @hajpersh-lgtm
+
+# Database layer: entities, data source and migrations.
+/backend/src/database/            @hajpersh-lgtm
+
+# Configuration that decides the security posture (keys, origins, cookies).
+/backend/src/config.ts            @hajpersh-lgtm
+
+# Deployment: image, start script, nginx, cPanel release agent.
+/Dockerfile                       @hajpersh-lgtm
+/deploy/                          @hajpersh-lgtm
+/compose.production.yaml          @hajpersh-lgtm
+
+# The CI and release workflows themselves.
+/.github/                         @hajpersh-lgtm
