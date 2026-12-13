@@ -466,6 +466,10 @@ test('the archive is refused when it carries a link, a traversal or a host file'
     /symbolic link/,
   );
   assert.throws(
+    () => inspectArchive(hostile('hardlink', [{ name: './public/index.html', content: 'x' }, { name: './public/hard', type: '1', linkname: './public/index.html' }])),
+    /special file|symbolic link/,
+  );
+  assert.throws(
     () => inspectArchive(hostile('traversal', [{ name: '../outside.txt', content: 'x' }])),
     /traversal|outside the release paths/,
   );
@@ -2532,4 +2536,157 @@ test('temporary extraction directories are cleaned up after success and failure'
   assert.equal(bad.extracted, true, 'this package is extracted, then refused on its contents');
   assert.match(bad.errors.join(' '), /digest and size/);
   assert.deepEqual(tempExtractDirs(), [], 'failure leaves no extraction directory');
+});
+
+/* ------------- the agent unpacks a private copy, never the upload ---------- */
+
+/*
+ * The upload lives in the FTP-writable staging root. Hashing that file and then
+ * handing the same path to `tar` leaves a window: whoever can write the staging
+ * directory can replace the archive between the checksum and the extraction,
+ * and `tar` writes the next entry *through* a symbolic link member — outside the
+ * extraction directory, as the application user, before any per-file check runs.
+ * These cases pin the fix: the agent verifies and unpacks one private copy
+ * inside the agent root, so the bytes checked are the bytes extracted.
+ */
+
+/** A tar that swaps the upload for a hostile archive whenever it unpacks it. */
+function swappingTar({ staging, hostile }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-swaptar-'));
+  const log = path.join(dir, 'calls.log');
+  const bin = path.join(dir, 'tar');
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$1" in\n  -x*)\n    case "$2" in\n      "${staging}"/*) cp "${hostile}" "$2" ;;\n    esac\n    ;;\nesac\nexec tar "$@"\n`,
+    { mode: 0o755 },
+  );
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  return {
+    bin,
+    calls,
+    extractions: () => calls().filter((line) => line.split(/\s+/)[0].startsWith('-x')),
+  };
+}
+
+test('the agent verifies and unpacks a private copy, not the FTP-writable upload', tarTest, async () => {
+  const { base, appRoot, staging, agentRoot } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(outside, { recursive: true });
+  // The archive an FTP writer would swap in: a symbolic link out of the
+  // extraction directory, then a file written through it.
+  const hostile = path.join(base, 'hostile.tar.gz');
+  writeHostileArchive(hostile, [
+    { name: './escape', type: '2', linkname: outside },
+    { name: './escape/pwned.txt', content: 'written outside the extraction directory\n' },
+  ]);
+  const swapTar = swappingTar({ staging, hostile });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({
+      appRoot,
+      staging,
+      healthBase: health.base,
+      extraEnv: { CMEC_TAR_BIN: swapTar.bin },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'the signed package itself is still applied');
+
+    // The swap rule is armed against every path under the staging root; it only
+    // fires when the agent hands that path to `tar`. An empty directory here is
+    // the guarantee: the upload can change after the checksum without changing
+    // what is unpacked.
+    assert.deepEqual(fs.readdirSync(outside), [], 'an FTP writer must not be able to swap the archive that is unpacked');
+
+    const extractions = swapTar.extractions();
+    assert.equal(extractions.length, 1, 'the archive is unpacked exactly once');
+    const source = extractions[0].split(/\s+/)[1];
+    assert.ok(
+      !path.resolve(source).startsWith(path.resolve(staging) + path.sep),
+      `the extraction source must be outside the FTP staging root, got ${source}`,
+    );
+    assert.ok(
+      path.resolve(source).startsWith(path.resolve(agentRoot) + path.sep),
+      `the extraction source must be the agent's private copy, got ${source}`,
+    );
+  } finally {
+    await health.close();
+  }
+});
+
+test('the agent refuses a hostile archive before it is unpacked', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  const tar = recordingTar();
+  try {
+    const { dir, manifest } = buildRelease({ staging });
+    // A package whose manifest agrees with its archive byte for byte, so only
+    // the member inspection can refuse it: the digest and size gates pass.
+    const hostile = path.join(dir, 'release.tar.gz');
+    writeHostileArchive(hostile, [
+      { name: './public/index.html', content: 'released page\n' },
+      { name: './escape', type: '2', linkname: '/tmp' },
+    ]);
+    manifest.archive.sha256 = sha256File(hostile);
+    manifest.archive.size = fs.statSync(hostile).size;
+    const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+    const resigned = resignProvenance(manifest, privateKey, (payload) => {
+      payload.archiveSha256 = manifest.archive.sha256;
+      payload.manifestDigest = modules.agent.manifestDigest(manifest);
+    });
+    rewriteManifest(dir, resigned);
+
+    const result = runAgent({
+      appRoot,
+      staging,
+      healthBase: health.base,
+      extraEnv: { CMEC_TAR_BIN: tar.bin },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    const report = reportOf(staging);
+    // Inspection refuses the archive; either refusal result is a package that
+    // was not applied. The ordering claim below is the security one.
+    assert.ok(['rejected', 'failed'].includes(report.result), `expected a refusal, got ${report.result}`);
+    assert.match(report.errors.join(' '), /symbolic link/);
+    assert.deepEqual(tar.extractions(), [], 'a refused archive must never reach the extraction command');
+  } finally {
+    await health.close();
+  }
+});
+
+test('an archive that is not a regular file is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { dir, archive } = buildRelease({ staging });
+    const elsewhere = path.join(dir, 'uploaded-elsewhere.tar.gz');
+    fs.copyFileSync(archive, elsewhere);
+    fs.rmSync(archive);
+    fs.symlinkSync(elsewhere, archive);
+
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /not a regular file/);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a truncated archive is refused instead of unpacked', tarTest, async () => {
+  const { inspectArchive } = await loadAgent();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-truncated-'));
+  try {
+    const tree = path.join(dir, 'tree');
+    writeFile(tree, 'public/index.html', 'page\n');
+    const full = path.join(dir, 'full.tar.gz');
+    const built = spawnSync('tar', ['-czf', full, '-C', tree, '.'], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr);
+    // Cut the stream mid-archive: the listing cannot be trusted, so it throws
+    // instead of returning the members it managed to read.
+    const truncated = path.join(dir, 'truncated.tar.gz');
+    fs.writeFileSync(truncated, fs.readFileSync(full).subarray(0, 120));
+    assert.throws(() => inspectArchive(truncated), /tar failed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

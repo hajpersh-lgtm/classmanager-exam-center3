@@ -425,6 +425,12 @@ It also holds a lock so two cron runs can never apply a release at the same time
 
 ## Applying, verifying, rolling back
 
+The archive is first copied out of the FTP-writable `incoming/` directory into
+`work/<commit>-<run>/release.tar.gz` inside the agent root. Every check — the size, the sha256, the
+member inspection and the extraction itself — runs against that private copy, so a file swapped in
+the staging directory after the upload cannot change what is applied: the bytes that are verified
+are the bytes that are unpacked.
+
 1. Back up every file the release will replace or remove (the union of the previous manifest and
    the new one) into `work/<commit>-<run>/backup/`, and keep the previous `.release-manifest.json`
    and `.deployed-sha` byte for byte.
@@ -571,6 +577,12 @@ Set these in the cron command only if the host differs from the defaults:
     host — and can rewrite the `deployed.json` mirror, which the workflow already treats as "no
     baseline" and therefore High Risk. Neither can apply code: they are denial-of-service and
     risk-report effects, not a path to production.
+16. **The health check proves the code, not the schema.** A release reports `applied` when the
+    restarted process answers `/health/ready` and names the new commit in `deployedCommit`. The
+    probe does not compare the release's migration files with what the database has recorded, so a
+    publish whose hand-run migrations were skipped can still report `applied` against a schema that
+    is behind it. Running the migrations before the publish — and the `migration_preapproved`
+    attestation that goes with it — stays mandatory.
 
 ## Readiness checklist before the first publish
 

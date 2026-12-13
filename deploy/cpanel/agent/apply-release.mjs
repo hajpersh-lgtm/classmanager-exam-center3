@@ -1384,34 +1384,66 @@ async function processOne(ctx, release) {
   if (!fs.existsSync(archivePath)) {
     return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['the archive is missing'] });
   }
-  const size = fs.statSync(archivePath).size;
-  if (size !== manifest.archive.size) {
+  // Only a regular file of the declared size is worth copying. This is an
+  // advisory check on a file the FTP account can change; the authoritative
+  // checks below run against the private copy.
+  const uploadStat = fs.lstatSync(archivePath);
+  if (!uploadStat.isFile()) {
+    return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['the archive is not a regular file'] });
+  }
+  if (uploadStat.size !== manifest.archive.size) {
     return writeReport(ctx, release, {
       result: 'rejected',
       commit: manifest.commit,
-      errors: [`archive size is ${size}, the manifest says ${manifest.archive.size}`],
+      errors: [`archive size is ${uploadStat.size}, the manifest says ${manifest.archive.size}`],
     });
   }
-  const digest = sha256File(archivePath);
-  if (digest !== manifest.archive.sha256) {
-    return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['archive checksum does not match the manifest'] });
-  }
 
+  // The upload sits in the FTP-writable staging root, so the bytes that are
+  // checked must be the bytes that are unpacked. Everything below runs against
+  // one private copy inside the agent root: hashing the upload and then handing
+  // the same path to `tar` would let an FTP writer swap the file in between,
+  // and `tar` follows a symbolic link member when it writes the next entry
+  // through it — a write outside the extraction directory, as the application
+  // user, before any per-file check could refuse the archive.
   const workDir = path.join(ctx.agentRoot, 'work', `${release.name}-${ctx.runId}`);
   fs.rmSync(workDir, { recursive: true, force: true });
   fs.mkdirSync(workDir, { recursive: true });
   const treeDir = path.join(workDir, 'tree');
   fs.mkdirSync(treeDir, { recursive: true });
+  const archiveCopy = path.join(workDir, ARCHIVE_FILE);
 
   try {
-    const entries = inspectArchive(archivePath, ctx.tarBin);
+    try {
+      fs.copyFileSync(archivePath, archiveCopy);
+    } catch (error) {
+      return writeReport(ctx, release, {
+        result: 'rejected',
+        commit: manifest.commit,
+        errors: [`the archive could not be read: ${error.message}`],
+      });
+    }
+    const size = fs.statSync(archiveCopy).size;
+    if (size !== manifest.archive.size) {
+      return writeReport(ctx, release, {
+        result: 'rejected',
+        commit: manifest.commit,
+        errors: [`archive size is ${size}, the manifest says ${manifest.archive.size}`],
+      });
+    }
+    const digest = sha256File(archiveCopy);
+    if (digest !== manifest.archive.sha256) {
+      return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['archive checksum does not match the manifest'] });
+    }
+
+    const entries = inspectArchive(archiveCopy, ctx.tarBin);
     const expected = manifest.files.map((entry) => entry.path).sort();
     if (entries.length !== expected.length || entries.slice().sort().join('\n') !== expected.join('\n')) {
       const extra = entries.filter((entry) => !expected.includes(entry));
       const missing = expected.filter((entry) => !entries.includes(entry));
       throw new Error(`archive does not match the manifest (extra: ${extra.slice(0, 3).join(', ') || 'none'}; missing: ${missing.slice(0, 3).join(', ') || 'none'})`);
     }
-    runTar(ctx.tarBin, ['-xzf', archivePath, '-C', treeDir, '--no-same-owner', '--no-same-permissions']);
+    runTar(ctx.tarBin, ['-xzf', archiveCopy, '-C', treeDir, '--no-same-owner', '--no-same-permissions']);
     const extracted = walkExtracted(treeDir);
     if (extracted.join('\n') !== expected.join('\n')) {
       throw new Error('the extracted tree does not match the manifest file list');

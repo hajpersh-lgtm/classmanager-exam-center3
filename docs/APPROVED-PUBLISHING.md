@@ -160,8 +160,15 @@ created or touched.
 ## Rolling back
 
 - **Automatic.** A failed health check rolls the files back and reports `rolled_back`.
-- **Manual.** Run the workflow again with the previous commit. The agent applies that commit
-  exactly like any other release (it is on `main`, so it has a successful CI run).
+- **Manual (files only).** The workflow cannot be dispatched for an arbitrary older commit:
+  `expected_commit_sha` must equal the head of `main` at dispatch time. A rollback through the
+  workflow therefore means reverting `main` to the previous commit first, then publishing that new
+  head. After a release that applied a migration, the recorded baseline is the newer commit, which
+  is not an ancestor of the reverted head: the release is High Risk and the migration gate refuses
+  it until the owner checks `migration_preapproved` — an attestation that the change was reviewed by
+  hand, not that the database can go backwards. The schema does not roll back with the files;
+  `docs/ROLLBACK.md` states what is supported, and a verified `pg_dump` restore is the supported
+  database recovery path.
 
 There is no `current` symlink to switch: the application root is a real directory, and every
 release is a set of files replaced in place, recorded in `.release-manifest.json` so the next
