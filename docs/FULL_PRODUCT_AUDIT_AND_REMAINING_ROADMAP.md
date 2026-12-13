@@ -38,12 +38,12 @@ worse in practice because a new migration has landed.
 | Latest `main` SHA | `4c70f68646233dd2c0ec5d6e6b19e874cf75f01d` |
 | Areas audited | **15** (see §B) |
 | Feature rows re-assessed | **50** — 40 complete & verified · 5 partially implemented · 1 implemented-not-verified · 4 not implemented (3 intentional) |
-| Critical (P0) blockers | **0 open in code** — P0-1 is closed on two independent levels: signed release provenance (the host applies only a package signed by the owner-gated publish job) and a staging dry run that builds and validates its package locally without uploading anything. Production publishing stays blocked until the host agent is upgraded and the release public key installed |
+| Critical (P0) blockers | **0 open in code** — P0-1 is addressed on two independent levels, and they are **not** at the same stage. (a) *Workflow isolation — active now:* the staging dry run builds and validates its package locally and cannot upload anything, so a dry-run package has no path to production. (b) *Signed release provenance — implemented and CI-tested, not yet active on the host:* the agent applies only a package signed by the owner-gated publish job, once it is the format-2 agent with the matching `release-signing.pub`. Production publishing stays blocked until that upgrade is installed and verified; until then layer (b) enforces nothing on the host and layer (a) is the protection actually in force |
 | Release-blocking (P1) defects | **1** — a platform archive taken before the latest migration cannot be restored |
 | Important incomplete functionality (P2) | **3** |
 | Polish / improvements (P3) | **8** (one of them is a designed gate, not a defect) |
 | CI on `4c70f68` | `CI` **success**, `Main branch release guard` **success** |
-| Test evidence | frontend **694 tests** — **694 pass** on a runner with `git` (the 3 `git`-dependent release cases fail only in the dev image, which has no `git`); the release suite is **76/76**, including the P0-1 provenance cases and the staging-isolation cases; backend **639/639** on PostgreSQL 16 **and** 639/639 on PostgreSQL 18 (unchanged — no backend file changed) |
+| Test evidence | frontend **702 tests** — **702 pass** on a runner with `git` (the 3 `git`-dependent release cases fail only in the dev image, which has no `git`); the release suite is **84/84**, including the P0-1 provenance cases, the staging-isolation cases and the validator extraction-safety cases; backend **639/639** on PostgreSQL 16 **and** 639/639 on PostgreSQL 18 (unchanged — no backend file changed) |
 
 **Maturity verdict:** the *product* is ready for an online teacher pilot exactly as before —
 the core exam path, sharing, games, analytics and Super Admin are implemented, tenant-scoped
@@ -178,8 +178,10 @@ Legend: **CV** = COMPLETE & VERIFIED · **IV** = IMPLEMENTED BUT NOT FULLY VERIF
 **P0-1 · The owner-only production gate can be bypassed through the staging dry-run workflow.**
 
 **Status: fixed in code on `secure-package-provenance` (PR #85, unmerged); the host-agent upgrade is
-still pending, so production publishing remains blocked.** The fix has two independent layers, and
-either alone keeps a dry-run package out of production:
+still pending, so production publishing remains blocked.** The fix has two independent layers, but
+they are not at the same stage: layer 2 is active as soon as the workflow is on `main`, while layer 1
+is implemented and CI-tested yet enforces nothing on the host until the upgrade is done. Each one
+alone keeps a dry-run package out of production — only the first one does so today:
 
 1. **A signature, not a manifest field.** `publish.yml` signs the release manifest (format 2) with
    `RELEASE_PROVENANCE_KEY`, a repository secret reachable only in that workflow's owner-gated
@@ -196,12 +198,15 @@ either alone keeps a dry-run package out of production:
    it cannot overwrite a pending production package, manifest or report.
 
 *Evidence levels:* **code-level fix** — both layers are in the branch. **CI evidence** — the release
-suite passes (`node --test tests/ftps-release.test.js`, 76/76) against the real agent and the real
-packager, including new cases that pin the staging workflow's isolation and prove a local dry-run
-validation leaves a populated production staging tree byte-for-byte unchanged. **Not operational
-yet** — the host still runs the format-1 agent, so the host-side boundary is not live until the
-agent is replaced and `release-signing.pub` is installed and verified on the host. The analysis below
-records the pre-fix state and is kept as the root-cause record.
+suite passes (`node --test tests/ftps-release.test.js`, 84/84) against the real agent and the real
+packager, including new cases that pin the staging workflow's isolation, prove a local dry-run
+validation leaves a populated production staging tree byte-for-byte unchanged, and prove the local
+validator never extracts a package its own inspection rejected (a recording `tar` wrapper shows the
+extraction command is not invoked for a linked member, a special file, an unsafe path, a digest or
+size mismatch, or a file-list mismatch). **Not operational yet** — the host still runs the format-1
+agent, so the host-side boundary is not live until the agent is replaced and `release-signing.pub` is
+installed and verified on the host. The analysis below records the pre-fix state and is kept as the
+root-cause record.
 
 *(Pre-fix state, kept as the root-cause record. `staging-dry-run.yml` no longer uploads anything: it
 builds and validates the package on the runner, so the upload path described below does not exist on
@@ -351,7 +356,7 @@ improvement.
 
 | # | Priority | Task | Problem / acceptance criteria | Depends on | Risk if deferred |
 | --- | --- | --- | --- | --- | --- |
-| **R1** | **P0** | Close the dry-run release bypass — **code done on `secure-package-provenance`; host agent upgrade pending** | Two layers, either sufficient: (a) signed release provenance (manifest format 2) — the publish workflow signs with `RELEASE_PROVENANCE_KEY` and the agent verifies with `release-signing.pub`, refusing a staging, unsigned, foreign, tampered, replayed or old-format package before it reads the archive; (b) the staging dry run builds and validates locally, holds no secret, installs no upload client and cannot write to the production staging area. Regression tests prove a staged dry-run package is neither selected nor applied, and that a dry-run validation leaves a production staging tree unchanged | host agent upgrade + `release-signing.pub` install | Publishing stays blocked until the host runs the new agent — safe, but unavailable |
+| **R1** | **P0** | Close the dry-run release bypass — **code done on `secure-package-provenance`; host agent upgrade pending** | Two layers, each sufficient, at different stages. (a) *Pending host activation:* signed release provenance (manifest format 2) — the publish workflow signs with `RELEASE_PROVENANCE_KEY` and the agent verifies with `release-signing.pub`, refusing a staging, unsigned, foreign, tampered, replayed or old-format package before it reads the archive; implemented and CI-tested, but the host still runs the format-1 agent, so nothing is enforced there yet. (b) *Active now:* the staging dry run builds and validates locally, holds no secret, installs no upload client and cannot write to the production staging area. Regression tests prove a staged dry-run package is neither selected nor applied, and that a dry-run validation leaves a production staging tree unchanged | host agent upgrade + `release-signing.pub` install | Publishing stays blocked until the host runs the new agent — safe, but unavailable |
 | **R2** | **P1** | Restore older full archives | Archive version is no longer derived from the newest migration; additive migrations are tolerated; an incompatible archive is refused in preflight with an actionable message; `backup-restore.test.ts` covers both | — | Disaster recovery depends on PostgreSQL dumps for anything older than the last migration |
 | **R3** | **P2** | Finish formula rendering | `formulas` is carried in the result/review and grading payloads and the existing helper is called in the four remaining surfaces; a test asserts each surface renders | R1 (unrelated, same release train) | Maths results and grading stay unreadable for teachers and students |
 | **R4** | **P2** | Reliability coefficient or an honest claim | KR-20 + α with a minimum-sample guard, or the docs stop claiming reliability | — | Teachers over-trust tests; the audit's own claim was wrong once already |
@@ -392,9 +397,10 @@ every other row is unchanged from the `4c70f68` pass.
 | Frontend suite | `docker compose … exec -T web sh -c 'cd /workspace && node --test tests/*.test.js'` — Node **24.24.0**, `node:24-bookworm-slim` | **675 tests · 671 pass · 3 fail · 1 skipped** (19.7 s) |
 | The 3 frontend failures | all three are `tests/ftps-release.test.js` cases that shell out to `git`; the dev image has no `git` binary (`AssertionError: git init -q: undefined`) | **environment-only** |
 | Release suite with git present | throwaway `node:24-bookworm-slim` + `apt-get install git`; `node --test tests/ftps-release.test.js` | **57/57 pass, 0 fail** — the suite is green when `git` exists |
-| Release provenance suite (P0-1 fix, on this branch) | `node --test tests/ftps-release.test.js` — Node **22.23.5** on the sandbox host (`git` and `tar` present) | **76 tests · 76 pass · 0 fail** (19.8 s). New cases: signed production package applied; real packager → agent round trip; staging package refused; forged owner; foreign run id; missing provenance; untrusted key; tampered digest; tampered signature; old format 1; replay outside the freshness window; no public key installed; scanner never selects a staging-only package |
+| Release provenance suite (P0-1 fix, on this branch) | `node --test tests/ftps-release.test.js` — Node **22.23.5** on the sandbox host (`git` and `tar` present) | **84 tests · 84 pass · 0 fail** (20.9 s). New cases: signed production package applied; real packager → agent round trip; staging package refused; forged owner; foreign run id; missing provenance; untrusted key; tampered digest; tampered signature; old format 1; replay outside the freshness window; no public key installed; scanner never selects a staging-only package |
 | Staging-isolation cases (P0-1 follow-up, on this branch) | same suite | **4 cases · 4 pass**: the staging workflow holds no secret, no upload client, no remote verb and no `incoming/` path; a dry-run validation leaves a populated production staging tree byte-for-byte unchanged; the local validator checks manifest, archive members and every file digest/size and refuses a misdescribed archive, a linked member, a wrong commit and a wrong channel; the validator CLI reports its result and exits non-zero on a bad package |
-| Full frontend suite with the provenance tests | `node --test tests/*.test.js` — Node **22.23.5**, sandbox host | **694 tests · 694 pass · 0 fail** |
+| Validator extraction-safety cases (PR #85 review fix) | same suite, with a recording `tar` wrapper that logs every invocation | **8 cases · 8 pass**: a valid package is extracted exactly once; a symbolic link, a special file (FIFO) and an unsafe member path (`..`, an absolute path, `.env`) are each refused **and** the extraction command is never invoked; the escape fixture (a link out of the tree plus a member landing through it) writes nothing outside the package; a digest mismatch, a size mismatch and a file-list mismatch each prevent extraction; temporary extraction directories are removed on success and on failure. All 8 fail against the pre-fix validator (which ran `tar -xzf` on every rejected archive) |
+| Full frontend suite with the provenance tests | `node --test tests/*.test.js` — Node **22.23.5**, sandbox host | **702 tests · 702 pass · 0 fail** |
 | Backend suite, PostgreSQL 16 | `npm run build` then `DATABASE_URL_TEST=…@db:5432/cmec_test node --test dist/test/*.test.js` (`postgres:16-alpine`) | build **OK**; **639 tests · 639 pass · 0 fail** (107.3 s) |
 | Backend suite, PostgreSQL 18 | same, against a throwaway `postgres:18-alpine` on the compose network | **639 tests · 639 pass · 0 fail** (106.9 s) |
 | Migration + gate tests | included in the backend suite (`migrations*.test.js`, `migration-gate.test.ts`) | pass |
@@ -460,6 +466,6 @@ the real agent and the real packager, but no workflow was dispatched and nothing
 | P2-4 older full archive refused | **P1-1, raised** | Still refused, and the new CMQ migration now invalidates every earlier archive |
 | P2-5 no admin AI provider surface | **P2-2, unchanged** | No status route or panel section was added |
 | P3-1 … P3-6 | **P3-1 … P3-6, all still present** | Re-checked individually; P3-6 confirmed to be a designed gate |
-| — | **P0-1 (new, fixed in code)** | The staging dry-run workflow could stage a package the production cron would apply; closed on two levels — signed release provenance, and a staging dry run that builds and validates locally without uploading anything. The host agent upgrade is still pending, so publishing stays blocked |
+| — | **P0-1 (new, fixed in code; host activation pending)** | The staging dry-run workflow could stage a package the production cron would apply. The upload path is gone — the staging dry run now builds and validates locally without uploading anything, and that is in force today. Signed release provenance is implemented and CI-tested but enforces nothing on the host until the format-2 agent and `release-signing.pub` are installed, so publishing stays blocked in the meantime |
 | — | **P2-3 (new)** | Analytics has no reliability coefficient; the previous audit over-claimed it |
 | — | **P3-7, P3-8 (new)** | CMQ review is not resumable; provenance is not surfaced in the bank UI |

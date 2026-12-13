@@ -10,6 +10,11 @@
  * digest and size, archive members (no links, no traversal, no special files),
  * the file list, and every file's digest and size.
  *
+ * Inspection gates extraction: an archive refused by any earlier stage — a bad
+ * manifest, a digest or size mismatch, a symbolic link, a special file, an
+ * unsafe path, a file list that disagrees with the archive — is never unpacked,
+ * and no file is hashed out of a tree this tool refused to trust.
+ *
  * Nothing here uploads, connects, deletes or writes outside the package
  * directory it was given, so a dry run cannot reach a production staging area,
  * a production report or a production package. It also means a dry run proves
@@ -68,8 +73,18 @@ function walkTree(dir) {
 /**
  * Validates one locally built package directory.
  *
- * Returns { ok, errors, checks, manifest, archive } — never throws on a bad
- * package, so a caller can report every problem at once.
+ * Returns { ok, errors, checks, manifest, archive, extracted } — never throws
+ * on a bad package, so a caller can report every problem at once. `extracted`
+ * records whether the archive was ever unpacked: a package refused by an
+ * earlier stage reports `false` and was never handed to tar.
+ *
+ * The stages run in order and each one gates the next:
+ *   1. parse and validate the manifest
+ *   2. verify the archive exists and matches the manifest's digest and size
+ *   3. inspect every archive member's type and path
+ *   4. require the archive and the manifest to list exactly the same files
+ *   5. only then extract into a fresh isolated temporary directory
+ *   6. verify the extracted paths, digests and sizes
  */
 export function validatePackage(options = {}) {
   const { dir, commit, channel = 'staging', tarBin = 'tar', publicKeyFile = null, repository = '', maxAgeMs } = options;
@@ -96,7 +111,11 @@ export function validatePackage(options = {}) {
     record('manifest.json parses', true, manifestPath);
   } catch (error) {
     record('manifest.json parses', false, `${manifestPath}: ${error && error.message ? error.message : String(error)}`);
-    return { ok: false, errors, checks, manifest: null, archive: null };
+    return { ok: false, errors, checks, manifest: null, archive: null, extracted: false };
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    record('manifest.json is an object', false, `${manifestPath} does not hold a manifest object`);
+    return { ok: false, errors, checks, manifest: null, archive: null, extracted: false };
   }
 
   // The expected channel is checked before the general manifest rules so a
@@ -124,11 +143,12 @@ export function validatePackage(options = {}) {
     record('staging package carries no production provenance', manifest.provenance === undefined, manifest.provenance === undefined ? 'no provenance block' : 'a staging package must not be signed');
   }
 
+  /* Stage 2 — the archive is the file the manifest describes. */
   const archivePath = path.join(dir, ARCHIVE_NAME);
   let archive = null;
   if (!fs.existsSync(archivePath)) {
     record('archive exists', false, `${archivePath} is missing`);
-    return { ok: false, errors, checks, manifest, archive: null };
+    return { ok: false, errors, checks, manifest, archive: null, extracted: false };
   }
   const digest = sha256File(archivePath);
   const size = fs.statSync(archivePath).size;
@@ -137,6 +157,7 @@ export function validatePackage(options = {}) {
   record('archive sha256 matches the manifest', DIGEST_RE.test(String(manifest.archive && manifest.archive.sha256)) && manifest.archive.sha256 === digest, `${digest}`);
   record('archive size matches the manifest', manifest.archive && manifest.archive.size === size, `${size} bytes`);
 
+  /* Stage 3 — every member is a plain file at a safe release path. */
   let members = null;
   try {
     members = inspectArchive(archivePath, tarBin);
@@ -145,6 +166,7 @@ export function validatePackage(options = {}) {
     record('archive members are plain files', false, error && error.message ? error.message : String(error));
   }
 
+  /* Stage 4 — the archive holds exactly the files the manifest lists. */
   const listed = Array.isArray(manifest.files) ? manifest.files : [];
   if (members) {
     const inArchive = new Set(members);
@@ -158,6 +180,21 @@ export function validatePackage(options = {}) {
     );
   }
 
+  /*
+   * Stage 5 — the extraction gate. Unpacking is the only step that writes an
+   * attacker-controlled archive to disk, so it is a hard prerequisite that
+   * every check decidable from the package's own metadata has already passed.
+   * A package that failed the manifest rules, its digest or size, member
+   * inspection (a symbolic link, a special file, an unsafe path) or the
+   * archive/manifest agreement is never handed to tar, and nothing is hashed
+   * from a tree we refused to trust.
+   */
+  if (errors.length > 0) {
+    record('the package is cleared for extraction', false, `extraction refused: ${errors.length} earlier check(s) failed, so nothing was extracted or hashed`);
+    return { ok: false, errors, checks, manifest, archive, extracted: false };
+  }
+
+  /* Stage 6 — extract into a fresh isolated directory and verify the contents. */
   const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-validate-'));
   try {
     const tar = spawnSync(tarBin, ['-xzf', archivePath, '-C', extractDir], { encoding: 'utf8' });
@@ -195,7 +232,7 @@ export function validatePackage(options = {}) {
     fs.rmSync(extractDir, { recursive: true, force: true });
   }
 
-  return { ok: errors.length === 0, errors, checks, manifest, archive };
+  return { ok: errors.length === 0, errors, checks, manifest, archive, extracted: true };
 }
 
 /** Appends a Markdown result to a GitHub Actions job summary file. */
@@ -206,6 +243,7 @@ export function writeSummary(summaryFile, result, { commit, channel, coverage })
     `- Result: **${result.ok ? 'PASSED — VALIDATED LOCALLY; NOTHING WAS UPLOADED' : 'FAILED'}**`,
     `- Commit: \`${commit}\``,
     `- Channel: \`${channel}\`${channel === PRODUCTION_CHANNEL ? '' : ' (never production-eligible)'}`,
+    `- Extraction: **${result.extracted ? 'the archive was unpacked for content verification' : 'refused — the archive was never unpacked'}**`,
   ];
   if (result.archive) {
     lines.push(`- Archive: \`${ARCHIVE_NAME}\` — ${result.manifest.fileCount ?? 'unknown'} files, ${result.archive.size} bytes, sha256 \`${result.archive.sha256}\``);
@@ -270,6 +308,7 @@ if (invokedDirectly) {
         files: result.manifest ? result.manifest.fileCount : 0,
         bytes: result.archive ? result.archive.size : 0,
         sha256: result.archive ? result.archive.sha256 : '',
+        extracted: result.extracted,
         checks: result.checks,
         errors: result.errors,
       })}\n`,

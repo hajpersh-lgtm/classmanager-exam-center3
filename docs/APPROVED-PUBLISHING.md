@@ -22,7 +22,10 @@ it, and a cron agent on the host validates and applies it.
    `incoming/<commit>/`. A directory without a manifest is never processed.
 4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`, installed at
    `/home/xdars/xdars-deploy-agent/apply-release.mjs` — **outside** the FTP chroot) first verifies
-   the provenance signature against `release-signing.pub`. A package with no provenance, from the
+   the provenance signature against `release-signing.pub`. This describes the agent shipped on
+   `main`: the host still runs the older build, so **host-side provenance enforcement is not
+   operational yet** until that agent and the matching public key are installed and verified (see
+   [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md), *Upgrading the host agent*). A package with no provenance, from the
    staging channel, from another workflow, run or actor, signed by another key, with a tampered body
    or signature, or in the old format 1 is refused before its archive is read. Only then does it
    validate the manifest and the archive, back up the files it is about to replace, copy the release

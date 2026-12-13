@@ -35,6 +35,10 @@ Everything the agent owns lives in one directory, separated by purpose:
 └── agent.log             the cron redirect
 ```
 
+This is the layout the host **must** have. As of the current `main`, the format-2 `apply-release.mjs`
+and `release-signing.pub` are not installed on the host yet, so those two rows are the target state,
+not the running one — see *Upgrading the host agent (required before the next publish)*.
+
 ### The signed baseline
 
 `/home/xdars/xdars-deploy/deployed.json` is a **mirror** the agent writes for the workflow to read
@@ -115,12 +119,27 @@ an upload can write. That was audit finding P0-1: the staging dry run uploaded i
 `incoming/<sha>` directory the production cron reads, and an agent that only checked the archive
 would have applied it.
 
-P0-1 is now closed on two independent levels, and either one alone is enough:
+Where this actually stands matters, so it is stated in four separate states rather than one:
+
+| State | Status |
+| --- | --- |
+| **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. Present on `main`. |
+| **2. CI verified** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules, **not** the host. |
+| **3. Workflow isolation implemented** | The staging dry run is local-only — no repository secret, no upload client, no remote path. This half needs nothing from the host and is effective as soon as the workflow is on `main`. |
+| **4. Production activation** | **Pending.** No host-side provenance enforcement exists until the format-2 agent and the matching `release-signing.pub` are installed on the host *and* a publish has been verified end to end. See *Upgrading the host agent* below. |
+
+Read the rest of this section as a description of the **shipped code** and of what the host will
+enforce once step 4 is done — not as a report of the running host. Until then, the only production
+protection actually in force is the workflow isolation in row 3.
+
+The audit finding is therefore addressed on two independent levels:
 
 1. **The staging dry run no longer uploads anything** (see *Staging dry run: local validation only*
    below). It holds no FTP credential, installs no upload client, and cannot write to the production
-   staging area, a pending production package, manifest or report.
-2. **The host applies only a signed package.** The boundary is a signature, not a field:
+   staging area, a pending production package, manifest or report. This level is active now.
+2. **The host applies only a signed package** — implemented and CI-verified, but **not yet active**:
+   an agent installed before this change refuses a format-2 package outright, and the upgraded agent
+   is not on the host yet. The boundary is a signature, not a field:
 
 - `publish.yml` signs every manifest it builds (Ed25519) with `RELEASE_PROVENANCE_KEY`, a repository
   secret that exists only in that workflow's **owner-gated publish job**.
@@ -218,10 +237,21 @@ What it does:
 1. `deploy/cpanel/build.sh` builds the runtime tree.
 2. `tools/package-cpanel-release.mjs --channel staging` packs the tree, the archive and the manifest
    (format 2, `staging` channel, no provenance block).
-3. `tools/validate-release-package.mjs` re-reads the package and applies the same rules the host
-   agent applies before it writes anything: manifest format and channel, commit, archive name, digest
-   and size, archive members (no links, no traversal, no special files), the file list, and every
-   file's digest and size. It writes nothing outside the package directory it was given.
+3. `tools/validate-release-package.mjs` re-reads the package in fixed stages, and each stage gates
+   the next: manifest format and channel, commit, archive name, digest and size, archive members (no
+   links, no traversal, no special files), then exact agreement between the archive and the manifest
+   file list. Only when every one of those passes is the archive unpacked, into a fresh temporary
+   directory, and every extracted path, digest and size checked.
+
+   The ordering is the point. Unpacking is the only step that writes an attacker-controlled archive
+   to disk, so an archive that inspection has already refused — a symbolic link, a special file, a
+   path that leaves the release root — is never handed to `tar`, and no file is hashed out of a tree
+   the validator refused to trust. A package that fails its digest, its size or the file-list
+   agreement is likewise never unpacked. `tests/ftps-release.test.js` proves that with a recording
+   `tar` wrapper: on a refused package the extraction command is not invoked at all.
+
+   It writes nothing outside the package directory it was given, and the temporary directory it
+   extracts into is removed on success and on failure.
 4. The result is reported in the GitHub Actions job summary.
 
 The isolation boundary is credentials and code, not a directory name:
@@ -519,9 +549,12 @@ Set these in the cron command only if the host differs from the defaults:
     a host-side rehearsal, only if a separate staging destination exists — none does today). The
     package it builds is on the `staging` channel and unsigned, so even if it were copied into the
     production staging area the agent would answer `rejected`.
-13. **The provenance gate is the only way in.** No environment variable, workflow input or manifest
-    field makes an unsigned package eligible. If `release-signing.pub` is missing, unreadable or from
-    another key, every production release is refused with a report that says exactly that.
+13. **Once the format-2 agent is installed, the provenance gate is the only way in.** No environment
+    variable, workflow input or manifest field makes an unsigned package eligible. If
+    `release-signing.pub` is missing, unreadable or from another key, every production release is
+    refused with a report that says exactly that. This describes the shipped agent's rules; on a host
+    still running the older agent the effective outcome is the same refusal, for a blunter reason
+    (it does not understand format 2 at all).
 14. **A replay inside the freshness window is still possible.** Someone with FTP write access can
     re-upload a package that was signed less than `CMEC_RELEASE_MAX_AGE_MS` ago, which would roll
     production back to that commit. The agent records the change in its signed state and the report

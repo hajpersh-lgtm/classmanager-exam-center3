@@ -2280,3 +2280,256 @@ test('the staging validator CLI reports its result and fails a bad package', tar
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
   assert.match(bad.stderr, /commit/);
 });
+
+/* ------------------- extraction safety (fail-closed validator) */
+
+/*
+ * The validator inspects an archive's members before it unpacks it, and that
+ * inspection can reject a package: a symbolic link, a special file, a path that
+ * leaves the release root. Unpacking an archive already classified as unsafe
+ * would defeat the inspection entirely — the members were refused, then written
+ * to disk anyway. These cases pin the ordering rather than the verdict: a
+ * recording tar wrapper proves the extraction command is never invoked once any
+ * earlier stage has failed, so a regression that re-introduces "inspect, then
+ * extract regardless" fails here even though the package is refused either way.
+ */
+
+const TEMP_EXTRACT_PREFIX = 'cmec-validate-';
+const tempExtractDirs = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(TEMP_EXTRACT_PREFIX));
+
+/** A tar that logs every invocation, then runs the real one. */
+function recordingTar() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-faketar-'));
+  const log = path.join(dir, 'calls.log');
+  const bin = path.join(dir, 'tar');
+  fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec tar "$@"\n`, { mode: 0o755 });
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  return {
+    bin,
+    calls,
+    extractions: () => calls().filter((line) => line.split(/\s+/)[0].startsWith('-x')),
+  };
+}
+
+/** A minimal ustar writer, so a fixture can carry any member type and any name. */
+function ustar(members) {
+  const blocks = [];
+  for (const member of members) {
+    const body = member.type === '0' ? Buffer.from(member.content || '', 'utf8') : Buffer.alloc(0);
+    const header = Buffer.alloc(512, 0);
+    header.write(member.name, 0, 100, 'utf8');
+    header.write('0000644\0', 100, 8);
+    header.write('0000000\0', 108, 8);
+    header.write('0000000\0', 116, 8);
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 12);
+    header.write('00000000000\0', 136, 12);
+    header.write('        ', 148, 8);
+    header.write(member.type, 156, 1);
+    if (member.linkname) header.write(member.linkname, 157, 100, 'utf8');
+    header.write('ustar\0', 257, 6);
+    header.write('00', 263, 2);
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512, 0));
+  }
+  blocks.push(Buffer.alloc(1024, 0));
+  return Buffer.concat(blocks);
+}
+
+/** A valid staging package, built by the real packager. */
+function buildStagingPackage() {
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
+    channel: 'staging',
+  });
+  return outDir;
+}
+
+/**
+ * Rebuilds a package's archive from its own members plus crafted ones, and
+ * keeps the manifest's archive digest and size true so the only check left to
+ * fail is the one under test.
+ */
+function rebuildArchive(outDir, extraMembers) {
+  const archivePath = path.join(outDir, 'release.tar.gz');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-rebuild-'));
+  try {
+    const tree = path.join(scratch, 'tree');
+    fs.mkdirSync(tree);
+    const unpacked = spawnSync('tar', ['-xzf', archivePath, '-C', tree], { encoding: 'utf8' });
+    assert.equal(unpacked.status, 0, unpacked.stderr);
+
+    const members = [];
+    const walk = (current) => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        const absolute = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          walk(absolute);
+          continue;
+        }
+        assert.ok(entry.isFile(), `the built package holds only regular files: ${absolute}`);
+        members.push({ name: path.relative(tree, absolute).split(path.sep).join('/'), type: '0', content: fs.readFileSync(absolute) });
+      }
+    };
+    walk(tree);
+    members.push(...extraMembers);
+    fs.writeFileSync(archivePath, zlib.gzipSync(ustar(members), { level: 1 }));
+
+    const manifestFile = path.join(outDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    manifest.archive.sha256 = sha256File(archivePath);
+    manifest.archive.size = fs.statSync(archivePath).size;
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    return manifest;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** A refused package that never reached tar, with its temporary tree cleaned up. */
+function assertRefusedBeforeExtraction(result, tar, label) {
+  // The extraction command first: that is the security claim, and the failure
+  // message then names the tar invocation a regression actually made.
+  assert.deepEqual(tar.extractions(), [], `${label}: the archive must never reach the extraction command`);
+  assert.equal(result.ok, false, `${label}: the package must be refused`);
+  assert.equal(result.extracted, false, `${label}: the result must record that nothing was unpacked`);
+  assert.deepEqual(tempExtractDirs(), [], `${label}: no extraction directory may be left behind`);
+}
+
+test('the validator extracts a valid package exactly once', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const result = validatePackage({ dir: buildStagingPackage(), commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+
+  assert.equal(tar.extractions().length, 1, 'the archive is unpacked once, after every check has passed');
+  assert.equal(result.ok, true, result.errors.join('; '));
+  assert.equal(result.extracted, true);
+  for (const check of result.checks) assert.equal(check.ok, true, `${check.name}: ${check.detail}`);
+  assert.deepEqual(tempExtractDirs(), [], 'no temporary extraction directory survives a successful run');
+});
+
+test('a package carrying a symbolic link is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  rebuildArchive(dir, [{ name: 'public/escape', type: '2', linkname: '/etc/passwd' }]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /symbolic link/);
+  assertRefusedBeforeExtraction(result, tar, 'symbolic link');
+});
+
+test('a package carrying a special file is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  // Type '6' is a FIFO: not a link, but still a file a release may never carry.
+  rebuildArchive(dir, [{ name: 'public/pipe', type: '6' }]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /special file/);
+  assertRefusedBeforeExtraction(result, tar, 'special file');
+});
+
+test('an archive with an unsafe member path is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+
+  for (const [label, name] of [
+    ['traversal', '../escaped.txt'],
+    ['absolute', '/tmp/escaped.txt'],
+    ['host config', '.env'],
+  ]) {
+    const tar = recordingTar();
+    const dir = buildStagingPackage();
+    rebuildArchive(dir, [{ name, type: '0', content: 'escaped\n' }]);
+
+    const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+    assert.match(result.errors.join(' '), /archive entry/, `${label}: inspection must reject the member`);
+    assertRefusedBeforeExtraction(result, tar, label);
+  }
+});
+
+test('a rejected archive never writes outside the extraction directory', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const dir = buildStagingPackage();
+  // The shape that made the old flow dangerous: a link out of the tree, plus a
+  // member that lands through it. Unpacking this writes outside the package.
+  rebuildArchive(dir, [
+    { name: 'public/escape', type: '2', linkname: outside },
+    { name: 'public/escape/pwned.txt', type: '0', content: 'pwned\n' },
+  ]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /symbolic link/);
+  assertRefusedBeforeExtraction(result, tar, 'escape through a link');
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing was created outside the package');
+});
+
+test('an archive whose digest or size does not match the manifest is never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+
+  for (const [label, mutate, expected] of [
+    ['digest', (manifest) => { manifest.archive.sha256 = sha256('another archive'); }, /archive sha256/],
+    ['size', (manifest) => { manifest.archive.size += 1; }, /archive size/],
+  ]) {
+    const tar = recordingTar();
+    const dir = buildStagingPackage();
+    const manifestFile = path.join(dir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    mutate(manifest);
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+    assert.match(result.errors.join(' '), expected, `${label}: the mismatch must be reported`);
+    assertRefusedBeforeExtraction(result, tar, `${label} mismatch`);
+  }
+});
+
+test('an archive that disagrees with the manifest file list is never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  const manifestFile = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  const dropped = manifest.files.splice(manifest.files.findIndex((entry) => entry.path === 'public/assets/app.js'), 1);
+  assert.equal(dropped.length, 1, 'the fixture drops a real, non-required file');
+  manifest.fileCount = manifest.files.length;
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /exactly the files the manifest lists/);
+  assertRefusedBeforeExtraction(result, tar, 'file list mismatch');
+});
+
+test('temporary extraction directories are cleaned up after success and failure', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  assert.deepEqual(tempExtractDirs(), [], 'the run starts with no leftover extraction directory');
+
+  const good = validatePackage({ dir: buildStagingPackage(), commit: COMMIT, channel: 'staging' });
+  assert.equal(good.ok, true, good.errors.join('; '));
+  assert.equal(good.extracted, true);
+  assert.deepEqual(tempExtractDirs(), [], 'success leaves no extraction directory');
+
+  // A package that passes inspection but fails on the extracted contents: the
+  // tree is created, then removed, and the failure is still reported.
+  const tampered = buildStagingPackage();
+  const manifestFile = path.join(tampered, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  manifest.files.find((entry) => entry.path === 'public/index.html').sha256 = sha256('not the file');
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  const bad = validatePackage({ dir: tampered, commit: COMMIT, channel: 'staging' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.extracted, true, 'this package is extracted, then refused on its contents');
+  assert.match(bad.errors.join(' '), /digest and size/);
+  assert.deepEqual(tempExtractDirs(), [], 'failure leaves no extraction directory');
+});
