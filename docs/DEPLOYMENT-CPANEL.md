@@ -276,9 +276,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO xdars_exam_a
 ALTER DATABASE xdars_exam OWNER TO xdars_exam_app;   -- simplest and sufficient for a dedicated DB
 ```
 
-The application is the only client of this database. Do not point it at the Blitz
-database, and do not run migrations against any database that is not the dedicated
-Exam Center one.
+The application is the only client of this database. Do not run migrations against
+any database that is not the dedicated Exam Center one.
 
 **No superuser step is required for the migrations.** They create no extension the server
 has to provide: `gen_random_uuid()` is core, and `pg_trgm` is optional — installed when the
@@ -541,8 +540,6 @@ The following were **not** executed in this environment and are not claimed as w
 6. **Node.js 24 on the host.** CI runs `deploy/cpanel/build.sh` itself on Node.js 24 (job
    *cPanel build (Node.js 24)*) and asserts the release tree, but the host's own Node 24
    build is cPanel's, with its nodevenv and its npm.
-7. **`class.xdars.ir` and the Blitz deployment.** Untouched by this change; the Blitz
-   container path (`Dockerfile`, `deploy/start.sh`, `deploy/nginx.conf`) is unchanged.
 
 ## 16. Troubleshooting
 
