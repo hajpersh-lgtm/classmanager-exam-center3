@@ -47,7 +47,8 @@ healthBaseUrl: process.env.CMEC_HEALTH_BASE_URL || 'https://exam.xdars.ir/api/v1
 برمی‌گرداند؛ `main()` پیش از هر تغییری روی ریشه‌ی اپلیکیشن، اگر URL خالی باشد با کد خروج ۲
 متوقف می‌شود؛ و `probeHealth()` هم به‌صورت fail-closed بدون URL هیچ درخواستی نمی‌فرستد.
 `--dry-run` عمداً معاف است: هیچ چیزی منتشر نمی‌کند و هرگز probe نمی‌زند، و workflow
-`staging-dry-run` به همین رفتار وابسته است.
+`staging-dry-run` در آن زمان به همین رفتار وابسته بود (امروز آن workflow فقط بسته را روی runner
+می‌سازد و اعتبارسنجی می‌کند و هیچ چیزی آپلود نمی‌کند).
 
 **تست Regression.** `tests/ftps-release.test.js` →
 `a release is refused when the target health URL is not stated`:

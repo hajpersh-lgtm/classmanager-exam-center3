@@ -2096,3 +2096,187 @@ test('the workflows keep the provenance contract', () => {
   assert.doesNotMatch(staging, /secrets\.RELEASE_PROVENANCE_KEY/, 'the staging dry run never receives the signing key');
   assert.doesNotMatch(staging, /--provenance-key-file/, 'the staging dry run cannot sign');
 });
+
+/* ------------------------- staging isolation (local-only dry run) */
+
+/*
+ * The staging dry run must have no way to touch production. Before this
+ * section it uploaded into the same `incoming/<sha>` the production agent
+ * consumes, with the production FTP account: even a package the agent refuses
+ * could overwrite a pending production manifest, archive or report. These cases
+ * pin the isolation — the workflow holds no credential and no upload client,
+ * and the validation it runs stays inside its own package directory.
+ */
+const STAGING_WORKFLOW = path.join(root, '.github/workflows/staging-dry-run.yml');
+const VALIDATOR = path.join(root, 'tools/validate-release-package.mjs');
+const loadValidator = () => import(pathToFileURL(VALIDATOR).href);
+const stagingWorkflow = () => fs.readFileSync(STAGING_WORKFLOW, 'utf8');
+
+/** Every file under `dir` with its digest, for "nothing changed" comparisons. */
+function snapshotTree(dir) {
+  const snapshot = {};
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const absolute = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(absolute);
+        continue;
+      }
+      snapshot[path.relative(dir, absolute).split(path.sep).join('/')] = sha256File(absolute);
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  return snapshot;
+}
+
+test('the staging dry run holds no production credential and no upload path', () => {
+  const text = stagingWorkflow();
+
+  // No secret of any kind: it can neither sign a production package nor log in
+  // anywhere.
+  assert.doesNotMatch(text, /secrets\.[A-Za-z_]+/, 'the staging dry run uses no repository secret');
+  assert.doesNotMatch(text, /FTP_(?:SERVER|USERNAME|PASSWORD|PORT)|FTP_TLS_HOST|RELEASE_PROVENANCE_KEY/, 'no FTP or signing secret is referenced');
+  assert.doesNotMatch(text, /--provenance-key-file/, 'the staging dry run cannot sign');
+
+  // No remote client, so there is no upload mechanism to reach a host with.
+  for (const tool of ['lftp', 'curl', 'wget', 'sftp', 'scp', 'rsync', 'ftp://', 'sftp://']) {
+    assert.equal(text.includes(tool), false, `the staging dry run never invokes ${tool}`);
+  }
+
+  // No production staging path, and no upload or delete verb.
+  assert.doesNotMatch(text, /incoming\//, 'the staging dry run never names the production staging area');
+  for (const verb of ['put -O', 'mirror ', 'mget ', 'rm -f', 'mkdir -p']) {
+    assert.equal(text.includes(verb), false, `the staging dry run never runs "${verb}"`);
+  }
+
+  // It still builds, packages and validates what it produced, and reports it.
+  assert.match(text, /deploy\/cpanel\/build\.sh/);
+  assert.match(text, /tools\/package-cpanel-release\.mjs/);
+  assert.match(text, /--channel staging/);
+  assert.match(text, /tools\/validate-release-package\.mjs/);
+  assert.match(text, /GITHUB_STEP_SUMMARY/, 'the result is reported in the job summary');
+});
+
+test('a staging run cannot overwrite a production manifest, archive or report', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const { staging } = makeWorkspace();
+
+  // A production package is pending in the production staging area, with a
+  // report from its publish run.
+  buildRelease({ staging });
+  const incoming = path.join(staging, 'incoming', COMMIT);
+  fs.writeFileSync(path.join(incoming, 'report.json'), `${JSON.stringify({ commit: COMMIT, workflowRun: WORKFLOW_RUN_A, result: 'applied' })}\n`);
+  const before = snapshotTree(staging);
+  assert.ok(Object.keys(before).some((rel) => rel.endsWith('manifest.json')));
+
+  // The dry run validates its own package, built and kept elsewhere.
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: OTHER_COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_B,
+    channel: 'staging',
+  });
+  const result = validatePackage({ dir: outDir, commit: OTHER_COMMIT, channel: 'staging' });
+  assert.equal(result.ok, true, result.errors.join('; '));
+
+  assert.deepEqual(snapshotTree(staging), before, 'the production staging area is byte-for-byte unchanged');
+  assert.equal(fs.existsSync(path.join(staging, 'incoming', OTHER_COMMIT)), false, 'the dry run created nothing under incoming/');
+  assert.equal(reportOf(staging).result, 'applied', 'the production report still says what the production run said');
+});
+
+test('the local staging validator checks the generated manifest and archive', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const build = () => {
+    const checkout = buildFakeCheckout();
+    const outDir = path.join(checkout, 'release');
+    modules.packager.packageRelease({
+      root: checkout,
+      outDir,
+      commit: COMMIT,
+      repository: 'hgd/xdars',
+      ref: 'refs/heads/main',
+      workflowRun: WORKFLOW_RUN_A,
+      channel: 'staging',
+    });
+    return outDir;
+  };
+
+  const good = validatePackage({ dir: build(), commit: COMMIT, channel: 'staging' });
+  assert.equal(good.ok, true, good.errors.join('; '));
+  assert.equal(good.manifest.channel, 'staging');
+  assert.equal(good.manifest.provenance, undefined, 'a staging package is never signed');
+  assert.equal(good.archive.sha256, sha256File(good.archive.path));
+  for (const check of good.checks) assert.equal(check.ok, true, `${check.name}: ${check.detail}`);
+  assert.ok(good.checks.some((check) => /archive members/.test(check.name)), 'archive members are inspected');
+  assert.ok(good.checks.some((check) => /digest and size/.test(check.name)), 'every file digest and size is checked');
+
+  // A manifest that misdescribes its archive is refused.
+  const tampered = build();
+  const manifestFile = path.join(tampered, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  manifest.archive.sha256 = sha256('another archive');
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  const refused = validatePackage({ dir: tampered, commit: COMMIT, channel: 'staging' });
+  assert.equal(refused.ok, false);
+  assert.match(refused.errors.join(' '), /archive sha256/);
+
+  // An archive that carries a link is refused, exactly as the agent refuses it.
+  const linked = build();
+  const evil = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-evil-'));
+  fs.symlinkSync('/etc/passwd', path.join(evil, 'escape'));
+  const tar = spawnSync('tar', ['-czf', path.join(evil, 'release.tar.gz'), '-C', evil, 'escape'], { encoding: 'utf8' });
+  assert.equal(tar.status, 0, tar.stderr);
+  fs.copyFileSync(path.join(evil, 'release.tar.gz'), path.join(linked, 'release.tar.gz'));
+  const withLink = validatePackage({ dir: linked, commit: COMMIT, channel: 'staging' });
+  assert.equal(withLink.ok, false);
+  assert.match(withLink.errors.join(' '), /symbolic link/);
+
+  // A package built for another commit is refused.
+  const wrongCommit = validatePackage({ dir: build(), commit: OTHER_COMMIT, channel: 'staging' });
+  assert.equal(wrongCommit.ok, false);
+  assert.match(wrongCommit.errors.join(' '), /commit does not match/);
+
+  // A production package is never validated as a staging one.
+  const mislabelled = build();
+  const wrongChannel = validatePackage({ dir: mislabelled, commit: COMMIT, channel: 'production' });
+  assert.equal(wrongChannel.ok, false);
+  assert.match(wrongChannel.errors.join(' '), /channel|public key/);
+});
+
+test('the staging validator CLI reports its result and fails a bad package', tarTest, () => {
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
+    channel: 'staging',
+  });
+  const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-summary-')), 'summary.md');
+
+  const ok = spawnSync(process.execPath, [VALIDATOR, '--dir', outDir, '--commit', COMMIT, '--channel', 'staging', '--summary', summary], {
+    encoding: 'utf8',
+  });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const parsed = JSON.parse(ok.stdout.trim().split('\n').pop());
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.channel, 'staging');
+  assert.ok(parsed.files > 0);
+  const written = fs.readFileSync(summary, 'utf8');
+  assert.match(written, /VALIDATED LOCALLY; NOTHING WAS UPLOADED/);
+  assert.match(written, /does \*\*not\*\* test the real host agent/);
+
+  const bad = spawnSync(process.execPath, [VALIDATOR, '--dir', outDir, '--commit', OTHER_COMMIT, '--channel', 'staging'], {
+    encoding: 'utf8',
+  });
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /commit/);
+});

@@ -125,14 +125,21 @@ every five minutes. It:
 The full host description, including the one-time cPanel setup, is in
 [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md).
 
-`.github/workflows/staging-dry-run.yml` reuses the same path with a `--dry-run` agent: it validates
-a package without touching the application root. It is dispatch-only and cannot publish — and since
-the release-provenance change that is enforced, not just documented: the package it uploads is on
-the `staging` channel and carries no signature (the workflow never receives
-`RELEASE_PROVENANCE_KEY`), so the production agent refuses it on that basis alone. A dry run
-therefore needs a staging host (`CMEC_ENV=staging`) or a host whose cron runs the agent with
-`--dry-run`; against a production host it now reports the refusal immediately instead of waiting
-for a report that will never come.
+`.github/workflows/staging-dry-run.yml` is a **local** packaging/validation dry run: it builds the
+runtime tree and the release package on the workflow runner and validates the manifest, archive,
+file list, sizes and digests there, then reports the result in the job summary. It uploads nothing,
+uses no FTP credential and cannot touch the production staging area, a pending production package,
+manifest or report.
+
+That isolation is one of the two reasons a dry-run package can never reach production. The other is
+the release-provenance change: the package the dry run builds is on the `staging` channel and carries
+no signature (the workflow never receives `RELEASE_PROVENANCE_KEY`), so the production agent refuses
+it on that basis alone.
+
+The dry run therefore does **not** test the real host agent, the cron tick, a health probe or FTP
+transport — only an approved `publish.yml` publish does that. A host-side staging rehearsal would
+need a separate staging destination (its own FTP account or an isolated remote root the production
+agent cannot reach); none is configured today.
 
 ## 3. Proposed: two-stage prepare / deploy approval
 

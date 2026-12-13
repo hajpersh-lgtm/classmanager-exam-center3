@@ -111,11 +111,16 @@ process refuses to start (exit code 2) when:
 
 The staging directory is writable by the FTP account, so **nothing inside a package can prove where
 that package came from**: `workflow`, `workflowRun`, or an `ownerApproved: true` field are just bytes
-an upload can write. That was audit finding P0-1: `staging-dry-run.yml` uploads into the same
+an upload can write. That was audit finding P0-1: the staging dry run uploaded into the same
 `incoming/<sha>` directory the production cron reads, and an agent that only checked the archive
 would have applied it.
 
-The boundary is a signature, not a field:
+P0-1 is now closed on two independent levels, and either one alone is enough:
+
+1. **The staging dry run no longer uploads anything** (see *Staging dry run: local validation only*
+   below). It holds no FTP credential, installs no upload client, and cannot write to the production
+   staging area, a pending production package, manifest or report.
+2. **The host applies only a signed package.** The boundary is a signature, not a field:
 
 - `publish.yml` signs every manifest it builds (Ed25519) with `RELEASE_PROVENANCE_KEY`, a repository
   secret that exists only in that workflow's **owner-gated publish job**.
@@ -126,10 +131,10 @@ The boundary is a signature, not a field:
 - The agent verifies that signature with the public half installed next to it
   (`release-signing.pub`, outside the FTP chroot). A package is refused when the signature, any
   field, the archive digest or the manifest digest disagrees.
-- `staging-dry-run.yml` packages the `staging` channel and **never receives the key**, so its
-  package cannot be signed. The agent refuses it on the channel alone, before it reads the archive —
-  exactly as it refuses a format-1 (unsigned) manifest. There is no fallback, no override flag and no
-  "trust this once" input.
+- A package from any other producer — the local staging dry run included — is on the `staging`
+  channel and carries no signature, because no other workflow receives the key. The agent refuses it
+  on the channel alone, before it reads the archive — exactly as it refuses a format-1 (unsigned)
+  manifest. There is no fallback, no override flag and no "trust this once" input.
 
 A production manifest (format 2) looks like this:
 
@@ -202,6 +207,40 @@ therefore closed the moment the new workflows are on `main`, even before the hos
 stops is publishing, not the guarantee.
 
 Until step 6 succeeds, treat production publishing as unavailable — not as "probably fine".
+
+## Staging dry run: local validation only
+
+`.github/workflows/staging-dry-run.yml` builds the cPanel runtime tree and the release package on the
+GitHub Actions runner, and validates that package **on the runner**. It uploads nothing.
+
+What it does:
+
+1. `deploy/cpanel/build.sh` builds the runtime tree.
+2. `tools/package-cpanel-release.mjs --channel staging` packs the tree, the archive and the manifest
+   (format 2, `staging` channel, no provenance block).
+3. `tools/validate-release-package.mjs` re-reads the package and applies the same rules the host
+   agent applies before it writes anything: manifest format and channel, commit, archive name, digest
+   and size, archive members (no links, no traversal, no special files), the file list, and every
+   file's digest and size. It writes nothing outside the package directory it was given.
+4. The result is reported in the GitHub Actions job summary.
+
+The isolation boundary is credentials and code, not a directory name:
+
+- the workflow references **no repository secret** at all — no `FTP_*`, no `RELEASE_PROVENANCE_KEY`;
+- it installs no upload client (`lftp` is gone) and has no step that opens a connection to a host;
+- it never names or creates anything under the production `incoming/` tree, so it cannot overwrite a
+  pending production package, manifest or report, or make the agent refuse one.
+
+`tests/ftps-release.test.js` pins that: the workflow must contain no secret reference, no upload
+client, no remote verb and no `incoming/` path, and a local dry-run validation leaves a populated
+production staging tree byte-for-byte unchanged.
+
+**What it does not prove.** This is a packaging/validation dry run, not a host-side deployment test.
+It does not exercise the real agent, the cron tick, the health probe, the Passenger restart, a
+rollback, or FTP transport — those run only in an approved `publish.yml` publish, which is the only
+workflow that holds FTP and release-signing credentials. A host-side staging rehearsal would need a
+genuinely separate staging destination (its own FTP account, or an isolated remote root the
+production agent and its credentials cannot reach). None is configured, so none is claimed.
 
 ## One-time setup in cPanel
 
@@ -474,11 +513,12 @@ Set these in the cron command only if the host differs from the defaults:
     workflow timed out waiting for `report.json`), leaves a signed state naming a run GitHub does not
     record as successful. The next publish is then High Risk until a publish run succeeds and rewrites
     the state. That is deliberate: an unattributable baseline is not a baseline.
-12. **A staging dry run needs a staging (or `--dry-run`) agent.** The package it uploads is on the
-    `staging` channel and unsigned, so a production host answers `rejected` — the dry run now
-    reports that refusal immediately instead of waiting 15 minutes for a `dry_run` report that will
-    never come. Use a staging host (`CMEC_ENV=staging`) or a host whose cron runs the agent with
-    `--dry-run`.
+12. **The staging dry run does not test the host.** It builds and validates a package on the runner
+    and uploads nothing, so it cannot tell you whether the host agent applies a release, whether the
+    cron runs, or whether FTP works. Those are covered only by a real `publish.yml` publish (and, on
+    a host-side rehearsal, only if a separate staging destination exists — none does today). The
+    package it builds is on the `staging` channel and unsigned, so even if it were copied into the
+    production staging area the agent would answer `rejected`.
 13. **The provenance gate is the only way in.** No environment variable, workflow input or manifest
     field makes an unsigned package eligible. If `release-signing.pub` is missing, unreadable or from
     another key, every production release is refused with a report that says exactly that.
@@ -488,10 +528,10 @@ Set these in the cron command only if the host differs from the defaults:
     shows it, but an offline signature cannot stop a replay of a genuinely signed package — the
     window is the limit. Lower it if a rollback risk matters more than tolerance for a slow publish.
 15. **Anyone who can dispatch a workflow can still disrupt the release path.** A non-owner can
-    dispatch the staging dry run, whose upload can overwrite a pending package's manifest and make
-    the agent refuse that upload (`rejected`), and can rewrite the `deployed.json` mirror, which the
-    workflow already treats as "no baseline" and therefore High Risk. Neither can apply code: they
-    are denial-of-service and risk-report effects, not a path to production.
+    dispatch the staging dry run — which now only builds and validates locally, so it reaches no
+    host — and can rewrite the `deployed.json` mirror, which the workflow already treats as "no
+    baseline" and therefore High Risk. Neither can apply code: they are denial-of-service and
+    risk-report effects, not a path to production.
 
 ## Readiness checklist before the first publish
 
