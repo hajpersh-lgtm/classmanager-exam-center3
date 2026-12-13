@@ -28,9 +28,13 @@ it, and a cron agent on the host validates and applies it.
 
 ## Operator flow
 
-1. Merge a change to `main`; the normal CI workflow must pass for that exact commit.
-2. Open **Actions → Approved production publish → Run workflow** on branch `main`.
-3. Check `confirm_production_deploy` only when you intend to publish that exact commit.
+1. Merge the reviewed release to `main`; the normal CI workflow must pass for that exact commit.
+2. Open **Actions → Approved production publish → Run workflow** and select `main` as the ref.
+3. Enter the full 40-character SHA shown for the selected `main` commit in `expected_commit_sha`.
+   The workflow rejects a different SHA, a non-`main` ref, or a dispatch/rerun not initiated by the
+   repository owner. Check `confirm_production_deploy` only when you intend to publish that exact
+   commit. That manual dispatch is the approval gate; no GitHub Environment or paid reviewer
+   feature is used.
 4. Check `migration_preapproved` only if this release **changes migration files** since the
    deployed commit (or if no deployed baseline is known) and you have already made and verified a
    production backup and applied them by hand. The gate diffs the migration files between the
@@ -40,7 +44,7 @@ it, and a cron agent on the host validates and applies it.
 5. Read the risk summary in the run summary. The baseline it diffs against is the commit the host
    agent **signed**, verified with the `STATE_SIGNING_PUBLIC_KEY` repository variable and matched to
    the newest publish run in which the publish **job** really ran and succeeded — a run whose job
-   was skipped (not on `main`, or dispatched without the confirmation) or whose job outcome GitHub
+   was skipped (not on `main`, or without explicit confirmation) or whose job outcome GitHub
    could not confirm proves nothing and is never used as the anchor. If that state is missing,
    unsigned, edited, replayed or inconsistent, the workflow says why and treats the release as high
    risk.
@@ -54,44 +58,23 @@ it, and a cron agent on the host validates and applies it.
    report before uploading, and the agent re-validates the package and answers `noop` when that
    exact commit is already live and healthy.
 
-## Independent human approval (GitHub Environment + CODEOWNERS)
+## Owner dispatch approval (no paid environment)
 
-The PR risk check (`Classify release risk from the diff`) is a **gate, not an approval**. On this
-repository it reports **HIGH** for any change that touches authentication, the database layer,
-deployment or the image, and that result is never lowered: the classifier is not disabled, no
-sensitive path is removed from it, and the diff is not shaped to make it pass. The decision a High
-Risk change needs is made by a person, through settings that live outside the pull request's own
-code, so a workflow edit inside the same PR cannot remove them.
+The publish workflow has only the `workflow_dispatch` trigger. Before any deployment
+secret is available, a credential-free job requires:
+- the selected ref to be exactly `refs/heads/main`;
+- both the original actor and any rerun actor to be the repository owner;
+- `confirm_production_deploy` to be checked; and
+- `expected_commit_sha` to be a full SHA that exactly matches the selected main commit.
 
-1. **Protected environment on the release job.** `publish.yml` names the environment
-   `production`. Create it once under **Settings → Environments → New environment → `production`**
-   and set:
-   - **Required reviewers** — the release owner(s) (up to six). Every run of the publish job then
-     stops at *Waiting for approval* until one of them approves it in the run summary.
-   - **Deployment branches and tags → Selected branches → `main`** only, so the environment cannot
-     be reached from a feature branch.
-   - Optionally a **wait timer**, so an approval given by mistake can still be cancelled before the
-     job starts.
-   The environment needs no secrets of its own today: the approval itself is the control.
-2. **CODEOWNERS** (`.github/CODEOWNERS`) names the owner of the sensitive paths — `backend/src/modules/auth/`,
-   `backend/src/database/`, `backend/src/config.ts`, `Dockerfile`, `deploy/`,
-   `compose.production.yaml` and `.github/`. Enable **Settings → Branches → `main` → Require a
-   review from Code Owners** inside the existing protection rule (together with *Require a pull
-   request before merging*) to make those reviews mandatory. Without that rule the file still
-   records ownership, but it blocks nothing.
+The publish job depends on that gate and repeats the actor/ref/confirmation conditions. It then
+requires a successful CI run for that same SHA before it reads any FTPS secret. The workflow does
+not use GitHub Environments or required-reviewer features. This is an explicit owner authorization,
+not a second-person review.
 
-Neither control is part of the PR diff, so they survive any change a contributor makes to a
-workflow file, and the risk classifier keeps reporting HIGH exactly as computed.
-
-One-time check by an administrator:
-
-- **Actions → Approved production publish → Run workflow** on `main` **without** ticking
-  `confirm_production_deploy`: the publish job is skipped by its `if:` guard and no approval is
-  requested.
-- Run it again **with** the confirmation ticked: the run pauses at *Review pending* and names the
-  required reviewer; nothing is built, uploaded or applied until that approval is given.
-- Open a pull request that touches `backend/src/modules/auth/`: GitHub requests a review from the
-  owner listed in `CODEOWNERS`.
+`.github/CODEOWNERS` records ownership of sensitive paths. On plans without branch protection,
+those entries do not independently require PR reviews; review and CI remain part of the repository
+operator's merge process.
 
 ## GitHub Actions secrets
 
@@ -131,7 +114,7 @@ created or touched.
 ## Safety boundaries
 
 - A release must be from `main` and have a successful CI run for the exact commit.
-- The operator must run the workflow by hand and check the production confirmation.
+- The repository owner must run the workflow by hand on `main`, provide the exact selected commit SHA, and check the production confirmation.
 - Migrations are detected by diffing the migration files between the deployed commit and the new
   one. An unknown baseline counts as High Risk, and so does a migration diff that fails to run: a
   broken comparison is never read as "no migration changed". This workflow never applies migrations;
