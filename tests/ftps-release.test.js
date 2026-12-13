@@ -16,6 +16,7 @@
  *   node --test tests/ftps-release.test.js
  */
 const test = require('node:test');
+const { before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -30,6 +31,14 @@ const AGENT = path.join(root, 'deploy/cpanel/agent/apply-release.mjs');
 const PACKAGER = path.join(root, 'tools/package-cpanel-release.mjs');
 const loadAgent = () => import(pathToFileURL(AGENT).href);
 const loadPackager = () => import(pathToFileURL(PACKAGER).href);
+
+// The fixtures sign packages with the real packager, so a "valid production
+// package" in these tests is built exactly the way publish.yml builds one.
+const modules = { agent: null, packager: null };
+before(async () => {
+  modules.agent = await loadAgent();
+  modules.packager = await loadPackager();
+});
 
 const TAR_AVAILABLE = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0;
 const tarTest = { skip: TAR_AVAILABLE ? false : 'tar is not installed here' };
@@ -77,8 +86,29 @@ function makeWorkspace() {
   fs.mkdirSync(agentRoot, { recursive: true });
   seedApp(appRoot);
   const key = makeSigningKey(agentRoot);
-  return { base, appRoot, staging, agentRoot, key };
+  const release = makeReleaseSigningKey(agentRoot);
+  return { base, appRoot, staging, agentRoot, key, release };
 }
+
+/**
+ * The workflow's release signing key. In production the private half exists
+ * only as the RELEASE_PROVENANCE_KEY GitHub Actions secret; the fixtures keep
+ * both halves so a package can be signed exactly as publish.yml signs it, and
+ * the agent is given only the public half, in its own directory, exactly as the
+ * host has it.
+ */
+function makeReleaseSigningKey(agentRoot) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const keyFile = path.join(agentRoot, 'release-signing.key');
+  const publicFile = path.join(agentRoot, 'release-signing.pub');
+  fs.writeFileSync(keyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  fs.chmodSync(keyFile, 0o600);
+  fs.writeFileSync(publicFile, publicKey.export({ type: 'spki', format: 'pem' }));
+  return { keyFile, publicFile, privateKey, publicKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
+
+/** Where the release signing key lives for a workspace made by makeWorkspace(). */
+const releaseKeyFileOf = (staging) => path.join(agentDirOf(staging), 'release-signing.key');
 
 /** The agent directory that belongs to a staging root made by makeWorkspace(). */
 const agentDirOf = (staging) => path.join(path.dirname(staging), 'agent');
@@ -117,6 +147,10 @@ function buildRelease({
   files = {},
   builtAt = '2026-01-01T00:00:00.000Z',
   workflowRun = WORKFLOW_RUN_A,
+  channel = 'production',
+  signed = true,
+  provenanceOverrides = {},
+  manifestOverrides = {},
 }) {
   const dir = path.join(staging, 'incoming', commit);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -131,19 +165,65 @@ function buildRelease({
   const archive = path.join(dir, 'release.tar.gz');
   const tar = spawnSync('tar', ['-czf', archive, '-C', tree, '.'], { encoding: 'utf8' });
   if (tar.status !== 0) throw new Error(tar.stderr);
-  const manifest = {
-    format: 1,
+  const body = {
+    format: 2,
+    channel,
     commit,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
     builtAt,
     workflowRun,
     migrationFiles: [],
     archive: { name: 'release.tar.gz', sha256: sha256File(archive), size: fs.statSync(archive).size },
     fileCount: entries.length,
     files: entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+    ...manifestOverrides,
   };
+  // A staging package carries no provenance at all: it is never
+  // production-eligible, which is exactly what the agent enforces.
+  const manifest =
+    channel === 'production' && signed
+      ? { ...body, provenance: signFixtureProvenance(staging, body, provenanceOverrides) }
+      : body;
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   fs.rmSync(tree, { recursive: true, force: true });
-  return { dir, manifest, archive };
+  return { dir, manifest, body, archive };
+}
+
+/** Signs a manifest body with the workflow key, exactly as publish.yml does. */
+function signFixtureProvenance(staging, body, overrides = {}) {
+  const [runId, runAttempt] = String(body.workflowRun).split('/');
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+  return modules.packager.signReleaseProvenance(body, {
+    privateKey,
+    repository: body.repository,
+    repositoryOwner: 'hgd',
+    workflow: '.github/workflows/publish.yml',
+    event: 'workflow_dispatch',
+    ref: body.ref,
+    runId,
+    runAttempt,
+    actor: 'hgd',
+    triggeringActor: 'hgd',
+    ...overrides,
+  });
+}
+
+/** Re-signs an edited provenance payload, as a holder of the key would. */
+function resignProvenance(manifest, privateKey, mutate) {
+  const provenance = JSON.parse(JSON.stringify(manifest.provenance));
+  mutate(provenance.payload);
+  provenance.keyId = modules.agent.keyIdOf(crypto.createPublicKey(privateKey));
+  provenance.signature = crypto
+    .sign(null, Buffer.from(modules.agent.canonicalJson(provenance.payload), 'utf8'), privateKey)
+    .toString('base64');
+  return { ...manifest, provenance };
+}
+
+/** Writes an edited manifest back into the staged directory. */
+function rewriteManifest(dir, manifest) {
+  fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
 }
 
 /*
@@ -235,6 +315,9 @@ function runAgent({ appRoot, staging, healthBase, extraEnv = {}, args = [], drop
     CMEC_STAGING_ROOT: staging,
     CMEC_AGENT_ROOT: agentDirOf(staging),
     CMEC_STATE_KEY_FILE: keyFileOf(staging),
+    // The fixtures build packages for this repository, and the agent trusts the
+    // provenance only when it names the repository this host releases from.
+    CMEC_RELEASE_REPOSITORY: 'hgd/xdars',
     CMEC_HEALTH_BASE_URL: healthBase,
     CMEC_HEALTH_TIMEOUT_MS: '2000',
     CMEC_HEALTH_INTERVAL_MS: '100',
@@ -260,9 +343,15 @@ const reportOf = (staging, commit = COMMIT) =>
 
 test('a well-formed manifest is accepted and every malformed variant is refused', async () => {
   const { validateManifest } = await loadAgent();
-  const good = {
-    format: 1,
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const options = { provenance: { publicKey, repository: 'hgd/xdars' } };
+  const body = {
+    format: 2,
+    channel: 'production',
     commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
     archive: { name: 'release.tar.gz', sha256: sha256('x'), size: 10 },
     fileCount: 5,
     files: [
@@ -273,19 +362,32 @@ test('a well-formed manifest is accepted and every malformed variant is refused'
       { path: 'backend/dist/modules/health/health.controller.js', sha256: sha256('e'), size: 1 },
     ],
   };
-  assert.equal(validateManifest(good, COMMIT).ok, true);
+  const good = {
+    ...body,
+    provenance: modules.packager.signReleaseProvenance(body, {
+      privateKey,
+      repository: 'hgd/xdars',
+      repositoryOwner: 'hgd',
+      ref: 'refs/heads/main',
+      runId: '1000',
+      runAttempt: '1',
+      actor: 'hgd',
+      triggeringActor: 'hgd',
+    }),
+  };
+  assert.equal(validateManifest(good, COMMIT, options).ok, true);
 
   const broken = (mutate) => {
     const copy = JSON.parse(JSON.stringify(good));
     mutate(copy);
-    const result = validateManifest(copy, COMMIT);
+    const result = validateManifest(copy, COMMIT, options);
     assert.equal(result.ok, false, 'this manifest must be refused');
     return result.errors.join(' ');
   };
 
   assert.match(broken((m) => { m.format = 99; }), /unsupported manifest format/);
   assert.match(broken((m) => { m.commit = 'abc'; }), /full 40-character/);
-  assert.match(validateManifest(good, OTHER_COMMIT).errors.join(' '), /does not match the directory/);
+  assert.match(validateManifest(good, OTHER_COMMIT, options).errors.join(' '), /does not match the directory/);
   assert.match(broken((m) => { m.archive.sha256 = 'nope'; }), /archive sha256/);
   assert.match(broken((m) => { m.archive.size = 0; }), /archive size/);
   assert.match(broken((m) => { m.files = []; }), /file list is empty/);
@@ -362,6 +464,10 @@ test('the archive is refused when it carries a link, a traversal or a host file'
   assert.throws(
     () => inspectArchive(hostile('link', [{ name: './public/index.html', content: 'x' }, { name: './public/link', type: '2', linkname: '/etc/passwd' }])),
     /symbolic link/,
+  );
+  assert.throws(
+    () => inspectArchive(hostile('hardlink', [{ name: './public/index.html', content: 'x' }, { name: './public/hard', type: '1', linkname: './public/index.html' }])),
+    /special file|symbolic link/,
   );
   assert.throws(
     () => inspectArchive(hostile('traversal', [{ name: '../outside.txt', content: 'x' }])),
@@ -1739,4 +1845,848 @@ test('the gate CLI refuses an unknown environment before it decides anything', (
   const unknown = spawnSync(process.execPath, [tool, ...args, '--environment', 'prodution'], { encoding: 'utf8' });
   assert.equal(unknown.status, 1, unknown.stdout + unknown.stderr);
   assert.match(JSON.parse(unknown.stdout).reason, /not a release environment/);
+});
+
+/* --------------------------------------------- release provenance (P0-1) */
+
+/*
+ * P0-1: the staging dry run uploads into the same `incoming/<sha>` directory
+ * the production cron reads, so "which workflow produced this package" cannot
+ * be a manifest field — whoever can upload a package can write one. The
+ * manifest is signed with a key that exists only in the owner-gated publish
+ * job, and these cases pin every way a package can fail to prove it came from
+ * that workflow: no provenance, a staging channel, a forged owner, another
+ * run, another key, a tampered body or signature, an old format, a replay, and
+ * a host with no trusted key at all.
+ */
+
+/** Runs the agent on a dead health URL: a refused package never probes. */
+const runRefusingAgent = (appRoot, staging) =>
+  runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+
+test('a production package signed by the approved workflow is applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.channel, 'production');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a package built by the real packager is applied by the agent', tarTest, async () => {
+  const { appRoot, staging, release } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const checkout = buildFakeCheckout();
+    const built = modules.packager.packageRelease({
+      root: checkout,
+      outDir: path.join(checkout, 'release'),
+      commit: COMMIT,
+      repository: 'hgd/xdars',
+      ref: 'refs/heads/main',
+      workflowRun: WORKFLOW_RUN_A,
+      channel: 'production',
+      provenance: {
+        privateKey: release.privateKey,
+        repository: 'hgd/xdars',
+        repositoryOwner: 'hgd',
+        ref: 'refs/heads/main',
+        runId: '1000',
+        runAttempt: '1',
+        actor: 'hgd',
+        triggeringActor: 'hgd',
+      },
+    });
+    const dir = path.join(staging, 'incoming', COMMIT);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(built.archivePath, path.join(dir, 'release.tar.gz'));
+    fs.copyFileSync(built.manifestPath, path.join(dir, 'manifest.json'));
+
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'the producer and the agent agree on the signed contract');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a package staged by the staging dry run is refused and never applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, channel: 'staging' });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const report = reportOf(staging);
+  assert.equal(report.result, 'rejected');
+  assert.equal(report.channel, 'staging');
+  assert.match(report.errors.join(' '), /never applied/);
+  assert.match(report.errors.join(' '), /publish\.yml/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing was written');
+  assert.equal(exists(appRoot, '.deployed-sha'), false);
+});
+
+test('the production scanner never selects a staging-only package', async () => {
+  const { staging } = makeWorkspace();
+  const { pendingReleases, selectPendingRelease } = await loadAgent();
+
+  buildRelease({ staging, channel: 'staging', builtAt: '2026-02-01T00:00:00.000Z' });
+  const stagingOnly = pendingReleases(path.join(staging, 'incoming'));
+  assert.equal(stagingOnly.length, 1);
+  const refused = selectPendingRelease(stagingOnly);
+  assert.equal(refused.candidate, null, 'a staging package is never a production candidate');
+  assert.equal(refused.refused.length, 1);
+  // A dry run may look at it; a real release never may.
+  assert.equal(selectPendingRelease(stagingOnly, { allowStaging: true }).candidate.name, COMMIT);
+
+  // Even when a staging upload is newer, the production package is the one a
+  // real release acts on.
+  buildRelease({ staging, builtAt: '2026-01-01T00:00:00.000Z' });
+  buildRelease({ staging, commit: OTHER_COMMIT, channel: 'staging', builtAt: '2026-03-01T00:00:00.000Z' });
+  const mixed = pendingReleases(path.join(staging, 'incoming'));
+  const selected = selectPendingRelease(mixed);
+  assert.equal(selected.candidate.manifest.commit, COMMIT);
+  assert.equal(selected.refused.length, 1);
+  assert.equal(selected.refused[0].release.manifest.commit, OTHER_COMMIT);
+});
+
+test('a dry run validates a staging package and still publishes nothing', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, channel: 'staging' });
+  const result = runAgent({ appRoot, staging, healthBase: null, args: ['--dry-run'] });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'dry_run');
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package whose provenance names another owner is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, provenanceOverrides: { actor: 'collaborator', triggeringActor: 'collaborator' } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const report = reportOf(staging);
+  assert.equal(report.result, 'rejected');
+  assert.match(report.errors.join(' '), /the provenance actor/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package whose provenance names another workflow run is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+  rewriteManifest(
+    built.dir,
+    resignProvenance(built.manifest, privateKey, (payload) => {
+      payload.runId = '9999';
+      payload.runAttempt = '7';
+      payload.workflowRun = '9999/7';
+    }),
+  );
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /the provenance workflow run/);
+});
+
+test('a production package with no provenance is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  buildRelease({ staging, signed: false });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /no provenance/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('a package signed by a key this host does not trust is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const untrusted = crypto.generateKeyPairSync('ed25519').privateKey;
+  buildRelease({ staging, provenanceOverrides: { privateKey: untrusted } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /different key/);
+});
+
+test('a tampered manifest body is refused: the signed digest no longer matches', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const edited = JSON.parse(JSON.stringify(built.manifest));
+  edited.archive.sha256 = sha256('a different archive');
+  rewriteManifest(built.dir, edited);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /manifest digest/);
+});
+
+test('a tampered signature is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const edited = JSON.parse(JSON.stringify(built.manifest));
+  edited.provenance.signature = Buffer.from('not the real signature').toString('base64');
+  rewriteManifest(built.dir, edited);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /signature does not match/);
+});
+
+test('an old format-1 package cannot bypass the provenance gate', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const built = buildRelease({ staging });
+  const legacy = {
+    format: 1,
+    commit: built.manifest.commit,
+    builtAt: built.manifest.builtAt,
+    workflowRun: built.manifest.workflowRun,
+    migrationFiles: [],
+    archive: built.manifest.archive,
+    fileCount: built.manifest.files.length,
+    files: built.manifest.files,
+  };
+  rewriteManifest(built.dir, legacy);
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  // It never even reaches the archive: an unsigned manifest claims no channel
+  // this agent releases, so the scanner refuses it outright.
+  assert.match(reportOf(staging).errors.join(' '), /never applied/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+
+  // The manifest validator refuses the format itself, with the reason spelled
+  // out, so an operator is never left guessing why an old package is refused.
+  const { validateManifest } = await loadAgent();
+  const verdict = validateManifest(legacy, COMMIT, { allowStaging: true });
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.errors.join(' '), /unsupported manifest format/);
+});
+
+test('a replayed package older than the freshness window is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const issuedAt = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  buildRelease({ staging, provenanceOverrides: { issuedAt } });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /older than/);
+});
+
+test('a host without the release public key refuses every production package', tarTest, async () => {
+  const { appRoot, staging, release } = makeWorkspace();
+  fs.rmSync(release.publicFile);
+  buildRelease({ staging });
+  const result = runRefusingAgent(appRoot, staging);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'rejected');
+  assert.match(reportOf(staging).errors.join(' '), /no trusted release signing key/);
+  assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+});
+
+test('the workflows keep the provenance contract', () => {
+  const publish = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  const staging = fs.readFileSync(path.join(root, '.github/workflows/staging-dry-run.yml'), 'utf8');
+
+  assert.match(publish, /--channel production/, 'the publish workflow signs a production package');
+  assert.match(publish, /--provenance-key-file/, 'the publish workflow signs with the release key');
+  assert.match(publish, /secrets\.RELEASE_PROVENANCE_KEY/, 'the key comes from a repository secret');
+
+  assert.match(staging, /--channel staging/, 'the staging dry run packages the staging channel');
+  assert.doesNotMatch(staging, /secrets\.RELEASE_PROVENANCE_KEY/, 'the staging dry run never receives the signing key');
+  assert.doesNotMatch(staging, /--provenance-key-file/, 'the staging dry run cannot sign');
+});
+
+/* ------------------------- staging isolation (local-only dry run) */
+
+/*
+ * The staging dry run must have no way to touch production. Before this
+ * section it uploaded into the same `incoming/<sha>` the production agent
+ * consumes, with the production FTP account: even a package the agent refuses
+ * could overwrite a pending production manifest, archive or report. These cases
+ * pin the isolation — the workflow holds no credential and no upload client,
+ * and the validation it runs stays inside its own package directory.
+ */
+const STAGING_WORKFLOW = path.join(root, '.github/workflows/staging-dry-run.yml');
+const VALIDATOR = path.join(root, 'tools/validate-release-package.mjs');
+const loadValidator = () => import(pathToFileURL(VALIDATOR).href);
+const stagingWorkflow = () => fs.readFileSync(STAGING_WORKFLOW, 'utf8');
+
+/** Every file under `dir` with its digest, for "nothing changed" comparisons. */
+function snapshotTree(dir) {
+  const snapshot = {};
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const absolute = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(absolute);
+        continue;
+      }
+      snapshot[path.relative(dir, absolute).split(path.sep).join('/')] = sha256File(absolute);
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  return snapshot;
+}
+
+test('the staging dry run holds no production credential and no upload path', () => {
+  const text = stagingWorkflow();
+
+  // No secret of any kind: it can neither sign a production package nor log in
+  // anywhere.
+  assert.doesNotMatch(text, /secrets\.[A-Za-z_]+/, 'the staging dry run uses no repository secret');
+  assert.doesNotMatch(text, /FTP_(?:SERVER|USERNAME|PASSWORD|PORT)|FTP_TLS_HOST|RELEASE_PROVENANCE_KEY/, 'no FTP or signing secret is referenced');
+  assert.doesNotMatch(text, /--provenance-key-file/, 'the staging dry run cannot sign');
+
+  // No remote client, so there is no upload mechanism to reach a host with.
+  for (const tool of ['lftp', 'curl', 'wget', 'sftp', 'scp', 'rsync', 'ftp://', 'sftp://']) {
+    assert.equal(text.includes(tool), false, `the staging dry run never invokes ${tool}`);
+  }
+
+  // No production staging path, and no upload or delete verb.
+  assert.doesNotMatch(text, /incoming\//, 'the staging dry run never names the production staging area');
+  for (const verb of ['put -O', 'mirror ', 'mget ', 'rm -f', 'mkdir -p']) {
+    assert.equal(text.includes(verb), false, `the staging dry run never runs "${verb}"`);
+  }
+
+  // It still builds, packages and validates what it produced, and reports it.
+  assert.match(text, /deploy\/cpanel\/build\.sh/);
+  assert.match(text, /tools\/package-cpanel-release\.mjs/);
+  assert.match(text, /--channel staging/);
+  assert.match(text, /tools\/validate-release-package\.mjs/);
+  assert.match(text, /GITHUB_STEP_SUMMARY/, 'the result is reported in the job summary');
+});
+
+test('a staging run cannot overwrite a production manifest, archive or report', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const { staging } = makeWorkspace();
+
+  // A production package is pending in the production staging area, with a
+  // report from its publish run.
+  buildRelease({ staging });
+  const incoming = path.join(staging, 'incoming', COMMIT);
+  fs.writeFileSync(path.join(incoming, 'report.json'), `${JSON.stringify({ commit: COMMIT, workflowRun: WORKFLOW_RUN_A, result: 'applied' })}\n`);
+  const before = snapshotTree(staging);
+  assert.ok(Object.keys(before).some((rel) => rel.endsWith('manifest.json')));
+
+  // The dry run validates its own package, built and kept elsewhere.
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: OTHER_COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_B,
+    channel: 'staging',
+  });
+  const result = validatePackage({ dir: outDir, commit: OTHER_COMMIT, channel: 'staging' });
+  assert.equal(result.ok, true, result.errors.join('; '));
+
+  assert.deepEqual(snapshotTree(staging), before, 'the production staging area is byte-for-byte unchanged');
+  assert.equal(fs.existsSync(path.join(staging, 'incoming', OTHER_COMMIT)), false, 'the dry run created nothing under incoming/');
+  assert.equal(reportOf(staging).result, 'applied', 'the production report still says what the production run said');
+});
+
+test('the local staging validator checks the generated manifest and archive', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const build = () => {
+    const checkout = buildFakeCheckout();
+    const outDir = path.join(checkout, 'release');
+    modules.packager.packageRelease({
+      root: checkout,
+      outDir,
+      commit: COMMIT,
+      repository: 'hgd/xdars',
+      ref: 'refs/heads/main',
+      workflowRun: WORKFLOW_RUN_A,
+      channel: 'staging',
+    });
+    return outDir;
+  };
+
+  const good = validatePackage({ dir: build(), commit: COMMIT, channel: 'staging' });
+  assert.equal(good.ok, true, good.errors.join('; '));
+  assert.equal(good.manifest.channel, 'staging');
+  assert.equal(good.manifest.provenance, undefined, 'a staging package is never signed');
+  assert.equal(good.archive.sha256, sha256File(good.archive.path));
+  for (const check of good.checks) assert.equal(check.ok, true, `${check.name}: ${check.detail}`);
+  assert.ok(good.checks.some((check) => /archive members/.test(check.name)), 'archive members are inspected');
+  assert.ok(good.checks.some((check) => /digest and size/.test(check.name)), 'every file digest and size is checked');
+
+  // A manifest that misdescribes its archive is refused.
+  const tampered = build();
+  const manifestFile = path.join(tampered, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  manifest.archive.sha256 = sha256('another archive');
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  const refused = validatePackage({ dir: tampered, commit: COMMIT, channel: 'staging' });
+  assert.equal(refused.ok, false);
+  assert.match(refused.errors.join(' '), /archive sha256/);
+
+  // An archive that carries a link is refused, exactly as the agent refuses it.
+  const linked = build();
+  const evil = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-evil-'));
+  fs.symlinkSync('/etc/passwd', path.join(evil, 'escape'));
+  const tar = spawnSync('tar', ['-czf', path.join(evil, 'release.tar.gz'), '-C', evil, 'escape'], { encoding: 'utf8' });
+  assert.equal(tar.status, 0, tar.stderr);
+  fs.copyFileSync(path.join(evil, 'release.tar.gz'), path.join(linked, 'release.tar.gz'));
+  const withLink = validatePackage({ dir: linked, commit: COMMIT, channel: 'staging' });
+  assert.equal(withLink.ok, false);
+  assert.match(withLink.errors.join(' '), /symbolic link/);
+
+  // A package built for another commit is refused.
+  const wrongCommit = validatePackage({ dir: build(), commit: OTHER_COMMIT, channel: 'staging' });
+  assert.equal(wrongCommit.ok, false);
+  assert.match(wrongCommit.errors.join(' '), /commit does not match/);
+
+  // A production package is never validated as a staging one.
+  const mislabelled = build();
+  const wrongChannel = validatePackage({ dir: mislabelled, commit: COMMIT, channel: 'production' });
+  assert.equal(wrongChannel.ok, false);
+  assert.match(wrongChannel.errors.join(' '), /channel|public key/);
+});
+
+test('the staging validator CLI reports its result and fails a bad package', tarTest, () => {
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
+    channel: 'staging',
+  });
+  const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-summary-')), 'summary.md');
+
+  const ok = spawnSync(process.execPath, [VALIDATOR, '--dir', outDir, '--commit', COMMIT, '--channel', 'staging', '--summary', summary], {
+    encoding: 'utf8',
+  });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const parsed = JSON.parse(ok.stdout.trim().split('\n').pop());
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.channel, 'staging');
+  assert.ok(parsed.files > 0);
+  const written = fs.readFileSync(summary, 'utf8');
+  assert.match(written, /VALIDATED LOCALLY; NOTHING WAS UPLOADED/);
+  assert.match(written, /does \*\*not\*\* test the real host agent/);
+
+  const bad = spawnSync(process.execPath, [VALIDATOR, '--dir', outDir, '--commit', OTHER_COMMIT, '--channel', 'staging'], {
+    encoding: 'utf8',
+  });
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /commit/);
+});
+
+/* ------------------- extraction safety (fail-closed validator) */
+
+/*
+ * The validator inspects an archive's members before it unpacks it, and that
+ * inspection can reject a package: a symbolic link, a special file, a path that
+ * leaves the release root. Unpacking an archive already classified as unsafe
+ * would defeat the inspection entirely — the members were refused, then written
+ * to disk anyway. These cases pin the ordering rather than the verdict: a
+ * recording tar wrapper proves the extraction command is never invoked once any
+ * earlier stage has failed, so a regression that re-introduces "inspect, then
+ * extract regardless" fails here even though the package is refused either way.
+ */
+
+const TEMP_EXTRACT_PREFIX = 'cmec-validate-';
+const tempExtractDirs = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(TEMP_EXTRACT_PREFIX));
+
+/** A tar that logs every invocation, then runs the real one. */
+function recordingTar() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-faketar-'));
+  const log = path.join(dir, 'calls.log');
+  const bin = path.join(dir, 'tar');
+  fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec tar "$@"\n`, { mode: 0o755 });
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  return {
+    bin,
+    calls,
+    extractions: () => calls().filter((line) => line.split(/\s+/)[0].startsWith('-x')),
+  };
+}
+
+/** A minimal ustar writer, so a fixture can carry any member type and any name. */
+function ustar(members) {
+  const blocks = [];
+  for (const member of members) {
+    const body = member.type === '0' ? Buffer.from(member.content || '', 'utf8') : Buffer.alloc(0);
+    const header = Buffer.alloc(512, 0);
+    header.write(member.name, 0, 100, 'utf8');
+    header.write('0000644\0', 100, 8);
+    header.write('0000000\0', 108, 8);
+    header.write('0000000\0', 116, 8);
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 12);
+    header.write('00000000000\0', 136, 12);
+    header.write('        ', 148, 8);
+    header.write(member.type, 156, 1);
+    if (member.linkname) header.write(member.linkname, 157, 100, 'utf8');
+    header.write('ustar\0', 257, 6);
+    header.write('00', 263, 2);
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512, 0));
+  }
+  blocks.push(Buffer.alloc(1024, 0));
+  return Buffer.concat(blocks);
+}
+
+/** A valid staging package, built by the real packager. */
+function buildStagingPackage() {
+  const checkout = buildFakeCheckout();
+  const outDir = path.join(checkout, 'release');
+  modules.packager.packageRelease({
+    root: checkout,
+    outDir,
+    commit: COMMIT,
+    repository: 'hgd/xdars',
+    ref: 'refs/heads/main',
+    workflowRun: WORKFLOW_RUN_A,
+    channel: 'staging',
+  });
+  return outDir;
+}
+
+/**
+ * Rebuilds a package's archive from its own members plus crafted ones, and
+ * keeps the manifest's archive digest and size true so the only check left to
+ * fail is the one under test.
+ */
+function rebuildArchive(outDir, extraMembers) {
+  const archivePath = path.join(outDir, 'release.tar.gz');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-rebuild-'));
+  try {
+    const tree = path.join(scratch, 'tree');
+    fs.mkdirSync(tree);
+    const unpacked = spawnSync('tar', ['-xzf', archivePath, '-C', tree], { encoding: 'utf8' });
+    assert.equal(unpacked.status, 0, unpacked.stderr);
+
+    const members = [];
+    const walk = (current) => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        const absolute = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          walk(absolute);
+          continue;
+        }
+        assert.ok(entry.isFile(), `the built package holds only regular files: ${absolute}`);
+        members.push({ name: path.relative(tree, absolute).split(path.sep).join('/'), type: '0', content: fs.readFileSync(absolute) });
+      }
+    };
+    walk(tree);
+    members.push(...extraMembers);
+    fs.writeFileSync(archivePath, zlib.gzipSync(ustar(members), { level: 1 }));
+
+    const manifestFile = path.join(outDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    manifest.archive.sha256 = sha256File(archivePath);
+    manifest.archive.size = fs.statSync(archivePath).size;
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    return manifest;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** A refused package that never reached tar, with its temporary tree cleaned up. */
+function assertRefusedBeforeExtraction(result, tar, label) {
+  // The extraction command first: that is the security claim, and the failure
+  // message then names the tar invocation a regression actually made.
+  assert.deepEqual(tar.extractions(), [], `${label}: the archive must never reach the extraction command`);
+  assert.equal(result.ok, false, `${label}: the package must be refused`);
+  assert.equal(result.extracted, false, `${label}: the result must record that nothing was unpacked`);
+  assert.deepEqual(tempExtractDirs(), [], `${label}: no extraction directory may be left behind`);
+}
+
+test('the validator extracts a valid package exactly once', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const result = validatePackage({ dir: buildStagingPackage(), commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+
+  assert.equal(tar.extractions().length, 1, 'the archive is unpacked once, after every check has passed');
+  assert.equal(result.ok, true, result.errors.join('; '));
+  assert.equal(result.extracted, true);
+  for (const check of result.checks) assert.equal(check.ok, true, `${check.name}: ${check.detail}`);
+  assert.deepEqual(tempExtractDirs(), [], 'no temporary extraction directory survives a successful run');
+});
+
+test('a package carrying a symbolic link is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  rebuildArchive(dir, [{ name: 'public/escape', type: '2', linkname: '/etc/passwd' }]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /symbolic link/);
+  assertRefusedBeforeExtraction(result, tar, 'symbolic link');
+});
+
+test('a package carrying a special file is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  // Type '6' is a FIFO: not a link, but still a file a release may never carry.
+  rebuildArchive(dir, [{ name: 'public/pipe', type: '6' }]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /special file/);
+  assertRefusedBeforeExtraction(result, tar, 'special file');
+});
+
+test('an archive with an unsafe member path is refused and never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+
+  for (const [label, name] of [
+    ['traversal', '../escaped.txt'],
+    ['absolute', '/tmp/escaped.txt'],
+    ['host config', '.env'],
+  ]) {
+    const tar = recordingTar();
+    const dir = buildStagingPackage();
+    rebuildArchive(dir, [{ name, type: '0', content: 'escaped\n' }]);
+
+    const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+    assert.match(result.errors.join(' '), /archive entry/, `${label}: inspection must reject the member`);
+    assertRefusedBeforeExtraction(result, tar, label);
+  }
+});
+
+test('a rejected archive never writes outside the extraction directory', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
+  const dir = buildStagingPackage();
+  // The shape that made the old flow dangerous: a link out of the tree, plus a
+  // member that lands through it. Unpacking this writes outside the package.
+  rebuildArchive(dir, [
+    { name: 'public/escape', type: '2', linkname: outside },
+    { name: 'public/escape/pwned.txt', type: '0', content: 'pwned\n' },
+  ]);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /symbolic link/);
+  assertRefusedBeforeExtraction(result, tar, 'escape through a link');
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing was created outside the package');
+});
+
+test('an archive whose digest or size does not match the manifest is never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+
+  for (const [label, mutate, expected] of [
+    ['digest', (manifest) => { manifest.archive.sha256 = sha256('another archive'); }, /archive sha256/],
+    ['size', (manifest) => { manifest.archive.size += 1; }, /archive size/],
+  ]) {
+    const tar = recordingTar();
+    const dir = buildStagingPackage();
+    const manifestFile = path.join(dir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    mutate(manifest);
+    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+    assert.match(result.errors.join(' '), expected, `${label}: the mismatch must be reported`);
+    assertRefusedBeforeExtraction(result, tar, `${label} mismatch`);
+  }
+});
+
+test('an archive that disagrees with the manifest file list is never extracted', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  const tar = recordingTar();
+  const dir = buildStagingPackage();
+  const manifestFile = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  const dropped = manifest.files.splice(manifest.files.findIndex((entry) => entry.path === 'public/assets/app.js'), 1);
+  assert.equal(dropped.length, 1, 'the fixture drops a real, non-required file');
+  manifest.fileCount = manifest.files.length;
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const result = validatePackage({ dir, commit: COMMIT, channel: 'staging', tarBin: tar.bin });
+  assert.match(result.errors.join(' '), /exactly the files the manifest lists/);
+  assertRefusedBeforeExtraction(result, tar, 'file list mismatch');
+});
+
+test('temporary extraction directories are cleaned up after success and failure', tarTest, async () => {
+  const { validatePackage } = await loadValidator();
+  assert.deepEqual(tempExtractDirs(), [], 'the run starts with no leftover extraction directory');
+
+  const good = validatePackage({ dir: buildStagingPackage(), commit: COMMIT, channel: 'staging' });
+  assert.equal(good.ok, true, good.errors.join('; '));
+  assert.equal(good.extracted, true);
+  assert.deepEqual(tempExtractDirs(), [], 'success leaves no extraction directory');
+
+  // A package that passes inspection but fails on the extracted contents: the
+  // tree is created, then removed, and the failure is still reported.
+  const tampered = buildStagingPackage();
+  const manifestFile = path.join(tampered, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  manifest.files.find((entry) => entry.path === 'public/index.html').sha256 = sha256('not the file');
+  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  const bad = validatePackage({ dir: tampered, commit: COMMIT, channel: 'staging' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.extracted, true, 'this package is extracted, then refused on its contents');
+  assert.match(bad.errors.join(' '), /digest and size/);
+  assert.deepEqual(tempExtractDirs(), [], 'failure leaves no extraction directory');
+});
+
+/* ------------- the agent unpacks a private copy, never the upload ---------- */
+
+/*
+ * The upload lives in the FTP-writable staging root. Hashing that file and then
+ * handing the same path to `tar` leaves a window: whoever can write the staging
+ * directory can replace the archive between the checksum and the extraction,
+ * and `tar` writes the next entry *through* a symbolic link member — outside the
+ * extraction directory, as the application user, before any per-file check runs.
+ * These cases pin the fix: the agent verifies and unpacks one private copy
+ * inside the agent root, so the bytes checked are the bytes extracted.
+ */
+
+/** A tar that swaps the upload for a hostile archive whenever it unpacks it. */
+function swappingTar({ staging, hostile }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-swaptar-'));
+  const log = path.join(dir, 'calls.log');
+  const bin = path.join(dir, 'tar');
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$1" in\n  -x*)\n    case "$2" in\n      "${staging}"/*) cp "${hostile}" "$2" ;;\n    esac\n    ;;\nesac\nexec tar "$@"\n`,
+    { mode: 0o755 },
+  );
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  return {
+    bin,
+    calls,
+    extractions: () => calls().filter((line) => line.split(/\s+/)[0].startsWith('-x')),
+  };
+}
+
+test('the agent verifies and unpacks a private copy, not the FTP-writable upload', tarTest, async () => {
+  const { base, appRoot, staging, agentRoot } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(outside, { recursive: true });
+  // The archive an FTP writer would swap in: a symbolic link out of the
+  // extraction directory, then a file written through it.
+  const hostile = path.join(base, 'hostile.tar.gz');
+  writeHostileArchive(hostile, [
+    { name: './escape', type: '2', linkname: outside },
+    { name: './escape/pwned.txt', content: 'written outside the extraction directory\n' },
+  ]);
+  const swapTar = swappingTar({ staging, hostile });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({
+      appRoot,
+      staging,
+      healthBase: health.base,
+      extraEnv: { CMEC_TAR_BIN: swapTar.bin },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'the signed package itself is still applied');
+
+    // The swap rule is armed against every path under the staging root; it only
+    // fires when the agent hands that path to `tar`. An empty directory here is
+    // the guarantee: the upload can change after the checksum without changing
+    // what is unpacked.
+    assert.deepEqual(fs.readdirSync(outside), [], 'an FTP writer must not be able to swap the archive that is unpacked');
+
+    const extractions = swapTar.extractions();
+    assert.equal(extractions.length, 1, 'the archive is unpacked exactly once');
+    const source = extractions[0].split(/\s+/)[1];
+    assert.ok(
+      !path.resolve(source).startsWith(path.resolve(staging) + path.sep),
+      `the extraction source must be outside the FTP staging root, got ${source}`,
+    );
+    assert.ok(
+      path.resolve(source).startsWith(path.resolve(agentRoot) + path.sep),
+      `the extraction source must be the agent's private copy, got ${source}`,
+    );
+  } finally {
+    await health.close();
+  }
+});
+
+test('the agent refuses a hostile archive before it is unpacked', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  const tar = recordingTar();
+  try {
+    const { dir, manifest } = buildRelease({ staging });
+    // A package whose manifest agrees with its archive byte for byte, so only
+    // the member inspection can refuse it: the digest and size gates pass.
+    const hostile = path.join(dir, 'release.tar.gz');
+    writeHostileArchive(hostile, [
+      { name: './public/index.html', content: 'released page\n' },
+      { name: './escape', type: '2', linkname: '/tmp' },
+    ]);
+    manifest.archive.sha256 = sha256File(hostile);
+    manifest.archive.size = fs.statSync(hostile).size;
+    const privateKey = crypto.createPrivateKey(fs.readFileSync(releaseKeyFileOf(staging)));
+    const resigned = resignProvenance(manifest, privateKey, (payload) => {
+      payload.archiveSha256 = manifest.archive.sha256;
+      payload.manifestDigest = modules.agent.manifestDigest(manifest);
+    });
+    rewriteManifest(dir, resigned);
+
+    const result = runAgent({
+      appRoot,
+      staging,
+      healthBase: health.base,
+      extraEnv: { CMEC_TAR_BIN: tar.bin },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    const report = reportOf(staging);
+    // Inspection refuses the archive; either refusal result is a package that
+    // was not applied. The ordering claim below is the security one.
+    assert.ok(['rejected', 'failed'].includes(report.result), `expected a refusal, got ${report.result}`);
+    assert.match(report.errors.join(' '), /symbolic link/);
+    assert.deepEqual(tar.extractions(), [], 'a refused archive must never reach the extraction command');
+  } finally {
+    await health.close();
+  }
+});
+
+test('an archive that is not a regular file is refused', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    const { dir, archive } = buildRelease({ staging });
+    const elsewhere = path.join(dir, 'uploaded-elsewhere.tar.gz');
+    fs.copyFileSync(archive, elsewhere);
+    fs.rmSync(archive);
+    fs.symlinkSync(elsewhere, archive);
+
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(reportOf(staging).errors.join(' '), /not a regular file/);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a truncated archive is refused instead of unpacked', tarTest, async () => {
+  const { inspectArchive } = await loadAgent();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-truncated-'));
+  try {
+    const tree = path.join(dir, 'tree');
+    writeFile(tree, 'public/index.html', 'page\n');
+    const full = path.join(dir, 'full.tar.gz');
+    const built = spawnSync('tar', ['-czf', full, '-C', tree, '.'], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr);
+    // Cut the stream mid-archive: the listing cannot be trusted, so it throws
+    // instead of returning the members it managed to read.
+    const truncated = path.join(dir, 'truncated.tar.gz');
+    fs.writeFileSync(truncated, fs.readFileSync(full).subarray(0, 120));
+    assert.throws(() => inspectArchive(truncated), /tar failed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -17,6 +17,15 @@ name: Approved production publish
 # reads the agent's report back over the same FTP account, and accepts only a
 # report for this exact commit and this exact workflow run.
 #
+# A package is not trusted because of what its manifest says: the manifest sits
+# in the FTP chroot, so whoever can upload a package can write any field in it.
+# This workflow therefore signs the manifest (Ed25519, from the
+# RELEASE_PROVENANCE_KEY secret, which exists only in this owner-gated job), and
+# the host agent verifies that signature with the public half installed outside
+# the chroot. A package staged by any other workflow — the staging dry run
+# included — cannot be signed, so the agent refuses it before reading the
+# archive.
+#
 # The deployed baseline the migration gate diffs against is read from the same
 # FTP account, so it is never believed as-is: the agent signs its state with an
 # Ed25519 key kept outside the chroot, this workflow verifies that signature with
@@ -142,6 +151,23 @@ jobs:
           done
           echo "FTPS credentials are present."
 
+      - name: Require the release provenance signing key
+        env:
+          RELEASE_PROVENANCE_KEY: ${{ secrets.RELEASE_PROVENANCE_KEY }}
+        run: |
+          set -eu
+          [ -n "$RELEASE_PROVENANCE_KEY" ] || {
+            echo "::error::Missing GitHub Actions secret RELEASE_PROVENANCE_KEY. Without it this workflow cannot sign a production package and the host agent would refuse it. See docs/APPROVED-PUBLISHING.md."
+            exit 1
+          }
+          # The key only exists in this owner-gated job, for the length of the
+          # run. The staging dry run never receives it, which is what makes a
+          # staging package impossible to sign as production.
+          umask 077
+          printf '%s' "$RELEASE_PROVENANCE_KEY" > "$RUNNER_TEMP/release-signing.key"
+          chmod 600 "$RUNNER_TEMP/release-signing.key"
+          echo "Release provenance signing key is present."
+
       - name: Configure the FTPS client
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
@@ -250,7 +276,14 @@ jobs:
           set -eu
           sh deploy/cpanel/build.sh
 
-      - name: Package the release and its manifest
+      - name: Package and sign the release manifest
+        env:
+          # GITHUB_REPOSITORY_OWNER is a default variable; the triggering actor
+          # is not, so it is passed explicitly. Both must name the owner in the
+          # signed provenance the host verifies.
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_PROVENANCE_KEY_FILE: ${{ runner.temp }}/release-signing.key
         run: |
           set -eu
           node tools/package-cpanel-release.mjs \
@@ -259,7 +292,38 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF" \
             --workflow-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
-            --app-version "$(node -p 'require("./package.json").version')"
+            --app-version "$(node -p 'require("./package.json").version')" \
+            --channel production \
+            --provenance-key-file "$RELEASE_PROVENANCE_KEY_FILE"
+
+      - name: Verify the package is production-eligible before upload
+        env:
+          RELEASE_PROVENANCE_KEY_FILE: ${{ runner.temp }}/release-signing.key
+        run: |
+          set -eu
+          # The same validation the host agent runs, against the same public
+          # key: a package it would refuse is never uploaded. Nothing is
+          # published by this check, and no FTP secret is involved.
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import crypto from "node:crypto";
+            import { pathToFileURL } from "node:url";
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const agentUrl = pathToFileURL(path.join(process.cwd(), "deploy/cpanel/agent/apply-release.mjs")).href;
+            const agent = await import(agentUrl);
+            const privateKey = crypto.createPrivateKey(fs.readFileSync(process.env.RELEASE_PROVENANCE_KEY_FILE));
+            const publicKey = crypto.createPublicKey(privateKey);
+            const verdict = agent.validateManifest(manifest, manifest.commit, {
+              provenance: { publicKey, repository: process.env.GITHUB_REPOSITORY },
+            });
+            if (!verdict.ok) {
+              console.error("The host agent would refuse this package:");
+              for (const problem of verdict.errors) console.error("- " + problem);
+              process.exit(1);
+            }
+            console.log("The host agent contract accepts this package as production-eligible.");
+          ' "$RUNNER_TEMP/release/manifest.json"
 
       - name: Refuse an unreviewed migration change and report the risk
         env:
@@ -490,6 +554,10 @@ jobs:
               ;;
             dry_run)
               echo "::error::The host agent only validated the package (dry_run); nothing was published. Remove the dry-run report for this commit and run the workflow again."
+              exit 1
+              ;;
+            rejected)
+              echo "::error::The host agent refused the package (rejected). A production package must be signed by this workflow and verified with the release public key installed on the host; read the report above and docs/FTPS-CRON-RELEASE.md."
               exit 1
               ;;
             *)

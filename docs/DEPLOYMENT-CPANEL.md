@@ -494,6 +494,8 @@ Passenger keeps the old process until it is restarted.
 ## 13. Rollback
 
 Application rollback: check out the previous release, run `deploy/cpanel/build.sh`, restart.
+This is a host operation, not the publish workflow: `publish.yml` publishes only the head of `main`
+and treats an older commit as High Risk (see `docs/APPROVED-PUBLISHING.md`).
 The schema stays as it is — see `docs/ROLLBACK.md` for which older release can read the
 new schema. Database rollback is the verified `pg_dump` restore from §11; there is no
 down-migration command in this repository.
