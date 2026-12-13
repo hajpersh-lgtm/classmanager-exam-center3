@@ -212,7 +212,6 @@ repository. Set them in cPanel's environment for the application.
 | `GAME_CONTENT_TOKEN_CLEANUP_MINUTES` | no | `15` |
 | `SUPER_ADMIN_BOOTSTRAP_SECRET` | one time | long random value; remove it once the platform admin exists (`docs/SUPER_ADMIN.md`) |
 | `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, `AI_PROVIDER_SETTINGS`, `AI_DAILY_REQUEST_LIMIT` | no | leave **empty/unset**. AI stays disabled, exactly as in the current release |
-| `STUDENT_LEGACY_LOGIN` | no | `0` (national-code sign-in only) |
 
 `APP_ORIGIN` is validated at boot: a missing value, a `*`, a non-https origin or a path
 stops the process with an explanatory message instead of serving with a weakened policy.

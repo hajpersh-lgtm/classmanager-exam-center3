@@ -16,7 +16,6 @@ import { Client } from 'pg';
  * twice; a student can never read another student's performance, and a student
  * of two teachers sees each workspace and can narrow to one.
  */
-process.env.STUDENT_LEGACY_LOGIN = '1';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'performance-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'performance-national-code-encryption-key-2026';
 
@@ -114,17 +113,17 @@ test('student performance — released results only, taxonomy analysis and isola
   }
 
   async function createStudent(owner: Owner, fullName: string, classId: string) {
-    const username = helpers.uniqueUsername('performance');
+    const nationalCode = helpers.uniqueNationalCode();
     const password = 'Student123';
     const created = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/students`,
-      { fullName, classId, username, password },
+      { fullName, classId, nationalCode, password },
       owner.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
-    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { username, password });
+    const login = await helpers.api(ctx, 'POST', '/auth/student/login', { nationalCode, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     return { id: created.body.id as string, token: login.body.accessToken as string, fullName };
   }

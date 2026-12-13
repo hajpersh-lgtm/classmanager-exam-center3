@@ -585,6 +585,7 @@
 
     const seen = new Set();
     const files = [];
+    let duplicates = 0;
     for (const entry of parsed.entries) {
       if (isDirectory(entry)) continue;
       const path = normalizePath(entry.name);
@@ -601,6 +602,7 @@
       if (path.indexOf('__MACOSX/') === 0) continue;
       const key = path.toLowerCase();
       if (seen.has(key)) {
+        duplicates += 1;
         files.push({ path: path, size: entry.size, data: null });
         continue;
       }
@@ -612,6 +614,21 @@
     const report = buildReport(files, Object.assign({}, opts, { kind: 'zip' }));
     if (symlinks.length) {
       report.checks.unshift(check('unsafe_paths', 'مسیرهای امن', 'failed', 'پیوند نمادین (symlink) در بسته پذیرفته نمی‌شود.'));
+      report.status = 'failed';
+      report.ok = false;
+    }
+    // Two entries with the same name make the stored package ambiguous: which
+    // one is served depends on insertion order, and the storage layer rejects
+    // the duplicate. Refuse the package instead of dropping a file silently.
+    if (duplicates) {
+      report.checks.unshift(
+        check(
+          'duplicate_entries',
+          'نام‌های تکراری',
+          'failed',
+          'این بسته ' + duplicates + ' فایل با نام تکراری دارد؛ محتوای آن مبهم است و منتشر نمی‌شود.'
+        )
+      );
       report.status = 'failed';
       report.ok = false;
     }
@@ -639,10 +656,16 @@
     const parsed = await parseZip(input);
     if (parsed.error) return { error: parsed.error, files: [] };
     const files = [];
+    const seen = new Set();
     for (const entry of parsed.entries) {
       if (isDirectory(entry) || isSymlink(entry)) continue;
       const path = normalizePath(entry.name);
       if (pathProblem(path) || path.indexOf('__MACOSX/') === 0) continue;
+      // A duplicate name is refused by `inspect`; this guard keeps a direct
+      // caller from handing the storage layer two rows for one path.
+      const key = path.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
       files.push({ path: path, size: entry.size, data: entry.data });
     }
     return { error: null, files: files };

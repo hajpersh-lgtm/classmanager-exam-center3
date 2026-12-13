@@ -3,12 +3,19 @@ import { IsArray, IsBoolean, IsEmail, IsOptional, IsString, Length, MinLength } 
 import { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { config, cookiePolicy } from '../../config';
-import { errors } from '../../common/errors';
+import { ApiError, errors } from '../../common/errors';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { SessionGuard } from './session.guard';
 import { AuthService } from './auth.service';
 import { AuthEventsService } from './auth-events.service';
-import { createAccountLimiter, createAuthLimiter, createRefreshLimiter, DbRateLimiter } from './rate-limit';
+import {
+  createAccountLimiter,
+  createAuthLimiter,
+  createFailureLimiter,
+  createRefreshLimiter,
+  DbRateLimiter,
+  failedLoginRateLimitKey
+} from './rate-limit';
 import { nationalCodeHmac } from './national-code';
 import { randomToken } from './password';
 
@@ -25,12 +32,16 @@ class TeacherLoginDto {
 }
 
 class StudentLoginDto {
-  /** Final contract: the global national code and the account password. */
+  /** The only sign-in contract: the global national code and the account password. */
   @IsOptional() @IsString() nationalCode?: string;
   @IsOptional() @IsString() password?: string;
-  /** Transitional contract (STUDENT_LEGACY_LOGIN): teacher-chosen username. */
+  /**
+   * The retired sign-in shapes are still *accepted* by this DTO so an old
+   * client receives the same 401 as a wrong password instead of a 400
+   * validation error. They are ignored: the service signs a student in only
+   * by national code, and nothing in the codebase reads these fields.
+   */
   @IsOptional() @IsString() username?: string;
-  /** Legacy contract (accounts created before usernames existed). */
   @IsOptional() @IsString() workspace?: string;
   @IsOptional() @IsString() code?: string;
   @IsOptional() @IsString() pin?: string;
@@ -111,11 +122,9 @@ function identityOf(principal: Principal): { userId?: string; studentId?: string
  * that normalize to the same code land in one bucket.
  */
 function studentIdentity(dto: StudentLoginDto): string {
-  return dto.nationalCode != null
-    ? `nc:${nationalCodeHmac(dto.nationalCode)}`
-    : dto.username != null
-      ? String(dto.username).trim().toLowerCase()
-      : `${String(dto.workspace || '').toLowerCase()}:${String(dto.code || '').toUpperCase()}`;
+  // A request with no national code (the retired username or workspace+code
+  // shapes) shares one bucket: every such attempt is refused anyway.
+  return dto.nationalCode != null ? `nc:${nationalCodeHmac(dto.nationalCode)}` : 'nc:missing';
 }
 
 /** The per-address sign-in limiter key for a student attempt. */
@@ -133,6 +142,7 @@ export class AuthController {
   private readonly limiter: DbRateLimiter;
   private readonly refreshLimiter: DbRateLimiter;
   private readonly accountLimiter: DbRateLimiter;
+  private readonly failureLimiter: DbRateLimiter;
 
   constructor(
     private readonly auth: AuthService,
@@ -142,6 +152,33 @@ export class AuthController {
     this.limiter = createAuthLimiter(dataSource);
     this.refreshLimiter = createRefreshLimiter(dataSource);
     this.accountLimiter = createAccountLimiter(dataSource);
+    this.failureLimiter = createFailureLimiter(dataSource);
+  }
+
+  /**
+   * Refuses a sign-in once this address has spent its failure budget, before a
+   * password is verified. The budget is charged only after a credential check
+   * failed (see `chargeFailure`), so a successful sign-in never consumes it.
+   */
+  private async assertAddressBudget(m: { ip?: string; userAgent?: string }) {
+    if (await this.failureLimiter.exceeded(failedLoginRateLimitKey(m.ip || ''))) {
+      await this.recordRateLimited('address', m);
+      throw errors.rateLimited();
+    }
+  }
+
+  /**
+   * Charges the address-wide budget for a refused credential check. Only a 401
+   * counts: a pending or suspended account answered a correct password, and a
+   * request already refused by a limiter must not be charged twice.
+   */
+  private async chargeFailure(error: unknown, m: { ip?: string; userAgent?: string }) {
+    if (!(error instanceof ApiError) || error.status !== 401) return;
+    try {
+      await this.failureLimiter.hit(failedLoginRateLimitKey(m.ip || ''));
+    } catch {
+      /* the next request is refused by assertAddressBudget */
+    }
   }
 
   @Post('teacher/register')
@@ -179,7 +216,14 @@ export class AuthController {
       await this.recordRateLimited('teacher', m);
       throw error;
     }
-    const result = await this.auth.loginTeacher(dto, m);
+    await this.assertAddressBudget(m);
+    let result;
+    try {
+      result = await this.auth.loginTeacher(dto, m);
+    } catch (error) {
+      await this.chargeFailure(error, m);
+      throw error;
+    }
     await this.limiter.reset(key);
     await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);
@@ -197,7 +241,14 @@ export class AuthController {
       await this.recordRateLimited('student', m);
       throw error;
     }
-    const result = await this.auth.loginStudent(dto, m);
+    await this.assertAddressBudget(m);
+    let result;
+    try {
+      result = await this.auth.loginStudent(dto, m);
+    } catch (error) {
+      await this.chargeFailure(error, m);
+      throw error;
+    }
     await this.limiter.reset(key);
     await this.accountLimiter.reset(accountKey);
     return this.finish(res, result);

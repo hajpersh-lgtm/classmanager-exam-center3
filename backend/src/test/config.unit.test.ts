@@ -265,15 +265,13 @@ test('config: an explicit cross-site SameSite=None still boots in production', (
   );
 });
 
-test('config: legacy student username login is disabled unless explicitly enabled', () => {
-  withEnv({ STUDENT_LEGACY_LOGIN: undefined }, () => {
-    assert.equal(config.studentLegacyLogin, false);
-  });
-  withEnv({ STUDENT_LEGACY_LOGIN: '0' }, () => {
-    assert.equal(config.studentLegacyLogin, false);
-  });
+test('config: the legacy student sign-in setting no longer exists', () => {
+  // National code + password is the only student contract, and it is not a
+  // switch: the retired username and workspace+code+PIN paths are gone from the
+  // code, so no environment variable can bring them back.
+  assert.equal('studentLegacyLogin' in config, false);
   withEnv({ STUDENT_LEGACY_LOGIN: '1' }, () => {
-    assert.equal(config.studentLegacyLogin, true);
+    assert.equal('studentLegacyLogin' in config, false);
   });
 });
 

@@ -215,6 +215,19 @@ export function fixtureNationalCode(seed: number): string {
   return digits + String(remainder < 2 ? remainder : 11 - remainder);
 }
 
+const fixtureStudentCodeBase = 20000000 + Math.floor(Math.random() * 50000000);
+let fixtureStudentCodeSeed = 0;
+
+/**
+ * A valid Iranian national code for a fixture student, unique within this test
+ * process. The random base keeps the code space clear of the fixed seeds the
+ * suites use for their own fixtures.
+ */
+export function uniqueNationalCode(): string {
+  fixtureStudentCodeSeed += 1;
+  return fixtureNationalCode(fixtureStudentCodeBase + fixtureStudentCodeSeed);
+}
+
 let fixtureProfileSeed = 0;
 
 /**

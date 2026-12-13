@@ -17,10 +17,6 @@ import { Client } from 'pg';
 // instead of exercising the restore.
 process.env.NATIONAL_CODE_HMAC_KEY = 'restore-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = 'restore-national-code-encryption-key-2026';
-// Fixture students sign in with a username, which the controlled migration
-// window still allows; the suite needs a working student session, not the
-// national-code login itself.
-process.env.STUDENT_LEGACY_LOGIN = '1';
 
 const BASE_URL = process.env.DATABASE_URL_TEST || '';
 const DB_NAME = `cmec_restore_${process.pid}_${randomBytes(3).toString('hex')}_test`;
@@ -90,17 +86,17 @@ test('workspace restore — student answers survive export and import', async (t
     const cls = await api(ctx, 'POST', `/workspaces/${owner.workspaceId}/classes`, { name: label + ' class' }, owner.token);
     assert.equal(cls.status, 201, JSON.stringify(cls.body));
 
-    const username = helpers.uniqueUsername('restore');
+    const nationalCode = helpers.uniqueNationalCode();
     const password = 'Student123';
     const student = await api(
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/students`,
-      { fullName: label + ' student', classId: cls.body.id, username, password },
+      { fullName: label + ' student', classId: cls.body.id, nationalCode, password },
       owner.token
     );
     assert.equal(student.status, 201, JSON.stringify(student.body));
-    const login = await api(ctx, 'POST', '/auth/student/login', { username, password });
+    const login = await api(ctx, 'POST', '/auth/student/login', { nationalCode, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     const studentToken = login.body.accessToken as string;
 

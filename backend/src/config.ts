@@ -138,8 +138,6 @@ export const config = {
     const key = this.cmqConfirmationKey;
     return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 12) : null;
   },
-  // Legacy student login is opt-in only during an explicitly controlled migration.
-  get studentLegacyLogin(): boolean { return process.env.STUDENT_LEGACY_LOGIN === '1'; },
   version: APP_VERSION,
   apiVersion: 'v1',
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes(),
@@ -329,6 +327,26 @@ export function assertConfig() {
     // eslint-disable-next-line no-console
     console.info(`[security] CMQ confirmation signing key: source=${config.cmqConfirmationKeySource} fingerprint=${config.cmqConfirmationKeyFingerprint}`);
   }
+  if (!config.isProd) {
+    // Every production protection below is gated on `isProd`, so a deployed
+    // host that forgot NODE_ENV would silently run without Secure cookies, the
+    // cross-origin write guard and the key-length assertions. An https-only
+    // origin allowlist behind a trusted proxy cannot describe a developer's
+    // machine, so the state is reported loudly rather than assumed correct.
+    const origins = String(config.appOrigin || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const looksDeployed = origins.length > 0
+      && origins.every((origin) => /^https:\/\//i.test(origin))
+      && process.env.TRUST_PROXY === '1';
+    if (looksDeployed) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[security] NODE_ENV is "${config.nodeEnv}" but the origin allowlist is https-only behind TRUST_PROXY=1: Secure cookies, the origin guard and the production key checks stay OFF. Set NODE_ENV=production on this host.`
+      );
+    }
+  }
   if (!config.isProd) return;
   const keys: Array<[string, string]> = [
     ['NATIONAL_CODE_HMAC_KEY', config.nationalCodeHmacKey],
@@ -367,12 +385,5 @@ export function assertConfig() {
   if (config.cookieSameSite === 'none') {
     // eslint-disable-next-line no-console
     console.warn('[security] COOKIE_SAMESITE=none: session cookies are sent cross-site. Two subdomains of one domain do not need this; keep the default lax unless the page and API are genuinely cross-site.');
-  }
-  // The legacy username sign-in is a migration switch, never a production
-  // default. It keeps working when an operator opts in explicitly, but the
-  // decision is recorded loudly so it cannot be forgotten.
-  if (config.studentLegacyLogin) {
-    // eslint-disable-next-line no-console
-    console.warn('[security] STUDENT_LEGACY_LOGIN=1: the legacy student sign-in is enabled. Turn it off once every account has a national code.');
   }
 }

@@ -126,9 +126,10 @@ is not the reviewed release candidate.
 4. **Run the pre-flight SQL** in `docs/MIGRATION.md` §1.3, above all the platform-admin count.
 5. **Create the first super admin** through the bootstrap route and remove
    `SUPER_ADMIN_BOOTSTRAP_SECRET` afterwards.
-6. **Confirm the legacy sign-in window.** `STUDENT_LEGACY_LOGIN` defaults to `0`, so production
-   accepts national-code sign-in only. If any student account has not registered a national code
-   yet, set `1` for the migration window and return it to `0` once every account is migrated.
+6. **Confirm student sign-in is national-code only.** The username and workspace+code+PIN student
+   sign-in paths are removed from the code; no setting re-enables them. Any student account
+   without a national code gets one attached by its teacher (`PATCH /api/v1/students/:id` with
+   `nationalCode`) before the student can sign in.
 7. **Publish the release** — no deployment was performed.
 
 ## Not automatically verified in this release

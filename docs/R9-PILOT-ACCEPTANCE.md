@@ -84,8 +84,8 @@
 
 | بند | شاهد | وضعیت |
 | --- | --- | --- |
-| ورود پیش‌فرض با کد ملی (`STUDENT_LEGACY_LOGIN=0`) | `integration` → «students sign in with a national code that is never stored in plain text» | تست خودکار (سرور) |
-| مسیر قدیمی username+PIN فقط با پرچم مهاجرت | `integration` → «legacy code + PIN sign-in still works for pre-existing accounts» | تست خودکار (سرور) |
+| ورود دانش‌آموز فقط با کد ملی | `student-login-contract` → «a national code and the correct password sign the student in» | تست خودکار (سرور) |
+| مسیرهای بازنشسته (username و workspace+code+PIN) همیشه ۴۰۱ | `student-login-contract` → «every retired shape stays refused while the old setting is set» | تست خودکار (سرور) |
 | ورود دانش‌آموز از مرورگر واقعی روی Staging | — | **نیازمند Staging** |
 
 ## ۹. اجرای آزمون، ثبت پاسخ، ارسال و محاسبه‌ی نتیجه

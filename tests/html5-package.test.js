@@ -63,6 +63,23 @@ test('path traversal, absolute paths and dotfiles fail validation', async () => 
   assert.equal(statusOf(report, 'unsafe_paths'), 'failed');
 });
 
+test('a package with two entries of the same name is refused', async () => {
+  // Files are stored keyed by path, so a duplicate name makes the served
+  // content depend on insertion order and the insert itself fails. The
+  // validator refuses the package instead of silently dropping one entry.
+  const zip = buildZip([
+    entry('index.html', BRIDGE_HTML),
+    entry('index.html', '<html><body>second copy</body></html>'),
+    entry('INDEX.HTML', '<html><body>case variant</body></html>')
+  ]);
+  const report = await H.inspect(zip, { kind: 'zip', resultMode: 'self_reported' });
+  assert.equal(report.ok, false);
+  assert.equal(statusOf(report, 'duplicate_entries'), 'failed');
+
+  const read = await H.readFiles(zip);
+  assert.equal(read.files.filter((file) => file.path.toLowerCase() === 'index.html').length, 1, 'one row per path');
+});
+
 test('executables and archives inside the package are rejected', async () => {
   const zip = buildZip([entry('index.html', BRIDGE_HTML), entry('setup.exe', 'MZ'), entry('inner.zip', 'PK')]);
   const report = await H.inspect(zip, { kind: 'zip', resultMode: 'self_reported' });
