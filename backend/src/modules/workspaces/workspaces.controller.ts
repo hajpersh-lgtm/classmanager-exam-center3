@@ -251,38 +251,62 @@ export class WorkspacesController {
     ]);
 
     const examRows = await this.exams.find({ where: { workspaceId: id }, order: { updatedAt: 'DESC' }, take: 5 });
-    const recentExams = await Promise.all(
-      examRows.map(async (exam) => {
-        const [questionCount, attemptCount] = await Promise.all([
-          this.examQuestions.count({ where: { examId: exam.id } }),
-          this.attempts.count({ where: { examId: exam.id } })
-        ]);
-        return {
-          id: exam.id,
-          title: exam.title,
-          subject: exam.subject,
-          grade: exam.grade,
-          status: exam.status,
-          questionCount,
-          attemptCount,
-          updatedAt: exam.updatedAt
-        };
-      })
-    );
+    // Two grouped counts for the five recent exams instead of ten single
+    // counts: the dashboard is the teacher's landing page.
+    const recentExamIds = examRows.map((exam) => exam.id);
+    const [questionCountRows, attemptCountRows] = recentExamIds.length
+      ? await Promise.all([
+          this.examQuestions
+            .createQueryBuilder('eq')
+            .select('eq.exam_id', 'id')
+            .addSelect('COUNT(*)', 'count')
+            .where('eq.exam_id IN (:...ids)', { ids: recentExamIds })
+            .groupBy('eq.exam_id')
+            .getRawMany(),
+          this.attempts
+            .createQueryBuilder('attempt')
+            .select('attempt.exam_id', 'id')
+            .addSelect('COUNT(*)', 'count')
+            .where('attempt.exam_id IN (:...ids)', { ids: recentExamIds })
+            .groupBy('attempt.exam_id')
+            .getRawMany()
+        ])
+      : [[], []];
+    const questionCountByExam = new Map(questionCountRows.map((row) => [row.id, Number(row.count)]));
+    const attemptCountByExam = new Map(attemptCountRows.map((row) => [row.id, Number(row.count)]));
+    const recentExams = examRows.map((exam) => ({
+      id: exam.id,
+      title: exam.title,
+      subject: exam.subject,
+      grade: exam.grade,
+      status: exam.status,
+      questionCount: questionCountByExam.get(exam.id) || 0,
+      attemptCount: attemptCountByExam.get(exam.id) || 0,
+      updatedAt: exam.updatedAt
+    }));
 
     const submitted = await this.attempts.find({
       where: { workspaceId: id, submittedAt: Not(IsNull()) },
       order: { submittedAt: 'DESC' },
       take: 5
     });
-    const recentSubmissions: any[] = [];
-    for (const attempt of submitted) {
-      const [student, exam, record] = await Promise.all([
-        this.students.findOne({ where: { id: attempt.studentId } }),
-        this.exams.findOne({ where: { id: attempt.examId } }),
-        this.grading.findOne({ where: { attemptId: attempt.id } })
-      ]);
-      recentSubmissions.push({
+    // Three batched lookups for the five recent submissions instead of fifteen.
+    const submittedAttemptIds = submitted.map((attempt) => attempt.id);
+    const [submittedStudents, submittedExams, submittedRecords] = submitted.length
+      ? await Promise.all([
+          this.students.find({ where: { id: In(Array.from(new Set(submitted.map((attempt) => attempt.studentId)))) } }),
+          this.exams.find({ where: { id: In(Array.from(new Set(submitted.map((attempt) => attempt.examId)))) } }),
+          this.grading.find({ where: { attemptId: In(submittedAttemptIds) } })
+        ])
+      : [[], [], []];
+    const submittedStudentById = new Map(submittedStudents.map((student) => [student.id, student]));
+    const submittedExamById = new Map(submittedExams.map((exam) => [exam.id, exam]));
+    const submittedRecordByAttempt = new Map(submittedRecords.map((record) => [record.attemptId, record]));
+    const recentSubmissions: any[] = submitted.map((attempt) => {
+      const student = submittedStudentById.get(attempt.studentId);
+      const exam = submittedExamById.get(attempt.examId);
+      const record = submittedRecordByAttempt.get(attempt.id);
+      return {
         attemptId: attempt.id,
         studentName: student?.fullName || '',
         examTitle: exam?.title || '',
@@ -290,8 +314,8 @@ export class WorkspacesController {
         pendingManual: record?.status === 'pending_manual',
         score: record ? Number(record.total) : null,
         total: record ? Number(record.maxScore) : null
-      });
-    }
+      };
+    });
 
     return {
       counts: { classes, students, questions, exams, assignments, attempts, publishedExams, pendingGrading },

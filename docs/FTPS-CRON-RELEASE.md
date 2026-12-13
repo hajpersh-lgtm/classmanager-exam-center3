@@ -86,6 +86,15 @@ instead (fail-closed). Only then does `deployedSha` become the baseline the migr
 against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
 baseline", and the gate then treats the release as **High Risk**.
 
+The state also carries the host's `environment` (from `CMEC_ENV`), and the workflow states the one
+it expects: `publish.yml` passes `--environment production` to both of its
+`tools/verify-deployed-state.mjs` invocations (baseline and gate). A state that is validly signed
+but names another environment — a staging host's state copied into the production chroot — is not a
+baseline here, and the release is treated as High Risk. **The first publish after this check was
+enabled is High Risk once**, because a `deployed.json` written before the host set `CMEC_ENV` has
+no `environment` field; the release that writes the first state with the field restores the
+baseline. A staging host that verifies its own state passes `--environment staging`.
+
 **The private key never leaves the agent root.** Only the public `keyId` and the signature are
 written into the staging root, and the agent refuses to run (exit code 2) when the key is missing,
 is inside the FTP chroot, is readable by group or other, or is not an Ed25519 key.
@@ -156,16 +165,32 @@ process refuses to start (exit code 2) when:
    | Field | Value |
    | --- | --- |
    | Common settings | `Every 5 minutes` (`*/5 * * * *`) |
-   | Command | `/home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
+   | Command | `CMEC_ENV=production /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
+
+   `CMEC_ENV=production` is part of the command, not an optional extra: the agent refuses a real
+   release without it (exit code `2`, nothing applied, no `report.json`), because a signed state
+   that does not name its environment cannot tell a production host from a staging one. The value
+   is the host's own identity — the same `CMEC_ENV` the application runs with
+   (see `docs/ENVIRONMENT-VARIABLES.md`).
+   It is a fixed word, not a secret, so it is safe in the command line and in `agent.log`.
+
+   **A staging host uses `CMEC_ENV=staging`** and must also point the health probe at its own API:
+
+   ```
+   CMEC_ENV=staging CMEC_HEALTH_BASE_URL=https://<staging-host>/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1
+   ```
 
    The redirect keeps a log next to the agent; without it cPanel mails the output to the account.
+   Nothing else belongs in the command: every credential the agent needs comes from its key file
+   and the defaults in the table below, never from the command line or the log.
 
 6. **Smoke-test it** before the first real publish. With a release already sitting in
    `incoming/<commit>/`, run the command once by hand from **Terminal** (or wait for the next cron
-   tick) with `--dry-run` appended:
+   tick) with `--dry-run` appended — the same environment prefix as the cron entry, so the smoke
+   test exercises the real invocation:
 
    ```
-   /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
+   CMEC_ENV=production /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
    ```
 
    A dry run validates the manifest, the checksums and every archive member, then writes
@@ -287,6 +312,7 @@ Set these in the cron command only if the host differs from the defaults:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `CMEC_ENV` | **no default — required** | the host's release identity: `production` on this host, `staging` on a staging host. A real release without it is refused (exit code `2`, nothing applied, no report); an unknown value is refused too. A `--dry-run` may omit it, but then no state is signed |
 | `CMEC_APP_ROOT` | `/home/xdars/xdars` | the application root |
 | `CMEC_STAGING_ROOT` | `/home/xdars/xdars-deploy` | the FTP root the workflow uploads to |
 | `CMEC_AGENT_ROOT` | `/home/xdars/xdars-deploy-agent` | the agent directory — must stay outside the FTP root |

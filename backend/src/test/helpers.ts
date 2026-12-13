@@ -53,6 +53,10 @@ export async function startApp(): Promise<TestContext> {
   // Same global pipeline as main.ts, so tests exercise the real request path.
   app.useGlobalInterceptors(new UuidParamsInterceptor());
   app.useGlobalFilters(new ApiExceptionFilter());
+  // Mirrors main.ts: only a deployment behind a trusted proxy reads the client
+  // address from X-Forwarded-For. Suites about per-address behaviour set
+  // TRUST_PROXY=1 for their own process, exactly as such a deployment does.
+  if (process.env.TRUST_PROXY === '1') app.getHttpAdapter().getInstance().set('trust proxy', 1);
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   const base = url.replace('[::1]', '127.0.0.1') + '/api/v1';

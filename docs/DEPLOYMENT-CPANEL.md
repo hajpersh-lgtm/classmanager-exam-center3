@@ -312,8 +312,14 @@ postgresql://xdars_exam_app:URL_ENCODED_PASSWORD@/xdars_exam?host=%2Fvar%2Frun%2
 - quote the whole value in the shell, because the URL contains `&`.
 
 `psql "$DATABASE_URL" -c 'select current_user, current_database()'`,
-`deploy/cpanel/migrate.sh --yes` and the API all read the same value: the API only requires
-the string to start with `postgres://` or `postgresql://`, so no code change is involved.
+`deploy/cpanel/migrate.sh --yes` and the API all read the same value: the API requires the
+string to start with `postgres://` or `postgresql://`. The migration gate parses the same
+value and accepts this socket form because the `host` parameter names an **absolute** socket
+directory (`/var/run/postgresql`); the database name is still read from the path, so
+`xdars_exam` needs the same `CMEC_MIGRATE_CONFIRM=yes` decision as any other real database.
+A URL with an empty host and no absolute `host` parameter — or a relative one, which the
+driver would read as a TCP host name — is refused with exit code 2 before any connection is
+opened, exactly like a URL that does not parse (`docs/MIGRATION.md` §1.3.1).
 A socket connection never leaves the host, so no `sslmode` is needed.
 
 ## 8. Migration runbook

@@ -35,9 +35,9 @@
  * Usage:
  *   node tools/verify-deployed-state.mjs --state deployed.json \
  *     --public-key state-public-key.pem --runs publish-runs.json \
- *     --current-run "$GITHUB_RUN_ID"
+ *     --current-run "$GITHUB_RUN_ID" --environment production
  *   node tools/verify-deployed-state.mjs --gate --baseline "$sha" --problem "" \
- *     --migrations-changed 0 --migration-preapproved false
+ *     --migrations-changed 0 --migration-preapproved false --environment production
  *
  * Both modes print one JSON object on stdout. The verify mode exits 0 when a
  * baseline was authenticated and 1 otherwise; the gate mode exits 0 when the
@@ -181,7 +181,7 @@ export function runHistoryProblem(payload, runs, currentRunId, contract = readPu
  * `baseline` is the only value the workflow may use, and it is non-null only
  * when every check passed.
  */
-export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, contract, now = Date.now() }) {
+export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, contract, expectedEnvironment = '', now = Date.now() }) {
   const empty = { ok: false, baseline: null, problem: null, reason: null, sequence: null, stateId: null, deployedSha: null, deployedRun: null, keyId: null };
   const { key, problem } = loadPublicKey(publicKeyPem);
   if (!key) return { ...empty, problem };
@@ -191,6 +191,20 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
   const verified = verifySignedState(document, key, { now });
   if (!verified.ok) return { ...empty, problem: `the host baseline is not authentic: ${verified.reason}` };
   const payload = verified.payload;
+  // R11: when the caller states which host it is talking to, a state signed for
+  // the other environment is not a baseline for this one, even though its
+  // signature is valid. A legacy state without the field is accepted only when
+  // no expectation is stated.
+  if (expectedEnvironment) {
+    const expected = String(expectedEnvironment).trim().toLowerCase();
+    const actual = payload.environment ? String(payload.environment) : '';
+    if (actual !== expected) {
+      return {
+        ...empty,
+        problem: `the host state belongs to "${actual || 'an unnamed environment'}", not "${expected}"`,
+      };
+    }
+  }
   const info = {
     sequence: payload.sequence,
     stateId: payload.stateId,
@@ -204,12 +218,31 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
   return { ...empty, ...info, ok: true, baseline: verified.baseline };
 }
 
+/** The environments a release host may state, matching the agent's own list. */
+export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
+
 /**
  * The migration gate. A release may proceed without the migration attestation
  * only when the baseline is authenticated **and** no migration file changed
  * since it. Everything else is High Risk and needs the operator's attestation.
+ *
+ * `environment` is the environment the caller is gating for. It never opens the
+ * gate by itself — it can only close it: a stated value that is empty or not a
+ * release environment is refused instead of being ignored, so a workflow copied
+ * from production to staging cannot silently keep gating as production. When it
+ * is not stated (`null`), the decision is exactly the one above.
  */
-export function evaluateGate({ baseline, problem, migrationsChanged, migrationPreapproved }) {
+export function evaluateGate({ baseline, problem, migrationsChanged, migrationPreapproved, environment = null }) {
+  if (environment !== null) {
+    const stated = String(environment).trim().toLowerCase();
+    if (!RELEASE_ENVIRONMENTS.includes(stated)) {
+      return {
+        allowed: false,
+        highRisk: true,
+        reason: `the gate was asked to evaluate "${stated || '(empty)'}", which is not a release environment (production or staging)`,
+      };
+    }
+  }
   const baselineKnown = typeof baseline === 'string' && SHA_RE.test(baseline) && !problem;
   const preapproved = migrationPreapproved === true || migrationPreapproved === 'true';
   if (baselineKnown && !migrationsChanged) {
@@ -277,6 +310,8 @@ if (invokedDirectly) {
         problem: typeof args.problem === 'string' ? args.problem : '',
         migrationsChanged: String(args['migrations-changed'] ?? '0') === '1',
         migrationPreapproved: String(args['migration-preapproved'] ?? 'false'),
+        // `--environment` without a value is stated-but-empty, not unstated.
+        environment: args.environment === true ? '' : (typeof args.environment === 'string' ? args.environment : null),
       });
       process.stdout.write(`${JSON.stringify(result)}\n`);
       process.exit(result.allowed ? 0 : 1);
@@ -304,6 +339,7 @@ if (invokedDirectly) {
       publicKeyPem: readOrNull(args['public-key']) ?? '',
       runs,
       currentRunId: typeof args['current-run'] === 'string' ? args['current-run'] : '',
+      expectedEnvironment: typeof args.environment === 'string' ? args.environment : '',
       now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
