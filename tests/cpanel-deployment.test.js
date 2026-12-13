@@ -347,6 +347,8 @@ test('production publishing is manual, CI-gated, FTPS-only, and never runs migra
   const workflow = read('.github/workflows/publish.yml');
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /confirm_production_deploy/);
+  assert.match(workflow, /github\.actor == 'hajpersh-lgtm'/, 'only the repository owner may start production publishing');
+  assert.equal(/^\s+environment:\s*production/m.test(workflow), false, 'private-repository publishing must not depend on paid GitHub Environments');
   assert.match(workflow, /migration_preapproved/);
   assert.match(workflow, /gh run list .*--workflow ci\.yml/);
   assert.equal(/^\s+(push|pull_request):/m.test(workflow), false, 'production must never deploy on push or pull request');
