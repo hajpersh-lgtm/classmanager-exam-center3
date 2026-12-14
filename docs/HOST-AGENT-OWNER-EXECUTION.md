@@ -27,6 +27,14 @@ Paths used below:
 
 ---
 
+**Shortcut, and the recommended path.** [`tools/upgrade-host-agent.mjs`](../tools/upgrade-host-agent.mjs)
+does steps 5–8 as one gated command on the host — it refuses to start any file whose sha256 is not
+the pinned `2.0.0` digest, backs the old build up, installs the verified build, then runs `--version`
+and `--preflight` on it — and reports steps 1–3 as checks. See §7. Steps 4, 9, 10 and 11 stay owner
+actions.
+
+---
+
 ## 0. Rules that do not bend
 
 1. **Never execute the `1.0.0` build with any argument.** It has no argument parsing at all:
@@ -249,3 +257,24 @@ the agent itself is the problem follow checklist §6.
 5. Dispatch the first publish with the migration attestation (step 11 / §4).
 
 Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
+
+---
+
+## 7. Fast path: the executable upgrade package
+
+`tools/upgrade-host-agent.mjs` is a single file with no dependencies. Copy it into the agent root
+alongside the build you are installing. It runs on the host, imports only node builtins, and never
+takes the lock, never touches `incoming/`, never writes a state, never reaches the network and never
+installs a key.
+
+| | |
+| --- | --- |
+| **Precondition** | The `2.0.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
+| **Command** | `cd /home/xdars/xdars-deploy-agent`<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node upgrade-host-agent.mjs --check`<br>then the same line with `--apply` |
+| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.0.0"`, `installed.build` `"1.0.0"`, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `fe368e4c…b607b2`. |
+| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither `1.0.0` nor `2.0.0` is a warning, not a stop — those bytes are backed up byte for byte and never executed. A `version` problem means the tool put the previous build back and changed nothing. |
+| **Safe recovery** | `--check` writes nothing at all. A failed `--apply` either restored the backup it names or wrote nothing; `sha256sum apply-release.mjs` says which build is live. Nothing in the application root was touched either way. |
+
+What the tool does not do, on purpose: install `release-signing.pub` (step 3), set the repository
+secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), confirm `.deployed-sha`
+(step 10) or dispatch the publish (step 11). Those stay owner actions, in that order.
