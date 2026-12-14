@@ -14,6 +14,25 @@ is still blocked before the first publish).
 
 ---
 
+## 0. Prepared in this repository vs. done on the host
+
+The two halves of this upgrade are deliberately separate, and nothing below moves work from the
+right column to the left.
+
+| Prepared **in this repository** (reviewable, tested, no host access) | Done **by the operator on the host** (needs host access; never automated here) |
+| --- | --- |
+| The agent program itself: manifest/state validation, signed state, rollback, strict argument handling and the read-only `--preflight` report (§2.3, §2.4) | Identifying the installed build (§2.1), installing `release-signing.pub` (§3), replacing the program (§5) |
+| `tests/host-agent-upgrade.test.js`: the CLI boundary, the lock takeover, every preflight check and the fail-closed manifest/state contract, run against throwaway directories | Running `--preflight` and `--dry-run` on the real host and reading their output (§5) |
+| This checklist, and the digest table it is built on (§2.1) | Verifying the installed digest, recording the result, and dispatching the first publish (§5, §7) |
+
+What the repository can prove offline is exactly what the test suite asserts: what the program
+does with a given manifest, state, argument list and directory layout. What it cannot prove — and
+does not claim — is that a host was upgraded, that a key was installed, or that a publish
+succeeded. Those are owner actions in §7. CI never reaches the host, holds no release or state
+key, and cannot install, run or dispatch anything.
+
+---
+
 ## 1. Which version is required, and what it changes
 
 | | Agent 1.x (format 1) | Agent 2.0.0 (format 2) |
@@ -127,6 +146,19 @@ installed file can be named by commit without executing it:
 A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
+The table lists the builds known when it was written, not every build that may exist: `2.0.0` was
+revised after PR #88 to reject unknown arguments and to offer the read-only `--preflight` report
+(§2.3), so more than one file legitimately reports `version: 2.0.0`. The authoritative digest is
+the one you compute for the commit you are installing:
+
+```sh
+git show <commit>:deploy/cpanel/agent/apply-release.mjs | sha256sum
+```
+
+Install that file, run `sha256sum` on the installed copy, and compare the two. Record the digest
+and the commit in this document when you do it. A digest that matches neither the installed copy
+you just wrote nor a commit you can name is still an unknown build: do not run it.
+
 ### 2.2 Confirm 2.0.0, after it is installed
 
 `--version` is safe on 2.0.0 and later: it is answered before `config()`, reads no file, takes no
@@ -153,6 +185,53 @@ Expected for this release:
 The order is fixed: install the file, verify its SHA-256 against the table in §2.1, and only then
 ask it for `--version`. A JSON body with `manifestFormat: 2` from a file whose digest is already
 known is two independent confirmations of the same fact.
+
+### 2.3 A mistyped flag is refused, not ignored
+
+The same property that makes `--version` safe on 2.0.0 makes it unsafe on 1.0.0: the old build does
+not look at its arguments at all. 2.0.0 parses them and accepts exactly four, one at a time:
+
+| Flag | What it does | Reads the environment | Takes the lock | Writes a file |
+| --- | --- | --- | --- | --- |
+| `--version` | prints the contract as JSON (§2.2) | no | no | no |
+| `--preflight` | prints the read-only readiness report (§2.4) | yes, with defaults | no | no |
+| `--dry-run` | validates a pending package and writes a `dry_run` report | yes | yes | report only |
+| `--help` | prints usage | no | no | no |
+
+Anything else — `--versoin`, `--dryrun`, `--version=1`, a bare path, two modes at once — exits `2`
+with the usage text, before `config()`, before the lock and before any file is read. That is
+deliberate: a silently ignored `--dryrun` would be a real release, and a silently ignored
+`--version` on 1.0.0 is the failure §2.1 exists to avoid.
+
+### 2.4 Read-only preflight: is this host ready?
+
+`--preflight` answers "could a release run here", and applies nothing:
+
+```sh
+/home/xdars/nodevenv/xdars/24/bin/node \
+  /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight
+```
+
+It prints one JSON object and exits `0` when every blocking check passes, `2` when one fails. It
+takes no lock, writes no file, starts nothing and probes no URL, so it is safe before the upgrade,
+after it, and while cron is enabled. **It is only safe on a build already identified as 2.0.0+ by
+digest**, for the reason in §2.1.
+
+| Check | Blocking | What it proves |
+| --- | --- | --- |
+| `app-root` | yes | `CMEC_APP_ROOT` contains `deploy/cpanel/server.js` |
+| `containment` | yes | the agent root, the program and the FTP staging root do not contain each other |
+| `environment` | yes | `CMEC_ENV` is `production` or `staging`; a real release refuses without it |
+| `state-key` | yes | `state-signing.key` exists, is Ed25519, is mode `600`, and is outside the FTP chroot |
+| `release-public-key` | yes | `release-signing.pub` is installed and is an Ed25519 public key (a private key is refused) |
+| `release-paths` | yes | none of the seven release paths is a symbolic link (§1.3) |
+| `health-url` | yes | `CMEC_HEALTH_BASE_URL` is set and parses as an `http(s)` URL |
+| `staging-incoming` | no | `<staging>/incoming` exists and is writable; the first upload creates it |
+| `state` | no | an existing `state.json` still verifies with this host's key (an untrusted one restarts the chain) |
+| `program` | no | the SHA-256 of the running file, to compare with §2.1 |
+
+These are the same checks `tests/host-agent-upgrade.test.js` runs against a temporary directory, so
+the report is covered offline; running it on the host is what confirms the real layout.
 
 ## 3. Install the release public key — outside the FTP chroot
 
@@ -234,23 +313,76 @@ cron entry to stop.
 3. **Install the public key** (§3) and check it (§4). Do this before the program, so the new agent
    never starts without a key it can use.
 4. **Install agent 2.0.0** from `main` (`chmod 700`). Do not edit the file on the host.
-5. **Verify the installed bytes before running them:**
-   `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs` must be
-   `85950fdfdda128ff9ac66831a6e6c2e6ed138289750576e450f4f748d7d92a12` (§2.1). Only now is
-   `--version` safe to run.
+5. **Verify the installed bytes before running them:** `sha256sum` the installed file and compare it
+   with the digest you computed for the commit you installed (§2.1). Do not compare it with a value
+   copied from this document without recomputing: `2.0.0` was revised after PR #88. Only a matching
+   digest makes the next step safe.
 6. **Confirm the contract:** `apply-release.mjs --version` → `manifestFormat: 2`, `stateFormat: 2`
    (§2.2).
-7. **Dry run:** run the cron command once with `--dry-run`. Expect exit `0` and **no output** when
+7. **Preflight, read-only:** `apply-release.mjs --preflight` must exit `0` with an empty `problems`
+   list (§2.4). A failing check names the prerequisite to fix — a missing key, a symlinked release
+   path, an unset `CMEC_ENV` or health URL — before any package is considered.
+8. **Dry run:** run the cron command once with `--dry-run`. Expect exit `0` and **no output** when
    the incoming directory is empty — a clean dry run prints nothing, it does not say "nothing
    pending". A package that is waiting produces a `dry_run` report (never a publish). The line
    `no production-eligible release is pending` belongs to a *refused* package and comes with exit
    `1`: that is a rejection of the package, not a failed upgrade.
-8. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha`. On this host the file
+9. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha`. On this host the file
    is **absent**, and absence is the correct result — it is written by the first applied release,
    not by the upgrade. If it does exist, it still shows the previously deployed commit. The
    application keeps serving either way.
-9. **First publish** is then an owner decision (`publish.yml` dispatch). Watch the report:
-   `applied` or `noop` with `"health": {"ok": true}`.
+10. **First publish** is then an owner decision (`publish.yml` dispatch). Watch the report:
+    `applied` or `noop` with `"health": {"ok": true}`.
+
+If the install itself is interrupted — the copy stops halfway, the session drops, the file is
+written twice — the installed program may be truncated. Do not run it and do not assume the old one
+is still there: re-run step 5 against the file that is actually on disk, and if the digest does not
+match, copy the file again from the same commit. The program is replaced in place, so the previous
+build survives only in `apply-release.mjs.backup-20261214` (§6); that backup is what a rollback
+restores. A run killed *while it holds the lock* is the other interruption case, and it recovers by itself:
+the lock records its owner's pid, and the next run takes the lock over as soon as that pid is
+provably gone. **The age of the lock file decides nothing.** A live run that takes longer than
+`CMEC_LOCK_STALE_MS` — a slow upload, a long health probe, a rollback — keeps its lock; all that
+variable still does is make the next run print a warning that the lock has been held for a long
+time. Evicting a live owner would put two runs on one host, which is the failure the lock exists to
+prevent.
+
+A takeover is safe to overlap: the stale lock is claimed by creating one **fixed** name beside it —
+a symbolic link `lock.takeover` whose target is the claimant's pid — in a single call the kernel
+grants to exactly one run, so of any number of cron runs that see the same stale lock exactly one
+removes it. The file that is removed must still
+be the file that was inspected — same device, same inode, same bytes — and a run releases only a
+lock it can prove it created: the file is moved aside atomically first and the moved file's
+identity compared with the one inspected, so a lock that another run created in the meantime is put
+back rather than deleted. A loser exits without touching the winner's lock; the next cron tick
+simply finds a live lock and does nothing.
+
+**A lock you cannot identify.** A lock that carries no readable pid — an empty or corrupt `lock`, a
+`lock` that is a directory or a symbolic link, an owner whose liveness the host cannot determine
+(anything other than `ESRCH`; `EPERM` means the process exists and is alive) — is **never** taken
+over. The agent refuses to start (it prints that another run holds the lock and exits `0`, so cron
+stays quiet) and the lock stays exactly as it was. That is deliberate: "the file looks odd" is not
+evidence that no run is working. The whole body is matched byte for byte against what the writer
+produces, with no trimming or whitespace normalization: the `lock` must be exactly
+`<pid> <ISO timestamp>` followed by at most one newline — one ordinary space between the fields, no
+leading or trailing blanks, no tab, and a canonical decimal pid inside the kernel's range with a
+real instant. So `123garbage`, `123.4`, `+123`, `-123`, `0`, an out-of-range value, a missing or
+malformed timestamp, a stray space or tab, and a file holding **only a pid** all name no owner and
+are left alone, instead of being read as the dead run `123`
+and reclaimed. The one place a bare `<pid>` is the format is the `lock.takeover` claim link, which
+is parsed by its own rule; the two formats never stand in for each other. Clear a lock by hand only
+after checking that no agent is running:
+
+```sh
+pgrep -af apply-release.mjs          # must print nothing
+ls -l /home/xdars/xdars-deploy-agent/lock
+rm /home/xdars/xdars-deploy-agent/lock
+```
+
+A leftover `lock.takeover` link beside the lock is the same case: the claim of a run killed
+mid-takeover, whose target is that run's pid. The agent clears it by itself once that pid is gone;
+while the pid is alive the claim keeps every other takeover out, which is what guarantees a single
+winner. Remove it by hand only under the same rule — no agent running.
 
 Cron itself is **not** changed by this checklist: the same command, same interval.
 
@@ -284,7 +416,7 @@ attempt.
 | 2 | Install `release-signing.pub` outside the FTP chroot and verify its key ID | Needs host file access and the key on the trusted machine |
 | 3 | Set the `RELEASE_PROVENANCE_KEY` repository secret from the offline key | The private key never enters the repository or this conversation |
 | 4 | Set `STATE_SIGNING_PUBLIC_KEY` from the host's `state-signing.key` | Read from the host |
-| 5 | Replace the installed agent with 2.0.0 and dry-run it | Host write |
+| 5 | Replace the installed agent with 2.0.0, then run `--preflight` and `--dry-run` (§5) | Host write |
 | 6 | Dispatch the first publish | Owner-gated by design (`publish.yml`) |
 
 Until 1–5 are done, treat production publishing as **unavailable**, not as "probably fine".

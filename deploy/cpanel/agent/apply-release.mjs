@@ -135,6 +135,65 @@ export const PROVENANCE_PUBLIC_KEY_FILE = 'release-signing.pub';
 export const DEFAULT_RELEASE_REPOSITORY = 'hajpersh-lgtm/classmanager-exam-center3';
 export const DEFAULT_RELEASE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/* ---------------------------------------------------------------- arguments */
+
+/*
+ * The command line is a safety boundary, not a convenience.
+ *
+ * The build installed on the host before 2.0.0 has no argument handling at all:
+ * `--version` is silently ignored and the process falls through into a full
+ * release run. 2.0.0 answers the flags below, and it refuses everything else
+ * instead of ignoring it. That matters because an ignored flag is worse than a
+ * rejected one: `--dryrun` (a typo) would otherwise be a real release, and a
+ * mistyped `--version` would otherwise take the lock and start publishing.
+ *
+ * Only one mode may be given at a time. `--version` and `--preflight` are
+ * answered before `config()`, so they read no environment variable, take no
+ * lock, write no file, and reach no network.
+ */
+export const AGENT_USAGE = `usage:
+  node apply-release.mjs              apply the pending production release (cron)
+  node apply-release.mjs --dry-run    validate a pending package and report; apply nothing
+  node apply-release.mjs --preflight  read-only upgrade readiness report; apply nothing
+  node apply-release.mjs --version    print the contract this build implements
+  node apply-release.mjs --help       print this text
+
+Use one mode at a time. An unknown argument is a configuration error (exit 2):
+a flag this agent silently ignored could turn a dry run into a real release.
+`;
+
+export const AGENT_MODES = ['--version', '--preflight', '--dry-run', '--help'];
+
+/**
+ * Parses the agent's own arguments. Pure: no environment, no file system.
+ * Returns { ok, errors, mode, version, preflight, dryRun, help }.
+ */
+export function parseAgentArguments(argv = []) {
+  const errors = [];
+  const modes = [];
+  for (const argument of argv) {
+    if (typeof argument !== 'string') {
+      errors.push('an argument is not a string');
+      continue;
+    }
+    if (argument === '-h') modes.push('--help');
+    else if (AGENT_MODES.includes(argument)) modes.push(argument);
+    else errors.push(`unknown argument ${JSON.stringify(argument)}`);
+  }
+  const unique = [...new Set(modes)];
+  if (unique.length > 1) errors.push(`use one mode at a time, not ${unique.join(' + ')}`);
+  const mode = errors.length === 0 && unique.length === 1 ? unique[0] : null;
+  return {
+    ok: errors.length === 0,
+    errors,
+    mode,
+    version: mode === '--version',
+    preflight: mode === '--preflight',
+    dryRun: mode === '--dry-run',
+    help: mode === '--help',
+  };
+}
+
 /** Release paths: the only tree a manifest may write into. */
 const ALLOWED_ROOTS = ['public/', 'backend/dist/', 'backend/node_modules/', 'src/core/'];
 const ALLOWED_FILES = new Set(['backend/package.json', 'deploy/csp.js', 'deploy/cpanel/server.js']);
@@ -612,6 +671,212 @@ export function agentContainmentProblem(agentRoot, stagingRoot, selfPath = fileU
     return `the FTP staging root ${staging} is inside the agent root ${agent}; the upload area must stay a separate directory.`;
   }
   return null;
+}
+
+/* --------------------------------------------------------------- preflight */
+
+/*
+ * Upgrade readiness, answered read-only.
+ *
+ * Everything an operator has to check by hand before a first publish — the
+ * application root is the right directory, the agent is outside the FTP chroot,
+ * the two keys are installed with the right type and mode, no release path is a
+ * symbolic link, the environment and health URL are stated, the existing state
+ * verifies — is a pure function of the filesystem and the environment. Keeping
+ * it here, as `preflightReport`, means the same checks the host runs can be run
+ * against a throwaway directory in the test suite: no host, no network, no cron.
+ *
+ * It takes no lock, writes no file, starts nothing and probes no URL, so it is
+ * safe to run before an upgrade, after one, and while cron is enabled.
+ */
+
+/** The roots this agent uses, from the environment, with the same defaults. */
+export function rootsFromEnv(env = process.env) {
+  return {
+    appRoot: env.CMEC_APP_ROOT || '/home/xdars/xdars',
+    stagingRoot: env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy',
+    agentRoot: env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent',
+  };
+}
+
+/** Every component of `rel` under `root` that is a symbolic link. */
+function symlinkComponents(root, rel) {
+  const found = [];
+  let current = root;
+  for (const segment of rel.split('/').filter(Boolean)) {
+    current = path.join(current, segment);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      // A missing component cannot hide a link below it.
+      return found;
+    }
+    if (stat.isSymbolicLink()) found.push(path.relative(root, current));
+  }
+  return found;
+}
+
+/**
+ * Read-only readiness report. Returns
+ * { ok, agent, environment, roots, checks, problems, at } and never throws.
+ * `ok` is false when a blocking check failed; advisory checks are reported but
+ * do not block (a missing `incoming/` directory, an absent state).
+ */
+export function preflightReport(options = {}) {
+  const roots = rootsFromEnv({});
+  const appRoot = options.appRoot ?? roots.appRoot;
+  const stagingRoot = options.stagingRoot ?? roots.stagingRoot;
+  const agentRoot = options.agentRoot ?? roots.agentRoot;
+  const environment = options.environment ?? '';
+  const healthBaseUrl = options.healthBaseUrl ?? '';
+  const stateKeyFile = options.stateKeyFile ?? path.join(agentRoot, STATE_KEY_FILE);
+  const releasePublicKeyFile = options.releasePublicKeyFile ?? path.join(agentRoot, PROVENANCE_PUBLIC_KEY_FILE);
+  const selfPath = options.selfPath ?? fileURLToPath(import.meta.url);
+  const now = options.now ?? Date.now();
+
+  const checks = [];
+  const problems = [];
+  const add = (id, ok, detail, blocking = true) => {
+    checks.push({ id, ok, detail });
+    if (!ok && blocking) problems.push(`${id}: ${detail}`);
+  };
+
+  const serverJs = path.join(appRoot, 'deploy', 'cpanel', 'server.js');
+  const appRootOk = fs.existsSync(serverJs);
+  add(
+    'app-root',
+    appRootOk,
+    appRootOk
+      ? `${appRoot} looks like the application root`
+      : `${appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)`,
+  );
+
+  const containment = agentContainmentProblem(agentRoot, stagingRoot, selfPath);
+  add(
+    'containment',
+    containment === null,
+    containment ?? `the agent root ${agentRoot} is outside the FTP staging root ${stagingRoot}`,
+  );
+
+  const environmentOk = RELEASE_ENVIRONMENTS.includes(environment);
+  add(
+    'environment',
+    environmentOk,
+    environmentOk
+      ? `CMEC_ENV=${environment}`
+      : `CMEC_ENV is ${environment ? JSON.stringify(environment) : 'not set'}; a real release must state production or staging`,
+  );
+
+  let statePublicKey = null;
+  try {
+    const stateKey = loadStateKey(stateKeyFile, stagingRoot);
+    statePublicKey = stateKey.publicKey;
+    add('state-key', true, `${stateKey.keyFile} is an Ed25519 key outside the FTP chroot, mode 600`);
+  } catch (error) {
+    add('state-key', false, error.message);
+  }
+
+  try {
+    const releasePublicKey = loadReleasePublicKey(releasePublicKeyFile);
+    add(
+      'release-public-key',
+      releasePublicKey !== null,
+      releasePublicKey
+        ? `${releasePublicKeyFile} is an Ed25519 public key`
+        : `${releasePublicKeyFile} is missing; every production package is rejected until it is installed`,
+    );
+  } catch (error) {
+    add('release-public-key', false, error.message);
+  }
+
+  const incomingDir = path.join(stagingRoot, 'incoming');
+  let incomingOk = false;
+  let incomingDetail = `${incomingDir} is missing; the publish workflow creates it on the first upload`;
+  try {
+    incomingOk = fs.statSync(incomingDir).isDirectory();
+    incomingDetail = incomingOk ? `${incomingDir} exists` : `${incomingDir} is not a directory`;
+    if (incomingOk) {
+      try {
+        fs.accessSync(incomingDir, fs.constants.R_OK | fs.constants.W_OK);
+      } catch {
+        incomingOk = false;
+        incomingDetail = `${incomingDir} is not readable and writable by this user`;
+      }
+    }
+  } catch {
+    // keep the "missing" detail
+  }
+  add('staging-incoming', incomingOk, incomingDetail, false);
+
+  const links = [];
+  for (const rel of [...ALLOWED_ROOTS, ...ALLOWED_FILES]) {
+    for (const link of symlinkComponents(appRoot, rel.endsWith('/') ? rel.slice(0, -1) : rel)) links.push(link);
+  }
+  const uniqueLinks = [...new Set(links)];
+  add(
+    'release-paths',
+    uniqueLinks.length === 0,
+    uniqueLinks.length === 0
+      ? 'no release path is a symbolic link'
+      : `symbolic link on a release path: ${uniqueLinks.join(', ')}; the agent refuses to follow it`,
+  );
+
+  let healthOk = false;
+  let healthDetail = 'CMEC_HEALTH_BASE_URL is not set; a real release refuses to run without it';
+  try {
+    const url = new URL(healthBaseUrl);
+    healthOk = url.protocol === 'https:' || url.protocol === 'http:';
+    healthDetail = healthOk
+      ? `CMEC_HEALTH_BASE_URL=${healthBaseUrl}`
+      : `CMEC_HEALTH_BASE_URL=${healthBaseUrl} is not an http(s) URL`;
+  } catch {
+    // keep the "not set / unparseable" detail
+  }
+  add('health-url', healthOk, healthDetail);
+
+  const statePath = path.join(agentRoot, STATE_FILE);
+  if (!fs.existsSync(statePath)) {
+    add('state', true, `no ${STATE_FILE} yet; the state chain starts at sequence 1`, false);
+  } else if (!statePublicKey) {
+    add('state', false, `${STATE_FILE} cannot be verified without the state signing key`, false);
+  } else {
+    let detail = `${STATE_FILE} could not be read`;
+    let ok = false;
+    try {
+      const verified = verifySignedState(readJson(statePath), statePublicKey, { now });
+      ok = verified.ok;
+      detail = verified.ok
+        ? `${STATE_FILE} verifies; baseline ${verified.baseline ?? 'none'}`
+        : `${STATE_FILE} is not trusted (${verified.reason}); the agent would restart the chain`;
+    } catch (error) {
+      detail = `${STATE_FILE} could not be read: ${error.message}`;
+    }
+    add('state', ok, detail, false);
+  }
+
+  let programSha256 = null;
+  try {
+    programSha256 = sha256File(selfPath);
+  } catch {
+    programSha256 = null;
+  }
+  add(
+    'program',
+    programSha256 !== null,
+    programSha256 ? `${selfPath} sha256 ${programSha256}` : `${selfPath} could not be read`,
+    false,
+  );
+
+  return {
+    ok: problems.length === 0,
+    agent: agentIdentity(),
+    environment: environment || null,
+    roots: { appRoot, stagingRoot, agentRoot },
+    checks,
+    problems,
+    at: new Date(now).toISOString(),
+  };
 }
 
 /* --------------------------------------------------- symlink-safe targets */
@@ -1130,8 +1395,17 @@ export async function applyRelease(options) {
  */
 export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
 
-function config() {
-  const dryRun = process.argv.includes('--dry-run');
+/**
+ * Builds the run's configuration from the command line `main()` already parsed.
+ * The mode is taken from that parse result and nowhere else: reading
+ * `process.argv` here meant a flag the process happened to carry — not the one
+ * this run was given — could decide whether an environment is required.
+ */
+function config(parsedArguments) {
+  if (!parsedArguments || typeof parsedArguments !== 'object' || parsedArguments.ok !== true) {
+    throw new Error('config() needs the parsed command line from main(), not raw arguments');
+  }
+  const dryRun = parsedArguments.dryRun === true;
   const environmentRaw = String(process.env.CMEC_ENV || '').trim().toLowerCase();
   if (environmentRaw && !RELEASE_ENVIRONMENTS.includes(environmentRaw)) {
     throw new Error(`CMEC_ENV="${process.env.CMEC_ENV}" is not a known release environment; use production or staging`);
@@ -1143,9 +1417,7 @@ function config() {
     throw new Error('CMEC_ENV is not set; a real release must state production or staging');
   }
   const environment = environmentRaw;
-  const appRoot = process.env.CMEC_APP_ROOT || '/home/xdars/xdars';
-  const stagingRoot = process.env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy';
-  const agentRoot = process.env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent';
+  const { appRoot, stagingRoot, agentRoot } = rootsFromEnv();
   const roots = [appRoot, stagingRoot, agentRoot].map((value) => path.resolve(value));
   if (new Set(roots).size !== roots.length) {
     throw new Error('CMEC_APP_ROOT, CMEC_STAGING_ROOT and CMEC_AGENT_ROOT must be three different directories');
@@ -1181,34 +1453,411 @@ function config() {
     rollbackHealthTimeoutMs: Number(process.env.CMEC_ROLLBACK_HEALTH_TIMEOUT_MS || 30000),
     lockStaleMs: Number(process.env.CMEC_LOCK_STALE_MS || 30 * 60 * 1000),
     tarBin: process.env.CMEC_TAR_BIN || 'tar',
-    dryRun: process.argv.includes('--dry-run'),
+    // The mode of this run, from its own arguments: nothing here may infer a
+    // dry run from the process that started it.
+    dryRun,
   };
 }
 
-function acquireLock(agentRoot, staleMs) {
+/**
+ * What the operating system says about `pid`: `alive`, `dead`, or `unknown`.
+ *
+ * Only `ESRCH` ("no such process") proves an owner is gone. `EPERM` is the
+ * opposite: the process exists and belongs to another user, so it is alive. Any
+ * other failure — an exotic errno, a sandbox that refuses the signal — is
+ * `unknown`, and an unknown owner is never treated as a dead one: "we could not
+ * tell" must never turn into "take its lock".
+ */
+export function processState(pid, { kill = process.kill } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return 'unknown';
+  try {
+    kill(pid, 0);
+    return 'alive';
+  } catch (error) {
+    if (error.code === 'ESRCH') return 'dead';
+    if (error.code === 'EPERM') return 'alive';
+    return 'unknown';
+  }
+}
+
+/** True when `pid` names a process that exists (EPERM means it exists). */
+export function processIsAlive(pid) {
+  return processState(pid) === 'alive';
+}
+
+/**
+ * The largest pid a Linux host can assign: `kernel.pid_max` is capped at 2^22,
+ * so anything above it is not a process this host could ever have had.
+ */
+const MAX_PID = 4_194_304;
+
+/** One pid token: decimal digits only, no sign, no leading zero, no suffix. */
+const PID_TOKEN_RE = /^[1-9][0-9]*$/;
+/** An ISO-8601 UTC instant with milliseconds — the shape `Date#toISOString` writes. */
+const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/**
+ * The one body `createLock()` writes: `<pid> <iso timestamp>\n`, with the final
+ * newline optional. Matched against the whole file, byte for byte — no leading
+ * or trailing whitespace, exactly one space between the fields, no tab, and at
+ * most the single LF the writer appends.
+ */
+const LOCK_BODY_RE = /^([1-9][0-9]*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\n?$/;
+
+/**
+ * A canonical decimal pid inside the kernel's range, or null.
+ *
+ * `parseInt` would read `123garbage`, `123.4` and `+123` as 123, so a corrupt
+ * value that merely *starts* with the pid of a run that has since died would be
+ * read as that run's pid and reclaimed — the opposite of fail-closed. Only the
+ * digits of a positive integer name a pid; every other shape — empty,
+ * truncated, signed, fractional, padded or out of range — names nobody.
+ */
+function parsePidToken(token) {
+  if (typeof token !== 'string' || !PID_TOKEN_RE.test(token)) return null;
+  const pid = Number(token);
+  return Number.isSafeInteger(pid) && pid <= MAX_PID ? pid : null;
+}
+
+/** Whether `value` is a real instant in exactly the shape the lock writes. */
+function isIsoInstant(value) {
+  if (!ISO_INSTANT_RE.test(value)) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
+/**
+ * The pid recorded in a **lock file**, or null unless the whole body is exactly
+ * what `createLock()` writes: `<pid> <iso timestamp>\n`.
+ *
+ * The answer decides whether a lock may be taken over, so the body is matched
+ * against the writer's format as a whole — no `trim()`, no splitting on runs of
+ * whitespace. Normalizing first would accept bodies this agent never writes
+ * (a leading space, several spaces or a tab between the fields, trailing
+ * blanks, an extra newline), and a corrupted or hand-edited file that carries
+ * the pid of a run that has since died would then be taken for that run's lock
+ * and reclaimed. Every such shape is an unknown file, and an unknown lock is
+ * never stale and never taken over (see `lockIsStale`). The takeover claim is a
+ * different format with its own parser (`claimOwnerPid`), so neither shape can
+ * pass for the other.
+ */
+export function lockOwnerPid(contents) {
+  if (typeof contents !== 'string') return null;
+  const match = LOCK_BODY_RE.exec(contents);
+  if (!match) return null;
+  const [, token, instant] = match;
+  // The pattern allows any digits in the timestamp; only a real instant counts.
+  if (!isIsoInstant(instant)) return null;
+  return parsePidToken(token);
+}
+
+/**
+ * Whether an existing lock may be taken over.
+ *
+ * Liveness of the recorded owner decides, and nothing else. The age of the file
+ * is not evidence of anything: a release that legitimately runs longer than the
+ * old stale window (a slow upload, a long health probe, a big rollback) is
+ * still the owner, and evicting it would put two runs on one host — the exact
+ * failure this section exists to prevent. So:
+ *
+ *   owner alive          → not stale, however old the file is;
+ *   owner provably gone  → stale at once, so a SIGKILLed run never blocks the
+ *                          next one for a whole stale window;
+ *   unreadable owner,    → not stale: fail closed. A lock this agent cannot
+ *   or a state it cannot    identify is left for an operator instead of being
+ *   determine               guessed at (see the checklist: "a lock you cannot
+ *                           identify").
+ *
+ * `pidState` is the seam the tests use to drive each of those verdicts; a
+ * heartbeat or lease is deliberately not part of this: the answer comes from
+ * the operating system, so there is no renewal token another run could forge.
+ */
+export function lockIsStale(contents, { pidState = processState } = {}) {
+  const pid = lockOwnerPid(contents);
+  if (pid === null) return false;
+  return pidState(pid) === 'dead';
+}
+
+const readLockContents = (lockPath) => {
+  try {
+    return fs.readFileSync(lockPath, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The identity of the file currently at `lockPath`: its device and inode (what
+ * tells two different locks apart even when the path is the same) plus what it
+ * says. `null` when the lock is gone, `{ regular: false }` for anything that is
+ * not a plain file — a directory or a dangling link is not a lock this agent
+ * understands, so it is left alone instead of guessed at.
+ */
+function lockSnapshot(lockPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(lockPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!stat.isFile()) return { regular: false };
+  return { regular: true, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, contents: readLockContents(lockPath) };
+}
+
+/** Create the lock, or null when another run created it first. `wx` is atomic. */
+function createLock(lockPath) {
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, 'wx');
+  } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    throw error;
+  }
+  try {
+    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return lockPath;
+}
+
+/** Whether `stat` and `contents` still describe the lock that was inspected. */
+const sameLock = (stat, contents, observed) =>
+  stat.dev === observed.dev && stat.ino === observed.ino && contents === observed.contents;
+
+/**
+ * The claim that serialises takeovers: one *fixed* name beside the lock.
+ *
+ * The claim is created with a single `symlink()` call, which is atomic and
+ * fails with `EEXIST`, so of any number of runs that see the same stale lock
+ * exactly one creates it and the rest lose. A per-process claim name (the
+ * previous hard-link scheme) gave every contender its own "successful" claim,
+ * so all of them believed they had won and the last removal deleted the
+ * winner's fresh lock; only one name decided by the kernel can settle that.
+ */
+const takeoverClaimPath = (lockPath) => `${lockPath}.takeover`;
+
+/**
+ * The pid a claim names, or null when the claim cannot be read.
+ *
+ * The claim is a symbolic link whose target is the claimant's pid: `symlink()`
+ * creates it in one atomic call and stores the owner in the same call, so a run
+ * killed immediately after claiming still leaves a claim that says who held it.
+ * The target is a bare `<pid>` and is parsed as one — the lock file's
+ * `<pid> <iso timestamp>` body is a different format and names no claimant.
+ */
+function claimOwnerPid(claim) {
+  try {
+    return parsePidToken(fs.readlinkSync(claim));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clear a claim left behind by a process that died between claiming and
+ * releasing it — and only such a claim.
+ *
+ * The claim is first *moved* to a private name, which is atomic: exactly one of
+ * several runs moves it, and the others see `ENOENT` and leave. The moved claim
+ * is then re-read and deleted only if its owner is provably gone; a claim whose
+ * owner is alive, or that names no readable owner (a foreign file, or a
+ * directory left by an older build), is put back untouched. Removing it in
+ * place would race: the path could be a live claimant's fresh claim by the time
+ * the removal happened.
+ */
+function clearDeadClaim(claim, pidState) {
+  const moved = `${claim}.dead.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(claim, moved);
+  } catch {
+    return false; // already cleared by another run
+  }
+  const owner = claimOwnerPid(moved);
+  if (owner !== null && pidState(owner) === 'dead') {
+    fs.rmSync(moved, { force: true });
+    return true;
+  }
+  try {
+    fs.renameSync(moved, claim); // the claimant may still be alive: put it back
+  } catch {
+    // The name is occupied again; the moved directory stays where it is rather
+    // than replacing whatever owns the claim now.
+  }
+  return false;
+}
+
+/**
+ * Remove a lock that `observed` proved stale, without ever removing a lock
+ * another run created.
+ *
+ * Two steps, both decided by one kernel operation, and neither of them a sleep
+ * or a read-back:
+ *
+ *   1. `symlink(pid, lock.takeover)` — the kernel lets exactly one run create
+ *      that name, so exactly one run is in the takeover at a time, and the
+ *      claim always names its owner;
+ *   2. the file at `lock` is compared with what was inspected — same device,
+ *      same inode, same bytes — and only that exact file is removed.
+ *
+ * The bytes matter as much as the inode: a file system hands a freed inode
+ * straight back to the next file at the same path, so a fresh lock can land on
+ * the stale lock's inode. Its contents name the new owner's pid, which is what
+ * tells the two apart.
+ *
+ * A run that loses the claim, or finds the lock changed, returns false and
+ * touches nothing. If the file system cannot create the claim directory the
+ * takeover is refused (fail closed) rather than replaced by a weaker check.
+ */
+export function takeOverStaleLock(lockPath, observed, { pidState = processState } = {}) {
+  const claim = takeoverClaimPath(lockPath);
+  try {
+    // One call, one winner, and the pid is part of the claim itself.
+    fs.symlinkSync(String(process.pid), claim);
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      throw new Error(`cannot claim the lock takeover at ${claim} (${error.code || error.message}); refusing to run`);
+    }
+    // Another takeover is in flight, or one was interrupted. Only a claim whose
+    // owner is provably gone is cleared; the caller retries either way, and the
+    // loser never touches the lock itself.
+    const owner = claimOwnerPid(claim);
+    if (owner !== null && pidState(owner) === 'dead') clearDeadClaim(claim, pidState);
+    return false;
+  }
+  try {
+    const current = lockSnapshot(lockPath);
+    if (!current || !current.regular || !sameLock(current, current.contents, observed)) return false;
+    fs.rmSync(lockPath, { force: true });
+    return true;
+  } catch {
+    // The lock changed or disappeared under us: nothing is removed here.
+    return false;
+  } finally {
+    fs.rmSync(claim, { force: true });
+  }
+}
+
+/** The warning `acquireLock` prints when a live run holds the lock too long. */
+const writeLockWarning = (message) => process.stderr.write(`release agent: ${message}\n`);
+
+/**
+ * Take the lock for this run, or null when another run holds it.
+ *
+ * `open(lock, 'wx')` is the mutual exclusion: the kernel creates the name for
+ * exactly one caller, so two runs can never both hold it — no sleep, no delay
+ * and no read-back is involved in that decision.
+ *
+ * A lock left by an interrupted run is taken over (see `takeOverStaleLock`),
+ * and only one of several concurrent runs can win that takeover: the losers
+ * re-inspect, find the winner's fresh lock — whose owner is alive — and return
+ * null without touching it.
+ *
+ * `staleMs` no longer decides anything: a live owner is never evicted, however
+ * old its lock file is. It is kept as the threshold for the operator warning,
+ * because "this run has been holding the lock for hours" is worth saying even
+ * when it is not a reason to break the lock.
+ */
+export function acquireLock(agentRoot, staleMs = 0, { attempts = 8, pidState = processState, warn = writeLockWarning } = {}) {
   fs.mkdirSync(agentRoot, { recursive: true });
   const lockPath = path.join(agentRoot, 'lock');
-  const create = () => fs.openSync(lockPath, 'wx');
-  try {
-    const fd = create();
-    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-    fs.closeSync(fd);
-    return lockPath;
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    let stale = false;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (createLock(lockPath)) return lockPath;
+    let observed;
     try {
-      stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
+      observed = lockSnapshot(lockPath);
     } catch {
-      stale = true;
+      return null; // the lock cannot be identified: fail closed
     }
-    if (!stale) return null;
-    fs.rmSync(lockPath, { force: true });
-    const fd = create();
-    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-    fs.closeSync(fd);
-    return lockPath;
+    if (!observed) continue; // it vanished: try to create it again
+    if (!observed.regular) return null; // not a lock this agent understands
+    if (!lockIsStale(observed.contents, { pidState })) {
+      warnHeldLock({ lockPath, observed, staleMs, warn });
+      return null;
+    }
+    // A lost takeover falls through to another attempt, which sees either the
+    // winner's fresh lock (and refuses) or a free path (and creates it).
+    if (takeOverStaleLock(lockPath, observed, { pidState })) continue;
   }
+  return null;
+}
+
+/**
+ * Say so when a run has held the lock for longer than the stale window, without
+ * touching the lock: the answer to a long-running owner is a look at that run,
+ * never an eviction.
+ */
+function warnHeldLock({ lockPath, observed, staleMs, warn }) {
+  if (!(staleMs > 0) || typeof warn !== 'function') return;
+  if (!Number.isFinite(observed.mtimeMs) || Date.now() - observed.mtimeMs <= staleMs) return;
+  const pid = lockOwnerPid(observed.contents);
+  const minutes = Math.round(staleMs / 60000);
+  warn(
+    `the lock ${lockPath} has been held for more than ${minutes} min${pid === null ? '' : ` by pid ${pid}`}; ` +
+      'a live owner is never evicted, so check that run before removing the lock by hand',
+  );
+}
+
+/**
+ * What releasing would remove, if the lock is still this run's: the file's
+ * identity — device, inode and exact bytes — captured before anything moves.
+ * `null` when the lock is gone, is not a plain file, or names another run.
+ */
+export function inspectLockForRelease(lockPath) {
+  let snapshot;
+  try {
+    snapshot = lockSnapshot(lockPath);
+  } catch {
+    return null;
+  }
+  if (!snapshot || !snapshot.regular) return null;
+  if (lockOwnerPid(snapshot.contents) !== process.pid) return null;
+  return { dev: snapshot.dev, ino: snapshot.ino, contents: snapshot.contents };
+}
+
+/**
+ * Release this run's lock — and only a file that is provably the one inspected.
+ *
+ * Checking the pid and then unlinking is a race: the path can be replaced in
+ * between, and the unlink would then delete the new owner's lock. Here the file
+ * is first *moved* to a private name. `rename()` is atomic, so exactly one file
+ * moves — whichever owns the path at that instant — and the moved file's
+ * device, inode and bytes are compared with the inspected identity. Only an
+ * exact match is deleted; anything else is put back (with an atomic hard link,
+ * which cannot overwrite a lock that appeared meanwhile) and left alone. When
+ * in doubt nothing is deleted: a finishing run never removes a lock it does not
+ * own, and never guesses.
+ *
+ * `inspected` is the seam the tests use to interleave a replacement between the
+ * check and the removal deterministically, instead of hoping for a timing.
+ */
+export function releaseLock(lockPath, inspected = inspectLockForRelease(lockPath)) {
+  if (!lockPath || !inspected) return false;
+  const moved = `${lockPath}.release.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(lockPath, moved);
+  } catch {
+    return false; // already released, or gone: nothing of ours to remove
+  }
+  let after = null;
+  try {
+    after = lockSnapshot(moved);
+  } catch {
+    after = null;
+  }
+  if (after && after.regular && after.dev === inspected.dev && after.ino === inspected.ino && after.contents === inspected.contents) {
+    fs.rmSync(moved, { force: true });
+    return true;
+  }
+  // A different file was at the path: put it back, and delete nothing.
+  try {
+    fs.linkSync(moved, lockPath);
+    fs.rmSync(moved, { force: true });
+  } catch {
+    // A new lock owns the path now: the moved file stays where it is rather
+    // than being deleted on a guess.
+  }
+  return false;
 }
 
 /**
@@ -1519,15 +2168,46 @@ export function agentIdentity() {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const args = parseAgentArguments(argv);
+  if (!args.ok) {
+    // Refused before config(), the lock and every file operation: an argument
+    // this agent does not understand is a configuration error, never a default.
+    process.stderr.write(`release agent: ${args.errors.join('; ')}\n${AGENT_USAGE}`);
+    return 2;
+  }
+  if (args.help) {
+    process.stdout.write(AGENT_USAGE);
+    return 0;
+  }
   // Answered before `config()` on purpose: identifying the installed build must
   // not depend on the host's environment being complete, and a missing
-  // CMEC_ENV would otherwise turn `--version` into an error.
-  if (argv.includes('--version')) {
+  // CMEC_ENV would otherwise turn `--version` into an error. Read-only: no
+  // lock, no file, no network.
+  if (args.version) {
     process.stdout.write(`${JSON.stringify(agentIdentity())}\n`);
     return 0;
   }
-  const cfg = config();
-  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
+  // Read-only as well: no lock, no write, no health probe. It answers "is this
+  // host ready for a release", which the upgrade checklist asks before and
+  // after installing the program.
+  if (args.preflight) {
+    const { appRoot, stagingRoot, agentRoot } = rootsFromEnv(process.env);
+    const report = preflightReport({
+      appRoot,
+      stagingRoot,
+      agentRoot,
+      environment: String(process.env.CMEC_ENV || '').trim().toLowerCase(),
+      healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
+      stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+      releasePublicKeyFile: process.env.CMEC_RELEASE_PUBLIC_KEY_FILE || path.join(agentRoot, PROVENANCE_PUBLIC_KEY_FILE),
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.ok ? 0 : 2;
+  }
+  // One parse, one verdict: the same `args` that decided the mode above is
+  // what config() builds the run from, so the two can never disagree.
+  const cfg = config(args);
+  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}` };
 
   const containment = agentContainmentProblem(ctx.agentRoot, ctx.stagingRoot);
   if (containment) {
@@ -1615,7 +2295,8 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(report)}\n`);
     return report.result === 'applied' || report.result === 'dry_run' || report.result === 'noop' ? 0 : 1;
   } finally {
-    fs.rmSync(lockPath, { force: true });
+    // Only this run's own lock: a lock taken over by another run stays its.
+    releaseLock(lockPath);
   }
 }
 

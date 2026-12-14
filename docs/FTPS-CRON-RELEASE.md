@@ -424,8 +424,11 @@ following it, so a release can never be written through a link that points outsi
 `/home/xdars/xdars`. Missing directories are created one level at a time, and each one is re-checked
 right after it is created.
 
-It also holds a lock so two cron runs can never apply a release at the same time. A lock older than
-30 minutes is treated as a crashed run and replaced.
+It also holds a lock so two cron runs can never apply a release at the same time. The lock records
+its owner's pid: a lock whose process is gone is taken over immediately, while a lock held by a
+live run is never taken over, however old the file is — `CMEC_LOCK_STALE_MS` only decides when the
+next run prints a warning. A lock that carries no readable pid is never taken over; it is left for
+an operator (see `docs/HOST-AGENT-UPGRADE-CHECKLIST.md` §5).
 
 ## Applying, verifying, rolling back
 
@@ -505,7 +508,7 @@ Set these in the cron command only if the host differs from the defaults:
 | `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart |
 | `CMEC_HEALTH_INTERVAL_MS` | `3000` | poll interval |
 | `CMEC_RESTART_FILE` | `<app root>/tmp/restart.txt` | Passenger restart trigger |
-| `CMEC_LOCK_STALE_MS` | `1800000` | a lock older than this is considered crashed |
+| `CMEC_LOCK_STALE_MS` | `1800000` | a warning threshold only: a lock held longer than this is reported, never taken over — a lock is stale only when its owner pid is gone |
 | `CMEC_TAR_BIN` | `tar` | the tar binary |
 
 ## Honest limits
