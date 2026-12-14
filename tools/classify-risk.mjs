@@ -9,8 +9,9 @@
  * a deploy gate must never trust a class computed earlier.
  *
  * Default Deny: a path is Low Risk only when it matches an explicit allowlist
- * entry AND the change is the kind that entry describes (style-only or
- * documentation-only). Everything else is High Risk, including backend, API,
+ * entry AND the change is the kind that entry describes (style-only,
+ * documentation-only, or a modification of one exact independent test file).
+ * Everything else is High Risk, including backend, API,
  * authentication, authorization, database, migrations, the shared exam engine,
  * UI code, any unknown path, any deletion, any copy, any rename, any binary
  * change and any diff that cannot be parsed.
@@ -23,6 +24,11 @@
  * execute anything and a token denylist cannot promise otherwise, so a
  * translation change stays High Risk until the catalogue is a validated JSON
  * structure that a structural check of its own can accept.
+ *
+ * Test files are not allowlisted by pattern either. A single exact path may be
+ * named in INDEPENDENT_TEST_PATHS once a human has confirmed it is a suite that
+ * no shipped artifact imports, contains or executes; that list names files, not
+ * `tests/**`, and it says nothing about what the file may now contain.
  *
  * Exit codes: 0 = low, 2 = high, 1 = the input could not be read. 1 is not a
  * classification and a caller must treat it as "not low".
@@ -127,6 +133,27 @@ export const HIGH_RISK_RULES = [
 
 const DOCUMENTATION = (p) => /^docs\/.+\.md$/i.test(p) || /^(README|CHANGELOG)\.md$/i.test(p);
 const STYLESHEET = (p) => /^src\/styles\/.+\.css$/i.test(p);
+
+/*
+ * Independent test suites: exact paths, never a pattern.
+ *
+ * A file named here runs only under `node --test`; nothing the product ships
+ * imports it. `build.mjs` inlines only the scripts `index.html` names, the
+ * Docker image excludes `tests/` and `tools/package-cpanel-release.mjs` ships
+ * neither `tests/` nor `docs/` to the host. A change to such a file therefore
+ * cannot alter what runs in production, which is the question this gate
+ * answers.
+ *
+ * This is an allowlist of FILES, not of content: it states "this path is a
+ * test, not shipped code", never "whatever the file now contains is safe". That
+ * is why it is an exact-path set and not `tests/**` — every other test file,
+ * and every new one, stays High Risk (unknown-path) until a human reviews it
+ * and names it here. A path that is not byte-identical to an entry
+ * (`...test.js.bak`, another directory, another case) matches nothing, and only
+ * a modification of an existing file qualifies: an addition or a deletion is
+ * not a reviewed change to a known suite.
+ */
+export const INDEPENDENT_TEST_PATHS = new Set(['tests/release-readiness.test.js']);
 
 /*
  * A stylesheet may not smuggle behaviour or a remote fetch into the page.
@@ -270,6 +297,13 @@ function classifyFile(file) {
 
   const rule = HIGH_RISK_RULES.find((entry) => entry.matches(repoPath));
   if (rule) return verdict(base, 'high', rule.id, rule.reason);
+
+  // Reached only by a modification of an exact, human-reviewed suite: every
+  // High Risk rule above still wins, so this can never lower a backend, API,
+  // auth, deploy, pipeline or dependency path.
+  if (file.status === 'M' && INDEPENDENT_TEST_PATHS.has(repoPath)) {
+    return verdict(base, 'low', 'independent-test', 'an independent test suite that ships in no production artifact');
+  }
 
   const changed = file.changedLines.map((line) => line.slice(1));
 
