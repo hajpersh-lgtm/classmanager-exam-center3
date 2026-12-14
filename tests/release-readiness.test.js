@@ -429,3 +429,112 @@ test('the production publish stays owner-dispatched and never runs on a push or 
   assert.doesNotMatch(publish, /^\s{2}(?:push|pull_request):/m, 'nothing publishes on its own');
   assert.match(publish, /github\.actor == github\.repository_owner/, 'only the owner may dispatch a publish');
 });
+
+/* ------------------------------------------ owner execution runbook */
+
+// docs/HOST-AGENT-OWNER-EXECUTION.md is the runnable form of the checklist: one
+// step at a time, each with what must be true before it, what a correct result
+// looks like, when to stop and how to get back. These tests keep that shape and
+// keep its order and its warnings from drifting.
+const RUNBOOK = 'docs/HOST-AGENT-OWNER-EXECUTION.md';
+
+/** Split the runbook into its `### Step N — …` blocks. */
+function runbookSteps(text) {
+  const blocks = [];
+  const marks = [...text.matchAll(/^### Step (\d+) — .+$/gm)];
+  for (let i = 0; i < marks.length; i += 1) {
+    const start = marks[i].index;
+    const end = i + 1 < marks.length ? marks[i + 1].index : text.length;
+    blocks.push({ number: Number(marks[i][1]), title: marks[i][0], body: text.slice(start, end) });
+  }
+  return blocks;
+}
+
+test('the owner runbook states all four operator fields for every step', () => {
+  const blocks = runbookSteps(read(RUNBOOK));
+  assert.ok(blocks.length >= 9, `expected the full sequence, found ${blocks.length} steps`);
+  for (const block of blocks) {
+    for (const field of ['**Precondition**', '**Expected output**', '**Stop if**', '**Safe recovery**']) {
+      assert.ok(block.body.includes(field), `${block.title} must state ${field}`);
+    }
+  }
+});
+
+test('the runbook installs 2.0.0 before it asks it anything, and preflight before the dry run', () => {
+  const blocks = runbookSteps(read(RUNBOOK));
+  const find = (needle) => {
+    const block = blocks.find((candidate) => candidate.title.includes(needle));
+    assert.ok(block, `the runbook has a step for ${needle}`);
+    return block;
+  };
+  const install = find('Install agent');
+  const version = find('--version');
+  const preflight = find('preflight');
+  const dryRun = find('Dry run');
+  assert.ok(install.number < version.number, 'the install precedes --version');
+  assert.ok(version.number < preflight.number, '--version precedes --preflight');
+  assert.ok(preflight.number < dryRun.number, '--preflight precedes --dry-run');
+
+  // The order cannot move: on 1.0.0 these flags are unknown, and an unknown flag
+  // falls through into a release run.
+  assert.match(version.body, /Never run this flag on a build whose digest is unknown or `1\.0\.0`/i);
+  assert.match(preflight.body, /never run this flag before it/i);
+});
+
+test('the runbook states the 1.0.0 hazards and pins the digest of this repository', () => {
+  const text = read(RUNBOOK);
+  assert.match(text, /ignores? (?:its )?arguments|arguments are ignored/i);
+  assert.match(text, /fall(?:s)? through into `main\(\)`/i);
+  assert.match(text, /unsupported manifest format 2/);
+  assert.match(text, /blocked, not unsafe/i);
+  assert.match(text, /Every rollback check is static/i);
+
+  assert.ok(text.includes(sha256(fs.readFileSync(AGENT))), 'the runbook names the 2.0.0 digest');
+  assert.ok(text.includes(LEGACY_SHA256), 'and the digest of the installed 1.0.0 build');
+});
+
+test('the runbook names the gates and never invites the operator to skip one', () => {
+  const text = read(RUNBOOK);
+  for (const gate of ['confirm_production_deploy', 'migration_preapproved', 'expected_commit_sha']) {
+    assert.ok(text.includes(gate), `the runbook names ${gate}`);
+  }
+  assert.match(text, /no gate is\s+bypassed/i);
+  assert.match(text, /High Risk once/i, 'the first publish is documented as High Risk by design');
+  for (const forbidden of [/skip the gate/i, /disable the risk/i, /--no-verify/, /bypass the (?:risk|gate)/i]) {
+    assert.doesNotMatch(text, forbidden, `the runbook must not suggest ${forbidden}`);
+  }
+});
+
+test('the runbook is reachable from the two documents an operator starts from', () => {
+  for (const file of ['docs/HOST-AGENT-UPGRADE-CHECKLIST.md', 'docs/PRODUCTION-RELEASE-READINESS.md']) {
+    assert.ok(read(file).includes('HOST-AGENT-OWNER-EXECUTION.md'), `${file} links the execution runbook`);
+  }
+});
+
+test('the cron command states CMEC_HEALTH_BASE_URL, which the agent has no default for', async () => {
+  const ftps = read('docs/FTPS-CRON-RELEASE.md');
+  const command = ftps.split('\n').find((line) => line.includes('| Command |'));
+  assert.ok(command, 'the cron command row exists');
+  assert.match(command, /CMEC_ENV=production/);
+  assert.match(command, /CMEC_HEALTH_BASE_URL=https:\/\/exam\.xdars\.ir\/api\/v1/);
+
+  // The env table must not advertise a default the agent does not have.
+  assert.match(ftps, /\| `CMEC_HEALTH_BASE_URL` \| \*\*no default — required\*\* \|/);
+  assert.doesNotMatch(ftps, /\| `CMEC_HEALTH_BASE_URL` \| `https:\/\/exam\.xdars\.ir\/api\/v1` \|/);
+
+  const dryRun = ftps.split('\n').find((line) => line.includes('apply-release.mjs --dry-run'));
+  assert.ok(dryRun, 'the dry-run example exists');
+  assert.match(dryRun, /CMEC_HEALTH_BASE_URL=/, 'the smoke test uses the same prefix as cron');
+
+  // The documents match the code: an unset health URL is a blocking preflight problem.
+  const agent = await loadAgent();
+  const report = agent.preflightReport({
+    appRoot: root,
+    stagingRoot: path.join(root, '..', 'staging-never-created'),
+    agentRoot: path.join(root, '..', 'agent-never-created'),
+    environment: 'production',
+    healthBaseUrl: '',
+  });
+  assert.equal(report.checks.find((check) => check.id === 'health-url').ok, false);
+  assert.ok(report.problems.some((problem) => problem.startsWith('health-url:')));
+});

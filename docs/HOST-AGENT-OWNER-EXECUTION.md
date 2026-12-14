@@ -1,0 +1,251 @@
+# Owner execution package: host agent `1.0.0` → `2.0.0`
+
+**What this is.** The runnable half of the upgrade: the exact order of commands an operator runs on
+the cPanel host, and for each one what must be true before it, what a correct result looks like,
+when to stop, and how to get back safely.
+
+**What this is not.** Nothing in this document has been executed. No host, cPanel, FTP or TNTcloud
+connection was made to write it, and no secret, key, cron entry, release or publish was changed.
+Every command below is an **owner action** — the repository cannot run any of them.
+
+Read together with [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) (the
+contract in detail: digest table §2.1, preflight checks §2.4, rollback §6),
+[`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists, the cron command) and
+[`PRODUCTION-RELEASE-READINESS.md`](PRODUCTION-RELEASE-READINESS.md) (the gates before a publish).
+
+Paths used below:
+
+```
+/home/xdars/xdars-deploy-agent/     agent root — outside the FTP chroot
+  apply-release.mjs                 700   the program
+  release-signing.pub               644   public half of the workflow's release key
+  state-signing.key                 600   signs the deployed state (private, host only)
+/home/xdars/xdars-deploy/          FTP staging root — the FTP account can write here
+/home/xdars/xdars/                 application root (Passenger)
+/home/xdars/nodevenv/xdars/24/bin/node   the Node.js binary of the app's virtualenv
+```
+
+---
+
+## 0. Rules that do not bend
+
+1. **Never execute the `1.0.0` build with any argument.** It has no argument parsing at all:
+   `--version`, `--dry-run`, `--preflight` and `--help` are silently ignored and the process falls
+   through into a full release run (§3).
+2. **Never run the agent before its digest is known.** Identify the file, then run it — never the
+   other way round.
+3. **Never edit the agent on the host.** Replace the whole file from a named commit; a hand-edited
+   build is an unknown build.
+4. **Never put a key inside the FTP staging root.** A key the FTP account can rewrite makes every
+   signature check meaningless; the agent refuses to start in that layout.
+5. **Never lower a gate to make a run pass.** `confirm_production_deploy`, `migration_preapproved`,
+   the owner-only dispatch check and the risk classifier stay exactly as they are. A red gate is
+   information, not an obstacle.
+6. **Record every result** (installed digest, `keyId`, the `--version` and `--preflight` JSON) next
+   to the agent, so the next operator reads facts instead of history.
+
+---
+
+## 1. The order, and why it is this order
+
+| # | Step | Why it cannot move |
+| --- | --- | --- |
+| 1 | Identify the installed build, read-only | Everything else depends on knowing whether the file is `1.0.0` or `2.0.0` |
+| 2 | Confirm `state-signing.key`, read-only | The upgrade is pointless if a release can never sign its state |
+| 3 | Install `release-signing.pub` | The new agent must never start without a key it can use |
+| 4 | Set `RELEASE_PROVENANCE_KEY` (secret) and `STATE_SIGNING_PUBLIC_KEY` (variable) | The workflow must trust the host's state, and the host the workflow's packages |
+| 5 | Preserve the rollback artifact and the state copies | A rollback needs bytes that exist **before** the upgrade |
+| 6 | Install agent `2.0.0`, `chmod 700` | — |
+| 7 | `--version` | Safe only on a file whose digest already matches `2.0.0` |
+| 8 | `--preflight`, read-only | **After** step 6, never before: on `1.0.0` this flag is unknown and the run becomes a release |
+| 9 | `--dry-run` | After preflight passes; it takes the lock, so it is the last check before publishing |
+| 10 | Confirm nothing was touched | Proves steps 6–9 changed no release state |
+| 11 | First publish — owner dispatch only | See §4; documented here, not performed here |
+
+`--version` and `--preflight` take **no lock** and write **no file**. `--dry-run` **takes the lock**,
+so no cron tick may overlap it.
+
+---
+
+## 2. Step by step
+
+### Step 1 — Identify the installed build (read-only)
+
+| | |
+| --- | --- |
+| **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
+| **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
+| **Expected output** | Digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` with `MANIFEST_FORMAT = 2`. |
+| **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
+| **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |
+
+### Step 2 — Confirm `state-signing.key` (read-only)
+
+| | |
+| --- | --- |
+| **Precondition** | Step 1 done. |
+| **Command** | `ls -l /home/xdars/xdars-deploy-agent/state-signing.key`<br>`head -1 /home/xdars/xdars-deploy-agent/state-signing.key` |
+| **Expected output** | A regular file, mode `-rw-------` (`600`), owned by the account, first line `-----BEGIN PRIVATE KEY-----`, and the path outside `/home/xdars/xdars-deploy`. |
+| **Stop if** | The file is missing, is mode `644`/`640`, is a symlink, sits inside the FTP root, or its first line is not a PKCS#8 private key header. **Its presence on this host has never been confirmed** — an absent key is a real possibility, not an anomaly. |
+| **Safe recovery** | If it is missing and no signed state exists (`ls /home/xdars/xdars-deploy-agent/state.json` prints "No such file"), a **new** key is safe: `openssl genpkey -algorithm ED25519 -out /home/xdars/xdars-deploy-agent/state-signing.key && chmod 600 /home/xdars/xdars-deploy-agent/state-signing.key`, then continue with step 4 using its public half. If a `state.json` **does** exist, do not generate a key: the existing state would stop verifying — stop and escalate to the owner. |
+
+### Step 3 — Install `release-signing.pub` (write, outside the FTP chroot)
+
+| | |
+| --- | --- |
+| **Precondition** | The public key file is on the trusted machine that holds `RELEASE_PROVENANCE_KEY`. Step 2 done. |
+| **Command** | Copy `release-signing.pub` to `/home/xdars/xdars-deploy-agent/release-signing.pub` **out of band** (cPanel File Manager or terminal — never over FTP into the staging root), then `chmod 644` it.<br>`node tools/release-key-id.mjs /home/xdars/xdars-deploy-agent/release-signing.pub` |
+| **Expected output** | `{"ok": true, "type": "ed25519", "keyId": "…", "fingerprintSha256": "…"}`, and the same `keyId` as the package's `provenance.keyId` at publish time. A cross-check on the trusted machine: `openssl pkey -pubin -in release-signing.pub -outform DER \| openssl dgst -sha256 -c`. |
+| **Stop if** | The tool reports a private key, a non-Ed25519 key, or a `keyId` that does not match the trusted machine's public half. Also stop if the file landed inside `/home/xdars/xdars-deploy`. |
+| **Safe recovery** | Delete the wrong file and copy the correct public half again. Nothing else was touched; the agent refuses packages until a correct key is present, so the failure is closed. |
+
+### Step 4 — Repository secret and variable
+
+| | |
+| --- | --- |
+| **Precondition** | Steps 2–3 done; the public halves are verified. |
+| **Command** | GitHub → **Settings → Secrets and variables → Actions**:<br>• Secret `RELEASE_PROVENANCE_KEY` = the whole PEM of the offline private key (then delete the local copy).<br>• Variable `STATE_SIGNING_PUBLIC_KEY` = the public half of the host's `state-signing.key`.<br>`openssl pkey -in state-signing.key -pubout` prints that public half on the host; it is public, so a variable is enough. |
+| **Expected output** | Both names present in the repository settings. Without the variable the workflow has no trusted state key and treats every release as High Risk; without the secret `publish.yml` refuses to build a production package at all. |
+| **Stop if** | You are about to paste a **private** key into a variable, a chat, a commit or a log. Stop. Only `RELEASE_PROVENANCE_KEY` (a secret) holds private material. |
+| **Safe recovery** | Rotate: generate a new pair, replace the host file and the repository entry in the same maintenance window. The first release after a rotation is High Risk by design. |
+
+### Step 5 — Preserve the rollback artifact and the state copies
+
+| | |
+| --- | --- |
+| **Precondition** | Steps 1–4 done. |
+| **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs.backup-20261214`<br>`cp -p state.json state.json.pre-upgrade` and `cp -p <staging>/deployed.json <staging>/deployed.json.pre-upgrade` **when those files exist** |
+| **Expected output** | The backup digest equals `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` (`1.0.0`). On a host the agent has never released, `state.json` and `deployed.json` are absent — copying nothing is the correct result. |
+| **Stop if** | The backup is missing or its digest is not the `1.0.0` value. Recreate it first: `cp -p apply-release.mjs apply-release.mjs.backup-20261214` (while step 1 still shows the `1.0.0` digest), or from `git show 732a546:deploy/cpanel/agent/apply-release.mjs`. |
+| **Safe recovery** | Nothing in production changed. Recreate the backup from the source named above and re-run the step. |
+
+### Step 6 — Install agent `2.0.0`
+
+| | |
+| --- | --- |
+| **Precondition** | Step 5 done: a verified `1.0.0` backup exists. No cron run in progress. |
+| **Command** | Copy `deploy/cpanel/agent/apply-release.mjs` from `main` to `/home/xdars/xdars-deploy-agent/apply-release.mjs` (File Manager upload or terminal), then `chmod 700` it.<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>Compare with `git show <commit>:deploy/cpanel/agent/apply-release.mjs \| sha256sum` computed on a trusted machine. |
+| **Expected output** | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` for commit `36c7749` — and the same value you computed for the commit you installed. |
+| **Stop if** | The digests differ (a truncated or partial copy), or the file is not executable by its owner only (`700`). Do not run it. |
+| **Safe recovery** | Copy the file again from the same commit and re-check the digest. If the copy keeps failing, restore the `1.0.0` backup (checklist §6) and stop — a rollback costs publishing, not the running application. |
+
+### Step 7 — Confirm the contract with `--version`
+
+| | |
+| --- | --- |
+| **Precondition** | Step 6 done: the installed digest matches `2.0.0`. **Never run this flag on a build whose digest is unknown or `1.0.0`.** |
+| **Command** | `/home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --version` |
+| **Expected output** | One JSON line: `{"agent":"cmec-release-agent","version":"2.0.0","manifestFormat":2,"stateFormat":2,"provenanceSchema":"cmec-release-provenance/1","productionWorkflow":".github/workflows/publish.yml"}` |
+| **Stop if** | `version` is not `2.0.0`, `manifestFormat` is not `2`, or the command prints anything else (usage text, a report, an error). |
+| **Safe recovery** | Nothing was written: `--version` reads no file, takes no lock, needs no environment. Return to step 6 with the correct commit. |
+
+### Step 8 — Read-only preflight
+
+| | |
+| --- | --- |
+| **Precondition** | Step 7 passed — the 2.0.0 install (step 6) is done; never run this flag before it, on `1.0.0` it is an unknown argument and the run becomes a release. `CMEC_ENV=production` and `CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1` are in the invocation — both are **required**, `2.0.0` has no default for either. |
+| **Command** | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight` |
+| **Expected output** | Exit `0` and a JSON object with `"ok": true`, `"problems": []`, and every blocking check `ok`: `app-root`, `containment`, `environment`, `state-key`, `release-public-key`, `release-paths`, `health-url`. Non-blocking checks (`staging-incoming`, `state`, `program`) may report anything; `program` echoes the digest you verified in step 6. |
+| **Stop if** | Exit `2`, or a non-empty `problems` list. Each entry names the check and the prerequisite to fix — read it, do not work around it. A `state-key` failure sends you back to step 2, `release-public-key` to step 3, `environment`/`health-url` to the invocation. |
+| **Safe recovery** | Nothing was applied, locked or written. Fix the named prerequisite and re-run the same command; it is safe to repeat. |
+
+### Step 9 — Dry run (2.0.0 only)
+
+| | |
+| --- | --- |
+| **Precondition** | Step 8 passed. No cron tick and no other agent run can overlap: confirm with `pgrep -af apply-release.mjs` (must print nothing but your own command). |
+| **Command** | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run` |
+| **Expected output** | Exit `0`. With an **empty** `<staging>/incoming` the run prints **nothing at all**. A waiting package produces a `dry_run` report (never a publish). The line `no production-eligible release is pending` is the **refusal** of a package and comes with exit `1`. Exit `0` alone is not a pass — the pass is: no overlapping run, the output the actual `incoming/` contents call for, exit `0`, and step 10 unchanged. |
+| **Stop if** | The run prints `another run holds the lock; nothing to do` (an overlap: re-run when it is quiet), exit `1` (a refused package — read its `report.json`), or exit `2` (configuration, back to step 8). |
+| **Safe recovery** | A dry run never touches the application root. If a run was killed while holding the lock, the next run takes it over as soon as that pid is gone; clear a lock by hand only after `pgrep -af apply-release.mjs` prints nothing (checklist §5). |
+
+### Step 10 — Confirm nothing was touched
+
+| | |
+| --- | --- |
+| **Precondition** | Step 9 done. |
+| **Command** | `ls -l /home/xdars/xdars/.deployed-sha`<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs` |
+| **Expected output** | On this host `.deployed-sha` is **absent** — it is written by the first applied release, not by the upgrade. The agent digest is still `fe368e4c…b607b2`. |
+| **Stop if** | `.deployed-sha` appeared, `state.json` changed, or the digest changed: something ran as a release. Do not publish; investigate with the owner. |
+| **Safe recovery** | The application still serves its current commit either way. Record what changed, and follow checklist §6 (rollback, static checks only) if the agent itself must go back. |
+
+---
+
+## 3. Why `1.0.0` is incompatible, stated plainly
+
+- **Manifest format.** `1.0.0` accepts `format: 1` only. A `format: 2` package — every package the
+  current workflow builds — is refused with `rejected`, *"unsupported manifest format 2"*, and
+  nothing is applied. Publishing is therefore **blocked, not unsafe**, until the host runs `2.0.0`
+  and `release-signing.pub` is installed.
+- **Arguments are ignored.** `1.0.0` parses no flags: `--version`, `--dry-run`, `--preflight` and
+  `--help` all fall through into `main()` as a **full release run** — it takes the lock, scans
+  `<staging>/incoming`, and with a pending package applies it and restarts Passenger. That build
+  also has no `CMEC_ENV` concept and defaults the health probe to Production, so nothing in such a
+  run is scoped away from Production.
+- **No environment in the state.** `1.0.0` writes a signed state without the `environment` field.
+  `2.0.0` accepts such a state (it stays a valid baseline) and adds the field going forward, so the
+  chain survives the upgrade in both directions.
+- **Consequence for a rollback.** A rollback never "tests" the restored `1.0.0` build by running it.
+  Every rollback check is static: `sha256sum` and `MANIFEST_FORMAT`, plus a structural read of
+  `state.json` (checklist §6).
+
+---
+
+## 4. First publish and the migration attestation (documented only)
+
+This section describes the dispatch. **Nothing here is executed by the repository, and no gate is
+bypassed by following it.**
+
+**Inputs** (`publish.yml`, `workflow_dispatch` only, owner-only actor check):
+
+| Input | What the owner is attesting |
+| --- | --- |
+| `expected_commit_sha` | The full 40-character SHA of the `main` commit being published; it must equal the head of `main` at dispatch time |
+| `confirm_production_deploy` | *"I approve publishing this tested commit to exam.xdars.ir"* |
+| `migration_preapproved` | *"I have separately backed up production and manually applied any migrations in this release"* — the workflow **never** runs a migration |
+
+**Preconditions before dispatch.** Steps 1–10 passed; a fresh backup of the application root exists
+(cPanel → Backup, or File Manager → Compress and download); any migration in the release was applied
+by hand and recorded; `release-signing.pub` and `state-signing.key` are both verified.
+
+**What the gates will do, and why that is correct.** This host has no `.deployed-sha`, so there is
+no authenticated baseline: the baseline step verifies nothing, `tools/verify-deployed-state.mjs
+--gate` allows the release **only** when `migration_preapproved` is checked, and the change is
+classified **High Risk once** (fail-closed). A red or High Risk result on the first publish is the
+expected outcome, not a defect — it is the gate asking the owner to attest to work only the owner can
+do.
+
+**Expected result.** A report with `"result": "applied"` (or `"noop"` when the commit is already
+deployed) and `"health": {"ok": true}`; the workflow then reads the deployed commit through
+`/api/v1/health`.
+
+**Stop if** the report is `rejected`, `rolled_back`, `queued` for longer than the workflow's wait, or
+`health.ok` is false. Do not re-dispatch to "push it through": read the report, fix the cause, and if
+the agent itself is the problem follow checklist §6.
+
+---
+
+## 5. Stop conditions, collected
+
+| Situation | Stop, do not continue | Then |
+| --- | --- | --- |
+| Installed digest matches no known build | Do not run the file | Replace from a named commit (step 6) |
+| `state-signing.key` missing **and** a `state.json` exists | Do not generate a key | Owner decides; a new key orphans the existing state |
+| `release-signing.pub` is a private key or the wrong `keyId` | Do not install it | Re-copy the public half (step 3) |
+| `--version` does not report `2.0.0` / `manifestFormat: 2` | Do not run `--preflight` or `--dry-run` | Back to step 6 |
+| `--preflight` exits `2` | Do not run `--dry-run` | Fix the named check (steps 2, 3, or the invocation) |
+| `--dry-run` is overlapped or exits non-zero | Do not publish | Re-run when quiet; read the report for exit `1` |
+| `.deployed-sha` appeared during the upgrade | Do not publish | Something ran as a release — investigate with the owner |
+| First publish is High Risk | Do not look for a bypass | Attest only after doing the work the attestation names |
+
+---
+
+## 6. What remains owner-only
+
+1. Confirm `state-signing.key` on the host (step 2) — its presence is **unconfirmed**.
+2. Install `release-signing.pub` and verify its `keyId` (step 3).
+3. Set `RELEASE_PROVENANCE_KEY` and `STATE_SIGNING_PUBLIC_KEY` (step 4).
+4. Install `2.0.0`, then run `--version`, `--preflight` and `--dry-run` on it (steps 6–9).
+5. Dispatch the first publish with the migration attestation (step 11 / §4).
+
+Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
