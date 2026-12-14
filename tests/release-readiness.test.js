@@ -77,6 +77,118 @@ test('the format-2 contract in the docs names the version this agent reports', a
   assert.match(checklist, /--version/, 'the checklist tells the operator how to read it off the host');
 });
 
+/* ------------------------------------- the installed 1.0.0 build, truthfully */
+
+// The build installed on the host: the original pipeline commit, identified by
+// digest. Both values are historical facts, so they are safe to pin here.
+const LEGACY_COMMIT = '732a546560215dee8e1c6c51a601e2b2555bc8cc';
+const LEGACY_SHA256 = '64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4';
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+test('the checklist describes the installed 1.0.0 build as it actually behaves', () => {
+  const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
+  // 1.0.0 already writes an Ed25519-signed state with STATE_FORMAT = 2. The old
+  // claim that it kept a plain `{ format: 1, deployedSha }` mirror was wrong, and
+  // a rollback plan built on it would restore the wrong set of files.
+  assert.match(checklist, /STATE_FORMAT = 2/, 'the checklist states that the installed build signs a format-2 state');
+  assert.match(checklist, new RegExp(LEGACY_SHA256), 'the installed build is named by its digest');
+  assert.match(checklist, /732a546/, 'the installed build is named by the commit it came from');
+  assert.doesNotMatch(
+    checklist,
+    /plain `\{ format: 1, deployedSha \}` mirror/,
+    'the checklist no longer claims the old agent wrote a plain format-1 mirror',
+  );
+  // The environment field is the one part of the state that is genuinely new,
+  // and its compatibility decides whether the chain survives the upgrade.
+  assert.match(checklist, /absent on a state written before R11/, 'the compatibility rule is quoted from the code');
+});
+
+test('the checklist forbids --version until 2.0.0 is installed and its digest is verified', () => {
+  const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
+  assert.match(
+    checklist,
+    /Do not run `--version` against an agent that has not been identified/,
+    'the operator is told the flag is unsafe on a 1.x build',
+  );
+  assert.match(checklist, /ignored/, 'the checklist says what a 1.x build does with the flag');
+  assert.match(checklist, /sha256sum/, 'the checklist names the read-only identification command');
+  assert.match(checklist, /MANIFEST_FORMAT/, 'the checklist names the second read-only signal');
+});
+
+test('the installed 1.0.0 build ignores --version, so the flag identifies nothing before the upgrade', (t) => {
+  const blob = spawnSync('git', ['-C', root, 'show', `${LEGACY_COMMIT}:deploy/cpanel/agent/apply-release.mjs`], { encoding: 'utf8' });
+  if (blob.status !== 0) {
+    // Name the real cause: a container without git and a shallow clone both
+    // stop this check, and reporting one as the other hides which it was.
+    t.skip(
+      blob.error?.code === 'ENOENT'
+        ? 'git is not installed here, so the legacy artifact cannot be read back'
+        : 'the legacy commit is not in this checkout (shallow clone)',
+    );
+    return;
+  }
+  assert.equal(sha256(blob.stdout), LEGACY_SHA256, 'the legacy artifact is the build the checklist names');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-legacy-agent-'));
+  const program = path.join(dir, 'apply-release.mjs');
+  fs.writeFileSync(program, blob.stdout);
+
+  // Every root points at the throwaway directory, so the run stops at the
+  // "does not look like the Xdars application root" guard — before it reads a
+  // package, probes a URL, takes the lock or writes anything. That is the point:
+  // the flag was ignored and this is a release run, not an identity query.
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith('CMEC_')) env[key] = value;
+  Object.assign(env, {
+    CMEC_APP_ROOT: path.join(dir, 'not-an-app-root'),
+    CMEC_STAGING_ROOT: path.join(dir, 'staging'),
+    CMEC_AGENT_ROOT: path.join(dir, 'agent'),
+  });
+
+  const run = spawnSync(process.execPath, [program, '--version'], { encoding: 'utf8', env });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.doesNotMatch(run.stdout, /manifestFormat/, 'the legacy build does not answer --version with the contract');
+  assert.match(run.stderr, /does not look like the Xdars application root/);
+  assert.equal(fs.existsSync(path.join(dir, 'agent')), false, 'nothing was created in the agent root');
+});
+
+test('a signed state written before the environment field is still a baseline', async () => {
+  const agent = await loadAgent();
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const commit = 'a'.repeat(40);
+  const payload = {
+    sequence: 3,
+    stateId: crypto.randomBytes(16).toString('hex'),
+    issuedAt: new Date().toISOString(),
+    agent: '/home/xdars/xdars-deploy-agent',
+    // No `environment`: exactly what the installed 1.0.0 writes.
+    deployedSha: commit,
+    deployedAt: new Date().toISOString(),
+    deployedSequence: 2,
+    deployedRun: '1234/1',
+    previousDeployedSha: null,
+    previousDeployedSequence: 0,
+    lastResult: 'applied',
+    lastCommit: commit,
+    lastRunId: '1-1',
+    lastWorkflowRun: '1234/1',
+  };
+
+  const legacy = agent.verifySignedState(agent.signDeployedState(payload, privateKey), publicKey);
+  assert.equal(legacy.ok, true, legacy.reason);
+  assert.equal(legacy.baseline, commit, 'the chain continues from the 1.0.0 state instead of restarting');
+  assert.equal(legacy.payload.environment, undefined);
+
+  // The same document with an environment is accepted and carries it, which is
+  // what lets 2.0.0 refuse another host's state without refusing a legacy one.
+  const scoped = agent.verifySignedState(
+    agent.signDeployedState({ ...payload, environment: 'production' }, privateKey),
+    publicKey,
+  );
+  assert.equal(scoped.ok, true, scoped.reason);
+  assert.equal(scoped.payload.environment, 'production');
+});
+
 /* ----------------------------------------------- release key identity */
 
 test('a release key is identified by the keyId a package carries and the openssl fingerprint', async () => {
