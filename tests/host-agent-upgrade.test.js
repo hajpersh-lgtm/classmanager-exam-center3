@@ -444,16 +444,27 @@ test('EPERM and unexplained process errors are never read as death', async () =>
  * taken over. Only a canonical decimal pid inside the kernel's range names an
  * owner; every other shape is unidentifiable, and an unidentifiable lock is
  * never stale.
+ *
+ * Issue 4 — a lock *file* must carry the whole `<pid> <iso timestamp>` body.
+ * Reading its first field alone made a file that holds nothing but a pid look
+ * like a lock, so a bare `<dead pid>` was stale and could be taken over. The
+ * claim link is the one place a bare pid is the format, and it has its own
+ * parser; the two must not accept each other's shape.
  */
 test('a lock owner pid is parsed strictly, never leniently', async () => {
   const { lockOwnerPid } = await load();
 
-  // Both shapes this agent writes still parse: the lock file's `<pid> <iso>`
-  // and a takeover claim's bare `<pid>` symlink target.
+  // Only the lock file's whole `<pid> <iso>` body names an owner here.
   assert.equal(lockOwnerPid(lockText(4321)), 4321, 'the current lock format still names its owner');
-  assert.equal(lockOwnerPid('4321'), 4321, 'a claim target is a bare pid');
+  assert.equal(lockOwnerPid(lockText(4321, '2026-01-01T00:00:00.000Z')), 4321, 'any real instant is accepted');
   assert.equal(lockOwnerPid(lockText(1)), 1, 'pid 1 is a valid pid');
   assert.equal(lockOwnerPid(lockText(4194304)), 4194304, 'the largest pid the kernel can assign is valid');
+  assert.equal(lockOwnerPid(`4321 2026-01-01T00:00:00.000Z`), 4321, 'the trailing newline is optional');
+
+  // A bare pid is the claim link's format, never the lock file's.
+  assert.equal(lockOwnerPid('4321'), null, 'a bare pid is not the lock file format');
+  assert.equal(lockOwnerPid('4321\n'), null, 'nor is a bare pid with a newline');
+  assert.equal(lockOwnerPid(`${process.pid}`), null, 'not even this run’s own pid');
 
   const invalid = [
     '123garbage',
@@ -468,6 +479,7 @@ test('a lock owner pid is parsed strictly, never leniently', async () => {
     '0',
     '0 2026-01-01T00:00:00.000Z\n',
     '0123',
+    '0123 2026-01-01T00:00:00.000Z\n',
     '4194305',
     '4194305 2026-01-01T00:00:00.000Z\n',
     '999999999999999999999999',
@@ -477,6 +489,22 @@ test('a lock owner pid is parsed strictly, never leniently', async () => {
     '',
     '\n',
     '  \n',
+    // The pid alone, in every spacing, is still not a lock body.
+    '4321',
+    ' 4321 ',
+    '4321\n\n',
+    // A body whose second field is missing, malformed or not an instant.
+    '4321 ',
+    '4321 2026-01-01\n',
+    '4321 2026-01-01T00:00:00Z',
+    '4321 2026-01-01T00:00:00.000+00:00',
+    '4321 2026-01-01 00:00:00.000Z',
+    '4321 2026-13-01T00:00:00.000Z',
+    '4321 2026-02-30T00:00:00.000Z',
+    '4321 2026-01-01T00:00:00.000Zjunk',
+    '4321 2026-01-01T00:00:00.000Z 2026-01-01T00:00:00.000Z',
+    '4321 2026-01-01T00:00:00.000Z extra',
+    '4321\t2026-01-01T00:00:00.000Z\nextra',
   ];
   for (const contents of invalid) {
     assert.equal(lockOwnerPid(contents), null, `${JSON.stringify(contents)} does not name an owner`);
@@ -533,6 +561,50 @@ test('a corrupt lock that starts with a dead pid is never stale and never taken 
   fs.utimesSync(lockPath, longAgo, longAgo);
   assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a live owner keeps its lock');
   assert.equal(fs.readFileSync(lockPath, 'utf8'), live, 'and the lock is left byte for byte');
+  fs.rmSync(lockPath);
+  assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim or lock artefact is left behind');
+});
+
+/*
+ * Issue 4 on a real lock file: a `lock` that holds nothing but the pid of a run
+ * that is provably gone is *not* this agent's lock. It used to be read as that
+ * run's lock — stale, and taken over — so a truncated or foreign file could be
+ * evicted. It must now be left exactly as it was: same bytes, same inode, no
+ * takeover claim, and the run must refuse to start.
+ */
+test('a lock file holding only a dead pid is never stale and never taken over', async () => {
+  const { acquireLock, lockIsStale, releaseLock } = await load();
+  const agentRoot = tempDir('cmec-lock-pidonly-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const quiet = { warn: () => {} };
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const dead = deadProcessPid();
+
+  // The bare pid alone, with every trailing newline the writer might leave.
+  for (const contents of [`${dead}`, `${dead}\n`, `${dead}\n\n`, ` ${dead} \n`]) {
+    fs.writeFileSync(lockPath, contents);
+    fs.utimesSync(lockPath, longAgo, longAgo);
+    const ino = fs.lstatSync(lockPath).ino;
+
+    assert.equal(lockIsStale(contents), false, `${JSON.stringify(contents)} names no lock owner, so it is never stale`);
+    assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, `${JSON.stringify(contents)} is not taken over`);
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), contents, 'the pid-only lock is left byte for byte');
+    assert.equal(fs.lstatSync(lockPath).ino, ino, 'and it is the very file that was there');
+    assert.deepEqual(fs.readdirSync(agentRoot), ['lock'], 'no takeover claim is left behind');
+    fs.rmSync(lockPath);
+  }
+
+  // The same pid in the format this agent actually writes is still reclaimed.
+  fs.writeFileSync(lockPath, lockText(dead, '2026-01-01T00:00:00.000Z'));
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'the full lock body with a dead owner is still taken over');
+  assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid} \\d{4}-`), 'the new lock names this run');
+  assert.equal(releaseLock(lockPath), true);
+
+  // And a bare pid for a *live* process is no more a lock than a dead one.
+  const livePidOnly = `${process.pid}\n`;
+  fs.writeFileSync(lockPath, livePidOnly);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a pid-only lock is not taken over even when that pid is alive');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), livePidOnly, 'and it is left byte for byte');
   fs.rmSync(lockPath);
   assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim or lock artefact is left behind');
 });
@@ -894,6 +966,16 @@ test('an interrupted takeover is recovered only when its claimant is provably go
   assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a claim of unknown ownership fails closed');
   assert.equal(fs.readFileSync(lockPath, 'utf8'), staleText, 'the stale lock is untouched');
   fs.rmSync(claim, { recursive: true, force: true });
+
+  // The claim's target is a *bare* pid. A target carrying the lock file's
+  // `<pid> <iso>` body is a different format, so it names no claimant and is
+  // left in place instead of being cleared as a dead owner's claim.
+  fs.symlinkSync(lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z').trim(), claim);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a claim in the lock file format fails closed');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), staleText, 'the stale lock is untouched');
+  assert.equal(entryExists(claim), true, 'and the unreadable claim is left in place');
+  fs.rmSync(claim, { force: true });
+
   fs.rmSync(lockPath, { force: true });
   assert.deepEqual(fs.readdirSync(agentRoot), []);
 });

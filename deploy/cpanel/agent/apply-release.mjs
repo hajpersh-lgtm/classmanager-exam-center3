@@ -1493,28 +1493,48 @@ const MAX_PID = 4_194_304;
 
 /** One pid token: decimal digits only, no sign, no leading zero, no suffix. */
 const PID_TOKEN_RE = /^[1-9][0-9]*$/;
+/** An ISO-8601 UTC instant with milliseconds — the shape `Date#toISOString` writes. */
+const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /**
- * The pid recorded in a lock file, or null when the lock carries no usable pid.
+ * A canonical decimal pid inside the kernel's range, or null.
  *
- * Parsing is deliberately strict, because the answer decides whether a lock may
- * be taken over. `parseInt` would read `123garbage`, `123.4` and `+123` as 123:
- * a corrupt lock that merely *starts* with the pid of a run that has since died
- * would then be taken for that run's lock and reclaimed, which is the opposite
- * of fail-closed. Only a canonical decimal pid inside the kernel's range names
- * an owner; every other shape — empty, truncated, signed, fractional, padded or
- * out of range — returns null, which `lockIsStale` reads as "owner unknown,
- * never take this lock".
- *
- * The token is the first whitespace-separated field, so both shapes this agent
- * writes are accepted unchanged: the lock file's `<pid> <iso timestamp>` and a
- * takeover claim's bare `<pid>` symlink target.
+ * `parseInt` would read `123garbage`, `123.4` and `+123` as 123, so a corrupt
+ * value that merely *starts* with the pid of a run that has since died would be
+ * read as that run's pid and reclaimed — the opposite of fail-closed. Only the
+ * digits of a positive integer name a pid; every other shape — empty,
+ * truncated, signed, fractional, padded or out of range — names nobody.
  */
-export function lockOwnerPid(contents) {
-  const [token = ''] = String(contents ?? '').trim().split(/\s+/);
-  if (!PID_TOKEN_RE.test(token)) return null;
+function parsePidToken(token) {
+  if (typeof token !== 'string' || !PID_TOKEN_RE.test(token)) return null;
   const pid = Number(token);
   return Number.isSafeInteger(pid) && pid <= MAX_PID ? pid : null;
+}
+
+/** Whether `value` is a real instant in exactly the shape the lock writes. */
+function isIsoInstant(value) {
+  if (!ISO_INSTANT_RE.test(value)) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
+/**
+ * The pid recorded in a **lock file**, or null unless the whole body is the one
+ * format this agent writes: `<pid> <iso timestamp>` and nothing else.
+ *
+ * The answer decides whether a lock may be taken over, so the format is checked
+ * as a whole rather than by reading its first field. A lock that carries only a
+ * pid is not this agent's lock: it is an unknown file, and an unknown lock is
+ * never stale and never taken over (see `lockIsStale`). The takeover claim is a
+ * different format with its own parser (`claimOwnerPid`), so neither shape can
+ * pass for the other.
+ */
+export function lockOwnerPid(contents) {
+  const fields = String(contents ?? '').trim().split(/\s+/);
+  if (fields.length !== 2) return null;
+  const [token, instant] = fields;
+  if (!isIsoInstant(instant)) return null;
+  return parsePidToken(token);
 }
 
 /**
@@ -1610,10 +1630,12 @@ const takeoverClaimPath = (lockPath) => `${lockPath}.takeover`;
  * The claim is a symbolic link whose target is the claimant's pid: `symlink()`
  * creates it in one atomic call and stores the owner in the same call, so a run
  * killed immediately after claiming still leaves a claim that says who held it.
+ * The target is a bare `<pid>` and is parsed as one — the lock file's
+ * `<pid> <iso timestamp>` body is a different format and names no claimant.
  */
 function claimOwnerPid(claim) {
   try {
-    return lockOwnerPid(fs.readlinkSync(claim));
+    return parsePidToken(fs.readlinkSync(claim));
   } catch {
     return null;
   }
