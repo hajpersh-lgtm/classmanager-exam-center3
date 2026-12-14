@@ -447,6 +447,15 @@ export function loadReleasePublicKey(keyFile) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+  // The trust anchor is public by definition. `crypto.createPublicKey` happily
+  // derives the public half of a private key, so installing the wrong half would
+  // leave the release signing secret on the host and still verify every package.
+  // Refuse the file instead of accepting secret material the host must not have.
+  if (/PRIVATE KEY/.test(pem.toString('utf8'))) {
+    throw new Error(
+      `the release signing public key ${keyFile} contains a private key; install only the public half and keep the private key on the trusted machine`,
+    );
+  }
   const key = crypto.createPublicKey(pem);
   if (key.asymmetricKeyType !== 'ed25519') {
     throw new Error(`the release signing public key ${keyFile} is ${key.asymmetricKeyType}; an Ed25519 key is required`);

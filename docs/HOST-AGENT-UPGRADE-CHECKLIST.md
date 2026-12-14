@@ -116,6 +116,9 @@ node tools/release-key-id.mjs release-signing.pub
   (`this is a private key; pass the public half`), so a typo cannot print material derived from the
   secret. The private key never goes to the host, never enters the repository, and never appears in
   a shell transcript that could be logged.
+- The agent applies the same rule to its own trust anchor: a `release-signing.pub` whose content is
+  a private key is refused at startup (exit `2`) instead of being accepted with the public half
+  derived from it, so a mistyped install cannot leave the signing secret on the host.
 - The agent independently rejects a package whose `provenance.keyId` is not the installed key
   (*"the provenance was signed by a different key than the one this host trusts"*), so a wrong
   install fails closed at publish time instead of applying the wrong package.
@@ -131,9 +134,11 @@ node tools/release-key-id.mjs release-signing.pub
 3. **Install agent 2.0.0** from `main` (`chmod 700`). Do not edit the file on the host.
 4. **Confirm the contract:** `apply-release.mjs --version` → `manifestFormat: 2`, `stateFormat: 2`
    (§2).
-5. **Dry run:** run the cron command once with `--dry-run`. Expect exit `0` and either
-   `no production-eligible release is pending` or a `dry_run` report for a staging package. A
-   dry-run report is never a publish.
+5. **Dry run:** run the cron command once with `--dry-run`. Expect exit `0` and **no output** when
+   the incoming directory is empty — a clean dry run prints nothing, it does not say "nothing
+   pending". A package that is waiting produces a `dry_run` report (never a publish). The line
+   `no production-eligible release is pending` belongs to a *refused* package and comes with exit
+   `1`: that is a rejection of the package, not a failed upgrade.
 6. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha` still shows the
    previously deployed commit, and the application is serving.
 7. **First publish** is then an owner decision (`publish.yml` dispatch). Watch the report:

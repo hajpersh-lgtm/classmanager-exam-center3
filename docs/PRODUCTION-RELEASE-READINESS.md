@@ -34,7 +34,7 @@ before it reads the archive, and the staging dry run holds no credential and no 
 
 | Suite | What it proves |
 | --- | --- |
-| `tests/release-readiness.test.js` (new) | The agent reports manifest format 2 / state format 2 through `--version` with no host configuration; a release key is identified by the same `keyId` a package carries and the same fingerprint `openssl` prints; a private key, an RSA key and a missing file are refused; `BACKUP_DIR` is a named volume outside the served tree with mode `0700`; no frontend test loads a network client, no backend test fetches an absolute URL or reads `FTP_*` / `RELEASE_PROVENANCE_KEY`, no CI test job receives a secret, and `publish.yml` stays owner-dispatched |
+| `tests/release-readiness.test.js` (new) | The agent reports manifest format 2 / state format 2 through `--version` with no host configuration; a release key is identified by the same `keyId` a package carries and the same fingerprint `openssl` prints; a private key, an RSA key and a missing file are refused by the key tool, and the agent refuses a private key installed as its release trust anchor; `BACKUP_DIR` is a named volume outside the served tree with mode `0700`; no frontend test loads a network client, no backend test fetches an absolute URL or reads `FTP_*` / `RELEASE_PROVENANCE_KEY`, no CI test job receives a secret, and `publish.yml` stays owner-dispatched |
 | `tests/ftps-release.test.js` (existing, 88 cases) | Format-2 acceptance and every malformed variant; refusal of a missing signature, a wrong key, a tampered manifest body, a tampered signature, a replayed package, a package from another owner/workflow run, a staging package and a format-1 package; symlink and traversal refusal; rollback on a failed health check; the signed state chain, replay and environment separation |
 | `tests/risk-classification.test.js` (existing) | Default Deny classification, unchanged by this phase |
 | `backend/src/test/backup-restore-history.test.ts` | An older archive is rebuilt by replaying real migrations, forward-migrated, validated and promoted; newer/unknown schemas are refused |
@@ -81,7 +81,8 @@ before it reads the archive, and the staging dry run holds no credential and no 
 All of the following, in order:
 
 1. §4 rows 1–5 done, with the host's `--version` output and the key `keyId` recorded in this file.
-2. A `--dry-run` on the host starts without error and reports nothing pending.
+2. A `--dry-run` on the host starts without error; with an empty incoming directory it prints
+   nothing and exits `0`, and it changes nothing in the application root.
 3. The backup prerequisites (§4 rows 6–9) are confirmed by the owner.
 4. A restore rehearsal has been run on an isolated copy and its RTO recorded in
    [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) §5.

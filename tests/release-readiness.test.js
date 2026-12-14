@@ -139,6 +139,18 @@ test('the key tool exits non-zero when it cannot vouch for the key', async () =>
   assert.equal(absent.status, 1, 'no argument is a usage error, not a silent success');
 });
 
+test('the agent refuses a private key installed as its release trust anchor', async () => {
+  const agent = await loadAgent();
+  const { privateFile, publicFile, dir } = makeKeyPair();
+
+  // `crypto.createPublicKey` derives the public half of a private key, so without
+  // this check a mistyped install would keep verifying packages while the signing
+  // secret sat on the host.
+  assert.throws(() => agent.loadReleasePublicKey(privateFile), /contains a private key/);
+  assert.equal(agent.loadReleasePublicKey(publicFile).asymmetricKeyType, 'ed25519');
+  assert.equal(agent.loadReleasePublicKey(path.join(dir, 'absent.pub')), null, 'a missing key is a warning, not a crash');
+});
+
 /* ------------------------------------------------ durable backup storage */
 
 test('backup archives are declared on a durable volume outside the served tree', () => {
