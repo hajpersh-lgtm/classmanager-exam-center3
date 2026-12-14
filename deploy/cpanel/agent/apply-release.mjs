@@ -1495,6 +1495,13 @@ const MAX_PID = 4_194_304;
 const PID_TOKEN_RE = /^[1-9][0-9]*$/;
 /** An ISO-8601 UTC instant with milliseconds — the shape `Date#toISOString` writes. */
 const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/**
+ * The one body `createLock()` writes: `<pid> <iso timestamp>\n`, with the final
+ * newline optional. Matched against the whole file, byte for byte — no leading
+ * or trailing whitespace, exactly one space between the fields, no tab, and at
+ * most the single LF the writer appends.
+ */
+const LOCK_BODY_RE = /^([1-9][0-9]*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\n?$/;
 
 /**
  * A canonical decimal pid inside the kernel's range, or null.
@@ -1519,20 +1526,26 @@ function isIsoInstant(value) {
 }
 
 /**
- * The pid recorded in a **lock file**, or null unless the whole body is the one
- * format this agent writes: `<pid> <iso timestamp>` and nothing else.
+ * The pid recorded in a **lock file**, or null unless the whole body is exactly
+ * what `createLock()` writes: `<pid> <iso timestamp>\n`.
  *
- * The answer decides whether a lock may be taken over, so the format is checked
- * as a whole rather than by reading its first field. A lock that carries only a
- * pid is not this agent's lock: it is an unknown file, and an unknown lock is
+ * The answer decides whether a lock may be taken over, so the body is matched
+ * against the writer's format as a whole — no `trim()`, no splitting on runs of
+ * whitespace. Normalizing first would accept bodies this agent never writes
+ * (a leading space, several spaces or a tab between the fields, trailing
+ * blanks, an extra newline), and a corrupted or hand-edited file that carries
+ * the pid of a run that has since died would then be taken for that run's lock
+ * and reclaimed. Every such shape is an unknown file, and an unknown lock is
  * never stale and never taken over (see `lockIsStale`). The takeover claim is a
  * different format with its own parser (`claimOwnerPid`), so neither shape can
  * pass for the other.
  */
 export function lockOwnerPid(contents) {
-  const fields = String(contents ?? '').trim().split(/\s+/);
-  if (fields.length !== 2) return null;
-  const [token, instant] = fields;
+  if (typeof contents !== 'string') return null;
+  const match = LOCK_BODY_RE.exec(contents);
+  if (!match) return null;
+  const [, token, instant] = match;
+  // The pattern allows any digits in the timestamp; only a real instant counts.
   if (!isIsoInstant(instant)) return null;
   return parsePidToken(token);
 }

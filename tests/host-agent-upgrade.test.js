@@ -505,6 +505,25 @@ test('a lock owner pid is parsed strictly, never leniently', async () => {
     '4321 2026-01-01T00:00:00.000Z 2026-01-01T00:00:00.000Z',
     '4321 2026-01-01T00:00:00.000Z extra',
     '4321\t2026-01-01T00:00:00.000Z\nextra',
+    // Whitespace `createLock()` never writes: leading, doubled, tabbed, trailing.
+    ' 4321 2026-01-01T00:00:00.000Z\n',
+    '\t4321 2026-01-01T00:00:00.000Z\n',
+    '\n4321 2026-01-01T00:00:00.000Z\n',
+    '4321  2026-01-01T00:00:00.000Z\n',
+    '4321\t2026-01-01T00:00:00.000Z\n',
+    '4321 \t2026-01-01T00:00:00.000Z\n',
+    '4321 2026-01-01T00:00:00.000Z ',
+    '4321 2026-01-01T00:00:00.000Z\t',
+    '4321 2026-01-01T00:00:00.000Z\r\n',
+    '4321 2026-01-01T00:00:00.000Z\n ',
+    '4321 2026-01-01T00:00:00.000Z\n\n',
+    '4321 2026-01-01T00:00:00.000Z\n\n\n',
+    '4321 2026-01-01T00:00:00.000Z\n2026-01-01T00:00:00.000Z\n',
+    // A truncated or shifted instant.
+    '4321 2026-1-01T00:00:00.000Z\n',
+    '4321 2026-01-01T00:00:00.00Z\n',
+    '4321 2026-01-01T00:00:00.0000Z\n',
+    '4321 2026-01-01T00:00:00.000z\n',
   ];
   for (const contents of invalid) {
     assert.equal(lockOwnerPid(contents), null, `${JSON.stringify(contents)} does not name an owner`);
@@ -605,6 +624,70 @@ test('a lock file holding only a dead pid is never stale and never taken over', 
   fs.writeFileSync(lockPath, livePidOnly);
   assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a pid-only lock is not taken over even when that pid is alive');
   assert.equal(fs.readFileSync(lockPath, 'utf8'), livePidOnly, 'and it is left byte for byte');
+  fs.rmSync(lockPath);
+  assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim or lock artefact is left behind');
+});
+
+/*
+ * The parser matches the writer's body as a whole, so whitespace the writer
+ * never produces is not "normalized away": a lock with a leading space, several
+ * spaces or a tab between the fields, or trailing blanks and extra newlines is
+ * an unknown file. On a real lock file that means no stale verdict, no takeover,
+ * the same bytes, the same inode and no leftover claim.
+ */
+test('a lock with whitespace the writer never produces is never stale and never taken over', async () => {
+  const { acquireLock, lockIsStale, releaseLock } = await load();
+  const agentRoot = tempDir('cmec-lock-whitespace-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const quiet = { warn: () => {} };
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const dead = deadProcessPid();
+  const iso = '2026-01-01T00:00:00.000Z';
+
+  const corrupt = [
+    ` ${dead} ${iso}\n`,
+    `\t${dead} ${iso}\n`,
+    `\n${dead} ${iso}\n`,
+    `${dead}  ${iso}\n`,
+    `${dead}\t${iso}\n`,
+    `${dead} \t${iso}\n`,
+    `${dead} ${iso} `,
+    `${dead} ${iso}\t`,
+    `${dead} ${iso}\r\n`,
+    `${dead} ${iso}\n `,
+    `${dead} ${iso}\n\n`,
+    `${dead} ${iso}\n\n\n`,
+  ];
+  for (const contents of corrupt) {
+    fs.writeFileSync(lockPath, contents);
+    fs.utimesSync(lockPath, longAgo, longAgo);
+    const ino = fs.lstatSync(lockPath).ino;
+
+    assert.equal(lockIsStale(contents), false, `${JSON.stringify(contents)} names no lock owner, so it is never stale`);
+    assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, `${JSON.stringify(contents)} is not taken over`);
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), contents, 'the malformed lock is left byte for byte');
+    assert.equal(fs.lstatSync(lockPath).ino, ino, 'and it is the very file that was there');
+    assert.deepEqual(fs.readdirSync(agentRoot), ['lock'], 'no takeover claim is left behind');
+    fs.rmSync(lockPath);
+  }
+
+  // Exactly the writer's body — with and without its final newline — still
+  // names its owner, so a valid lock with a dead owner is reclaimed at once.
+  for (const body of [`${dead} ${iso}\n`, `${dead} ${iso}`]) {
+    fs.writeFileSync(lockPath, body);
+    fs.utimesSync(lockPath, longAgo, longAgo);
+    assert.equal(lockIsStale(body), true, `${JSON.stringify(body)} is the writer's format, so a dead owner is stale`);
+    assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'and the lock is taken over immediately');
+    assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid} \\d{4}-`), 'the new lock names this run');
+    assert.equal(releaseLock(lockPath), true);
+  }
+
+  // A valid lock with a live owner is kept, however old the file is.
+  const live = lockText(process.pid, iso);
+  fs.writeFileSync(lockPath, live);
+  fs.utimesSync(lockPath, longAgo, longAgo);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a live owner keeps its lock');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), live, 'and the lock is left byte for byte');
   fs.rmSync(lockPath);
   assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim or lock artefact is left behind');
 });
