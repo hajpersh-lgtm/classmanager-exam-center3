@@ -141,15 +141,17 @@ installed file can be named by commit without executing it:
 | Installed SHA-256 | Build | `MANIFEST_FORMAT` |
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent (**this host**) | `1` |
-| `85950fdfdda128ff9ac66831a6e6c2e6ed138289750576e450f4f748d7d92a12` | `47ba55f` — agent `2.0.0` (PR #88) | `2` |
+| `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
 
 A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
-The table lists the builds known when it was written, not every build that may exist: `2.0.0` was
-revised after PR #88 to reject unknown arguments and to offer the read-only `--preflight` report
-(§2.3), so more than one file legitimately reports `version: 2.0.0`. The authoritative digest is
-the one you compute for the commit you are installing:
+The `2.0.0` row is the build on `main`. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
+`85950fdf…92a12`) predates the strict argument handling and the read-only `--preflight` report
+(§2.3) and is **superseded**: do not install it, and never compare an installed file against a
+digest copied from an older revision of this document. `tests/release-readiness.test.js` pins the
+`main` digest above to the file in this repository, so this row cannot drift again without failing
+CI. The authoritative digest is still the one you compute for the commit you are installing:
 
 ```sh
 git show <commit>:deploy/cpanel/agent/apply-release.mjs | sha256sum
@@ -253,6 +255,12 @@ the staging root the FTP account can write:
   production package is rejected with *"this host has no trusted release signing key"*. The key is
   public, so installing it over FTP is not required — copy it out of band (cPanel File Manager,
   terminal, or the host's own tooling) and `chmod 644` it.
+- `state-signing.key` is a different matter: it is the host's **private** key, a release run
+  refuses to start without it (`exit 2`), and **whether it is installed on this host has not been
+  confirmed**. This document and `PRODUCTION-RELEASE-READINESS.md` used to disagree about it, so
+  the presence of the file must be treated as unverified until an operator reads `ls -l` on the
+  host; the read-only `--preflight` `state-key` check settles it in one step. If the key is absent,
+  generating and installing it is an owner action, and nothing may publish before that is done.
 
 ## 4. Verify the key by key ID and fingerprint, safely
 
@@ -322,17 +330,29 @@ cron entry to stop.
 7. **Preflight, read-only:** `apply-release.mjs --preflight` must exit `0` with an empty `problems`
    list (§2.4). A failing check names the prerequisite to fix — a missing key, a symlinked release
    path, an unset `CMEC_ENV` or health URL — before any package is considered.
-8. **Dry run:** run the cron command once with `--dry-run`. Expect exit `0` and **no output** when
-   the incoming directory is empty — a clean dry run prints nothing, it does not say "nothing
-   pending". A package that is waiting produces a `dry_run` report (never a publish). The line
-   `no production-eligible release is pending` belongs to a *refused* package and comes with exit
-   `1`: that is a rejection of the package, not a failed upgrade.
+8. **Dry run — on the 2.0.0 build only.** Run the cron command once with `--dry-run`. It **takes
+   the lock** (`--version` and `--preflight` do not), so a cron tick or any other agent run that
+   overlaps it makes the result unreadable: the loser prints `another run holds the lock; nothing
+   to do` and still exits `0`. **Exit code `0` alone is not a pass.** With an empty
+   `<staging>/incoming` the run prints **nothing at all** and exits `0`; the line `no
+   production-eligible release is pending` belongs to a *refused* package and comes with exit `1`
+   (a rejection of the package, not a failed upgrade). A waiting package produces a `dry_run`
+   report and never a publish. A pass therefore requires all of: no overlapping run
+   (`pgrep -af apply-release.mjs` prints only this one), the expected output for the actual
+   contents of `incoming/`, exit `0`, and `state.json`, `<staging>/deployed.json` and
+   `.deployed-sha` unchanged (step 9).
 9. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha`. On this host the file
    is **absent**, and absence is the correct result — it is written by the first applied release,
    not by the upgrade. If it does exist, it still shows the previously deployed commit. The
    application keeps serving either way.
-10. **First publish** is then an owner decision (`publish.yml` dispatch). Watch the report:
-    `applied` or `noop` with `"health": {"ok": true}`.
+10. **First publish** is then an owner decision (`publish.yml` dispatch, with
+    `confirm_production_deploy` and `migration_preapproved`). This host has no `.deployed-sha`, so
+    there is **no authenticated baseline**: the workflow's baseline step verifies nothing,
+    `tools/verify-deployed-state.mjs --gate` allows the release only when `migration_preapproved` is
+    checked, and the change is classified **High Risk** once (fail-closed). The attestation states
+    that production was backed up and any migrations in the release were applied by hand — the
+    workflow never runs a migration. That gate is not to be bypassed; the owner ticks it only after
+    doing the work it names. Watch the report: `applied` or `noop` with `"health": {"ok": true}`.
 
 If the install itself is interrupted — the copy stops halfway, the session drops, the file is
 written twice — the installed program may be truncated. Do not run it and do not assume the old one
@@ -392,21 +412,43 @@ Roll back when the new agent refuses a package for a reason you cannot fix insid
 window, when `--version` does not report 2.0.0, or when a release ends `rolled_back` for a reason
 that is not the package.
 
-1. Stop the cron job (or comment it) so no run starts mid-rollback.
-2. Restore `apply-release.mjs` from `apply-release.mjs.backup-20261214` (§5 step 1), `chmod 700`.
-3. Restore `state.json` and `<staging>/deployed.json` from the `*.pre-upgrade` copies, together with
-   the program — when those copies exist. Both versions sign the state with the same
-   `state-signing.key` and `STATE_FORMAT = 2`, and 1.0.0 ignores the `environment` field that 2.0.0
-   adds (§1.2), so the restored program can read either document. Restore them as a set anyway: the
-   state should describe the run that actually wrote it. If no state existed before the upgrade,
-   restore nothing — a missing state is a chain that starts fresh, not damage.
-4. Run the cron command once with `--dry-run` and confirm the old agent starts.
-5. Re-enable the cron job.
+**A rollback never executes the restored agent on the host.** The 1.0.0 build ignores its arguments
+(§2.1): `--dry-run` and `--version` are not recognised, and either one falls through into a full
+release run — taking the lock, scanning `<staging>/incoming` and, with a pending package, applying
+it to Production. A rollback that ends by "testing" the old agent is therefore a production
+release, not a verification. Every check below is static: read the files, never execute them.
+
+1. Stop the scheduled run (the cron job, if it was ever enabled) so no tick starts mid-rollback.
+2. Keep the current agent and its state files: copy `apply-release.mjs` (the 2.0.0 build being
+   rolled back) and, when they exist, `state.json` and `<staging>/deployed.json` to
+   `*.pre-rollback`. Do not overwrite `apply-release.mjs.backup-20261214` (§5 step 1).
+3. Verify the rollback artifact before using it: `sha256sum apply-release.mjs.backup-20261214` must
+   equal `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` (§2.1). A different
+   digest is not the known 1.0.0 build — stop instead of installing it.
+4. Restore `apply-release.mjs` from that backup and `chmod 700` it. Restore `state.json` and
+   `<staging>/deployed.json` from the `*.pre-upgrade` copies **together with the program**, when
+   those copies exist: both versions sign the state with the same `state-signing.key` and
+   `STATE_FORMAT = 2`, and 1.0.0 ignores the `environment` field that 2.0.0 adds (§1.2). If no state
+   existed before the upgrade, restore nothing — a missing state is a chain that starts fresh, not
+   damage.
+5. Confirm the restored file **statically**, without running it: `sha256sum` the installed copy
+   (it must equal the value in step 3) and `grep -n 'MANIFEST_FORMAT ='` it (it must print `1`).
+6. Check the state **statically**, without running the agent: the restored `state.json` must be the
+   document the old build can read — `format: 2`, `algorithm: 'ed25519'`, a `keyId`, a canonical
+   payload and a `signature`, and either no `environment` field or `environment: "production"`.
+   A state that cannot be read that way means the rollback is **not** complete: nothing may run in
+   Production, and the owner decides the next step.
+7. Do **not** re-enable the cron job. It stays off until the owner and the technical lead have
+   confirmed, in writing, that the restored program and the state are mutually compatible.
+8. Record the rollback, its reason and both digests in `docs/PRODUCTION-RELEASE-READINESS.md` §5,
+   then stop for the owner's decision.
+
+If a behavioural test of the 1.0.0 build is genuinely needed, it belongs in an isolated environment
+with its own throwaway `CMEC_*` roots, its own staging directory and no production data — never on
+the host that serves Production.
 
 What a rollback costs: **production publishing is blocked again**, because the old agent refuses
 format-2 packages. The application keeps serving the commit it already has; nothing is un-deployed.
-Record the rollback and the reason in `docs/PRODUCTION-RELEASE-READINESS.md` §5 before the next
-attempt.
 
 ## 7. Owner actions (cannot be done from this repository)
 
@@ -415,8 +457,8 @@ attempt.
 | 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | Host file access; done read-only for this host: `732a546`, `MANIFEST_FORMAT = 1` |
 | 2 | Install `release-signing.pub` outside the FTP chroot and verify its key ID | Needs host file access and the key on the trusted machine |
 | 3 | Set the `RELEASE_PROVENANCE_KEY` repository secret from the offline key | The private key never enters the repository or this conversation |
-| 4 | Set `STATE_SIGNING_PUBLIC_KEY` from the host's `state-signing.key` | Read from the host |
-| 5 | Replace the installed agent with 2.0.0, then run `--preflight` and `--dry-run` (§5) | Host write |
+| 4 | Confirm `state-signing.key` exists on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) — its presence is **unconfirmed** (§3) — then set `STATE_SIGNING_PUBLIC_KEY` from its public half | Read from the host |
+| 5 | Replace the installed agent with 2.0.0, then run `--preflight` and `--dry-run` **on the new build only** (§5) | Host write |
 | 6 | Dispatch the first publish | Owner-gated by design (`publish.yml`) |
 
 Until 1–5 are done, treat production publishing as **unavailable**, not as "probably fine".
