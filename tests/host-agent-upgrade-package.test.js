@@ -10,10 +10,18 @@
  *     release, cannot be invoked by this tool in any mode;
  *   - the tool spawns only read-only agent modes (`--version`, `--preflight`),
  *     so no readiness check can become a release;
+ *   - the lock is read strictly: only `ENOENT` means "no lock", and an
+ *     unreadable lock (`EACCES`, `EPERM`, `EIO`, a directory, a broken takeover
+ *     probe) blocks the upgrade instead of looking free;
+ *   - the cron/install race is not papered over: `--apply` needs a declared
+ *     maintenance window and a verified no-process condition, both re-taken
+ *     immediately before the swap, and refuses with nothing written otherwise;
+ *   - an installed build that is neither pinned digest is never replaced, and
+ *     `--check` reports it as blocking rather than advisory;
  *   - `--check` writes nothing, and `--apply` writes nothing until every check
  *     passes; a build that does not verify after the install is rolled back from
- *     the byte-identical backup, and a failing preflight keeps the verified
- *     build instead of restoring a program that ignores its arguments;
+ *     the byte-identical backup, and a rollback is only ever reported as
+ *     successful when the restored digest and mode were verified;
  *   - the checks the agent already owns (both keys, the state chain, symlinked
  *     release paths, the app root) are delegated to the candidate's own
  *     `--preflight` rather than re-implemented here.
@@ -37,8 +45,10 @@ const HEALTH_URL = 'https://exam.xdars.ir/api/v1';
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
+let toolModule = null;
 let toolPromise;
-const loadTool = () => (toolPromise ??= import(pathToFileURL(TOOL).href));
+const loadTool = () =>
+  (toolPromise ??= import(pathToFileURL(TOOL).href).then((module) => (toolModule = module)));
 
 /* --------------------------------------------------------------- fixtures */
 
@@ -80,14 +90,29 @@ function uploadCandidate(host) {
 /**
  * A stand-in for whatever build is on the host today. Its bytes are arbitrary on
  * purpose: the tool must never execute it, so its content only has to be
- * recognisable in a backup.
+ * recognisable in a backup. The shipped `1.0.0` bytes are not in this repository,
+ * so `knownBuildsFor()` registers this digest as the 1.0.0 stand-in — the tool's
+ * own default still knows exactly two digests.
  */
 const LEGACY_BYTES = '// the 1.0.0 build: no argument parsing, falls through into a release run\n';
-function installLegacy(host, bytes = LEGACY_BYTES) {
+const LEGACY_SHA256 = sha256(LEGACY_BYTES);
+
+function installLegacy(host, { bytes = LEGACY_BYTES, mode = 0o700 } = {}) {
   const installed = path.join(host.agentRoot, 'apply-release.mjs');
-  fs.writeFileSync(installed, bytes, { mode: 0o700 });
+  fs.writeFileSync(installed, bytes, { mode: 0o600 });
+  fs.chmodSync(installed, mode);
   return installed;
 }
+
+/**
+ * The digest map every report in this suite is given: the two pinned builds plus
+ * the stand-in above. Production passes nothing and gets only the two pins.
+ */
+const knownBuildsFor = () => ({
+  [toolModule.AGENT_1_0_0_SHA256]: '1.0.0',
+  [toolModule.AGENT_2_0_0_SHA256]: '2.0.0',
+  [LEGACY_SHA256]: '1.0.0',
+});
 
 const options = (host, overrides = {}) => ({
   appRoot: host.appRoot,
@@ -95,6 +120,8 @@ const options = (host, overrides = {}) => ({
   agentRoot: host.agentRoot,
   environment: 'production',
   healthBaseUrl: HEALTH_URL,
+  maintenanceWindow: true,
+  knownBuilds: knownBuildsFor(),
   ...overrides,
 });
 
@@ -136,6 +163,15 @@ function fakeSpawn(answers = {}) {
   return { spawn, calls };
 }
 
+/** An `fs` whose named methods are replaced and whose rest falls through. */
+const fsWith = (overrides) => Object.assign(Object.create(fs), overrides);
+const fsError = (code) => Object.assign(new Error('simulated'), { code });
+
+/** A scan result: a quiet host, a busy one, or a table that cannot be read. */
+const quietScan = () => ({ scanned: true, reason: null, processes: [] });
+const busyScan = (pid = 4242) => ({ scanned: true, reason: null, processes: [{ pid, argv: ['node', 'apply-release.mjs'] }] });
+const unreadableScan = () => ({ scanned: false, reason: '/proc could not be read (EACCES: simulated)', processes: [] });
+
 const listing = (dir) => {
   try {
     return fs.readdirSync(dir).sort();
@@ -160,6 +196,8 @@ test('the pinned 2.0.0 digest is the agent in this repository, and the 1.0.0 dig
   assert.equal(tool.identifyBuild('0'.repeat(64)), 'unknown');
   assert.equal(tool.identifyBuild(''), 'unknown');
   assert.equal(tool.identifyBuild(null), 'unknown');
+  assert.equal(tool.identifyBuild(LEGACY_SHA256), 'unknown', 'the default map knows only the two pins');
+  assert.equal(tool.identifyBuild(LEGACY_SHA256, knownBuildsFor()), '1.0.0', 'a caller may supply its own map');
 });
 
 test('the tool offers no mode that could apply a release', async () => {
@@ -213,7 +251,7 @@ test('the agent is never spawned with a mode outside the read-only pair', async 
 
 /* ------------------------------------------------------------ the lock view */
 
-test('the lock is read strictly and a dead pid never blocks the upgrade', async () => {
+test('the lock body is read strictly and a dead pid never blocks the upgrade', async () => {
   const tool = await loadTool();
   assert.equal(tool.lockState(null), 'free');
   assert.equal(
@@ -247,6 +285,122 @@ test('the lock is read strictly and a dead pid never blocks the upgrade', async 
   }
 });
 
+test('only a missing lock file means "no lock": every other read failure is unreadable', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const lockPath = path.join(host.agentRoot, 'lock');
+
+  // Missing: the one and only "free".
+  assert.deepEqual(tool.readLock(host.agentRoot), { state: 'free', path: lockPath, io: false, reason: null });
+
+  // Readable: a live pid is held, a gone pid is dead, garbage is unreadable.
+  fs.writeFileSync(lockPath, `${process.pid} 2026-12-14T18:22:33.123Z\n`);
+  assert.equal(tool.readLock(host.agentRoot).state, 'held');
+  fs.writeFileSync(lockPath, '4194304 2026-12-14T18:22:33.123Z\n');
+  assert.equal(tool.readLock(host.agentRoot).state, 'dead');
+  fs.writeFileSync(lockPath, 'not a lock');
+  const malformed = tool.readLock(host.agentRoot);
+  assert.equal(malformed.state, 'unreadable');
+  assert.equal(malformed.io, false, 'the bytes were read; they are just not a lock body');
+  assert.match(malformed.reason, /does not hold a "<pid> <ISO timestamp>" lock body/);
+
+  // Unreadable for a reason other than absence: EACCES, EPERM, EIO — and never free.
+  for (const code of ['EACCES', 'EPERM', 'EIO']) {
+    const fsModule = fsWith({
+      readFileSync(target, ...rest) {
+        if (path.resolve(target) === lockPath) throw fsError(code);
+        return fs.readFileSync(target, ...rest);
+      },
+    });
+    const unreadable = tool.readLock(host.agentRoot, { fsModule });
+    assert.equal(unreadable.state, 'unreadable', `${code} must not look like a free lock`);
+    assert.equal(unreadable.io, true);
+    assert.match(unreadable.reason, new RegExp(code));
+  }
+
+  // A directory where the lock should be is unreadable on a real filesystem too.
+  fs.rmSync(lockPath, { force: true });
+  fs.mkdirSync(lockPath);
+  const directory = tool.readLock(host.agentRoot);
+  assert.equal(directory.state, 'unreadable', 'a directory named lock is not a free lock');
+  assert.equal(directory.io, true);
+  fs.rmSync(lockPath, { recursive: true, force: true });
+
+  // A takeover probe that fails for any reason other than absence is unreadable.
+  const takeoverFs = fsWith({
+    lstatSync(target, ...rest) {
+      if (path.basename(String(target)) === 'lock.takeover') throw fsError('EACCES');
+      return fs.lstatSync(target, ...rest);
+    },
+  });
+  const takeover = tool.readLock(host.agentRoot, { fsModule: takeoverFs });
+  assert.equal(takeover.state, 'unreadable');
+  assert.match(takeover.reason, /lock\.takeover/);
+});
+
+test('an unreadable lock blocks the check and the install, and nothing is written', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const lockPath = path.join(host.agentRoot, 'lock');
+  fs.writeFileSync(lockPath, `${process.pid} 2026-12-14T18:22:33.123Z\n`);
+
+  const fsModule = fsWith({
+    readFileSync(target, ...rest) {
+      if (path.resolve(target) === lockPath) throw fsError('EACCES');
+      return fs.readFileSync(target, ...rest);
+    },
+  });
+  const { spawn, calls } = fakeSpawn();
+  const before = listing(host.agentRoot);
+
+  const report = tool.upgradeReport({ ...options(host), spawn, fsModule, processScan: quietScan });
+  assert.equal(report.ok, false, 'an unreadable lock is not a free lock');
+  assert.match(report.problems.join('; '), /lock: .*unreadable lock is treated as held/);
+  assert.equal(calls.length, 0, 'the candidate was not executed');
+
+  const applied = tool.applyUpgrade({ ...options(host), spawn, fsModule, processScan: quietScan });
+  assert.equal(applied.applied, false);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is untouched');
+  assert.deepEqual(listing(host.agentRoot), before, 'nothing was written');
+});
+
+/* ----------------------------------------------------- the process scan */
+
+test('the no-process scan matches a live agent process and nothing else', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const installed = path.join(host.agentRoot, 'apply-release.mjs');
+  const procRoot = tempDir('cmec-proc-');
+
+  const writeProc = (pid, argv) => {
+    const dir = path.join(procRoot, String(pid));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cmdline'), `${argv.join('\0')}\0`);
+  };
+  writeProc(101, ['node', installed]); // absolute path: the live program
+  writeProc(102, ['node', 'apply-release.mjs']); // relative, no directory part
+  writeProc(103, ['node', '/somewhere/else/unrelated.mjs']);
+  writeProc(104, ['postgres', '-D', '/var/lib/postgresql']);
+  fs.mkdirSync(path.join(procRoot, 'self'), { recursive: true });
+
+  const scan = tool.scanAgentProcesses({ agentRoot: host.agentRoot, procRoot, selfPid: 999999 });
+  assert.equal(scan.scanned, true);
+  assert.deepEqual(
+    scan.processes.map((process) => process.pid).sort((a, b) => a - b),
+    [101, 102],
+    'only processes running the agent are reported',
+  );
+
+  const withoutSelf = tool.scanAgentProcesses({ agentRoot: host.agentRoot, procRoot, selfPid: 101 });
+  assert.deepEqual(withoutSelf.processes.map((process) => process.pid), [102], 'the tool never counts itself');
+
+  const missing = tool.scanAgentProcesses({ agentRoot: host.agentRoot, procRoot: path.join(procRoot, 'nope') });
+  assert.equal(missing.scanned, false, 'a process table that cannot be read is not a quiet host');
+  assert.match(missing.reason, /could not be read/);
+});
+
 /* ----------------------------------------------------------- the readiness */
 
 test('a ready host passes, and the readiness comes from the candidate itself', async () => {
@@ -256,10 +410,10 @@ test('a ready host passes, and the readiness comes from the candidate itself', a
   installLegacy(host);
   const { spawn, calls } = fakeSpawn();
 
-  const report = tool.upgradeReport({ ...options(host), spawn });
+  const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(report.ok, true, report.problems.join('; '));
   assert.equal(report.candidate.build, '2.0.0');
-  assert.equal(report.installed.build, 'unknown', 'the stand-in legacy bytes are reported, not trusted');
+  assert.equal(report.installed.build, '1.0.0', 'the stand-in 1.0.0 bytes are recognised by the supplied map');
   assert.deepEqual(
     calls.map((call) => call.mode),
     ['--version', '--preflight'],
@@ -277,7 +431,7 @@ test('the candidate preflight is the real one, not a re-implementation', async (
   uploadCandidate(host);
 
   // No spawn injected: the tool runs the actual 2.0.0 build against this fixture.
-  const report = tool.upgradeReport(options(host));
+  const report = tool.upgradeReport({ ...options(host), processScan: quietScan });
   assert.equal(report.ok, true, report.problems.join('; '));
   const delegated = report.checks.find((check) => check.id === 'candidate-preflight');
   assert.equal(delegated.ok, true, delegated.detail);
@@ -296,7 +450,7 @@ test('every stop condition is reported with the fix, and nothing is executed on 
     [{ healthBaseUrl: '' }, /health-url: .*not set/],
   ];
   for (const [overrides, pattern] of cases) {
-    const report = tool.upgradeReport({ ...options(host, overrides), spawn });
+    const report = tool.upgradeReport({ ...options(host, overrides), spawn, processScan: quietScan });
     assert.equal(report.ok, false, `${JSON.stringify(overrides)} must block`);
     assert.match(report.problems.join('; '), pattern);
   }
@@ -304,14 +458,14 @@ test('every stop condition is reported with the fix, and nothing is executed on 
 
   // A candidate that is not the pinned build is refused before it can run.
   fs.writeFileSync(candidate, '// not the build you think\n');
-  const tampered = tool.upgradeReport({ ...options(host), spawn });
+  const tampered = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(tampered.ok, false);
   assert.match(tampered.problems.join('; '), /candidate-digest: .*not the pinned 2\.0\.0 digest/);
   assert.equal(calls.length, 0, 'an unverified candidate is never executed');
 
   // A missing candidate names the upload the owner has to do.
   fs.rmSync(candidate);
-  const missing = tool.upgradeReport({ ...options(host), spawn });
+  const missing = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.match(missing.problems.join('; '), /candidate-file: .*upload the 2\.0\.0 build/);
 });
 
@@ -323,19 +477,156 @@ test('a held lock stops the upgrade and a dead one does not', async () => {
   const lock = path.join(host.agentRoot, 'lock');
 
   fs.writeFileSync(lock, `${process.pid} ${new Date().toISOString()}\n`);
-  const held = tool.upgradeReport({ ...options(host), spawn });
+  const held = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(held.ok, false);
   assert.match(held.problems.join('; '), /lock: a release run holds/);
 
   fs.writeFileSync(lock, '4194304 2026-12-14T18:22:33.123Z\n');
-  const dead = tool.upgradeReport({ ...options(host), spawn });
+  const dead = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(dead.ok, true, dead.problems.join('; '));
   assert.match(dead.checks.find((check) => check.id === 'lock').detail, /pid that is gone/);
 
   fs.writeFileSync(lock, 'not a lock');
-  const unreadable = tool.upgradeReport({ ...options(host), spawn });
+  const unreadable = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(unreadable.ok, false, 'an unreadable lock is treated as held');
   assert.match(unreadable.problems.join('; '), /could not be read as/);
+});
+
+/* ------------------------------------------------- unknown installed builds */
+
+test('an installed build that is neither pinned digest is blocking, never advisory', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const unknownBytes = '// bytes nobody can identify: maybe a hand-edited build\n';
+  const installed = installLegacy(host, { bytes: unknownBytes, mode: 0o640 });
+  const { spawn, calls } = fakeSpawn();
+
+  const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
+  assert.equal(report.ok, false, 'unknown installed bytes must block');
+  assert.equal(report.installed.build, 'unknown');
+  const check = report.checks.find((entry) => entry.id === 'installed-build');
+  assert.equal(check.ok, false);
+  assert.match(report.problems.join('; '), /installed-build: .*neither the pinned 1\.0\.0 digest nor the pinned 2\.0\.0 digest/);
+  assert.match(report.problems.join('; '), /owner must investigate/);
+  assert.equal(calls.length, 0, 'nothing is executed while the installed build is unknown');
+
+  const before = listing(host.agentRoot);
+  const applied = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
+  assert.equal(applied.ok, false);
+  assert.equal(applied.applied, false);
+  assert.equal(fs.readFileSync(installed, 'utf8'), unknownBytes, 'the unknown file is preserved byte for byte');
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o640, 'and its permissions are untouched');
+  assert.deepEqual(listing(host.agentRoot), before, 'no backup and no staging file was written');
+});
+
+test('an installed file that cannot be read is not treated as "nothing installed"', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const fsModule = fsWith({
+    lstatSync(target, ...rest) {
+      if (path.resolve(target) === installed) throw fsError('EACCES');
+      return fs.lstatSync(target, ...rest);
+    },
+  });
+  const { spawn } = fakeSpawn();
+
+  const report = tool.upgradeReport({ ...options(host), spawn, fsModule, processScan: quietScan });
+  assert.equal(report.ok, false);
+  assert.match(report.problems.join('; '), /installed-build: .*could not be read \(EACCES/);
+});
+
+/* ------------------------------------------------- the cron/install race */
+
+test('the check reports the window requirement without blocking, and apply refuses without it', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const { spawn } = fakeSpawn();
+  const before = listing(host.agentRoot);
+
+  const check = tool.upgradeReport({ ...options(host, { maintenanceWindow: false }), spawn, processScan: quietScan });
+  assert.equal(check.ok, true, 'the read-only check still reports before the window opens');
+  const coordination = check.checks.find((entry) => entry.id === 'coordination');
+  assert.equal(coordination.ok, true);
+  assert.match(coordination.detail, /no maintenance window is declared either; --apply will refuse/);
+
+  const applied = tool.applyUpgrade({ ...options(host, { maintenanceWindow: false }), spawn, processScan: quietScan });
+  assert.equal(applied.applied, false);
+  assert.match(applied.problems.join('; '), /coordination: .*CMEC_UPGRADE_MAINTENANCE_WINDOW=1/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is untouched');
+  assert.deepEqual(listing(host.agentRoot), before, 'nothing was written without a window');
+});
+
+test('apply refuses while a process is running the agent, or when that cannot be verified', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const { spawn } = fakeSpawn();
+  const before = listing(host.agentRoot);
+
+  const busy = tool.applyUpgrade({ ...options(host), spawn, processScan: busyScan });
+  assert.equal(busy.applied, false);
+  assert.match(busy.problems.join('; '), /coordination: pid 4242 is running apply-release\.mjs/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
+
+  const unverifiable = tool.applyUpgrade({ ...options(host), spawn, processScan: unreadableScan });
+  assert.equal(unverifiable.applied, false, 'an unverifiable no-process condition fails closed');
+  assert.match(unverifiable.problems.join('; '), /coordination: .*will not install without one/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
+
+  assert.deepEqual(listing(host.agentRoot), before, 'nothing was written in either case');
+});
+
+test('a release that starts between the check and the swap aborts the install', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const { spawn } = fakeSpawn();
+  // Report, pre-backup check, pre-swap check — the third one sees the new run.
+  let scans = 0;
+  const processScan = () => {
+    scans += 1;
+    return scans >= 3 ? busyScan(777) : quietScan();
+  };
+
+  const result = tool.applyUpgrade({ ...options(host), spawn, processScan });
+  assert.equal(result.applied, false);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is untouched');
+  assert.match(result.problems.join('; '), /coordination: pid 777 is running apply-release\.mjs .*nothing was installed/);
+  assert.equal(
+    listing(host.agentRoot).some((name) => name.includes('.backup-')),
+    false,
+    'the backup written before the last check was removed again',
+  );
+  assert.equal(result.backup, null);
+});
+
+test('apply is a no-op when 2.0.0 is already installed, even outside a window', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = path.join(host.agentRoot, 'apply-release.mjs');
+  fs.copyFileSync(AGENT, installed);
+  fs.chmodSync(installed, 0o700);
+  const before = listing(host.agentRoot);
+  const { spawn, calls } = fakeSpawn();
+
+  const result = tool.applyUpgrade({ ...options(host, { maintenanceWindow: false }), spawn, processScan: quietScan });
+  assert.equal(result.ok, true);
+  assert.equal(result.applied, false);
+  assert.equal(result.alreadyInstalled, true);
+  assert.deepEqual(listing(host.agentRoot), before, 'nothing was written');
+  assert.equal(
+    calls.filter((call) => path.basename(call.file) === 'apply-release.mjs').length,
+    0,
+    'the installed build was not executed again',
+  );
 });
 
 /* --------------------------------------------------------------- the apply */
@@ -348,7 +639,11 @@ test('apply writes nothing until the check passes', async () => {
   const before = listing(host.agentRoot);
   const { spawn, calls } = fakeSpawn();
 
-  const result = tool.applyUpgrade({ ...options(host, { environment: 'staging' }), spawn });
+  const result = tool.applyUpgrade({
+    ...options(host, { environment: 'staging' }),
+    spawn,
+    processScan: quietScan,
+  });
   assert.equal(result.ok, false);
   assert.equal(result.applied, false);
   assert.equal(calls.length, 0);
@@ -363,7 +658,7 @@ test('apply backs up, installs the verified build and re-verifies it', async () 
   const installed = installLegacy(host);
   const { spawn, calls } = fakeSpawn();
 
-  const result = tool.applyUpgrade({ ...options(host), spawn });
+  const result = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
   assert.equal(result.ok, true, result.problems.join('; '));
   assert.equal(result.applied, true);
   assert.equal(result.ready, true);
@@ -396,7 +691,7 @@ test('a run that starts during the check stops the install', async () => {
     return spawn(bin, args, spawnOptions);
   };
 
-  const result = tool.applyUpgrade({ ...options(host), spawn: wrapped });
+  const result = tool.applyUpgrade({ ...options(host), spawn: wrapped, processScan: quietScan });
   assert.equal(result.applied, false);
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is untouched');
   assert.equal(
@@ -404,7 +699,7 @@ test('a run that starts during the check stops the install', async () => {
     false,
     'nothing was written before the lock was re-read',
   );
-  assert.match(result.problems.join('; '), /lock: .*nothing was installed/);
+  assert.match(result.problems.join('; '), /coordination: .*lock is held by a release run; nothing was installed/);
 });
 
 test('an install that does not verify is rolled back from the backup', async () => {
@@ -418,10 +713,11 @@ test('an install that does not verify is rolled back from the backup', async () 
     'apply-release.mjs:--version': { status: 0, stdout: JSON.stringify({ version: '1.0.0', manifestFormat: 1 }) },
   });
 
-  const result = tool.applyUpgrade({ ...options(host), spawn });
+  const result = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
   assert.equal(result.ok, false);
   assert.equal(result.applied, false);
-  assert.equal(result.restored, true, 'the previous build was put back');
+  assert.equal(result.restored, true, 'the previous build was put back and verified');
+  assert.equal(result.rollback.verified, true);
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is the build that was there before');
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
   assert.match(result.problems.join('; '), /version: .*not version 2\.0\.0/);
@@ -436,7 +732,7 @@ test('a failing preflight keeps the verified build instead of restoring a progra
     'apply-release.mjs:--preflight': { status: 2, stdout: JSON.stringify({ ok: false, problems: ['state-key: missing'], checks: [] }) },
   });
 
-  const result = tool.applyUpgrade({ ...options(host), spawn });
+  const result = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
   assert.equal(result.applied, true, 'the bytes are the verified build');
   assert.equal(result.ready, false);
   assert.equal(result.ok, false);
@@ -445,34 +741,165 @@ test('a failing preflight keeps the verified build instead of restoring a progra
   assert.match(result.problems.join('; '), /preflight: .*state-key: missing/);
 });
 
-test('apply is a no-op when 2.0.0 is already installed', async () => {
+/* -------------------------------------------------- rollback and fs safety */
+
+test('an unwritable backup path stops the install before anything is replaced', async () => {
   const tool = await loadTool();
   const host = makeHost();
   uploadCandidate(host);
-  const installed = path.join(host.agentRoot, 'apply-release.mjs');
-  fs.copyFileSync(AGENT, installed);
-  fs.chmodSync(installed, 0o700);
+  const installed = installLegacy(host);
+  const { spawn } = fakeSpawn();
   const before = listing(host.agentRoot);
-  const { spawn, calls } = fakeSpawn();
 
-  const result = tool.applyUpgrade({ ...options(host), spawn });
-  assert.equal(result.ok, true);
+  const fsModule = fsWith({
+    writeFileSync(target, ...rest) {
+      if (String(target).includes('.backup-')) throw fsError('EACCES');
+      return fs.writeFileSync(target, ...rest);
+    },
+  });
+
+  const result = tool.applyUpgrade({ ...options(host), spawn, fsModule, processScan: quietScan });
   assert.equal(result.applied, false);
-  assert.equal(result.alreadyInstalled, true);
-  assert.deepEqual(listing(host.agentRoot), before, 'nothing was written');
-  assert.equal(
-    calls.filter((call) => path.basename(call.file) === 'apply-release.mjs').length,
-    0,
-    'the installed build was not executed again',
-  );
+  assert.equal(result.backup, null);
+  assert.match(result.problems.join('; '), /backup: .*could not be written \(EACCES: simulated\); nothing was installed/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is untouched');
+  assert.deepEqual(listing(host.agentRoot), before, 'no backup and no staging file was left behind');
+});
+
+test('a failed rename is rolled back and the original bytes and mode come back verified', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host, { mode: 0o640 });
+  const { spawn } = fakeSpawn();
+
+  const fsModule = fsWith({
+    renameSync(from, to) {
+      if (String(from).includes('.install-')) throw fsError('EACCES');
+      return fs.renameSync(from, to);
+    },
+  });
+
+  const result = tool.applyUpgrade({ ...options(host), spawn, fsModule, processScan: quietScan });
+  assert.equal(result.applied, false);
+  assert.equal(result.restored, true, 'the rollback ran and was verified');
+  assert.equal(result.rollback.outcome, 'restored');
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the original bytes are back');
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o640, 'and the original permissions with them');
+  assert.match(result.problems.join('; '), /install: .*could not be replaced \(EACCES: simulated\)/);
+});
+
+test('a failed chmod rolls the build back, and a chmod that keeps failing is reported as a failed rollback', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host, { mode: 0o640 });
+  const { spawn } = fakeSpawn();
+
+  // Fails once: the install is undone and the restore is verified.
+  let fired = false;
+  const onceFs = fsWith({
+    chmodSync(target, mode) {
+      if (!fired) {
+        fired = true;
+        throw fsError('EIO');
+      }
+      return fs.chmodSync(target, mode);
+    },
+  });
+  const recovered = tool.applyUpgrade({ ...options(host), spawn, fsModule: onceFs, processScan: quietScan });
+  assert.equal(recovered.applied, false);
+  assert.equal(recovered.restored, true, 'the rollback itself completed and was verified');
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o640);
+
+  // Fails every time: the rollback cannot be proven, and the result says so.
+  const alwaysFs = fsWith({
+    chmodSync() {
+      throw fsError('EIO');
+    },
+  });
+  const broken = tool.applyUpgrade({ ...options(host), spawn, fsModule: alwaysFs, processScan: quietScan });
+  assert.equal(broken.applied, false);
+  assert.equal(broken.restored, false, 'a rollback that could not be verified is never reported as restored');
+  assert.equal(broken.rollback.verified, false);
+  assert.match(broken.problems.join('; '), /rollback: .*could not be put back|rollback: the restored file could not be verified/);
+  assert.match(broken.problems.join('; '), /restore it by hand from .*\.backup-/);
+  assert.ok(broken.backup, 'the backup path is named for the manual restore');
+  assert.equal(fs.readFileSync(broken.backup, 'utf8'), LEGACY_BYTES, 'the backup still holds the original bytes');
+});
+
+test('a post-install digest mismatch rolls back to the original bytes', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host, { mode: 0o640 });
+  const { spawn } = fakeSpawn();
+
+  // The staged write lands bytes that are not the verified ones.
+  const fsModule = fsWith({
+    writeFileSync(target, data, writeOptions) {
+      if (String(target).includes('.install-')) {
+        return fs.writeFileSync(target, Buffer.concat([Buffer.from(data), Buffer.from('\n// not the verified bytes\n')]), writeOptions);
+      }
+      return fs.writeFileSync(target, data, writeOptions);
+    },
+  });
+
+  const result = tool.applyUpgrade({ ...options(host), spawn, fsModule, processScan: quietScan });
+  assert.equal(result.applied, false);
+  assert.equal(result.restored, true);
+  assert.match(result.problems.join('; '), /install: .*after the install, not the verified/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the original bytes are back');
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o640, 'and the original permissions with them');
+});
+
+test('restoreInstalled reports a failure instead of claiming success', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const installed = installLegacy(host, { mode: 0o700 });
+  const backupFile = path.join(host.agentRoot, 'apply-release.mjs.backup-test');
+  fs.copyFileSync(installed, backupFile);
+  fs.writeFileSync(installed, '// a wrong build\n', { mode: 0o700 });
+
+  // The backup cannot be read back into place.
+  const unreadableBackup = fsWith({
+    readFileSync(target, ...rest) {
+      if (path.resolve(target) === backupFile) throw fsError('EACCES');
+      return fs.readFileSync(target, ...rest);
+    },
+  });
+  const failed = tool.restoreInstalled({
+    installedFile: installed,
+    backupFile,
+    previousSha256: LEGACY_SHA256,
+    previousMode: 0o700,
+    fsModule: unreadableBackup,
+  });
+  assert.equal(failed.outcome, 'failed');
+  assert.equal(failed.verified, false);
+  assert.match(failed.problems.join('; '), /restore .*by hand from/);
+
+  // The real thing restores and proves digest and mode.
+  const restored = tool.restoreInstalled({
+    installedFile: installed,
+    backupFile,
+    previousSha256: LEGACY_SHA256,
+    previousMode: 0o700,
+  });
+  assert.equal(restored.outcome, 'restored');
+  assert.equal(restored.verified, true);
+  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
 });
 
 /* ----------------------------------------------------------------- the CLI */
 
-test('--check reports and writes nothing; an unknown flag is refused before anything runs', async () => {
+test('--check reports and writes nothing; --apply needs the window; an unknown flag is refused first', async () => {
   const host = makeHost();
   uploadCandidate(host);
-  const installed = installLegacy(host);
+  // No legacy build here: the CLI knows only the two pinned digests, so a
+  // stand-in 1.0.0 would be — correctly — refused as unknown.
   const before = listing(host.agentRoot);
   const env = cleanEnv({
     CMEC_ENV: 'production',
@@ -485,11 +912,21 @@ test('--check reports and writes nothing; an unknown flag is refused before anyt
   const check = spawnSync(process.execPath, [TOOL, '--check'], { encoding: 'utf8', env });
   assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
   const report = JSON.parse(check.stdout);
-  assert.equal(report.ok, true);
+  assert.equal(report.ok, true, report.problems.join('; '));
   assert.equal(report.candidate.build, '2.0.0');
+  assert.equal(report.installed.sha256, null, 'nothing is installed on this host yet');
   assert.equal(report.tool.version, (await loadToolVersion()));
+  assert.equal(report.maintenanceWindow, false, 'no window was declared for this check');
   assert.deepEqual(listing(host.agentRoot), before, 'a readiness check leaves the host exactly as it found it');
-  assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
+
+  // Without the window, --apply refuses and writes nothing.
+  const refusedApply = spawnSync(process.execPath, [TOOL, '--apply'], { encoding: 'utf8', env });
+  assert.equal(refusedApply.status, 2);
+  const refusal = JSON.parse(refusedApply.stdout);
+  assert.equal(refusal.applied, false);
+  assert.match(refusal.problems.join('; '), /CMEC_UPGRADE_MAINTENANCE_WINDOW=1/);
+  assert.equal(fs.existsSync(path.join(host.agentRoot, 'apply-release.mjs')), false, 'nothing was installed');
+  assert.deepEqual(listing(host.agentRoot), before, 'a refused --apply writes nothing');
 
   const refused = spawnSync(process.execPath, [TOOL, '--forse'], { encoding: 'utf8', env });
   assert.equal(refused.status, 2);
@@ -501,6 +938,31 @@ test('--check reports and writes nothing; an unknown flag is refused before anyt
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--check/);
   assert.match(help.stdout, /--apply/);
+  assert.match(help.stdout, /CMEC_UPGRADE_MAINTENANCE_WINDOW=1/);
+});
+
+test('the window, end to end: --apply installs only with it declared and no process running', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = path.join(host.agentRoot, 'apply-release.mjs');
+  const env = cleanEnv({
+    CMEC_ENV: 'production',
+    CMEC_HEALTH_BASE_URL: HEALTH_URL,
+    CMEC_APP_ROOT: host.appRoot,
+    CMEC_STAGING_ROOT: host.stagingRoot,
+    CMEC_AGENT_ROOT: host.agentRoot,
+    CMEC_UPGRADE_MAINTENANCE_WINDOW: '1',
+  });
+
+  const applied = spawnSync(process.execPath, [TOOL, '--apply'], { encoding: 'utf8', env, timeout: 120000 });
+  assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
+  const result = JSON.parse(applied.stdout);
+  assert.equal(result.applied, true, result.problems.join('; '));
+  assert.equal(result.ready, true, result.problems.join('; '));
+  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_0_0_SHA256);
+  assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
+  assert.equal(result.backup, null, 'there was no previous build to back up');
 });
 
 let toolVersion;

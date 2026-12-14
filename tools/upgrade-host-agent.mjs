@@ -37,6 +37,30 @@
  * touch `incoming/`, write a state, take the lock, remove a lock, reach the
  * network, FTP, cron or the application root. `--check` writes nothing at all.
  *
+ * The cron/install race, and why `--apply` needs a maintenance window
+ * -------------------------------------------------------------------
+ * `1.0.0` takes its lock with a protocol of its own, and nothing outside the
+ * agent can claim that lock atomically. Reading the lock twice does not close
+ * the gap: a cron tick can take it in the instant between the second read and
+ * the `rename`, and the program would then be swapped under a live release.
+ * Taking the lock ourselves is not an option — that is exactly the protection
+ * this upgrade must not touch, and a lock body written by this tool would make
+ * a real run refuse to start.
+ *
+ * So coordination fails closed instead of pretending: `--apply` refuses unless
+ * the owner declares an explicit maintenance window
+ * (`CMEC_UPGRADE_MAINTENANCE_WINDOW=1`, cron stopped) *and* the tool can verify
+ * a no-process condition by reading the process table (`/proc`) right before it
+ * writes anything. The window is the guarantee; the scan is what proves the
+ * window is real at that instant. `--check` stays read-only and reports the
+ * same facts, so the owner can see the requirement before the window opens.
+ *
+ * A lock that cannot be read is not a free lock: only `ENOENT` means "no lock
+ * exists". `EACCES`, `EPERM`, `EIO` and every other read failure make the lock
+ * unreadable, and an unreadable lock blocks the install. Likewise, an installed
+ * build that is neither pinned digest is not replaced: the file is left byte for
+ * byte as it is and the owner has to identify it first.
+ *
  * Usage (on the host, as the account that owns the agent root):
  *
  *   # 1. upload the new build next to the old one — never over it
@@ -103,6 +127,16 @@ export const READ_ONLY_MODES = ['--version', '--preflight'];
 const LOCK_BODY_RE = /^([1-9][0-9]*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\n?$/;
 const MAX_PID = 4_194_304;
 
+/**
+ * The owner's declaration that cron is stopped. Nothing else opens the install
+ * window: a process scan alone cannot, because a tick may start right after it.
+ */
+export const MAINTENANCE_WINDOW_ENV = 'CMEC_UPGRADE_MAINTENANCE_WINDOW';
+export const MAINTENANCE_WINDOW_VALUE = '1';
+
+/** Where the process table lives on the host; the no-process scan reads it. */
+export const PROC_ROOT = '/proc';
+
 const BUILD_BY_DIGEST = {
   [AGENT_1_0_0_SHA256]: '1.0.0',
   [AGENT_2_0_0_SHA256]: '2.0.0',
@@ -117,6 +151,14 @@ Both modes need, in the environment:
   CMEC_ENV=production
   CMEC_HEALTH_BASE_URL=${PRODUCTION_HEALTH_BASE_URL}
 
+--apply also needs an explicit maintenance window: stop cron and set
+  ${MAINTENANCE_WINDOW_ENV}=${MAINTENANCE_WINDOW_VALUE}
+The window is the guarantee — a cron tick can take the agent's lock in the
+instant between any check and the install, and this tool must not take that lock
+itself. Before it writes anything, --apply also verifies that no process is
+running the agent, by reading the process table; when it cannot verify that, it
+refuses and changes nothing.
+
 Roots come from CMEC_APP_ROOT, CMEC_STAGING_ROOT and CMEC_AGENT_ROOT, with the
 same defaults the agent uses. The new build must already be uploaded as
 <agent root>/${CANDIDATE_FILE} — never over the live file.
@@ -129,17 +171,39 @@ file whose sha256 is not the pinned 2.0.0 digest
 
 /* ------------------------------------------------------------- primitives */
 
-/** The build a digest identifies, or `unknown` — the only identity this tool trusts. */
-export function identifyBuild(sha256) {
-  return BUILD_BY_DIGEST[String(sha256 || '').trim()] ?? 'unknown';
+/**
+ * The build a digest identifies, or `unknown` — the only identity this tool
+ * trusts. `knownBuilds` defaults to the two pinned digests and exists only so
+ * the test suite can stand in for the shipped `1.0.0` bytes, which are not in
+ * this repository; the CLI never passes it.
+ */
+export function identifyBuild(sha256, knownBuilds = BUILD_BY_DIGEST) {
+  return knownBuilds[String(sha256 || '').trim()] ?? 'unknown';
 }
 
 export function sha256Buffer(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-export function sha256File(file) {
-  return sha256Buffer(fs.readFileSync(file));
+export function sha256File(file, fsModule = fs) {
+  return sha256Buffer(fsModule.readFileSync(file));
+}
+
+/**
+ * Whether a filesystem error means "this path is not there".
+ *
+ * Only `ENOENT` says that. Everything else — `EACCES`, `EPERM`, `EIO`,
+ * `ELOOP`, `EISDIR` — says something is there that this process cannot read,
+ * and the caller must fail closed rather than assume the path is free.
+ */
+export function isMissingPathError(error) {
+  return Boolean(error) && error.code === 'ENOENT';
+}
+
+/** `EACCES: permission denied` — a filesystem error as one short phrase. */
+function describeFsError(error) {
+  if (!error) return 'unknown error';
+  return error.code ? `${error.code}: ${error.message}` : String(error.message ?? error);
 }
 
 /** The three roots, from the environment, with the agent's own defaults. */
@@ -183,23 +247,184 @@ export function lockState(contents, { kill = process.kill } = {}) {
  * The lock as the upgrade cares about it: `takeover` while another run is
  * claiming a stale lock, `free` when there is none, and otherwise the verdict
  * on its body. Read-only — this tool never creates, takes over or removes a lock.
+ *
+ * The one distinction that matters here: `ENOENT` means no lock exists, and
+ * nothing else does. A lock the process cannot read is not a free lock — it may
+ * be a live run's lock with permissions this account lost, or a broken disk —
+ * so every other error returns `unreadable`, which blocks the install.
+ *
+ * Returns `{ state, path, io, reason }`: `io` separates "the filesystem refused
+ * to read it" from "the bytes are not a lock body", because the fix differs.
  */
-export function readLock(agentRoot) {
+export function readLock(agentRoot, { fsModule = fs } = {}) {
   const lockPath = path.join(agentRoot, LOCK_FILE);
+  const takeoverPath = path.join(agentRoot, TAKEOVER_FILE);
+
   let takeover = false;
   try {
-    takeover = fs.lstatSync(path.join(agentRoot, TAKEOVER_FILE)).isFile();
-  } catch {
+    takeover = fsModule.lstatSync(takeoverPath).isFile();
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      return {
+        state: 'unreadable',
+        path: lockPath,
+        io: true,
+        reason: `${takeoverPath} could not be inspected (${describeFsError(error)}), so it is unknown whether another run is taking the lock over`,
+      };
+    }
     takeover = false;
   }
-  if (takeover) return { state: 'takeover', path: lockPath };
-  let body = null;
+  if (takeover) return { state: 'takeover', path: lockPath, io: false, reason: null };
+
+  let body;
   try {
-    body = fs.readFileSync(lockPath, 'utf8');
-  } catch {
-    return { state: 'free', path: lockPath };
+    body = fsModule.readFileSync(lockPath, 'utf8');
+  } catch (error) {
+    if (isMissingPathError(error)) return { state: 'free', path: lockPath, io: false, reason: null };
+    return {
+      state: 'unreadable',
+      path: lockPath,
+      io: true,
+      reason: `${lockPath} could not be read (${describeFsError(error)}); an unreadable lock is treated as held`,
+    };
   }
-  return { state: lockState(body), path: lockPath };
+
+  const verdict = lockState(body);
+  return {
+    state: verdict,
+    path: lockPath,
+    io: false,
+    reason: verdict === 'unreadable' ? `${lockPath} does not hold a "<pid> <ISO timestamp>" lock body` : null,
+  };
+}
+
+/**
+ * Every process that is running the agent program, from the process table.
+ *
+ * This is the "verifiable no-process condition" `--apply` needs: an argument of
+ * a live process resolves to the installed file (or the uploaded candidate),
+ * either as an absolute path or relative to that process's own working
+ * directory. A relative argument with no directory part that names the program
+ * counts too — a false positive only blocks the upgrade, which is the safe way
+ * to be wrong.
+ *
+ * Returns `{ scanned, reason, processes: [{ pid, argv }] }`. `scanned: false`
+ * means the table could not be read at all, and the caller must fail closed.
+ */
+export function scanAgentProcesses({
+  agentRoot,
+  installedFile,
+  candidateFile,
+  fsModule = fs,
+  procRoot = PROC_ROOT,
+  selfPid = process.pid,
+} = {}) {
+  const targets = new Set(
+    [
+      installedFile ?? path.join(agentRoot, AGENT_FILE),
+      candidateFile ?? path.join(agentRoot, CANDIDATE_FILE),
+    ].map((file) => path.resolve(file)),
+  );
+  const targetNames = new Set([...targets].map((file) => path.basename(file)));
+
+  let entries;
+  try {
+    entries = fsModule.readdirSync(procRoot);
+  } catch (error) {
+    return {
+      scanned: false,
+      reason: `${procRoot} could not be read (${describeFsError(error)}), so a no-process condition cannot be verified`,
+      processes: [],
+    };
+  }
+
+  const processes = [];
+  for (const entry of entries) {
+    if (!/^[1-9][0-9]*$/.test(String(entry))) continue;
+    const pid = Number(entry);
+    if (pid === selfPid) continue;
+    const dir = path.join(procRoot, String(entry));
+
+    let argv;
+    try {
+      argv = fsModule.readFileSync(path.join(dir, 'cmdline'), 'utf8').split('\0').filter((arg) => arg !== '');
+    } catch {
+      // The process exited, or its command line belongs to another account — and
+      // an account that cannot read the command line cannot run a 0700 agent.
+      continue;
+    }
+    if (argv.length === 0) continue;
+
+    let cwd = null;
+    try {
+      cwd = fsModule.readlinkSync(path.join(dir, 'cwd'));
+    } catch {
+      cwd = null;
+    }
+
+    const runsAgent = argv.some((arg) => {
+      if (targets.has(path.resolve(arg))) return true;
+      if (cwd !== null && targets.has(path.resolve(cwd, arg))) return true;
+      return !path.isAbsolute(arg) && !arg.includes('/') && targetNames.has(arg);
+    });
+    if (runsAgent) processes.push({ pid, argv });
+  }
+
+  return { scanned: true, reason: null, processes };
+}
+
+/**
+ * Whether this host is quiet enough for the swap, and why not when it is not.
+ *
+ * The maintenance window is the guarantee and the process scan is the proof of
+ * the moment; neither replaces the other. A running agent is a blocking stop in
+ * both modes. Without the declared window, `--check` still reports (read-only,
+ * so the owner can look before the window) but `--apply` refuses, because the
+ * gap between a check and a `rename` is exactly what a cron tick walks through.
+ */
+export function evaluateCoordination({
+  agentRoot,
+  fsModule = fs,
+  processScan = null,
+  maintenanceWindow = false,
+  requireWindow = false,
+  installedFile,
+  candidateFile,
+} = {}) {
+  const scan = processScan
+    ? processScan()
+    : scanAgentProcesses({ agentRoot, fsModule, installedFile, candidateFile });
+  const processes = Array.isArray(scan.processes) ? scan.processes : [];
+  const blocking = (detail) => ({ ok: false, blocking: true, detail, scan });
+  const advisory = (detail) => ({ ok: true, blocking: false, detail, scan });
+
+  if (processes.length > 0) {
+    return blocking(
+      `pid ${processes.map((process) => process.pid).join(', ')} is running ${AGENT_FILE} right now; stop cron, wait for the run to finish and re-run — the program is never swapped under a live release`,
+    );
+  }
+  if (!scan.scanned) {
+    return requireWindow
+      ? blocking(
+          `${scan.reason ?? 'the process table could not be read'}; --apply needs a verifiable no-process condition and will not install without one`,
+        )
+      : advisory(`${scan.reason ?? 'the process table could not be read'}; --apply will refuse until it can be verified`);
+  }
+  if (!maintenanceWindow) {
+    return requireWindow
+      ? blocking(
+          `no maintenance window is declared; a cron tick can take the agent's lock between this check and the install, and this tool must not take that lock itself — stop cron and re-run with ${MAINTENANCE_WINDOW_ENV}=${MAINTENANCE_WINDOW_VALUE}`,
+        )
+      : advisory(
+          `no process is running ${AGENT_FILE}, but no maintenance window is declared either; --apply will refuse until cron is stopped and ${MAINTENANCE_WINDOW_ENV}=${MAINTENANCE_WINDOW_VALUE} is set`,
+        );
+  }
+  return {
+    ok: true,
+    blocking: false,
+    detail: `maintenance window declared (${MAINTENANCE_WINDOW_ENV}=${MAINTENANCE_WINDOW_VALUE}) and no process is running ${AGENT_FILE}`,
+    scan,
+  };
 }
 
 /** The environment a delegated agent run sees: this tool's roots, never another's. */
@@ -288,6 +513,14 @@ export function upgradeReport(options = {}) {
   const now = options.now ?? Date.now();
   const roots = { appRoot, stagingRoot, agentRoot };
 
+  const fsModule = options.fsModule ?? fs;
+  const knownBuilds = options.knownBuilds ?? BUILD_BY_DIGEST;
+  const maintenanceWindow =
+    options.maintenanceWindow ??
+    String(process.env[MAINTENANCE_WINDOW_ENV] ?? '').trim() === MAINTENANCE_WINDOW_VALUE;
+  const requireMaintenanceWindow = options.requireMaintenanceWindow === true;
+  const processScan = options.processScan ?? null;
+
   const checks = [];
   const problems = [];
   const add = (id, ok, detail, blocking = true) => {
@@ -298,7 +531,7 @@ export function upgradeReport(options = {}) {
   /* 1. the agent root exists and the candidate sits in it */
   let agentRootOk = false;
   try {
-    agentRootOk = fs.statSync(agentRoot).isDirectory();
+    agentRootOk = fsModule.statSync(agentRoot).isDirectory();
   } catch {
     agentRootOk = false;
   }
@@ -314,7 +547,7 @@ export function upgradeReport(options = {}) {
   let candidateBytes = null;
   let candidateStat = null;
   try {
-    candidateStat = fs.lstatSync(candidateFile);
+    candidateStat = fsModule.lstatSync(candidateFile);
   } catch {
     candidateStat = null;
   }
@@ -330,7 +563,7 @@ export function upgradeReport(options = {}) {
     add('candidate-file', false, `${candidateFile} is not a regular file`);
   } else {
     try {
-      candidateBytes = fs.readFileSync(candidateFile);
+      candidateBytes = fsModule.readFileSync(candidateFile);
       candidateSha256 = sha256Buffer(candidateBytes);
       add('candidate-file', true, `${candidateFile} is a regular file`);
     } catch (error) {
@@ -339,7 +572,7 @@ export function upgradeReport(options = {}) {
   }
 
   /* 2. the candidate is the pinned 2.0.0 build — the gate everything else hangs on */
-  const candidateBuild = candidateSha256 ? identifyBuild(candidateSha256) : null;
+  const candidateBuild = candidateSha256 ? identifyBuild(candidateSha256, knownBuilds) : null;
   const candidateIsPinned = candidateSha256 !== null && candidateSha256 === expectedSha256;
   add(
     'candidate-digest',
@@ -356,44 +589,66 @@ export function upgradeReport(options = {}) {
   let installedBytes = null;
   let installedMode = null;
   let installedIsLink = false;
+  let installedIsRegular = false;
+  let installedPresent = false;
+  let installedReadError = null;
   try {
-    const stat = fs.lstatSync(installedFile);
+    const stat = fsModule.lstatSync(installedFile);
+    installedPresent = true;
     installedIsLink = stat.isSymbolicLink();
-    if (!installedIsLink && stat.isFile()) {
+    installedIsRegular = stat.isFile();
+    if (installedIsRegular) {
       installedMode = stat.mode & 0o777;
-      installedBytes = fs.readFileSync(installedFile);
+      installedBytes = fsModule.readFileSync(installedFile);
       installedSha256 = sha256Buffer(installedBytes);
     }
-  } catch {
+  } catch (error) {
+    // `ENOENT` is the only error that means "nothing is installed". Anything
+    // else means a file is there that this process cannot read, and replacing
+    // bytes it cannot identify is exactly what this tool must not do.
+    installedReadError = isMissingPathError(error) ? null : error;
     installedSha256 = null;
   }
-  const installedBuild = installedSha256 ? identifyBuild(installedSha256) : null;
+  const installedBuild = installedSha256 ? identifyBuild(installedSha256, knownBuilds) : null;
   const alreadyUpgraded = installedSha256 === expectedSha256;
-  if (installedIsLink) {
+  if (installedReadError) {
+    add(
+      'installed-build',
+      false,
+      `${installedFile} could not be read (${describeFsError(installedReadError)}); it is left exactly as it is — fix the permissions or investigate the file before upgrading`,
+    );
+  } else if (installedIsLink) {
     add(
       'installed-build',
       false,
       `${installedFile} is a symbolic link; the agent must be a regular file — replace it by hand from a named commit before upgrading`,
     );
-  } else if (installedSha256 === null) {
+  } else if (!installedPresent) {
     add('installed-build', true, `no ${AGENT_FILE} installed yet; the candidate becomes the first one`, false);
+  } else if (installedSha256 === null) {
+    add(
+      'installed-build',
+      false,
+      `${installedFile} is not a regular file, so it is not the agent; nothing is replaced until the owner inspects it`,
+    );
   } else if (alreadyUpgraded) {
     add('installed-build', true, `${installedFile} is already sha256 ${installedSha256} (2.0.0)`);
   } else if (installedBuild === '1.0.0') {
     add('installed-build', true, `${installedFile} is sha256 ${installedSha256} (1.0.0, the build being replaced)`, false);
   } else {
+    // Unknown bytes are not an advisory warning: this tool cannot tell what it
+    // would be replacing, and it never replaces a build it cannot identify.
     add(
       'installed-build',
       false,
-      `${installedFile} is sha256 ${installedSha256}, which is neither 1.0.0 nor 2.0.0; it is backed up byte for byte and never executed`,
-      false,
+      `${installedFile} is sha256 ${installedSha256}, which is neither the pinned 1.0.0 digest nor the pinned 2.0.0 digest; the file is left byte for byte as it is — the owner must investigate it first (sha256sum, and where those bytes came from) before any upgrade`,
     );
   }
 
   /* 4. the agent must stay outside the FTP chroot — the key and lock live there */
   const real = (target) => {
     try {
-      return fs.realpathSync(target);
+      return fsModule.realpathSync(target);
     } catch {
       return path.resolve(target);
     }
@@ -416,7 +671,7 @@ export function upgradeReport(options = {}) {
   );
 
   /* 5. no release run may be mid-flight while the program is swapped */
-  const lock = readLock(agentRoot);
+  const lock = readLock(agentRoot, { fsModule });
   if (lock.state === 'takeover') {
     add('lock', false, `another run is taking over ${lock.path} right now; wait until it finishes, then re-run`);
   } else if (lock.state === 'free') {
@@ -425,6 +680,14 @@ export function upgradeReport(options = {}) {
     add('lock', false, `a release run holds ${lock.path}; confirm with pgrep -af ${AGENT_FILE} and re-run when it is quiet`);
   } else if (lock.state === 'dead') {
     add('lock', true, `${lock.path} belongs to a pid that is gone; the next agent run takes it over, so installing is safe`, false);
+  } else if (lock.io) {
+    // An unreadable lock is not a free lock: it may be a live run's lock with
+    // permissions this account lost, so it blocks like a held one.
+    add(
+      'lock',
+      false,
+      `${lock.reason}; an unreadable lock is treated as held — do not delete it, run pgrep -af ${AGENT_FILE} and fix the lock's permissions first (checklist §5)`,
+    );
   } else {
     add(
       'lock',
@@ -433,7 +696,19 @@ export function upgradeReport(options = {}) {
     );
   }
 
-  /* 6. the two values 2.0.0 has no default for, stated exactly */
+  /* 6. the cron/install race: a declared window plus a verified no-process condition */
+  const coordination = evaluateCoordination({
+    agentRoot,
+    fsModule,
+    processScan,
+    maintenanceWindow,
+    requireWindow: requireMaintenanceWindow,
+    installedFile,
+    candidateFile,
+  });
+  add('coordination', coordination.ok, coordination.detail);
+
+  /* 7. the two values 2.0.0 has no default for, stated exactly */
   const environmentOk = environment === PRODUCTION_ENVIRONMENT;
   add(
     'environment',
@@ -452,15 +727,15 @@ export function upgradeReport(options = {}) {
       : `CMEC_HEALTH_BASE_URL is ${healthBaseUrl ? JSON.stringify(healthBaseUrl) : 'not set'}; 2.0.0 has no default — set CMEC_HEALTH_BASE_URL=${PRODUCTION_HEALTH_BASE_URL}`,
   );
 
-  /* 7. the candidate's own readiness, from the candidate itself */
+  /* 8. the candidate's own readiness, from the candidate itself */
   const env = childEnv({ environment, healthBaseUrl, roots });
   const spawnOptions = { expectedSha256: expectedSha256, env, spawn: options.spawn, nodeBin: options.nodeBin, timeoutMs: options.timeoutMs };
   let identity = null;
   let preflight = null;
   // Nothing is executed until every check that can be answered without running
-  // the candidate has passed. An advisory failure (`installed-build`) is not a
-  // reason to withhold the check; a blocking one is.
-  const staticOk = checks.every((check) => check.ok || check.id === 'installed-build');
+  // the candidate has passed: `problems` holds only blocking failures, so an
+  // empty list is the whole precondition.
+  const staticOk = problems.length === 0;
   if (candidateIsPinned && staticOk) {
     try {
       const version = runAgent(candidateFile, '--version', spawnOptions);
@@ -480,7 +755,7 @@ export function upgradeReport(options = {}) {
       add('candidate-version', false, `the candidate could not be run read-only: ${error.message}`);
     }
 
-    if (checks.every((check) => check.ok || check.id === 'installed-build')) {
+    if (problems.length === 0) {
       try {
         const run = runAgent(candidateFile, '--preflight', spawnOptions);
         preflight = parseAgentJson(run);
@@ -519,6 +794,11 @@ export function upgradeReport(options = {}) {
     roots,
     environment: environment || null,
     healthBaseUrl: healthBaseUrl || null,
+    maintenanceWindow,
+    coordination: {
+      maintenanceWindow,
+      processScan: { scanned: coordination.scan.scanned, processes: coordination.scan.processes },
+    },
     checks,
     problems,
   };
@@ -531,16 +811,89 @@ function stamp(now) {
   return new Date(now).toISOString().replace(/[-:.]/g, '');
 }
 
-function restoreInstalled({ installedFile, backupFile, previousMode }) {
+/**
+ * Puts the previous build back and proves it, or says plainly that it could not.
+ *
+ * A restore is only reported as successful when the file at the live path has
+ * the previous digest *and* the previous mode; anything less is `failed`, and
+ * the problems name the backup so the owner can put it back by hand. Without a
+ * backup the only honest outcome is "the unverified file is gone", which is
+ * verified by its absence rather than assumed.
+ *
+ * Returns `{ outcome: 'restored'|'removed'|'failed', verified, problems }`.
+ */
+export function restoreInstalled({
+  installedFile,
+  backupFile,
+  previousSha256 = null,
+  previousMode = null,
+  fsModule = fs,
+}) {
+  const problems = [];
+
   if (!backupFile) {
-    fs.rmSync(installedFile, { force: true });
-    return 'removed';
+    try {
+      fsModule.rmSync(installedFile, { force: true });
+    } catch (error) {
+      problems.push(
+        `rollback: ${installedFile} could not be removed (${describeFsError(error)}); delete it by hand — nothing may run from it`,
+      );
+      return { outcome: 'failed', verified: false, problems };
+    }
+    try {
+      fsModule.lstatSync(installedFile);
+    } catch (error) {
+      if (isMissingPathError(error)) return { outcome: 'removed', verified: true, problems };
+      problems.push(`rollback: ${installedFile} could not be inspected after removal (${describeFsError(error)})`);
+      return { outcome: 'failed', verified: false, problems };
+    }
+    problems.push(`rollback: ${installedFile} is still present after removal; delete it by hand`);
+    return { outcome: 'failed', verified: false, problems };
   }
+
+  const mode = previousMode ?? 0o700;
   const restored = `${installedFile}.restore-${process.pid}`;
-  fs.writeFileSync(restored, fs.readFileSync(backupFile), { mode: previousMode ?? 0o700, flag: 'wx' });
-  fs.renameSync(restored, installedFile);
-  fs.chmodSync(installedFile, previousMode ?? 0o700);
-  return 'restored';
+  try {
+    fsModule.writeFileSync(restored, fsModule.readFileSync(backupFile), { mode, flag: 'wx' });
+    fsModule.renameSync(restored, installedFile);
+    fsModule.chmodSync(installedFile, mode);
+  } catch (error) {
+    try {
+      fsModule.rmSync(restored, { force: true });
+    } catch {
+      // nothing to clean up
+    }
+    problems.push(
+      `rollback: the backup could not be put back (${describeFsError(error)}); restore ${installedFile} by hand from ${backupFile}`,
+    );
+    return { outcome: 'failed', verified: false, problems };
+  }
+
+  let digest = null;
+  let restoredMode = null;
+  try {
+    digest = sha256Buffer(fsModule.readFileSync(installedFile));
+    restoredMode = fsModule.statSync(installedFile).mode & 0o777;
+  } catch (error) {
+    problems.push(
+      `rollback: the restored file could not be verified (${describeFsError(error)}); check it by hand against ${backupFile}`,
+    );
+    return { outcome: 'failed', verified: false, problems };
+  }
+
+  const digestOk = previousSha256 === null || digest === previousSha256;
+  const modeOk = restoredMode === mode;
+  if (!digestOk) {
+    problems.push(
+      `rollback: the restored file is sha256 ${digest}, not the previous ${previousSha256}; it is not the build that was there — restore it by hand from ${backupFile}`,
+    );
+  }
+  if (!modeOk) {
+    problems.push(
+      `rollback: the restored file has mode 0${restoredMode.toString(8)}, not 0${mode.toString(8)}; fix the permissions by hand`,
+    );
+  }
+  return { outcome: digestOk && modeOk ? 'restored' : 'failed', verified: digestOk && modeOk, problems };
 }
 
 /**
@@ -556,16 +909,26 @@ function restoreInstalled({ installedFile, backupFile, previousMode }) {
  * the verified build, the problem is the host's configuration, and `1.0.0` would
  * be a worse thing to run.
  *
- * Returns { ok, applied, ready, restored, alreadyInstalled, backup, installed,
- *   identity, report, problems }.
+ * `--apply` needs a declared maintenance window (see the header): the lock is
+ * re-read and the process table is scanned again immediately before the swap,
+ * and either one failing aborts the install with nothing written. That re-check
+ * is a tripwire, not a substitute for the window — a cron tick can always start
+ * in the next instant, which is why the window has to be real.
+ *
+ * Returns { ok, applied, ready, restored, rollback, alreadyInstalled, backup,
+ *   installed, identity, report, problems }.
  */
 export function applyUpgrade(options = {}) {
-  const report = upgradeReport(options);
+  const fsModule = options.fsModule ?? fs;
+  // `--apply` is the only mode that writes, so it is the only mode that needs
+  // the window: the check is read-only and stays usable before cron is stopped.
+  const report = upgradeReport({ ...options, requireMaintenanceWindow: true });
   const result = {
     ok: false,
     applied: false,
     ready: report.ready,
     restored: false,
+    rollback: null,
     alreadyInstalled: false,
     backup: null,
     installed: null,
@@ -573,21 +936,61 @@ export function applyUpgrade(options = {}) {
     report,
     problems: [...report.problems],
   };
-  if (!report.ok) return result;
 
   const candidateFile = report.candidate.file;
   const installedFile = report.installed.file;
+
+  // Nothing to install writes nothing, so an already-upgraded host does not need
+  // a window — unless a process is running the agent, which is worth reporting.
   if (report.alreadyUpgraded) {
-    return { ...result, ok: true, alreadyInstalled: true, problems: [] };
+    const otherProblems = report.problems.filter((problem) => !problem.startsWith('coordination:'));
+    const processes = report.coordination.processScan.processes ?? [];
+    if (otherProblems.length === 0 && processes.length === 0) {
+      return { ...result, ok: true, alreadyInstalled: true, problems: [] };
+    }
   }
+  if (!report.ok) return result;
 
   const expectedSha256 = options.expectedSha256 ?? AGENT_2_0_0_SHA256;
   const now = options.now ?? Date.now();
 
+  /**
+   * The coordination verdict, re-taken now rather than reused from the report.
+   *
+   * This is not a second lock read pretending to close the race: the window the
+   * owner declared is what closes it. What this does is refuse to write anything
+   * if the host turned out not to be quiet after all — a cron run already
+   * started, a lock that appeared, a lock that stopped being readable.
+   */
+  const quietNow = () => {
+    const coordination = evaluateCoordination({
+      agentRoot: report.roots.agentRoot,
+      fsModule,
+      processScan: options.processScan,
+      maintenanceWindow: report.maintenanceWindow,
+      requireWindow: true,
+      installedFile,
+      candidateFile,
+    });
+    const lock = readLock(report.roots.agentRoot, { fsModule });
+    if (lock.state === 'held' || lock.state === 'takeover' || lock.state === 'unreadable') {
+      const detail =
+        lock.state === 'held'
+          ? 'held by a release run'
+          : lock.state === 'takeover'
+            ? 'being taken over by another run'
+            : lock.io
+              ? lock.reason
+              : 'not readable as a lock body';
+      return { ok: false, detail: `${lock.path} is ${detail}` };
+    }
+    return { ok: coordination.ok, detail: coordination.detail };
+  };
+
   /* The bytes that were hashed and the bytes that are installed must be one read. */
   let bytes;
   try {
-    bytes = fs.readFileSync(candidateFile);
+    bytes = fsModule.readFileSync(candidateFile);
   } catch (error) {
     result.problems.push(`candidate-file: ${candidateFile} could not be read again: ${error.message}`);
     return result;
@@ -599,11 +1002,11 @@ export function applyUpgrade(options = {}) {
     return result;
   }
 
-  /* A cron run may have started while the checks were running: re-read the lock. */
-  const lock = readLock(report.roots.agentRoot);
-  if (lock.state === 'held' || lock.state === 'takeover' || lock.state === 'unreadable') {
+  /* A cron run may have started while the checks were running. */
+  const beforeBackup = quietNow();
+  if (!beforeBackup.ok) {
     result.problems.push(
-      `lock: ${lock.path} is ${lock.state === 'held' ? 'held by a release run' : lock.state === 'takeover' ? 'being taken over by another run' : 'not readable as a lock body'}; nothing was installed — re-run when pgrep -af ${AGENT_FILE} prints nothing`,
+      `coordination: ${beforeBackup.detail}; nothing was installed — re-run when pgrep -af ${AGENT_FILE} prints nothing`,
     );
     return result;
   }
@@ -611,12 +1014,50 @@ export function applyUpgrade(options = {}) {
   /* The rollback artifact: a byte-identical copy of whatever is there now. */
   let previousMode = null;
   let backupFile = null;
+
+  /**
+   * Undo the install and say what actually happened to the live path.
+   *
+   * `restored` is true only when the file at the live path has the previous
+   * digest and the previous mode. A rollback that could not be proven is
+   * reported as a failure with the backup path, never as a success.
+   */
+  const rollbackToPrevious = (reason) => {
+    const outcome = restoreInstalled({
+      installedFile,
+      backupFile,
+      previousSha256: report.installed.sha256,
+      previousMode,
+      fsModule,
+    });
+    result.restored = outcome.verified;
+    result.rollback = {
+      outcome: outcome.outcome,
+      verified: outcome.verified,
+      backup: backupFile,
+      problems: outcome.problems,
+    };
+    for (const problem of outcome.problems) result.problems.push(problem);
+    if (outcome.verified) {
+      result.problems.push(
+        outcome.outcome === 'restored'
+          ? `the previous build was put back from ${backupFile}, with its digest and permissions verified; nothing changed`
+          : 'no previous build existed, so the unverified file was removed and its absence verified; the live path is as it was',
+      );
+    } else {
+      result.problems.push(
+        `rollback: ${reason}; the file at ${installedFile} is NOT the build that was there before — restore it by hand from ${backupFile ?? 'the runbook copy'} before anything runs`,
+      );
+    }
+    return result;
+  };
+
   if (report.installed.sha256 !== null) {
     previousMode = report.installed.mode;
     backupFile = `${installedFile}.backup-${stamp(now)}`;
     try {
-      fs.writeFileSync(backupFile, fs.readFileSync(installedFile), { mode: 0o600, flag: 'wx' });
-      const backupSha = sha256File(backupFile);
+      fsModule.writeFileSync(backupFile, fsModule.readFileSync(installedFile), { mode: 0o600, flag: 'wx' });
+      const backupSha = sha256Buffer(fsModule.readFileSync(backupFile));
       if (backupSha !== report.installed.sha256) {
         result.problems.push(
           `backup: ${backupFile} is sha256 ${backupSha}, not the installed ${report.installed.sha256}; nothing was installed`,
@@ -624,33 +1065,55 @@ export function applyUpgrade(options = {}) {
         return result;
       }
     } catch (error) {
-      result.problems.push(`backup: ${backupFile} could not be written: ${error.message}; nothing was installed`);
+      result.problems.push(
+        `backup: ${backupFile} could not be written (${describeFsError(error)}); nothing was installed`,
+      );
       return result;
     }
     result.backup = backupFile;
   }
 
+  /* The last look before the swap: a run that started meanwhile aborts the install. */
+  const beforeSwap = quietNow();
+  if (!beforeSwap.ok) {
+    if (backupFile) {
+      try {
+        fsModule.rmSync(backupFile, { force: true });
+      } catch {
+        // The copy is byte-identical to the live file, so leaving it is harmless.
+      }
+      result.backup = null;
+    }
+    result.problems.push(
+      `coordination: ${beforeSwap.detail}; nothing was installed — re-run when pgrep -af ${AGENT_FILE} prints nothing`,
+    );
+    return result;
+  }
+
   /* Install: write beside the target, then rename over it, then verify. */
   const staged = `${installedFile}.install-${process.pid}`;
   try {
-    fs.writeFileSync(staged, bytes, { mode: 0o700, flag: 'wx' });
-    fs.renameSync(staged, installedFile);
-    fs.chmodSync(installedFile, 0o700);
+    fsModule.writeFileSync(staged, bytes, { mode: 0o700, flag: 'wx' });
+    fsModule.renameSync(staged, installedFile);
+    fsModule.chmodSync(installedFile, 0o700);
   } catch (error) {
-    fs.rmSync(staged, { force: true });
-    result.problems.push(`install: ${installedFile} could not be replaced: ${error.message}`);
-    if (backupFile) {
-      result.restored = restoreInstalled({ installedFile, backupFile, previousMode }) === 'restored';
+    try {
+      fsModule.rmSync(staged, { force: true });
+    } catch {
+      // nothing to clean up
     }
-    return result;
+    result.problems.push(`install: ${installedFile} could not be replaced (${describeFsError(error)})`);
+    // Whatever the failure was — a refused rename, a chmod that did not apply —
+    // the live path must not be left in a state this tool cannot vouch for.
+    return rollbackToPrevious('the install did not complete');
   }
 
   let installedSha;
   try {
-    installedSha = sha256File(installedFile);
+    installedSha = sha256Buffer(fsModule.readFileSync(installedFile));
   } catch (error) {
     installedSha = null;
-    result.problems.push(`install: ${installedFile} could not be re-read: ${error.message}`);
+    result.problems.push(`install: ${installedFile} could not be re-read (${describeFsError(error)})`);
   }
   if (installedSha !== expectedSha256) {
     if (installedSha !== null) {
@@ -658,17 +1121,14 @@ export function applyUpgrade(options = {}) {
         `install: ${installedFile} is sha256 ${installedSha} after the install, not the verified ${expectedSha256}`,
       );
     }
-    const outcome = restoreInstalled({ installedFile, backupFile, previousMode });
-    result.restored = outcome === 'restored';
-    result.problems.push(
-      outcome === 'restored'
-        ? `the previous build was put back from ${backupFile}; nothing changed`
-        : 'no previous build existed, so the unverified file was removed; nothing changed',
-    );
-    return result;
+    return rollbackToPrevious('the installed bytes did not match the verified digest');
   }
   result.applied = true;
-  result.installed = { file: installedFile, sha256: installedSha, build: identifyBuild(installedSha) };
+  result.installed = {
+    file: installedFile,
+    sha256: installedSha,
+    build: identifyBuild(installedSha, options.knownBuilds ?? BUILD_BY_DIGEST),
+  };
 
   /* The installed file is now the verified build; ask it what it is. */
   const env = childEnv({ environment: report.environment, healthBaseUrl: report.healthBaseUrl, roots: report.roots });
@@ -691,22 +1151,13 @@ export function applyUpgrade(options = {}) {
       result.problems.push(
         `version: the installed build reported ${identity ? JSON.stringify(identity) : `exit ${version.status}`}, not version ${AGENT_2_0_0_VERSION} with manifest format ${AGENT_2_0_0_MANIFEST_FORMAT}`,
       );
-      const outcome = restoreInstalled({ installedFile, backupFile, previousMode });
-      result.restored = outcome === 'restored';
-      result.problems.push(
-        outcome === 'restored'
-          ? `the previous build was put back from ${backupFile}; nothing changed`
-          : 'no previous build existed, so the file was removed; nothing changed',
-      );
-      return result;
+      return rollbackToPrevious('the installed build did not report the 2.0.0 contract');
     }
     result.identity = identity;
   } catch (error) {
     result.applied = false;
     result.problems.push(`version: the installed build could not be run read-only: ${error.message}`);
-    const outcome = restoreInstalled({ installedFile, backupFile, previousMode });
-    result.restored = outcome === 'restored';
-    return result;
+    return rollbackToPrevious('the installed build could not be executed read-only');
   }
 
   /* Configuration, not bytes: a failing preflight keeps the verified build. */
