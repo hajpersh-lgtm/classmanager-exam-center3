@@ -40,6 +40,12 @@
   function boot() {
     if (CM.booted) return;
     CM.booted = true;
+    // The marketing site is anonymous: it renders on its own route and never
+    // boots the authenticated workspace or the local demo.
+    if (CM.landing && CM.landing.isSiteRoute(root)) {
+      CM.landing.render();
+      return;
+    }
     // A public creator page is anonymous: it renders from its own public API
     // route and never boots the authenticated workspace or the local demo.
     const publicSlug = CM.publicCreator && CM.publicCreator.slugFromLocation(root);
