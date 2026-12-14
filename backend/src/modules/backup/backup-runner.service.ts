@@ -4,6 +4,7 @@ import { config } from '../../config';
 import { BackupExecutor } from './backup.executor';
 import { BackupRestoreService } from './backup-restore.service';
 import { BackupService } from './backup.service';
+import { abandonedStagingSchemas, dropStagingSchema } from './backup-restore-forward';
 
 /** A job whose heartbeat is older than this is treated as interrupted. */
 export const STALE_JOB_MS = 2 * 60 * 1000;
@@ -156,6 +157,26 @@ export class BackupRunner implements OnApplicationBootstrap, OnModuleDestroy {
     });
     const total = backups.length + verifications.length + restores.length;
     if (total) this.logger.log(`Reconciled ${total} interrupted backup operation(s).`);
+    await this.dropAbandonedStaging();
+  }
+
+  /**
+   * Removes staging schemas a restore committed but never cleaned up (a crash
+   * between the cutover and the drop). Only this module's own
+   * `cmec_restore_<hex>` names are considered, and a schema belonging to a
+   * restore that is still in flight is never dropped.
+   */
+  private async dropAbandonedStaging(): Promise<void> {
+    try {
+      const abandoned = await abandonedStagingSchemas(this.dataSource);
+      let dropped = 0;
+      for (const schema of abandoned) {
+        if (await dropStagingSchema(this.dataSource, schema)) dropped += 1;
+      }
+      if (dropped) this.logger.log(`Removed ${dropped} abandoned restore staging schema(s).`);
+    } catch (error) {
+      this.logger.warn(`Restore staging cleanup failed: ${(error as Error).message}`);
+    }
   }
 
   /**

@@ -84,12 +84,18 @@ function component(report: HealthReport, name: string): HealthCheck {
  */
 function stubDataSource(options: {
   applied?: number;
+  appliedNames?: string[];
   failSelectOne?: boolean;
   delaySelectOneMs?: number;
   failMigrations?: boolean;
+  uninitialised?: boolean;
 } = {}): { dataSource: DataSource; queries: () => number } {
   let queries = 0;
+  const registered = MIGRATIONS.map((migration) => String((migration as any).name || ''));
   const applied = options.applied === undefined ? MIGRATIONS.length : options.applied;
+  // The service reads migration *names*: a count alone cannot tell a renamed
+  // migration from a missing one.
+  const names = options.appliedNames || registered.slice(0, applied);
   const dataSource = {
     query: async (sql: string) => {
       queries += 1;
@@ -101,8 +107,11 @@ function stubDataSource(options: {
         return [{ '?column?': 1 }];
       }
       if (/FROM migrations/.test(sql)) {
+        if (options.uninitialised) {
+          throw Object.assign(new Error('relation "migrations" does not exist'), { code: '42P01' });
+        }
         if (options.failMigrations) throw new Error('relation "migrations" does not exist');
-        return [{ applied }];
+        return names.map((name) => ({ name }));
       }
       if (/FROM health_incidents/.test(sql)) return [{ open: 0 }];
       return [];
@@ -133,6 +142,10 @@ test('a healthy evaluation reports every component, latency and timestamps', asy
     assert.ok(check.lastSuccessAt, `${check.component} remembers its last success`);
   });
   assert.deepEqual(report.migrations, { applied: MIGRATIONS.length, registered: MIGRATIONS.length, pending: 0 });
+  assert.equal(report.schema!.state, 'current', 'the schema is reported separately from connectivity');
+  assert.deepEqual(report.schema!.pendingMigrations, []);
+  assert.deepEqual(report.schema!.unknownMigrations, []);
+  assert.equal(report.schema!.appliedVersion, report.schema!.registeredVersion);
   assert.ok(report.uptimeSeconds >= 0);
   assert.equal(report.cached, false);
 });
@@ -166,7 +179,43 @@ test('pending migrations degrade the schema check', async () => {
 
   assert.equal(component(report, 'migrations').status, 'degraded');
   assert.equal(report.migrations!.pending, 1);
+  assert.equal(report.schema!.state, 'pending');
+  assert.deepEqual(report.schema!.pendingMigrations, ['CmqImportApproval1700000003400']);
   assert.equal(report.status, 'degraded');
+});
+
+test('a skipped migration is detected by name, not by count', async () => {
+  // The same number of applied rows, but one of them is not the migration this
+  // release registers: a count comparison would call this healthy.
+  const registered = MIGRATIONS.map((migration) => String((migration as any).name || ''));
+  const names = registered.slice(0, -1).concat('SkippedInDeployment1700000003400');
+  const report = await new HealthService(stubDataSource({ appliedNames: names }).dataSource).report(true);
+
+  assert.equal(component(report, 'migrations').status, 'degraded');
+  assert.equal(report.schema!.state, 'inconsistent');
+  assert.deepEqual(report.schema!.unknownMigrations, ['SkippedInDeployment1700000003400']);
+  assert.deepEqual(report.schema!.pendingMigrations, ['CmqImportApproval1700000003400']);
+});
+
+test('a database that ran a migration this release does not know is inconsistent', async () => {
+  const registered = MIGRATIONS.map((migration) => String((migration as any).name || ''));
+  const report = await new HealthService(
+    stubDataSource({ appliedNames: registered.concat('FutureRelease1700000003500') }).dataSource
+  ).report(true);
+
+  assert.equal(report.schema!.state, 'inconsistent');
+  assert.equal(report.schema!.pending, 0, 'nothing is pending, the database is simply ahead');
+  assert.deepEqual(report.schema!.unknownMigrations, ['FutureRelease1700000003500']);
+  assert.equal(report.status, 'degraded');
+});
+
+test('an uninitialised schema is reported as such, not as a healthy database', async () => {
+  const report = await new HealthService(stubDataSource({ uninitialised: true }).dataSource).report(true);
+
+  assert.equal(component(report, 'database').status, 'healthy');
+  assert.equal(component(report, 'migrations').status, 'degraded');
+  assert.equal(report.schema!.state, 'uninitialised');
+  assert.equal(report.schema!.applied, 0);
 });
 
 test('an unreadable migration table is reported without the driver message', async () => {

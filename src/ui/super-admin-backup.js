@@ -686,7 +686,7 @@
       const errorHost = h('div');
 
       const steps = h('ol', { class: 'backup-steps' },
-        h('li', { class: 'done' }, h('strong', { text: 'بررسی یکپارچگی و سازگاری' }), h('span', { text: 'پشتیبان باید تأییدشده و هم‌نسخه با شِمای فعلی باشد.' })),
+        h('li', { class: 'done' }, h('strong', { text: 'بررسی یکپارچگی و سازگاری' }), h('span', { text: 'پشتیبان باید تأییدشده باشد و شِمای آن با این نسخه سازگار باشد؛ نسخهٔ قدیمی‌تر پیش از تعویض به‌صورت خودکار با مهاجرت‌ها به‌روز می‌شود.' })),
         h('li', null, h('strong', { text: 'تهیهٔ نسخهٔ ایمنی' }), h('span', { text: 'پیش از هر تغییر، از وضعیت فعلی یک پشتیبان تأییدشده ساخته می‌شود.' })),
         h('li', null, h('strong', { text: 'بازنویسی در محیط موقت' }), h('span', { text: 'داده در یک تراکنش نوشته می‌شود و تا پایان اعتبارسنجی برای کاربران دیده نمی‌شود.' })),
         h('li', null, h('strong', { text: 'اعتبارسنجی' }), h('span', { text: 'تعداد ردیف‌ها، ارجاع فایل‌ها و محدودیت‌های پایگاه داده بررسی می‌شوند.' })),
@@ -764,6 +764,12 @@
           ['حجم', formatBytes(preflight.backup.sizeBytes)],
           ['نسخهٔ برنامه', preflight.backup.appVersion + ' → ' + preflight.appVersion],
           ['شِمای پشتیبان', U.faNum(preflight.backup.schemaVersion || 0) + ' → ' + U.faNum(preflight.schemaVersion || 0)],
+          [
+            'حالت بازیابی',
+            preflight.restoreMode === 'forward'
+              ? 'مهاجرت رو به جلو در نسخهٔ موقت (' + U.faNum((preflight.forwardMigrations || []).length) + ' مهاجرت)'
+              : 'هم‌نسخه، بدون مهاجرت'
+          ],
           ['محیط هدف', preflight.environment],
           ['تعویض', 'تراکنشی (اتمیک) با نسخهٔ ایمنی اجباری']
         ]),

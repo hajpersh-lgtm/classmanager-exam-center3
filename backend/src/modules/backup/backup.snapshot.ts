@@ -93,7 +93,7 @@ export const EXCLUDED_TABLES: Record<string, string> = {
 };
 
 /** Excluded tables that a restore must empty, so no stale session survives. */
-const RESET_EXCLUDED = [
+export const RESET_EXCLUDED = [
   'refresh_sessions',
   'game_content_tokens',
   'admin_reauth_grants',
@@ -106,7 +106,7 @@ interface Queryable {
   query(sql: string, parameters?: unknown[]): Promise<any>;
 }
 
-function quoteIdent(name: string): string {
+export function quoteIdent(name: string): string {
   return '"' + String(name).replace(/"/g, '""') + '"';
 }
 
@@ -114,16 +114,19 @@ export function backupFileName(backupId: string): string {
   return `backup-${backupId}.xdars`;
 }
 
-/** Discovers every base table in `public` and its writable columns. */
-export async function discoverTables(db: Queryable): Promise<SnapshotTable[]> {
-  const rows = await db.query(`
+/** Discovers every base table in `schema` and its writable columns. */
+export async function discoverTables(db: Queryable, schema = 'public'): Promise<SnapshotTable[]> {
+  const rows = await db.query(
+    `
     SELECT c.table_name, c.column_name, c.data_type, c.udt_name,
            c.is_generated, c.is_identity, c.identity_generation
       FROM information_schema.columns c
       JOIN information_schema.tables t
         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-     WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
-     ORDER BY c.table_name, c.ordinal_position`);
+     WHERE c.table_schema = $1 AND t.table_type = 'BASE TABLE'
+     ORDER BY c.table_name, c.ordinal_position`,
+    [schema]
+  );
   const byTable = new Map<string, SnapshotTable>();
   for (const row of rows as any[]) {
     const name = String(row.table_name);
@@ -149,14 +152,17 @@ interface ForeignKeyEdge {
   target: string;
 }
 
-async function foreignKeyEdges(db: Queryable): Promise<ForeignKeyEdge[]> {
-  const rows = await db.query(`
+export async function foreignKeyEdges(db: Queryable, schema = 'public'): Promise<ForeignKeyEdge[]> {
+  const rows = await db.query(
+    `
     SELECT src.relname AS source, dst.relname AS target
       FROM pg_constraint c
       JOIN pg_class src ON src.oid = c.conrelid
       JOIN pg_class dst ON dst.oid = c.confrelid
       JOIN pg_namespace n ON n.oid = src.relnamespace
-     WHERE c.contype = 'f' AND n.nspname = 'public'`);
+     WHERE c.contype = 'f' AND n.nspname = $1`,
+    [schema]
+  );
   return (rows as any[]).map((row) => ({ source: String(row.source), target: String(row.target) }));
 }
 
@@ -194,6 +200,29 @@ export function dependencyOrder(names: string[], edges: ForeignKeyEdge[]): strin
   return ordered;
 }
 
+/**
+ * Tables that `TRUNCATE … CASCADE` would empty *in addition* to the intended
+ * set, because they reference one of those tables. Emptying them would destroy
+ * data the restore deliberately keeps (the backup history, the migration
+ * table), so a non-empty answer is a refusal, not a warning.
+ */
+export function cascadeExtraTables(intended: string[], edges: Array<{ source: string; target: string }>): string[] {
+  const included = new Set(intended);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const edge of edges) {
+      if (included.has(edge.target) && !included.has(edge.source)) {
+        included.add(edge.source);
+        grew = true;
+      }
+    }
+  }
+  return Array.from(included)
+    .filter((name) => !intended.includes(name))
+    .sort();
+}
+
 function selectExpression(table: SnapshotTable): string {
   return table.columns
     .filter((column) => !column.generated)
@@ -206,11 +235,11 @@ function selectExpression(table: SnapshotTable): string {
     .join(', ');
 }
 
-function writableColumns(table: SnapshotTable): TableColumn[] {
+export function writableColumns(table: SnapshotTable): TableColumn[] {
   return table.columns.filter((column) => !column.generated);
 }
 
-function batchSize(table: SnapshotTable): number {
+export function batchSize(table: SnapshotTable): number {
   return table.columns.some((column) => column.udtName === 'bytea') ? 20 : 200;
 }
 
@@ -450,6 +479,8 @@ export interface ApplyOptions {
   key: Buffer;
   backupId: string;
   manifest: BackupManifest;
+  /** Target schema. `public` for the live database; a staging schema otherwise. */
+  schema?: string;
   onProgress?: (progress: number, stage: string) => Promise<void> | void;
 }
 
@@ -458,10 +489,20 @@ export interface ApplyResult {
   validation: Record<string, unknown>;
 }
 
-async function assetStats(db: Queryable, table: string, column: string): Promise<{ rows: number; bytes: number }> {
+/** `schema.table`, quoted, for every statement that must not rely on search_path. */
+export function qualified(schema: string, table: string): string {
+  return `${quoteIdent(schema)}.${quoteIdent(table)}`;
+}
+
+async function assetStats(
+  db: Queryable,
+  schema: string,
+  table: string,
+  column: string
+): Promise<{ rows: number; bytes: number }> {
   const rows = await db.query(
     `SELECT count(*)::int AS rows, COALESCE(sum(octet_length(${quoteIdent(column)})), 0)::bigint AS bytes
-       FROM ${quoteIdent(table)}`
+       FROM ${qualified(schema, table)}`
   );
   return { rows: Number(rows?.[0]?.rows || 0), bytes: Number(rows?.[0]?.bytes || 0) };
 }
@@ -481,8 +522,9 @@ async function assetStats(db: Queryable, table: string, column: string): Promise
  * validation rolls back to the exact previous state. A crash mid-restore is
  * rolled back by PostgreSQL itself.
  */
-export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptions): Promise<ApplyResult> {
-  const current = await discoverTables(queryRunner);
+async function restoreArchiveInto(queryRunner: QueryRunner, options: ApplyOptions): Promise<ApplyResult> {
+  const schema = options.schema || 'public';
+  const current = await discoverTables(queryRunner, schema);
   const byName = new Map(current.map((table) => [table.name, table]));
   const included = includedTables(current);
   const includedNames = new Set(included.map((table) => table.name));
@@ -496,12 +538,47 @@ export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptio
   }
 
   const truncate = included.map((table) => table.name).concat(RESET_EXCLUDED.filter((name) => byName.has(name)));
-  await queryRunner.query(`ALTER TABLE audit_events DISABLE TRIGGER audit_events_no_truncate`);
+  // Tables this restore keeps on purpose: outside every backup and not emptied
+  // deliberately (the migration table, the backup history).
+  const preserved = Object.keys(EXCLUDED_TABLES)
+    .filter((name) => byName.has(name) && !truncate.includes(name))
+    .sort();
+  const preservedBefore: Record<string, number> = {};
+  if (schema === 'public') {
+    // TRUNCATE … CASCADE also empties every table that references one of the
+    // listed ones, transitively. In the live schema that would destroy data the
+    // restore keeps, so it is a refusal, not a warning. A staging schema is
+    // discarded with the restore, so only the live one needs the guarantee.
+    const extra = cascadeExtraTables(truncate, await foreignKeyEdges(queryRunner, schema));
+    if (extra.length) {
+      throw new Error(
+        `refusing to restore: TRUNCATE CASCADE would also empty tables outside the restore set (${extra
+          .slice(0, 4)
+          .join(', ')})`
+      );
+    }
+    for (const name of preserved) {
+      const [count] = await queryRunner.query(`SELECT count(*)::int AS total FROM ${qualified(schema, name)}`);
+      preservedBefore[name] = Number(count?.total || 0);
+    }
+  }
+  // The append-only guard on the audit trail blocks TRUNCATE; it is disabled
+  // for that one statement and immediately restored. A schema old enough to
+  // predate the guard (or the table) simply has nothing to disable.
+  const guardRows = await queryRunner.query(
+    `SELECT 1 FROM pg_trigger t
+       JOIN pg_class c ON c.oid = t.tgrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = 'audit_events' AND n.nspname = $1 AND t.tgname = 'audit_events_no_truncate'`,
+    [schema]
+  );
+  const auditGuard = guardRows.length > 0;
+  if (auditGuard) await queryRunner.query(`ALTER TABLE ${qualified(schema, 'audit_events')} DISABLE TRIGGER audit_events_no_truncate`);
   try {
-    await queryRunner.query(`TRUNCATE TABLE ${truncate.map(quoteIdent).join(', ')} CASCADE`);
+    await queryRunner.query(`TRUNCATE TABLE ${truncate.map((name) => qualified(schema, name)).join(', ')} CASCADE`);
   } finally {
     // The guard is restored immediately; inserts are unaffected by it.
-    await queryRunner.query(`ALTER TABLE audit_events ENABLE TRIGGER audit_events_no_truncate`);
+    if (auditGuard) await queryRunner.query(`ALTER TABLE ${qualified(schema, 'audit_events')} ENABLE TRIGGER audit_events_no_truncate`);
   }
 
   const counts: Record<string, number> = {};
@@ -521,9 +598,9 @@ export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptio
       : '';
     const payload = JSON.stringify(batch);
     await queryRunner.query(
-      `INSERT INTO ${quoteIdent(table.name)} (${columnList})${override}
+      `INSERT INTO ${qualified(schema, table.name)} (${columnList})${override}
        SELECT ${columnList}
-         FROM json_populate_recordset(NULL::public.${quoteIdent(table.name)}, $1::json)`,
+         FROM json_populate_recordset(NULL::${qualified(schema, table.name)}, $1::json)`,
       [payload]
     );
     counts[table.name] = (counts[table.name] || 0) + batch.length;
@@ -572,48 +649,50 @@ export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptio
     if ((counts[table.name] || 0) !== table.rows) throw new Error(`table ${table.name} was not restored completely`);
   }
 
+  // A table the restore must preserve cannot have moved. Only the live schema
+  // captures the baseline; a staging schema is discarded with the restore.
+  for (const name of Object.keys(preservedBefore)) {
+    const [count] = await queryRunner.query(`SELECT count(*)::int AS total FROM ${qualified(schema, name)}`);
+    const total = Number(count?.total || 0);
+    if (total !== preservedBefore[name]) {
+      throw new Error(`restore changed ${name}, a table it must preserve (${preservedBefore[name]} → ${total} rows)`);
+    }
+  }
+
   // Binary assets: the byte totals prove the files came back, not just the rows.
   const assets = [];
   for (const asset of options.manifest.assets) {
-    const actual = await assetStats(queryRunner, asset.table, asset.column);
+    if (!byName.has(asset.table)) continue;
+    const actual = await assetStats(queryRunner, schema, asset.table, asset.column);
     if (actual.rows !== asset.rows || actual.bytes !== asset.bytes) {
       throw new Error(`asset ${asset.table}.${asset.column} does not match the manifest`);
     }
     assets.push({ ...asset, actual });
   }
 
-  // Explicit reference checks for the binary asset tables.
-  const orphanRows = await queryRunner.query(`
-    SELECT 'student_photos.student_id' AS reference, count(*)::int AS orphans
-      FROM student_photos p LEFT JOIN students s ON s.id = p.student_id
-     WHERE p.student_id IS NOT NULL AND s.id IS NULL
-    UNION ALL
-    SELECT 'teacher_profile_photos.user_id', count(*)::int
-      FROM teacher_profile_photos p LEFT JOIN users u ON u.id = p.user_id
-     WHERE p.user_id IS NOT NULL AND u.id IS NULL
-    UNION ALL
-    SELECT 'game_package_files.package_id', count(*)::int
-      FROM game_package_files f LEFT JOIN game_packages p ON p.id = f.package_id
-     WHERE p.id IS NULL
-    UNION ALL
-    SELECT 'support_attachments.message_id', count(*)::int
-      FROM support_attachments a LEFT JOIN support_messages m ON m.id = a.message_id
-     WHERE m.id IS NULL
-    UNION ALL
-    SELECT 'support_attachments.ticket_id', count(*)::int
-      FROM support_attachments a LEFT JOIN support_tickets t ON t.id = a.ticket_id
-     WHERE t.id IS NULL`);
-  const orphans = (orphanRows as any[]).filter((row) => Number(row.orphans) > 0);
-  if (orphans.length) {
-    throw new Error(`restored data has broken file references (${orphans.map((row) => row.reference).join(', ')})`);
+  // Explicit reference checks for the binary asset tables. Only the checks whose
+  // tables exist in the target schema run, so an older backup can still be
+  // loaded into the schema it was taken from.
+  const references = referenceChecks(schema, includedNames);
+  let fileReferenceChecks = 0;
+  if (references.sql) {
+    const orphanRows = await queryRunner.query(references.sql);
+    fileReferenceChecks = orphanRows.length;
+    const orphans = (orphanRows as any[]).filter((row) => Number(row.orphans) > 0);
+    if (orphans.length) {
+      throw new Error(`restored data has broken file references (${orphans.map((row) => row.reference).join(', ')})`);
+    }
   }
 
   // Validate any foreign key that was added as NOT VALID; a normal constraint
   // was already enforced row by row during the insert.
-  const unvalidated = await queryRunner.query(`
-    SELECT conrelid::regclass::text AS table_name, conname
-      FROM pg_constraint
-     WHERE contype = 'f' AND NOT convalidated AND connamespace = 'public'::regnamespace`);
+  const unvalidated = await queryRunner.query(
+    `SELECT conrelid::regclass::text AS table_name, conname
+       FROM pg_constraint
+      WHERE contype = 'f' AND NOT convalidated
+        AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1)`,
+    [schema]
+  );
   for (const row of unvalidated as any[]) {
     await queryRunner.query(`ALTER TABLE ${row.table_name} VALIDATE CONSTRAINT ${quoteIdent(row.conname)}`);
   }
@@ -621,16 +700,75 @@ export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptio
   return {
     counts,
     validation: {
+      schema,
       tables: options.manifest.tables.length,
       rows: Object.values(counts).reduce((sum, value) => sum + value, 0),
+      preservedTables: Object.keys(preservedBefore).length,
       assets: assets.length,
       assetRows: assets.reduce((sum, asset) => sum + asset.actual.rows, 0),
       assetBytes: assets.reduce((sum, asset) => sum + asset.actual.bytes, 0),
-      fileReferenceChecks: orphanRows.length,
+      fileReferenceChecks,
       orphanReferences: 0,
       validatedConstraints: (unvalidated as any[]).length
     }
   };
+}
+
+/**
+ * The binary-asset reference checks, restricted to tables the target schema
+ * actually has. A schema older than a given asset table simply has no such
+ * reference to break.
+ */
+export function referenceChecks(schema: string, present: Set<string>): { sql: string; labels: string[] } {
+  const parts: string[] = [];
+  const labels: string[] = [];
+  const add = (needs: string[], label: string, body: string) => {
+    if (!needs.every((name) => present.has(name))) return;
+    labels.push(label);
+    parts.push(`SELECT '${label}' AS reference, count(*)::int AS orphans FROM ${body}`);
+  };
+  const t = (name: string) => qualified(schema, name);
+  add(
+    ['student_photos', 'students'],
+    'student_photos.student_id',
+    `${t('student_photos')} p LEFT JOIN ${t('students')} st ON st.id = p.student_id
+      WHERE p.student_id IS NOT NULL AND st.id IS NULL`
+  );
+  add(
+    ['teacher_profile_photos', 'users'],
+    'teacher_profile_photos.user_id',
+    `${t('teacher_profile_photos')} p LEFT JOIN ${t('users')} u ON u.id = p.user_id
+      WHERE p.user_id IS NOT NULL AND u.id IS NULL`
+  );
+  add(
+    ['game_package_files', 'game_packages'],
+    'game_package_files.package_id',
+    `${t('game_package_files')} f LEFT JOIN ${t('game_packages')} pk ON pk.id = f.package_id
+      WHERE pk.id IS NULL`
+  );
+  add(
+    ['support_attachments', 'support_messages'],
+    'support_attachments.message_id',
+    `${t('support_attachments')} a LEFT JOIN ${t('support_messages')} m ON m.id = a.message_id
+      WHERE m.id IS NULL`
+  );
+  add(
+    ['support_attachments', 'support_tickets'],
+    'support_attachments.ticket_id',
+    `${t('support_attachments')} a LEFT JOIN ${t('support_tickets')} tk ON tk.id = a.ticket_id
+      WHERE tk.id IS NULL`
+  );
+  return { sql: parts.join(' UNION ALL '), labels };
+}
+
+/** Restores into the live schema — the same-version fast path. */
+export async function applyArchive(queryRunner: QueryRunner, options: ApplyOptions): Promise<ApplyResult> {
+  return restoreArchiveInto(queryRunner, { ...options, schema: 'public' });
+}
+
+/** Restores into an explicit schema, used by the staged forward restore. */
+export async function applyArchiveIntoSchema(queryRunner: QueryRunner, options: ApplyOptions): Promise<ApplyResult> {
+  return restoreArchiveInto(queryRunner, options);
 }
 
 export async function currentSchemaVersion(dataSource: DataSource): Promise<number> {
