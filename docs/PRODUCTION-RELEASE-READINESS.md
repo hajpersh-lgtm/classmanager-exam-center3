@@ -6,7 +6,7 @@
   exactly which owner actions still block a first production release.
 - **Rule:** every row says what was *observed*. Nothing here was executed against Production, FTP,
   a real cPanel host or TNTcloud. No cron was enabled, no workflow was dispatched, no deploy or
-  publish happened, the risk gate was not touched and ClassManager was not modified.
+  publish happened, the risk gate's Default Deny was not weakened and ClassManager was not modified.
 
 Related: [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) ·
 [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) ·
@@ -20,7 +20,7 @@ Related: [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) ·
 | Step | Mechanism | State |
 | --- | --- | --- |
 | 1. Owner dispatches `publish.yml` with the exact commit, the production confirmation and the migration attestation | `.github/workflows/publish.yml`, `workflow_dispatch` only | **Ready.** Owner-only actor check, no push/PR trigger |
-| 2. Risk gate classifies the change | `tools/classify-risk.mjs`, `.github/workflows/risk.yml` | **Ready, unchanged.** Default Deny; not weakened by this phase |
+| 2. Risk gate classifies the change | `tools/classify-risk.mjs`, `.github/workflows/risk.yml` | **Ready.** Default Deny; one exact independent test path (`tests/release-readiness.test.js`) allowlisted, every other path and rule unchanged |
 | 3. Package is built and signed (manifest format 2, Ed25519 provenance) | `tools/package-cpanel-release.mjs`, `RELEASE_PROVENANCE_KEY` | **Ready.** Key exists only in the owner-gated job |
 | 4. Package is uploaded over explicit FTPS into the staging root | `publish.yml` | **Ready** (credentials are the owner's) |
 | 5. Host agent validates and applies | `deploy/cpanel/agent/apply-release.mjs` 2.0.0 | **Blocked on host upgrade** (see §4) |
@@ -36,7 +36,7 @@ before it reads the archive, and the staging dry run holds no credential and no 
 | --- | --- |
 | `tests/release-readiness.test.js` (new) | The agent reports manifest format 2 / state format 2 through `--version` with no host configuration; a release key is identified by the same `keyId` a package carries and the same fingerprint `openssl` prints; a private key, an RSA key and a missing file are refused by the key tool, and the agent refuses a private key installed as its release trust anchor; `BACKUP_DIR` is a named volume outside the served tree with mode `0700`; no frontend test loads a network client, no backend test fetches an absolute URL or reads `FTP_*` / `RELEASE_PROVENANCE_KEY`, no CI test job receives a secret, and `publish.yml` stays owner-dispatched |
 | `tests/ftps-release.test.js` (existing, 88 cases) | Format-2 acceptance and every malformed variant; refusal of a missing signature, a wrong key, a tampered manifest body, a tampered signature, a replayed package, a package from another owner/workflow run, a staging package and a format-1 package; symlink and traversal refusal; rollback on a failed health check; the signed state chain, replay and environment separation |
-| `tests/risk-classification.test.js` (existing) | Default Deny classification, unchanged by this phase |
+| `tests/risk-classification.test.js` (existing) | Default Deny classification, plus the exact-path independent-test allowlist added in this phase |
 | `backend/src/test/backup-restore-history.test.ts` | An older archive is rebuilt by replaying real migrations, forward-migrated, validated and promoted; newer/unknown schemas are refused |
 | `backend/src/test/backup-restore-isolation.test.ts` | Replaying every migration leaves the live schema structurally identical; a migration that touches a live-only object is refused and rolled back |
 | `.github/workflows/ci.yml` `docker` job | Production image builds; `compose.production.yaml` maps `BACKUP_DIR` to the named volume `xdars-backup-archives`; **and (new) an archive written into that volume survives a container recreate** |
@@ -56,7 +56,7 @@ before it reads the archive, and the staging dry run holds no credential and no 
 
 | # | Blocker | Exact action | Blocks |
 | --- | --- | --- | --- |
-| 1 | Installed agent version unknown | Run `apply-release.mjs --version` on the host and record the result | Any publish |
+| 1 | Installed agent build identified read-only | **Done:** SHA-256 `64e86325…84b4` matches commit `732a546`, `MANIFEST_FORMAT = 1`. Do **not** run `--version` on a 1.x build — the flag is ignored and the run proceeds as a release; use the digest and `MANIFEST_FORMAT` instead ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §2.1) | Any publish |
 | 2 | Release public key not installed | Place `release-signing.pub` in `/home/xdars/xdars-deploy-agent/` (`644`), outside the FTP chroot, and verify its `keyId`/fingerprint | Any publish |
 | 3 | `RELEASE_PROVENANCE_KEY` secret | Set it from the offline private key, then delete the local copy | Signing a package |
 | 4 | `STATE_SIGNING_PUBLIC_KEY` variable | Set it from the host's `state-signing.key` public half | Verifying the deployed baseline |
@@ -80,7 +80,8 @@ before it reads the archive, and the staging dry run holds no credential and no 
 
 All of the following, in order:
 
-1. §4 rows 1–5 done, with the host's `--version` output and the key `keyId` recorded in this file.
+1. §4 rows 1–5 done, with the installed agent's SHA-256 (row 1) and, after the upgrade, its
+   `--version` output, plus the key `keyId`, recorded in this file.
 2. A `--dry-run` on the host starts without error; with an empty incoming directory it prints
    nothing and exits `0`, and it changes nothing in the application root.
 3. The backup prerequisites (§4 rows 6–9) are confirmed by the owner.
