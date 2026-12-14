@@ -210,6 +210,44 @@
     );
   }
 
+  /**
+   * Internal-consistency card. It draws only what the API computed; when the
+   * sample is below the documented minimum it shows the reason and the counts
+   * instead of a coefficient, never a placeholder number.
+   */
+  function reliabilityPanel(report) {
+    const rel = report && report.reliability;
+    const students = rel && rel.students != null ? rel.students : 0;
+    const items = rel && rel.items != null ? rel.items : 0;
+    const counts = h('p', { class: 'small muted', text: 'پاسخ‌برگ واجد شرایط: ' + U.faNum(students) + ' · سؤال واجد شرایط: ' + U.faNum(items) });
+    if (!rel || !rel.available) {
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'پایایی آزمون' }), D.badge('نامشخص', 'gray')),
+        D.notice((rel && rel.reason) || 'دادهٔ کافی برای محاسبهٔ پایایی وجود ندارد.', 'info'),
+        counts,
+        rel && rel.caution ? h('p', { class: 'small muted', text: rel.caution }) : null
+      );
+    }
+    const band = rel.interpretation || {};
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'پایایی آزمون' }),
+        D.badge(
+          rel.metricLabel + ' · ' + U.faNum(rel.coefficient, { maximumFractionDigits: 3 }),
+          band.level === 'low' || band.level === 'borderline' ? 'orange' : 'green'
+        )
+      ),
+      h('div', { class: 'stats-grid' },
+        D.statCard('ضریب پایایی', U.faNum(rel.coefficient, { maximumFractionDigits: 3 }), rel.metricLabel, 'chart', 'violet'),
+        D.statCard('پاسخ‌برگ واجد شرایط', U.faNum(rel.students), 'پاسخ‌برگ نهایی با نمرهٔ معتبر', 'users', 'blue'),
+        D.statCard('سؤال واجد شرایط', U.faNum(rel.items), 'سؤال با نمرهٔ معتبر', 'bank', 'gray'),
+        D.statCard('تفسیر', band.label || '—', band.note || '', 'check', band.level === 'low' ? 'orange' : 'green')
+      ),
+      rel.interpretation && rel.interpretation.note ? D.notice(rel.interpretation.note, 'info') : null,
+      rel.caution ? h('p', { class: 'small muted', text: rel.caution }) : null
+    );
+  }
+
   function classPanel(report) {
     const byClass = report.class.byClass;
     const trend = report.class.trend;
@@ -239,7 +277,8 @@
               ]))
             : D.emptyState('کلاسی به این آزمون متصل نیست.', 'برای تحلیل کلاسی، آزمون را به یک کلاس تخصیص دهید.')
         )
-      )
+      ),
+      reliabilityPanel(report)
     ];
   }
 
@@ -553,5 +592,5 @@
     await load();
   }
 
-  CM.analyticsPage = { render: render };
+  CM.analyticsPage = { render: render, reliabilityPanel: reliabilityPanel };
 })(typeof window !== 'undefined' ? window : globalThis);

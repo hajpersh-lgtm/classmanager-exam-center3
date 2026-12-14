@@ -14,6 +14,7 @@ import { errors } from '../../common/errors';
 import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { ExamSnapshot, SnapshotQuestion, correctAnswerText, studentAnswerText } from '../exams/snapshot';
+import { buildReliabilitySample } from './reliability-sample';
 
 const U = shared.util;
 const A = shared.analytics;
@@ -119,6 +120,10 @@ export class AnalyticsService {
     const included = new Set(rows.map((row) => row.attemptId));
     const sampledAttempts = valid.filter((attempt) => included.has(attempt.id));
     const questionRows = this.questionAnalytics(sampledAttempts, recordByAttempt, snapshot, rows);
+    // Reliability uses the same filtered sample as every other figure, so a
+    // class or date filter can never leave a coefficient computed from sheets
+    // the teacher excluded.
+    const reliability = this.reliabilityReport(sampledAttempts, recordByAttempt, snapshot);
 
     const percentages = rows.filter((row) => row.percentage != null).map((row) => row.percentage);
     const scores = rows.filter((row) => row.score != null).map((row) => row.score);
@@ -207,7 +212,8 @@ export class AnalyticsService {
       },
       questions: questionRows,
       students: studentRows,
-      teaching: plan
+      teaching: plan,
+      reliability: reliability
     };
   }
 
@@ -456,6 +462,30 @@ export class AnalyticsService {
         return out;
       })
       .sort((a, b) => a.order - b.order);
+  }
+
+  /**
+   * Reliability sample.
+   *
+   * The eligible item set comes from the exam's published snapshot plus the
+   * grading rows that actually scored each question, never from the items that
+   * happen to be present on one sheet. A sheet with incomplete grading (a
+   * pending manual score, or a missing/non-numeric item score) leaves the
+   * sample as a whole, so one incomplete sheet can no longer delete an
+   * otherwise eligible item for every other student. A manually graded item
+   * enters the coefficient only when every included sheet carries a valid
+   * teacher score for it; otherwise the item is excluded, never filled in.
+   * Zero is a real score — only an absent or non-numeric value counts as
+   * missing. The shared engine picks KR-20 versus Cronbach's alpha and applies
+   * the documented minimum-sample policy.
+   */
+  private reliabilityReport(
+    attempts: ExamAttempt[],
+    recordByAttempt: Map<string, GradingRecord>,
+    snapshot: ExamSnapshot
+  ) {
+    const sample = buildReliabilitySample(attempts, recordByAttempt, snapshot);
+    return A.reliability(sample.items, sample.students);
   }
 
   /** Option labels with how often each was chosen; null for free-text types. */

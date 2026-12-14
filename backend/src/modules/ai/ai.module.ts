@@ -10,6 +10,7 @@ import { AiAdminService } from './ai-admin.service';
 import { AiController } from './ai.controller';
 import { AiGatewayService } from './ai-gateway.service';
 import { AiQuotaService } from './ai-quota.service';
+import { AiStatusService } from './ai-status.service';
 import { AiUsageService } from './ai-usage.service';
 import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/registry';
 
@@ -26,6 +27,7 @@ import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/r
     AiQuotaService,
     AiUsageService,
     AiAdminService,
+    AiStatusService,
     AiGatewayService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }
   ],

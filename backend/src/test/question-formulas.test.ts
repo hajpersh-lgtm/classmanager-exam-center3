@@ -249,6 +249,105 @@ test('question formulas — persistence, snapshots and student attempts', async 
     assert.deepEqual(frozen[0].published_snapshot.questions[0].formulas, formulas);
   });
 
+  await t.test('grading, submission and the released result all carry the formulas', async () => {
+    const answered = await helpers.api(
+      ctx,
+      'PUT',
+      `/student/attempts/${attemptId}/answers/${questionId}`,
+      { answer: 1 },
+      studentToken
+    );
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    const submitted = await helpers.api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, studentToken);
+    assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+
+    const teacherView = await helpers.api(ctx, 'GET', `/submissions/${attemptId}`, undefined, owner.token);
+    assert.equal(teacherView.status, 200, JSON.stringify(teacherView.body));
+    assert.deepEqual(teacherView.body.questions[0].formulas, formulas, 'teacher grading reads the frozen sources');
+
+    const finalized = await helpers.api(ctx, 'POST', `/submissions/${attemptId}/finalize`, {}, owner.token);
+    assert.equal(finalized.status, 201, JSON.stringify(finalized.body));
+    const released = await helpers.api(ctx, 'POST', `/submissions/${attemptId}/release`, {}, owner.token);
+    assert.equal(released.status, 201, JSON.stringify(released.body));
+
+    const result = await helpers.api(ctx, 'GET', `/student/attempts/${attemptId}/result`, undefined, studentToken);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.result.answers[0].formulas, formulas, 'the student result carries the frozen sources');
+    assert.ok(result.body.result.answers[0].correctAnswer, 'the answer key is released by default');
+  });
+
+  await t.test('formulas never bypass the answer-release setting', async () => {
+    const secretQuestion = await helpers.api(
+      ctx,
+      'POST',
+      questionPath,
+      {
+        type: 'mcq',
+        text: 'سؤال با فرمول و کلید محرمانه.',
+        options: ['۱', '۲'],
+        correct: 1,
+        points: 2,
+        grade: 'ششم',
+        subject: 'ریاضی',
+        formulas: ['\\sqrt{9}']
+      },
+      owner.token
+    );
+    assert.equal(secretQuestion.status, 201, JSON.stringify(secretQuestion.body));
+    const secretExam = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/exams`,
+      {
+        title: 'آزمون کلید محرمانه',
+        grade: 'ششم',
+        subject: 'ریاضی',
+        durationMinutes: 20,
+        settings: { releaseAnswers: false },
+        questions: [{ questionId: secretQuestion.body.id, points: 2 }]
+      },
+      owner.token
+    );
+    assert.equal(secretExam.status, 201, JSON.stringify(secretExam.body));
+    const published = await helpers.api(ctx, 'POST', `/exams/${secretExam.body.id}/publish`, {}, owner.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    const classroom = await ctx.dataSource.query(
+      `SELECT id FROM classes WHERE workspace_id = $1 ORDER BY created_at LIMIT 1`,
+      [owner.workspaceId]
+    );
+    const assignment = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/assignments`,
+      { examId: secretExam.body.id, classId: classroom[0].id },
+      owner.token
+    );
+    assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
+    const start = await helpers.api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, studentToken);
+    assert.equal(start.status, 201, JSON.stringify(start.body));
+    const secretAttempt = start.body.attempt.id as string;
+    await helpers.api(
+      ctx,
+      'PUT',
+      `/student/attempts/${secretAttempt}/answers/${secretQuestion.body.id}`,
+      { answer: 1 },
+      studentToken
+    );
+    const submitted = await helpers.api(ctx, 'POST', `/student/attempts/${secretAttempt}/submit`, {}, studentToken);
+    assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+    const finalized = await helpers.api(ctx, 'POST', `/submissions/${secretAttempt}/finalize`, {}, owner.token);
+    assert.equal(finalized.status, 201, JSON.stringify(finalized.body));
+    const released = await helpers.api(ctx, 'POST', `/submissions/${secretAttempt}/release`, {}, owner.token);
+    assert.equal(released.status, 201, JSON.stringify(released.body));
+
+    const result = await helpers.api(ctx, 'GET', `/student/attempts/${secretAttempt}/result`, undefined, studentToken);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const answer = result.body.result.answers[0];
+    assert.deepEqual(answer.formulas, ['\\sqrt{9}'], 'the formula the student saw is still released');
+    assert.equal(answer.correctAnswer, undefined, 'the answer key stays private when releaseAnswers is off');
+    assert.equal(answer.explanation, undefined);
+  });
+
   await t.test('the shared exam bank exposes the same formula sources', async () => {
     // The previous subtest changed the bank question; restore the sources the
     // shared entry is expected to freeze.

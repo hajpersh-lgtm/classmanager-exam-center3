@@ -8,6 +8,7 @@ import { PERMISSIONS } from '../admin/permissions';
 import { PlatformAdminService } from '../admin/admin.service';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { AiAdminService } from './ai-admin.service';
+import { AiStatusService } from './ai-status.service';
 
 /**
  * The reason is optional on the DTO so a sensitive route answers
@@ -47,7 +48,8 @@ export class AiAdminController {
   constructor(
     private readonly admin: PlatformAdminService,
     private readonly reauth: ReauthService,
-    private readonly aiAdmin: AiAdminService
+    private readonly aiAdmin: AiAdminService,
+    private readonly aiStatus: AiStatusService
   ) {}
 
   @Get('usage')
@@ -69,6 +71,18 @@ export class AiAdminController {
     if (principal.kind !== 'user') throw errors.forbidden();
     await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
     return this.aiAdmin.facets();
+  }
+
+  /**
+   * Read-only provider status. It makes no provider call and returns only
+   * configuration, the two server-side gates and aggregate ledger timestamps —
+   * never a key, a header, a payload or a teacher/student identity.
+   */
+  @Get('status')
+  async status(@CurrentPrincipal() principal: Principal) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    return this.aiStatus.status();
   }
 
   @Get('quotas')
