@@ -199,6 +199,11 @@ the workflow can prove what it published.
 
 ### Upgrading the host agent (required before the next publish)
 
+The step-by-step procedure, the version to expect, the safe way to check the installed key's
+`keyId`/fingerprint and the rollback path live in
+[`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md). The summary below is the
+short version.
+
 The agent that is installed today understands only format 1, so after this change reaches `main` it
 will refuse every package the publish workflow uploads (`rejected`, "unsupported manifest format").
 That is the safe direction — nothing is applied — but it also means **production publishing stays

@@ -140,3 +140,18 @@ jobs:
             and any(.services.app.volumes[]; .type == "volume" and .target == "/var/lib/xdars-backups")
             and .volumes.backup_archives.name == "xdars-backup-archives"
           ' /tmp/xdars-compose.json
+      # The declaration above only says a volume is mounted. This writes an
+      # archive into it from one container, starts a second, fresh container on
+      # the same volume (what `docker compose up --force-recreate` does) and
+      # reads the bytes back. A backup that did not survive a recreate is not a
+      # backup, and no static check can prove that.
+      - name: An archive survives a container recreate
+        run: |
+          set -eu
+          VOLUME=xdars-backup-rehearsal
+          docker volume create "$VOLUME"
+          trap 'docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true' EXIT
+          docker run --rm -v "$VOLUME:/var/lib/xdars-backups" xdars:ci \
+            node -e "require('node:fs').writeFileSync('/var/lib/xdars-backups/rehearsal.bin', 'archive-bytes')"
+          docker run --rm -v "$VOLUME:/var/lib/xdars-backups" xdars:ci \
+            node -e "const fs = require('node:fs'); const bytes = fs.readFileSync('/var/lib/xdars-backups/rehearsal.bin', 'utf8'); if (bytes !== 'archive-bytes') { console.error('archive lost across recreate'); process.exit(1); } console.log('archive survived the recreate');"

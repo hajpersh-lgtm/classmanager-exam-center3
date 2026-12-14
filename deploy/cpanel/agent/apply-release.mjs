@@ -116,6 +116,18 @@ export const RELEASE_CHANNELS = [PRODUCTION_CHANNEL, 'staging'];
  * can produce a package this agent accepts.
  */
 export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
+
+/**
+ * The agent's own version, reported by `apply-release.mjs --version`.
+ *
+ * The host has no SSH, so an operator cannot diff the installed file against
+ * `main`: the only reliable question to ask the host is "which contract do you
+ * implement?". `2.0.0` is the first build that understands manifest format 2
+ * (release provenance) and signed state format 2, so a publish is only safe
+ * once the installed agent reports at least this version. See
+ * docs/HOST-AGENT-UPGRADE-CHECKLIST.md.
+ */
+export const AGENT_VERSION = '2.0.0';
 export const PROVENANCE_FORMAT = 1;
 export const PROVENANCE_SCHEMA = 'cmec-release-provenance/1';
 export const PROVENANCE_ALGORITHM = 'ed25519';
@@ -434,6 +446,15 @@ export function loadReleasePublicKey(keyFile) {
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
+  }
+  // The trust anchor is public by definition. `crypto.createPublicKey` happily
+  // derives the public half of a private key, so installing the wrong half would
+  // leave the release signing secret on the host and still verify every package.
+  // Refuse the file instead of accepting secret material the host must not have.
+  if (/PRIVATE KEY/.test(pem.toString('utf8'))) {
+    throw new Error(
+      `the release signing public key ${keyFile} contains a private key; install only the public half and keep the private key on the trusted machine`,
+    );
   }
   const key = crypto.createPublicKey(pem);
   if (key.asymmetricKeyType !== 'ed25519') {
@@ -1482,7 +1503,29 @@ async function processOne(ctx, release) {
   }
 }
 
+/**
+ * What this build is, in the terms a publish depends on. Read-only: it touches
+ * no file, no lock and no network, so it is safe to run on the host at any time.
+ */
+export function agentIdentity() {
+  return {
+    agent: 'cmec-release-agent',
+    version: AGENT_VERSION,
+    manifestFormat: MANIFEST_FORMAT,
+    stateFormat: STATE_FORMAT,
+    provenanceSchema: PROVENANCE_SCHEMA,
+    productionWorkflow: PRODUCTION_WORKFLOW,
+  };
+}
+
 export async function main(argv = process.argv.slice(2)) {
+  // Answered before `config()` on purpose: identifying the installed build must
+  // not depend on the host's environment being complete, and a missing
+  // CMEC_ENV would otherwise turn `--version` into an error.
+  if (argv.includes('--version')) {
+    process.stdout.write(`${JSON.stringify(agentIdentity())}\n`);
+    return 0;
+  }
   const cfg = config();
   const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
 
