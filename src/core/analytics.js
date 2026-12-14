@@ -334,7 +334,7 @@
     const k = list.length;
 
     if (!k || !n) {
-      return unavailable('برای محاسبهٔ پایایی، پاسخ‌برگ نهایی‌شده و سؤال خودنمرهٔ معتبر لازم است.', n, k);
+      return unavailable('برای محاسبهٔ پایایی، پاسخ‌برگ نهایی‌شده و سؤال با نمرهٔ معتبر لازم است.', n, k);
     }
     if (n < MIN_RELIABILITY_STUDENTS) {
       return unavailable(
@@ -345,7 +345,7 @@
     }
     if (k < MIN_RELIABILITY_ITEMS) {
       return unavailable(
-        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_ITEMS) + ' سؤال خودنمرهٔ معتبر لازم است؛ اکنون ' + U.faNum(k) + ' سؤال واجد شرایط است.',
+        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_ITEMS) + ' سؤال با نمرهٔ معتبر لازم است؛ اکنون ' + U.faNum(k) + ' سؤال واجد شرایط است.',
         n,
         k
       );

@@ -239,8 +239,8 @@
       ),
       h('div', { class: 'stats-grid' },
         D.statCard('ضریب پایایی', U.faNum(rel.coefficient, { maximumFractionDigits: 3 }), rel.metricLabel, 'chart', 'violet'),
-        D.statCard('پاسخ‌برگ واجد شرایط', U.faNum(rel.students), 'پاسخ‌برگ نهایی‌شدهٔ خودنمره', 'users', 'blue'),
-        D.statCard('سؤال واجد شرایط', U.faNum(rel.items), 'سؤال خودنمرهٔ پایدار', 'bank', 'gray'),
+        D.statCard('پاسخ‌برگ واجد شرایط', U.faNum(rel.students), 'پاسخ‌برگ نهایی با نمرهٔ معتبر', 'users', 'blue'),
+        D.statCard('سؤال واجد شرایط', U.faNum(rel.items), 'سؤال با نمرهٔ معتبر', 'bank', 'gray'),
         D.statCard('تفسیر', band.label || '—', band.note || '', 'check', band.level === 'low' ? 'orange' : 'green')
       ),
       rel.interpretation && rel.interpretation.note ? D.notice(rel.interpretation.note, 'info') : null,

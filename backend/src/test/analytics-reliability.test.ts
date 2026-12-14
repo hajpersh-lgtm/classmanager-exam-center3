@@ -164,12 +164,13 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
 
   const students = [];
   for (let index = 1; index <= 12; index += 1) students.push(await createStudent(owner, `دانش‌آموز ${index}`, classId));
+  const krAttemptIds: string[] = [];
   for (let column = 0; column < 12; column += 1) {
     const answers: Record<string, unknown> = {};
     krQuestions.forEach((question, item) => {
       answers[question.id] = krColumns[item][column] === 1 ? 0 : 1;
     });
-    await runAttempt(students[column], krAssignment.body.id, answers);
+    krAttemptIds.push(await runAttempt(students[column], krAssignment.body.id, answers));
   }
   // A sheet that was started and never submitted must not enter the sample.
   const unfinished = await createStudent(owner, 'دانش‌آموز ناتمام', classId);
@@ -224,6 +225,59 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     await runAttempt(students[column], alphaAssignment.body.id, answers);
   }
 
+  // Mixed exam: the same four automatic items plus one essay graded by hand.
+  // Alpha over the five items is 0.766; with one pending sheet it is 0.783
+  // over the remaining eleven sheets, because the essay is complete for them.
+  const essay = await createQuestion(owner, {
+    type: 'essay',
+    text: 'پاسخ تشریحی',
+    points: 2,
+    grade: 'ششم',
+    subject: 'ریاضی'
+  });
+  const mixedExam = await createExam(owner, 'آزمون ترکیبی', [
+    { questionId: krQuestions[0].id, points: 1 },
+    { questionId: krQuestions[1].id, points: 1 },
+    { questionId: krQuestions[2].id, points: 1 },
+    { questionId: krQuestions[3].id, points: 1 },
+    { questionId: essay.id, points: 2 }
+  ]);
+  const mixedAssignment = await helpers.api(
+    ctx,
+    'POST',
+    `/workspaces/${owner.workspaceId}/assignments`,
+    { examId: mixedExam.id, classId },
+    owner.token
+  );
+  assert.equal(mixedAssignment.status, 201, JSON.stringify(mixedAssignment.body));
+  const essayScores = [2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0];
+  const mixedAttemptIds: string[] = [];
+  for (let column = 0; column < 12; column += 1) {
+    const answers: Record<string, unknown> = {};
+    krQuestions.forEach((question, item) => {
+      answers[question.id] = krColumns[item][column] === 1 ? 0 : 1;
+    });
+    answers[essay.id] = 'پاسخ ' + (column + 1);
+    const attemptId = await runAttempt(students[column], mixedAssignment.body.id, answers);
+    const graded = await helpers.api(ctx, 'PATCH', `/submissions/${attemptId}/grade`, { scores: { 4: essayScores[column] } }, owner.token);
+    assert.equal(graded.status, 200, JSON.stringify(graded.body));
+    mixedAttemptIds.push(attemptId);
+  }
+
+  async function withGradingDetails(attemptId: string, change: (details: any) => void, run: () => Promise<void>) {
+    const rows = await ctx.dataSource.query('SELECT details FROM grading_records WHERE attempt_id = $1', [attemptId]);
+    assert.equal(rows.length, 1);
+    const original = JSON.stringify(rows[0].details);
+    const details = JSON.parse(original);
+    change(details);
+    await ctx.dataSource.query('UPDATE grading_records SET details = $1 WHERE attempt_id = $2', [JSON.stringify(details), attemptId]);
+    try {
+      await run();
+    } finally {
+      await ctx.dataSource.query('UPDATE grading_records SET details = $1 WHERE attempt_id = $2', [original, attemptId]);
+    }
+  }
+
   await t.test('KR-20 is reported with the hand-calculated coefficient and counts', async () => {
     const response = await helpers.api(ctx, 'GET', `/analytics/exams/${krExam.id}`, undefined, owner.token);
     assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -247,6 +301,109 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     assert.equal(reliability.items, 3);
     assert.equal(reliability.interpretation.level, 'very_high');
     assert.ok(Number.isFinite(reliability.coefficient));
+  });
+
+  await t.test('a sheet missing one item score is excluded instead of deleting the item', async () => {
+    await withGradingDetails(
+      krAttemptIds[3],
+      (details) => {
+        details.questions = details.questions.filter((row: any) => row.questionId !== krQuestions[0].id);
+      },
+      async () => {
+        const response = await helpers.api(ctx, 'GET', `/analytics/exams/${krExam.id}`, undefined, owner.token);
+        assert.equal(response.status, 200, JSON.stringify(response.body));
+        const reliability = response.body.reliability;
+        assert.equal(reliability.available, true);
+        assert.equal(reliability.items, 4, 'the item stays eligible for the other sheets');
+        assert.equal(reliability.students, 11);
+        assert.equal(reliability.coefficient, 0.595);
+      }
+    );
+  });
+
+  await t.test('a zero score is counted, never treated as a missing score', async () => {
+    await withGradingDetails(
+      krAttemptIds[3],
+      (details) => {
+        const row = details.questions.find((entry: any) => entry.questionId === krQuestions[0].id);
+        row.earned = 0;
+      },
+      async () => {
+        const response = await helpers.api(ctx, 'GET', `/analytics/exams/${krExam.id}`, undefined, owner.token);
+        assert.equal(response.status, 200, JSON.stringify(response.body));
+        const reliability = response.body.reliability;
+        assert.equal(reliability.available, true);
+        assert.equal(reliability.students, 12, 'zero is a real score');
+        assert.equal(reliability.items, 4);
+        assert.equal(reliability.coefficient, 0.529);
+      }
+    );
+  });
+
+  await t.test('class and date filters restrict the reliability sample', async () => {
+    const filtered = await helpers.api(ctx, 'GET', `/analytics/exams/${krExam.id}?classId=${classId}`, undefined, owner.token);
+    assert.equal(filtered.status, 200, JSON.stringify(filtered.body));
+    assert.equal(filtered.body.reliability.students, 12);
+    assert.equal(filtered.body.reliability.coefficient, 0.55);
+
+    const future = encodeURIComponent(new Date(Date.now() + 86400000).toISOString());
+    const empty = await helpers.api(ctx, 'GET', `/analytics/exams/${krExam.id}?from=${future}`, undefined, owner.token);
+    assert.equal(empty.status, 200, JSON.stringify(empty.body));
+    assert.equal(empty.body.reliability.available, false);
+    assert.equal(empty.body.reliability.students, 0);
+    assert.equal(empty.body.reliability.items, 0);
+  });
+
+  await t.test('a complete manual item joins automatic items in the alpha sample', async () => {
+    const response = await helpers.api(ctx, 'GET', `/analytics/exams/${mixedExam.id}`, undefined, owner.token);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const reliability = response.body.reliability;
+    assert.equal(reliability.available, true);
+    assert.equal(reliability.metric, 'cronbach');
+    assert.equal(reliability.coefficient, 0.766);
+    assert.equal(reliability.students, 12);
+    assert.equal(reliability.items, 5);
+  });
+
+  await t.test('a pending-manual sheet leaves the sample while the manual item stays', async () => {
+    await ctx.dataSource.query(
+      `UPDATE grading_records SET status = 'pending_manual', details = jsonb_set(details, '{questions,4,teacherScore}', 'null'::jsonb) WHERE attempt_id = $1`,
+      [mixedAttemptIds[3]]
+    );
+    try {
+      const response = await helpers.api(ctx, 'GET', `/analytics/exams/${mixedExam.id}`, undefined, owner.token);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      const reliability = response.body.reliability;
+      assert.equal(reliability.students, 11);
+      assert.equal(reliability.items, 5);
+      assert.equal(reliability.coefficient, 0.783);
+    } finally {
+      await ctx.dataSource.query(
+        `UPDATE grading_records SET status = 'graded', details = jsonb_set(details, '{questions,4,teacherScore}', '1'::jsonb) WHERE attempt_id = $1`,
+        [mixedAttemptIds[3]]
+      );
+    }
+  });
+
+  await t.test('a manual item without a score on every included sheet is excluded', async () => {
+    await ctx.dataSource.query(
+      `UPDATE grading_records SET details = jsonb_set(details, '{questions,4,teacherScore}', 'null'::jsonb) WHERE attempt_id = $1`,
+      [mixedAttemptIds[3]]
+    );
+    try {
+      const response = await helpers.api(ctx, 'GET', `/analytics/exams/${mixedExam.id}`, undefined, owner.token);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      const reliability = response.body.reliability;
+      assert.equal(reliability.students, 12, 'the automatic items are complete on every sheet');
+      assert.equal(reliability.items, 4, 'the essay is excluded, never filled in');
+      assert.equal(reliability.metric, 'kr20');
+      assert.equal(reliability.coefficient, 0.55);
+    } finally {
+      await ctx.dataSource.query(
+        `UPDATE grading_records SET details = jsonb_set(details, '{questions,4,teacherScore}', '1'::jsonb) WHERE attempt_id = $1`,
+        [mixedAttemptIds[3]]
+      );
+    }
   });
 
   await t.test('the reliability block never carries an answer key or student identity', async () => {
