@@ -27,6 +27,16 @@ Paths used below:
 
 ---
 
+**Shortcut, and the recommended path.** [`tools/upgrade-host-agent.mjs`](../tools/upgrade-host-agent.mjs)
+does steps 5–8 as one gated command on the host — it refuses to start any file whose sha256 is not
+the pinned `2.0.0` digest, backs the old build up, installs the verified build, then runs `--version`
+and `--preflight` on it — and reports steps 1–3 as checks. `--apply` runs inside an owner-declared
+maintenance window (cron stopped, `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`) because the `1.0.0` lock
+cannot be claimed atomically from outside the agent. See §7. Steps 4, 9, 10 and 11 stay owner
+actions.
+
+---
+
 ## 0. Rules that do not bend
 
 1. **Never execute the `1.0.0` build with any argument.** It has no argument parsing at all:
@@ -229,7 +239,7 @@ the agent itself is the problem follow checklist §6.
 
 | Situation | Stop, do not continue | Then |
 | --- | --- | --- |
-| Installed digest matches no known build | Do not run the file | Replace from a named commit (step 6) |
+| Installed digest matches no known build | Do not run the file, and do not let `upgrade-host-agent.mjs --apply` replace it — the tool reports it as blocking and leaves the file untouched | Identify the bytes first (`sha256sum`, and where they came from), then replace from a named commit (step 6) |
 | `state-signing.key` missing **and** a `state.json` exists | Do not generate a key | Owner decides; a new key orphans the existing state |
 | `release-signing.pub` is a private key or the wrong `keyId` | Do not install it | Re-copy the public half (step 3) |
 | `--version` does not report `2.0.0` / `manifestFormat: 2` | Do not run `--preflight` or `--dry-run` | Back to step 6 |
@@ -249,3 +259,44 @@ the agent itself is the problem follow checklist §6.
 5. Dispatch the first publish with the migration attestation (step 11 / §4).
 
 Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
+
+---
+
+## 7. Fast path: the executable upgrade package
+
+`tools/upgrade-host-agent.mjs` is a single file with no dependencies. Copy it into the agent root
+alongside the build you are installing. It runs on the host, imports only node builtins, and never
+takes the lock, never touches `incoming/`, never writes a state, never reaches the network and never
+installs a key.
+
+| | |
+| --- | --- |
+| **Precondition** | The `2.0.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
+| **Command** | `cd /home/xdars/xdars-deploy-agent`<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node upgrade-host-agent.mjs --check`<br>then, inside the window:<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 CMEC_UPGRADE_MAINTENANCE_WINDOW=1 /home/xdars/nodevenv/xdars/24/bin/node upgrade-host-agent.mjs --apply` |
+| **Why the window is required** | The `1.0.0` lock cannot be claimed atomically from outside the agent, and a cron tick can take it in the instant between any check and the `rename` that installs the file. Reading the lock twice does not close that gap, and this tool must not take the lock itself. So `--apply` refuses without the window, and re-checks the lock **and** the process table immediately before the swap; if either is not quiet, it aborts with nothing written. Stop cron first: the window is the guarantee, the scan only proves the moment. |
+| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.0.0"`, `installed.build` `"1.0.0"`, a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `fe368e4c…b607b2`. |
+| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0` digest nor the pinned `2.0.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
+| **Safe recovery** | `--check` writes nothing at all. A failed `--apply` either restored the backup it names — the result says `"restored": true` only when the restored file's digest **and** permissions were verified — or wrote nothing. If the result says the rollback could not be verified, it names the `backup` path: put that file back by hand before anything runs. `sha256sum apply-release.mjs` says which build is live. Nothing in the application root was touched either way. |
+
+What the tool does not do, on purpose: install `release-signing.pub` (step 3), set the repository
+secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), confirm `.deployed-sha`
+(step 10) or dispatch the publish (step 11). Those stay owner actions, in that order.
+
+### How the tool guarantees the bytes it runs
+
+Nothing is executed until its sha256 equals the pinned `2.0.0` digest, and the executed bytes are
+the verified bytes: the tool reads the file once, hashes those bytes, writes them to a private
+`0700`/`0500` copy inside the agent root, hashes that copy **through the descriptor it hands to the
+child**, and starts `node --preserve-symlinks-main /proc/self/fd/3` with that descriptor inherited.
+The name is never the identity, so replacing the uploaded candidate, the installed file or the
+staged copy between the hash and the spawn — by rename, hard link or symlink — cannot change what
+runs: the child either reads the pinned inode or refuses to start.
+
+One attack remains, stated rather than hidden. A process running as the same Unix account can
+rewrite the staged inode *in place* — it owns the file, so it can lift `0500`, write, and restore
+the mode. Pure Node cannot prevent that (`execveat` on a descriptor is not reachable, and an
+in-memory copy cannot be `execve`d). The tool therefore re-reads the descriptor after the child
+exits and, when the bytes are no longer the verified ones, discards the run and refuses to act on
+anything it printed: the upgrade fails closed instead of trusting a compromised run. That attacker
+can equally rewrite `apply-release.mjs` or the tool itself, so it is outside this tool's threat
+model — within the model above, the upgrade is safe to run, and no stronger claim is made.
