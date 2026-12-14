@@ -30,13 +30,31 @@ test('static: source modules are never served', () => {
   assert.equal(classifyStaticPath('/src/core/api.js'), 'deny');
   assert.equal(classifyStaticPath('/src/ui/app.js'), 'deny');
   assert.equal(classifyStaticPath('/src'), 'deny');
-  // Only the two published asset directories are public, as in nginx.
+  // Only the published asset directories are public, as in nginx.
   assert.equal(classifyStaticPath('/src/styles/app.css'), 'file');
   assert.equal(classifyStaticPath('/src/assets/xdars-logo.png'), 'file');
+  // The page links the vendored KaTeX stylesheet and fonts by this path; a 404
+  // here ships formulas with no metrics or fonts.
+  assert.equal(classifyStaticPath('/src/vendor/katex/katex.min.css'), 'file');
+  assert.equal(classifyStaticPath('/src/vendor/katex/fonts/KaTeX_Main-Regular.woff2'), 'file');
   // An encoded traversal must not reach a file decision either.
   assert.equal(classifyStaticPath('/src/%2e%2e/core/api.js'), 'deny');
   assert.equal(classifyStaticPath('/%2e%2e/etc/passwd'), 'deny');
   assert.equal(classifyStaticPath('/%zz'), 'deny');
+});
+
+test('static: every stylesheet the page itself links is served', () => {
+  // The single-process host is the only thing serving the page there, so a
+  // stylesheet the page asks for must never be refused. Regression guard for
+  // the vendored KaTeX stylesheet (/src/vendor/…), which nginx published but
+  // this layer answered 404 for. Scripts are excluded on purpose: the dev page
+  // lists the source modules and the build rewrites them to /assets/.
+  const html = fs.readFileSync(path.join(repoRoot, 'index.html'), 'utf8');
+  const referenced = [...html.matchAll(/<link rel="stylesheet" href="(\/src\/[^"]+)"/g)].map((match) => match[1]);
+  assert.ok(referenced.length > 0, 'index.html must link its stylesheets');
+  for (const href of referenced) {
+    assert.equal(classifyStaticPath(href), 'file', `${href} is linked by the page but not served`);
+  }
 });
 
 test('static: files and client routes are distinguished', () => {

@@ -19,6 +19,7 @@ anonymous path and no student path.
 | `GET` | `/ai/status` | Safe status (configured, provider, model) plus the caller's quota. |
 | `POST` | `/ai/generate` | Run one prompt through the active provider. |
 | `GET` | `/ai/usage` | The caller's quota and newest-first usage ledger. |
+| `GET` | `/admin/ai/status` | Read-only provider diagnostics for the super admin panel (see below). |
 | `PUT` | `/ai/admin/teachers/:userId/limit` | Platform-admin daily quota override. |
 
 The teacher identity always comes from the session. A teacher id, quota or
@@ -99,6 +100,29 @@ Error mapping (no upstream text, credential or stack trace reaches the caller):
    quota rejections are not refundable — no slot was taken.
 5. Prompts, generated text and provider responses are never stored. The ledger
    stores routing, outcome, token counts, latency and optional cost metadata.
+
+## Read-only provider status
+
+`GET /api/v1/admin/ai/status` (service: `backend/src/modules/ai/ai-status.service.ts`)
+lets an operator diagnose the gateway without exposing anything sensitive. It
+requires a session holding `SETTINGS_MANAGE` and makes **no provider call** — a
+page refresh never spends quota or reaches Gemini.
+
+It returns only:
+
+- the configured provider, model and request timeout;
+- `configured`, plus the two server-side gates (`ai.enabled` platform setting and
+  the `ai.generate` feature flag) and whether they are effectively on;
+- a state — `not_configured`, `disabled`, `unverified`, `healthy`, `failing` or
+  `unknown` — with a Persian label and explanation;
+- the newest successful and newest failed ledger timestamps and the internal
+  error category of the newest failure.
+
+"Healthy" needs a successful request in the last 24 hours with no newer failure;
+a newer failure is "failing"; older evidence or none is "unverified", never
+"healthy". If the ledger cannot be read the state is `unknown` instead of a
+fabricated one. The response carries no key, header, prompt, provider payload or
+teacher/student identity — only aggregates.
 
 ## Security
 

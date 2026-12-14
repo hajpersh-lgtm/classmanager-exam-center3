@@ -64,9 +64,10 @@ export type StaticDecision = 'api' | 'deny' | 'file' | 'spa';
 /**
  * What a request path means, mirroring the nginx locations:
  *  - `/api/…` and `/health` belong to the API and are never served as files;
- *  - `/src/styles/` and `/src/assets/` are public assets, everything else under
- *    `/src/` is source and answers 404, so no module can be fetched even if the
- *    uploaded tree accidentally contains it;
+ *  - `/src/styles/`, `/src/assets/` and `/src/vendor/` are public assets, the
+ *    same three directories nginx publishes; everything else under `/src/` is
+ *    source and answers 404, so no module can be fetched even if the uploaded
+ *    tree accidentally contains it;
  *  - a path whose last segment has an extension is a file request;
  *  - anything else is a client route and gets the page.
  */
@@ -81,7 +82,13 @@ export function classifyStaticPath(rawUrl: string): StaticDecision {
   if (decoded.includes('\0')) return 'deny';
   if (/^\/api(\/|$)/.test(decoded) || decoded === '/health') return 'api';
   if (decoded === '/src' || decoded.startsWith('/src/')) {
-    const publicAsset = decoded.startsWith('/src/styles/') || decoded.startsWith('/src/assets/');
+    // The page's own stylesheet and the vendored KaTeX CSS + fonts live under
+    // /src/vendor/, and the built page links them by that path; refusing it
+    // served an unstyled page with no formula metrics.
+    const publicAsset =
+      decoded.startsWith('/src/styles/') ||
+      decoded.startsWith('/src/assets/') ||
+      decoded.startsWith('/src/vendor/');
     return publicAsset ? 'file' : 'deny';
   }
   if (decoded.split('/').includes('..')) return 'deny';
