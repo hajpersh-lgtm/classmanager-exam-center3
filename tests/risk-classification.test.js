@@ -265,6 +265,66 @@ test('an unknown path is High Risk (Default Deny)', async () => {
   }
 });
 
+/* ------------------------------------------------ independent test suites */
+
+const INDEPENDENT_TEST = 'tests/release-readiness.test.js';
+
+test('an exact independent test suite is Low Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(
+    modify(INDEPENDENT_TEST, { removed: ['assert.equal(a, 1);'], added: ['assert.equal(a, 2);'] }),
+  );
+  assert.equal(result.classification, 'low');
+  assert.equal(result.files[0].rule, 'independent-test');
+  assert.deepEqual(result.reasons, []);
+});
+
+test('the independent-test allowlist is exact: no other test path is lowered', async () => {
+  const { classifyDiff } = await load();
+  for (const file of [
+    'tests/other.test.js',
+    'tests/risk-classification.test.js',
+    'tests/support/harness.test.js',
+    'tests/release-readiness.test.js.bak',
+    'tests/Release-Readiness.test.js',
+  ]) {
+    const result = classifyDiff(modify(file));
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'unknown-path', `${file} must be unknown-path`);
+  }
+});
+
+test('the independent-test allowlist cannot lower an executable, release or pipeline path', async () => {
+  const { classifyDiff } = await load();
+  for (const file of [
+    'deploy/cpanel/agent/apply-release.mjs',
+    'tools/classify-risk.mjs',
+    '.github/workflows/risk.yml',
+    'package.json',
+    'backend/src/main.ts',
+    'src/core/grading.js',
+  ]) {
+    const result = classifyDiff(modify(file));
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.notEqual(result.files[0].rule, 'independent-test', `${file} must not use the test rule`);
+  }
+});
+
+test('the allowed test file mixed with a backend change keeps the whole diff High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(diff(modify(INDEPENDENT_TEST), BACKEND_DIFF()));
+  assert.equal(result.classification, 'high');
+  assert.deepEqual(result.counts, { files: 2, low: 1, high: 1 });
+  assert.deepEqual(result.reasons, ['backend']);
+});
+
+test('only a modification of the allowed test file is Low Risk, never an addition, deletion or rename', async () => {
+  const { classifyDiff } = await load();
+  assert.equal(classifyDiff(create(INDEPENDENT_TEST)).files[0].rule, 'unknown-path');
+  assert.equal(classifyDiff(remove(INDEPENDENT_TEST)).files[0].rule, 'deleted');
+  assert.equal(classifyDiff(rename(INDEPENDENT_TEST, 'tests/renamed.test.js')).files[0].rule, 'renamed');
+});
+
 test('a dependency or pipeline change is High Risk', async () => {
   const { classifyDiff } = await load();
   assert.equal(classifyDiff(modify('package.json')).files[0].rule, 'dependency');
