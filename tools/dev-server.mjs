@@ -118,7 +118,7 @@ const server = http.createServer((req, res) => {
     // server, so only the path is matched). Production nginx and the
     // single-process static layer already fall back to index.html for any
     // client route, so the preview matches what is deployed.
-    if (/^\/(?:c\/[^/]+|reset|site)\/?$/.test(String(req.url || '').split('?')[0])) {
+    if (/^\/(?:c\/[^/]+|reset)\/?$/.test(String(req.url || '').split('?')[0])) {
       target = path.join(root, 'index.html');
     }
     if (fs.existsSync(target) && fs.statSync(target).isDirectory()) target = path.join(target, 'index.html');
