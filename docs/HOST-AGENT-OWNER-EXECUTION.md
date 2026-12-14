@@ -281,3 +281,22 @@ installs a key.
 What the tool does not do, on purpose: install `release-signing.pub` (step 3), set the repository
 secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), confirm `.deployed-sha`
 (step 10) or dispatch the publish (step 11). Those stay owner actions, in that order.
+
+### How the tool guarantees the bytes it runs
+
+Nothing is executed until its sha256 equals the pinned `2.0.0` digest, and the executed bytes are
+the verified bytes: the tool reads the file once, hashes those bytes, writes them to a private
+`0700`/`0500` copy inside the agent root, hashes that copy **through the descriptor it hands to the
+child**, and starts `node --preserve-symlinks-main /proc/self/fd/3` with that descriptor inherited.
+The name is never the identity, so replacing the uploaded candidate, the installed file or the
+staged copy between the hash and the spawn — by rename, hard link or symlink — cannot change what
+runs: the child either reads the pinned inode or refuses to start.
+
+One attack remains, stated rather than hidden. A process running as the same Unix account can
+rewrite the staged inode *in place* — it owns the file, so it can lift `0500`, write, and restore
+the mode. Pure Node cannot prevent that (`execveat` on a descriptor is not reachable, and an
+in-memory copy cannot be `execve`d). The tool therefore re-reads the descriptor after the child
+exits and, when the bytes are no longer the verified ones, discards the run and refuses to act on
+anything it printed: the upgrade fails closed instead of trusting a compromised run. That attacker
+can equally rewrite `apply-release.mjs` or the tool itself, so it is outside this tool's threat
+model — within the model above, the upgrade is safe to run, and no stronger claim is made.

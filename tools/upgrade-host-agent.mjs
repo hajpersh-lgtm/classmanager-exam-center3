@@ -22,12 +22,37 @@
  * `hash(path)` and `spawn(node, [path])` the file can be replaced — so the
  * candidate path and the installed path are never the executed path. Each run
  * reads the file once through a descriptor (`O_NOFOLLOW`, regular file only),
- * takes the digest from those bytes, and only then writes them to a private,
- * exclusive file inside the agent root (mode `0700` directory, mode `0500`
- * program) and runs that, removing it when the run ends. A `1.0.0` (or an
- * unknown) file on the host can never be started — not with `--version`, not
- * with `--dry-run`, not at all. After the install the same gate applies to the
- * installed bytes before `--version` and `--preflight` are run on them.
+ * takes the digest from those bytes, writes them to a private, exclusive file
+ * inside the agent root (mode `0700` directory, mode `0500` program), and then
+ * executes that copy **by descriptor**: the child is started as
+ * `node --preserve-symlinks-main /proc/self/fd/3` with descriptor 3 inherited, so
+ * the program it loads is the inode this tool hashed, never the name that held
+ * it. Replacing the staged name — a rename, a hard link, a symlink — cannot
+ * change what runs: the child either reads the pinned inode or refuses to start.
+ * A `1.0.0` (or an unknown) file on the host can never be started — not with
+ * `--version`, not with `--dry-run`, not at all. After the install the same gate
+ * applies to the installed bytes before `--version` and `--preflight` run.
+ *
+ * What is protected, and what is not
+ * ----------------------------------
+ * Protected, and covered by tests that attack the file: a candidate, an
+ * installed build or a staged copy whose *name* is replaced after the digest was
+ * taken never contributes a byte to the executed program; a symbolic link at any
+ * of those paths is refused rather than followed (`O_NOFOLLOW` → `ELOOP`); a
+ * program whose digest differs from the pin is never started.
+ *
+ * Not protected: a process running as the same Unix account that rewrites the
+ * staged inode *in place* — it owns the file, so it can lift mode `0500`, write,
+ * and put the mode back. Pure Node cannot prevent that: `execveat` on a
+ * descriptor is not reachable from Node, and an in-memory copy cannot be
+ * `execve`d. So the tool does the next best thing — it re-reads the descriptor
+ * after the child exits and, when the bytes are no longer the verified ones,
+ * discards the run and refuses to use anything it printed. The upgrade fails
+ * closed rather than trusting a compromised run. That attacker is outside this
+ * tool's threat model in any case: the same account can rewrite
+ * `apply-release.mjs` or this tool itself, which no gate here can stop. The
+ * upgrade tool is safe to operate under that model — the maintenance window, the
+ * digest gate and the descriptor pin all hold — and no stronger claim is made.
  *
  * It runs ON the host, where the repository does not exist, so it imports node
  * builtins only. It does not re-implement the agent's own readiness checks: the
@@ -449,6 +474,19 @@ export const STAGING_PREFIX = '.upgrade-verified-';
 const STAGED_PROGRAM = 'verified.mjs';
 
 /**
+ * The descriptor the child receives the staged program on.
+ *
+ * The program is executed as `/proc/self/fd/3`, so the kernel hands the child
+ * the exact inode this tool verified: the path name is never the identity.
+ * `--preserve-symlinks-main` keeps node from resolving that magic link back to a
+ * name and reopening it, which is what would reintroduce the race.
+ */
+export const VERIFIED_PROGRAM_FD = 3;
+export const VERIFIED_PROGRAM_PATH = `/proc/self/fd/${VERIFIED_PROGRAM_FD}`;
+/** Linux's per-process descriptor directory; the descriptor pin needs it. */
+export const PROC_FD_DIR = '/proc/self/fd';
+
+/**
  * Opens a path that must be a regular file, never a symbolic link.
  *
  * `O_NOFOLLOW` is what makes this authoritative rather than a `lstat` guess: the
@@ -494,15 +532,64 @@ export function readVerifiedProgram(file, expectedSha256, fsModule = fs) {
   }
 }
 
+/** Every byte an open descriptor holds, read from offset 0 without moving its position. */
+function readDescriptorBytes(fd, fsModule) {
+  const { size } = fsModule.fstatSync(fd);
+  const buffer = Buffer.alloc(size);
+  let read = 0;
+  while (read < size) {
+    const chunk = fsModule.readSync(fd, buffer, read, size - read, read);
+    if (chunk === 0) break;
+    read += chunk;
+  }
+  return read === size ? buffer : buffer.subarray(0, read);
+}
+
+/**
+ * What a descriptor holds right now: the digest, and the inode it is pinned to.
+ *
+ * Taken before the child starts and again after it exits. The digest is the
+ * authoritative part — a same-account attacker can rewrite the inode in place
+ * without every timestamp moving — and the inode fields catch a swap that the
+ * digest alone would not describe.
+ */
+function descriptorFingerprint(fd, fsModule) {
+  const stat = fsModule.fstatSync(fd);
+  return {
+    sha256: sha256Buffer(readDescriptorBytes(fd, fsModule)),
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mode: stat.mode & 0o777,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+  };
+}
+
+const sameFingerprint = (a, b) =>
+  a.sha256 === b.sha256 &&
+  a.dev === b.dev &&
+  a.ino === b.ino &&
+  a.size === b.size &&
+  a.mode === b.mode &&
+  a.mtimeMs === b.mtimeMs &&
+  a.ctimeMs === b.ctimeMs;
+
 /**
  * Writes verified bytes to a private, exclusive file and proves it holds them.
  *
  * The directory is created `0700` and the program `0500`, so the copy is neither
- * readable nor writable by another account, and the program itself cannot be
- * modified in place once it exists. `O_EXCL` means the name is ours: nothing can
- * be pre-created at it, symlink or otherwise. The copy is then re-read through
- * its own descriptor and hashed, so a write that did not land is a refusal here
- * rather than a surprise in the child.
+ * readable nor writable by another account, and the program cannot be written in
+ * place without first changing its mode — which only its owner can do, and which
+ * the post-run fingerprint in `runAgent` notices. `O_EXCL` means the name is
+ * ours: nothing can be pre-created at it, symlink or otherwise.
+ *
+ * The copy is then opened read-only and hashed **through that descriptor**, which
+ * is the descriptor the child inherits — so the bytes that were verified and the
+ * bytes that will be executed are one read of one inode, and the returned
+ * `fingerprint` is what the post-run check compares against. A write that did not
+ * land, or bytes that are not the pinned ones, are a refusal here rather than a
+ * surprise in the child.
  *
  * What this does not close is stated in `runAgent`.
  */
@@ -532,23 +619,104 @@ export function stageVerifiedProgram(bytes, expectedSha256, options = {}) {
     fsModule.closeSync(fd);
   }
   fsModule.chmodSync(file, mode);
+
+  /*
+   * The descriptor the child will inherit. Opening it `O_NOFOLLOW` and hashing
+   * what it holds is what makes the staged copy the verified copy: from here on
+   * the run refers to this inode, not to the name.
+   */
+  let programFd;
   try {
-    readVerifiedProgram(file, expectedSha256, fsModule);
+    programFd = fsModule.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const fingerprint = descriptorFingerprint(programFd, fsModule);
+    if (fingerprint.sha256 !== expectedSha256) {
+      throw new Error(`${file} is sha256 ${fingerprint.sha256}, not the verified ${expectedSha256}; refusing to run it`);
+    }
+    return { dir: stagingDir, file, fd: programFd, fingerprint };
   } catch (error) {
+    if (programFd !== undefined) {
+      try {
+        fsModule.closeSync(programFd);
+      } catch {
+        // nothing to close
+      }
+    }
     removeStagedProgram({ dir: stagingDir }, fsModule);
     throw error;
   }
-  return { dir: stagingDir, file };
 }
 
 /** Removes a staged program and its directory; never throws, never reports success. */
 export function removeStagedProgram(staged, fsModule = fs) {
+  if (staged && staged.fd !== undefined && staged.fd !== null) {
+    try {
+      fsModule.closeSync(staged.fd);
+    } catch {
+      // already closed
+    }
+    staged.fd = null;
+  }
   try {
     fsModule.rmSync(staged.dir, { recursive: true, force: true });
   } catch {
     // A leftover staging directory is inert (0700, 0500 inside); the run's own
     // result is what matters, and it is never claimed as clean because of this.
   }
+}
+
+/**
+ * Starts a staged program on the *descriptor* that was verified, never on its name.
+ *
+ * `--preserve-symlinks-main` is what makes this authoritative. Without it node
+ * resolves the `/proc/self/fd/3` magic link back to a path name and reopens that
+ * name, which is the race again. With it node loads the module from
+ * `/proc/self/fd/3` itself, so the bytes come from the inode this tool hashed
+ * (and `import.meta.url` stays a descriptor path whose `realpath` is the staged
+ * file, which is what the agent's own containment check reads). If the name no
+ * longer refers to that inode — a rename, a hard link, a symlink — node refuses
+ * to start the program at all; it never runs the substitute.
+ *
+ * A mode outside READ_ONLY_MODES throws instead of being mapped to a default, so
+ * a mistake in this tool is a crash, never a release.
+ */
+export function spawnStagedAgent(staged, mode, options = {}) {
+  if (!READ_ONLY_MODES.includes(mode)) {
+    throw new Error(
+      `refusing to run the agent with ${JSON.stringify(mode)}: this tool only runs ${READ_ONLY_MODES.join(' and ')}`,
+    );
+  }
+  const {
+    env = process.env,
+    nodeBin = process.execPath,
+    spawn = spawnSync,
+    timeoutMs = 60000,
+    fsModule = fs,
+  } = options;
+  if (!fsModule.existsSync(PROC_FD_DIR)) {
+    throw new Error(
+      `${PROC_FD_DIR} is not available, so the verified program cannot be handed to the child by descriptor; refusing to execute it by path`,
+    );
+  }
+  const run = spawn(nodeBin, ['--preserve-symlinks-main', VERIFIED_PROGRAM_PATH, mode], {
+    encoding: 'utf8',
+    env,
+    timeout: timeoutMs,
+    // Descriptors 0-2 stay pipes; the verified program rides on descriptor 3, so
+    // the child opens the inode this tool hashed rather than a name on disk.
+    stdio: ['pipe', 'pipe', 'pipe', staged.fd],
+  });
+  return {
+    mode,
+    status: run.status,
+    signal: run.signal ?? null,
+    stdout: String(run.stdout ?? ''),
+    stderr: String(run.stderr ?? ''),
+    error: run.error ? run.error.message : null,
+    // What was executed is a descriptor, not a path: no name can be substituted
+    // for it. `source` is the staged file the descriptor holds.
+    executed: VERIFIED_PROGRAM_PATH,
+    source: staged.file,
+  };
 }
 
 /**
@@ -559,21 +727,16 @@ export function removeStagedProgram(staged, fsModule = fs) {
  * would then run bytes nothing checked. So this never executes the path it was
  * given. It reads the bytes through one descriptor, hashes those bytes, and —
  * only when they are the expected digest — stages them in a private file inside
- * the agent root and executes *that*, removing it when the run ends. The source
- * path is closed before the child starts, so replacing the candidate or the
- * installed build afterwards cannot change what runs.
+ * the agent root, hashes the staged inode through the descriptor the child will
+ * inherit, and starts the child on that descriptor. The source path is closed
+ * before the child starts, so replacing the candidate or the installed build
+ * afterwards cannot change what runs.
  *
- * Residual limit, stated rather than hidden: a process running as the same user
- * could in principle replace the staged file in the instant between that last
- * read and the `spawn`. Node cannot `execveat(AT_EMPTY_PATH)` on an open
- * descriptor, so no portable pure-node design closes that last instant; an
- * attacker with write access to this account can replace `apply-release.mjs`
- * itself, which is outside this tool's threat model. What this design does close
- * is every race that does not require the owner's own account — and the
- * candidate and the installed build are never the executed path.
- *
- * A mode outside READ_ONLY_MODES throws instead of being mapped to a default, so
- * a mistake in this tool is a crash, never a release.
+ * After the child exits the descriptor is fingerprinted again. A same-account
+ * attacker can rewrite the staged inode in place — no pure-Node design prevents
+ * that (see the header) — but it cannot do so without the bytes changing under
+ * the descriptor, so a run whose program moved is discarded: this throws instead
+ * of returning an answer the caller might act on. The upgrade then fails closed.
  */
 export function runAgent(file, mode, options = {}) {
   if (!READ_ONLY_MODES.includes(mode)) {
@@ -583,30 +746,24 @@ export function runAgent(file, mode, options = {}) {
   }
   const {
     expectedSha256,
-    env = process.env,
-    nodeBin = process.execPath,
-    spawn = spawnSync,
-    timeoutMs = 60000,
     fsModule = fs,
     stagingDir = path.dirname(file),
+    ...spawnOptions
   } = options;
 
   // Nothing is staged until the source bytes are the verified ones.
   const bytes = readVerifiedProgram(file, expectedSha256, fsModule);
   const staged = stageVerifiedProgram(bytes, expectedSha256, { dir: stagingDir, fsModule });
   try {
-    const run = spawn(nodeBin, [staged.file, mode], { encoding: 'utf8', env, timeout: timeoutMs });
-    return {
-      mode,
-      status: run.status,
-      signal: run.signal ?? null,
-      stdout: String(run.stdout ?? ''),
-      stderr: String(run.stderr ?? ''),
-      error: run.error ? run.error.message : null,
-      // The path that was executed — a staged copy, already removed by the time
-      // this returns. Never the candidate and never the installed build.
-      executed: staged.file,
-    };
+    const before = staged.fingerprint;
+    const run = spawnStagedAgent(staged, mode, { ...spawnOptions, fsModule });
+    const after = descriptorFingerprint(staged.fd, fsModule);
+    if (!sameFingerprint(before, after)) {
+      throw new Error(
+        `${staged.file} changed while it ran (sha256 ${after.sha256}, was ${before.sha256}); the run is not trusted — nothing it reported may be used`,
+      );
+    }
+    return run;
   } finally {
     removeStagedProgram(staged, fsModule);
   }

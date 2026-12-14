@@ -8,6 +8,10 @@
  *     installed build is only ever read before the upgrade — so the 1.0.0
  *     program, which ignores its arguments and would fall through into a real
  *     release, cannot be invoked by this tool in any mode;
+ *   - the bytes that run are the bytes that were hashed: the child is started on
+ *     a descriptor, so replacing the candidate, the installed file or the staged
+ *     copy by name — rename, hard link or symlink — cannot change what executes,
+ *     and an in-place rewrite of the staged inode is detected and discarded;
  *   - the tool spawns only read-only agent modes (`--version`, `--preflight`),
  *     so no readiness check can become a release;
  *   - the lock is read strictly: only `ENOENT` means "no lock", and an
@@ -136,28 +140,66 @@ const VERSION_JSON = JSON.stringify({
 
 const PREFLIGHT_JSON = JSON.stringify({ ok: true, problems: [], checks: [{ id: 'app-root', ok: true, detail: 'ok' }] });
 
+/** Every byte an open descriptor holds, read from offset 0. */
+function readDescriptor(fd) {
+  const { size } = fs.fstatSync(fd);
+  const buffer = Buffer.alloc(size);
+  let read = 0;
+  while (read < size) {
+    const chunk = fs.readSync(fd, buffer, read, size - read, read);
+    if (chunk === 0) break;
+    read += chunk;
+  }
+  return buffer.subarray(0, read);
+}
+
+/** The file a descriptor currently holds — what the child's `/proc/self/fd/3` resolves to. */
+function realDescriptorPath(fd) {
+  try {
+    return fs.realpathSync(`/proc/self/fd/${fd}`);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * A spawn that answers like the agent and records, for every call, the digest of
- * the file at that moment — the proof that only a verified 2.0.0 build ran.
+ * A spawn that answers like the agent and records, for every call, the bytes the
+ * child would actually run.
+ *
+ * It reads them through the descriptor the tool hands over — the same descriptor
+ * the child inherits — and never through the program's name, so a test can
+ * replace that name and still see exactly what would execute. `answers` may key
+ * a canned answer by mode (`'--version'`), by run (`'3:--version'` — the third
+ * run of the upgrade), or hold a function that receives the call record.
  */
 function fakeSpawn(answers = {}) {
   const calls = [];
   const spawn = (bin, args, spawnOptions) => {
-    const file = args[0];
-    const mode = args[1];
-    let digest = null;
-    try {
-      digest = sha256(fs.readFileSync(file));
-    } catch {
-      digest = null;
-    }
-    calls.push({ bin, file, mode, digest, env: spawnOptions.env });
-    // Keyed by file first: the candidate and the installed build are asked the
-    // same question, and a test may want them to answer differently.
+    // argv: node --preserve-symlinks-main /proc/self/fd/3 <mode>
+    const mode = args[args.length - 1];
+    const program = args[args.length - 2];
+    const fd = Array.isArray(spawnOptions.stdio) ? spawnOptions.stdio[3] : null;
+    const bytes = typeof fd === 'number' ? readDescriptor(fd) : null;
+    const call = {
+      bin,
+      args,
+      program,
+      mode,
+      fd,
+      bytes,
+      digest: bytes === null ? null : sha256(bytes),
+      source: typeof fd === 'number' ? realDescriptorPath(fd) : null,
+      env: spawnOptions.env,
+    };
+    calls.push(call);
+    // Keyed by run first: the candidate and the installed build are the same
+    // verified bytes, so a test that wants them to answer differently has to say
+    // which run it means.
+    const chosen = answers[`${calls.length}:${mode}`] ?? answers[mode];
     const answer =
-      answers[`${path.basename(file)}:${mode}`] ??
-      answers[mode] ??
-      (mode === '--version' ? { status: 0, stdout: VERSION_JSON } : { status: 0, stdout: PREFLIGHT_JSON });
+      typeof chosen === 'function'
+        ? chosen(call)
+        : (chosen ?? (mode === '--version' ? { status: 0, stdout: VERSION_JSON } : { status: 0, stdout: PREFLIGHT_JSON }));
     return { status: 0, stdout: '', stderr: '', ...answer };
   };
   return { spawn, calls };
@@ -247,6 +289,163 @@ test('the agent is never spawned with a mode outside the read-only pair', async 
     );
   }
   assert.equal(calls.length, 0, 'a refused mode never reaches a process');
+});
+
+/* --------------------------------------- adversarial: what reaches execution */
+
+/*
+ * Every test below attacks the file at a different point and asks the same
+ * question: can bytes that were not verified reach execution? Two mechanisms are
+ * under test — the digest gate (nothing unverified is ever read as a program) and
+ * the descriptor pin (the child runs the inode that was hashed, not the name that
+ * held it). The real-process tests drive the tool's own spawn primitive with a
+ * real `node`, so the verdict is the kernel's, not a stub's.
+ */
+
+const VERIFIED_FIXTURE = 'console.log(JSON.stringify({ fixture: "verified" }));\n';
+const EVIL_FIXTURE = 'console.log(JSON.stringify({ EVIL: true }));\n';
+const EVIL_MARKER = 'EVIL';
+
+/** Stages a fixture program exactly as `runAgent` stages the agent. */
+async function stageFixture(program = VERIFIED_FIXTURE) {
+  const tool = await loadTool();
+  const dir = tempDir('cmec-staged-');
+  const bytes = Buffer.from(program);
+  return { tool, dir, bytes, staged: tool.stageVerifiedProgram(bytes, sha256(bytes), { dir }) };
+}
+
+test('the program is handed to the child by descriptor, never by path', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const candidate = uploadCandidate(host);
+  const { spawn, calls } = fakeSpawn();
+
+  const run = tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_0_0_SHA256, spawn });
+  assert.deepEqual(calls[0].args.slice(0, 2), ['--preserve-symlinks-main', '/proc/self/fd/3'], 'the child gets a descriptor path');
+  assert.equal(run.executed, '/proc/self/fd/3', 'what ran is a descriptor, not a name');
+  assert.equal(run.source, calls[0].source, 'and the descriptor holds the staged copy');
+  assert.notEqual(run.source, candidate, 'never the candidate path');
+
+  // Without /proc there is no way to hand the inode over. Refuse — never fall
+  // back to executing a path, which is the race this design exists to close.
+  const noProc = fsWith({ existsSync: () => false });
+  assert.throws(
+    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_0_0_SHA256, spawn, fsModule: noProc }),
+    /refusing to execute it by path/,
+  );
+});
+
+test('the candidate is replaced after its digest was verified and the substitute never runs', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const candidate = uploadCandidate(host);
+  const { spawn, calls } = fakeSpawn();
+  // The attacker replaces the candidate after the tool hashed it and before the
+  // child is started — the exact window a path-based spawn would lose.
+  const swappingSpawn = (bin, args, spawnOptions) => {
+    fs.writeFileSync(candidate, EVIL_FIXTURE, { mode: 0o600 });
+    return spawn(bin, args, spawnOptions);
+  };
+
+  const run = tool.runAgent(candidate, '--version', {
+    expectedSha256: tool.AGENT_2_0_0_SHA256,
+    spawn: swappingSpawn,
+  });
+  assert.equal(fs.readFileSync(candidate, 'utf8'), EVIL_FIXTURE, 'the candidate really was replaced');
+  assert.equal(run.status, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].digest, tool.AGENT_2_0_0_SHA256, 'the verified bytes ran, not the substitute');
+  assert.notEqual(calls[0].source, candidate, 'the substitute path was never the executed program');
+});
+
+test('the installed agent is replaced after its digest was verified and the substitute never runs', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  uploadCandidate(host);
+  const installed = installLegacy(host);
+  const { spawn, calls } = fakeSpawn();
+  // The install has already landed and verified by the time run 3 starts. The
+  // attacker swaps the live path in the instant before that run executes.
+  let swapped = false;
+  const swappingSpawn = (bin, args, spawnOptions) => {
+    if (calls.length === 2 && !swapped) {
+      swapped = true;
+      fs.writeFileSync(installed, EVIL_FIXTURE, { mode: 0o700 });
+    }
+    return spawn(bin, args, spawnOptions);
+  };
+
+  const result = tool.applyUpgrade({ ...options(host), spawn: swappingSpawn, processScan: quietScan });
+  assert.equal(swapped, true, 'the live path was replaced during the upgrade');
+  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_0_0_SHA256, `${call.mode} ran unverified bytes`);
+  for (const call of calls) assert.notEqual(call.source, installed, 'the live path was never the executed program');
+  assert.equal(result.installed.sha256, tool.AGENT_2_0_0_SHA256, 'the verified build was what the tool installed and checked');
+  assert.match(result.problems.join('; '), /preflight: .*refusing to run it/, 'the swapped live path is refused, not run');
+  assert.equal(result.ok, false, 'a host that lost its verified build is not reported ready');
+});
+
+test('the staged executable is replaced immediately before it is executed', async () => {
+  const { tool, dir, staged } = await stageFixture();
+  // Replace the staged *name* after the descriptor was verified. A path-based
+  // spawn would now start the substitute; the descriptor cannot be redirected.
+  fs.writeFileSync(path.join(dir, 'evil.mjs'), EVIL_FIXTURE);
+  fs.renameSync(path.join(dir, 'evil.mjs'), staged.file);
+
+  const run = tool.spawnStagedAgent(staged, '--version', { spawn: spawnSync });
+  tool.removeStagedProgram(staged);
+
+  assert.equal(run.stdout.includes(EVIL_MARKER), false, 'the substitute never ran');
+  if (run.status === 0) assert.match(run.stdout, /verified/, 'the pinned inode ran instead of failing');
+  assert.equal(fs.existsSync(staged.dir), false, 'the staging directory is gone');
+});
+
+test('a symlink substituted for the staged executable is never followed', async () => {
+  const { tool, dir, staged } = await stageFixture();
+  fs.writeFileSync(path.join(dir, 'evil.mjs'), EVIL_FIXTURE);
+  fs.rmSync(staged.file);
+  fs.symlinkSync(path.join(dir, 'evil.mjs'), staged.file);
+
+  const run = tool.spawnStagedAgent(staged, '--version', { spawn: spawnSync });
+  tool.removeStagedProgram(staged);
+
+  assert.equal(run.stdout.includes(EVIL_MARKER), false, 'the symlink target never ran');
+  if (run.status === 0) assert.match(run.stdout, /verified/, 'the pinned inode ran instead of failing');
+});
+
+test('an in-place rewrite of the staged program is detected and the run is discarded', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  const candidate = uploadCandidate(host);
+  // Same account, same inode: the owner lifts 0500, writes, puts the mode back.
+  // Nothing on this side can prevent that, so the tool must refuse the answer.
+  const rewritingSpawn = (bin, args, spawnOptions) => {
+    const stagedFile = realDescriptorPath(spawnOptions.stdio[3]);
+    fs.chmodSync(stagedFile, 0o600);
+    fs.writeFileSync(stagedFile, EVIL_FIXTURE);
+    fs.chmodSync(stagedFile, 0o500);
+    return { status: 0, stdout: VERSION_JSON, stderr: '' };
+  };
+
+  assert.throws(
+    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_0_0_SHA256, spawn: rewritingSpawn }),
+    /changed while it ran .*not trusted/,
+    'a run whose program moved is never reported as an answer',
+  );
+  assert.equal(
+    listing(host.agentRoot).some((name) => name.startsWith('.upgrade-verified-')),
+    false,
+    'the staging directory is removed even when the run is discarded',
+  );
+});
+
+test('a staged copy that does not hold the verified bytes is never executed', async () => {
+  const tool = await loadTool();
+  const dir = tempDir('cmec-staged-');
+  assert.throws(
+    () => tool.stageVerifiedProgram(Buffer.from('// not the build\n'), tool.AGENT_2_0_0_SHA256, { dir }),
+    /refusing to run it/,
+  );
+  assert.deepEqual(listing(dir), [], 'the staging directory is removed when the copy does not verify');
 });
 
 /* ------------------------------------------------------------ the lock view */
@@ -622,11 +821,7 @@ test('apply is a no-op when 2.0.0 is already installed, even outside a window', 
   assert.equal(result.applied, false);
   assert.equal(result.alreadyInstalled, true);
   assert.deepEqual(listing(host.agentRoot), before, 'nothing was written');
-  assert.equal(
-    calls.filter((call) => path.basename(call.file) === 'apply-release.mjs').length,
-    0,
-    'the installed build was not executed again',
-  );
+  assert.equal(calls.length, 0, 'the installed build was not executed again');
 });
 
 /* --------------------------------------------------------------- the apply */
@@ -707,10 +902,12 @@ test('an install that does not verify is rolled back from the backup', async () 
   const host = makeHost();
   uploadCandidate(host);
   const installed = installLegacy(host);
-  // The candidate answers correctly; the build that ends up at the live path
-  // does not. That is the only way the post-install check can fail.
-  const { spawn } = fakeSpawn({
-    'apply-release.mjs:--version': { status: 0, stdout: JSON.stringify({ version: '1.0.0', manifestFormat: 1 }) },
+  // Run 1 and 2 are the candidate's `--version` and `--preflight`; runs 3 and 4
+  // are the installed build's. The bytes are the verified ones in all four — the
+  // descriptor pin guarantees that — so what fails here is the installed build's
+  // own self-report: it does not claim the 2.0.0 contract. That is a rollback.
+  const { spawn, calls } = fakeSpawn({
+    '3:--version': { status: 0, stdout: JSON.stringify({ version: '1.0.0', manifestFormat: 1 }) },
   });
 
   const result = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
@@ -721,6 +918,8 @@ test('an install that does not verify is rolled back from the backup', async () 
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is the build that was there before');
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
   assert.match(result.problems.join('; '), /version: .*not version 2\.0\.0/);
+  assert.equal(calls.length, 3, 'the preflight is not asked of a build that failed its contract');
+  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_0_0_SHA256, `${call.mode} ran unverified bytes`);
 });
 
 test('a failing preflight keeps the verified build instead of restoring a program that ignores arguments', async () => {
@@ -728,8 +927,10 @@ test('a failing preflight keeps the verified build instead of restoring a progra
   const host = makeHost();
   uploadCandidate(host);
   const installed = installLegacy(host);
+  // Run 4 is the installed build's preflight: the candidate's own preflight
+  // (run 2) passed, so the bytes are installed, and only the host is not ready.
   const { spawn } = fakeSpawn({
-    'apply-release.mjs:--preflight': { status: 2, stdout: JSON.stringify({ ok: false, problems: ['state-key: missing'], checks: [] }) },
+    '4:--preflight': { status: 2, stdout: JSON.stringify({ ok: false, problems: ['state-key: missing'], checks: [] }) },
   });
 
   const result = tool.applyUpgrade({ ...options(host), spawn, processScan: quietScan });
@@ -796,11 +997,13 @@ test('a failed chmod rolls the build back, and a chmod that keeps failing is rep
   const installed = installLegacy(host, { mode: 0o640 });
   const { spawn } = fakeSpawn();
 
-  // Fails once: the install is undone and the restore is verified.
+  // Fails once, and only on the installed path: staging the tool's own 0700/0500
+  // copies is not what this test is about. The install is undone and the restore
+  // is verified.
   let fired = false;
   const onceFs = fsWith({
     chmodSync(target, mode) {
-      if (!fired) {
+      if (!fired && path.resolve(target) === installed) {
         fired = true;
         throw fsError('EIO');
       }
@@ -813,10 +1016,12 @@ test('a failed chmod rolls the build back, and a chmod that keeps failing is rep
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES);
   assert.equal(fs.statSync(installed).mode & 0o777, 0o640);
 
-  // Fails every time: the rollback cannot be proven, and the result says so.
+  // Fails every time on the installed path: the rollback cannot be proven, and
+  // the result says so instead of claiming the build came back.
   const alwaysFs = fsWith({
-    chmodSync() {
-      throw fsError('EIO');
+    chmodSync(target, mode) {
+      if (path.resolve(target) === installed) throw fsError('EIO');
+      return fs.chmodSync(target, mode);
     },
   });
   const broken = tool.applyUpgrade({ ...options(host), spawn, fsModule: alwaysFs, processScan: quietScan });
