@@ -1395,8 +1395,17 @@ export async function applyRelease(options) {
  */
 export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
 
-function config(argv = process.argv.slice(2)) {
-  const dryRun = parseAgentArguments(argv).dryRun;
+/**
+ * Builds the run's configuration from the command line `main()` already parsed.
+ * The mode is taken from that parse result and nowhere else: reading
+ * `process.argv` here meant a flag the process happened to carry — not the one
+ * this run was given — could decide whether an environment is required.
+ */
+function config(parsedArguments) {
+  if (!parsedArguments || typeof parsedArguments !== 'object' || parsedArguments.ok !== true) {
+    throw new Error('config() needs the parsed command line from main(), not raw arguments');
+  }
+  const dryRun = parsedArguments.dryRun === true;
   const environmentRaw = String(process.env.CMEC_ENV || '').trim().toLowerCase();
   if (environmentRaw && !RELEASE_ENVIRONMENTS.includes(environmentRaw)) {
     throw new Error(`CMEC_ENV="${process.env.CMEC_ENV}" is not a known release environment; use production or staging`);
@@ -1444,7 +1453,9 @@ function config(argv = process.argv.slice(2)) {
     rollbackHealthTimeoutMs: Number(process.env.CMEC_ROLLBACK_HEALTH_TIMEOUT_MS || 30000),
     lockStaleMs: Number(process.env.CMEC_LOCK_STALE_MS || 30 * 60 * 1000),
     tarBin: process.env.CMEC_TAR_BIN || 'tar',
-    dryRun: process.argv.includes('--dry-run'),
+    // The mode of this run, from its own arguments: nothing here may infer a
+    // dry run from the process that started it.
+    dryRun,
   };
 }
 
@@ -1855,7 +1866,9 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report.ok ? 0 : 2;
   }
-  const cfg = config(argv);
+  // One parse, one verdict: the same `args` that decided the mode above is
+  // what config() builds the run from, so the two can never disagree.
+  const cfg = config(args);
   const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}` };
 
   const containment = agentContainmentProblem(ctx.agentRoot, ctx.stagingRoot);

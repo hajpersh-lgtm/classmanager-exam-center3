@@ -28,9 +28,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const root = path.join(__dirname, '..');
 const AGENT = path.join(root, 'deploy', 'cpanel', 'agent', 'apply-release.mjs');
+
+const TAR_AVAILABLE = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0;
+const tarTest = { skip: TAR_AVAILABLE ? false : 'tar is not installed here' };
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
 let modulePromise;
 const load = () => (modulePromise ??= import('../deploy/cpanel/agent/apply-release.mjs'));
@@ -179,6 +184,156 @@ test('a real run without CMEC_ENV still refuses, so the dry-run flag is what cha
   }));
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, /CMEC_ENV is not set/);
+});
+
+/*
+ * The run's arguments are the ones handed to `main(argv)`, never the ones the
+ * process happened to be started with. These cases call `main()` from a process
+ * whose `process.argv` is `['node', '--input-type=module', '-e', ...]`, so a
+ * mode read from `process.argv` cannot satisfy them by accident.
+ */
+const runMain = (argv, env, { pushToProcessArgv = [] } = {}) =>
+  spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      // Same wrapper the shipped entry point uses: a configuration error is a
+      // refused run (exit 2), never an unhandled crash.
+      `const { main } = await import(${JSON.stringify(pathToFileURL(AGENT).href)});
+       process.argv.push(...${JSON.stringify(pushToProcessArgv)});
+       try {
+         process.exit(await main(${JSON.stringify(argv)}));
+       } catch (error) {
+         process.stderr.write(\`release agent: \${error && error.stack ? error.stack : String(error)}\\n\`);
+         process.exit(2);
+       }`,
+    ],
+    { encoding: 'utf8', env },
+  );
+
+/** Every file and directory under `dir`, relative to it, for "nothing changed" checks. */
+const treeOf = (dir) => {
+  const entries = [];
+  const walk = (current) => {
+    const children = fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const child of children) {
+      const full = path.join(current, child.name);
+      const rel = path.relative(dir, full);
+      entries.push(child.isDirectory() ? `${rel}/` : rel);
+      if (child.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return entries;
+};
+
+/**
+ * Stages a production-eligible package in `incoming/`: a real archive, the
+ * manifest that describes it, and provenance signed by the key this host
+ * trusts — everything a real release needs, so a dry run is refused or accepted
+ * for the right reason.
+ */
+async function stageProductionRelease(host, { commit = 'e'.repeat(40), workflowRun = '4242/1' } = {}) {
+  const { manifestDigest, canonicalJson, keyIdOf } = await load();
+  const dir = path.join(host.stagingRoot, 'incoming', commit);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const tree = tempDir('cmec-release-tree-');
+  const contents = {
+    'public/index.html': '<!doctype html><title>release</title>\n',
+    'backend/dist/main.js': '// built bundle\n',
+    'deploy/cpanel/server.js': '// passenger entry\n',
+    'src/core/grading.js': 'export const grade = () => 20;\n',
+  };
+  const files = [];
+  for (const [rel, content] of Object.entries(contents)) {
+    const target = path.join(tree, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+    files.push({ path: rel, sha256: sha256(content), size: Buffer.byteLength(content) });
+  }
+  const archivePath = path.join(dir, 'release.tar.gz');
+  const tar = spawnSync('tar', ['-czf', archivePath, '-C', tree, '.']);
+  assert.equal(tar.status, 0, String(tar.stderr));
+  fs.rmSync(tree, { recursive: true, force: true });
+
+  const body = {
+    format: 2,
+    channel: 'production',
+    commit,
+    builtAt: new Date().toISOString(),
+    workflowRun,
+    archive: { name: 'release.tar.gz', sha256: sha256(fs.readFileSync(archivePath)), size: fs.statSync(archivePath).size },
+    fileCount: files.length,
+    files: files.sort((a, b) => (a.path < b.path ? -1 : 1)),
+  };
+  const payload = {
+    schema: 'cmec-release-provenance/1',
+    channel: 'production',
+    repository: 'hajpersh-lgtm/classmanager-exam-center3',
+    repositoryOwner: 'hajpersh-lgtm',
+    workflow: '.github/workflows/publish.yml',
+    event: 'workflow_dispatch',
+    ref: 'refs/heads/main',
+    actor: 'hajpersh-lgtm',
+    triggeringActor: 'hajpersh-lgtm',
+    commit,
+    workflowRun,
+    runId: workflowRun.split('/')[0],
+    runAttempt: workflowRun.split('/')[1],
+    archiveSha256: body.archive.sha256,
+    manifestDigest: manifestDigest(body),
+    issuedAt: new Date().toISOString(),
+  };
+  const manifest = {
+    ...body,
+    provenance: {
+      format: 1,
+      algorithm: 'ed25519',
+      keyId: keyIdOf(host.releasePair.publicKey),
+      payload,
+      signature: crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), host.releasePair.privateKey).toString('base64'),
+    },
+  };
+  fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return { dir, commit };
+}
+
+const hostEnv = (host) => agentEnv({
+  CMEC_APP_ROOT: host.appRoot,
+  CMEC_STAGING_ROOT: host.stagingRoot,
+  CMEC_AGENT_ROOT: host.agentRoot,
+});
+
+test('main(argv) runs the explicit --dry-run it is given and applies nothing', tarTest, async () => {
+  const host = makeHost();
+  const release = await stageProductionRelease(host);
+  const appBefore = treeOf(host.appRoot);
+
+  // No CMEC_ENV and no health URL: only a dry run may proceed this way.
+  const run = runMain(['--dry-run'], hostEnv(host));
+
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const report = JSON.parse(fs.readFileSync(path.join(release.dir, 'report.json'), 'utf8'));
+  assert.equal(report.result, 'dry_run', JSON.stringify(report));
+  assert.equal(report.commit, release.commit);
+  assert.deepEqual(treeOf(host.appRoot), appBefore, 'the application tree is untouched');
+  assert.equal(fs.existsSync(path.join(host.appRoot, 'public', 'index.html')), false, 'no release file is written');
+  assert.equal(fs.existsSync(path.join(host.appRoot, 'tmp', 'restart.txt')), false, 'nothing is restarted');
+  assert.equal(fs.existsSync(path.join(release.dir, 'release.tar.gz')), true, 'the upload is kept for the real run');
+  assert.equal(fs.existsSync(path.join(host.agentRoot, 'lock')), false, 'the lock is released');
+});
+
+test('a --dry-run on process.argv cannot turn a real run into a dry run', () => {
+  const host = makeHost();
+  // The flag is on the process, not in argv: the run is a real one and must
+  // fail closed without CMEC_ENV, exactly as it does with no flag at all.
+  const run = runMain([], hostEnv(host), { pushToProcessArgv: ['--dry-run'] });
+
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.match(run.stderr, /CMEC_ENV is not set/);
+  assert.equal(run.stdout, '', 'no release is attempted');
 });
 
 /* ------------------------------------------------------------------ lock */
