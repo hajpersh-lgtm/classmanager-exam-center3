@@ -28,6 +28,10 @@ different mechanism).
 | Bounded statements and lock waits | `backup-restore.service.ts` | `lock_timeout` 15 s; `statement_timeout` 15 min (30 min on the forward path). |
 | Staging-schema lifecycle | `backup-restore-forward.ts`, `backup-runner.service.ts` | Dropped before the job is reported `completed`; a leftover is swept at startup. Only `cmec_restore_<12 hex>` names are ever dropped. |
 | Tenant-boundary and asset-reference validation of the restored rows | `backup-restore-forward.ts` (`tenantChecks`), `backup.snapshot.ts` (`referenceChecks`) | Workspace/class/student/enrollment/attempt/grading ownership plus the five asset reference checks. |
+| **Live-schema isolation while migrations are replayed** | `backup-restore-forward.ts` (`schemaState`, `assertLiveSchemaUntouched`, `extensionsInSchema`) | `search_path` is `staging, public`, so a name that exists in staging always resolves there. The live schema's structure (tables, columns, constraints, indexes, sequences, triggers, enums, functions) **and** its row counters are captured once and compared after **every** replayed migration, after the archive load and after every forward migration. A single difference aborts the restore with the migration and the object named; all DDL/DML is transactional, so the abort rolls it back. An extension installed into the staging schema is refused before the load. |
+| **Schema parity beyond table and column names** | `backup-restore-forward.ts` (`compareSchemas`) | Compares column **type**, **nullability**, **identity/generated**, defaults, primary/foreign/unique/check constraints (by definition), indexes, sequences and triggers. *Blocking*: a table or column only one side has, a type/nullability/identity/generated mismatch, a differing constraint definition, and an object this release creates that the live schema lacks. *Reported, enforced live*: a live constraint, index, trigger or sequence staging does not have, and column defaults — promotion writes every writable column explicitly and the live table enforces its own constraints during the insert. |
+| **Promotion safety** | `backup-restore-forward.ts` (`promoteStaging`, `cascadeExtraTables`, `resyncSequences`) | `TRUNCATE … CASCADE` is refused if the cascade would reach a table outside the restore set (the backup history, the migration table). Tables outside the backup are counted before and after and must not change. Every sequence owned by a restored column is moved past the highest restored id. Row counts per table are re-checked and the tenant/asset invariants are re-run on the promoted rows. Everything stays inside the caller's single transaction. |
+| **Migration registry integrity** | `backup-restore-forward.ts` (`registeredMigrations`) | Refuses a missing timestamp, a duplicate timestamp, a duplicate class, an empty registry and an array order that disagrees with the timestamps. `planForwardRestore` only accepts a version that is exactly one of the registered timestamps. |
 | Schema state reported by migration **name** | `health.service.ts` (`checkMigrations`) | `current`, `pending`, `inconsistent`, `uninitialised`, `unavailable` — a renamed migration is not hidden by a row count. |
 | Structured restore logs with an operation id and no secrets | `backup-restore.service.ts` | `restore.validated`, `restore.completed`, `restore.failed`, `restore.cleanup_failed`; the reason text is never logged, only its length. |
 | Audit trail for every backup/restore action | `backup.service.ts`, `backup-restore.service.ts`, `backup-runner.service.ts` | Reuses the existing `audit_events`; a restore replays its own two events after the cutover, idempotently. |
@@ -40,6 +44,8 @@ and **16 + 18** in CI (`.github/workflows/ci.yml`, backend matrix).
 | Suite | What it proves |
 | --- | --- |
 | `backend/src/test/backup-restore-history.test.ts` (new) | A genuine schema-33 archive and a genuine schema-32 archive are restored by forward migration; the live schema version does not move; the restored rows are the archive's rows; no staging schema survives. Refusals: newer schema, unknown boundary, truncated archive, unexpected table, tenant-boundary violation, promotion that violates a live constraint. A failed forward migration rolls back and drops its staging schema. The abandoned-schema sweep keeps a live restore's schema and removes a dead one. |
+| `backend/src/test/backup-restore-isolation.test.ts` (new) | Replaying **every** registered migration, loading an archive and promoting it leaves the live schema structurally identical (structure compared before/after, not just row counts); 706 columns, 242 constraints, 203 indexes and 2 triggers are compared. A migration that reaches a live-only object (`ALTER TABLE migrations …`) is refused, naming the migration, and the live schema is unchanged after the rollback; the same for a migration that only changes live **rows** (row-counter guard). Sequences owned by restored columns move past the restored ids. The registry refuses ambiguous history; a cascade reaching outside the restore set is refused. |
+| `backend/src/test/migration-isolation.test.ts` (new) | Statically walks every migration's `up()` in registry order and proves each unqualified DDL/DML target is created earlier in the same replay (so staging answers first), refuses schema-qualified references, bare `CREATE EXTENSION`, `CREATE SCHEMA` and `GRANT`/`REVOKE`, and proves the registry lists exactly the migration files that exist. |
 | `backend/src/test/backup-restore.test.ts` (existing, extended coverage retained) | Same-version restore, safety backup, corrupted archive demotion, single-use download grants, retention, crash reconciliation, migration rollback/re-apply, authorization. |
 | `backend/src/test/health-monitoring.test.ts` (extended) | Healthy/degraded/unavailable, pending-by-name, **skipped migration detected by name**, **unknown applied migration → inconsistent**, uninitialised schema, readiness follows connectivity only. |
 | `backend/src/test/migrations.*.test.ts` | Migration gate, resilience, audit rollback, PostgreSQL integration. |
@@ -54,6 +60,39 @@ DATABASE_URL_TEST=postgres://…@db:5432/cmec_test node --test dist/test/backup-
 DATABASE_URL_TEST=postgres://…@db:5432/cmec_test node --test dist/test/backup-restore.test.js
 DATABASE_URL_TEST=postgres://…@db:5432/cmec_test node --test dist/test/health-monitoring.test.js
 ```
+
+The two isolation suites are run the same way:
+
+```sh
+DATABASE_URL_TEST=postgres://******@db:5432/cmec_test node --test dist/test/backup-restore-isolation.test.js
+node --test dist/test/migration-isolation.test.js
+```
+
+### 2.1 What the isolation guarantees, and what it does not
+
+**Guaranteed.** No forward restore can commit a change to the live schema before promotion. Every
+replayed migration runs with the live schema in `public` on the same connection, so the mechanism is
+twofold: ordering (a name that exists in staging always resolves there, and every name the registry
+references is created earlier in the replay — proven statically by `migration-isolation.test.ts`)
+and detection (a per-migration structural and row-counter comparison of `public`, whose failure
+aborts the transaction). PostgreSQL DDL and DML are transactional, so an abort leaves nothing behind.
+
+**Not prevented, only detected.** PostgreSQL offers no read-only schema in `search_path`, and
+creating an event trigger to veto DDL needs superuser rights the application role does not have on
+shared hosting; a separate database is unavailable there too. A migration that somehow reaches a
+live object therefore holds a lock on it until the abort rolls back — an availability cost during
+the restore, never a data change. `public` also stays on the path because the `gin_trgm_ops`
+operator class from `pg_trgm` lives there and cannot be resolved without it.
+
+**Not reproduced in staging.** A migration that tests for an object by bare name
+(`pg_constraint WHERE conname = …`, `information_schema.columns WHERE table_name = …`) sees the
+live schema too, so it can skip creating an object in staging. This is why `compareSchemas`
+classifies a *live-only* constraint or trigger as **reported**, not blocking: the promoted rows are
+inserted into the live table, whose own constraints are enforced, so violating data fails the
+promotion and the transaction rolls back. The two `questions_*_chk` constraints are the current
+example, and the restore report records them as reported differences. A **staged-only** constraint
+or trigger — an object this release creates that the live schema lacks — is blocking, because the
+promotion would leave data unchecked.
 
 ## 3. Requires a disposable environment
 

@@ -4,6 +4,7 @@ import {
   applyArchiveIntoSchema,
   dependencyOrder,
   discoverTables,
+  EXCLUDED_TABLES,
   foreignKeyEdges,
   includedTables,
   qualified,
@@ -46,6 +47,31 @@ import {
  * failure at any step leaves the live data exactly as it was, and the commit is
  * the cutover. There is no second database to keep in step, which is why this
  * works on shared hosting where the application role cannot CREATE DATABASE.
+ *
+ * Isolation from the live schema. Every replayed statement is written with
+ * unqualified names, so its target is decided by `search_path`. Two mechanisms
+ * make sure a replay can never alter the live schema before promotion:
+ *
+ *  - **Ordering.** `search_path` is `staging, public`, so a name that exists in
+ *    the staging schema always resolves there. Every object the registry
+ *    references is created by a migration at or before the one using it, and
+ *    every migration at or before the archive's version is replayed first, so
+ *    those objects exist in staging. (`public` stays on the path only because
+ *    extension objects — the `gin_trgm_ops` operator class from `pg_trgm` —
+ *    live there and cannot be resolved without it; PostgreSQL has no
+ *    read-only schema in `search_path`, and creating an event trigger to veto
+ *    DDL needs superuser rights this application does not have.)
+ *  - **Detection.** The live schema's structure and the live tables' row
+ *    counters are captured before the replay and compared after *every*
+ *    migration, after the archive load and after every forward migration. A
+ *    single difference aborts the restore, naming the migration and the object.
+ *    All DDL and DML is transactional, so the abort rolls it back: nothing can
+ *    reach a commit.
+ *
+ * The residual risk is therefore a lock, never a change: a migration that
+ * reached a live object would hold a lock on it until the abort rolled the
+ * transaction back. `migration-isolation.test.ts` statically proves that no
+ * registered migration references an object the replay has not created.
  *
  * Known limitation, documented for operators: a migration that tests for an
  * object by bare name (`pg_constraint WHERE conname = …`) can see the live
@@ -102,15 +128,40 @@ export interface MigrationStep {
   migration: MigrationLike;
 }
 
-/** Every registered migration, in the order TypeORM applies them. */
+/**
+ * Every registered migration, in the order TypeORM applies them — validated,
+ * never guessed.
+ *
+ * A migration whose name carries no timestamp, two migrations sharing one, a
+ * duplicate class, or an array whose order disagrees with the timestamps makes
+ * the mapping from "schema version" to "the migration that produced it"
+ * ambiguous. A restore that guessed in that state could replay the wrong
+ * subset, so it refuses instead.
+ */
 export function registeredMigrations(migrations: MigrationLike[] = MIGRATIONS as unknown as MigrationLike[]): MigrationStep[] {
-  return migrations
-    .map((migration) => {
-      const name = migrationName(migration);
-      return { name, timestamp: migrationTimestamp(name), migration };
-    })
-    .filter((step) => step.timestamp > 0)
-    .sort((a, b) => a.timestamp - b.timestamp);
+  if (!Array.isArray(migrations) || !migrations.length) throw new Error('the migration registry is empty');
+  const steps: MigrationStep[] = [];
+  const names = new Set<string>();
+  const timestamps = new Set<number>();
+  for (const migration of migrations) {
+    const name = migrationName(migration);
+    if (!name) throw new Error('a registered migration has no class name');
+    if (names.has(name)) throw new Error(`migration ${name} is registered more than once`);
+    names.add(name);
+    const timestamp = migrationTimestamp(name);
+    if (!timestamp) throw new Error(`migration ${name} carries no numeric timestamp, so its schema version is ambiguous`);
+    if (timestamps.has(timestamp)) throw new Error(`two registered migrations share the timestamp ${timestamp}`);
+    timestamps.add(timestamp);
+    steps.push({ name, timestamp, migration });
+  }
+  for (let index = 1; index < steps.length; index += 1) {
+    if (steps[index].timestamp < steps[index - 1].timestamp) {
+      throw new Error(
+        `migration registry order does not match timestamp order (${steps[index - 1].name} then ${steps[index].name}); TypeORM would apply them in a different order than a restore would`
+      );
+    }
+  }
+  return steps;
 }
 
 /** The schema version the running code expects. */
@@ -339,10 +390,396 @@ async function runInvariants(qr: QueryRunner, schema: string, tables: Map<string
   return { tenantChecks: checks.names.length, tenantViolations: violations, fileReferenceChecks };
 }
 
+// ------------------------------------------------------- live-schema isolation
+
+type Queryable = { query(sql: string, params?: unknown[]): Promise<any> };
+
+/** A schema's structure, plus the row counters this transaction has touched. */
+export interface SchemaState {
+  structure: Map<string, string>;
+  rows: Map<string, string>;
+}
+
 /**
- * Compares the migrated staging schema with the live one. A difference means
- * the replay did not reproduce this application's schema, so the rows cannot be
- * promoted safely.
+ * Everything about a schema that a migration could change, as comparable
+ * strings: tables, columns (type, nullability, default, identity, generated),
+ * constraints, indexes, sequences, triggers, enums and functions, plus the row
+ * counters PostgreSQL keeps for the current transaction.
+ *
+ * This is the evidence the isolation guard uses. It is deliberately structural
+ * rather than a checksum, so a violation can be named instead of just detected.
+ */
+export async function schemaState(db: Queryable, schema: string): Promise<SchemaState> {
+  const structure = new Map<string, string>();
+  const rows = new Map<string, string>();
+  // PostgreSQL renders object definitions with the schema qualifier when the
+  // object is not the one a bare name would resolve to — which changes as soon
+  // as the staging schema holds a same-named table. Stripping both qualifiers
+  // makes the fingerprint independent of search_path and of which schema is
+  // being read.
+  const normalize = (value: unknown): string =>
+    String(value ?? '')
+      .replaceAll(`"${schema}".`, '')
+      .replaceAll(`${schema}.`, '')
+      .replaceAll('"public".', '')
+      .replaceAll('public.', '');
+
+  const tables = await db.query(
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE'`,
+    [schema]
+  );
+  for (const row of tables as any[]) structure.set(`table:${row.table_name}`, 'table');
+
+  const columns = await db.query(
+    `SELECT c.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable,
+            COALESCE(c.column_default, ''), c.is_identity, COALESCE(c.identity_generation, ''), c.is_generated
+       FROM information_schema.columns c
+       JOIN information_schema.tables t
+         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+      WHERE c.table_schema = $1 AND t.table_type = 'BASE TABLE'`,
+    [schema]
+  );
+  for (const row of columns as any[]) {
+    structure.set(
+      `column:${row.table_name}.${row.column_name}`,
+      [
+        row.data_type,
+        row.udt_name,
+        row.is_nullable,
+        row.column_default,
+        row.is_identity,
+        row.identity_generation,
+        row.is_generated
+      ].join('|')
+    );
+  }
+
+  const constraints = await db.query(
+    `SELECT c.conname, c2.relname AS relation, c.contype, pg_get_constraintdef(c.oid) AS definition
+       FROM pg_constraint c
+       JOIN pg_class c2 ON c2.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = c.connamespace
+      WHERE n.nspname = $1`,
+    [schema]
+  );
+  for (const row of constraints as any[]) {
+    structure.set(`constraint:${row.relation}.${row.conname}`, `${row.contype}|${normalize(row.definition)}`);
+  }
+
+  const indexes = await db.query(`SELECT indexname, tablename, indexdef FROM pg_indexes WHERE schemaname = $1`, [schema]);
+  for (const row of indexes as any[]) {
+    structure.set(`index:${row.indexname}`, `${row.tablename}|${normalize(row.indexdef)}`);
+  }
+
+  const sequences = await db.query(`SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema = $1`, [
+    schema
+  ]);
+  for (const row of sequences as any[]) structure.set(`sequence:${row.sequence_name}`, 'sequence');
+
+  const triggers = await db.query(
+    `SELECT t.tgname, c.relname, pg_get_triggerdef(t.oid) AS definition
+       FROM pg_trigger t
+       JOIN pg_class c ON c.oid = t.tgrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND NOT t.tgisinternal`,
+    [schema]
+  );
+  for (const row of triggers as any[]) {
+    structure.set(`trigger:${row.relname}.${row.tgname}`, normalize(row.definition));
+  }
+
+  const enums = await db.query(
+    `SELECT t.typname, string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) AS labels
+       FROM pg_type t
+       JOIN pg_namespace n ON n.oid = t.typnamespace
+       LEFT JOIN pg_enum e ON e.enumtypid = t.oid
+      WHERE n.nspname = $1 AND t.typtype = 'e'
+      GROUP BY t.typname`,
+    [schema]
+  );
+  for (const row of enums as any[]) structure.set(`enum:${row.typname}`, String(row.labels || ''));
+
+  const functions = await db.query(
+    `SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = $1`,
+    [schema]
+  );
+  for (const row of functions as any[]) structure.set(`function:${row.proname}(${normalize(row.args)})`, 'function');
+
+  const activity = await db.query(
+    `SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_xact_user_tables WHERE schemaname = $1`,
+    [schema]
+  );
+  for (const row of activity as any[]) {
+    const counters = [row.n_tup_ins, row.n_tup_upd, row.n_tup_del].map(Number);
+    if (counters.some((value) => value !== 0)) rows.set(`rows:${row.relname}`, counters.join('|'));
+  }
+
+  return { structure, rows };
+}
+
+/** The objects that differ between two states, named exactly. */
+export function stateDifference(before: SchemaState, after: SchemaState): string[] {
+  const changed: string[] = [];
+  for (const [key, value] of after.structure) {
+    if (before.structure.get(key) !== value) changed.push(key);
+  }
+  for (const key of before.structure.keys()) {
+    if (!after.structure.has(key)) changed.push(`${key} (removed)`);
+  }
+  for (const [key, value] of after.rows) {
+    if (before.rows.get(key) !== value) changed.push(`${key} (row counters moved)`);
+  }
+  return changed.sort();
+}
+
+/**
+ * Fails closed if the live schema moved during `context`. All DDL and DML is
+ * transactional, so throwing here rolls the change back; nothing can commit.
+ * Returns the new baseline, so a caller can compare incrementally.
+ */
+export async function assertLiveSchemaUntouched(
+  db: Queryable,
+  before: SchemaState,
+  context: string
+): Promise<SchemaState> {
+  const after = await schemaState(db, 'public');
+  const changed = stateDifference(before, after);
+  if (changed.length) {
+    throw new Error(
+      `restore isolation violated during ${context}: the live schema changed (${changed.slice(0, 5).join(', ')})`
+    );
+  }
+  return after;
+}
+
+/** Extensions whose objects were installed inside `schema`. */
+export async function extensionsInSchema(db: Queryable, schema: string): Promise<string[]> {
+  const rows = await db.query(
+    `SELECT e.extname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE n.nspname = $1`,
+    [schema]
+  );
+  return (rows as any[]).map((row) => String(row.extname));
+}
+
+/**
+ * Tables that `TRUNCATE … CASCADE` would empty *in addition* to the intended
+ * set, because they reference one of those tables. Emptying them would destroy
+ * data the restore deliberately keeps (the backup history, the migration
+ * table), so a non-empty answer is a refusal, not a warning.
+ */
+export function cascadeExtraTables(intended: string[], edges: Array<{ source: string; target: string }>): string[] {
+  const included = new Set(intended);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const edge of edges) {
+      if (included.has(edge.target) && !included.has(edge.source)) {
+        included.add(edge.source);
+        grew = true;
+      }
+    }
+  }
+  return Array.from(included)
+    .filter((name) => !intended.includes(name))
+    .sort();
+}
+
+/**
+ * After rows are copied with explicit ids, a sequence still holds the value it
+ * had before the cutover. If the archive's ids are above it, the next insert
+ * collides with a restored row. Every sequence owned by a live column is moved
+ * past the highest restored value (or back to its empty state for an empty
+ * table).
+ */
+export async function resyncSequences(qr: QueryRunner): Promise<string[]> {
+  const rows = await qr.query(
+    `SELECT c.relname AS table_name, a.attname AS column_name,
+            pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) AS sequence_name
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      WHERE n.nspname = 'public' AND c.relkind = 'r'
+        AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL`
+  );
+  const resynced: string[] = [];
+  for (const row of rows as any[]) {
+    const [value] = await qr.query(
+      `SELECT max(${quoteIdent(row.column_name)})::text AS maximum FROM ${qualified('public', row.table_name)}`
+    );
+    const maximum = value?.maximum;
+    if (maximum === null || maximum === undefined) {
+      await qr.query(`SELECT setval($1::regclass, 1, false)`, [row.sequence_name]);
+    } else {
+      await qr.query(`SELECT setval($1::regclass, $2::bigint, true)`, [row.sequence_name, maximum]);
+    }
+    resynced.push(`${row.table_name}.${row.column_name}`);
+  }
+  return resynced;
+}
+
+// ------------------------------------------------------------ schema parity
+
+export interface SchemaComparison {
+  columnsCompared: number;
+  /** Differences that make the promotion unsafe; a non-empty list refuses the restore. */
+  blocking: string[];
+  /**
+   * Differences that are enforced by the live objects at promotion instead of
+   * by the staged copy, with the reason recorded here.
+   */
+  reported: string[];
+  counts: { constraints: number; indexes: number; sequences: number; triggers: number };
+}
+
+interface ColumnShape {
+  type: string;
+  nullable: string;
+  identity: string;
+  generated: string;
+  default: string;
+}
+
+async function columnShapes(db: Queryable, schema: string): Promise<Map<string, ColumnShape>> {
+  const rows = await db.query(
+    `SELECT c.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable,
+            COALESCE(c.column_default, '') AS column_default, c.is_identity,
+            COALESCE(c.identity_generation, '') AS identity_generation, c.is_generated
+       FROM information_schema.columns c
+       JOIN information_schema.tables t
+         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+      WHERE c.table_schema = $1 AND t.table_type = 'BASE TABLE'`,
+    [schema]
+  );
+  const shapes = new Map<string, ColumnShape>();
+  for (const row of rows as any[]) {
+    shapes.set(`${row.table_name}.${row.column_name}`, {
+      type: `${row.data_type}/${row.udt_name}`,
+      nullable: String(row.is_nullable),
+      identity: `${row.is_identity}/${row.identity_generation}`,
+      generated: String(row.is_generated),
+      default: String(row.column_default)
+    });
+  }
+  return shapes;
+}
+
+function objectsOf(state: SchemaState, prefix: string): Map<string, string> {
+  const objects = new Map<string, string>();
+  for (const [key, value] of state.structure) {
+    if (key.startsWith(prefix)) objects.set(key.slice(prefix.length), value);
+  }
+  return objects;
+}
+
+/**
+ * Compares the migrated staging schema with the live one, object by object.
+ *
+ * **Blocking** — the copy itself would be wrong: a table or column that only
+ * one side has, a column whose type, nullability, identity or generated
+ * property differs, and an object this release creates that the live schema
+ * lacks (a constraint or trigger the promotion would not enforce).
+ *
+ * **Reported** — present on one side only, and enforced by the live object at
+ * promotion rather than by the staged copy: a live constraint, index, trigger
+ * or sequence the staging schema does not have, and column defaults (promotion
+ * writes every writable column explicitly, so a default never applies).
+ *
+ * A constraint skipped in staging by a bare-name catalog query is therefore
+ * reported, not blocking — and the live table still rejects violating rows when
+ * they are inserted.
+ */
+export async function compareSchemas(qr: QueryRunner, schema: string): Promise<SchemaComparison> {
+  const staged = await schemaState(qr, schema);
+  const live = await schemaState(qr, 'public');
+  const blocking: string[] = [];
+  const reported: string[] = [];
+
+  // Tables outside a backup (the migration table, the backup history) are not
+  // part of the restored schema and are compared nowhere.
+  const excluded = (table: string) => Boolean(EXCLUDED_TABLES[table]);
+  const tableOfColumn = (name: string) => name.split('.')[0];
+  const stagedColumns = await columnShapes(qr, schema);
+  const liveColumns = await columnShapes(qr, 'public');
+  let columnsCompared = 0;
+  for (const [name, liveShape] of liveColumns) {
+    if (excluded(tableOfColumn(name))) continue;
+    const stagedShape = stagedColumns.get(name);
+    if (!stagedShape) {
+      blocking.push(`${name} (missing from the restored schema)`);
+      continue;
+    }
+    columnsCompared += 1;
+    for (const property of ['type', 'nullable', 'identity', 'generated'] as const) {
+      if (liveShape[property] !== stagedShape[property]) {
+        blocking.push(`${name} (${property} ${stagedShape[property]} vs ${liveShape[property]})`);
+      }
+    }
+    if (liveShape.default !== stagedShape.default) {
+      reported.push(`${name} (default differs; the promotion writes the column explicitly)`);
+    }
+  }
+  for (const name of stagedColumns.keys()) {
+    if (!liveColumns.has(name) && !excluded(tableOfColumn(name))) blocking.push(`${name} (not in the live schema)`);
+  }
+
+  const compareObjects = (
+    prefix: string,
+    label: string,
+    stagedOnlyIsBlocking: boolean,
+    relationOf: (name: string, value: string) => string
+  ) => {
+    const stagedObjects = objectsOf(staged, prefix);
+    const liveObjects = objectsOf(live, prefix);
+    let compared = 0;
+    for (const [name, value] of liveObjects) {
+      if (excluded(relationOf(name, value))) continue;
+      compared += 1;
+      const stagedValue = stagedObjects.get(name);
+      if (stagedValue === undefined) {
+        reported.push(`${label} ${name} (live only; enforced by the live table during promotion)`);
+      } else if (stagedValue !== value) {
+        blocking.push(`${label} ${name} (definition differs)`);
+      }
+    }
+    for (const [name, value] of stagedObjects) {
+      if (!liveObjects.has(name) && !excluded(relationOf(name, value))) {
+        compared += 1;
+        const message = `${label} ${name} (staged only; the live schema lacks an object this release creates)`;
+        if (stagedOnlyIsBlocking) blocking.push(message);
+        else reported.push(message);
+      }
+    }
+    return compared;
+  };
+
+  const byRelation = (name: string) => name.split('.')[0];
+  const byValueRelation = (_name: string, value: string) => value.split('|')[0];
+
+  const constraints = compareObjects('constraint:', 'constraint', true, byRelation);
+  const triggers = compareObjects('trigger:', 'trigger', true, byRelation);
+  const indexes = compareObjects('index:', 'index', false, byValueRelation);
+  const sequences = compareObjects('sequence:', 'sequence', false, () => '');
+
+  return {
+    columnsCompared,
+    blocking,
+    reported,
+    counts: {
+      constraints,
+      indexes,
+      sequences,
+      triggers
+    }
+  };
+}
+
+/**
+ * Compares the migrated staging schema with the live one. A blocking difference
+ * means the replay did not reproduce this application's schema, so the rows
+ * cannot be promoted safely.
  */
 export async function validateStagedSchema(qr: QueryRunner, schema: string): Promise<{
   tables: number;
@@ -351,6 +788,7 @@ export async function validateStagedSchema(qr: QueryRunner, schema: string): Pro
   tenantViolations: number;
   fileReferenceChecks: number;
   emptiedTables: string[];
+  schema: SchemaComparison;
 }> {
   const staged = includedTables(await discoverTables(qr, schema));
   const live = includedTables(await discoverTables(qr, 'public'));
@@ -376,6 +814,15 @@ export async function validateStagedSchema(qr: QueryRunner, schema: string): Pro
     throw new Error(`restored schema is missing columns (${columnGaps.slice(0, 3).join(', ')})`);
   }
 
+  const comparison = await compareSchemas(qr, schema);
+  if (comparison.blocking.length) {
+    throw new Error(
+      `restored schema differs from the live schema in a way that cannot be promoted (${comparison.blocking
+        .slice(0, 4)
+        .join('; ')})`
+    );
+  }
+
   const invariants = await runInvariants(qr, schema, stagedByName);
 
   let rows = 0;
@@ -393,7 +840,8 @@ export async function validateStagedSchema(qr: QueryRunner, schema: string): Pro
     tenantChecks: invariants.tenantChecks,
     tenantViolations: invariants.tenantViolations,
     fileReferenceChecks: invariants.fileReferenceChecks,
-    emptiedTables: emptied
+    emptiedTables: emptied,
+    schema: comparison
   };
 }
 
@@ -414,9 +862,10 @@ export async function promoteStaging(
   const liveByName = tableMap(liveAll);
   const live = includedTables(liveAll);
   const stagedByName = tableMap(await discoverTables(qr, schema));
+  const edges = await foreignKeyEdges(qr, 'public');
   const order = dependencyOrder(
     live.map((table) => table.name),
-    await foreignKeyEdges(qr, 'public')
+    edges
   );
 
   const counts: Record<string, number> = {};
@@ -427,6 +876,30 @@ export async function promoteStaging(
 
   const resetExcluded = RESET_EXCLUDED.filter((name) => liveByName.has(name));
   const truncate = [...order, ...resetExcluded];
+
+  // TRUNCATE … CASCADE empties every table that references one of the listed
+  // ones, transitively. If that reaches beyond the set this restore intends to
+  // replace, it would destroy data the restore deliberately keeps (the backup
+  // history, the migration table), so it is a refusal, not a warning.
+  const extra = cascadeExtraTables(truncate, edges);
+  if (extra.length) {
+    throw new Error(
+      `refusing to promote: TRUNCATE CASCADE would also empty tables outside the restore set (${extra
+        .slice(0, 4)
+        .join(', ')})`
+    );
+  }
+
+  // Tables the restore keeps on purpose: everything excluded from a backup and
+  // not deliberately emptied. Their counts must survive the cutover unchanged.
+  const preserved = Object.keys(EXCLUDED_TABLES)
+    .filter((name) => liveByName.has(name) && !resetExcluded.includes(name))
+    .sort();
+  const preservedBefore: Record<string, number> = {};
+  for (const name of preserved) {
+    const [count] = await qr.query(`SELECT count(*)::int AS total FROM ${qualified('public', name)}`);
+    preservedBefore[name] = Number(count?.total || 0);
+  }
   const guardRows = await qr.query(
     `SELECT 1 FROM pg_trigger t
        JOIN pg_class c ON c.oid = t.tgrelid
@@ -467,6 +940,18 @@ export async function promoteStaging(
     rows += total;
   }
 
+  for (const name of preserved) {
+    const [count] = await qr.query(`SELECT count(*)::int AS total FROM ${qualified('public', name)}`);
+    const total = Number(count?.total || 0);
+    if (total !== preservedBefore[name]) {
+      throw new Error(`restore changed ${name}, a table it must preserve (${preservedBefore[name]} → ${total} rows)`);
+    }
+  }
+
+  // Rows were copied with their original ids; the sequences still hold their
+  // pre-restore values, so the next insert would collide with a restored row.
+  const sequences = await resyncSequences(qr);
+
   const invariants = await runInvariants(qr, 'public', liveByName);
 
   return {
@@ -477,7 +962,9 @@ export async function promoteStaging(
       rows,
       tenantChecks: invariants.tenantChecks,
       tenantViolations: invariants.tenantViolations,
-      fileReferenceChecks: invariants.fileReferenceChecks
+      fileReferenceChecks: invariants.fileReferenceChecks,
+      preservedTables: preserved.length,
+      sequencesResynced: sequences.length
     }
   };
 }
@@ -497,9 +984,16 @@ export async function executeForwardRestore(
   const report = options.onStage || (() => undefined);
 
   await qr.query(`CREATE SCHEMA ${quoteIdent(schema)}`);
-  // Everything the replay creates resolves inside the staging schema first, so
-  // the migrations build this schema, not the live one.
+  // Every unqualified name resolves inside the staging schema first, so the
+  // migrations build this schema, not the live one. `public` stays on the path
+  // only because extension objects (the `gin_trgm_ops` operator class from
+  // `pg_trgm`) live there; the guard below proves nothing in it moved.
   await qr.query(`SET LOCAL search_path TO ${quoteIdent(schema)}, public`);
+
+  // The evidence every phase is judged against: the live schema exactly as it
+  // is now. All DDL and DML is transactional, so a difference found below is
+  // rolled back with everything else — it can never reach the commit.
+  let liveState = await schemaState(qr, 'public');
 
   await report('building_schema', 42);
   const replay = registeredMigrations(migrations).filter((step) => step.timestamp <= options.plan.from);
@@ -509,6 +1003,16 @@ export async function executeForwardRestore(
     } catch (error) {
       throw new Error(`schema replay failed at ${step.name}: ${(error as Error).message}`);
     }
+    liveState = await assertLiveSchemaUntouched(qr, liveState, `schema replay of ${step.name}`);
+  }
+
+  // An extension installed inside the staging schema would be destroyed with
+  // it, leaving the database with a broken extension. Refuse, and say which.
+  const stagedExtensions = await extensionsInSchema(qr, schema);
+  if (stagedExtensions.length) {
+    throw new Error(
+      `restore isolation violated: extension ${stagedExtensions[0]} was installed inside the restore staging schema and would be destroyed with it; install it in the live database first`
+    );
   }
 
   await report('loading_archive', 50);
@@ -520,6 +1024,7 @@ export async function executeForwardRestore(
     manifest: options.manifest,
     onProgress: (progress, stage) => report(stage, progress)
   });
+  liveState = await assertLiveSchemaUntouched(qr, liveState, 'loading the archive');
 
   await report('migrating_forward', 78);
   const applied: string[] = [];
@@ -530,6 +1035,7 @@ export async function executeForwardRestore(
     } catch (error) {
       throw new Error(`forward migration ${step.name} failed: ${(error as Error).message}`);
     }
+    liveState = await assertLiveSchemaUntouched(qr, liveState, `forward migration ${step.name}`);
   }
 
   // Promotion and its validation must resolve to the live schema.
@@ -560,7 +1066,10 @@ export async function executeForwardRestore(
       stagedTables: staged.tables,
       stagedRows: staged.rows,
       stagedTenantChecks: staged.tenantChecks,
-      stagedFileReferenceChecks: staged.fileReferenceChecks
+      stagedFileReferenceChecks: staged.fileReferenceChecks,
+      schemaColumnsCompared: staged.schema.columnsCompared,
+      schemaObjectsCompared: staged.schema.counts,
+      schemaReportedDifferences: staged.schema.reported.length
     }
   };
 }
