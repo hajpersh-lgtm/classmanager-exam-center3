@@ -17,12 +17,17 @@
  *   node upgrade-host-agent.mjs --apply    # verify, back up, install, verify
  *
  * The single rule that makes it safe: **nothing is ever executed until its
- * sha256 equals the pinned `2.0.0` digest**, re-checked immediately before each
- * spawn. The installed build is only ever read (hashed) before the upgrade, so
- * a `1.0.0` (or an unknown) file on the host can never be started — not with
- * `--version`, not with `--dry-run`, not at all. After the install the same
- * digest gate applies to the file at the live path before `--version` and
- * `--preflight` are run.
+ * sha256 equals the pinned `2.0.0` digest, and the bytes that are executed are
+ * the bytes that were hashed.** A path is not a stable identity — between
+ * `hash(path)` and `spawn(node, [path])` the file can be replaced — so the
+ * candidate path and the installed path are never the executed path. Each run
+ * reads the file once through a descriptor (`O_NOFOLLOW`, regular file only),
+ * takes the digest from those bytes, and only then writes them to a private,
+ * exclusive file inside the agent root (mode `0700` directory, mode `0500`
+ * program) and runs that, removing it when the run ends. A `1.0.0` (or an
+ * unknown) file on the host can never be started — not with `--version`, not
+ * with `--dry-run`, not at all. After the install the same gate applies to the
+ * installed bytes before `--version` and `--preflight` are run on them.
  *
  * It runs ON the host, where the repository does not exist, so it imports node
  * builtins only. It does not re-implement the agent's own readiness checks: the
@@ -143,7 +148,7 @@ const BUILD_BY_DIGEST = {
 };
 
 export const USAGE = `usage:
-  node upgrade-host-agent.mjs --check    report whether this host is ready for 2.0.0; writes nothing
+  node upgrade-host-agent.mjs --check    report whether this host is ready for 2.0.0; changes no host state
   node upgrade-host-agent.mjs --apply    run --check, then back up and install 2.0.0, then re-verify
   node upgrade-host-agent.mjs --help
 
@@ -439,13 +444,136 @@ export function childEnv({ environment, healthBaseUrl, roots, base = process.env
   };
 }
 
+/** The staging directory each delegated run executes from; removed when it ends. */
+export const STAGING_PREFIX = '.upgrade-verified-';
+const STAGED_PROGRAM = 'verified.mjs';
+
 /**
- * Runs one read-only agent mode on a file whose digest is already known.
+ * Opens a path that must be a regular file, never a symbolic link.
  *
- * The digest is re-read immediately before the spawn: the identity check that
- * allowed the run and the bytes that run must be the same bytes. A mode outside
- * READ_ONLY_MODES throws instead of being mapped to a default, so a mistake in
- * this tool is a crash, never a release.
+ * `O_NOFOLLOW` is what makes this authoritative rather than a `lstat` guess: the
+ * kernel refuses the open itself (`ELOOP`) when the final component is a link,
+ * so there is no window in which a link could be swapped in after a check.
+ */
+function openRegularFile(file, flags, mode, fsModule) {
+  try {
+    return fsModule.openSync(file, flags, mode);
+  } catch (error) {
+    if (error && error.code === 'ELOOP') {
+      throw new Error(
+        `${file} is a symbolic link; the agent must be a regular file — replace it by hand from a named commit`,
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * The bytes of `file`, but only when they are the expected digest.
+ *
+ * The digest is taken from the buffer that was read through one descriptor, not
+ * from a second look at the path: what is hashed here is exactly what the caller
+ * receives, so the caller can execute it without asking the filesystem again.
+ * A symlink, a directory, a device or a mismatched digest all throw.
+ */
+export function readVerifiedProgram(file, expectedSha256, fsModule = fs) {
+  const fd = openRegularFile(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW, 0, fsModule);
+  try {
+    const stat = fsModule.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`${file} is not a regular file; refusing to run it`);
+    }
+    const bytes = fsModule.readFileSync(fd);
+    const digest = sha256Buffer(bytes);
+    if (digest !== expectedSha256) {
+      throw new Error(`${file} is sha256 ${digest}, not the verified ${expectedSha256}; refusing to run it`);
+    }
+    return bytes;
+  } finally {
+    fsModule.closeSync(fd);
+  }
+}
+
+/**
+ * Writes verified bytes to a private, exclusive file and proves it holds them.
+ *
+ * The directory is created `0700` and the program `0500`, so the copy is neither
+ * readable nor writable by another account, and the program itself cannot be
+ * modified in place once it exists. `O_EXCL` means the name is ours: nothing can
+ * be pre-created at it, symlink or otherwise. The copy is then re-read through
+ * its own descriptor and hashed, so a write that did not land is a refusal here
+ * rather than a surprise in the child.
+ *
+ * What this does not close is stated in `runAgent`.
+ */
+export function stageVerifiedProgram(bytes, expectedSha256, options = {}) {
+  const {
+    dir,
+    fsModule = fs,
+    mode = 0o500,
+    random = () => crypto.randomBytes(8).toString('hex'),
+  } = options;
+  const stagingDir = path.join(dir, `${STAGING_PREFIX}${process.pid}-${random()}`);
+  fsModule.mkdirSync(stagingDir, { mode: 0o700 });
+  fsModule.chmodSync(stagingDir, 0o700);
+  const file = path.join(stagingDir, STAGED_PROGRAM);
+  const fd = fsModule.openSync(
+    file,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    let written = 0;
+    while (written < bytes.length) {
+      written += fsModule.writeSync(fd, bytes, written, bytes.length - written);
+    }
+    fsModule.fsyncSync(fd);
+  } finally {
+    fsModule.closeSync(fd);
+  }
+  fsModule.chmodSync(file, mode);
+  try {
+    readVerifiedProgram(file, expectedSha256, fsModule);
+  } catch (error) {
+    removeStagedProgram({ dir: stagingDir }, fsModule);
+    throw error;
+  }
+  return { dir: stagingDir, file };
+}
+
+/** Removes a staged program and its directory; never throws, never reports success. */
+export function removeStagedProgram(staged, fsModule = fs) {
+  try {
+    fsModule.rmSync(staged.dir, { recursive: true, force: true });
+  } catch {
+    // A leftover staging directory is inert (0700, 0500 inside); the run's own
+    // result is what matters, and it is never claimed as clean because of this.
+  }
+}
+
+/**
+ * Runs one read-only agent mode on the *bytes* whose digest was verified.
+ *
+ * A path is not a stable identity: between `hash(path)` and
+ * `spawn(node, [path])` the file at that path can be replaced, and the process
+ * would then run bytes nothing checked. So this never executes the path it was
+ * given. It reads the bytes through one descriptor, hashes those bytes, and —
+ * only when they are the expected digest — stages them in a private file inside
+ * the agent root and executes *that*, removing it when the run ends. The source
+ * path is closed before the child starts, so replacing the candidate or the
+ * installed build afterwards cannot change what runs.
+ *
+ * Residual limit, stated rather than hidden: a process running as the same user
+ * could in principle replace the staged file in the instant between that last
+ * read and the `spawn`. Node cannot `execveat(AT_EMPTY_PATH)` on an open
+ * descriptor, so no portable pure-node design closes that last instant; an
+ * attacker with write access to this account can replace `apply-release.mjs`
+ * itself, which is outside this tool's threat model. What this design does close
+ * is every race that does not require the owner's own account — and the
+ * candidate and the installed build are never the executed path.
+ *
+ * A mode outside READ_ONLY_MODES throws instead of being mapped to a default, so
+ * a mistake in this tool is a crash, never a release.
  */
 export function runAgent(file, mode, options = {}) {
   if (!READ_ONLY_MODES.includes(mode)) {
@@ -453,22 +581,35 @@ export function runAgent(file, mode, options = {}) {
       `refusing to run the agent with ${JSON.stringify(mode)}: this tool only runs ${READ_ONLY_MODES.join(' and ')}`,
     );
   }
-  const { expectedSha256, env = process.env, nodeBin = process.execPath, spawn = spawnSync, timeoutMs = 60000 } = options;
-  const actual = sha256File(file);
-  if (actual !== expectedSha256) {
-    throw new Error(
-      `${file} is sha256 ${actual}, not the verified ${expectedSha256}; refusing to run it`,
-    );
+  const {
+    expectedSha256,
+    env = process.env,
+    nodeBin = process.execPath,
+    spawn = spawnSync,
+    timeoutMs = 60000,
+    fsModule = fs,
+    stagingDir = path.dirname(file),
+  } = options;
+
+  // Nothing is staged until the source bytes are the verified ones.
+  const bytes = readVerifiedProgram(file, expectedSha256, fsModule);
+  const staged = stageVerifiedProgram(bytes, expectedSha256, { dir: stagingDir, fsModule });
+  try {
+    const run = spawn(nodeBin, [staged.file, mode], { encoding: 'utf8', env, timeout: timeoutMs });
+    return {
+      mode,
+      status: run.status,
+      signal: run.signal ?? null,
+      stdout: String(run.stdout ?? ''),
+      stderr: String(run.stderr ?? ''),
+      error: run.error ? run.error.message : null,
+      // The path that was executed — a staged copy, already removed by the time
+      // this returns. Never the candidate and never the installed build.
+      executed: staged.file,
+    };
+  } finally {
+    removeStagedProgram(staged, fsModule);
   }
-  const run = spawn(nodeBin, [file, mode], { encoding: 'utf8', env, timeout: timeoutMs });
-  return {
-    mode,
-    status: run.status,
-    signal: run.signal ?? null,
-    stdout: String(run.stdout ?? ''),
-    stderr: String(run.stderr ?? ''),
-    error: run.error ? run.error.message : null,
-  };
 }
 
 /** The last JSON object a run printed, or null when it printed none. */
@@ -729,7 +870,15 @@ export function upgradeReport(options = {}) {
 
   /* 8. the candidate's own readiness, from the candidate itself */
   const env = childEnv({ environment, healthBaseUrl, roots });
-  const spawnOptions = { expectedSha256: expectedSha256, env, spawn: options.spawn, nodeBin: options.nodeBin, timeoutMs: options.timeoutMs };
+  const spawnOptions = {
+    expectedSha256: expectedSha256,
+    env,
+    spawn: options.spawn,
+    nodeBin: options.nodeBin,
+    timeoutMs: options.timeoutMs,
+    fsModule,
+    stagingDir: agentRoot,
+  };
   let identity = null;
   let preflight = null;
   // Nothing is executed until every check that can be answered without running
@@ -1138,6 +1287,8 @@ export function applyUpgrade(options = {}) {
     spawn: options.spawn,
     nodeBin: options.nodeBin,
     timeoutMs: options.timeoutMs,
+    fsModule,
+    stagingDir: report.roots.agentRoot,
   };
   try {
     const version = runAgent(installedFile, '--version', spawnOptions);
