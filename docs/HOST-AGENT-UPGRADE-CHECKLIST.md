@@ -362,7 +362,10 @@ simply finds a live lock and does nothing.
 (anything other than `ESRCH`; `EPERM` means the process exists and is alive) — is **never** taken
 over. The agent refuses to start (it prints that another run holds the lock and exits `0`, so cron
 stays quiet) and the lock stays exactly as it was. That is deliberate: "the file looks odd" is not
-evidence that no run is working. Clear it by hand only after checking that no agent is running:
+evidence that no run is working. The pid is read strictly — a canonical decimal number inside the
+kernel's range and nothing else — so `123garbage`, `123.4`, `+123`, `-123`, `0` and an out-of-range
+value all name no owner and are left alone, instead of being read as the dead run `123` and
+reclaimed. Clear it by hand only after checking that no agent is running:
 
 ```sh
 pgrep -af apply-release.mjs          # must print nothing

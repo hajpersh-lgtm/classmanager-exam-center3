@@ -1485,10 +1485,36 @@ export function processIsAlive(pid) {
   return processState(pid) === 'alive';
 }
 
-/** The pid recorded in a lock file, or null when the lock carries no usable pid. */
+/**
+ * The largest pid a Linux host can assign: `kernel.pid_max` is capped at 2^22,
+ * so anything above it is not a process this host could ever have had.
+ */
+const MAX_PID = 4_194_304;
+
+/** One pid token: decimal digits only, no sign, no leading zero, no suffix. */
+const PID_TOKEN_RE = /^[1-9][0-9]*$/;
+
+/**
+ * The pid recorded in a lock file, or null when the lock carries no usable pid.
+ *
+ * Parsing is deliberately strict, because the answer decides whether a lock may
+ * be taken over. `parseInt` would read `123garbage`, `123.4` and `+123` as 123:
+ * a corrupt lock that merely *starts* with the pid of a run that has since died
+ * would then be taken for that run's lock and reclaimed, which is the opposite
+ * of fail-closed. Only a canonical decimal pid inside the kernel's range names
+ * an owner; every other shape — empty, truncated, signed, fractional, padded or
+ * out of range — returns null, which `lockIsStale` reads as "owner unknown,
+ * never take this lock".
+ *
+ * The token is the first whitespace-separated field, so both shapes this agent
+ * writes are accepted unchanged: the lock file's `<pid> <iso timestamp>` and a
+ * takeover claim's bare `<pid>` symlink target.
+ */
 export function lockOwnerPid(contents) {
-  const pid = Number.parseInt(String(contents ?? '').trim().split(/\s+/)[0], 10);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
+  const [token = ''] = String(contents ?? '').trim().split(/\s+/);
+  if (!PID_TOKEN_RE.test(token)) return null;
+  const pid = Number(token);
+  return Number.isSafeInteger(pid) && pid <= MAX_PID ? pid : null;
 }
 
 /**

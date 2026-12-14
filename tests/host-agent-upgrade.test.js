@@ -438,6 +438,106 @@ test('EPERM and unexplained process errors are never read as death', async () =>
 });
 
 /*
+ * Issue 3 — the pid in a lock is parsed strictly. `parseInt` read `123garbage`,
+ * `123.4` and `+123` as 123, so a corrupt lock that merely *started* with the
+ * pid of a run that has since died was read as that run's lock and could be
+ * taken over. Only a canonical decimal pid inside the kernel's range names an
+ * owner; every other shape is unidentifiable, and an unidentifiable lock is
+ * never stale.
+ */
+test('a lock owner pid is parsed strictly, never leniently', async () => {
+  const { lockOwnerPid } = await load();
+
+  // Both shapes this agent writes still parse: the lock file's `<pid> <iso>`
+  // and a takeover claim's bare `<pid>` symlink target.
+  assert.equal(lockOwnerPid(lockText(4321)), 4321, 'the current lock format still names its owner');
+  assert.equal(lockOwnerPid('4321'), 4321, 'a claim target is a bare pid');
+  assert.equal(lockOwnerPid(lockText(1)), 1, 'pid 1 is a valid pid');
+  assert.equal(lockOwnerPid(lockText(4194304)), 4194304, 'the largest pid the kernel can assign is valid');
+
+  const invalid = [
+    '123garbage',
+    '123garbage 2026-01-01T00:00:00.000Z\n',
+    '123junk 2026-01-01T00:00:00.000Z\n',
+    '123.4',
+    '123.4 2026-01-01T00:00:00.000Z\n',
+    '+123',
+    '-123',
+    '+123 2026-01-01T00:00:00.000Z\n',
+    '-123 2026-01-01T00:00:00.000Z\n',
+    '0',
+    '0 2026-01-01T00:00:00.000Z\n',
+    '0123',
+    '4194305',
+    '4194305 2026-01-01T00:00:00.000Z\n',
+    '999999999999999999999999',
+    '9007199254740992',
+    '12\0',
+    ' ',
+    '',
+    '\n',
+    '  \n',
+  ];
+  for (const contents of invalid) {
+    assert.equal(lockOwnerPid(contents), null, `${JSON.stringify(contents)} does not name an owner`);
+  }
+  assert.equal(lockOwnerPid(null), null, 'a missing lock body names no owner');
+  assert.equal(lockOwnerPid(undefined), null, 'an undefined lock body names no owner');
+});
+
+/*
+ * The same rule on a real lock file: a corrupt lock that begins with the pid of
+ * a run that is provably gone must not be stale, and must not be taken over —
+ * while a *valid* lock with a dead owner is still reclaimed at once and a valid
+ * lock with a live owner is still kept.
+ */
+test('a corrupt lock that starts with a dead pid is never stale and never taken over', async () => {
+  const { acquireLock, lockIsStale, releaseLock } = await load();
+  const agentRoot = tempDir('cmec-lock-prefix-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const quiet = { warn: () => {} };
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const dead = deadProcessPid();
+  const iso = new Date().toISOString();
+
+  // Each of these begins with the pid of a run that is provably gone: exactly
+  // the shape a lenient `parseInt` used to accept as that run's lock.
+  const corrupt = [
+    `${dead}garbage ${iso}\n`,
+    `${dead}junk\n`,
+    `${dead}.4 ${iso}\n`,
+    `+${dead} ${iso}\n`,
+    `-${dead} ${iso}\n`,
+    `4194305 ${iso}\n`,
+  ];
+  for (const contents of corrupt) {
+    fs.writeFileSync(lockPath, contents);
+    fs.utimesSync(lockPath, longAgo, longAgo);
+    const ino = fs.lstatSync(lockPath).ino;
+    assert.equal(lockIsStale(contents), false, `${JSON.stringify(contents)} is never stale`);
+    assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, `${JSON.stringify(contents)} is not taken over`);
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), contents, 'the unidentifiable lock is left byte for byte');
+    assert.equal(fs.lstatSync(lockPath).ino, ino, 'and it is the very file that was there');
+    assert.deepEqual(fs.readdirSync(agentRoot), ['lock'], 'no takeover claim is left behind');
+  }
+
+  // A valid lock with a dead owner is still stale at once, and taken over.
+  fs.writeFileSync(lockPath, lockText(dead, '2026-01-01T00:00:00.000Z'));
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'a valid lock with a dead owner is taken over immediately');
+  assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid} `), 'the new lock names this run');
+  assert.equal(releaseLock(lockPath), true);
+
+  // A valid lock with a live owner is valid however old the file is.
+  const live = lockText(process.pid);
+  fs.writeFileSync(lockPath, live);
+  fs.utimesSync(lockPath, longAgo, longAgo);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a live owner keeps its lock');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), live, 'and the lock is left byte for byte');
+  fs.rmSync(lockPath);
+  assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim or lock artefact is left behind');
+});
+
+/*
  * Test A — a live run whose lock is older than the stale window keeps it, and
  * the second run is refused without touching the file. The clock is moved by
  * backdating the lock instead of waiting thirty minutes.
