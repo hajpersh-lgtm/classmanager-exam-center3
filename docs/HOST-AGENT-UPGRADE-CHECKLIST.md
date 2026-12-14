@@ -343,6 +343,12 @@ restores. A run killed *while it holds the lock* is the other interruption case,
 itself: the lock records its owner's pid, and the next run takes the lock over as soon as that pid
 is gone instead of waiting out the thirty-minute stale window.
 
+A takeover is safe to overlap: if two cron runs see the same stale lock, exactly one takes it over.
+The stale lock is claimed with an atomic hard link and compared with what was inspected — device,
+inode and contents — before anything is removed, so a lock another run has just created is never
+deleted, and a run only ever releases the lock that names its own pid. A loser exits without
+touching the winner's lock; the next cron tick simply finds a live lock and does nothing.
+
 Cron itself is **not** changed by this checklist: the same command, same interval.
 
 ## 6. Rollback to the previous agent

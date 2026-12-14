@@ -1470,6 +1470,12 @@ export function processIsAlive(pid) {
   }
 }
 
+/** The pid recorded in a lock file, or null when the lock carries no usable pid. */
+export function lockOwnerPid(contents) {
+  const pid = Number.parseInt(String(contents ?? '').trim().split(/\s+/)[0], 10);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
  * Whether an existing lock may be taken over.
  *
@@ -1484,42 +1490,154 @@ export function processIsAlive(pid) {
 export function lockIsStale(contents, mtimeMs, { now = Date.now(), staleMs = 0, pidAlive = processIsAlive } = {}) {
   if (!Number.isFinite(mtimeMs)) return true;
   if (staleMs > 0 && now - mtimeMs > staleMs) return true;
-  const pid = Number.parseInt(String(contents ?? '').trim().split(/\s+/)[0], 10);
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const pid = lockOwnerPid(contents);
+  if (pid === null) return false;
   return !pidAlive(pid);
 }
 
-export function acquireLock(agentRoot, staleMs) {
+/** Sleep without a busy loop: the takeover below is the only caller. */
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** A blocking sleep this long is invisible next to a release run, and it lets
+ * a takeover in another process surface before this run trusts its own lock. */
+const LOCK_SETTLE_MS = 20;
+
+const readLockContents = (lockPath) => {
+  try {
+    return fs.readFileSync(lockPath, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The identity of the file currently at `lockPath`: its device and inode (what
+ * tells two different locks apart even when the path is the same) plus what it
+ * says. `null` when the lock is gone, `{ regular: false }` for anything that is
+ * not a plain file — a directory or a dangling link is not a lock this agent
+ * understands, so it is left alone instead of guessed at.
+ */
+function lockSnapshot(lockPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(lockPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!stat.isFile()) return { regular: false };
+  return { regular: true, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, contents: readLockContents(lockPath) };
+}
+
+/** Create the lock, or null when another run created it first. `wx` is atomic. */
+function createLock(lockPath) {
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, 'wx');
+  } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    throw error;
+  }
+  try {
+    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return lockPath;
+}
+
+/** Whether `stat` and `contents` still describe the lock that was inspected. */
+const sameLock = (stat, contents, observed) =>
+  stat.dev === observed.dev && stat.ino === observed.ino && contents === observed.contents;
+
+/**
+ * Remove a lock that `observed` proved stale, without ever removing a lock
+ * another run created.
+ *
+ * `rmSync(lock)` followed by a create is a race: two cron runs that both see a
+ * stale lock both remove it, and the second removal deletes the lock the first
+ * one has just created — two runs then believe they own the host. Here the
+ * stale lock is first claimed with a hard link, which is atomic and leaves
+ * `lock` itself in place. The claim is compared with what was inspected — the
+ * device and inode, and the exact bytes it holds — and `lock` is re-checked the
+ * same way immediately before it is removed. A lock another run created in the
+ * meantime fails both tests, so the takeover returns false and leaves it
+ * untouched.
+ *
+ * The bytes matter as much as the inode: a file system hands a freed inode
+ * straight back to the next file at the same path, so a fresh lock can land on
+ * the stale lock's inode. Its contents name the new owner's pid, which is what
+ * tells the two apart.
+ *
+ * The claim name is only ever this process's own extra link: it is dropped in
+ * `finally`, so a lost takeover disturbs nothing.
+ */
+export function takeOverStaleLock(lockPath, observed) {
+  const claim = `${lockPath}.takeover.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.linkSync(lockPath, claim);
+  } catch (error) {
+    // ENOENT: the lock is already gone. EEXIST: an impossible claim name.
+    if (error.code === 'ENOENT' || error.code === 'EEXIST') return false;
+    // A file system without hard links cannot prove the claim, so no takeover:
+    // the run refuses to start rather than removing a lock it cannot identify.
+    if (['EPERM', 'ENOSYS', 'EXDEV', 'EOPNOTSUPP', 'EACCES'].includes(error.code)) return false;
+    throw error;
+  }
+  try {
+    if (!sameLock(fs.lstatSync(claim), readLockContents(claim), observed)) return false;
+    if (!sameLock(fs.lstatSync(lockPath), readLockContents(lockPath), observed)) return false;
+    fs.rmSync(lockPath, { force: true });
+    return true;
+  } catch {
+    // The lock changed or disappeared under us: nothing is removed here.
+    return false;
+  } finally {
+    fs.rmSync(claim, { force: true });
+  }
+}
+
+/**
+ * Take the lock for this run, or null when another run holds it.
+ *
+ * A lock left by an interrupted run is taken over, and only one of several
+ * concurrent runs can win that takeover: the loser re-inspects, finds the
+ * winner's fresh lock and returns null without touching it. The lock this run
+ * created is read back after a short settle, so a lock removed by a racing
+ * takeover is never reported as held.
+ */
+export function acquireLock(agentRoot, staleMs, { attempts = 8, settleMs = LOCK_SETTLE_MS } = {}) {
   fs.mkdirSync(agentRoot, { recursive: true });
   const lockPath = path.join(agentRoot, 'lock');
-  const create = () => fs.openSync(lockPath, 'wx');
-  try {
-    const fd = create();
-    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-    fs.closeSync(fd);
-    return lockPath;
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    let stale = false;
-    try {
-      const stat = fs.statSync(lockPath);
-      let contents = '';
-      try {
-        contents = fs.readFileSync(lockPath, 'utf8');
-      } catch {
-        contents = '';
-      }
-      stale = lockIsStale(contents, stat.mtimeMs, { now: Date.now(), staleMs });
-    } catch {
-      stale = true;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (createLock(lockPath)) {
+      if (settleMs > 0) sleepSync(settleMs);
+      return lockOwnerPid(readLockContents(lockPath)) === process.pid ? lockPath : null;
     }
-    if (!stale) return null;
-    fs.rmSync(lockPath, { force: true });
-    const fd = create();
-    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-    fs.closeSync(fd);
-    return lockPath;
+    const observed = lockSnapshot(lockPath);
+    if (!observed) continue; // it vanished: try to create it again
+    if (!observed.regular) return null; // not a lock this agent understands
+    if (!lockIsStale(observed.contents, observed.mtimeMs, { now: Date.now(), staleMs })) return null;
+    // A lost takeover falls through to another attempt, which sees either the
+    // winner's fresh lock (and refuses) or a free path (and creates it).
+    if (takeOverStaleLock(lockPath, observed)) continue;
   }
+  return null;
+}
+
+/**
+ * Release this run's lock. A lock that no longer names this process — because
+ * another run took it over — is left alone: a finishing run never removes a
+ * lock it does not own.
+ */
+export function releaseLock(lockPath) {
+  if (!lockPath) return false;
+  if (lockOwnerPid(readLockContents(lockPath)) !== process.pid) return false;
+  fs.rmSync(lockPath, { force: true });
+  return true;
 }
 
 /**
@@ -1957,7 +2075,8 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(report)}\n`);
     return report.result === 'applied' || report.result === 'dry_run' || report.result === 'noop' ? 0 : 1;
   } finally {
-    fs.rmSync(lockPath, { force: true });
+    // Only this run's own lock: a lock taken over by another run stays its.
+    releaseLock(lockPath);
   }
 }
 
