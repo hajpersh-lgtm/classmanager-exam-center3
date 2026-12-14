@@ -189,6 +189,58 @@ test('a signed state written before the environment field is still a baseline', 
   assert.equal(scoped.payload.environment, 'production');
 });
 
+/* --------------------------------------- upgrade and rollback documents */
+
+// The build on `main`. Pinned here so the checklist cannot drift back to a
+// superseded 2.0.0 digest: the document, the file and this constant are one fact.
+const MAIN_AGENT_SHA256 = 'fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2';
+
+test('the checklist pins the digest of the agent on main, and it is this file', () => {
+  const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
+  assert.match(checklist, new RegExp(MAIN_AGENT_SHA256), 'the checklist names the digest of the current build');
+  assert.match(checklist, /36c7749/, 'the checklist names the commit it came from');
+  assert.equal(sha256(fs.readFileSync(AGENT)), MAIN_AGENT_SHA256, 'the pinned digest is the agent in this repository');
+});
+
+test('no rollback step tells the operator to run the restored legacy agent', () => {
+  const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
+  const start = checklist.indexOf('## 6. Rollback to the previous agent');
+  assert.notEqual(start, -1, 'the rollback section exists');
+  const rollback = checklist.slice(start, checklist.indexOf('## 7. Owner actions', start));
+
+  // 1.0.0 ignores its arguments: `--dry-run` or `--version` on it is a full
+  // release run, not a check. A rollback must never end that way.
+  assert.doesNotMatch(rollback, /apply-release\.mjs[^\n]*--(?:dry-run|version)/, 'the rollback never executes the legacy build');
+  assert.doesNotMatch(rollback, /Run the cron command once with/, 'the rollback does not smoke-test by running the agent');
+  assert.match(rollback, /sha256sum/, 'the restored file is identified by its digest instead');
+  assert.match(rollback, /MANIFEST_FORMAT/, 'and by the format constant');
+  assert.match(rollback, /isolated environment/i, 'any behavioural test belongs in an isolated environment');
+  assert.match(rollback, /Do \*\*not\*\* re-enable the cron job/i, 'cron stays off until the owner confirms');
+});
+
+test('the state key presence on the host is documented as unconfirmed, in every document', () => {
+  for (const file of [
+    'docs/HOST-AGENT-UPGRADE-CHECKLIST.md',
+    'docs/FTPS-CRON-RELEASE.md',
+    'docs/PRODUCTION-RELEASE-READINESS.md',
+  ]) {
+    const text = read(file);
+    assert.match(text, /state-signing\.key/, `${file} names the state key`);
+    assert.match(text, /(?:unconfirmed|has not been confirmed)/i, `${file} says its presence is unconfirmed`);
+  }
+});
+
+test('the dry run is documented with the lock and the real empty-incoming result', () => {
+  const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
+  const ftps = read('docs/FTPS-CRON-RELEASE.md');
+  for (const [file, text] of [['checklist', checklist], ['FTPS-CRON-RELEASE.md', ftps]]) {
+    assert.match(text, /takes the lock/i, `${file} says a dry run takes the lock`);
+    assert.match(text, /nothing at all|prints nothing/i, `${file} says an empty incoming directory is silent`);
+  }
+  // The refusal line belongs to a rejected package (exit 1), never to a clean run.
+  assert.doesNotMatch(ftps, /reports\s*\n?\s*`"no production-eligible release is pending"`/);
+});
+
 /* ----------------------------------------------- release key identity */
 
 test('a release key is identified by the keyId a package carries and the openssl fingerprint', async () => {

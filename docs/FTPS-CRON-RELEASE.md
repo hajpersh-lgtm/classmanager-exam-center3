@@ -26,7 +26,8 @@ Everything the agent owns lives in one directory, separated by purpose:
 ```
 /home/xdars/xdars-deploy-agent/
 ├── apply-release.mjs     the program (installed by hand, chmod 700)
-├── state-signing.key     the Ed25519 key that signs the state (chmod 600, never leaves this directory)
+├── state-signing.key     the Ed25519 key that signs the state (chmod 600, never leaves this directory;
+│                         presence on the host is NOT confirmed — see below)
 ├── release-signing.pub   the public half of the workflow's release key: what makes a package production-eligible
 ├── state.json            the signed deployment state — authoritative, never read over FTP
 ├── reports/              one JSON report per run, kept for audit
@@ -36,9 +37,13 @@ Everything the agent owns lives in one directory, separated by purpose:
 ```
 
 This is the layout the host **must** have. The format-2 `apply-release.mjs` is on `main` (PR #85),
-and neither it nor `release-signing.pub` is installed on the
-host yet, so those two rows are the target state, not the running one — see *Upgrading the host agent
-(required before the next publish)*.
+and neither it nor `release-signing.pub` is installed on the host yet, so those two rows are the
+target state, not the running one — see *Upgrading the host agent (required before the next
+publish)*. `state-signing.key` is a third case: a release run refuses to start without it, and
+**whether it exists on this host has not been confirmed** — an earlier version of this section
+implied it was installed while `PRODUCTION-RELEASE-READINESS.md` said it was not. Treat its
+presence as unverified until an operator reads `ls -l` on the host; the read-only `--preflight`
+`state-key` check settles it in one step ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3).
 
 ### The signed baseline
 
@@ -224,8 +229,12 @@ blocked until the host is upgraded**:
 4. Replace `/home/xdars/xdars-deploy-agent/apply-release.mjs` with the format-2 version — from
    `main` once this PR is merged, or from the `secure-package-provenance` branch before that
    (`chmod 700`).
-5. Run the cron command once with `--dry-run` and confirm it starts without error and reports
-   `"no production-eligible release is pending"` (or validates a staging package).
+5. Run the cron command once with `--dry-run` — on the newly installed 2.0.0 build only, never on a
+   1.x build (they ignore the flag and run a release). The dry run **takes the lock**, so no cron
+   tick may overlap it. With an empty `incoming/` it prints nothing at all and exits `0`; the line
+   `no production-eligible release is pending` is the *refusal* of a package and comes with exit
+   `1`. A waiting package produces a `dry_run` report (never a publish). The full pass criteria are
+   in [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §5 step 8.
 6. Publish normally. The workflow now signs, self-checks the package against the same contract the
    agent uses, and uploads it.
 
@@ -606,7 +615,9 @@ Set these in the cron command only if the host differs from the defaults:
       production package is refused.
 - [ ] `apply-release.mjs` is the manifest-format-2 version (from `main` once this PR is merged,
       otherwise from the `secure-package-provenance` branch), not an earlier copy.
-- [ ] Cron job created and its command runs `--dry-run` without error.
+- [ ] Cron job created, and its command was smoke-tested with `--dry-run` **on the 2.0.0 build**
+      (never on a 1.x build), with no other run holding the lock: exit `0`, the output the actual
+      `incoming/` contents call for, and `state.json` / `.deployed-sha` unchanged.
 - [ ] `ls /home/xdars/nodevenv` confirms the Node.js binary path in the cron command.
 - [ ] A backup of `/home/xdars/xdars` exists.
 - [ ] No migration file changed since the deployed commit, or the backup-and-apply-migration step is

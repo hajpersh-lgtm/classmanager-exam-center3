@@ -25,7 +25,7 @@ Related: [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) ·
 | 4. Package is uploaded over explicit FTPS into the staging root | `publish.yml` | **Ready** (credentials are the owner's) |
 | 5. Host agent validates and applies | `deploy/cpanel/agent/apply-release.mjs` 2.0.0 | **Blocked on host upgrade** (see §4) |
 | 6. Agent restarts Passenger, health-checks, rolls back on failure | same agent | **Ready in code**, unproven on the host |
-| 7. Agent signs its deployment state; the workflow verifies it | `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY`, `tools/verify-deployed-state.mjs` | **Ready in code**, key not yet on the host |
+| 7. Agent signs its deployment state; the workflow verifies it | `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY`, `tools/verify-deployed-state.mjs` | **Ready in code**; whether `state-signing.key` exists on the host is **unconfirmed** (the documents disagreed about it) — owner verification, blocker §4 #4 |
 
 A staging package can never take step 5: the agent refuses any channel other than `production`
 before it reads the archive, and the staging dry run holds no credential and no upload path.
@@ -59,8 +59,8 @@ before it reads the archive, and the staging dry run holds no credential and no 
 | 1 | Installed agent build identified read-only | **Done:** SHA-256 `64e86325…84b4` matches commit `732a546`, `MANIFEST_FORMAT = 1`. Do **not** run `--version` on a 1.x build — the flag is ignored and the run proceeds as a release; use the digest and `MANIFEST_FORMAT` instead ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §2.1) | Any publish |
 | 2 | Release public key not installed | Place `release-signing.pub` in `/home/xdars/xdars-deploy-agent/` (`644`), outside the FTP chroot, and verify its `keyId`/fingerprint | Any publish |
 | 3 | `RELEASE_PROVENANCE_KEY` secret | Set it from the offline private key, then delete the local copy | Signing a package |
-| 4 | `STATE_SIGNING_PUBLIC_KEY` variable | Set it from the host's `state-signing.key` public half | Verifying the deployed baseline |
-| 5 | Agent upgrade | Install 2.0.0, dry-run it, confirm `manifestFormat: 2` | Applying a format-2 package |
+| 4 | `STATE_SIGNING_PUBLIC_KEY` variable | Confirm `state-signing.key` exists on the host first (read-only `ls -l`, mode `600`, outside the FTP chroot) — its presence is **unconfirmed** ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3) — then set the variable from its public half | Verifying the deployed baseline |
+| 5 | Agent upgrade | Install 2.0.0, run `--preflight` and `--dry-run` on the new build (never on a 1.x build), confirm `manifestFormat: 2` | Applying a format-2 package |
 | 6 | `BACKUP_DIR` on the host | Confirm the directory, mode `0700`, and that it survives a deploy; keep it outside the served root | Restoring anything |
 | 7 | `BACKUP_ENCRYPTION_KEY` off-host copy | Store it in the host secret store **and** in a separate offline location | Disaster recovery |
 | 8 | Restore rehearsal + RTO | Run [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) on an isolated copy and record the numbers | A credible DR claim |
