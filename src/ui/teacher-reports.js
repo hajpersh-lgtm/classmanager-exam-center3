@@ -62,6 +62,7 @@
       const question = questions.find((q) => q.id === answer.questionId) || null;
       const card = h('div', { class: 'grade-card' },
         h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + '  (' + U.faNum(answer.points) + ' نمره)' }),
+        D.formulas(question),
         h('div', { class: 'grade-answer' }, h('span', { class: 'small muted', text: 'پاسخ دانش‌آموز: ' }), answerDisplay(question, answer.answer))
       );
       if (question) {
@@ -162,6 +163,7 @@
   }
 
   CM.views.reports = {
+    openGrading: openGrading,
     render(container) {
       const initial = CM.uiState.reports || {};
       CM.uiState.reports = null;

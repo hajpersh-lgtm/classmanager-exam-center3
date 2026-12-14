@@ -119,6 +119,10 @@ export class AnalyticsService {
     const included = new Set(rows.map((row) => row.attemptId));
     const sampledAttempts = valid.filter((attempt) => included.has(attempt.id));
     const questionRows = this.questionAnalytics(sampledAttempts, recordByAttempt, snapshot, rows);
+    // Reliability uses the same filtered sample as every other figure, so a
+    // class or date filter can never leave a coefficient computed from sheets
+    // the teacher excluded.
+    const reliability = this.reliabilityReport(sampledAttempts, recordByAttempt);
 
     const percentages = rows.filter((row) => row.percentage != null).map((row) => row.percentage);
     const scores = rows.filter((row) => row.score != null).map((row) => row.score);
@@ -207,7 +211,8 @@ export class AnalyticsService {
       },
       questions: questionRows,
       students: studentRows,
-      teaching: plan
+      teaching: plan,
+      reliability: reliability
     };
   }
 
@@ -456,6 +461,46 @@ export class AnalyticsService {
         return out;
       })
       .sort((a, b) => a.order - b.order);
+  }
+
+  /**
+   * Reliability sample. Only answer sheets whose grading is complete (no
+   * pending manual score) and only items every included sheet scored
+   * automatically take part; a manual question never enters the coefficient,
+   * and a sheet missing an auto-scored item is excluded rather than filled
+   * with an invented zero. The shared analytics engine decides KR-20 versus
+   * Cronbach's alpha and applies the documented minimum-sample policy.
+   */
+  private reliabilityReport(attempts: ExamAttempt[], recordByAttempt: Map<string, GradingRecord>) {
+    const sheets: Map<string, number>[] = [];
+    const meta = new Map<string, { points: number; auto: boolean }>();
+    for (const attempt of attempts) {
+      const record = recordByAttempt.get(attempt.id);
+      if (!record || record.status === 'pending_manual') continue;
+      const details: any = record.details || {};
+      const rows: any[] = Array.isArray(details.questions) ? details.questions : [];
+      const scores = new Map<string, number>();
+      for (const row of rows) {
+        const id = String(row.questionId || '');
+        const points = Number(row.points) || 0;
+        if (!id || points <= 0) continue;
+        const auto = row.requiresManual !== true && Number.isFinite(Number(row.earned));
+        const known = meta.get(id);
+        meta.set(id, { points, auto: auto && (!known || known.auto) });
+        if (auto) scores.set(id, Number(row.earned));
+      }
+      sheets.push(scores);
+    }
+    const ids = Array.from(meta.entries())
+      .filter(([, value]) => value.auto)
+      .filter(([id]) => sheets.every((sheet) => sheet.has(id)))
+      .map(([id]) => id);
+    const items = ids.map((id) => ({
+      id,
+      points: meta.get(id)!.points,
+      scores: sheets.map((sheet) => sheet.get(id) as number)
+    }));
+    return A.reliability(items, sheets.length);
   }
 
   /** Option labels with how often each was chosen; null for free-text types. */

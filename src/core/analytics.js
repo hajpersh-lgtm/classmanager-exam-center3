@@ -19,6 +19,14 @@
   const MIN_DISCRIMINATION_SAMPLE = 6;
   /** A single wrong option chosen this share of the time suggests a trap. */
   const DISTRACTOR_SHARE = 0.4;
+  /**
+   * Reliability policy: a coefficient is reported only from at least this many
+   * finalized answer sheets and this many consistently auto-scored items.
+   * Below either bound the result is a structured "unavailable" answer, never
+   * a number computed from too little data.
+   */
+  const MIN_RELIABILITY_STUDENTS = 10;
+  const MIN_RELIABILITY_ITEMS = 3;
 
   function round(value, digits) {
     return U.roundTo(value, digits === undefined ? 2 : digits);
@@ -259,10 +267,144 @@
     return { delta: delta, direction: delta > 2 ? 'up' : delta < -2 ? 'down' : 'flat' };
   }
 
+  /** Population variance, used for both item and total so the ratio is consistent. */
+  function varianceOf(values) {
+    const list = (values || []).map(Number).filter((value) => Number.isFinite(value));
+    if (!list.length) return 0;
+    const mean = list.reduce((sum, value) => sum + value, 0) / list.length;
+    return list.reduce((sum, value) => sum + (value - mean) * (value - mean), 0) / list.length;
+  }
+
+  /**
+   * Cautious, educational reading bands. They describe internal consistency
+   * only; a high value is not proof that the exam is valid, fair or unbiased.
+   */
+  function reliabilityBand(value) {
+    if (value == null || !Number.isFinite(Number(value))) return null;
+    const coefficient = Number(value);
+    if (coefficient >= 0.9) {
+      return { level: 'very_high', label: 'بسیار بالا', note: 'همسانی درونی بسیار بالاست؛ اگر بیش از حد بالا باشد ممکن است برخی سؤال‌ها تکراری باشند.' };
+    }
+    if (coefficient >= 0.8) return { level: 'high', label: 'بالا', note: 'همسانی درونی خوب است.' };
+    if (coefficient >= 0.7) return { level: 'acceptable', label: 'قابل قبول', note: 'همسانی درونی در محدودهٔ قابل قبول است.' };
+    if (coefficient >= 0.6) return { level: 'borderline', label: 'مرزی', note: 'همسانی درونی مرزی است؛ بازبینی سؤال‌ها را در نظر بگیرید.' };
+    return { level: 'low', label: 'کم', note: 'همسانی درونی پایین است؛ سؤال‌ها ممکن است ناهمگون باشند.' };
+  }
+
+  /**
+   * Internal consistency of one exam. KR-20 is used when every eligible item is
+   * scored dichotomously (0 or full marks); Cronbach's alpha is used when at
+   * least one eligible item carries partial credit. The two coefficients answer
+   * the same question on different score models, so they are never blended.
+   *
+   * `items` is `[{ id, points, scores }]` with `scores` aligned to the
+   * `studentCount` answer sheets. A sheet missing any item score is dropped
+   * from the sample rather than filled with an invented value. Below the
+   * documented minimum, or with zero total variance, the result is
+   * `available:false` with a Persian reason and the counts actually used.
+   */
+  function reliability(items, studentCount) {
+    const total = Math.max(0, Math.floor(Number(studentCount) || 0));
+    const list = (Array.isArray(items) ? items : [])
+      .filter((item) => item && Number(item.points) > 0 && Array.isArray(item.scores))
+      .map((item) => ({ id: String(item.id == null ? '' : item.id), points: Number(item.points), scores: item.scores }));
+    const caution = 'ضریب پایایی همسانی درونی سؤال‌ها را می‌سنجد و به‌تنهایی نشانهٔ روایی، عدالت یا نبود سوگیری آزمون نیست.';
+    const unavailable = (reason, students, itemsUsed) => ({
+      available: false,
+      metric: null,
+      metricLabel: null,
+      coefficient: null,
+      students: students,
+      items: itemsUsed,
+      reason: reason,
+      interpretation: null,
+      caution: caution
+    });
+
+    // A sheet missing any item score cannot enter a coefficient.
+    const usableStudents = [];
+    for (let index = 0; index < total; index += 1) {
+      const complete = list.every((item) => {
+        const value = item.scores[index];
+        return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+      });
+      if (complete) usableStudents.push(index);
+    }
+    const n = usableStudents.length;
+    const k = list.length;
+
+    if (!k || !n) {
+      return unavailable('برای محاسبهٔ پایایی، پاسخ‌برگ نهایی‌شده و سؤال خودنمرهٔ معتبر لازم است.', n, k);
+    }
+    if (n < MIN_RELIABILITY_STUDENTS) {
+      return unavailable(
+        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_STUDENTS) + ' پاسخ‌برگ واجد شرایط لازم است؛ اکنون ' + U.faNum(n) + ' پاسخ‌برگ در دسترس است.',
+        n,
+        k
+      );
+    }
+    if (k < MIN_RELIABILITY_ITEMS) {
+      return unavailable(
+        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_ITEMS) + ' سؤال خودنمرهٔ معتبر لازم است؛ اکنون ' + U.faNum(k) + ' سؤال واجد شرایط است.',
+        n,
+        k
+      );
+    }
+
+    const dichotomous = list.every((item) =>
+      usableStudents.every((index) => {
+        const value = Number(item.scores[index]);
+        return Math.abs(value) < 1e-9 || Math.abs(value - item.points) < 1e-9;
+      })
+    );
+    const columns = list.map((item) => usableStudents.map((index) => Number(item.scores[index])));
+    const totals = usableStudents.map((_, column) => columns.reduce((sum, scores) => sum + scores[column], 0));
+    const zeroVariance = 'واریانس نمرهٔ کل صفر است؛ همهٔ پاسخ‌برگ‌های واجد شرایط نمرهٔ یکسان گرفته‌اند.';
+
+    let metric;
+    let coefficient;
+    if (dichotomous) {
+      metric = 'kr20';
+      const binary = columns.map((scores) => scores.map((value) => (value > 0 ? 1 : 0)));
+      const pq = binary.reduce((sum, scores) => {
+        const p = scores.reduce((acc, value) => acc + value, 0) / n;
+        return sum + p * (1 - p);
+      }, 0);
+      const binaryTotals = usableStudents.map((_, column) => binary.reduce((sum, scores) => sum + scores[column], 0));
+      const binaryVariance = varianceOf(binaryTotals);
+      if (!(binaryVariance > 0)) return unavailable(zeroVariance, n, k);
+      coefficient = (k / (k - 1)) * (1 - pq / binaryVariance);
+    } else {
+      metric = 'cronbach';
+      const totalVariance = varianceOf(totals);
+      if (!(totalVariance > 0)) return unavailable(zeroVariance, n, k);
+      const itemVariance = columns.reduce((sum, scores) => sum + varianceOf(scores), 0);
+      coefficient = (k / (k - 1)) * (1 - itemVariance / totalVariance);
+    }
+
+    if (!Number.isFinite(coefficient)) {
+      return unavailable('ضرایب پایایی با دادهٔ فعلی قابل محاسبه نیست.', n, k);
+    }
+    const rounded = round(coefficient, 3);
+    return {
+      available: true,
+      metric: metric,
+      metricLabel: metric === 'kr20' ? 'KR-20' : 'آلفای کرونباخ',
+      coefficient: rounded,
+      students: n,
+      items: k,
+      reason: null,
+      interpretation: reliabilityBand(rounded),
+      caution: caution
+    };
+  }
+
   CM.analytics = {
     MIN_SAMPLE: MIN_SAMPLE,
     MIN_TOPIC_SAMPLE: MIN_TOPIC_SAMPLE,
     MIN_DISCRIMINATION_SAMPLE: MIN_DISCRIMINATION_SAMPLE,
+    MIN_RELIABILITY_STUDENTS: MIN_RELIABILITY_STUDENTS,
+    MIN_RELIABILITY_ITEMS: MIN_RELIABILITY_ITEMS,
     describe: describe,
     percent: percent,
     distribution: distribution,
@@ -275,6 +417,8 @@
     topicAccuracy: topicAccuracy,
     actionFor: actionFor,
     teachingPlan: teachingPlan,
-    trendOf: trendOf
+    trendOf: trendOf,
+    reliability: reliability,
+    reliabilityBand: reliabilityBand
   };
 })(typeof window !== 'undefined' ? window : globalThis);

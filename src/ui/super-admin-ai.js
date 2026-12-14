@@ -16,6 +16,7 @@
   const CM = (root.CM = root.CM || {});
   const D = CM.dom;
   const U = CM.util;
+  const S = CM.superAdminContent;
   const h = D.h;
 
   const REAUTH_SCOPE = 'ai.quota';
@@ -41,6 +42,72 @@
   function costText(value, currency) {
     if (value == null) return '—';
     return Number(value).toFixed(6) + (currency ? ' ' + currency : '');
+  }
+
+  // ----------------------------------------------------------------- status
+
+  const STATE_TONES = {
+    not_configured: 'gray',
+    disabled: 'orange',
+    unverified: 'violet',
+    healthy: 'green',
+    failing: 'red',
+    unknown: 'gray'
+  };
+
+  function timestamp(value) {
+    return value ? U.formatDateTime(value) : '—';
+  }
+
+  /**
+   * Read-only provider diagnostics. The panel only formats the API's safe
+   * status: provider, model, timeout, the two server-side gates and aggregate
+   * ledger timestamps. It never receives or shows a credential, a header or a
+   * provider payload, and a refresh makes no provider call.
+   */
+  async function renderStatus(host, options) {
+    const env = S.normalizeEnv(options);
+    const refresh = D.button('به‌روزرسانی وضعیت', { variant: 'ghost', icon: 'refresh' });
+    refresh.addEventListener('click', env.withBusy(refresh, async () => {
+      await draw();
+    }));
+
+    async function draw() {
+      env.setView(host, [h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال خواندن وضعیت ارائه‌دهنده…' }))]);
+      let data;
+      try {
+        data = await env.client.get('/admin/ai/status');
+      } catch (error) {
+        env.setView(host, [h('div', { class: 'card' }, env.errorBox((error && error.message) || 'خواندن وضعیت هوش مصنوعی ممکن نشد.'))]);
+        return;
+      }
+      const tone = STATE_TONES[data.state] || 'gray';
+      const enabled = data.enabled || {};
+      env.setView(host, [
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h3', { text: 'وضعیت ارائه‌دهندهٔ هوش مصنوعی' }),
+            D.badge(data.stateLabel || 'نامشخص', tone),
+            refresh
+          ),
+          h('div', { class: 'stats-grid' },
+            D.statCard('ارائه‌دهنده', data.provider || '—', data.configured ? 'پیکربندی‌شده' : 'پیکربندی نشده', 'settings', data.configured ? 'blue' : 'gray'),
+            D.statCard('مدل', data.model || '—', 'مدل تنظیم‌شده', 'dashboard', 'gray'),
+            D.statCard('مهلت پاسخ', U.faNum(data.timeoutMs) + ' میلی‌ثانیه', 'مهلت هر درخواست', 'clock', 'gray'),
+            D.statCard('دسترسی سرور', enabled.effective ? 'فعال' : 'غیرفعال', enabled.platform ? 'تنظیم پلتفرم روشن' : 'تنظیم پلتفرم خاموش', 'check', enabled.effective ? 'green' : 'orange'),
+            D.statCard('آخرین موفقیت', timestamp(data.lastSuccessAt), 'از دفتر مصرف', 'up', data.lastSuccessAt ? 'green' : 'gray'),
+            D.statCard('آخرین خطا', timestamp(data.lastFailureAt), data.lastError ? data.lastError.label : 'خطای ثبت‌شده‌ای نیست', 'warning', data.lastFailureAt ? 'red' : 'gray')
+          ),
+          D.notice(data.stateDetail || '', tone === 'red' ? 'warn' : 'info'),
+          h('p', { class: 'small muted', text: 'این وضعیت فقط از پیکربندی سرور و دفتر مصرف خوانده می‌شود؛ برای نمایش آن هیچ درخواستی به ارائه‌دهنده فرستاده نمی‌شود و هیچ کلید یا مقدار محرمانه‌ای نمایش داده نمی‌شود.' }),
+          data.telemetry && data.telemetry.available === false
+            ? h('p', { class: 'small muted', text: 'دفتر مصرف در دسترس نبود؛ وضعیت عملیاتی نامشخص است.' })
+            : null
+        )
+      ]);
+    }
+
+    await draw();
   }
 
   /**
@@ -437,6 +504,7 @@
 
   async function render(body) {
     const host = h('div');
+    const statusHost = h('div');
     const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
     let view = 'usage';
@@ -451,14 +519,16 @@
     }
 
     ctx().setView(body, [
-      ctx().pageHead('عملیات هوش مصنوعی', 'مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
+      ctx().pageHead('عملیات هوش مصنوعی', 'وضعیت ارائه‌دهنده، مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
         usageButton,
         quotaButton
       ]),
+      statusHost,
       host
     ]);
+    renderStatus(statusHost, { client: client(), state: state() }).catch(() => {});
     show('usage');
   }
 
-  CM.superAdminAi = { render: render };
+  CM.superAdminAi = { render: render, renderStatus: renderStatus };
 })(typeof window !== 'undefined' ? window : globalThis);

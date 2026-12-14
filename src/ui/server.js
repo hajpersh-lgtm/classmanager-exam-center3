@@ -820,6 +820,7 @@
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
+        D.formulas(answer),
         h('p', {
           class: 'muted',
           text:

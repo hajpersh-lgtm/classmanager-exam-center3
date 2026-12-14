@@ -1539,6 +1539,9 @@
         return {
           questionText: a.questionText,
           type: a.type,
+          // The exam snapshot is frozen on the submission, so a released
+          // result can typeset the same formulas the student saw.
+          formulas: q && Array.isArray(q.formulas) ? q.formulas.slice() : [],
           answer: displayAnswerText(q, a.answer),
           points: a.points,
           earned: a.earned,

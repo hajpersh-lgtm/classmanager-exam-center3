@@ -123,6 +123,7 @@
       ),
       ...detail.answers.map((answer, index) => h('div', { class: 'question-preview' },
         h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)' }),
+        D.formulas(answer),
         h('div', { class: 'small' }, h('b', { text: 'پاسخ شما: ' }), answer.answer),
         h('div', { class: 'small muted', style: { marginTop: '4px' } }, h('b', { text: 'پاسخ صحیح: ' }), answer.correctAnswer || '—'),
         h('div', { class: 'inline', style: { marginTop: '6px' } },
@@ -709,6 +710,7 @@
 
   CM.views.student = {
     renderPortal: renderPortal,
-    renderRun: renderRun
+    renderRun: renderRun,
+    openResultDetail: openResultDetail
   };
 })(typeof window !== 'undefined' ? window : globalThis);

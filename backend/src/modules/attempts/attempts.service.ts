@@ -256,11 +256,21 @@ export class AttemptsService {
       // carry raw values; render their wording at read time from the snapshot.
       const snapshot = attempt.snapshot as unknown as ExamSnapshot;
       const payload: any = released.payload || {};
-      const answers = (payload.answers || []).map((row: any) => ({
-        ...row,
-        answerText:
-          row.answerText != null ? row.answerText : studentAnswerText(findSnapshotQuestion(snapshot, row.questionId) as any, row.answer)
-      }));
+      const answers = (payload.answers || []).map((row: any) => {
+        const question = findSnapshotQuestion(snapshot, row.questionId);
+        return {
+          ...row,
+          // Results released before formulas travelled in the payload are
+          // completed from the snapshot at read time, exactly like answerText.
+          formulas: Array.isArray(row.formulas)
+            ? row.formulas
+            : Array.isArray(question?.formulas)
+              ? question.formulas.slice()
+              : [],
+          answerText:
+            row.answerText != null ? row.answerText : studentAnswerText(question as any, row.answer)
+        };
+      });
       return { released: true, result: { ...payload, answers } };
     }
 
@@ -342,6 +352,13 @@ export class AttemptsService {
         const question = findSnapshotQuestion(snapshot, row.questionId);
         return {
           ...row,
+          // The snapshot is the authority for the formula sources, so sheets
+          // graded before this projection existed still show their formulas.
+          formulas: Array.isArray(question?.formulas)
+            ? question.formulas.slice()
+            : Array.isArray(row.formulas)
+              ? row.formulas.slice()
+              : [],
           // The raw stored answer (option index, boolean, pair map) means
           // nothing to a teacher; send the wording the student saw.
           answerText: studentAnswerText(question as any, row.answer),
@@ -464,6 +481,14 @@ export class AttemptsService {
         text: row.text,
         type: row.type,
         points: Number(row.points),
+        // The formula sources were on screen during the attempt, so they are
+        // released with the question itself. The answer key stays behind the
+        // releaseAnswers setting below.
+        formulas: Array.isArray(question?.formulas)
+          ? question.formulas.slice()
+          : Array.isArray(row.formulas)
+            ? row.formulas.slice()
+            : [],
         answer: row.answer,
         answerText: studentAnswerText(question as any, row.answer),
         earned: Number(row.earned),
@@ -731,6 +756,10 @@ export class AttemptsService {
         text: question.text,
         type: question.type,
         points,
+        // Formula sources are part of the question the student read; keeping
+        // them on the graded row lets every grading and review surface typeset
+        // them without re-reading the snapshot.
+        formulas: Array.isArray(question.formulas) ? question.formulas.slice() : [],
         answer: raw === undefined || raw === null ? '' : raw,
         isCorrect: result.isCorrect,
         earned: result.isCorrect === true ? points : U.roundTo(result.earned, 2),

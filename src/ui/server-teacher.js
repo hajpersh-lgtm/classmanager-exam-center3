@@ -1871,7 +1871,7 @@
         rows.length
           ? D.dataTable({
               columns: [
-                { title: 'متن', render: (row) => String(row.text || '').slice(0, 90) },
+                { title: 'متن', render: (row) => h('div', null, h('span', { text: String(row.text || '').slice(0, 90) }), D.formulas(row)) },
                 { title: 'نوع', render: (row) => typeLabel(row.type) },
                 { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
@@ -2898,7 +2898,7 @@
       ),
       D.dataTable({
         columns: [
-          { title: 'سؤال', render: (item) => item.text },
+          { title: 'سؤال', render: (item) => h('div', null, h('span', { text: item.text }), D.formulas(item)) },
           { title: 'نوع', render: (item) => typeLabel(item.type) },
           { title: 'بارم', render: (item) => U.faNum(item.points) }
         ],
@@ -2907,7 +2907,8 @@
           return {
             text: U.faNum(index + 1) + '. ' + String(question.text || 'سؤال نامشخص').slice(0, 90),
             type: question.type || '',
-            points: Number(link.points) || 0
+            points: Number(link.points) || 0,
+            formulas: Array.isArray(question.formulas) ? question.formulas : []
           };
         })
       }),
