@@ -135,6 +135,65 @@ export const PROVENANCE_PUBLIC_KEY_FILE = 'release-signing.pub';
 export const DEFAULT_RELEASE_REPOSITORY = 'hajpersh-lgtm/classmanager-exam-center3';
 export const DEFAULT_RELEASE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/* ---------------------------------------------------------------- arguments */
+
+/*
+ * The command line is a safety boundary, not a convenience.
+ *
+ * The build installed on the host before 2.0.0 has no argument handling at all:
+ * `--version` is silently ignored and the process falls through into a full
+ * release run. 2.0.0 answers the flags below, and it refuses everything else
+ * instead of ignoring it. That matters because an ignored flag is worse than a
+ * rejected one: `--dryrun` (a typo) would otherwise be a real release, and a
+ * mistyped `--version` would otherwise take the lock and start publishing.
+ *
+ * Only one mode may be given at a time. `--version` and `--preflight` are
+ * answered before `config()`, so they read no environment variable, take no
+ * lock, write no file, and reach no network.
+ */
+export const AGENT_USAGE = `usage:
+  node apply-release.mjs              apply the pending production release (cron)
+  node apply-release.mjs --dry-run    validate a pending package and report; apply nothing
+  node apply-release.mjs --preflight  read-only upgrade readiness report; apply nothing
+  node apply-release.mjs --version    print the contract this build implements
+  node apply-release.mjs --help       print this text
+
+Use one mode at a time. An unknown argument is a configuration error (exit 2):
+a flag this agent silently ignored could turn a dry run into a real release.
+`;
+
+export const AGENT_MODES = ['--version', '--preflight', '--dry-run', '--help'];
+
+/**
+ * Parses the agent's own arguments. Pure: no environment, no file system.
+ * Returns { ok, errors, mode, version, preflight, dryRun, help }.
+ */
+export function parseAgentArguments(argv = []) {
+  const errors = [];
+  const modes = [];
+  for (const argument of argv) {
+    if (typeof argument !== 'string') {
+      errors.push('an argument is not a string');
+      continue;
+    }
+    if (argument === '-h') modes.push('--help');
+    else if (AGENT_MODES.includes(argument)) modes.push(argument);
+    else errors.push(`unknown argument ${JSON.stringify(argument)}`);
+  }
+  const unique = [...new Set(modes)];
+  if (unique.length > 1) errors.push(`use one mode at a time, not ${unique.join(' + ')}`);
+  const mode = errors.length === 0 && unique.length === 1 ? unique[0] : null;
+  return {
+    ok: errors.length === 0,
+    errors,
+    mode,
+    version: mode === '--version',
+    preflight: mode === '--preflight',
+    dryRun: mode === '--dry-run',
+    help: mode === '--help',
+  };
+}
+
 /** Release paths: the only tree a manifest may write into. */
 const ALLOWED_ROOTS = ['public/', 'backend/dist/', 'backend/node_modules/', 'src/core/'];
 const ALLOWED_FILES = new Set(['backend/package.json', 'deploy/csp.js', 'deploy/cpanel/server.js']);
@@ -612,6 +671,212 @@ export function agentContainmentProblem(agentRoot, stagingRoot, selfPath = fileU
     return `the FTP staging root ${staging} is inside the agent root ${agent}; the upload area must stay a separate directory.`;
   }
   return null;
+}
+
+/* --------------------------------------------------------------- preflight */
+
+/*
+ * Upgrade readiness, answered read-only.
+ *
+ * Everything an operator has to check by hand before a first publish — the
+ * application root is the right directory, the agent is outside the FTP chroot,
+ * the two keys are installed with the right type and mode, no release path is a
+ * symbolic link, the environment and health URL are stated, the existing state
+ * verifies — is a pure function of the filesystem and the environment. Keeping
+ * it here, as `preflightReport`, means the same checks the host runs can be run
+ * against a throwaway directory in the test suite: no host, no network, no cron.
+ *
+ * It takes no lock, writes no file, starts nothing and probes no URL, so it is
+ * safe to run before an upgrade, after one, and while cron is enabled.
+ */
+
+/** The roots this agent uses, from the environment, with the same defaults. */
+export function rootsFromEnv(env = process.env) {
+  return {
+    appRoot: env.CMEC_APP_ROOT || '/home/xdars/xdars',
+    stagingRoot: env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy',
+    agentRoot: env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent',
+  };
+}
+
+/** Every component of `rel` under `root` that is a symbolic link. */
+function symlinkComponents(root, rel) {
+  const found = [];
+  let current = root;
+  for (const segment of rel.split('/').filter(Boolean)) {
+    current = path.join(current, segment);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      // A missing component cannot hide a link below it.
+      return found;
+    }
+    if (stat.isSymbolicLink()) found.push(path.relative(root, current));
+  }
+  return found;
+}
+
+/**
+ * Read-only readiness report. Returns
+ * { ok, agent, environment, roots, checks, problems, at } and never throws.
+ * `ok` is false when a blocking check failed; advisory checks are reported but
+ * do not block (a missing `incoming/` directory, an absent state).
+ */
+export function preflightReport(options = {}) {
+  const roots = rootsFromEnv({});
+  const appRoot = options.appRoot ?? roots.appRoot;
+  const stagingRoot = options.stagingRoot ?? roots.stagingRoot;
+  const agentRoot = options.agentRoot ?? roots.agentRoot;
+  const environment = options.environment ?? '';
+  const healthBaseUrl = options.healthBaseUrl ?? '';
+  const stateKeyFile = options.stateKeyFile ?? path.join(agentRoot, STATE_KEY_FILE);
+  const releasePublicKeyFile = options.releasePublicKeyFile ?? path.join(agentRoot, PROVENANCE_PUBLIC_KEY_FILE);
+  const selfPath = options.selfPath ?? fileURLToPath(import.meta.url);
+  const now = options.now ?? Date.now();
+
+  const checks = [];
+  const problems = [];
+  const add = (id, ok, detail, blocking = true) => {
+    checks.push({ id, ok, detail });
+    if (!ok && blocking) problems.push(`${id}: ${detail}`);
+  };
+
+  const serverJs = path.join(appRoot, 'deploy', 'cpanel', 'server.js');
+  const appRootOk = fs.existsSync(serverJs);
+  add(
+    'app-root',
+    appRootOk,
+    appRootOk
+      ? `${appRoot} looks like the application root`
+      : `${appRoot} does not look like the Xdars application root (deploy/cpanel/server.js is missing)`,
+  );
+
+  const containment = agentContainmentProblem(agentRoot, stagingRoot, selfPath);
+  add(
+    'containment',
+    containment === null,
+    containment ?? `the agent root ${agentRoot} is outside the FTP staging root ${stagingRoot}`,
+  );
+
+  const environmentOk = RELEASE_ENVIRONMENTS.includes(environment);
+  add(
+    'environment',
+    environmentOk,
+    environmentOk
+      ? `CMEC_ENV=${environment}`
+      : `CMEC_ENV is ${environment ? JSON.stringify(environment) : 'not set'}; a real release must state production or staging`,
+  );
+
+  let statePublicKey = null;
+  try {
+    const stateKey = loadStateKey(stateKeyFile, stagingRoot);
+    statePublicKey = stateKey.publicKey;
+    add('state-key', true, `${stateKey.keyFile} is an Ed25519 key outside the FTP chroot, mode 600`);
+  } catch (error) {
+    add('state-key', false, error.message);
+  }
+
+  try {
+    const releasePublicKey = loadReleasePublicKey(releasePublicKeyFile);
+    add(
+      'release-public-key',
+      releasePublicKey !== null,
+      releasePublicKey
+        ? `${releasePublicKeyFile} is an Ed25519 public key`
+        : `${releasePublicKeyFile} is missing; every production package is rejected until it is installed`,
+    );
+  } catch (error) {
+    add('release-public-key', false, error.message);
+  }
+
+  const incomingDir = path.join(stagingRoot, 'incoming');
+  let incomingOk = false;
+  let incomingDetail = `${incomingDir} is missing; the publish workflow creates it on the first upload`;
+  try {
+    incomingOk = fs.statSync(incomingDir).isDirectory();
+    incomingDetail = incomingOk ? `${incomingDir} exists` : `${incomingDir} is not a directory`;
+    if (incomingOk) {
+      try {
+        fs.accessSync(incomingDir, fs.constants.R_OK | fs.constants.W_OK);
+      } catch {
+        incomingOk = false;
+        incomingDetail = `${incomingDir} is not readable and writable by this user`;
+      }
+    }
+  } catch {
+    // keep the "missing" detail
+  }
+  add('staging-incoming', incomingOk, incomingDetail, false);
+
+  const links = [];
+  for (const rel of [...ALLOWED_ROOTS, ...ALLOWED_FILES]) {
+    for (const link of symlinkComponents(appRoot, rel.endsWith('/') ? rel.slice(0, -1) : rel)) links.push(link);
+  }
+  const uniqueLinks = [...new Set(links)];
+  add(
+    'release-paths',
+    uniqueLinks.length === 0,
+    uniqueLinks.length === 0
+      ? 'no release path is a symbolic link'
+      : `symbolic link on a release path: ${uniqueLinks.join(', ')}; the agent refuses to follow it`,
+  );
+
+  let healthOk = false;
+  let healthDetail = 'CMEC_HEALTH_BASE_URL is not set; a real release refuses to run without it';
+  try {
+    const url = new URL(healthBaseUrl);
+    healthOk = url.protocol === 'https:' || url.protocol === 'http:';
+    healthDetail = healthOk
+      ? `CMEC_HEALTH_BASE_URL=${healthBaseUrl}`
+      : `CMEC_HEALTH_BASE_URL=${healthBaseUrl} is not an http(s) URL`;
+  } catch {
+    // keep the "not set / unparseable" detail
+  }
+  add('health-url', healthOk, healthDetail);
+
+  const statePath = path.join(agentRoot, STATE_FILE);
+  if (!fs.existsSync(statePath)) {
+    add('state', true, `no ${STATE_FILE} yet; the state chain starts at sequence 1`, false);
+  } else if (!statePublicKey) {
+    add('state', false, `${STATE_FILE} cannot be verified without the state signing key`, false);
+  } else {
+    let detail = `${STATE_FILE} could not be read`;
+    let ok = false;
+    try {
+      const verified = verifySignedState(readJson(statePath), statePublicKey, { now });
+      ok = verified.ok;
+      detail = verified.ok
+        ? `${STATE_FILE} verifies; baseline ${verified.baseline ?? 'none'}`
+        : `${STATE_FILE} is not trusted (${verified.reason}); the agent would restart the chain`;
+    } catch (error) {
+      detail = `${STATE_FILE} could not be read: ${error.message}`;
+    }
+    add('state', ok, detail, false);
+  }
+
+  let programSha256 = null;
+  try {
+    programSha256 = sha256File(selfPath);
+  } catch {
+    programSha256 = null;
+  }
+  add(
+    'program',
+    programSha256 !== null,
+    programSha256 ? `${selfPath} sha256 ${programSha256}` : `${selfPath} could not be read`,
+    false,
+  );
+
+  return {
+    ok: problems.length === 0,
+    agent: agentIdentity(),
+    environment: environment || null,
+    roots: { appRoot, stagingRoot, agentRoot },
+    checks,
+    problems,
+    at: new Date(now).toISOString(),
+  };
 }
 
 /* --------------------------------------------------- symlink-safe targets */
@@ -1130,8 +1395,8 @@ export async function applyRelease(options) {
  */
 export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
 
-function config() {
-  const dryRun = process.argv.includes('--dry-run');
+function config(argv = process.argv.slice(2)) {
+  const dryRun = parseAgentArguments(argv).dryRun;
   const environmentRaw = String(process.env.CMEC_ENV || '').trim().toLowerCase();
   if (environmentRaw && !RELEASE_ENVIRONMENTS.includes(environmentRaw)) {
     throw new Error(`CMEC_ENV="${process.env.CMEC_ENV}" is not a known release environment; use production or staging`);
@@ -1143,9 +1408,7 @@ function config() {
     throw new Error('CMEC_ENV is not set; a real release must state production or staging');
   }
   const environment = environmentRaw;
-  const appRoot = process.env.CMEC_APP_ROOT || '/home/xdars/xdars';
-  const stagingRoot = process.env.CMEC_STAGING_ROOT || '/home/xdars/xdars-deploy';
-  const agentRoot = process.env.CMEC_AGENT_ROOT || '/home/xdars/xdars-deploy-agent';
+  const { appRoot, stagingRoot, agentRoot } = rootsFromEnv();
   const roots = [appRoot, stagingRoot, agentRoot].map((value) => path.resolve(value));
   if (new Set(roots).size !== roots.length) {
     throw new Error('CMEC_APP_ROOT, CMEC_STAGING_ROOT and CMEC_AGENT_ROOT must be three different directories');
@@ -1185,7 +1448,37 @@ function config() {
   };
 }
 
-function acquireLock(agentRoot, staleMs) {
+/** True when `pid` names a process that exists (EPERM means it exists). */
+export function processIsAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * Whether an existing lock may be taken over.
+ *
+ * The age rule alone is not enough after an interruption: a run killed with
+ * SIGKILL (a host reboot, an OOM kill, a killed cron) leaves `lock` behind and
+ * the next run would wait the full stale window — thirty minutes by default —
+ * doing nothing. The lock records its owner's pid, so a lock whose process is
+ * gone is stale immediately. A lock that cannot be read, or whose pid is
+ * unreadable, keeps the conservative age rule: an unowned lock is never taken
+ * just because it looks odd.
+ */
+export function lockIsStale(contents, mtimeMs, { now = Date.now(), staleMs = 0, pidAlive = processIsAlive } = {}) {
+  if (!Number.isFinite(mtimeMs)) return true;
+  if (staleMs > 0 && now - mtimeMs > staleMs) return true;
+  const pid = Number.parseInt(String(contents ?? '').trim().split(/\s+/)[0], 10);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  return !pidAlive(pid);
+}
+
+export function acquireLock(agentRoot, staleMs) {
   fs.mkdirSync(agentRoot, { recursive: true });
   const lockPath = path.join(agentRoot, 'lock');
   const create = () => fs.openSync(lockPath, 'wx');
@@ -1198,7 +1491,14 @@ function acquireLock(agentRoot, staleMs) {
     if (error.code !== 'EEXIST') throw error;
     let stale = false;
     try {
-      stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
+      const stat = fs.statSync(lockPath);
+      let contents = '';
+      try {
+        contents = fs.readFileSync(lockPath, 'utf8');
+      } catch {
+        contents = '';
+      }
+      stale = lockIsStale(contents, stat.mtimeMs, { now: Date.now(), staleMs });
     } catch {
       stale = true;
     }
@@ -1519,15 +1819,44 @@ export function agentIdentity() {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const args = parseAgentArguments(argv);
+  if (!args.ok) {
+    // Refused before config(), the lock and every file operation: an argument
+    // this agent does not understand is a configuration error, never a default.
+    process.stderr.write(`release agent: ${args.errors.join('; ')}\n${AGENT_USAGE}`);
+    return 2;
+  }
+  if (args.help) {
+    process.stdout.write(AGENT_USAGE);
+    return 0;
+  }
   // Answered before `config()` on purpose: identifying the installed build must
   // not depend on the host's environment being complete, and a missing
-  // CMEC_ENV would otherwise turn `--version` into an error.
-  if (argv.includes('--version')) {
+  // CMEC_ENV would otherwise turn `--version` into an error. Read-only: no
+  // lock, no file, no network.
+  if (args.version) {
     process.stdout.write(`${JSON.stringify(agentIdentity())}\n`);
     return 0;
   }
-  const cfg = config();
-  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}`, dryRun: argv.includes('--dry-run') };
+  // Read-only as well: no lock, no write, no health probe. It answers "is this
+  // host ready for a release", which the upgrade checklist asks before and
+  // after installing the program.
+  if (args.preflight) {
+    const { appRoot, stagingRoot, agentRoot } = rootsFromEnv(process.env);
+    const report = preflightReport({
+      appRoot,
+      stagingRoot,
+      agentRoot,
+      environment: String(process.env.CMEC_ENV || '').trim().toLowerCase(),
+      healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
+      stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+      releasePublicKeyFile: process.env.CMEC_RELEASE_PUBLIC_KEY_FILE || path.join(agentRoot, PROVENANCE_PUBLIC_KEY_FILE),
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.ok ? 0 : 2;
+  }
+  const cfg = config(argv);
+  const ctx = { ...cfg, runId: `${Date.now()}-${process.pid}` };
 
   const containment = agentContainmentProblem(ctx.agentRoot, ctx.stagingRoot);
   if (containment) {
