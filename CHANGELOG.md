@@ -3,6 +3,36 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## Unreleased — آمادگی انتشار و بازیابی (عامل میزبان و Disaster Recovery)
+
+### Added
+
+- **شناسهٔ نسخهٔ عامل میزبان.** `apply-release.mjs --version` قرارداد نصب‌شده روی میزبان را
+  به‌صورت JSON برمی‌گرداند (`version`، `manifestFormat: 2`، `stateFormat: 2`، اسکیمای
+  provenance) بی‌آنکه به پیکربندی میزبان نیاز داشته باشد؛ پیش از این، تنها راهِ فهمیدن اینکه
+  کدام نسخه روی هاست نصب است، خواندنِ خودِ فایل بود که با FTP ممکن نیست.
+  (`deploy/cpanel/agent/apply-release.mjs`)
+- **ابزار بررسی ایمنِ کلید انتشار.** `tools/release-key-id.mjs` برای یک کلید **عمومی** همان
+  `keyId`ی را می‌دهد که بستهٔ منتشرشده در `provenance.keyId` حمل می‌کند و همان fingerprintی که
+  `openssl` چاپ می‌کند، تا کلیدِ نصب‌شده روی هاست با کلیدِ ماشین مورداعتماد مقایسه شود. کلید
+  خصوصی را عمداً رد می‌کند تا هیچ مقدار مشتق‌شده از راز چاپ نشود. (`tools/release-key-id.mjs`)
+- **تست‌های آمادگی انتشار.** `tests/release-readiness.test.js` قرارداد format 2، شناسه و
+  fingerprint کلید، رد کلید خصوصی/غیر‌Ed25519/غایب، نگهداری آرشیو پشتیبان روی Volume نام‌دار
+  بیرون از درخت سرو‌شده، و تضمین آفلاین بودن مجموعه‌تست (هیچ تستی ماژول شبکه بار نمی‌کند، هیچ
+  تست Backend آدرس مطلق صدا نمی‌زند، هیچ Job تستی در CI راز نمی‌گیرد) را تثبیت می‌کند.
+- **آزمون ماندگاری آرشیو پس از بازسازی Container در CI.** آرشیو در Volume نوشته می‌شود، یک
+  Container تازه روی همان Volume بالا می‌آید و بایت‌ها بازخوانی می‌شوند؛ assertion قبلی فقط
+  «اعلام» Volume را بررسی می‌کرد. (`.github/workflows/ci.yml`)
+- **مستندات اجرایی انتشار و بازیابی:** `docs/PRODUCTION-RELEASE-READINESS.md` (ماتریس آمادگی و
+  موانع مالک)، `docs/HOST-AGENT-UPGRADE-CHECKLIST.md` (نسخهٔ لازم، مسیر نصب کلید بیرون از
+  chroot، روش بررسی fingerprint، ارتقا و بازگشت) و `docs/DISASTER-RECOVERY-REHEARSAL.md`
+  (تمرین بازیابی روی کپی ایزوله و روش اندازه‌گیری RTO با برگهٔ ثبت).
+
+### Changed
+
+- **مرحلهٔ ارتقای عامل میزبان در runbook به چک‌لیست مستقل ارجاع می‌دهد** و بخش‌های بازیابی
+  فاجعه به سند تمرین وصل شده‌اند؛ هیچ Cron، Workflow یا انتشار واقعی در این مرحله اجرا نشد.
+
 ## Unreleased — فرمول‌های ریاضی، ضریب پایایی و وضعیت ارائه‌دهندهٔ هوش مصنوعی
 
 ### Added

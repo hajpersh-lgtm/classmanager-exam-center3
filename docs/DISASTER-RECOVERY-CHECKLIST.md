@@ -10,7 +10,8 @@
 
 Read this together with [`SUPER_ADMIN_BACKUP.md`](SUPER_ADMIN_BACKUP.md) (how the feature
 works) and [`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md) (the workspace-level JSON backup, a
-different mechanism).
+different mechanism). The rehearsal that produces the missing RTO number — on an isolated copy,
+never on Production — is [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md).
 
 ---
 
