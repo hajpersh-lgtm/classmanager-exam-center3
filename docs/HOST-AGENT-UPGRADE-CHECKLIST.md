@@ -10,7 +10,9 @@
 
 Read this together with [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists and
 how a release flows) and [`PRODUCTION-RELEASE-READINESS.md`](PRODUCTION-RELEASE-READINESS.md) (what
-is still blocked before the first publish).
+is still blocked before the first publish). The ordered, runnable form of §5 and §6 — one step at a
+time, each with its preconditions, expected output, stop condition and safe recovery — is
+[`HOST-AGENT-OWNER-EXECUTION.md`](HOST-AGENT-OWNER-EXECUTION.md).
 
 ---
 

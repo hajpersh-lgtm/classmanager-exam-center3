@@ -8,7 +8,8 @@
   a real cPanel host or TNTcloud. No cron was enabled, no workflow was dispatched, no deploy or
   publish happened, the risk gate's Default Deny was not weakened and ClassManager was not modified.
 
-Related: [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) ·
+Related: [`HOST-AGENT-OWNER-EXECUTION.md`](HOST-AGENT-OWNER-EXECUTION.md) (the ordered commands, with
+stop conditions) · [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) ·
 [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) ·
 [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md) ·
 [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) · [`APPROVED-PUBLISHING.md`](APPROVED-PUBLISHING.md)

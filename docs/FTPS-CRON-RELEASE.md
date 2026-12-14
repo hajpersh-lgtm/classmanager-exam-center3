@@ -349,7 +349,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    | Field | Value |
    | --- | --- |
    | Common settings | `Every 5 minutes` (`*/5 * * * *`) |
-   | Command | `CMEC_ENV=production /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
+   | Command | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
 
    `CMEC_ENV=production` is part of the command, not an optional extra: the agent refuses a real
    release without it (exit code `2`, nothing applied, no `report.json`), because a signed state
@@ -357,6 +357,13 @@ production agent and its credentials cannot reach). None is configured, so none 
    is the host's own identity — the same `CMEC_ENV` the application runs with
    (see `docs/ENVIRONMENT-VARIABLES.md`).
    It is a fixed word, not a secret, so it is safe in the command line and in `agent.log`.
+
+   `CMEC_HEALTH_BASE_URL` is in the command for the same reason, and **2.0.0 has no default for
+   it**: the 1.x build baked `https://exam.xdars.ir/api/v1` in, and 2.0.0 removed that fallback
+   deliberately — a host that does not state its own target must not be certified against
+   Production's health. A real release without it exits `2` before it copies anything, and the
+   read-only `--preflight` reports the same thing as a blocking `health-url` problem. On this host
+   the value is the address above; a staging host sets its own.
 
    **A staging host uses `CMEC_ENV=staging`** and must also point the health probe at its own API:
 
@@ -366,7 +373,9 @@ production agent and its credentials cannot reach). None is configured, so none 
 
    The redirect keeps a log next to the agent; without it cPanel mails the output to the account.
    Nothing else belongs in the command: every credential the agent needs comes from its key file
-   and the defaults in the table below, never from the command line or the log.
+   and the defaults in the table below, never from the command line or the log. The two variables
+   that are in the command are the host's own identity and its own health target — fixed values,
+   not secrets.
 
 6. **Smoke-test it** before the first real publish. With a release already sitting in
    `incoming/<commit>/`, run the command once by hand from **Terminal** (or wait for the next cron
@@ -374,7 +383,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    test exercises the real invocation:
 
    ```
-   CMEC_ENV=production /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
+   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
    ```
 
    A dry run validates the manifest, the checksums and every archive member, then writes
@@ -501,7 +510,8 @@ Manager whenever convenient — they are never re-read once a report exists.
 
 ## Environment overrides
 
-Set these in the cron command only if the host differs from the defaults:
+Set these in the cron command only if the host differs from the defaults — except the two marked
+**no default — required**, which every cron command on this host must carry:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -513,7 +523,7 @@ Set these in the cron command only if the host differs from the defaults:
 | `CMEC_RELEASE_PUBLIC_KEY_FILE` | `<agent root>/release-signing.pub` | the public half of the workflow's release key. Without it every production package is refused (the agent says so in the report) |
 | `CMEC_RELEASE_REPOSITORY` | `hajpersh-lgtm/classmanager-exam-center3` | the only repository whose signed packages this host applies |
 | `CMEC_RELEASE_MAX_AGE_MS` | `604800000` (7 days) | how old a signed package may be before it is refused as a replay |
-| `CMEC_HEALTH_BASE_URL` | `https://exam.xdars.ir/api/v1` | where the health probe goes |
+| `CMEC_HEALTH_BASE_URL` | **no default — required** | where the health probe goes. 1.x defaulted to `https://exam.xdars.ir/api/v1`; 2.0.0 has no fallback on purpose, so a real release without it is refused (exit code `2`) and `--preflight` reports a blocking `health-url` problem. On this host: `https://exam.xdars.ir/api/v1` |
 | `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart |
 | `CMEC_HEALTH_INTERVAL_MS` | `3000` | poll interval |
 | `CMEC_RESTART_FILE` | `<app root>/tmp/restart.txt` | Passenger restart trigger |
