@@ -1459,15 +1459,30 @@ function config(parsedArguments) {
   };
 }
 
+/**
+ * What the operating system says about `pid`: `alive`, `dead`, or `unknown`.
+ *
+ * Only `ESRCH` ("no such process") proves an owner is gone. `EPERM` is the
+ * opposite: the process exists and belongs to another user, so it is alive. Any
+ * other failure — an exotic errno, a sandbox that refuses the signal — is
+ * `unknown`, and an unknown owner is never treated as a dead one: "we could not
+ * tell" must never turn into "take its lock".
+ */
+export function processState(pid, { kill = process.kill } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return 'unknown';
+  try {
+    kill(pid, 0);
+    return 'alive';
+  } catch (error) {
+    if (error.code === 'ESRCH') return 'dead';
+    if (error.code === 'EPERM') return 'alive';
+    return 'unknown';
+  }
+}
+
 /** True when `pid` names a process that exists (EPERM means it exists). */
 export function processIsAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
+  return processState(pid) === 'alive';
 }
 
 /** The pid recorded in a lock file, or null when the lock carries no usable pid. */
@@ -1479,31 +1494,29 @@ export function lockOwnerPid(contents) {
 /**
  * Whether an existing lock may be taken over.
  *
- * The age rule alone is not enough after an interruption: a run killed with
- * SIGKILL (a host reboot, an OOM kill, a killed cron) leaves `lock` behind and
- * the next run would wait the full stale window — thirty minutes by default —
- * doing nothing. The lock records its owner's pid, so a lock whose process is
- * gone is stale immediately. A lock that cannot be read, or whose pid is
- * unreadable, keeps the conservative age rule: an unowned lock is never taken
- * just because it looks odd.
+ * Liveness of the recorded owner decides, and nothing else. The age of the file
+ * is not evidence of anything: a release that legitimately runs longer than the
+ * old stale window (a slow upload, a long health probe, a big rollback) is
+ * still the owner, and evicting it would put two runs on one host — the exact
+ * failure this section exists to prevent. So:
+ *
+ *   owner alive          → not stale, however old the file is;
+ *   owner provably gone  → stale at once, so a SIGKILLed run never blocks the
+ *                          next one for a whole stale window;
+ *   unreadable owner,    → not stale: fail closed. A lock this agent cannot
+ *   or a state it cannot    identify is left for an operator instead of being
+ *   determine               guessed at (see the checklist: "a lock you cannot
+ *                           identify").
+ *
+ * `pidState` is the seam the tests use to drive each of those verdicts; a
+ * heartbeat or lease is deliberately not part of this: the answer comes from
+ * the operating system, so there is no renewal token another run could forge.
  */
-export function lockIsStale(contents, mtimeMs, { now = Date.now(), staleMs = 0, pidAlive = processIsAlive } = {}) {
-  if (!Number.isFinite(mtimeMs)) return true;
-  if (staleMs > 0 && now - mtimeMs > staleMs) return true;
+export function lockIsStale(contents, { pidState = processState } = {}) {
   const pid = lockOwnerPid(contents);
   if (pid === null) return false;
-  return !pidAlive(pid);
+  return pidState(pid) === 'dead';
 }
-
-/** Sleep without a busy loop: the takeover below is the only caller. */
-function sleepSync(ms) {
-  if (!(ms > 0)) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/** A blocking sleep this long is invisible next to a release run, and it lets
- * a takeover in another process surface before this run trusts its own lock. */
-const LOCK_SETTLE_MS = 20;
 
 const readLockContents = (lockPath) => {
   try {
@@ -1554,42 +1567,106 @@ const sameLock = (stat, contents, observed) =>
   stat.dev === observed.dev && stat.ino === observed.ino && contents === observed.contents;
 
 /**
+ * The claim that serialises takeovers: one *fixed* name beside the lock.
+ *
+ * The claim is created with a single `symlink()` call, which is atomic and
+ * fails with `EEXIST`, so of any number of runs that see the same stale lock
+ * exactly one creates it and the rest lose. A per-process claim name (the
+ * previous hard-link scheme) gave every contender its own "successful" claim,
+ * so all of them believed they had won and the last removal deleted the
+ * winner's fresh lock; only one name decided by the kernel can settle that.
+ */
+const takeoverClaimPath = (lockPath) => `${lockPath}.takeover`;
+
+/**
+ * The pid a claim names, or null when the claim cannot be read.
+ *
+ * The claim is a symbolic link whose target is the claimant's pid: `symlink()`
+ * creates it in one atomic call and stores the owner in the same call, so a run
+ * killed immediately after claiming still leaves a claim that says who held it.
+ */
+function claimOwnerPid(claim) {
+  try {
+    return lockOwnerPid(fs.readlinkSync(claim));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clear a claim left behind by a process that died between claiming and
+ * releasing it — and only such a claim.
+ *
+ * The claim is first *moved* to a private name, which is atomic: exactly one of
+ * several runs moves it, and the others see `ENOENT` and leave. The moved claim
+ * is then re-read and deleted only if its owner is provably gone; a claim whose
+ * owner is alive, or that names no readable owner (a foreign file, or a
+ * directory left by an older build), is put back untouched. Removing it in
+ * place would race: the path could be a live claimant's fresh claim by the time
+ * the removal happened.
+ */
+function clearDeadClaim(claim, pidState) {
+  const moved = `${claim}.dead.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(claim, moved);
+  } catch {
+    return false; // already cleared by another run
+  }
+  const owner = claimOwnerPid(moved);
+  if (owner !== null && pidState(owner) === 'dead') {
+    fs.rmSync(moved, { force: true });
+    return true;
+  }
+  try {
+    fs.renameSync(moved, claim); // the claimant may still be alive: put it back
+  } catch {
+    // The name is occupied again; the moved directory stays where it is rather
+    // than replacing whatever owns the claim now.
+  }
+  return false;
+}
+
+/**
  * Remove a lock that `observed` proved stale, without ever removing a lock
  * another run created.
  *
- * `rmSync(lock)` followed by a create is a race: two cron runs that both see a
- * stale lock both remove it, and the second removal deletes the lock the first
- * one has just created — two runs then believe they own the host. Here the
- * stale lock is first claimed with a hard link, which is atomic and leaves
- * `lock` itself in place. The claim is compared with what was inspected — the
- * device and inode, and the exact bytes it holds — and `lock` is re-checked the
- * same way immediately before it is removed. A lock another run created in the
- * meantime fails both tests, so the takeover returns false and leaves it
- * untouched.
+ * Two steps, both decided by one kernel operation, and neither of them a sleep
+ * or a read-back:
+ *
+ *   1. `symlink(pid, lock.takeover)` — the kernel lets exactly one run create
+ *      that name, so exactly one run is in the takeover at a time, and the
+ *      claim always names its owner;
+ *   2. the file at `lock` is compared with what was inspected — same device,
+ *      same inode, same bytes — and only that exact file is removed.
  *
  * The bytes matter as much as the inode: a file system hands a freed inode
  * straight back to the next file at the same path, so a fresh lock can land on
  * the stale lock's inode. Its contents name the new owner's pid, which is what
  * tells the two apart.
  *
- * The claim name is only ever this process's own extra link: it is dropped in
- * `finally`, so a lost takeover disturbs nothing.
+ * A run that loses the claim, or finds the lock changed, returns false and
+ * touches nothing. If the file system cannot create the claim directory the
+ * takeover is refused (fail closed) rather than replaced by a weaker check.
  */
-export function takeOverStaleLock(lockPath, observed) {
-  const claim = `${lockPath}.takeover.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+export function takeOverStaleLock(lockPath, observed, { pidState = processState } = {}) {
+  const claim = takeoverClaimPath(lockPath);
   try {
-    fs.linkSync(lockPath, claim);
+    // One call, one winner, and the pid is part of the claim itself.
+    fs.symlinkSync(String(process.pid), claim);
   } catch (error) {
-    // ENOENT: the lock is already gone. EEXIST: an impossible claim name.
-    if (error.code === 'ENOENT' || error.code === 'EEXIST') return false;
-    // A file system without hard links cannot prove the claim, so no takeover:
-    // the run refuses to start rather than removing a lock it cannot identify.
-    if (['EPERM', 'ENOSYS', 'EXDEV', 'EOPNOTSUPP', 'EACCES'].includes(error.code)) return false;
-    throw error;
+    if (error.code !== 'EEXIST') {
+      throw new Error(`cannot claim the lock takeover at ${claim} (${error.code || error.message}); refusing to run`);
+    }
+    // Another takeover is in flight, or one was interrupted. Only a claim whose
+    // owner is provably gone is cleared; the caller retries either way, and the
+    // loser never touches the lock itself.
+    const owner = claimOwnerPid(claim);
+    if (owner !== null && pidState(owner) === 'dead') clearDeadClaim(claim, pidState);
+    return false;
   }
   try {
-    if (!sameLock(fs.lstatSync(claim), readLockContents(claim), observed)) return false;
-    if (!sameLock(fs.lstatSync(lockPath), readLockContents(lockPath), observed)) return false;
+    const current = lockSnapshot(lockPath);
+    if (!current || !current.regular || !sameLock(current, current.contents, observed)) return false;
     fs.rmSync(lockPath, { force: true });
     return true;
   } catch {
@@ -1600,44 +1677,126 @@ export function takeOverStaleLock(lockPath, observed) {
   }
 }
 
+/** The warning `acquireLock` prints when a live run holds the lock too long. */
+const writeLockWarning = (message) => process.stderr.write(`release agent: ${message}\n`);
+
 /**
  * Take the lock for this run, or null when another run holds it.
  *
- * A lock left by an interrupted run is taken over, and only one of several
- * concurrent runs can win that takeover: the loser re-inspects, finds the
- * winner's fresh lock and returns null without touching it. The lock this run
- * created is read back after a short settle, so a lock removed by a racing
- * takeover is never reported as held.
+ * `open(lock, 'wx')` is the mutual exclusion: the kernel creates the name for
+ * exactly one caller, so two runs can never both hold it — no sleep, no delay
+ * and no read-back is involved in that decision.
+ *
+ * A lock left by an interrupted run is taken over (see `takeOverStaleLock`),
+ * and only one of several concurrent runs can win that takeover: the losers
+ * re-inspect, find the winner's fresh lock — whose owner is alive — and return
+ * null without touching it.
+ *
+ * `staleMs` no longer decides anything: a live owner is never evicted, however
+ * old its lock file is. It is kept as the threshold for the operator warning,
+ * because "this run has been holding the lock for hours" is worth saying even
+ * when it is not a reason to break the lock.
  */
-export function acquireLock(agentRoot, staleMs, { attempts = 8, settleMs = LOCK_SETTLE_MS } = {}) {
+export function acquireLock(agentRoot, staleMs = 0, { attempts = 8, pidState = processState, warn = writeLockWarning } = {}) {
   fs.mkdirSync(agentRoot, { recursive: true });
   const lockPath = path.join(agentRoot, 'lock');
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (createLock(lockPath)) {
-      if (settleMs > 0) sleepSync(settleMs);
-      return lockOwnerPid(readLockContents(lockPath)) === process.pid ? lockPath : null;
+    if (createLock(lockPath)) return lockPath;
+    let observed;
+    try {
+      observed = lockSnapshot(lockPath);
+    } catch {
+      return null; // the lock cannot be identified: fail closed
     }
-    const observed = lockSnapshot(lockPath);
     if (!observed) continue; // it vanished: try to create it again
     if (!observed.regular) return null; // not a lock this agent understands
-    if (!lockIsStale(observed.contents, observed.mtimeMs, { now: Date.now(), staleMs })) return null;
+    if (!lockIsStale(observed.contents, { pidState })) {
+      warnHeldLock({ lockPath, observed, staleMs, warn });
+      return null;
+    }
     // A lost takeover falls through to another attempt, which sees either the
     // winner's fresh lock (and refuses) or a free path (and creates it).
-    if (takeOverStaleLock(lockPath, observed)) continue;
+    if (takeOverStaleLock(lockPath, observed, { pidState })) continue;
   }
   return null;
 }
 
 /**
- * Release this run's lock. A lock that no longer names this process — because
- * another run took it over — is left alone: a finishing run never removes a
- * lock it does not own.
+ * Say so when a run has held the lock for longer than the stale window, without
+ * touching the lock: the answer to a long-running owner is a look at that run,
+ * never an eviction.
  */
-export function releaseLock(lockPath) {
-  if (!lockPath) return false;
-  if (lockOwnerPid(readLockContents(lockPath)) !== process.pid) return false;
-  fs.rmSync(lockPath, { force: true });
-  return true;
+function warnHeldLock({ lockPath, observed, staleMs, warn }) {
+  if (!(staleMs > 0) || typeof warn !== 'function') return;
+  if (!Number.isFinite(observed.mtimeMs) || Date.now() - observed.mtimeMs <= staleMs) return;
+  const pid = lockOwnerPid(observed.contents);
+  const minutes = Math.round(staleMs / 60000);
+  warn(
+    `the lock ${lockPath} has been held for more than ${minutes} min${pid === null ? '' : ` by pid ${pid}`}; ` +
+      'a live owner is never evicted, so check that run before removing the lock by hand',
+  );
+}
+
+/**
+ * What releasing would remove, if the lock is still this run's: the file's
+ * identity — device, inode and exact bytes — captured before anything moves.
+ * `null` when the lock is gone, is not a plain file, or names another run.
+ */
+export function inspectLockForRelease(lockPath) {
+  let snapshot;
+  try {
+    snapshot = lockSnapshot(lockPath);
+  } catch {
+    return null;
+  }
+  if (!snapshot || !snapshot.regular) return null;
+  if (lockOwnerPid(snapshot.contents) !== process.pid) return null;
+  return { dev: snapshot.dev, ino: snapshot.ino, contents: snapshot.contents };
+}
+
+/**
+ * Release this run's lock — and only a file that is provably the one inspected.
+ *
+ * Checking the pid and then unlinking is a race: the path can be replaced in
+ * between, and the unlink would then delete the new owner's lock. Here the file
+ * is first *moved* to a private name. `rename()` is atomic, so exactly one file
+ * moves — whichever owns the path at that instant — and the moved file's
+ * device, inode and bytes are compared with the inspected identity. Only an
+ * exact match is deleted; anything else is put back (with an atomic hard link,
+ * which cannot overwrite a lock that appeared meanwhile) and left alone. When
+ * in doubt nothing is deleted: a finishing run never removes a lock it does not
+ * own, and never guesses.
+ *
+ * `inspected` is the seam the tests use to interleave a replacement between the
+ * check and the removal deterministically, instead of hoping for a timing.
+ */
+export function releaseLock(lockPath, inspected = inspectLockForRelease(lockPath)) {
+  if (!lockPath || !inspected) return false;
+  const moved = `${lockPath}.release.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(lockPath, moved);
+  } catch {
+    return false; // already released, or gone: nothing of ours to remove
+  }
+  let after = null;
+  try {
+    after = lockSnapshot(moved);
+  } catch {
+    after = null;
+  }
+  if (after && after.regular && after.dev === inspected.dev && after.ino === inspected.ino && after.contents === inspected.contents) {
+    fs.rmSync(moved, { force: true });
+    return true;
+  }
+  // A different file was at the path: put it back, and delete nothing.
+  try {
+    fs.linkSync(moved, lockPath);
+    fs.rmSync(moved, { force: true });
+  } catch {
+    // A new lock owns the path now: the moved file stays where it is rather
+    // than being deleted on a guess.
+  }
+  return false;
 }
 
 /**

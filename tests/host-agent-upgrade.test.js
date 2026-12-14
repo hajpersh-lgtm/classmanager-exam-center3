@@ -339,45 +339,6 @@ test('a --dry-run on process.argv cannot turn a real run into a dry run', () => 
 
 /* ------------------------------------------------------------------ lock */
 
-test('a lock whose process is gone is stale at once; a live one is not', async () => {
-  const { lockIsStale } = await load();
-  const now = Date.now();
-
-  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
-  const deadPid = Number(child.stdout);
-  assert.ok(Number.isInteger(deadPid) && deadPid > 0);
-
-  assert.equal(lockIsStale(`${deadPid} ${new Date(now).toISOString()}\n`, now, { now, staleMs: 30 * 60 * 1000 }), true);
-  assert.equal(lockIsStale(`${process.pid} ${new Date(now).toISOString()}\n`, now, { now, staleMs: 30 * 60 * 1000 }), false);
-  assert.equal(lockIsStale('', now, { now, staleMs: 30 * 60 * 1000 }), false, 'an unreadable owner keeps the age rule');
-  assert.equal(lockIsStale('', now - 60 * 60 * 1000, { now, staleMs: 30 * 60 * 1000 }), true, 'an old lock expires');
-  assert.equal(lockIsStale('not a pid', now, { now, staleMs: 0 }), false);
-  assert.equal(lockIsStale('not a pid', Number.NaN, { now, staleMs: 0 }), true, 'an unknown age is stale');
-});
-
-test('acquireLock takes over an interrupted run and refuses a live one', async () => {
-  const { acquireLock } = await load();
-  const agentRoot = tempDir('cmec-lock-');
-  const lockPath = path.join(agentRoot, 'lock');
-
-  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
-  fs.writeFileSync(lockPath, `${Number(child.stdout)} 2026-01-01T00:00:00.000Z\n`);
-  assert.equal(acquireLock(agentRoot, 30 * 60 * 1000), lockPath, 'a dead owner is taken over immediately');
-  fs.rmSync(lockPath, { force: true });
-
-  fs.writeFileSync(lockPath, `${process.pid} ${new Date().toISOString()}\n`);
-  assert.equal(acquireLock(agentRoot, 30 * 60 * 1000), null, 'a live owner keeps the lock');
-  fs.rmSync(lockPath, { force: true });
-});
-
-/** A pid that belonged to a process which has already exited. */
-function deadProcessPid() {
-  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
-  const pid = Number(child.stdout);
-  assert.ok(Number.isInteger(pid) && pid > 0);
-  return pid;
-}
-
 const STALE_MS = 30 * 60 * 1000;
 const lockText = (pid, iso = new Date().toISOString()) => `${pid} ${iso}\n`;
 const withTimeout = (promise, ms, label) =>
@@ -389,49 +350,293 @@ const withTimeout = (promise, ms, label) =>
     }),
   ]);
 
-test('a dead, a live, a corrupt and an old lock are each judged on their own evidence', async () => {
+/** A pid that belonged to a process which has already exited. */
+function deadProcessPid() {
+  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  const pid = Number(child.stdout);
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  return pid;
+}
+
+/** A separate process that tries `acquireLock` once and reports the verdict. */
+function acquireInChild(agentRoot) {
+  const run = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const { acquireLock } = await import(${JSON.stringify(pathToFileURL(AGENT).href)});
+       const lockPath = acquireLock(${JSON.stringify(agentRoot)}, ${STALE_MS}, { warn: () => {} });
+       process.stdout.write(JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath) }));`,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout.trim());
+}
+
+/** Whether a directory entry exists, without following a symbolic link. */
+const entryExists = (target) => {
+  try {
+    fs.lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const waitForFile = async (file, label, ms = 15000) => {
+  await withTimeout(
+    (async () => {
+      while (!fs.existsSync(file)) await new Promise((resolve) => setTimeout(resolve, 5));
+    })(),
+    ms,
+    label,
+  );
+};
+
+/*
+ * Issue 1: the age of the lock file must never decide a takeover. A release
+ * that runs longer than the stale window is still the owner, and evicting it
+ * would put two runs on one host.
+ */
+test('a lock is stale only when its owner is provably gone, never because it is old', async () => {
+  const { lockIsStale } = await load();
+
+  assert.equal(lockIsStale(lockText(deadProcessPid())), true, 'a dead owner is stale at once');
+  assert.equal(lockIsStale(lockText(process.pid)), false, 'a live owner is never stale');
+  assert.equal(
+    lockIsStale(lockText(process.pid), { pidState: () => 'dead' }),
+    true,
+    'the verdict follows the pid state, and nothing else',
+  );
+
+  // Corrupt, empty and out-of-range owners are not evidence of death.
+  for (const contents of ['', '\n', 'not a pid\n', '-7 2026-01-01T00:00:00.000Z\n', '0 2026-01-01T00:00:00.000Z\n']) {
+    assert.equal(lockIsStale(contents), false, `${JSON.stringify(contents)} is never taken over`);
+  }
+  assert.equal(lockIsStale(lockText(deadProcessPid()), { pidState: () => 'unknown' }), false, 'an undecidable owner is not dead');
+  assert.equal(lockIsStale(lockText(deadProcessPid()), { pidState: () => 'alive' }), false, 'EPERM is reported as alive');
+});
+
+test('EPERM and unexplained process errors are never read as death', async () => {
+  const { processState } = await load();
+  const thrown = (code) => () => {
+    const error = new Error(code);
+    error.code = code;
+    throw error;
+  };
+
+  assert.equal(processState(process.pid), 'alive');
+  assert.equal(processState(deadProcessPid()), 'dead');
+  assert.equal(processState(12345, { kill: thrown('EPERM') }), 'alive', 'EPERM means the process exists, so it is alive');
+  assert.equal(processState(12345, { kill: thrown('ESRCH') }), 'dead');
+  assert.equal(processState(12345, { kill: thrown('EINVAL') }), 'unknown', 'an unexplained error is not death');
+  for (const pid of [0, -1, Number.NaN, '42', null]) {
+    assert.equal(processState(pid), 'unknown', `${JSON.stringify(pid)} is not a pid`);
+  }
+});
+
+/*
+ * Test A — a live run whose lock is older than the stale window keeps it, and
+ * the second run is refused without touching the file. The clock is moved by
+ * backdating the lock instead of waiting thirty minutes.
+ */
+test('a live run keeps its lock past the stale window, and a second run is refused', async (t) => {
+  const agentRoot = tempDir('cmec-lock-live-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const gate = path.join(agentRoot, 'gate');
+  const owner = path.join(agentRoot, 'owner.mjs');
+
+  fs.writeFileSync(
+    owner,
+    `import fs from 'node:fs';
+import { acquireLock, releaseLock } from ${JSON.stringify(pathToFileURL(AGENT).href)};
+const [root, gate] = process.argv.slice(2);
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const lockPath = acquireLock(root, ${STALE_MS}, { warn: () => {} });
+fs.writeFileSync(gate + '.ready', JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath) }));
+while (!fs.existsSync(gate + '.release')) wait(2);
+const released = releaseLock(lockPath);
+process.stdout.write(JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath), released }) + '\\n');
+`,
+  );
+
+  const child = spawn(process.execPath, [owner, agentRoot, gate], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // A failed assertion must not leave the owner waiting at its gate: that would
+  // hang the run instead of failing it.
+  t.after(() => {
+    try {
+      fs.writeFileSync(`${gate}.release`, '');
+    } catch {
+      /* the directory is gone: nothing to release */
+    }
+    child.kill('SIGKILL');
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const finished = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+
+  await waitForFile(`${gate}.ready`, 'the first process never took the lock');
+  const ready = JSON.parse(fs.readFileSync(`${gate}.ready`, 'utf8'));
+  assert.equal(ready.acquired, true, 'the first process takes the lock');
+
+  // The run has now held the lock for far longer than the stale window.
+  const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  fs.utimesSync(lockPath, longAgo, longAgo);
+  const before = fs.lstatSync(lockPath);
+  const beforeText = fs.readFileSync(lockPath, 'utf8');
+  assert.match(beforeText, new RegExp(`^${ready.pid} `), 'the lock names the live owner');
+
+  const contender = acquireInChild(agentRoot);
+  assert.equal(contender.acquired, false, 'an old lock with a live owner is never taken over');
+
+  const after = fs.lstatSync(lockPath);
+  assert.equal(after.ino, before.ino, "the live owner's lock is the same file");
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), beforeText, 'and it is left byte for byte');
+
+  // The owner is still working, and releases its own lock when it is done.
+  fs.writeFileSync(`${gate}.release`, '');
+  const code = await withTimeout(finished, 15000, 'the lock owner never finished');
+  assert.equal(code, 0, stderr);
+  const report = JSON.parse(stdout.trim().split('\n').pop());
+  assert.equal(report.released, true, 'the live owner releases its own lock');
+  assert.equal(fs.existsSync(lockPath), false, 'and the lock is gone');
+  assert.deepEqual(
+    fs.readdirSync(agentRoot).filter((name) => name !== 'owner.mjs' && !name.startsWith('gate')),
+    [],
+    'no claim or release artefact is left behind',
+  );
+});
+
+/*
+ * Test D — every state is decided explicitly, and the undecidable ones fail
+ * closed: the lock is left exactly as it was and the run does not start.
+ */
+test('a dead, a live, a corrupt and an unreadable lock are each decided explicitly', async () => {
   const { acquireLock, releaseLock } = await load();
   const agentRoot = tempDir('cmec-lock-state-');
   const lockPath = path.join(agentRoot, 'lock');
+  const quiet = { warn: () => {} };
 
   // A dead owner is taken over at once, and the new lock names this run.
   fs.writeFileSync(lockPath, lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z'));
-  assert.equal(acquireLock(agentRoot, STALE_MS), lockPath, 'a dead owner is taken over immediately');
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'a dead owner is taken over immediately');
   assert.match(fs.readFileSync(lockPath, 'utf8'), new RegExp(`^${process.pid} `), 'the new lock names this run');
   assert.equal(releaseLock(lockPath), true);
   assert.equal(fs.existsSync(lockPath), false, "releasing removes this run's own lock");
 
-  // A live owner keeps the lock, and the live lock is not rewritten.
+  // A live owner keeps the lock however old the file is, and the file is not rewritten.
   const live = lockText(process.pid);
   fs.writeFileSync(lockPath, live);
-  assert.equal(acquireLock(agentRoot, STALE_MS), null, 'a live owner keeps the lock');
+  const longAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(lockPath, longAgo, longAgo);
+  const liveIno = fs.lstatSync(lockPath).ino;
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a live owner keeps the lock');
   assert.equal(fs.readFileSync(lockPath, 'utf8'), live, 'the live lock is left byte for byte');
+  assert.equal(fs.lstatSync(lockPath).ino, liveIno, 'and it is never replaced');
   assert.equal(releaseLock(lockPath), true);
 
-  // A corrupt lock that is still young is not taken over on a guess.
-  fs.writeFileSync(lockPath, 'not a pid at all\n');
-  assert.equal(acquireLock(agentRoot, STALE_MS), null, 'a fresh unreadable lock is not taken over');
-  assert.equal(fs.readFileSync(lockPath, 'utf8'), 'not a pid at all\n', 'the corrupt lock is left as it was');
+  // A corrupt or unreadable lock is never taken over, however old it is.
+  for (const corrupt of ['not a pid at all\n', '', '-4 2026-01-01T00:00:00.000Z\n']) {
+    fs.writeFileSync(lockPath, corrupt);
+    fs.utimesSync(lockPath, longAgo, longAgo);
+    const ino = fs.lstatSync(lockPath).ino;
+    assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, `${JSON.stringify(corrupt)} is not taken over`);
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), corrupt, 'the unidentifiable lock is left as it was');
+    assert.equal(fs.lstatSync(lockPath).ino, ino);
+  }
+  fs.rmSync(lockPath, { force: true });
 
-  // A corrupt lock past the stale window expires on its age alone.
-  const old = new Date(Date.now() - 60 * 60 * 1000);
-  fs.utimesSync(lockPath, old, old);
-  assert.equal(acquireLock(agentRoot, STALE_MS), lockPath, 'an old unreadable lock expires');
-  assert.equal(releaseLock(lockPath), true);
-
-  // An old lock expires even when its pid still exists: a hung run is not trusted.
-  fs.writeFileSync(lockPath, lockText(process.pid));
-  fs.utimesSync(lockPath, old, old);
-  assert.equal(acquireLock(agentRoot, STALE_MS), lockPath, 'an old lock expires even with a live pid');
+  // An owner whose liveness cannot be determined is not dead.
+  fs.writeFileSync(lockPath, lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z'));
+  const unknown = fs.readFileSync(lockPath, 'utf8');
+  assert.equal(acquireLock(agentRoot, STALE_MS, { ...quiet, pidState: () => 'unknown' }), null, 'an undecidable owner fails closed');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), unknown, 'and its lock is untouched');
+  // The same lock, with the same owner, is taken over as soon as the answer is `dead`.
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'a provably dead owner is reclaimed');
   assert.equal(releaseLock(lockPath), true);
 
   // Something that is not a plain file is never guessed at.
   fs.mkdirSync(lockPath);
-  assert.equal(acquireLock(agentRoot, STALE_MS), null, 'a directory named lock is refused');
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a directory named lock is refused');
   assert.equal(fs.lstatSync(lockPath).isDirectory(), true, 'and left in place');
   fs.rmdirSync(lockPath);
+  fs.symlinkSync(path.join(agentRoot, 'does-not-exist'), lockPath);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a dangling link named lock is refused');
+  assert.equal(fs.lstatSync(lockPath).isSymbolicLink(), true, 'and left in place');
+  fs.rmSync(lockPath);
+
+  // A root that cannot hold a lock aborts the run instead of running unlocked.
+  const notADir = path.join(tempDir('cmec-not-a-dir-'), 'file');
+  fs.writeFileSync(notADir, '');
+  assert.throws(() => acquireLock(notADir, STALE_MS, quiet), 'a file system error fails closed');
 
   assert.deepEqual(fs.readdirSync(agentRoot), [], 'no claim file is left behind');
+});
+
+/*
+ * Test C — releasing must never delete a lock that replaced this run's own. The
+ * replacement is interleaved deterministically through the inspected identity,
+ * so the test does not depend on winning a timing race.
+ */
+test('releasing never deletes a lock that replaced this run\'s own', async () => {
+  const { inspectLockForRelease, releaseLock } = await load();
+  const agentRoot = tempDir('cmec-release-');
+  const lockPath = path.join(agentRoot, 'lock');
+
+  // A owns the lock and has inspected it; B then replaces it at the same path.
+  fs.writeFileSync(lockPath, lockText(process.pid));
+  const inspected = inspectLockForRelease(lockPath);
+  assert.ok(inspected, 'the lock is recognisably this run\'s');
+
+  const foreign = lockText(deadProcessPid(), '2026-02-02T00:00:00.000Z');
+  fs.rmSync(lockPath);
+  fs.writeFileSync(lockPath, foreign);
+  const foreignIno = fs.lstatSync(lockPath).ino;
+
+  assert.equal(releaseLock(lockPath, inspected), false, 'A refuses to release the lock that replaced its own');
+  assert.equal(fs.existsSync(lockPath), true, "B's lock is still there");
+  assert.equal(fs.lstatSync(lockPath).ino, foreignIno, "and it is the very file B created");
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), foreign, 'byte for byte');
+  assert.deepEqual(fs.readdirSync(agentRoot), ['lock'], 'and nothing else is left behind');
+
+  // A lock that names another run is never released, even without an inspection.
+  assert.equal(releaseLock(lockPath), false, 'a foreign lock is not released');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), foreign, 'and is left untouched');
+
+  // Ownership is the file's identity, not just the pid it carries: a *different*
+  // file that happens to name this process is not the lock this run inspected,
+  // and deleting it would delete a file this run does not own. The replacement
+  // is written while the real lock exists, so its inode cannot be a reused one.
+  fs.rmSync(lockPath, { force: true });
+  fs.writeFileSync(lockPath, lockText(process.pid));
+  const ours = inspectLockForRelease(lockPath);
+  assert.ok(ours);
+  const replacement = path.join(agentRoot, 'replacement');
+  fs.writeFileSync(replacement, lockText(process.pid));
+  assert.notEqual(fs.lstatSync(replacement).ino, ours.ino, 'the replacement is a different file');
+  fs.rmSync(lockPath);
+  fs.renameSync(replacement, lockPath);
+  const replacedIno = fs.lstatSync(lockPath).ino;
+  assert.equal(releaseLock(lockPath, ours), false, 'a same-pid file this run did not create is not released');
+  assert.equal(fs.lstatSync(lockPath).ino, replacedIno, 'and it is left where it is');
+  fs.rmSync(lockPath, { force: true });
+
+  // The lock this run owns is still released normally.
+  fs.writeFileSync(lockPath, lockText(process.pid));
+  assert.equal(releaseLock(lockPath), true, "this run's own lock is released");
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.deepEqual(fs.readdirSync(agentRoot), [], 'no release artefact is left behind');
+
+  // Releasing twice, or a lock that vanished, is not an error and removes nothing.
+  assert.equal(releaseLock(lockPath), false, 'a second release finds nothing to remove');
 });
 
 test('a takeover never removes a lock another run created meanwhile', async () => {
@@ -458,7 +663,147 @@ test('a takeover never removes a lock another run created meanwhile', async () =
   assert.equal(fs.existsSync(lockPath), false, 'a lost takeover creates nothing');
 });
 
-test('concurrent runs cannot both take over one stale lock', async () => {
+/*
+ * Issue 2 — the takeover itself must have exactly one winner. Every process
+ * here inspects the same stale lock and calls `takeOverStaleLock` with that same
+ * observation; only one may report that it removed it. A per-process claim name
+ * would let each of them "win" its own claim, which is what this pins down.
+ */
+test('exactly one process wins the takeover of one stale lock', async (t) => {
+  const agentRoot = tempDir('cmec-takeover-race-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const gate = path.join(agentRoot, 'go');
+  const observation = path.join(agentRoot, 'observed.json');
+  const contender = path.join(agentRoot, 'takeover-contender.mjs');
+
+  fs.writeFileSync(
+    contender,
+    `import fs from 'node:fs';
+import { takeOverStaleLock } from ${JSON.stringify(pathToFileURL(AGENT).href)};
+
+const [lockPath, gate, observation] = process.argv.slice(2);
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const observed = JSON.parse(fs.readFileSync(observation, 'utf8'));
+fs.writeFileSync(gate + '.ready.' + process.pid, '');
+while (!fs.existsSync(gate)) wait(1);
+const won = takeOverStaleLock(lockPath, observed);
+process.stdout.write(JSON.stringify({ pid: process.pid, won }) + '\\n');
+`,
+  );
+
+  const ROUNDS = 3;
+  const CONTENDERS = 6;
+  const children = [];
+  t.after(() => {
+    try {
+      fs.writeFileSync(gate, '');
+    } catch {
+      /* the directory is gone */
+    }
+    for (const child of children) child.kill('SIGKILL');
+  });
+
+  for (let round = 0; round < ROUNDS; round += 1) {
+    fs.writeFileSync(lockPath, lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z'));
+    const stale = fs.lstatSync(lockPath);
+    fs.writeFileSync(
+      observation,
+      JSON.stringify({ dev: stale.dev, ino: stale.ino, mtimeMs: stale.mtimeMs, contents: fs.readFileSync(lockPath, 'utf8') }),
+    );
+    fs.rmSync(gate, { force: true });
+
+    const runs = [];
+    const ready = [];
+    for (let index = 0; index < CONTENDERS; index += 1) {
+      const child = spawn(process.execPath, [contender, lockPath, gate, observation], { stdio: ['ignore', 'pipe', 'pipe'] });
+      children.push(child);
+      runs.push(
+        new Promise((resolve) => {
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (chunk) => {
+            stdout += chunk;
+          });
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('close', (code) => resolve({ code, stdout, stderr }));
+        }),
+      );
+      ready.push(
+        new Promise((resolve) => {
+          const deadline = Date.now() + 15000;
+          const poll = () => {
+            if (fs.existsSync(`${gate}.ready.${child.pid}`) || Date.now() > deadline) return resolve();
+            setTimeout(poll, 5);
+          };
+          poll();
+        }),
+      );
+    }
+
+    await withTimeout(Promise.all(ready), 20000, `round ${round}: the takeover contenders never reached the gate`);
+    fs.writeFileSync(gate, '');
+    const results = await withTimeout(Promise.all(runs), 30000, `round ${round}: the takeover contenders`);
+
+    const winners = results
+      .map((run) => {
+        assert.equal(run.code, 0, run.stderr);
+        return JSON.parse(run.stdout.trim().split('\n').pop());
+      })
+      .filter((entry) => entry.won === true);
+
+    assert.equal(winners.length, 1, `round ${round}: exactly one contender may remove the stale lock, ${winners.length} did`);
+    assert.equal(fs.existsSync(lockPath), false, `round ${round}: the stale lock is gone`);
+    assert.deepEqual(
+      fs
+        .readdirSync(agentRoot)
+        .filter((name) => !['go', 'observed.json', 'takeover-contender.mjs'].includes(name) && !name.startsWith('go.ready')),
+      [],
+      `round ${round}: no claim is left behind`,
+    );
+  }
+});
+
+test('an interrupted takeover is recovered only when its claimant is provably gone', async () => {
+  const { acquireLock, releaseLock } = await load();
+  const agentRoot = tempDir('cmec-claim-');
+  const lockPath = path.join(agentRoot, 'lock');
+  const claim = `${lockPath}.takeover`;
+  const quiet = { warn: () => {} };
+
+  // A claim left by a process killed mid-takeover is cleared, and the takeover proceeds.
+  const staleText = lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z');
+  fs.writeFileSync(lockPath, staleText);
+  fs.symlinkSync(String(deadProcessPid()), claim);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), lockPath, 'a dead claimant does not wedge the lock');
+  assert.equal(entryExists(claim), false, 'the dead claim is gone');
+  assert.equal(releaseLock(lockPath), true);
+
+  // A claim held by a live process keeps every other takeover out.
+  fs.writeFileSync(lockPath, staleText);
+  fs.symlinkSync(String(process.pid), claim);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a live claim keeps the takeover out');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), staleText, 'the stale lock is untouched while another takeover runs');
+  assert.equal(entryExists(claim), true, 'and the live claim is left in place');
+  fs.rmSync(claim, { force: true });
+
+  // A claim whose owner cannot be read — here a directory left by an older
+  // build — is not assumed abandoned either.
+  fs.mkdirSync(claim);
+  assert.equal(acquireLock(agentRoot, STALE_MS, quiet), null, 'a claim of unknown ownership fails closed');
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), staleText, 'the stale lock is untouched');
+  fs.rmSync(claim, { recursive: true, force: true });
+  fs.rmSync(lockPath, { force: true });
+  assert.deepEqual(fs.readdirSync(agentRoot), []);
+});
+
+/*
+ * Test B — several real processes race for one stale lock behind a barrier.
+ * Exactly one may own it, and the winner's lock must never be removed or
+ * replaced while it works.
+ */
+test('concurrent runs cannot both take over one stale lock', async (t) => {
   const agentRoot = tempDir('cmec-race-');
   const lockPath = path.join(agentRoot, 'lock');
   const barrier = path.join(agentRoot, 'go');
@@ -476,14 +821,22 @@ const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 fs.writeFileSync(gate + '.ready.' + process.pid, '');
 while (!fs.existsSync(gate)) wait(1);
 
-const lockPath = acquireLock(root, ${STALE_MS});
-const result = { pid: process.pid, acquired: Boolean(lockPath), lost: false, released: false };
+const lockPath = acquireLock(root, ${STALE_MS}, { warn: () => {} });
+const result = { pid: process.pid, acquired: Boolean(lockPath), lost: false, released: false, samples: 0 };
 if (lockPath) {
+  const created = fs.lstatSync(lockPath);
   const deadline = Date.now() + Number(holdMs);
   while (Date.now() < deadline) {
-    let owner = '';
-    try { owner = fs.readFileSync(lockPath, 'utf8').trim(); } catch { owner = 'missing'; }
-    if (!owner.startsWith(process.pid + ' ')) result.lost = true;
+    let owner = 'missing';
+    let ino = null;
+    try {
+      owner = fs.readFileSync(lockPath, 'utf8').trim();
+      ino = fs.lstatSync(lockPath).ino;
+    } catch {
+      owner = 'missing';
+    }
+    result.samples += 1;
+    if (!owner.startsWith(process.pid + ' ') || ino !== created.ino) result.lost = true;
     wait(2);
   }
   result.released = releaseLock(lockPath);
@@ -492,9 +845,19 @@ process.stdout.write(JSON.stringify(result) + '\\n');
 `,
   );
 
-  const ROUNDS = 4;
-  const CONTENDERS = 3;
-  const observedOwners = [];
+  const ROUNDS = 5;
+  const CONTENDERS = 4;
+  const observedOwners = new Set();
+  const children = [];
+  // A failed assertion must not leave contenders waiting at the barrier.
+  t.after(() => {
+    try {
+      fs.writeFileSync(barrier, '');
+    } catch {
+      /* the directory is gone */
+    }
+    for (const child of children) child.kill('SIGKILL');
+  });
 
   for (let round = 0; round < ROUNDS; round += 1) {
     fs.writeFileSync(lockPath, lockText(deadProcessPid(), '2026-01-01T00:00:00.000Z'));
@@ -504,6 +867,7 @@ process.stdout.write(JSON.stringify(result) + '\\n');
     const ready = [];
     for (let index = 0; index < CONTENDERS; index += 1) {
       const child = spawn(process.execPath, [contender, agentRoot, barrier, '80'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      children.push(child);
       runs.push(
         new Promise((resolve) => {
           let stdout = '';
@@ -541,21 +905,22 @@ process.stdout.write(JSON.stringify(result) + '\\n');
 
     const owners = reported.filter((entry) => entry.acquired);
     assert.equal(owners.length, 1, `round ${round}: exactly one run may own the lock, ${owners.length} did`);
+    assert.ok(owners[0].samples > 0, `round ${round}: the owner sampled the lock while it held it`);
     assert.equal(owners[0].lost, false, `round ${round}: the owner never loses the lock it created`);
     assert.equal(owners[0].released, true, `round ${round}: the owner releases its own lock`);
     for (const entry of reported.filter((candidate) => !candidate.acquired)) {
       assert.equal(entry.released, false, `round ${round}: a run without the lock releases nothing`);
     }
-    observedOwners.push(owners[0].pid);
+    observedOwners.add(owners[0].pid);
     assert.equal(fs.existsSync(lockPath), false, `round ${round}: no lock outlives the round`);
     assert.deepEqual(
-      fs.readdirSync(agentRoot).filter((name) => name.includes('.takeover.')),
+      fs.readdirSync(agentRoot).filter((name) => name !== 'go' && !name.startsWith('go.ready') && name !== 'contender.mjs'),
       [],
-      `round ${round}: no takeover claim is left behind`,
+      `round ${round}: no claim or release artefact is left behind`,
     );
   }
 
-  assert.equal(new Set(observedOwners).size >= 1, true);
+  assert.equal(observedOwners.size >= 1, true);
 });
 
 /* ------------------------------------------------------------- preflight */

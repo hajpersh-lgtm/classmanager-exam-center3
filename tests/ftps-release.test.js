@@ -659,18 +659,42 @@ test('a second agent run cannot start while the lock is held', tarTest, async ()
   }
 });
 
-test('a stale lock does not block the next run', tarTest, async () => {
+test('a lock left by a crashed run does not block the next run', tarTest, async () => {
   const { appRoot, staging } = makeWorkspace();
   const health = await startHealth({ appRoot });
   try {
     buildRelease({ staging });
     const lock = path.join(agentDirOf(staging), 'lock');
+    // The lock names a process that has exited, so it is taken over at once.
+    // The age of the file plays no part in that decision.
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    fs.writeFileSync(lock, `${Number(dead.stdout)} ${new Date(Date.now() - 60 * 60 * 1000).toISOString()}\n`);
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(reportOf(staging).result, 'applied');
+    assert.equal(exists(agentDirOf(staging), 'lock'), false, 'the run releases the lock it took over');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a lock that names no readable owner is never taken over, however old it is', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const lock = path.join(agentDirOf(staging), 'lock');
+    // An unidentifiable lock may belong to a live run that is still working:
+    // the age rule no longer authorises a takeover, so the run refuses.
     fs.writeFileSync(lock, 'crashed run\n');
     const old = new Date(Date.now() - 60 * 60 * 1000);
     fs.utimesSync(lock, old, old);
     const result = runAgent({ appRoot, staging, healthBase: health.base });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(reportOf(staging).result, 'applied');
+    assert.match(result.stdout, /another run holds the lock/);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'crashed run\n', 'the lock is left exactly as it was');
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+    assert.equal(exists(path.join(staging, 'incoming'), `${COMMIT}/report.json`), false, 'and no report is written');
   } finally {
     await health.close();
   }

@@ -339,15 +339,41 @@ written twice — the installed program may be truncated. Do not run it and do n
 is still there: re-run step 5 against the file that is actually on disk, and if the digest does not
 match, copy the file again from the same commit. The program is replaced in place, so the previous
 build survives only in `apply-release.mjs.backup-20261214` (§6); that backup is what a rollback
-restores. A run killed *while it holds the lock* is the other interruption case, and it recovers by
-itself: the lock records its owner's pid, and the next run takes the lock over as soon as that pid
-is gone instead of waiting out the thirty-minute stale window.
+restores. A run killed *while it holds the lock* is the other interruption case, and it recovers by itself:
+the lock records its owner's pid, and the next run takes the lock over as soon as that pid is
+provably gone. **The age of the lock file decides nothing.** A live run that takes longer than
+`CMEC_LOCK_STALE_MS` — a slow upload, a long health probe, a rollback — keeps its lock; all that
+variable still does is make the next run print a warning that the lock has been held for a long
+time. Evicting a live owner would put two runs on one host, which is the failure the lock exists to
+prevent.
 
-A takeover is safe to overlap: if two cron runs see the same stale lock, exactly one takes it over.
-The stale lock is claimed with an atomic hard link and compared with what was inspected — device,
-inode and contents — before anything is removed, so a lock another run has just created is never
-deleted, and a run only ever releases the lock that names its own pid. A loser exits without
-touching the winner's lock; the next cron tick simply finds a live lock and does nothing.
+A takeover is safe to overlap: the stale lock is claimed by creating one **fixed** name beside it —
+a symbolic link `lock.takeover` whose target is the claimant's pid — in a single call the kernel
+grants to exactly one run, so of any number of cron runs that see the same stale lock exactly one
+removes it. The file that is removed must still
+be the file that was inspected — same device, same inode, same bytes — and a run releases only a
+lock it can prove it created: the file is moved aside atomically first and the moved file's
+identity compared with the one inspected, so a lock that another run created in the meantime is put
+back rather than deleted. A loser exits without touching the winner's lock; the next cron tick
+simply finds a live lock and does nothing.
+
+**A lock you cannot identify.** A lock that carries no readable pid — an empty or corrupt `lock`, a
+`lock` that is a directory or a symbolic link, an owner whose liveness the host cannot determine
+(anything other than `ESRCH`; `EPERM` means the process exists and is alive) — is **never** taken
+over. The agent refuses to start (it prints that another run holds the lock and exits `0`, so cron
+stays quiet) and the lock stays exactly as it was. That is deliberate: "the file looks odd" is not
+evidence that no run is working. Clear it by hand only after checking that no agent is running:
+
+```sh
+pgrep -af apply-release.mjs          # must print nothing
+ls -l /home/xdars/xdars-deploy-agent/lock
+rm /home/xdars/xdars-deploy-agent/lock
+```
+
+A leftover `lock.takeover` link beside the lock is the same case: the claim of a run killed
+mid-takeover, whose target is that run's pid. The agent clears it by itself once that pid is gone;
+while the pid is alive the claim keeps every other takeover out, which is what guarantees a single
+winner. Remove it by hand only under the same rule — no agent running.
 
 Cron itself is **not** changed by this checklist: the same command, same interval.
 
