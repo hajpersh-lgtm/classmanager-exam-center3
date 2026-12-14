@@ -2,6 +2,7 @@ import type { QueryRunner } from 'typeorm';
 import { MIGRATIONS } from '../../database/migrations';
 import {
   applyArchiveIntoSchema,
+  cascadeExtraTables,
   dependencyOrder,
   discoverTables,
   EXCLUDED_TABLES,
@@ -66,7 +67,10 @@ import {
  *    migration, after the archive load and after every forward migration. A
  *    single difference aborts the restore, naming the migration and the object.
  *    All DDL and DML is transactional, so the abort rolls it back: nothing can
- *    reach a commit.
+ *    reach a commit. Both halves are proven available before the replay starts:
+ *    a server that is not collecting row counters (`track_counts` off) would
+ *    make the second half blind, so the restore refuses instead of running
+ *    with it.
  *
  * The residual risk is therefore a lock, never a change: a migration that
  * reached a live object would hold a lock on it until the abort rolled the
@@ -499,14 +503,27 @@ export async function schemaState(db: Queryable, schema: string): Promise<Schema
   );
   for (const row of enums as any[]) structure.set(`enum:${row.typname}`, String(row.labels || ''));
 
+  // The definition, not just the signature: `ALTER FUNCTION` on a name the
+  // replay did not create would leave the identity arguments untouched and only
+  // change the body or its configuration, so a signature-only fingerprint could
+  // not see it. Functions installed by an extension (pg_trgm, uuid-ossp) live in
+  // the same schema but are not part of this application's schema, so they are
+  // excluded — no migration installs or edits them.
   const functions = await db.query(
-    `SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
+    `SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args,
+            md5(pg_get_functiondef(p.oid)) AS definition
        FROM pg_proc p
        JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname = $1`,
+      WHERE n.nspname = $1
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d
+           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+        )`,
     [schema]
   );
-  for (const row of functions as any[]) structure.set(`function:${row.proname}(${normalize(row.args)})`, 'function');
+  for (const row of functions as any[]) {
+    structure.set(`function:${row.proname}(${normalize(row.args)})`, String(row.definition || ''));
+  }
 
   const activity = await db.query(
     `SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_xact_user_tables WHERE schemaname = $1`,
@@ -555,6 +572,25 @@ export async function assertLiveSchemaUntouched(
   return after;
 }
 
+/**
+ * The row-counter half of the guard only exists while PostgreSQL collects
+ * statistics. With `track_counts` off, a migration that wrote into a live table
+ * would move rows without moving any counter — the structure would be identical
+ * and the guard would pass. The restore therefore refuses to start rather than
+ * run with half a guard.
+ */
+export async function assertRowCountersEnabled(db: Queryable): Promise<void> {
+  const rows = (await db.query('SHOW track_counts')) as any[];
+  const value = String(rows?.[0]?.track_counts ?? '')
+    .trim()
+    .toLowerCase();
+  if (value !== 'on') {
+    throw new Error(
+      `restore isolation cannot be verified: PostgreSQL is not collecting row counters (track_counts is ${value || 'unknown'}), so a write to the live schema would be invisible to the guard`
+    );
+  }
+}
+
 /** Extensions whose objects were installed inside `schema`. */
 export async function extensionsInSchema(db: Queryable, schema: string): Promise<string[]> {
   const rows = await db.query(
@@ -565,27 +601,11 @@ export async function extensionsInSchema(db: Queryable, schema: string): Promise
 }
 
 /**
- * Tables that `TRUNCATE … CASCADE` would empty *in addition* to the intended
- * set, because they reference one of those tables. Emptying them would destroy
- * data the restore deliberately keeps (the backup history, the migration
- * table), so a non-empty answer is a refusal, not a warning.
+ * Defined in `backup.snapshot` beside the foreign-key discovery it uses, and
+ * re-exported here because both promotion paths — the staged one below and the
+ * same-version restore — refuse a cascade that reaches outside the restore set.
  */
-export function cascadeExtraTables(intended: string[], edges: Array<{ source: string; target: string }>): string[] {
-  const included = new Set(intended);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const edge of edges) {
-      if (included.has(edge.target) && !included.has(edge.source)) {
-        included.add(edge.source);
-        grew = true;
-      }
-    }
-  }
-  return Array.from(included)
-    .filter((name) => !intended.includes(name))
-    .sort();
-}
+export { cascadeExtraTables };
 
 /**
  * After rows are copied with explicit ids, a sequence still holds the value it
@@ -982,6 +1002,9 @@ export async function executeForwardRestore(
   if (options.plan.mode !== 'forward') throw new Error('forward restore requires a forward plan');
   const migrations = options.migrations || (MIGRATIONS as unknown as MigrationLike[]);
   const report = options.onStage || (() => undefined);
+
+  // Half of the guard below is row counters; without them it would be blind.
+  await assertRowCountersEnabled(qr);
 
   await qr.query(`CREATE SCHEMA ${quoteIdent(schema)}`);
   // Every unqualified name resolves inside the staging schema first, so the

@@ -18,7 +18,7 @@ import {
   stateDifference,
   type MigrationLike
 } from '../modules/backup/backup-restore-forward';
-import { exportSnapshot } from '../modules/backup/backup.snapshot';
+import { applyArchive, exportSnapshot } from '../modules/backup/backup.snapshot';
 import { buildHistoricalDatabase, createDatabase, withDatabase } from './backup-history.fixtures';
 
 /**
@@ -39,7 +39,12 @@ import { buildHistoricalDatabase, createDatabase, withDatabase } from './backup-
  *    staging as *reported* (the live table enforces them) rather than blocking;
  *  - sequences owned by restored columns are moved past the restored ids;
  *  - the migration registry refuses ambiguous history;
- *  - TRUNCATE CASCADE that would reach outside the restore set is refused.
+ *  - TRUNCATE CASCADE that would reach outside the restore set is refused, on
+ *    both the staged promotion and the same-version restore, and a table the
+ *    restore preserves cannot move;
+ *  - a change to a live function's body is seen by the guard, and a server that
+ *    is not collecting row counters refuses the restore instead of running
+ *    with half a guard.
  */
 
 const BASE_URL = process.env.DATABASE_URL_TEST || process.env.DATABASE_URL || 'postgres://******@localhost:55432/cmec_test';
@@ -373,4 +378,163 @@ test('sequences owned by restored columns move past the restored ids', async (t)
     await queryRunner.rollbackTransaction();
     await queryRunner.release();
   }
+});
+
+/** A disposable database with every migration applied, dropped by the test. */
+async function migratedDatabase(t: any): Promise<DataSource | null> {
+  const admin = new Client({ connectionString: BASE_URL });
+  await admin.connect();
+  if (!(await createDatabase(admin, DB_NAME))) {
+    await admin.end();
+    t.skip('cannot create a disposable database');
+    return null;
+  }
+  const live = new DataSource({
+    type: 'postgres',
+    url: withDatabase(BASE_URL, DB_NAME),
+    entities: [],
+    migrations: MIGRATIONS as any[],
+    synchronize: false
+  });
+  await live.initialize();
+  t.after(async () => {
+    await live.destroy().catch(() => undefined);
+    await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
+    await admin.end();
+  });
+  await live.runMigrations({ transaction: 'each' });
+  return live;
+}
+
+test('a restore refuses to run when PostgreSQL is not collecting row counters', async (t) => {
+  const live = await migratedDatabase(t);
+  if (!live) return;
+  const queryRunner = live.createQueryRunner();
+  await queryRunner.connect();
+  t.after(async () => {
+    await queryRunner.query('SET track_counts = on').catch(() => undefined);
+    await queryRunner.release();
+  });
+  try {
+    await queryRunner.query('SET track_counts = off');
+  } catch {
+    t.skip('this role cannot change track_counts, so the blind-guard case cannot be produced');
+    return;
+  }
+  const plan = planForwardRestore(1700000003300, 1700000003400);
+  assert.equal(plan.mode, 'forward');
+  const schema = stagingSchemaName(randomUUID());
+  // With the counters off, a migration that wrote into the live schema would
+  // move rows without moving any counter — the guard would pass. The restore
+  // must refuse instead of running blind.
+  await assert.rejects(
+    () =>
+      executeForwardRestore(queryRunner, {
+        schema,
+        filePath: path.join(BACKUP_DIR, 'never-read.xdars'),
+        key: Buffer.alloc(32),
+        backupId: randomUUID(),
+        manifest: { tables: [] } as any,
+        plan
+      }),
+    /track_counts is off/
+  );
+  const created = await queryRunner.query(`SELECT 1 FROM pg_namespace WHERE nspname = $1`, [schema]);
+  assert.equal(created.length, 0, 'the restore refused before creating anything');
+});
+
+test('the live-schema guard sees a change to a function body', async (t) => {
+  const live = await migratedDatabase(t);
+  if (!live) return;
+  const queryRunner = live.createQueryRunner();
+  await queryRunner.connect();
+  await queryRunner.startTransaction();
+  try {
+    const before = await schemaState(queryRunner, 'public');
+    // Same name, same identity arguments, different body: only a fingerprint of
+    // the definition can see this.
+    await queryRunner.query(
+      `CREATE OR REPLACE FUNCTION public.audit_events_immutable() RETURNS trigger AS $$
+       BEGIN
+         RETURN NEW;
+       END;
+       $$ LANGUAGE plpgsql`
+    );
+    const after = await schemaState(queryRunner, 'public');
+    const changed = stateDifference(before, after);
+    assert.ok(
+      changed.some((entry) => entry.startsWith('function:audit_events_immutable')),
+      `the changed function must be named, got: ${changed.join(', ')}`
+    );
+  } finally {
+    await queryRunner.rollbackTransaction();
+    await queryRunner.release();
+  }
+});
+
+test('a same-version restore never empties a table it must preserve', async (t) => {
+  const live = await migratedDatabase(t);
+  if (!live) return;
+  fs.rmSync(BACKUP_DIR, { recursive: true, force: true });
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  t.after(() => fs.rmSync(BACKUP_DIR, { recursive: true, force: true }));
+  const archivePath = path.join(BACKUP_DIR, 'same-version.xdars');
+  const backupId = randomUUID();
+  const key = Buffer.from(process.env.BACKUP_ENCRYPTION_KEY!, 'base64');
+
+  const workspaceId = randomUUID();
+  await live.query(`INSERT INTO workspaces (id, name, slug) VALUES ($1, 'کارگاه', 'same-version-workspace')`, [workspaceId]);
+  await live.query(
+    `INSERT INTO students (id, workspace_id, code, full_name) VALUES ($1, $2, 'S001', 'SAME-VERSION-STUDENT')`,
+    [randomUUID(), workspaceId]
+  );
+  const exported = await exportSnapshot(live, { backupId, appVersion: '3.0.0', filePath: archivePath, key });
+
+  // 1. A preserved table (outside every backup) starts referencing a replaced
+  //    one, so TRUNCATE … CASCADE would empty the backup history.
+  const cascadeRunner = live.createQueryRunner();
+  await cascadeRunner.connect();
+  await cascadeRunner.startTransaction();
+  try {
+    await cascadeRunner.query(
+      `ALTER TABLE backup_settings ADD CONSTRAINT backup_settings_updated_by_probe FOREIGN KEY (updated_by) REFERENCES users(id)`
+    );
+    await assert.rejects(
+      () => applyArchive(cascadeRunner, { filePath: archivePath, key, backupId, manifest: exported.manifest }),
+      /TRUNCATE CASCADE would also empty tables outside the restore set \(backup_settings\)/
+    );
+  } finally {
+    await cascadeRunner.rollbackTransaction();
+    await cascadeRunner.release();
+  }
+
+  // 2. A trigger on a restored table writing into a preserved one moves its
+  //    rows without any cascade, and the row-count guard catches it.
+  const triggerRunner = live.createQueryRunner();
+  await triggerRunner.connect();
+  await triggerRunner.startTransaction();
+  try {
+    await triggerRunner.query(
+      `CREATE FUNCTION restore_preserved_probe() RETURNS trigger AS $$
+       BEGIN
+         INSERT INTO backup_settings (id) VALUES ('restore-probe');
+         RETURN NEW;
+       END;
+       $$ LANGUAGE plpgsql`
+    );
+    await triggerRunner.query(
+      `CREATE TRIGGER students_restore_preserved_probe AFTER INSERT ON students FOR EACH ROW EXECUTE FUNCTION restore_preserved_probe()`
+    );
+    await assert.rejects(
+      () => applyArchive(triggerRunner, { filePath: archivePath, key, backupId, manifest: exported.manifest }),
+      /restore changed backup_settings, a table it must preserve/
+    );
+  } finally {
+    await triggerRunner.rollbackTransaction();
+    await triggerRunner.release();
+  }
+
+  // The refusals rolled back: the live data is still the seeded state.
+  const [student] = await live.query(`SELECT full_name FROM students`);
+  assert.equal(student.full_name, 'SAME-VERSION-STUDENT');
 });

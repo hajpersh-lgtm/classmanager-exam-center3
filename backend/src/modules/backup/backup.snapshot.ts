@@ -200,6 +200,29 @@ export function dependencyOrder(names: string[], edges: ForeignKeyEdge[]): strin
   return ordered;
 }
 
+/**
+ * Tables that `TRUNCATE … CASCADE` would empty *in addition* to the intended
+ * set, because they reference one of those tables. Emptying them would destroy
+ * data the restore deliberately keeps (the backup history, the migration
+ * table), so a non-empty answer is a refusal, not a warning.
+ */
+export function cascadeExtraTables(intended: string[], edges: Array<{ source: string; target: string }>): string[] {
+  const included = new Set(intended);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const edge of edges) {
+      if (included.has(edge.target) && !included.has(edge.source)) {
+        included.add(edge.source);
+        grew = true;
+      }
+    }
+  }
+  return Array.from(included)
+    .filter((name) => !intended.includes(name))
+    .sort();
+}
+
 function selectExpression(table: SnapshotTable): string {
   return table.columns
     .filter((column) => !column.generated)
@@ -515,6 +538,30 @@ async function restoreArchiveInto(queryRunner: QueryRunner, options: ApplyOption
   }
 
   const truncate = included.map((table) => table.name).concat(RESET_EXCLUDED.filter((name) => byName.has(name)));
+  // Tables this restore keeps on purpose: outside every backup and not emptied
+  // deliberately (the migration table, the backup history).
+  const preserved = Object.keys(EXCLUDED_TABLES)
+    .filter((name) => byName.has(name) && !truncate.includes(name))
+    .sort();
+  const preservedBefore: Record<string, number> = {};
+  if (schema === 'public') {
+    // TRUNCATE … CASCADE also empties every table that references one of the
+    // listed ones, transitively. In the live schema that would destroy data the
+    // restore keeps, so it is a refusal, not a warning. A staging schema is
+    // discarded with the restore, so only the live one needs the guarantee.
+    const extra = cascadeExtraTables(truncate, await foreignKeyEdges(queryRunner, schema));
+    if (extra.length) {
+      throw new Error(
+        `refusing to restore: TRUNCATE CASCADE would also empty tables outside the restore set (${extra
+          .slice(0, 4)
+          .join(', ')})`
+      );
+    }
+    for (const name of preserved) {
+      const [count] = await queryRunner.query(`SELECT count(*)::int AS total FROM ${qualified(schema, name)}`);
+      preservedBefore[name] = Number(count?.total || 0);
+    }
+  }
   // The append-only guard on the audit trail blocks TRUNCATE; it is disabled
   // for that one statement and immediately restored. A schema old enough to
   // predate the guard (or the table) simply has nothing to disable.
@@ -602,6 +649,16 @@ async function restoreArchiveInto(queryRunner: QueryRunner, options: ApplyOption
     if ((counts[table.name] || 0) !== table.rows) throw new Error(`table ${table.name} was not restored completely`);
   }
 
+  // A table the restore must preserve cannot have moved. Only the live schema
+  // captures the baseline; a staging schema is discarded with the restore.
+  for (const name of Object.keys(preservedBefore)) {
+    const [count] = await queryRunner.query(`SELECT count(*)::int AS total FROM ${qualified(schema, name)}`);
+    const total = Number(count?.total || 0);
+    if (total !== preservedBefore[name]) {
+      throw new Error(`restore changed ${name}, a table it must preserve (${preservedBefore[name]} → ${total} rows)`);
+    }
+  }
+
   // Binary assets: the byte totals prove the files came back, not just the rows.
   const assets = [];
   for (const asset of options.manifest.assets) {
@@ -646,6 +703,7 @@ async function restoreArchiveInto(queryRunner: QueryRunner, options: ApplyOption
       schema,
       tables: options.manifest.tables.length,
       rows: Object.values(counts).reduce((sum, value) => sum + value, 0),
+      preservedTables: Object.keys(preservedBefore).length,
       assets: assets.length,
       assetRows: assets.reduce((sum, asset) => sum + asset.actual.rows, 0),
       assetBytes: assets.reduce((sum, asset) => sum + asset.actual.bytes, 0),
