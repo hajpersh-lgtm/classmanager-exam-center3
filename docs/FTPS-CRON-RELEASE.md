@@ -729,3 +729,42 @@ Set these in the cron command only if the host differs from the defaults — exc
 - [ ] A backup of `/home/xdars/xdars` exists.
 - [ ] No migration file changed since the deployed commit, or the backup-and-apply-migration step is
       done and `migration_preapproved` is checked.
+
+## Why a release can be rolled back with `readiness answered 404`
+
+Run `49604889026/1` (commit `7984eb29`) applied 11 531 files and rolled back with
+`health check failed: readiness answered 404`. The package was not the problem: rebuilt from that
+commit with `deploy/cpanel/build.sh` and `tools/package-cpanel-release.mjs` it holds exactly 11 531
+files and answers `/api/v1/health/ready` with `200 {"status":"ok"}` on a real
+`deploy/cpanel/server.js` process. The probe URL was.
+
+`2.0.0` built its readiness URL by string concatenation:
+
+    `${CMEC_HEALTH_BASE_URL}/health/ready`
+
+A base that already ends in a slash — `https://exam.xdars.ir/api/v1/` — therefore produced
+`/api/v1//health/ready`. The API answers that path with its own JSON 404
+(`{"error":{"code":"NOT_FOUND",...}}`), so every attempt in the window failed identically and the
+report could only say "readiness answered 404". The same call built `/api/v1//health` for the commit
+probe, which is why `deployedCommit` looked like it was never reported.
+
+What prevents it now, in the order it applies:
+
+| Guard | Where | What it does |
+| --- | --- | --- |
+| URL normalisation | agent `2.1.0`, `healthUrl()` | builds the probe URL with `URL`, strips a trailing slash, and refuses a base that already names a health endpoint |
+| pre-apply probe | agent `2.1.0`, `probeTarget()` | asks the target **before** a single file is replaced, so a wrong base fails with `files: 0` instead of an 11k-file rollback |
+| package health surface | `tools/release-health-surface.mjs`, run by `publish.yml` before upload | the tree that is about to travel must serve `/health`, `/health/live`, `/health/ready`, `/health/db` and report `deployedCommit`, or it is never uploaded |
+| package smoke test | `tests/cpanel-release-smoke.test.js`, CI `cpanel` job | builds the package, unpacks the tarball, runs `server.js`, probes every route under `/api/v1`, proves the commit after a restart, and drives a failing release through the real `applyRelease()` to prove the rollback restores and serves the previous commit |
+
+The operator rule is unchanged, and now has a test behind it: state the API base with the `/api/v1`
+prefix and **without** a trailing slash.
+
+    CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+      /home/xdars/nodevenv/xdars/24/bin/node \
+      /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight
+
+Run `--preflight` on the installed `2.1.0` before re-running the publish. It is read-only — no lock,
+no file, no state — and it asks the same URL the release will ask. If it reports
+`the release target is not answering at CMEC_HEALTH_BASE_URL`, fix the value: the release would
+otherwise be refused before any file is touched.

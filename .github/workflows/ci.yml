@@ -24,6 +24,29 @@ jobs:
   cpanel:
     name: cPanel build (Node.js 24)
     runs-on: ubuntu-latest
+    # The package smoke test runs the real release against a real database: a
+    # readiness route that answers 503 because nothing listens is still a
+    # working route, but only a database proves the 200 a release is gated on.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cmec_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/cmec_test
+      # The same fake, public identity keys the backend job uses; a suite that
+      # boots the API in production mode cannot start without them.
+      NATIONAL_CODE_HMAC_KEY: ci-only-national-code-hmac-key-not-a-real-secret-0001
+      NATIONAL_CODE_ENC_KEY: ci-only-national-code-enc-key-not-a-real-secret-0002
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,6 +58,15 @@ jobs:
             backend/package-lock.json
       - name: Deployment tests
         run: node --test tests/cpanel-deployment.test.js
+      # The only test that builds the real package, unpacks the tarball that
+      # would travel to the host, runs deploy/cpanel/server.js and asks the
+      # running process every health route — then drives a failing release
+      # through the real applyRelease() to prove the rollback restores and
+      # serves the previous commit again.
+      - name: Production package smoke test
+        env:
+          CMEC_RELEASE_SMOKE: '1'
+        run: node --test tests/cpanel-release-smoke.test.js
       - name: Build the cPanel release
         run: deploy/cpanel/build.sh
       - name: Assert the release tree
