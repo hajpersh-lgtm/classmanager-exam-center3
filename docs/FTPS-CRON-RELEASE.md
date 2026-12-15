@@ -480,6 +480,40 @@ shown under [The signed baseline](#the-signed-baseline). The mirror is byte-for-
 document, so the workflow reads one signed payload and verifies it with the public key it already
 holds.
 
+## The health check
+
+A release is proven live by asking the running API, so the probe has to be trustworthy in both
+directions: it must not certify the previous process, and it must not blame the release for a
+configuration typo.
+
+1. **Before anything is written**, `CMEC_HEALTH_BASE_URL` must reach this API: `GET <base>/health`
+   has to answer `200` with the `Xdars API` health document. If it does not, the run ends `failed`
+   with `files: 0` and the application root untouched — a wrong URL costs one refused run instead
+   of a full apply and a rollback.
+2. **After the restart** the probe asks `<base>/health/ready` and then `<base>/health`, backing off
+   until `CMEC_HEALTH_TIMEOUT_MS` runs out. Only `200` from readiness counts, and a production
+   release is `applied` only when `/health` reports `deployedCommit` equal to the commit just
+   applied. That is the proof that the new process is the one serving: the previous release does
+   not report a commit at all.
+3. **The answer is classified**, because a `404` means two very different things:
+   - JSON `404` — the API is up and does not serve the route. The URL or the release is wrong, so
+     the probe stops at once instead of waiting out the window;
+   - plain-text/HTML `404` — the web server or the document root answered because Passenger is not
+     serving the application (starting, or crashed), so the probe keeps waiting;
+   - `502`/`503`/`500` without a JSON body — the application is not serving; same treatment, and
+     the body is kept as the startup error.
+
+A failed probe is reported with its evidence, never with a bare status code:
+
+| Field | Meaning |
+| --- | --- |
+| `health.url` | the exact URL that was asked (normalised, so a trailing slash shows up here) |
+| `health.attempts`, `health.waitedMs` | how many times it asked, and for how long |
+| `health.lastStatus`, `health.lastClass` | the last HTTP status, and who answered: `not-the-api`, `not-serving`, `api-route-missing`, `api-error`, `stale-commit`, `no-commit`, `unreachable` |
+| `health.lastBody` | the first 400 characters of that answer |
+| `startupError` | the answer itself when it looks like a startup failure, so `report.json` carries the reason the process did not come up |
+| `health.deployedCommit` | on success, the commit the API reported — the workflow checks it against `GITHUB_SHA` |
+
 ## Report matching
 
 A release directory is only finished when its `report.json` is terminal (`applied`, `noop`,
@@ -523,9 +557,9 @@ Set these in the cron command only if the host differs from the defaults — exc
 | `CMEC_RELEASE_PUBLIC_KEY_FILE` | `<agent root>/release-signing.pub` | the public half of the workflow's release key. Without it every production package is refused (the agent says so in the report) |
 | `CMEC_RELEASE_REPOSITORY` | `hajpersh-lgtm/classmanager-exam-center3` | the only repository whose signed packages this host applies |
 | `CMEC_RELEASE_MAX_AGE_MS` | `604800000` (7 days) | how old a signed package may be before it is refused as a replay |
-| `CMEC_HEALTH_BASE_URL` | **no default — required** | where the health probe goes. 1.x defaulted to `https://exam.xdars.ir/api/v1`; 2.0.0 has no fallback on purpose, so a real release without it is refused (exit code `2`) and `--preflight` reports a blocking `health-url` problem. On this host: `https://exam.xdars.ir/api/v1` |
-| `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart |
-| `CMEC_HEALTH_INTERVAL_MS` | `3000` | poll interval |
+| `CMEC_HEALTH_BASE_URL` | **no default — required** | where the health probe goes. 1.x defaulted to `https://exam.xdars.ir/api/v1`; 2.0.0 has no fallback on purpose, so a real release without it is refused (exit code `2`) and `--preflight` reports a blocking `health-url` problem. On this host: `https://exam.xdars.ir/api/v1`. 2.1.0 resolves it with `URL` and ignores trailing slashes, so `…/api/v1/` probes `…/api/v1/health/ready` and not `…/api/v1//health/ready` (which the API answers with its own 404); a value that already names a health endpoint is refused |
+| `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart. The probe backs off (interval, ×1.6, capped at 15 s, with jitter), so a cold Passenger worker is waited out rather than hammered. The same window bounds the probe that runs **before** a release is applied |
+| `CMEC_HEALTH_INTERVAL_MS` | `3000` | the first poll interval; each further attempt waits 1.6× longer |
 | `CMEC_RESTART_FILE` | `<app root>/tmp/restart.txt` | Passenger restart trigger |
 | `CMEC_LOCK_STALE_MS` | `1800000` | a warning threshold only: a lock held longer than this is reported, never taken over — a lock is stale only when its owner pid is gone |
 | `CMEC_TAR_BIN` | `tar` | the tar binary |
@@ -544,8 +578,9 @@ Set these in the cron command only if the host differs from the defaults — exc
    minutes of the upload; the workflow waits up to 15 minutes and otherwise reports the release as
    queued rather than applied.
 4. **The commit probe needs the release that ships it.** The first release after this change is the
-   first one whose API reports `deployedCommit`. If the probe is missing from the release being
-   applied, the agent falls back to readiness only and says so in the report.
+   first one whose API reports `deployedCommit`. A production package that cannot report it is
+   refused before anything is applied (`rejected`), because readiness alone would certify whichever
+   process answered — possibly the previous release. A staging package keeps the lenient probe.
 5. **The agent is installed by hand.** It does not update itself. The current contract is manifest
    format 2 with signed provenance, so an agent installed before that change refuses every package
    until `apply-release.mjs` and `release-signing.pub` are uploaded to

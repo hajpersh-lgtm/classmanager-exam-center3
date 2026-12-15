@@ -506,6 +506,25 @@ jobs:
             if (Array.isArray(report.errors) && report.errors.length) lines.push("- Errors: " + report.errors.join("; "));
             if (Array.isArray(report.rollbackErrors) && report.rollbackErrors.length) lines.push("- Rollback problems: " + report.rollbackErrors.join("; "));
             if (report.health && report.health.note) lines.push("- Verification: " + report.health.note);
+            // What the probe asked and what answered. Without this a failed
+            // health check is one opaque status code in the report.
+            if (report.health && report.health.url) {
+              lines.push("- Probed: " + report.health.url + " (" + (report.health.attempts ?? 0) + " attempts, " + (report.health.waitedMs ?? 0) + " ms)");
+            }
+            if (report.health && report.health.lastClass) {
+              lines.push("- Last answer: " + report.health.lastClass + (report.health.lastStatus ? " / HTTP " + report.health.lastStatus : ""));
+            }
+            if (report.startupError) lines.push("- Startup error: " + report.startupError);
+            // Published means the API proved the commit it is serving. The agent
+            // enforces that; this checks the report it wrote rather than trusting
+            // the result word on its own.
+            if (report.result === "applied" || report.result === "noop") {
+              const proven = report.health && report.health.deployedCommit;
+              if (proven !== process.env.GITHUB_SHA) {
+                console.error("::error::The host agent reported " + report.result + " but the API did not prove commit " + process.env.GITHUB_SHA + " (it reported " + (proven || "nothing") + ").");
+                process.exit(1);
+              }
+            }
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
             process.stdout.write(lines.join("\n") + "\n");
           ' "$RUNNER_TEMP/report.json"

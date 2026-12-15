@@ -142,8 +142,15 @@ installed file can be named by commit without executing it:
 
 | Installed SHA-256 | Build | `MANIFEST_FORMAT` |
 | --- | --- | --- |
-| `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent (**this host**) | `1` |
+| `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
+| `ab7c608871181211bb4838a90d4326f08539b9fdb40557a900ef655924e7b6ed` | agent `2.1.0` — the probe fix (`main`): normalised probe URL, target probed before apply, commit-proof required | `2` |
+
+Agent `2.1.0` is the build a publish needs. `2.0.0` is still a *known* build (so the upgrade tool
+will replace it), but it certifies a release from a readiness check alone: it accepts a green
+`/health/ready` from the process that answered, and it probes `${CMEC_HEALTH_BASE_URL}/health/ready`
+by concatenation, so one trailing slash in that value makes every attempt answer the API's own
+`404`. A host running `2.0.0` rolls back a healthy release; upgrade it before the next publish.
 
 A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
