@@ -85,7 +85,7 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
 | **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | Digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` with `MANIFEST_FORMAT = 2`, and after the `2.1.0` build `e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890` with `MANIFEST_FORMAT = 2`. |
+| **Expected output** | Digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` with `MANIFEST_FORMAT = 2`, and after the `2.1.0` build `4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859` with `MANIFEST_FORMAT = 2`. |
 | **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
 | **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |
 
@@ -141,7 +141,7 @@ so no cron tick may overlap it.
 
 #### Build `2.1.0` — the probe fix (same step, new digest)
 
-A publish needs `2.1.0`: `e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890`.
+A publish needs `2.1.0`: `4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859`.
 `2.0.0` (`fe36…`) is still a known build — so the upgrade tool will replace it — but it proves a
 release from a readiness check alone, and it builds the probe URL by concatenation: one trailing
 slash in `CMEC_HEALTH_BASE_URL` makes every attempt answer the API's own `404`, which is exactly the
@@ -175,6 +175,16 @@ Install it exactly as in step 6
 | **Expected output** | Exit `0` and a JSON object with `"ok": true`, `"problems": []`, and every blocking check `ok`: `app-root`, `containment`, `environment`, `state-key`, `release-public-key`, `release-paths`, `health-url`. Non-blocking checks (`staging-incoming`, `state`, `program`) may report anything; `program` echoes the digest you verified in step 6. |
 | **Stop if** | Exit `2`, or a non-empty `problems` list. Each entry names the check and the prerequisite to fix — read it, do not work around it. A `state-key` failure sends you back to step 2, `release-public-key` to step 3, `environment`/`health-url` to the invocation. |
 | **Safe recovery** | Nothing was applied, locked or written. Fix the named prerequisite and re-run the same command; it is safe to repeat. |
+
+### Reading the host with `--diagnose` (read-only, after step 8)
+
+| | |
+| --- | --- |
+| **Precondition** | Step 8 passed. Safe at any time afterwards, including while a release is pending: it takes no lock, writes no file and touches no restart marker. |
+| **Command** | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --diagnose` |
+| **Expected output** | Exit `0` with `"verdict": { "ok": true, "problems": [] }`, `"startup": { "present": true, … }`, and `"health": { "probed": true, "deployedCommit": … }`. When `<app root>/current` exists it must report `"current": { "isThisRoot": true }` — that is the fact proving Passenger runs the tree the agent writes. Before the first release `state` and `deployedCommit` are empty, which is correct. |
+| **Stop if** | Exit `1`, or `verdict.problems` names a disagreement. "the process answering is not the tree on disk" means Passenger serves a different tree than the agent writes — check `startup.current` before changing anything. "the signed state says X, the API reports Y" means an older process is still answering. Record the whole JSON in the release report; do not restart anything to make it agree. |
+| **Safe recovery** | Nothing was applied, locked or written. Re-run it as often as needed; it is the command to attach to any release problem report. |
 
 ### Step 9 — Dry run (2.0.0 only)
 

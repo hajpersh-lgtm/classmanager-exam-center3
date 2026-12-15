@@ -140,7 +140,7 @@ export const TAKEOVER_FILE = 'lock.takeover';
  */
 export const AGENT_1_0_0_SHA256 = '64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4';
 export const AGENT_2_0_0_SHA256 = 'fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2';
-export const AGENT_2_1_0_SHA256 = 'e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890';
+export const AGENT_2_1_0_SHA256 = '4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859';
 
 /** The contract the installed build must report, checked on `--version`. */
 export const AGENT_2_1_0_VERSION = '2.1.0';

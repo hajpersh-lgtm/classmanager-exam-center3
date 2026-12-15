@@ -137,7 +137,13 @@ export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
  *     route" apart from "the host answered for an application that is not
  *     serving yet";
  *   - a production release must prove `deployedCommit`, and the report carries
- *     the URL, the status, the answer class and any startup error it saw.
+ *     the URL, the status, the answer class and any startup error it saw;
+ *   - a rollback proves the PREVIOUS commit is serving again, and a rollback
+ *     that could not finish is reported as critical with its backup kept;
+ *   - a re-uploaded commit is a no-op only when the tree really is that
+ *     release, so a run interrupted mid-apply is re-applied, not certified;
+ *   - `--diagnose` answers, read-only, whether the process answering the health
+ *     URL is the tree in the application root.
  */
 export const AGENT_VERSION = '2.1.0';
 export const PROVENANCE_FORMAT = 1;
@@ -167,6 +173,7 @@ export const AGENT_USAGE = `usage:
   node apply-release.mjs              apply the pending production release (cron)
   node apply-release.mjs --dry-run    validate a pending package and report; apply nothing
   node apply-release.mjs --preflight  read-only upgrade readiness report; apply nothing
+  node apply-release.mjs --diagnose   read-only agent, release, Passenger and health report
   node apply-release.mjs --version    print the contract this build implements
   node apply-release.mjs --help       print this text
 
@@ -174,11 +181,11 @@ Use one mode at a time. An unknown argument is a configuration error (exit 2):
 a flag this agent silently ignored could turn a dry run into a real release.
 `;
 
-export const AGENT_MODES = ['--version', '--preflight', '--dry-run', '--help'];
+export const AGENT_MODES = ['--version', '--preflight', '--diagnose', '--dry-run', '--help'];
 
 /**
  * Parses the agent's own arguments. Pure: no environment, no file system.
- * Returns { ok, errors, mode, version, preflight, dryRun, help }.
+ * Returns { ok, errors, mode, version, preflight, diagnose, dryRun, help }.
  */
 export function parseAgentArguments(argv = []) {
   const errors = [];
@@ -201,6 +208,7 @@ export function parseAgentArguments(argv = []) {
     mode,
     version: mode === '--version',
     preflight: mode === '--preflight',
+    diagnose: mode === '--diagnose',
     dryRun: mode === '--dry-run',
     help: mode === '--help',
   };
@@ -891,6 +899,180 @@ export function preflightReport(options = {}) {
   };
 }
 
+/* ------------------------------------------------------------- diagnostics */
+
+/**
+ * One read-only answer to "what does this host think it is running?".
+ *
+ * It takes no lock, writes no file, touches no restart marker and applies
+ * nothing, so it is safe to run while a release is pending or while Passenger is
+ * serving. It exists because the earlier rollbacks could not answer their own
+ * central question from their reports: is the process that answers the health
+ * URL the one that runs the tree in the application root?
+ *
+ * Returns `{ agent, at, roots, startup, lock, state, appRootMarker, releases,
+ * health, verdict }`. `verdict.ok` is false when something it read contradicts
+ * something else it read; `verdict.problems` says what.
+ */
+export async function diagnoseReport(options = {}) {
+  const roots = rootsFromEnv({});
+  const appRoot = options.appRoot ?? roots.appRoot;
+  const stagingRoot = options.stagingRoot ?? roots.stagingRoot;
+  const agentRoot = options.agentRoot ?? roots.agentRoot;
+  const healthBaseUrl = String(options.healthBaseUrl ?? '').trim();
+  const stateKeyFile = options.stateKeyFile ?? path.join(agentRoot, STATE_KEY_FILE);
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const intervalMs = options.intervalMs ?? 500;
+  const now = options.now ?? Date.now();
+
+  const problems = [];
+  const startupFile = path.join(appRoot, 'deploy', 'cpanel', 'server.js');
+  const startupPresent = fs.existsSync(startupFile);
+  if (!startupPresent) {
+    problems.push(`${startupFile} is missing: ${appRoot} is not the application root Passenger starts`);
+  }
+
+  // cPanel names this host's startup file `<app root>/current/deploy/cpanel/
+  // server.js`. When `current` exists, where it really points is the fact that
+  // decides whether the tree the agent writes is the tree Passenger runs.
+  let current = null;
+  try {
+    const resolvedRoot = fs.realpathSync(appRoot);
+    const currentPath = path.join(appRoot, 'current');
+    const resolvedCurrent = fs.realpathSync(currentPath);
+    current = { path: currentPath, resolvesTo: resolvedCurrent, isThisRoot: resolvedCurrent === resolvedRoot };
+    if (!current.isThisRoot) {
+      problems.push(
+        `${currentPath} resolves to ${resolvedCurrent}, not ${resolvedRoot}: Passenger may be running a tree this agent never writes`,
+      );
+    }
+  } catch {
+    current = null; // no `current` entry: the startup file is directly in the root
+  }
+
+  const lockPath = path.join(agentRoot, 'lock');
+  let lockContents = null;
+  try {
+    lockContents = fs.readFileSync(lockPath, 'utf8');
+  } catch {
+    lockContents = null;
+  }
+  const lockPid = lockContents === null ? null : lockOwnerPid(lockContents);
+
+  const statePath = path.join(agentRoot, STATE_FILE);
+  let state = { present: false };
+  if (fs.existsSync(statePath)) {
+    try {
+      const stateKey = loadStateKey(stateKeyFile, stagingRoot);
+      const verified = verifySignedState(readJson(statePath), stateKey.publicKey, { now });
+      state = verified.ok
+        ? {
+            present: true,
+            trusted: true,
+            sequence: verified.payload.sequence ?? null,
+            environment: verified.payload.environment ?? null,
+            deployedSha: verified.payload.deployedSha ?? null,
+            lastResult: verified.payload.lastResult ?? null,
+            lastCommit: verified.payload.lastCommit ?? null,
+          }
+        : { present: true, trusted: false, reason: verified.reason };
+    } catch (error) {
+      state = { present: true, trusted: false, reason: error.message };
+    }
+  }
+
+  const incomingDir = path.join(stagingRoot, 'incoming');
+  const releases = [];
+  try {
+    for (const entry of fs.readdirSync(incomingDir, { withFileTypes: true }).slice(0, 20)) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(incomingDir, entry.name);
+      let manifest = null;
+      try {
+        manifest = readJson(path.join(dir, MANIFEST_FILE));
+      } catch {
+        manifest = null;
+      }
+      let result = null;
+      try {
+        result = readJson(path.join(dir, REPORT_FILE)).result ?? null;
+      } catch {
+        result = null;
+      }
+      releases.push({
+        directory: entry.name,
+        commit: manifest && typeof manifest.commit === 'string' ? manifest.commit : null,
+        channel: manifest ? channelOf(manifest) : null,
+        archive: fs.existsSync(path.join(dir, ARCHIVE_FILE)),
+        report: result,
+      });
+    }
+  } catch {
+    // No staging directory yet: there is nothing to list.
+  }
+
+  const appRootMarker = deployedCommitOf(appRoot);
+  let health = { probed: false, reason: 'CMEC_HEALTH_BASE_URL is not set, so Passenger and the API were not asked' };
+  if (healthBaseUrl !== '') {
+    const target = await probeTarget(healthBaseUrl, { timeoutMs, intervalMs });
+    let reported = null;
+    let lastBody = null;
+    try {
+      const liveUrl = healthUrl(healthBaseUrl, 'health');
+      const answer = await readAnswer(await fetch(liveUrl, { signal: AbortSignal.timeout(8000) }));
+      lastBody = answer.body || null;
+      const parsed = JSON.parse(answer.text);
+      reported = parsed && typeof parsed.deployedCommit === 'string' ? parsed.deployedCommit : null;
+    } catch (error) {
+      reported = null;
+      lastBody = error && error.message ? error.message : null;
+    }
+    health = {
+      probed: true,
+      url: target.url,
+      target,
+      deployedCommit: reported,
+      matchesAppRootMarker: appRootMarker !== null && reported === appRootMarker,
+      lastBody,
+    };
+    if (!target.ok) {
+      problems.push(`the health target is not this API: ${target.error}`);
+    } else if (reported === null) {
+      problems.push('the API answered but did not report deployedCommit, so the process answering cannot be identified');
+    } else if (appRootMarker !== null && reported !== appRootMarker) {
+      problems.push(
+        `the API reports ${reported} while ${appRoot}/.deployed-sha says ${appRootMarker}: the process answering is not the tree on disk`,
+      );
+    }
+    if (state.trusted === true && state.deployedSha && reported && state.deployedSha !== reported) {
+      problems.push(`the signed state says ${state.deployedSha} is deployed, the API reports ${reported}`);
+    }
+  }
+
+  return {
+    agent: { ...agentIdentity(), program: fileURLToPath(import.meta.url) },
+    at: new Date(now).toISOString(),
+    roots: { appRoot, stagingRoot, agentRoot },
+    startup: {
+      file: startupFile,
+      present: startupPresent,
+      compiledApi: fs.existsSync(path.join(appRoot, 'backend', 'dist', 'main.js')),
+      current,
+    },
+    lock: {
+      path: lockPath,
+      present: lockContents !== null,
+      ownerPid: lockPid,
+      ownerState: lockPid === null ? null : processState(lockPid),
+    },
+    state,
+    appRootMarker,
+    releases,
+    health,
+    verdict: { ok: problems.length === 0, problems },
+  };
+}
+
 /* --------------------------------------------------- symlink-safe targets */
 
 function realAppRoot(appRoot) {
@@ -1515,12 +1697,38 @@ function deployedCommitOf(appRoot) {
 }
 
 /**
- * True when this exact commit is already deployed and still healthy. A release
- * re-uploaded after a crash, or the same commit published twice, must not
- * re-copy files or roll anything back.
+ * True when every file the manifest names is on disk with the release's own
+ * bytes.
+ *
+ * A run that dies between the first file and the last leaves `.deployed-sha`
+ * naming the new commit over a half-replaced tree, and a run that dies during a
+ * rollback leaves a mixture of both releases. Neither is a deployment, so the
+ * marker alone never makes a release a no-op: the tree has to be the release.
  */
-async function alreadyDeployed(ctx, commit) {
+function treeMatchesManifest(appRoot, manifest) {
+  try {
+    for (const entry of manifest.files) {
+      const file = path.join(appRoot, entry.path);
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size !== entry.size) return false;
+      if (sha256File(file) !== entry.sha256) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when this exact commit is already deployed, intact and still healthy. A
+ * release re-uploaded after a crash, or the same commit published twice, must
+ * not re-copy files or roll anything back — but an interrupted run must never be
+ * certified either, so the tree is verified against the manifest first.
+ */
+async function alreadyDeployed(ctx, manifest) {
+  const commit = manifest.commit;
   if (deployedCommitOf(ctx.appRoot) !== commit) return null;
+  if (!treeMatchesManifest(ctx.appRoot, manifest)) return null;
   const probe = await probeHealth(
     ctx.healthBaseUrl,
     commit,
@@ -1667,13 +1875,25 @@ export async function applyRelease(options) {
     attempt(RELEASE_MANIFEST_FILE, () => restoreFile(manifestPath, previousManifestRaw));
     attempt(DEPLOYED_SHA_FILE, () => restoreFile(deployedShaPath, previousShaRaw));
     attempt('restart', () => touchRestart(restartFile));
+    // Prove the release that was live before this attempt is serving again.
+    // Asking for the commit this run tried to deploy would only prove that
+    // *something* answers; when the previous commit is known, the probe demands
+    // it, so a rollback that left the new process — or nothing — answering is
+    // recorded as a failed recovery instead of a silent success.
+    const previousCommit = previousShaRaw === null
+      ? null
+      : (() => {
+          const sha = previousShaRaw.toString('utf8').trim();
+          return SHA_RE.test(sha) ? sha : null;
+        })();
     const recovery = await probeHealth(
       healthBaseUrl,
-      manifest.commit,
+      previousCommit ?? manifest.commit,
       Math.min(rollbackHealthTimeoutMs, healthTimeoutMs),
       healthIntervalMs,
-      false,
+      previousCommit !== null && supportsCommitProbe(appRoot),
     );
+    const rollbackFailed = rollbackErrors.length > 0;
     return {
       result: 'rolled_back',
       commit: manifest.commit,
@@ -1682,11 +1902,20 @@ export async function applyRelease(options) {
       restored: restored.length,
       error: error.message,
       rollbackErrors,
+      // A rollback that could not finish leaves a tree that is neither release.
+      // That is a critical state, not a clean rollback: it is flagged, and the
+      // backup the restore reads from is kept and named, because those bytes are
+      // the only way back and must not be deleted with the work directory.
+      rollbackFailed,
+      ...(rollbackFailed
+        ? { critical: true, recoveryBackup: backupDir, recoveryPreviousCommit: previousCommit }
+        : {}),
       health: error.health ?? null,
       // What the failing answer said, so the next run does not have to guess
       // whether the application crashed or the probe never reached it.
       startupError: startupSnippetOf(error.health),
       recovery,
+      recoveryOk: recovery.ok === true,
       requireCommit,
     };
   }
@@ -2371,7 +2600,7 @@ async function processOne(ctx, release) {
 
   // Re-uploaded or re-run after a crash: the commit is already live and healthy,
   // so nothing is copied, restarted or rolled back.
-  const deployed = await alreadyDeployed(ctx, manifest.commit);
+  const deployed = await alreadyDeployed(ctx, manifest);
   if (deployed) {
     fs.rmSync(path.join(release.dir, ARCHIVE_FILE), { force: true });
     return writeReport(ctx, release, { result: 'noop', commit: manifest.commit, files: 0, removed: 0, health: deployed });
@@ -2409,6 +2638,9 @@ async function processOne(ctx, release) {
   const treeDir = path.join(workDir, 'tree');
   fs.mkdirSync(treeDir, { recursive: true });
   const archiveCopy = path.join(workDir, ARCHIVE_FILE);
+  // Set only when the release reached the apply step, so the cleanup below can
+  // tell a clean run from one that has to keep its backup.
+  let outcome = null;
 
   try {
     try {
@@ -2471,7 +2703,7 @@ async function processOne(ctx, release) {
       });
     }
 
-    const outcome = await applyRelease({
+    outcome = await applyRelease({
       appRoot: ctx.appRoot,
       treeDir,
       manifest,
@@ -2493,7 +2725,9 @@ async function processOne(ctx, release) {
   } catch (error) {
     return writeReport(ctx, release, { result: 'failed', commit: manifest.commit, errors: [error.message] });
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+    // A critical rollback keeps its backup: those bytes are the recovery path
+    // the report names, so the work directory is not deleted with it.
+    if (!outcome || outcome.critical !== true) fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 
@@ -2548,6 +2782,23 @@ export async function main(argv = process.argv.slice(2)) {
     });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report.ok ? 0 : 2;
+  }
+  // Read-only as well, and the only mode that asks the running application: it
+  // reports the agent, the release state, the lock and what Passenger answers,
+  // so an owner can tell "the tree on disk is not the process answering" from
+  // "the application is down" without touching a file, the lock or the restart
+  // marker.
+  if (args.diagnose) {
+    const { appRoot, stagingRoot, agentRoot } = rootsFromEnv(process.env);
+    const report = await diagnoseReport({
+      appRoot,
+      stagingRoot,
+      agentRoot,
+      healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
+      stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.verdict.ok ? 0 : 1;
   }
   // One parse, one verdict: the same `args` that decided the mode above is
   // what config() builds the run from, so the two can never disagree.

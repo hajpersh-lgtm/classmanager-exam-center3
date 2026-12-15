@@ -193,7 +193,7 @@ test('a signed state written before the environment field is still a baseline', 
 
 // The build on `main`. Pinned here so the checklist cannot drift back to a
 // superseded 2.1.0 digest: the document, the file and this constant are one fact.
-const MAIN_AGENT_SHA256 = 'e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890';
+const MAIN_AGENT_SHA256 = '4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859';
 
 test('the checklist pins the digest of the agent on main, and it is this file', () => {
   const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');

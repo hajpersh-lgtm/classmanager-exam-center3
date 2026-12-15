@@ -519,6 +519,9 @@ A failed probe is reported with its evidence, never with a bare status code:
 | `health.lastBody` | the first 400 characters of that answer |
 | `startupError` | the answer itself when it looks like a startup failure, so `report.json` carries the reason the process did not come up |
 | `health.deployedCommit` | on success, the commit the API reported — the workflow checks it against `GITHUB_SHA` |
+| `recovery`, `recoveryOk` | the probe run after a rollback, which demands the commit that was live **before** the attempt — a green answer from some other process is not a recovery |
+| `rollbackFailed`, `critical` | `true` when a restore step failed, so the tree may be neither release; the run is reported as critical, not as a clean rollback |
+| `recoveryBackup` | on a critical rollback only: the directory that still holds the previous bytes, kept instead of deleted with the work directory |
 
 The earlier rollbacks reported nothing but `readiness answered 404`, so **the cause of those runs is
 not proven**. Two mechanisms produce exactly that line, and the agent now either removes or
@@ -527,6 +530,23 @@ answers with its own `404` — a defect, though the value on this host is record
 trailing slash), and a host answering for an application that is not serving. Because the report
 carries the URL, the attempt count, the answer class and the first 400 characters of the answer, the
 next failed run names which one it is instead of leaving a status code to interpret.
+
+## Rollback, recovery and the no-op rule
+
+- **A rollback restores and then proves.** Replaced files come back from a byte copy, files this
+  release added are removed, files it deleted are restored, and `.release-manifest.json` and
+  `.deployed-sha` are put back byte for byte — including the "was absent" case. The restart is then
+  re-touched and the probe demands the commit that was live before the attempt, so `recoveryOk`
+  means the previous release is serving again, not that something answered `200`.
+- **A rollback that cannot finish is critical.** Every restore step is attempted even when an
+  earlier one failed. If any of them did, the report carries `rollbackFailed: true`,
+  `critical: true` and `recoveryBackup` — the work directory is **kept** for exactly that case,
+  because those bytes are the only way back — and the run exits non-zero.
+- **A no-op needs the tree, not just the marker.** `.deployed-sha` is written before the restart, so
+  a run that dies mid-apply leaves it naming a release whose files are only partly in place. A
+  re-uploaded commit is therefore a `noop` only when every file in the manifest is on disk with its
+  exact size and SHA-256; otherwise the package is applied again, which converges the tree. A run
+  interrupted during a rollback is caught by the same rule.
 
 ## Report matching
 
@@ -555,6 +575,34 @@ applied/removed/restored, the health probe result, and the previous commit when 
 Housekeeping: an applied release leaves only its `manifest.json` and `report.json` (a few KB) in
 `incoming/<commit>/`; the archive is deleted. Delete old `incoming/<commit>/` directories from File
 Manager whenever convenient — they are never re-read once a report exists.
+
+### The read-only diagnostic
+
+`--diagnose` answers "what does this host think it is running?" without taking the lock, writing a
+file, touching `tmp/restart.txt` or applying anything, so it is safe while a release is pending or
+while Passenger is serving:
+
+```sh
+CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+  /home/xdars/nodevenv/xdars/24/bin/node \
+  /home/xdars/xdars-deploy-agent/apply-release.mjs --diagnose
+```
+
+It prints one JSON document and exits `0` when everything it read agrees with everything else, `1`
+when it does not:
+
+| Field | What it answers |
+| --- | --- |
+| `agent`, `roots` | the build (`version`, `manifestFormat`), the program path, and the three roots |
+| `startup` | whether `deploy/cpanel/server.js` and `backend/dist/main.js` are in the application root, and — when `<app root>/current` exists — where it really points, which is the fact that decides whether Passenger runs the tree the agent writes |
+| `lock` | present or not, the owner pid, and whether that process is alive |
+| `state` | the signed state: sequence, `deployedSha`, `lastResult`, verified with the host key |
+| `appRootMarker` | the commit `.deployed-sha` says is deployed |
+| `releases` | every staged directory: commit, channel, whether its archive is still there, its report result |
+| `health` | the classified answer of `/health` and `/health/ready`, plus the `deployedCommit` the API reports |
+| `verdict` | `ok`, and `problems` naming each disagreement — e.g. "the API reports X while `.deployed-sha` says Y: the process answering is not the tree on disk" |
+
+It prints no secret: no environment value, no key material, no `.env` content.
 
 ## Environment overrides
 

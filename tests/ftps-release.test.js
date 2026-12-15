@@ -667,6 +667,42 @@ test('a release whose archive does not match its manifest is rejected untouched'
   }
 });
 
+test('a manifest without its archive is rejected and nothing is applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // The upload stopped after the manifest: the archive never arrived.
+    const { dir } = buildRelease({ staging });
+    fs.rmSync(path.join(dir, 'release.tar.gz'));
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rejected');
+    assert.match(report.errors.join(' '), /the archive is missing/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('an upload without a manifest is left alone', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // The manifest is uploaded last on purpose: an archive on its own is an
+    // unfinished upload, never a release.
+    const { dir } = buildRelease({ staging });
+    fs.rmSync(path.join(dir, 'manifest.json'));
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(exists(path.join(staging, 'incoming'), `${COMMIT}/report.json`), false);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+  } finally {
+    await health.close();
+  }
+});
+
 test('a failed health check restores the previous files and reports the rollback', tarTest, async () => {
   const { appRoot, staging } = makeWorkspace();
   const health = await startHealth({ appRoot, stale: true });
@@ -1308,6 +1344,128 @@ test('a failure to touch the restart file still rolls back and says why', tarTes
     assert.ok(Array.isArray(report.rollbackErrors), 'the report lists any rollback problem');
   } finally {
     await health.close();
+  }
+});
+
+test('a rollback proves the previous release is serving, and one that cannot finish is critical', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  // The release live before this attempt: its marker is what a rollback has to
+  // put back, and then prove is serving.
+  writeFile(
+    appRoot,
+    '.release-manifest.json',
+    `${JSON.stringify({ format: 2, commit: OTHER_COMMIT, appliedAt: '2026-01-01T00:00:00.000Z', files: ['public/index.html'] })}\n`,
+  );
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  const health = await startHealth({ appRoot });
+  try {
+    // The restart marker cannot be written, so the rollback's own restart step
+    // fails too: the case where the tree may be left in neither state.
+    fs.rmSync(path.join(appRoot, 'tmp'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(appRoot, 'tmp'), 'not a directory\n');
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.rollbackFailed, true, 'a rollback that could not finish is not a clean rollback');
+    assert.equal(report.critical, true, 'the state is reported as critical');
+    assert.match(report.rollbackErrors.join('\n'), /restart/);
+    // The previous commit is back on disk and the probe proved it is serving.
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(report.recoveryOk, true, JSON.stringify(report.recovery));
+    assert.equal(report.recovery.deployedCommit, OTHER_COMMIT, 'the recovery probe demands the previous commit');
+    // The bytes needed to recover by hand survive: the work directory is kept
+    // and the report names the backup that holds them.
+    assert.ok(report.recoveryBackup, 'the report names the kept backup');
+    assert.ok(fs.existsSync(report.recoveryBackup), 'the backup directory still exists');
+    assert.ok(fs.existsSync(path.join(report.recoveryBackup, 'public/index.html')), 'the backup holds the previous bytes');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that cannot prove the previous release is serving says so', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // The process answering reports a commit that is neither the released one nor
+  // the previous one, so the old version is NOT proven back.
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.recoveryOk, false, 'a green answer from another process is not a recovery');
+    assert.match(report.recovery.error, /not the released/);
+    assert.equal(report.critical, undefined, 'a rollback that completed its steps is not critical');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a re-uploaded commit is applied again when the tree is not that release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const first = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.equal(reportOf(staging).result, 'applied');
+    // A run that died mid-apply leaves the new marker over a tree that is only
+    // partly the release. Uploading the same commit again must converge the
+    // tree, never answer "no-op" over it.
+    writeFile(appRoot, 'backend/dist/main.js', 'half-written main\n');
+    buildRelease({ staging });
+    const second = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'an unverified tree is re-applied, not certified');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'released main\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('--diagnose reports what the host runs, and changes nothing', tarTest, async () => {
+  const { appRoot, staging, agentRoot } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${COMMIT}\n`);
+  buildRelease({ staging });
+  const restartBefore = readFile(appRoot, 'tmp/restart.txt');
+  const healthy = await startHealth({ appRoot });
+  try {
+    const result = runAgent({ appRoot, staging, healthBase: healthy.base, args: ['--diagnose'] });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict.ok, true, JSON.stringify(report.verdict));
+    assert.equal(report.health.probed, true);
+    assert.equal(report.health.deployedCommit, COMMIT, 'it reports the commit the API says it runs');
+    assert.equal(report.appRootMarker, COMMIT);
+    assert.equal(report.startup.present, true);
+    assert.equal(report.lock.present, false);
+    assert.equal(report.releases.length, 1);
+    assert.equal(report.releases[0].report, null, 'the pending release has no report yet');
+    // Read-only: no lock, no report, no restart, nothing applied.
+    assert.equal(exists(agentRoot, 'lock'), false);
+    assert.equal(exists(path.join(staging, 'incoming'), `${COMMIT}/report.json`), false);
+    assert.equal(readFile(appRoot, 'tmp/restart.txt'), restartBefore);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await healthy.close();
+  }
+
+  // The same tree, but the process answering reports another commit: the
+  // diagnostic names the disagreement instead of implying a healthy release.
+  const stale = await startHealth({ appRoot, stale: true });
+  try {
+    const result = runAgent({ appRoot, staging, healthBase: stale.base, args: ['--diagnose'] });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict.ok, false);
+    assert.match(report.verdict.problems.join(' '), /not the tree on disk/);
+  } finally {
+    await stale.close();
   }
 });
 
