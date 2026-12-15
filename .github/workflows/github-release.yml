@@ -1,0 +1,256 @@
+name: GitHub Release
+
+# Publishes a source release: an annotated tag and a GitHub Release carrying the
+# artifacts already committed in `dist/`.
+#
+# Isolation here is structural, not a naming convention. This workflow holds no FTP
+# credential, no release signing key and no deployment secret; it installs no
+# upload client; it has no step that connects to any host; it does not call,
+# reuse or depend on `publish.yml` or `staging-dry-run.yml`; and no other
+# workflow in this repository runs on a tag push or a release event, so the tag
+# and release created here cannot start a deployment. The only credential is the
+# job-scoped GITHUB_TOKEN, which is limited to `contents: write` on the release
+# job alone.
+#
+# Everything it can publish is a record in `tools/github-release.mjs`
+# (APPROVED_RELEASES): one version, one commit, one SHA-256 per artifact, one
+# committed manifest. The `version` input selects a record; it can never invent
+# one, so a different commit or version cannot be released by accident.
+#
+# Partial failure is reported, never repaired silently: a tag is never
+# force-updated or deleted by this workflow, and the failing run prints the
+# exact state (tag only / release only / nothing created) with a safe recovery
+# path.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Approved release version, exactly as recorded (3.0.0)"
+        type: string
+        required: true
+        default: "3.0.0"
+      expected_commit_sha:
+        description: "Full 40-character SHA of the approved main commit"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xdars-github-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate inputs, commit, artifacts and existing tag/release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Require an explicit main dispatch with a full commit SHA
+        shell: bash
+        env:
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::A release is allowed only through an explicit workflow_dispatch."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Select the main branch; a release from any other ref is rejected."
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_commit_sha must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::version is required."
+            exit 1
+          fi
+          echo "Release dispatch accepted for v$VERSION at $EXPECTED_COMMIT_SHA."
+
+      - name: Check out the approved commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.expected_commit_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify HEAD is the approved release commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          if [[ "$head" != "$EXPECTED_COMMIT_SHA" ]]; then
+            echo "::error::checked-out HEAD $head does not match expected_commit_sha $EXPECTED_COMMIT_SHA."
+            exit 1
+          fi
+          echo "HEAD is $head."
+
+      - name: Run the release gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          tag_shas='[]'
+          if body="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>"$RUNNER_TEMP/tag.err")"; then
+            tag_shas="$(printf '%s' "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify([JSON.parse(s).object.sha]))})')"
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
+            echo "::error::could not determine whether tag $tag exists; refusing to continue."
+            cat "$RUNNER_TEMP/tag.err"
+            exit 1
+          fi
+          release_exists=false
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>"$RUNNER_TEMP/release.err"; then
+            release_exists=true
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+            echo "::error::could not determine whether the release $tag exists; refusing to continue."
+            cat "$RUNNER_TEMP/release.err"
+            exit 1
+          fi
+          node tools/github-release.mjs verify \
+            --version "$VERSION" \
+            --expected-commit-sha "$EXPECTED_COMMIT_SHA" \
+            --head-sha "$(git rev-parse HEAD)" \
+            --tag-shas "$tag_shas" \
+            --release-exists "$release_exists"
+
+  release:
+    name: Create the tag and GitHub Release
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the approved commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.expected_commit_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Re-run the release gate immediately before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          tag_shas='[]'
+          if body="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>"$RUNNER_TEMP/tag.err")"; then
+            tag_shas="$(printf '%s' "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify([JSON.parse(s).object.sha]))})')"
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
+            echo "::error::could not determine whether tag $tag exists; refusing to continue."
+            cat "$RUNNER_TEMP/tag.err"
+            exit 1
+          fi
+          release_exists=false
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>"$RUNNER_TEMP/release.err"; then
+            release_exists=true
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+            echo "::error::could not determine whether the release $tag exists; refusing to continue."
+            cat "$RUNNER_TEMP/release.err"
+            exit 1
+          fi
+          node tools/github-release.mjs verify \
+            --version "$VERSION" \
+            --expected-commit-sha "$EXPECTED_COMMIT_SHA" \
+            --head-sha "$(git rev-parse HEAD)" \
+            --tag-shas "$tag_shas" \
+            --release-exists "$release_exists"
+
+      - name: Create the annotated tag (never forced)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          message="$(node tools/github-release.mjs tag-message --version "$VERSION")"
+          tag_object="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/tags" \
+            -f tag="$tag" \
+            -f message="$message" \
+            -f object="$EXPECTED_COMMIT_SHA" \
+            -f type=commit --jq .sha)"
+          if [[ ! "$tag_object" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the annotated tag object was not created."
+            exit 1
+          fi
+          # A ref that already exists makes this call fail; the ref is never
+          # updated or forced, so an existing tag can never be moved.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" \
+            -f sha="$tag_object" >/dev/null
+          echo "Created annotated tag $tag at $EXPECTED_COMMIT_SHA (tag object $tag_object)."
+          echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
+        id: tag
+
+      - name: Create the GitHub Release with the verified artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          node tools/github-release.mjs notes --version "$VERSION" --out "$RUNNER_TEMP/release-notes.md"
+          # --verify-tag: the release attaches to the tag created above and never
+          # creates or moves one. The artifacts are uploaded exactly as committed.
+          gh release create "$tag" \
+            --verify-tag \
+            --title "Xdars v$VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "dist/Xdars_v$VERSION.html" \
+            "dist/xdars-$VERSION.zip"
+
+      - name: Verify the published release and its assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" > "$RUNNER_TEMP/release.json"
+          node tools/github-release.mjs assert-published \
+            --version "$VERSION" \
+            --release-json "$RUNNER_TEMP/release.json"
+
+      - name: Report the exact state and a safe recovery path
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          tag_shas='[]'
+          if body="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>/dev/null)"; then
+            tag_shas="$(printf '%s' "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.stringify([JSON.parse(s).object.sha]))})')"
+          fi
+          release_exists=false
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1; then
+            release_exists=true
+          fi
+          node tools/github-release.mjs failure-state \
+            --version "$VERSION" \
+            --commit-sha "$EXPECTED_COMMIT_SHA" \
+            --tag-shas "$tag_shas" \
+            --release-exists "$release_exists"
