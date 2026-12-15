@@ -1,0 +1,38 @@
+name: Verify release signing keypair
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare secret-derived public fingerprint with installed host key
+        shell: bash
+        env:
+          RELEASE_PROVENANCE_KEY: ${{ secrets.RELEASE_PROVENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_PROVENANCE_KEY:-}" ]]; then
+            echo "::error::RELEASE_PROVENANCE_KEY is missing"
+            exit 1
+          fi
+
+          umask 077
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$RELEASE_PROVENANCE_KEY" > "$key_file"
+
+          actual="$(openssl pkey -in "$key_file" -pubout -outform DER 2>/dev/null | openssl dgst -sha256 -c | sed 's/^.*= //')"
+          expected="71:c0:80:8a:b0:cf:fd:8f:19:ce:05:ab:9d:47:b1:3d:ba:8d:7d:1b:69:b5:28:bd:27:0d:7d:7c:d0:f4:47:07"
+
+          if [[ "$actual" == "$expected" ]]; then
+            echo "PASS: RELEASE_PROVENANCE_KEY matches the public key installed on TNTcloud."
+          else
+            echo "::error::FAIL: RELEASE_PROVENANCE_KEY does not match the public key installed on TNTcloud."
+            exit 1
+          fi
