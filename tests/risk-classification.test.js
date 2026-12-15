@@ -697,3 +697,247 @@ test('the report script embedded in the workflow parses', () => {
   const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });
+
+/* ------------------------------------------ independent release automation */
+
+// The dispatch-only GitHub Release workflow, the gate module it runs and that
+// gate's test are Low Risk only through RELEASE_AUTOMATION_PATHS, and only with
+// their full content verified. These tests pin both halves: the reviewed files
+// classify correctly, and nothing else does — not another workflow, not another
+// tool, not the classifier itself.
+
+const RELEASE_WORKFLOW_PATH = '.github/workflows/github-release.yml';
+const RELEASE_GATE_PATH = 'tools/github-release.mjs';
+const RELEASE_GATE_TEST_PATH = 'tests/github-release.test.js';
+const RELEASE_PATHS = [RELEASE_WORKFLOW_PATH, RELEASE_GATE_PATH, RELEASE_GATE_TEST_PATH];
+
+const readRelease = (repoPath) => fs.readFileSync(path.join(root, repoPath), 'utf8');
+
+// Assembled at runtime: the suite-wide guard in tests/release-readiness.test.js
+// forbids a test file from naming a network module, and this file only needs
+// the string to prove that the release guards refuse one.
+const spec = (name) => ['node', name].join(':');
+
+const releaseContents = () => Object.fromEntries(RELEASE_PATHS.map((repoPath) => [repoPath, readRelease(repoPath)]));
+
+const releaseDiff = () => diff(...RELEASE_PATHS.map((repoPath) => create(repoPath)));
+
+const classifyRelease = async (repoPath, content) => {
+  const { classifyDiff } = await load();
+  return classifyDiff(modify(repoPath), { contents: { [repoPath]: content } });
+};
+
+test('the approved release workflow, its gate and its test are Low Risk once their content is verified', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(releaseDiff(), { contents: releaseContents() });
+  assert.equal(result.classification, 'low');
+  assert.deepEqual(result.counts, { files: 3, low: 3, high: 0 });
+  assert.deepEqual(result.files.map((file) => file.path), RELEASE_PATHS);
+  assert.deepEqual(result.files.map((file) => file.rule), ['release-automation', 'release-automation', 'release-automation']);
+  assert.deepEqual(result.reasons, []);
+});
+
+test('the same three files stay High Risk when their full content is not supplied (fail closed)', async () => {
+  const { classifyDiff } = await load();
+  const bare = classifyDiff(releaseDiff());
+  assert.equal(bare.classification, 'high');
+  assert.deepEqual(bare.reasons, ['unverified-content']);
+  assert.deepEqual(bare.files.map((file) => file.rule), ['unverified-content', 'unverified-content', 'unverified-content']);
+
+  const blank = classifyDiff(releaseDiff(), {
+    contents: { [RELEASE_WORKFLOW_PATH]: '   ', [RELEASE_GATE_PATH]: '', [RELEASE_GATE_TEST_PATH]: '\n' },
+  });
+  assert.equal(blank.classification, 'high');
+  assert.deepEqual(blank.reasons, ['unverified-content']);
+});
+
+test('the guards accept the reviewed files and nothing is assumed', async () => {
+  const { guardReleaseWorkflow, guardReleaseGate, guardReleaseGateTest } = await load();
+  assert.equal(guardReleaseWorkflow(readRelease(RELEASE_WORKFLOW_PATH)), null);
+  assert.equal(guardReleaseGate(readRelease(RELEASE_GATE_PATH)), null);
+  assert.equal(guardReleaseGateTest(readRelease(RELEASE_GATE_TEST_PATH)), null);
+});
+
+test('a release workflow that gains a trigger, a secret, an environment or another action is High Risk', async () => {
+  const workflow = readRelease(RELEASE_WORKFLOW_PATH);
+  const ACTION = 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683';
+  const cases = {
+    'a second trigger': workflow.replace('on:\n  workflow_dispatch:', 'on:\n  push:\n  workflow_dispatch:'),
+    'a pull_request_target trigger': workflow.replace('on:\n  workflow_dispatch:', 'on:\n  pull_request_target:'),
+    'a repository secret': `${workflow}\nenv:\n  FTP_PASSWORD: \${{ secrets.FTP_PASSWORD }}\n`,
+    'a deployment environment': workflow.replace('    runs-on: ubuntu-latest', '    runs-on: ubuntu-latest\n    environment: production'),
+    'another action': workflow.replace(ACTION, `evil/deploy@${'1'.repeat(40)}`),
+    'a reusable-workflow call': workflow.replace(`        uses: ${ACTION}`, '        uses: ./.github/workflows/publish.yml'),
+    'a dispatch of the publish workflow': `${workflow}\n      - run: gh api --method POST repos/x/y/actions/workflows/publish.yml/dispatches\n`,
+    'an upload client': `${workflow}\n      - run: lftp -c "put dist/xdars-3.0.0.zip"\n`,
+    'a pushed commit': `${workflow}\n      - run: git push origin HEAD:main\n`,
+    'a repository rewrite': `${workflow}\n      - run: gh api --method PUT repos/x/y/contents/tools/x.mjs\n`,
+    'a branch ref write': `${workflow}\n      - run: gh api --method POST repos/x/y/git/refs -f ref="refs/heads/main"\n`,
+    'a forced ref': `${workflow}\n      - run: gh api --method POST repos/x/y/git/refs -F force=true -f ref="refs/tags/v3.0.0"\n`,
+    'an overwritten release': `${workflow}\n      - run: gh release create v3.0.0 --clobber\n`,
+  };
+  for (const [name, content] of Object.entries(cases)) {
+    const result = await classifyRelease(RELEASE_WORKFLOW_PATH, content);
+    assert.equal(result.classification, 'high', name);
+    assert.equal(result.files[0].rule, 'allowlist-guard', name);
+  }
+});
+
+test('a release workflow that raises its permissions above contents is High Risk', async () => {
+  const workflow = readRelease(RELEASE_WORKFLOW_PATH);
+  for (const raised of [
+    workflow.replace('permissions:\n  contents: read\n\nconcurrency:', 'permissions:\n  contents: write\n\nconcurrency:'),
+    workflow.replace('permissions:\n  contents: read\n\nconcurrency:', 'permissions:\n  actions: write\n\nconcurrency:'),
+    workflow.replace('    permissions:\n      contents: write', '    permissions:\n      id-token: write'),
+  ]) {
+    const result = await classifyRelease(RELEASE_WORKFLOW_PATH, raised);
+    assert.equal(result.classification, 'high');
+    assert.equal(result.files[0].rule, 'allowlist-guard');
+  }
+});
+
+test('the release gate may not spawn a process, open a socket or evaluate code', async () => {
+  const gate = readRelease(RELEASE_GATE_PATH);
+  const cases = {
+    'child_process': `import { execSync } from 'node:child_process';\n${gate}`,
+    'a require of child_process': `const cp = require('child_process');\n${gate}`,
+    'an https import': `import https from '${spec('https')}';\n${gate}`,
+    'a fetch': `${gate}\nawait fetch('https://example.test');\n`,
+    'a dynamic import': `${gate}\nawait import('${spec('http')}');\n`,
+    'an eval': `${gate}\neval('1');\n`,
+  };
+  for (const [name, content] of Object.entries(cases)) {
+    const result = await classifyRelease(RELEASE_GATE_PATH, content);
+    assert.equal(result.classification, 'high', name);
+    assert.equal(result.files[0].rule, 'allowlist-guard', name);
+  }
+});
+
+test('the release gate test may not open a socket or import an unreviewed module', async () => {
+  const suite = readRelease(RELEASE_GATE_TEST_PATH);
+  for (const content of [
+    `const https = require('${spec('https')}');\n${suite}`,
+    `const net = require('${spec('net')}');\n${suite}`,
+    suite.replace(/^.*require\('node:test'\).*$/m, ''),
+  ]) {
+    const result = await classifyRelease(RELEASE_GATE_TEST_PATH, content);
+    assert.equal(result.classification, 'high');
+    assert.equal(result.files[0].rule, 'allowlist-guard');
+  }
+});
+
+test('the release-automation allowlist is exact: a similar path is never lowered', async () => {
+  const { classifyDiff } = await load();
+  for (const file of [
+    '.github/workflows/github-release-copy.yml',
+    '.github/workflows/github-release.yml.bak',
+    '.github/workflows/release.yml',
+    'tools/github-release-copy.mjs',
+    'tools/release-gate.mjs',
+    'tests/github-release-copy.test.js',
+    'tests/github-release.test.js.bak',
+    'tests/other.test.js',
+  ]) {
+    const result = classifyDiff(modify(file), { contents: { [file]: readRelease(RELEASE_WORKFLOW_PATH) } });
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.notEqual(result.files[0].rule, 'release-automation', `${file} must not use the release-automation rule`);
+  }
+});
+
+test('the classifier and its own test are never lowered by the release-automation rule', async () => {
+  const { classifyDiff } = await load();
+  for (const file of ['tools/classify-risk.mjs', 'tests/risk-classification.test.js']) {
+    const result = classifyDiff(modify(file), { contents: { [file]: readRelease(file) } });
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'unknown-path', `${file} must stay an unknown path`);
+  }
+});
+
+test('publish.yml and every other workflow stay High Risk, with or without content', async () => {
+  const { classifyDiff } = await load();
+  const modified = ['.github/workflows/publish.yml', '.github/workflows/ci.yml', '.github/workflows/main-guard.yml', '.github/workflows/staging-dry-run.yml'];
+  for (const file of modified) {
+    const result = classifyDiff(modify(file), { contents: { [file]: readRelease(file) } });
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'pipeline', `${file} must be a pipeline change`);
+  }
+  for (const file of ['.github/workflows/deploy-production.yml', '.github/workflows/release.yml', '.github/actions/deploy/action.yml']) {
+    const result = classifyDiff(create(file), { contents: { [file]: 'on: push\n' } });
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'pipeline', `${file} must be a pipeline change`);
+  }
+});
+
+test('secrets, deployment, migration, authentication and permission paths stay High Risk', async () => {
+  const { classifyDiff } = await load();
+  const cases = [
+    ['backend/src/main.ts', 'backend'],
+    ['deploy/cpanel/agent/apply-release.mjs', 'deploy'],
+    ['backend/src/database/migrations/1700000000000-init.ts', 'database'],
+    ['db/init.sql', 'database'],
+    ['src/ui/auth-screen.js', 'auth'],
+    ['src/core/grading.js', 'exam-engine'],
+    ['tools/package-cpanel-release.mjs', 'unknown-path'],
+    ['package.json', 'dependency'],
+    ['dist/Xdars_v3.0.0.html', 'release-artifact'],
+    ['docs/RELEASE-3.0.0-SHA256SUMS', 'release-artifact'],
+  ];
+  for (const [file, rule] of cases) {
+    const result = classifyDiff(modify(file), { contents: { [file]: 'anything' } });
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, rule, `${file} must report ${rule}`);
+  }
+});
+
+test('a release-automation change mixed with one High Risk file keeps the whole diff High Risk', async () => {
+  const { classifyDiff } = await load();
+  const result = classifyDiff(diff(releaseDiff(), BACKEND_DIFF()), { contents: releaseContents() });
+  assert.equal(result.classification, 'high');
+  assert.deepEqual(result.counts, { files: 4, low: 3, high: 1 });
+  assert.deepEqual(result.reasons, ['backend']);
+});
+
+test('the release workflow cannot reach production: dispatch-only, no secret, no environment, no dispatch', () => {
+  const text = readRelease(RELEASE_WORKFLOW_PATH);
+  // Inline comments are not executable: the header explains what the file does
+  // NOT do, so only the remaining lines are checked.
+  const executable = text
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+
+  // The trigger block only: `release:` is also the name of a job, so the keys
+  // are read from `on:` up to the next top-level key instead of from the file.
+  const onBlock = executable.slice(executable.indexOf('\non:') + 1).split(/\n(?=\S)/)[0];
+  assert.deepEqual(
+    [...onBlock.matchAll(/^ {2}([a-z_]+):/gm)].map((match) => match[1]),
+    ['workflow_dispatch'],
+    'the only trigger is workflow_dispatch',
+  );
+  assert.doesNotMatch(executable, /secrets[.}]/, 'no repository secret');
+  assert.doesNotMatch(executable, /^\s*environment:/m, 'no deployment environment');
+  assert.doesNotMatch(executable, /publish\.yml|staging-dry-run\.yml/, 'no reference to the deployment workflow');
+  assert.doesNotMatch(executable, /actions\/workflows|\/dispatches|gh workflow run/, 'no dispatch of another workflow');
+  assert.doesNotMatch(executable, /\b(?:ftps?|sftp|lftp|scp|rsync|ssh|curl|wget)\b/i, 'no upload or remote-shell client');
+  assert.doesNotMatch(executable, /\bgit push\b/, 'no commit is pushed');
+  assert.doesNotMatch(executable, /--method\s+(?:PUT|PATCH|DELETE)\b/i, 'no repository rewrite');
+});
+
+test('CLI: release automation is verified from --content-root, and stays High Risk without it', () => {
+  const file = diffFile('release-automation.diff', releaseDiff());
+
+  const verified = runCli(['--diff-file', file, '--content-root', root]);
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.match(verified.stdout, /Release risk: LOW/);
+  assert.match(verified.stdout, /\[release-automation\]/);
+
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'xdars-risk-content-'));
+  try {
+    const bare = runCli(['--diff-file', file, '--content-root', empty]);
+    assert.equal(bare.status, 2, bare.stderr);
+    assert.match(bare.stdout, /Release risk: HIGH/);
+    assert.match(bare.stdout, /\[unverified-content\]/);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});

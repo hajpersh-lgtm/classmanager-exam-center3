@@ -32,10 +32,19 @@
  * no shipped artifact imports, contains or executes; that list names files, not
  * `tests/**`, and it says nothing about what the file may now contain.
  *
+ * The dispatch-only GitHub Release workflow, the gate module it runs and that
+ * gate's test are the one release-automation surface that is neither shipped
+ * content nor a deployment path. They are named one path at a time in
+ * RELEASE_AUTOMATION_PATHS, and a path there is Low Risk only when its full
+ * post-change content is supplied and passes that path's guard: with no content
+ * the file stays High Risk. This classifier and its own test are never on that
+ * list, so a change to the gate can never lower the gate.
+ *
  * Exit codes: 0 = low, 2 = high, 1 = the input could not be read. 1 is not a
  * classification and a caller must treat it as "not low".
  */
 import fs from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -180,6 +189,191 @@ const STYLESHEET = (p) => /^src\/styles\/.+\.css$/i.test(p);
  */
 export const INDEPENDENT_TEST_PATHS = new Set(['tests/release-readiness.test.js']);
 
+/* ------------------------------------------- independent release automation */
+
+/*
+ * One release surface is neither shipped content nor a deployment path: the
+ * dispatch-only GitHub Release workflow, the gate module it runs, and that
+ * gate's test. Naming those paths is not enough to lower them — a later change
+ * could add a deploy step, a secret, a second trigger, an action that ships
+ * something, or a network client — so a path here is Low Risk only when its
+ * full post-change content is supplied AND passes the guard for that path. With
+ * no content the file stays High Risk (`unverified-content`): a diff shows what
+ * changed, never what the file now is, and this rule must not guess.
+ *
+ * The three paths are exact. `.github/**`, `tools/**` and `tests/**` are NOT
+ * allowlisted: every other workflow, tool and test stays High Risk. The
+ * classifier and its own test are deliberately absent from this list — a change
+ * to the gate can never lower the gate.
+ *
+ * What the workflow guard enforces is a permission cap, not a vocabulary. With
+ * `contents: read` at workflow level, at most `contents: write` per job, no
+ * secret, no environment, no reusable-workflow call and no dispatch of another
+ * workflow, the job holds no credential that can deploy, sign a package, assume
+ * a role or start `publish.yml`. What is left — a tag and a release in this
+ * repository — is what the file exists to do.
+ */
+
+const RELEASE_WORKFLOW_ACTION = 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683';
+
+const stripYamlComments = (text) =>
+  text
+    .split('\n')
+    .map((line) => line.replace(/(^|\s)#.*$/, '$1'))
+    .join('\n');
+
+const blockKeys = (text, header) => {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => header.test(line));
+  if (start === -1) return [];
+  const keys = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) continue;
+    const indent = /^(\s*)/.exec(line)[1].length;
+    if (indent === 0) break;
+    const key = /^ {2}([A-Za-z0-9_-]+):/.exec(line);
+    if (indent === 2 && key) keys.push(key[1]);
+  }
+  return keys;
+};
+
+const permissionBlocks = (text) => {
+  const lines = text.split('\n');
+  const blocks = [];
+  lines.forEach((line, index) => {
+    const header = /^([ \t]*)permissions:[ \t]*$/.exec(line);
+    if (!header) return;
+    const indent = header[1].length;
+    const entries = [];
+    for (const next of lines.slice(index + 1)) {
+      if (!next.trim()) continue;
+      const lead = /^(\s*)/.exec(next)[1].length;
+      if (lead <= indent) break;
+      const entry = /^\s+([a-z-]+):\s*(\S+)\s*$/.exec(next);
+      if (!entry) {
+        entries.push(['unparsed', 'unparsed']);
+        break;
+      }
+      entries.push([entry[1], entry[2]]);
+    }
+    blocks.push({ indent, entries });
+  });
+  return blocks;
+};
+
+/** @returns {string|null} null when the file is the reviewed workflow, else why not */
+export function guardReleaseWorkflow(text) {
+  const body = stripYamlComments(text);
+
+  const triggers = blockKeys(body, /^on:\s*$/);
+  if (triggers.length !== 1 || triggers[0] !== 'workflow_dispatch') {
+    return `the only trigger may be workflow_dispatch (found: ${triggers.join(', ') || 'none'})`;
+  }
+  if (/(^|[\s{])secrets\b/.test(body)) return 'the workflow must not read a repository secret';
+  if (/^\s*environment:/m.test(body)) return 'the workflow must not use a deployment environment';
+  if (/\bworkflow_call\b/.test(body)) return 'the workflow must not be callable from another workflow';
+  if (/publish\.yml|staging-dry-run\.yml/.test(body)) return 'the workflow must not reference the deployment workflow';
+  if (/\bactions\/workflows\b|\/dispatches\b|\bgh\s+workflow\s+run\b/.test(body)) {
+    return 'the workflow must not dispatch another workflow';
+  }
+  if (/\b(?:ftps?|sftp|lftp|scp|rsync|ssh|curl|wget)\b/i.test(body)) {
+    return 'the workflow must not carry an upload or remote-shell client';
+  }
+  if (/\bpush\b/i.test(body)) return 'the workflow must not push a commit';
+  // Reading `refs/heads/main` to prove the dispatch came from main is fine;
+  // writing a branch ref is not.
+  if (body.split('\n').some((line) => /refs\/heads/.test(line) && /\bgh api\b|\bPOST\b|\bref=|git push/.test(line))) {
+    return 'the workflow must not write a branch ref';
+  }
+  if (/force\s*[:=]\s*true|--force\b/.test(body)) return 'the workflow must not force a ref or a release';
+  if (/-X\s*(?:PUT|PATCH|DELETE)\b|--method\s+(?:PUT|PATCH|DELETE)\b/.test(body)) {
+    return 'the workflow may only read, tag or release, never rewrite repository content';
+  }
+  if (/--clobber\b|\bgh\s+release\s+delete\b|--target\b/.test(body)) {
+    return 'the workflow must not overwrite, move or delete a published release';
+  }
+
+  // Every `uses:` line, in whatever form it is written: a value that is not the
+  // reviewed action — or a `uses:` with no value on its line — is refused.
+  const actions = [...body.matchAll(/^\s*(?:-\s+)?uses:(.*)$/gm)].map((match) => match[1].trim());
+  if (actions.length === 0) return 'the workflow must use the reviewed checkout action';
+  const unexpected = actions.find((action) => action !== RELEASE_WORKFLOW_ACTION);
+  if (unexpected !== undefined) {
+    return `the only action this workflow may use is the reviewed checkout (found: ${unexpected || 'an empty uses'})`;
+  }
+  if (/^[ \t]*permissions:[ \t]*\S/m.test(body)) return 'permissions must be a block of contents entries';
+
+  const blocks = permissionBlocks(body);
+  const top = blocks.find((block) => block.indent === 0);
+  if (!top) return 'a workflow-level permissions block is required';
+  if (top.entries.length !== 1 || top.entries[0][0] !== 'contents' || top.entries[0][1] !== 'read') {
+    return 'the workflow-level permission must be exactly contents: read';
+  }
+  for (const block of blocks) {
+    for (const [scope, level] of block.entries) {
+      if (scope !== 'contents' || (level !== 'read' && level !== 'write')) {
+        return `the workflow may hold contents: read or contents: write only (found: ${scope}: ${level})`;
+      }
+    }
+  }
+  return null;
+}
+
+const GATE_IMPORTS = new Set(['node:crypto', 'node:fs', 'node:os', 'node:path', 'node:process', 'node:url']);
+
+const moduleSpecifiers = (text) => [
+  ...text.matchAll(/(?:^|\n)\s*import\s[^;\n]*?from\s*['"]([^'"]+)['"]/g),
+  ...text.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
+].map((match) => match[1]);
+
+/** @returns {string|null} null when the gate module is inert, else why not */
+export function guardReleaseGate(text) {
+  for (const specifier of moduleSpecifiers(text)) {
+    if (!GATE_IMPORTS.has(specifier)) return `the gate may import only reviewed node builtins (found: ${specifier})`;
+  }
+  if (/\bimport\s*\(/.test(text)) return 'the gate must not import anything dynamically';
+  if (/\b(?:child_process|node:net|node:http|node:https|node:tls|node:dgram|node:vm)\b/.test(text)) {
+    return 'the gate must not spawn a process, open a socket or evaluate code';
+  }
+  if (/\bfetch\s*\(|\bXMLHttpRequest\b|\beval\s*\(|\bnew\s+Function\s*\(/.test(text)) {
+    return 'the gate must not reach the network or evaluate code';
+  }
+  return null;
+}
+
+const TEST_IMPORTS = new Set([
+  'node:assert',
+  'node:assert/strict',
+  'node:child_process',
+  'node:fs',
+  'node:os',
+  'node:path',
+  'node:test',
+  'node:url',
+]);
+
+/** @returns {string|null} null when the file is the reviewed test suite, else why not */
+export function guardReleaseGateTest(text) {
+  if (!/['"]node:test['"]/.test(text)) return 'the file must be a node:test suite';
+  for (const specifier of moduleSpecifiers(text)) {
+    if (!TEST_IMPORTS.has(specifier)) return `the test may import only reviewed node builtins (found: ${specifier})`;
+  }
+  if (/\b(?:node:net|node:http|node:https|node:tls|node:dgram)\b/.test(text)) return 'the test may not open a socket';
+  if (/\bfetch\s*\(/.test(text)) return 'the test may not reach the network';
+  return null;
+}
+
+/*
+ * Exact paths, one guard each. Nothing here is a pattern: a new workflow, a new
+ * tool or a new test is an unknown path and stays High Risk until a human
+ * reviews it and names it here with its own guard.
+ */
+export const RELEASE_AUTOMATION_PATHS = new Map([
+  ['.github/workflows/github-release.yml', guardReleaseWorkflow],
+  ['tools/github-release.mjs', guardReleaseGate],
+  ['tests/github-release.test.js', guardReleaseGateTest],
+]);
+
 /*
  * A stylesheet may not smuggle behaviour or a remote fetch into the page.
  *
@@ -288,7 +482,7 @@ export function parseDiff(diffText) {
 
 const verdict = (base, classification, rule, reason) => ({ ...base, classification, rule, reason });
 
-function classifyFile(file) {
+function classifyFile(file, contents = {}) {
   const repoPath = file.path || '';
   const base = { path: repoPath || null, status: file.status, hunks: file.hunks };
 
@@ -330,6 +524,25 @@ function classifyFile(file) {
     return verdict(base, 'low', 'docs', 'documentation-only change');
   }
 
+  // Reached only by one of the three exact release-automation paths, and only
+  // with content that passed its guard. Without content the file stays High
+  // Risk: the diff alone cannot prove what the file now is.
+  const releaseGuard = RELEASE_AUTOMATION_PATHS.get(repoPath);
+  if (releaseGuard) {
+    const content = contents[repoPath];
+    if (typeof content !== 'string' || content.trim() === '') {
+      return verdict(
+        base,
+        'high',
+        'unverified-content',
+        'release automation needs its full content to be verified, and none was supplied',
+      );
+    }
+    const failure = releaseGuard(content);
+    if (failure) return verdict(base, 'high', 'allowlist-guard', `release automation: ${failure}`);
+    return verdict(base, 'low', 'release-automation', 'dispatch-only release automation: ships nothing and cannot deploy');
+  }
+
   const rule = HIGH_RISK_RULES.find((entry) => entry.matches(repoPath));
   if (rule) return verdict(base, 'high', rule.id, rule.reason);
 
@@ -356,10 +569,15 @@ function classifyFile(file) {
 /**
  * Pure classification of a unified diff. No file system, no git, no network.
  * @param {string} diffText `git diff --no-color` output
- * @param {{source?: object}} [options] where the diff came from, copied to the result
+ * @param {{source?: object, contents?: Record<string, string>}} [options]
+ *   where the diff came from, copied to the result, and the full post-change
+ *   content of the release-automation paths. A release-automation path whose
+ *   content is missing stays High Risk, so a caller that supplies nothing gets
+ *   the strict answer.
  */
 export function classifyDiff(diffText, options = {}) {
-  const classified = parseDiff(diffText).map(classifyFile);
+  const contents = options.contents ?? {};
+  const classified = parseDiff(diffText).map((file) => classifyFile(file, contents));
   const result = {
     classification: 'high',
     source: options.source ?? { mode: 'diff' },
@@ -417,6 +635,9 @@ const USAGE = `usage:
 
 Options:
   --json    print the machine-readable result on stdout (nothing else)
+  --content-root <dir>
+            where the full content of a release-automation path is read
+            (default: the current directory). Without it the file stays High Risk.
 Exit codes: 0 = low risk, 2 = high risk, 1 = the input could not be read.
 A GitHub label is never an input: it cannot lower the class.
 `;
@@ -430,13 +651,15 @@ function argumentValue(argv, index, name) {
 }
 
 function parseArguments(argv) {
-  const options = { diffFile: null, base: null, json: false, help: false };
+  const options = { diffFile: null, base: null, contentRoot: '.', json: false, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--diff-file') options.diffFile = argumentValue(argv, (index += 1), '--diff-file');
     else if (argument.startsWith('--diff-file=')) options.diffFile = argument.slice('--diff-file='.length);
     else if (argument === '--base') options.base = argumentValue(argv, (index += 1), '--base');
     else if (argument.startsWith('--base=')) options.base = argument.slice('--base='.length);
+    else if (argument === '--content-root') options.contentRoot = argumentValue(argv, (index += 1), '--content-root');
+    else if (argument.startsWith('--content-root=')) options.contentRoot = argument.slice('--content-root='.length);
     else if (argument === '--json') options.json = true;
     else if (argument === '--help' || argument === '-h') options.help = true;
     else if (/^--(risk-)?label(=|$)/.test(argument)) {
@@ -469,6 +692,26 @@ function readDiff(options) {
   throw new InputError('no diff given: pass --diff-file <path|-> or --base <git-ref>');
 }
 
+/*
+ * The full content of a release-automation path, read from the classified
+ * revision's checkout. A file that cannot be read supplies nothing, and the
+ * classifier then keeps it High Risk instead of assuming the diff told the
+ * whole story.
+ */
+function releaseAutomationContents(diffText, root) {
+  const contents = {};
+  for (const file of parseDiff(diffText)) {
+    const repoPath = file.path;
+    if (!repoPath || !RELEASE_AUTOMATION_PATHS.has(repoPath) || contents[repoPath]) continue;
+    try {
+      contents[repoPath] = fs.readFileSync(join(root, repoPath), 'utf8');
+    } catch {
+      // No readable content: the guard cannot pass, so the file stays High Risk.
+    }
+  }
+  return contents;
+}
+
 export function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr }) {
   try {
     const options = parseArguments(argv);
@@ -477,7 +720,10 @@ export function main(argv = process.argv.slice(2), io = { stdout: process.stdout
       return EXIT_LOW;
     }
     const { text, source } = readDiff(options);
-    const result = classifyDiff(text, { source });
+    const result = classifyDiff(text, {
+      source,
+      contents: releaseAutomationContents(text, options.contentRoot),
+    });
     io.stdout.write(options.json ? `${JSON.stringify(result, null, 2)}\n` : formatSummary(result));
     return result.classification === 'low' ? EXIT_LOW : EXIT_HIGH;
   } catch (error) {
