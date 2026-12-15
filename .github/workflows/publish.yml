@@ -212,7 +212,7 @@ jobs:
             echo "set net:max-retries 3"
             echo "set net:timeout 30"
             echo "set net:reconnect-interval-base 5"
-            echo "open --user \"$FTP_USERNAME\" --env-password ftp://$connect_host:$FTP_PORT"
+            echo "open --user \"$FTP_USERNAME\" ftp://$connect_host:$FTP_PORT"
           } > "$RUNNER_TEMP/ftps-head.txt"
           echo "FTPS endpoint resolved to $endpoint_ip; TLS identity verified as $connect_host."
 
@@ -227,7 +227,7 @@ jobs:
           set -eu
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
           : > "$RUNNER_TEMP/deployed.json"
-          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp --env-password -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
 
           runs_file="$RUNNER_TEMP/publish-runs.json"
           raw_runs="$RUNNER_TEMP/publish-runs.raw.json"
@@ -461,7 +461,7 @@ jobs:
             echo "put -O . $RUNNER_TEMP/release/manifest.json"
             echo "bye"
           } > "$RUNNER_TEMP/ftps-upload.txt"
-          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-upload.txt"
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp --env-password -f "$RUNNER_TEMP/ftps-upload.txt"
           echo "Uploaded release.tar.gz and manifest.json for $GITHUB_SHA to the staging directory."
 
       - name: Wait for the host agent to apply and verify the release
@@ -476,7 +476,7 @@ jobs:
           deadline=$((SECONDS + REPORT_TIMEOUT_SECONDS))
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$RUNNER_TEMP/report.json"
-            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-report.txt" > "$RUNNER_TEMP/report.json" 2>/dev/null || true
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp --env-password -f "$RUNNER_TEMP/ftps-report.txt" > "$RUNNER_TEMP/report.json" 2>/dev/null || true
             if node -e "$report_matches" "$RUNNER_TEMP/report.json" "$GITHUB_SHA" "$EXPECTED_WORKFLOW_RUN"; then
               break
             fi
