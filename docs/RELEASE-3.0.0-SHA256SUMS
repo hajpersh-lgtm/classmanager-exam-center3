@@ -1,4 +1,4 @@
 # Xdars 3.0.0 release artifacts — SHA-256 manifest.
 # Verify from the repository root: sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
 9469c3cdec3961b1cfa5b11cdcb51ba8ddda3282d416b739f81bac3af8632b18  dist/Xdars_v3.0.0.html
-07d367a451178d8d50533f3f585ceded1846f5a39f931923b41f6634c40a7053  dist/xdars-3.0.0.zip
+b9cbc7430e0cd304b00b1a79fbca6f96a092aa4cc325c97c725508dc534ec72b  dist/xdars-3.0.0.zip

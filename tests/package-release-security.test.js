@@ -224,6 +224,76 @@ test('a symlink to a directory outside the package root is refused', () => {
   }
 });
 
+/* `dist/` is never walked (it is on the skip list), so the standalone build is
+ * read on its own. That path used to have no symlink check at all: a linked
+ * `dist` or a linked HTML published an external file as the release artifact. */
+test('a dist directory that is a symlink to an external directory is refused', () => {
+  const project = makeFixture();
+  try {
+    const outside = path.join(project.base, 'outside-dist');
+    write(project.base, 'outside-dist/' + STANDALONE, '<!doctype html>\n<title>' + SECRET + '-fake-standalone</title>\n');
+    fs.rmSync(path.join(project.root, 'dist'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(project.root, 'dist'), 'dir');
+
+    const result = pack(project.root);
+    assert.notEqual(result.status, 0, 'a symlinked dist/ is refused instead of followed');
+    assert.match(result.stderr, /dist\/ must be a real directory/);
+    assert.equal(fs.existsSync(project.zip), false, 'no archive is written');
+    assert.equal(
+      fs.existsSync(path.join(outside, RELEASE + '.zip')),
+      false,
+      'no archive is written into the linked directory either',
+    );
+    assert.equal((result.stdout + result.stderr).includes(SECRET), false, 'the external HTML is never read');
+  } finally {
+    fs.rmSync(project.base, { recursive: true, force: true });
+  }
+});
+
+test('a standalone HTML that is a symlink to an external file is refused', () => {
+  const project = makeFixture();
+  try {
+    const outside = path.join(project.base, 'outside-standalone.html');
+    fs.writeFileSync(outside, '<!doctype html>\n<title>' + SECRET + '-outside-standalone</title>\n');
+    const artifact = path.join(project.root, 'dist', STANDALONE);
+    fs.rmSync(artifact);
+    fs.symlinkSync(outside, artifact);
+
+    const result = pack(project.root);
+    assert.notEqual(result.status, 0, 'a symlinked standalone build is refused instead of followed');
+    assert.match(result.stderr, /standalone build must be a real regular file/);
+    assert.equal(fs.existsSync(project.zip), false, 'no archive is written when the artifact is a symlink');
+    assert.equal((result.stdout + result.stderr).includes(SECRET), false, 'the link target is never read');
+  } finally {
+    fs.rmSync(project.base, { recursive: true, force: true });
+  }
+});
+
+/* The skip list names `.git`, `node_modules`, `dist`, `tmp`, `logs` and
+ * `backups`. A link wearing one of those names used to be skipped silently
+ * before the symlink check ran, so the link itself was never reported. */
+test('a symlink named like an excluded directory is refused, not skipped', () => {
+  for (const name of ['node_modules', '.git']) {
+    const project = makeFixture();
+    try {
+      write(project.base, 'outside-hidden/payload.js', "module.exports = '" + SECRET + "';\n");
+      fs.symlinkSync(path.join('..', 'outside-hidden'), path.join(project.root, name), 'dir');
+
+      const result = pack(project.root);
+      assert.notEqual(result.status, 0, `a symlink named ${name} is refused`);
+      assert.match(result.stderr, new RegExp('symlink in the package tree: ' + name.replace(/\./g, '\\.')));
+      assert.equal(fs.existsSync(project.zip), false, `no archive is written while ${name} is a symlink`);
+      assert.equal((result.stdout + result.stderr).includes(SECRET), false, 'the linked directory is never read');
+
+      // Only the link was wrong: removing it packages the same tree cleanly.
+      fs.unlinkSync(path.join(project.root, name));
+      assert.equal(pack(project.root).status, 0, `the fixture packages once the ${name} link is gone`);
+    } finally {
+      fs.rmSync(project.base, { recursive: true, force: true });
+    }
+  }
+});
+
 test('a symlink is refused even when it stays inside the package root', () => {
   const project = makeFixture();
   try {

@@ -27,7 +27,8 @@ if (version !== pkg.version) {
 }
 const releaseName = 'xdars-' + version;
 const htmlName = 'Xdars_v' + version + '.html';
-const standalone = path.join(root, 'dist', htmlName);
+const distDir = path.join(root, 'dist');
+const standalone = path.join(distDir, htmlName);
 
 const legacyPattern = /^(?:Xdars|ClassManager_Exam_Center)_v.*\.html$/i;
 const realRoot = fs.realpathSync(root);
@@ -93,8 +94,36 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!fs.existsSync(standalone)) {
-  fail('standalone build missing — run `node build.mjs` first (' + path.relative(root, standalone) + ')');
+/*
+ * The standalone build is added to the archive directly, never through the tree
+ * walk, so it gets its own containment check before a single byte is read.
+ * `dist` must be a real directory and the HTML a real regular file, both
+ * resolving inside the project: a symlink here would publish a file from outside
+ * the checkout — a fake "standalone build" — as the release artifact.
+ */
+function lstatOrFail(target, label) {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return fail(label + ' is missing — run `node build.mjs` first (' + path.relative(root, target) + ')');
+  }
+}
+
+const distStat = lstatOrFail(distDir, 'the dist/ directory');
+if (distStat.isSymbolicLink() || !distStat.isDirectory()) {
+  fail('dist/ must be a real directory, not a symlink or special file');
+}
+const standaloneStat = lstatOrFail(standalone, 'the standalone build');
+if (standaloneStat.isSymbolicLink() || !standaloneStat.isFile()) {
+  fail('the standalone build must be a real regular file, not a symlink: ' + path.relative(root, standalone));
+}
+const realDist = fs.realpathSync(distDir);
+if (realDist !== realRoot && !realDist.startsWith(realRoot + path.sep)) {
+  fail('dist/ resolves outside the project root');
+}
+const standaloneReal = fs.realpathSync(standalone);
+if (!standaloneReal.startsWith(realRoot + path.sep)) {
+  fail('the standalone build resolves outside the project root');
 }
 
 function collect(dir, prefix, out, skipped) {
@@ -103,19 +132,22 @@ function collect(dir, prefix, out, skipped) {
     .forEach((entry) => {
       const full = path.join(dir, entry.name);
       const rel = prefix ? prefix + '/' + entry.name : entry.name;
+      // A symlink is not source content: following it can pull a file from
+      // outside the project (a home directory, `/etc`, another checkout) into the
+      // published ZIP, and its target path is host-specific. Refuse it instead of
+      // following it, for file and directory links alike. This check runs BEFORE
+      // the skip list on purpose: a link named `.git`, `node_modules`, `dist`,
+      // `tmp`, `logs` or `backups` used to be skipped silently, which let an
+      // excluded *name* hide a link to somewhere else.
+      if (entry.isSymbolicLink()) {
+        fail('symlink in the package tree: ' + rel + ' (refusing to follow it into the release)');
+      }
       // A `.git` directory is the repository; a `.git` *file* is the worktree or
       // submodule pointer, and it names an absolute path on the build host.
       // Neither is source content, so neither may be packaged: building from a
       // worktree used to ship `gitdir: /home/...` inside the release ZIP.
       // Nothing inside a skipped directory is read, so nothing in it is followed.
       if (SKIP_DIRS.has(entry.name)) return;
-      // A symlink is not source content: following it can pull a file from
-      // outside the project (a home directory, `/etc`, another checkout) into the
-      // published ZIP, and its target path is host-specific. Refuse it instead of
-      // following it, for file and directory links alike.
-      if (entry.isSymbolicLink()) {
-        fail('symlink in the package tree: ' + rel + ' (refusing to follow it into the release)');
-      }
       if (entry.isDirectory()) {
         collect(full, rel, out, skipped);
         return;
@@ -144,7 +176,7 @@ function collect(dir, prefix, out, skipped) {
 const files = [];
 const skipped = [];
 collect(root, '', files, skipped);
-files.push({ name: releaseName + '/' + htmlName, data: fs.readFileSync(standalone) });
+files.push({ name: releaseName + '/' + htmlName, data: fs.readFileSync(standaloneReal) });
 files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
 const CRC_TABLE = (() => {
@@ -222,7 +254,7 @@ eocd.writeUInt32LE(centralPart.length, 12);
 eocd.writeUInt32LE(localPart.length, 16);
 eocd.writeUInt16LE(0, 20);
 
-const out = path.join(root, 'dist', releaseName + '.zip');
+const out = path.join(distDir, releaseName + '.zip');
 fs.writeFileSync(out, Buffer.concat([localPart, centralPart, eocd]));
 
 const htmlFiles = files.filter((file) => /\.html?$/i.test(file.name)).map((file) => path.basename(file.name));
