@@ -480,6 +480,74 @@ shown under [The signed baseline](#the-signed-baseline). The mirror is byte-for-
 document, so the workflow reads one signed payload and verifies it with the public key it already
 holds.
 
+## The health check
+
+A release is proven live by asking the running API, so the probe has to be trustworthy in both
+directions: it must not certify the previous process, and it must not blame the release for a
+configuration typo.
+
+1. **Before anything is written**, `CMEC_HEALTH_BASE_URL` must reach this API on both routes the
+   release is certified on. `GET <base>/health` has to answer `200` with the `Xdars API` health
+   document, and `GET <base>/health/ready` has to be the API's own answer: a readiness route the
+   API does not serve (a JSON `404`) or an answer that did not come from the API at all (a
+   document-root or web-server page, whatever its status — `200` included) ends the run `failed`
+   with `files: 0` and the application root untouched, so a wrong URL costs one refused run instead
+   of a full apply and a rollback. The API's own JSON `5xx` is tolerated here: that is a dependency
+   being down, not a wrong URL, and the post-restart probe decides whether the release is live.
+   This preflight asks the release that is serving **now**, so it never depends on the commit being
+   released reporting itself.
+2. **After the restart** the probe asks `<base>/health/ready` and then `<base>/health`, backing off
+   until `CMEC_HEALTH_TIMEOUT_MS` runs out. Only `200` from readiness counts, and a production
+   release is `applied` only when `/health` reports `deployedCommit` equal to the commit just
+   applied. That is the proof that the new process is the one serving: the previous release does
+   not report a commit at all.
+3. **The answer is classified**, because a `404` means two very different things:
+   - JSON `404` — the API is up and does not serve the route. The URL or the release is wrong, so
+     the probe stops at once instead of waiting out the window;
+   - plain-text/HTML `404` — the web server or the document root answered because Passenger is not
+     serving the application (starting, or crashed), so the probe keeps waiting;
+   - `502`/`503`/`500` without a JSON body — the application is not serving; same treatment, and
+     the body is kept as the startup error.
+
+A failed probe is reported with its evidence, never with a bare status code:
+
+| Field | Meaning |
+| --- | --- |
+| `health.url` | the exact URL that was asked, after normalisation — on a failed preflight it names the route that answered wrongly (`…/health/ready`) |
+| `health.attempts`, `health.waitedMs` | how many times it asked, and for how long |
+| `health.lastStatus`, `health.lastClass` | the last HTTP status, and who answered: `not-the-api`, `not-serving`, `api-route-missing`, `api-error`, `stale-commit`, `no-commit`, `unreachable` |
+| `health.lastBody` | the first 400 characters of that answer |
+| `startupError` | the answer itself when it looks like a startup failure, so `report.json` carries the reason the process did not come up |
+| `health.deployedCommit` | on success, the commit the API reported — the workflow checks it against `GITHUB_SHA` |
+| `recovery`, `recoveryOk` | the probe run after a rollback, which demands the commit that was live **before** the attempt — a green answer from some other process is not a recovery |
+| `rollbackFailed`, `critical` | `true` when a restore step failed, so the tree may be neither release; the run is reported as critical, not as a clean rollback |
+| `recoveryBackup` | on a critical rollback only: the directory that still holds the previous bytes, kept instead of deleted with the work directory |
+
+The earlier rollbacks reported nothing but `readiness answered 404`, so **the cause of those runs is
+not proven**. Two mechanisms produce exactly that line, and the agent now either removes or
+distinguishes them: a probe URL built by concatenation (`…/api/v1//health/ready`, which the API
+answers with its own `404` — a defect, though the value on this host is recorded without the
+trailing slash), and a host answering for an application that is not serving. Because the report
+carries the URL, the attempt count, the answer class and the first 400 characters of the answer, the
+next failed run names which one it is instead of leaving a status code to interpret.
+
+## Rollback, recovery and the no-op rule
+
+- **A rollback restores and then proves.** Replaced files come back from a byte copy, files this
+  release added are removed, files it deleted are restored, and `.release-manifest.json` and
+  `.deployed-sha` are put back byte for byte — including the "was absent" case. The restart is then
+  re-touched and the probe demands the commit that was live before the attempt, so `recoveryOk`
+  means the previous release is serving again, not that something answered `200`.
+- **A rollback that cannot finish is critical.** Every restore step is attempted even when an
+  earlier one failed. If any of them did, the report carries `rollbackFailed: true`,
+  `critical: true` and `recoveryBackup` — the work directory is **kept** for exactly that case,
+  because those bytes are the only way back — and the run exits non-zero.
+- **A no-op needs the tree, not just the marker.** `.deployed-sha` is written before the restart, so
+  a run that dies mid-apply leaves it naming a release whose files are only partly in place. A
+  re-uploaded commit is therefore a `noop` only when every file in the manifest is on disk with its
+  exact size and SHA-256; otherwise the package is applied again, which converges the tree. A run
+  interrupted during a rollback is caught by the same rule.
+
 ## Report matching
 
 A release directory is only finished when its `report.json` is terminal (`applied`, `noop`,
@@ -508,6 +576,34 @@ Housekeeping: an applied release leaves only its `manifest.json` and `report.jso
 `incoming/<commit>/`; the archive is deleted. Delete old `incoming/<commit>/` directories from File
 Manager whenever convenient — they are never re-read once a report exists.
 
+### The read-only diagnostic
+
+`--diagnose` answers "what does this host think it is running?" without taking the lock, writing a
+file, touching `tmp/restart.txt` or applying anything, so it is safe while a release is pending or
+while Passenger is serving:
+
+```sh
+CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+  /home/xdars/nodevenv/xdars/24/bin/node \
+  /home/xdars/xdars-deploy-agent/apply-release.mjs --diagnose
+```
+
+It prints one JSON document and exits `0` when everything it read agrees with everything else, `1`
+when it does not:
+
+| Field | What it answers |
+| --- | --- |
+| `agent`, `roots` | the build (`version`, `manifestFormat`), the program path, and the three roots |
+| `startup` | whether `deploy/cpanel/server.js` and `backend/dist/main.js` are in the application root, and — when `<app root>/current` exists — where it really points, which is the fact that decides whether Passenger runs the tree the agent writes |
+| `lock` | present or not, the owner pid, and whether that process is alive |
+| `state` | the signed state: sequence, `deployedSha`, `lastResult`, verified with the host key |
+| `appRootMarker` | the commit `.deployed-sha` says is deployed |
+| `releases` | every staged directory: commit, channel, whether its archive is still there, its report result |
+| `health` | the classified answer of `/health` and `/health/ready`, plus the `deployedCommit` the API reports |
+| `verdict` | `ok`, and `problems` naming each disagreement — e.g. "the API reports X while `.deployed-sha` says Y: the process answering is not the tree on disk" |
+
+It prints no secret: no environment value, no key material, no `.env` content.
+
 ## Environment overrides
 
 Set these in the cron command only if the host differs from the defaults — except the two marked
@@ -523,9 +619,9 @@ Set these in the cron command only if the host differs from the defaults — exc
 | `CMEC_RELEASE_PUBLIC_KEY_FILE` | `<agent root>/release-signing.pub` | the public half of the workflow's release key. Without it every production package is refused (the agent says so in the report) |
 | `CMEC_RELEASE_REPOSITORY` | `hajpersh-lgtm/classmanager-exam-center3` | the only repository whose signed packages this host applies |
 | `CMEC_RELEASE_MAX_AGE_MS` | `604800000` (7 days) | how old a signed package may be before it is refused as a replay |
-| `CMEC_HEALTH_BASE_URL` | **no default — required** | where the health probe goes. 1.x defaulted to `https://exam.xdars.ir/api/v1`; 2.0.0 has no fallback on purpose, so a real release without it is refused (exit code `2`) and `--preflight` reports a blocking `health-url` problem. On this host: `https://exam.xdars.ir/api/v1` |
-| `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart |
-| `CMEC_HEALTH_INTERVAL_MS` | `3000` | poll interval |
+| `CMEC_HEALTH_BASE_URL` | **no default — required** | where the health probe goes. 1.x defaulted to `https://exam.xdars.ir/api/v1`; 2.0.0 has no fallback on purpose, so a real release without it is refused (exit code `2`) and `--preflight` reports a blocking `health-url` problem. On this host: `https://exam.xdars.ir/api/v1`. 2.1.0 resolves it with `URL` and ignores trailing slashes, so `…/api/v1/` probes `…/api/v1/health/ready` and not `…/api/v1//health/ready` (which the API answers with its own 404); a value that already names a health endpoint is refused |
+| `CMEC_HEALTH_TIMEOUT_MS` | `90000` | how long to wait for readiness after a restart. The probe backs off (interval, ×1.6, capped at 15 s, with jitter), so a cold Passenger worker is waited out rather than hammered. The same window bounds the probe that runs **before** a release is applied |
+| `CMEC_HEALTH_INTERVAL_MS` | `3000` | the first poll interval; each further attempt waits 1.6× longer |
 | `CMEC_RESTART_FILE` | `<app root>/tmp/restart.txt` | Passenger restart trigger |
 | `CMEC_LOCK_STALE_MS` | `1800000` | a warning threshold only: a lock held longer than this is reported, never taken over — a lock is stale only when its owner pid is gone |
 | `CMEC_TAR_BIN` | `tar` | the tar binary |
@@ -544,8 +640,9 @@ Set these in the cron command only if the host differs from the defaults — exc
    minutes of the upload; the workflow waits up to 15 minutes and otherwise reports the release as
    queued rather than applied.
 4. **The commit probe needs the release that ships it.** The first release after this change is the
-   first one whose API reports `deployedCommit`. If the probe is missing from the release being
-   applied, the agent falls back to readiness only and says so in the report.
+   first one whose API reports `deployedCommit`. A production package that cannot report it is
+   refused before anything is applied (`rejected`), because readiness alone would certify whichever
+   process answered — possibly the previous release. A staging package keeps the lenient probe.
 5. **The agent is installed by hand.** It does not update itself. The current contract is manifest
    format 2 with signed provenance, so an agent installed before that change refuses every package
    until `apply-release.mjs` and `release-signing.pub` are uploaded to

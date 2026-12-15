@@ -142,13 +142,23 @@ installed file can be named by commit without executing it:
 
 | Installed SHA-256 | Build | `MANIFEST_FORMAT` |
 | --- | --- | --- |
-| `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent (**this host**) | `1` |
+| `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — the probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+
+Agent `2.1.0` is the build a publish needs. `2.0.0` is still a *known* build (so the upgrade tool
+will replace it), but it certifies a release from a readiness check alone: it accepts a green
+`/health/ready` from the process that answered, it probes `${CMEC_HEALTH_BASE_URL}/health/ready` by
+concatenation (one trailing slash in that value makes every attempt answer the API's own `404`), and
+it never asks that route before it starts replacing files. Those defects can each produce the
+"readiness answered 404" that rolled the earlier publishes back, though which one did is still
+unproven — the old report recorded nothing but the status code. A host running `2.0.0` can roll back
+a healthy release; upgrade it before the next publish.
 
 A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
-The `2.0.0` row is the build on `main`. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
+The `2.1.0` row is the build on `main`; the `2.0.0` row is the build it replaces. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
 `85950fdf…92a12`) predates the strict argument handling and the read-only `--preflight` report
 (§2.3) and is **superseded**: do not install it, and never compare an installed file against a
 digest copied from an older revision of this document. `tests/release-readiness.test.js` pins the
@@ -193,12 +203,13 @@ known is two independent confirmations of the same fact.
 ### 2.3 A mistyped flag is refused, not ignored
 
 The same property that makes `--version` safe on 2.0.0 makes it unsafe on 1.0.0: the old build does
-not look at its arguments at all. 2.0.0 parses them and accepts exactly four, one at a time:
+not look at its arguments at all. 2.0.0 parses them and accepts exactly five, one at a time:
 
 | Flag | What it does | Reads the environment | Takes the lock | Writes a file |
 | --- | --- | --- | --- | --- |
 | `--version` | prints the contract as JSON (§2.2) | no | no | no |
 | `--preflight` | prints the read-only readiness report (§2.4) | yes, with defaults | no | no |
+| `--diagnose` | prints the read-only runtime report: agent, roots, lock, signed state, staged releases, and what `/health` and `/health/ready` answer (§2.4) | yes, with defaults | no | no |
 | `--dry-run` | validates a pending package and writes a `dry_run` report | yes | yes | report only |
 | `--help` | prints usage | no | no | no |
 

@@ -237,46 +237,114 @@ import http from 'node:http';
 import path from 'node:path';
 
 const appRoot = process.env.APP_ROOT;
-const stale = process.env.STALE === '1';
-const down = process.env.DOWN === '1';
+const mode = process.env.MODE || 'healthy';
+const readyAfterMs = Number(process.env.READY_AFTER_MS || '0');
+const afterRestart = process.env.AFTER_RESTART === '1';
+const preflightOnly = process.env.PREFLIGHT_ONLY === '1';
 const other = '${'c'.repeat(40)}';
 
+// Passenger restarts lazily: nothing changes until something touches
+// tmp/restart.txt, and the next request is the one that pays for the restart.
+const restartFile = path.join(appRoot, 'tmp', 'restart.txt');
+const initialMtime = (() => {
+  try {
+    return fs.statSync(restartFile).mtimeMs;
+  } catch {
+    return 0;
+  }
+})();
+const restartedAt = () => {
+  try {
+    const now = fs.statSync(restartFile).mtimeMs;
+    return now === initialMtime ? 0 : now;
+  } catch {
+    return 0;
+  }
+};
+
+const deployedCommit = () => {
+  try {
+    return fs.readFileSync(path.join(appRoot, '.deployed-sha'), 'utf8').trim();
+  } catch {
+    return null;
+  }
+};
+
 const server = http.createServer((req, res) => {
-  if (down) {
-    res.writeHead(503, { 'content-type': 'application/json' });
-    res.end('{"status":"error"}');
-    return;
-  }
-  if (req.url.endsWith('/health/ready')) {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end('{"status":"ok","database":"connected"}');
-    return;
-  }
-  if (req.url.endsWith('/health')) {
-    let live = null;
-    try {
-      live = fs.readFileSync(path.join(appRoot, '.deployed-sha'), 'utf8').trim();
-    } catch {
-      live = null;
+  const restarted = restartedAt();
+  const json = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  const text = (status, body, type) => {
+    res.writeHead(status, { 'content-type': type || 'text/plain; charset=utf-8' });
+    res.end(body);
+  };
+
+  // A mode that describes the release that was just applied: before the restart
+  // marker moves, the previous release is still the one answering. A
+  // preflight-only mode is the opposite: it answers wrongly until Passenger is
+  // asked to restart, which is a dependency that is down during the preflight
+  // and healthy by the time the release is live.
+  const modeApplies = afterRestart ? restarted : preflightOnly ? !restarted : true;
+  if (mode !== 'healthy' && modeApplies) {
+    // The host answering for an application that is not serving it: the document
+    // root has no /api/... file, so it answers a plain 404.
+    if (mode === 'docroot') return text(404, 'Not found');
+    // Passenger could not start the application: the reason is in the body.
+    if (mode === 'startup-failed') {
+      return text(
+        500,
+        '<html><body><h1>Web application could not be started</h1><pre>Error: Cannot find module \\'@nestjs/core\\'</pre></body></html>',
+        'text/html; charset=utf-8',
+      );
     }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', deployedCommit: stale ? other : live }));
-    return;
+    // The API answering its own 404 for a path it does not serve.
+    if (mode === 'route-missing') return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
+    // /health is the API's own document while /health/ready answers wrongly:
+    // exactly the case the preflight has to refuse before a file is replaced.
+    // Each mode is one way that route can be wrong.
+    if (mode.startsWith('ready-')) {
+      if (req.url.endsWith('/health/ready')) {
+        if (mode === 'ready-missing') return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
+        if (mode === 'ready-html-404') return text(404, 'Not found');
+        if (mode === 'ready-html-page') return text(200, '<!doctype html><html><body>Xdars</body></html>', 'text/html; charset=utf-8');
+        if (mode === 'ready-json-503') return json(503, { status: 'error', database: 'unavailable' });
+      }
+      return json(200, { status: 'ok', application: 'Xdars API', deployedCommit: deployedCommit() });
+    }
+    if (mode === 'down') return json(503, { status: 'error' });
   }
-  res.writeHead(404);
-  res.end();
+
+  // A cold Passenger worker after the restart: nothing answers for the API
+  // until it is up, and the host serves the document root in the meantime.
+  if (restarted && readyAfterMs > 0 && Date.now() - restarted < readyAfterMs) return text(404, 'Not found');
+
+  if (req.url.endsWith('/health/ready')) return json(200, { status: 'ok', database: 'connected' });
+  if (req.url.endsWith('/health')) {
+    return json(200, { status: 'ok', application: 'Xdars API', deployedCommit: mode === 'stale' ? other : deployedCommit() });
+  }
+  return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
 });
 server.listen(0, '127.0.0.1', () => {
   process.stdout.write(String(server.address().port) + '\\n');
 });
 `;
 
-async function startHealth({ appRoot, stale = false, down = false }) {
+async function startHealth({ appRoot, stale = false, down = false, mode = null, readyAfterMs = 0, afterRestart = false, preflightOnly = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-health-'));
   const file = path.join(dir, 'health-server.mjs');
   fs.writeFileSync(file, HEALTH_SERVER);
+  const resolved = mode || (down ? 'down' : stale ? 'stale' : 'healthy');
   const child = spawn(process.execPath, [file], {
-    env: { ...process.env, APP_ROOT: appRoot, STALE: stale ? '1' : '0', DOWN: down ? '1' : '0' },
+    env: {
+      ...process.env,
+      APP_ROOT: appRoot,
+      MODE: resolved,
+      READY_AFTER_MS: String(readyAfterMs),
+      AFTER_RESTART: afterRestart ? '1' : '0',
+      PREFLIGHT_ONLY: preflightOnly ? '1' : '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const port = await new Promise((resolve, reject) => {
@@ -599,6 +667,42 @@ test('a release whose archive does not match its manifest is rejected untouched'
   }
 });
 
+test('a manifest without its archive is rejected and nothing is applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // The upload stopped after the manifest: the archive never arrived.
+    const { dir } = buildRelease({ staging });
+    fs.rmSync(path.join(dir, 'release.tar.gz'));
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rejected');
+    assert.match(report.errors.join(' '), /the archive is missing/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('an upload without a manifest is left alone', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    // The manifest is uploaded last on purpose: an archive on its own is an
+    // unfinished upload, never a release.
+    const { dir } = buildRelease({ staging });
+    fs.rmSync(path.join(dir, 'manifest.json'));
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(exists(path.join(staging, 'incoming'), `${COMMIT}/report.json`), false);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing is applied');
+  } finally {
+    await health.close();
+  }
+});
+
 test('a failed health check restores the previous files and reports the rollback', tarTest, async () => {
   const { appRoot, staging } = makeWorkspace();
   const health = await startHealth({ appRoot, stale: true });
@@ -723,11 +827,245 @@ test('nothing is applied when the health endpoint is down', tarTest, async () =>
     buildRelease({ staging });
     const result = runAgent({ appRoot, staging, healthBase: health.base });
     assert.equal(result.status, 1);
-    assert.equal(reportOf(staging).result, 'rolled_back');
+    const report = reportOf(staging);
+    // The target is probed BEFORE anything is replaced: a host that cannot be
+    // certified is not worth 11k files and a rollback.
+    assert.equal(report.result, 'failed');
+    assert.equal(report.files, 0);
+    assert.match(report.error, /not answering at CMEC_HEALTH_BASE_URL/);
+    assert.equal(report.health.lastStatus, 503);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(exists(appRoot, '.deployed-sha'), false, 'nothing was applied, so no marker was written');
+  } finally {
+    await health.close();
+  }
+});
+
+/*
+ * The 404 that rolled back three production releases.
+ *
+ * The exact cause of those three rollbacks is still not proven: the reports
+ * carried nothing but "readiness answered 404". The released API cannot answer
+ * 404 on `/api/v1/health/ready` by itself — with
+ * CMEC_STATIC_ROOT set, `classifyStaticPath()` hands every `/api/…` path to the
+ * Nest router, which registers the route. So a 404 on that URL is never the
+ * release's own routing: it is either the host answering for an application that
+ * is not serving (Passenger starting, or crashed), or a URL that is not the API
+ * path at all. The agent used to report both as "readiness answered 404" and
+ * burn the whole window on a retry that could never help. These cases pin the
+ * three different facts apart.
+ */
+test('a cold Passenger worker is waited out instead of rolled back', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, readyAfterMs: 600 });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.health.ok, true);
+    assert.equal(report.health.note, 'serving the released commit');
+    assert.ok(report.health.attempts > 1, `the probe waited for the new worker (attempts: ${report.health.attempts})`);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a 404 from the document root is reported as "not the API", with the URL and the answer', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, mode: 'docroot', afterRestart: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.health.ok, false);
+    assert.equal(report.health.lastStatus, 404);
+    assert.equal(report.health.lastClass, 'not-the-api', 'a plain-text 404 is not the API refusing a route');
+    assert.match(report.health.url, /\/api\/v1\/health\/ready$/);
+    assert.match(report.error, /did not come from the API/);
+    assert.match(report.error, /Not found/, 'the answer itself is in the report');
+    assert.ok(report.health.attempts > 1, 'a host that may still be starting is retried');
+
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'the previous release is back');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a startup failure after the restart is recorded in the report', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, mode: 'startup-failed', afterRestart: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.health.lastClass, 'not-serving');
+    assert.match(report.startupError, /could not be started/, 'the reason the process did not come up is kept');
+    assert.match(report.startupError, /Cannot find module/);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a release that stops serving the readiness route fails fast instead of waiting', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, mode: 'ready-missing', afterRestart: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.health.lastClass, 'api-route-missing');
+    assert.match(report.error, /does not serve this route/);
+    // The API answered, so the URL is right and waiting cannot change the route.
+    assert.equal(report.health.attempts, 1, 'a JSON 404 ends the wait at once');
     assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
   } finally {
     await health.close();
   }
+});
+
+test('a trailing slash in CMEC_HEALTH_BASE_URL still probes the API path', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    // Concatenation used to produce `<base>//health/ready`, which the API
+    // answers with its own 404: one character that makes every attempt fail.
+    // Whether that is what the earlier rollbacks hit is not proven, so the
+    // defect is fixed and the report is what settles it next time.
+    const result = runAgent({ appRoot, staging, healthBase: `${health.base}/` });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'applied');
+    assert.equal(report.health.url, `${health.base}/health/ready`);
+  } finally {
+    await health.close();
+  }
+});
+
+/*
+ * The preflight answers one question before anything is written: does
+ * CMEC_HEALTH_BASE_URL reach this API? It asks both routes the release is
+ * certified on, so a readiness route the API does not serve — or an answer that
+ * is not the API at all — has to stop the run with `files: 0`, not after 11k
+ * files and a rollback. These cases pin each answer apart.
+ */
+async function preflightCase(mode, { afterRestart = false, preflightOnly = false } = {}) {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, mode, afterRestart, preflightOnly });
+  try {
+    buildRelease({ staging, files: { 'public/preflight-marker.css': 'only a real apply copies this\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    return { appRoot, staging, result, base: health.base };
+  } finally {
+    await health.close();
+  }
+}
+
+test('the preflight passes while the previous release is still serving, then the release applies', tarTest, async () => {
+  // The API answering is the release that is live now: it reports no
+  // `deployedCommit` of the new commit, and that must not matter before apply.
+  const { appRoot, staging, result, base } = await preflightCase(null);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+
+  const report = reportOf(staging);
+  assert.equal(report.result, 'applied');
+  assert.equal(report.health.ok, true);
+  assert.equal(report.health.note, 'serving the released commit', 'the applied release proves its own commit afterwards');
+  assert.equal(report.health.url, `${base}/health/ready`);
+  assert.ok(base.endsWith('/api/v1'), 'the production base shape (/api/v1) is the one probed');
+  assert.equal(readFile(appRoot, 'public/preflight-marker.css'), 'only a real apply copies this\n');
+});
+
+test('a readiness route answering a JSON 503 does not make the URL wrong', tarTest, async () => {
+  // The API is up and a dependency is not: the URL is right, so the release goes
+  // ahead. The 503 answers only until Passenger is asked to restart, so the
+  // post-restart probe sees a healthy API and the release is certified.
+  const { staging, result } = await preflightCase('ready-json-503', { preflightOnly: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'applied');
+});
+
+test('a readiness route that is not the API stops the release before any file is replaced', tarTest, async () => {
+  const cases = [
+    // The API is up and does not serve the route: the base URL or the release is wrong.
+    { mode: 'ready-missing', status: 404, cls: 'api-route-missing', why: /does not serve this route/, body: /NOT_FOUND/ },
+    // The document root or web server answered: this is not the API path.
+    { mode: 'ready-html-404', status: 404, cls: 'not-the-api', why: /did not come from the API/, body: /Not found/ },
+    // An unexpected page with a 200: still not the API's health document.
+    { mode: 'ready-html-page', status: 200, cls: 'not-the-api', why: /did not come from the API/, body: /Xdars/ },
+  ];
+
+  for (const expected of cases) {
+    const { appRoot, staging, result } = await preflightCase(expected.mode);
+    assert.equal(result.status, 1, `${expected.mode}: a wrong readiness target fails the run`);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'failed', expected.mode);
+    assert.equal(report.files, 0, `${expected.mode}: no file is replaced`);
+    assert.equal(report.removed, 0, `${expected.mode}: no file is removed`);
+    assert.match(report.error, /not answering at CMEC_HEALTH_BASE_URL/, expected.mode);
+    assert.equal(report.health.ok, false, expected.mode);
+    assert.equal(report.health.attempts, 1, `${expected.mode}: a wrong target is not retried`);
+    assert.equal(report.health.lastStatus, expected.status, expected.mode);
+    assert.equal(report.health.lastClass, expected.cls, expected.mode);
+    assert.match(report.health.url, /\/api\/v1\/health\/ready$/, `${expected.mode}: the evidence names the route that answered wrongly`);
+    assert.match(report.error, expected.why, expected.mode);
+    assert.match(report.health.lastBody, expected.body, `${expected.mode}: the answer itself is kept as evidence`);
+
+    // Production is untouched: nothing replaced, nothing added, no restart asked.
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', expected.mode);
+    assert.equal(exists(appRoot, 'public/preflight-marker.css'), false, expected.mode);
+    assert.equal(exists(appRoot, '.deployed-sha'), false, expected.mode);
+    assert.equal(readFile(appRoot, 'tmp/restart.txt'), 'previous restart\n', `${expected.mode}: Passenger is never asked to restart`);
+  }
+});
+
+test('the probe URL and the answer class are pure functions of what was configured', async () => {
+  const { healthUrl, classifyProbeAnswer } = await loadAgent();
+
+  assert.equal(healthUrl('https://exam.xdars.ir/api/v1', 'health/ready'), 'https://exam.xdars.ir/api/v1/health/ready');
+  assert.equal(healthUrl('https://exam.xdars.ir/api/v1/', 'health/ready'), 'https://exam.xdars.ir/api/v1/health/ready');
+  assert.equal(healthUrl(' https://exam.xdars.ir/api/v1// ', '/health'), 'https://exam.xdars.ir/api/v1/health');
+  assert.equal(healthUrl('http://127.0.0.1:9000', 'health'), 'http://127.0.0.1:9000/health');
+
+  assert.throws(() => healthUrl('', 'health'), /is not set/);
+  assert.throws(() => healthUrl('exam.xdars.ir/api/v1', 'health'), /not an absolute URL/);
+  assert.throws(() => healthUrl('ftp://exam.xdars.ir/api/v1', 'health'), /not an http\(s\) URL/);
+  assert.throws(() => healthUrl('https://exam.xdars.ir/api/v1?x=1', 'health'), /query or a fragment/);
+  assert.throws(() => healthUrl('https://exam.xdars.ir/api/v1/health/ready', 'health'), /already names a health endpoint/);
+
+  assert.equal(classifyProbeAnswer(200, 'application/json', '{"status":"ok"}'), 'ok');
+  assert.equal(classifyProbeAnswer(200, 'text/html', '<html>'), 'not-the-api', 'the page is not the API');
+  assert.equal(classifyProbeAnswer(404, 'application/json', '{"error":{"code":"NOT_FOUND"}}'), 'api-route-missing');
+  assert.equal(classifyProbeAnswer(404, 'text/plain; charset=utf-8', 'Not found'), 'not-the-api');
+  assert.equal(classifyProbeAnswer(503, 'text/html', '<html>'), 'not-serving');
+  assert.equal(classifyProbeAnswer(500, 'application/json', '{"error":{}}'), 'api-error');
+});
+
+test('preflight refuses a health URL that names an endpoint instead of the API base', async () => {
+  const { preflightReport } = await loadAgent();
+  const report = preflightReport({
+    appRoot: root,
+    stagingRoot: path.join(root, '..', 'staging-never-created'),
+    agentRoot: path.join(root, '..', 'agent-never-created'),
+    environment: 'production',
+    healthBaseUrl: 'https://exam.xdars.ir/api/v1/health/ready',
+  });
+  const check = report.checks.find((entry) => entry.id === 'health-url');
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /already names a health endpoint/);
 });
 
 /* -------------------------------------------- agent outside the FTP root */
@@ -781,11 +1119,14 @@ test('a symbolic link on a parent directory stops the release before anything is
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-outside-'));
   const outsidePage = path.join(outside, 'index.html');
   fs.writeFileSync(outsidePage, 'outside page\n');
+  // A reachable target: an unreachable one is refused before anything is
+  // written, which would hide the symbolic link this case is about.
+  const health = await startHealth({ appRoot });
   try {
     fs.rmSync(path.join(appRoot, 'public'), { recursive: true, force: true });
     fs.symlinkSync(outside, path.join(appRoot, 'public'));
     buildRelease({ staging });
-    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     const report = reportOf(staging);
     assert.equal(report.result, 'failed');
@@ -793,6 +1134,7 @@ test('a symbolic link on a parent directory stops the release before anything is
     assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'nothing is written through the link');
     assert.equal(exists(appRoot, '.deployed-sha'), false);
   } finally {
+    await health.close();
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
@@ -803,11 +1145,16 @@ test('a symbolic link on a nested directory stops the release', tarTest, async (
   try {
     fs.symlinkSync(outside, path.join(appRoot, 'public', 'assets'));
     buildRelease({ staging, files: { 'public/assets/app.css': 'new css\n' } });
-    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(reportOf(staging).errors.join(' '), /assets is a symbolic link/);
-    assert.equal(fs.existsSync(path.join(outside, 'app.css')), false, 'the write never follows the nested link');
-    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    const health = await startHealth({ appRoot });
+    try {
+      const result = runAgent({ appRoot, staging, healthBase: health.base });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(reportOf(staging).errors.join(' '), /assets is a symbolic link/);
+      assert.equal(fs.existsSync(path.join(outside, 'app.css')), false, 'the write never follows the nested link');
+      assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    } finally {
+      await health.close();
+    }
   } finally {
     fs.rmSync(outside, { recursive: true, force: true });
   }
@@ -822,11 +1169,16 @@ test('a symbolic link on the target file stops the release', tarTest, async () =
     fs.rmSync(path.join(appRoot, 'public', 'index.html'));
     fs.symlinkSync(outsidePage, path.join(appRoot, 'public', 'index.html'));
     buildRelease({ staging });
-    const result = runAgent({ appRoot, staging, healthBase: 'http://127.0.0.1:9/api/v1' });
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(reportOf(staging).errors.join(' '), /public\/index\.html is a symbolic link/);
-    assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'the linked file is never replaced');
-    assert.equal(exists(appRoot, '.deployed-sha'), false);
+    const health = await startHealth({ appRoot });
+    try {
+      const result = runAgent({ appRoot, staging, healthBase: health.base });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(reportOf(staging).errors.join(' '), /public\/index\.html is a symbolic link/);
+      assert.equal(fs.readFileSync(outsidePage, 'utf8'), 'outside page\n', 'the linked file is never replaced');
+      assert.equal(exists(appRoot, '.deployed-sha'), false);
+    } finally {
+      await health.close();
+    }
   } finally {
     fs.rmSync(outside, { recursive: true, force: true });
   }
@@ -995,6 +1347,197 @@ test('a failure to touch the restart file still rolls back and says why', tarTes
   }
 });
 
+test('a rollback proves the previous release is serving, and one that cannot finish is critical', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  // The release live before this attempt: its marker is what a rollback has to
+  // put back, and then prove is serving.
+  writeFile(
+    appRoot,
+    '.release-manifest.json',
+    `${JSON.stringify({ format: 2, commit: OTHER_COMMIT, appliedAt: '2026-01-01T00:00:00.000Z', files: ['public/index.html'] })}\n`,
+  );
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  const health = await startHealth({ appRoot });
+  try {
+    // The restart marker cannot be written, so the rollback's own restart step
+    // fails too: the case where the tree may be left in neither state.
+    fs.rmSync(path.join(appRoot, 'tmp'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(appRoot, 'tmp'), 'not a directory\n');
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.rollbackFailed, true, 'a rollback that could not finish is not a clean rollback');
+    assert.equal(report.critical, true, 'the state is reported as critical');
+    assert.match(report.rollbackErrors.join('\n'), /restart/);
+    // The previous commit is back on disk and the probe proved it is serving.
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(report.recoveryOk, true, JSON.stringify(report.recovery));
+    assert.equal(report.recovery.deployedCommit, OTHER_COMMIT, 'the recovery probe demands the previous commit');
+    // The bytes needed to recover by hand survive: the work directory is kept
+    // and the report names the backup that holds them.
+    assert.ok(report.recoveryBackup, 'the report names the kept backup');
+    assert.ok(fs.existsSync(report.recoveryBackup), 'the backup directory still exists');
+    assert.ok(fs.existsSync(path.join(report.recoveryBackup, 'public/index.html')), 'the backup holds the previous bytes');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that cannot prove the previous release is serving says so', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // The process answering reports a commit that is neither the released one nor
+  // the previous one, so the old version is NOT proven back.
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.recoveryOk, false, 'a green answer from another process is not a recovery');
+    assert.match(report.recovery.error, /not the released/);
+    // Restoring the files is not recovering the host: nothing proves the
+    // previous release is serving, so the state is critical even though every
+    // rollback step finished, and the backup it reads from must survive.
+    assert.equal(report.rollbackFailed, true, 'a rollback that cannot prove the previous release is a failed rollback');
+    assert.equal(report.critical, true, 'a rollback that cannot prove the previous release is serving is critical');
+    assert.ok(report.recoveryBackup, 'the report names the kept backup');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that cannot prove the previous release keeps its backup on disk', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // The process answering reports a commit that is neither the released one nor
+  // the previous one, so the rollback restores the files but proves nothing.
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.recoveryOk, false, JSON.stringify(report.recovery));
+    assert.equal(report.critical, true);
+    // The work directory holds the only copy of the previous bytes, so it is
+    // kept — and the report points at a path that still exists.
+    const backup = report.recoveryBackup;
+    assert.ok(backup, 'the report names the backup directory');
+    assert.ok(backup.startsWith(path.join(agentDirOf(staging), 'work')), 'the backup lives under the agent work directory');
+    assert.ok(fs.existsSync(backup), 'the backup directory still exists after the run');
+    assert.ok(fs.existsSync(path.join(backup, 'public/index.html')), 'the backup still holds the previous bytes');
+    assert.equal(readFile(backup, 'public/index.html'), 'previous page\n');
+    assert.deepEqual(
+      fs.readdirSync(path.join(agentDirOf(staging), 'work')),
+      [path.basename(path.dirname(backup))],
+      'the work directory of this run is the one kept',
+    );
+    // The files themselves were put back, so the operator recovers from a known tree.
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that restores the files and proves the previous release still clears its work directory', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // A release path the host cannot write (the target is a directory) fails the
+  // apply after earlier files were already replaced, without touching the
+  // application's health — so the rollback restores the files and can prove the
+  // previous commit is serving again.
+  fs.rmSync(path.join(appRoot, 'public/index.html'), { force: true });
+  fs.mkdirSync(path.join(appRoot, 'public/index.html'), { recursive: true });
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.deepEqual(report.rollbackErrors, [], 'every rollback step finished');
+    assert.equal(report.recoveryOk, true, JSON.stringify(report.recovery));
+    assert.equal(report.recovery.deployedCommit, OTHER_COMMIT);
+    assert.equal(report.critical, undefined, 'a rollback that finished and proved the previous release is not critical');
+    // Nothing to recover by hand, so the work directory is cleared as before.
+    assert.deepEqual(fs.readdirSync(path.join(agentDirOf(staging), 'work')), [], 'a clean rollback deletes its work directory');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'main from the previous release\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a re-uploaded commit is applied again when the tree is not that release', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const first = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.equal(reportOf(staging).result, 'applied');
+    // A run that died mid-apply leaves the new marker over a tree that is only
+    // partly the release. Uploading the same commit again must converge the
+    // tree, never answer "no-op" over it.
+    writeFile(appRoot, 'backend/dist/main.js', 'half-written main\n');
+    buildRelease({ staging });
+    const second = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.equal(reportOf(staging).result, 'applied', 'an unverified tree is re-applied, not certified');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'released main\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('--diagnose reports what the host runs, and changes nothing', tarTest, async () => {
+  const { appRoot, staging, agentRoot } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${COMMIT}\n`);
+  buildRelease({ staging });
+  const restartBefore = readFile(appRoot, 'tmp/restart.txt');
+  const healthy = await startHealth({ appRoot });
+  try {
+    const result = runAgent({ appRoot, staging, healthBase: healthy.base, args: ['--diagnose'] });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict.ok, true, JSON.stringify(report.verdict));
+    assert.equal(report.health.probed, true);
+    assert.equal(report.health.deployedCommit, COMMIT, 'it reports the commit the API says it runs');
+    assert.equal(report.appRootMarker, COMMIT);
+    assert.equal(report.startup.present, true);
+    assert.equal(report.lock.present, false);
+    assert.equal(report.releases.length, 1);
+    assert.equal(report.releases[0].report, null, 'the pending release has no report yet');
+    // Read-only: no lock, no report, no restart, nothing applied.
+    assert.equal(exists(agentRoot, 'lock'), false);
+    assert.equal(exists(path.join(staging, 'incoming'), `${COMMIT}/report.json`), false);
+    assert.equal(readFile(appRoot, 'tmp/restart.txt'), restartBefore);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+  } finally {
+    await healthy.close();
+  }
+
+  // The same tree, but the process answering reports another commit: the
+  // diagnostic names the disagreement instead of implying a healthy release.
+  const stale = await startHealth({ appRoot, stale: true });
+  try {
+    const result = runAgent({ appRoot, staging, healthBase: stale.base, args: ['--diagnose'] });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict.ok, false);
+    assert.match(report.verdict.problems.join(' '), /not the tree on disk/);
+  } finally {
+    await stale.close();
+  }
+});
+
 /* ------------------------------------------------------------ packaging */
 
 function buildFakeCheckout() {
@@ -1002,6 +1545,9 @@ function buildFakeCheckout() {
   writeFile(dir, 'public/index.html', '<html></html>\n');
   writeFile(dir, 'public/assets/app.js', 'console.log(1);\n');
   writeFile(dir, 'backend/dist/main.js', 'main\n');
+  // The built API reports the commit it was started from: a production package
+  // that cannot prove that is refused, so a real checkout always carries it.
+  writeFile(dir, 'backend/dist/modules/health/health.controller.js', 'deployedCommit\n');
   writeFile(dir, 'backend/dist/database/run-migrations.js', 'migrations\n');
   writeFile(dir, 'backend/dist/database/migrations/1-init.js', 'init\n');
   writeFile(dir, 'backend/node_modules/@nestjs/core/index.js', 'core\n');
@@ -1899,6 +2445,26 @@ test('a production package signed by the approved workflow is applied', tarTest,
     assert.equal(report.result, 'applied');
     assert.equal(report.channel, 'production');
     assert.equal(readFile(appRoot, 'public/index.html'), 'released page\n');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a production package that cannot report its commit is refused before it is applied', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging, files: { 'backend/dist/modules/health/health.controller.js': 'no probe here\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1);
+    const report = reportOf(staging);
+    // Readiness alone would certify whichever process answered — possibly the
+    // previous release. Without the commit probe there is nothing to prove, so
+    // the package is refused instead of applied and rolled back.
+    assert.equal(report.result, 'rejected');
+    assert.match(report.errors.join(' '), /cannot prove which commit is running/);
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', 'nothing was replaced');
+    assert.equal(exists(appRoot, '.deployed-sha'), false);
   } finally {
     await health.close();
   }

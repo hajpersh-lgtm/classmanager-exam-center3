@@ -126,8 +126,27 @@ export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
  * (release provenance) and signed state format 2, so a publish is only safe
  * once the installed agent reports at least this version. See
  * docs/HOST-AGENT-UPGRADE-CHECKLIST.md.
+ *
+ * `2.1.0` keeps that contract and fixes how a release is proven live:
+ *   - the probe URL is built with `URL`, so a trailing slash in
+ *     CMEC_HEALTH_BASE_URL can no longer turn into `//health/ready` (a path the
+ *     API answers with its own 404);
+ *   - the target is probed BEFORE a single file is replaced, so a wrong health
+ *     URL costs one refused run instead of a full apply and a rollback;
+ *   - the post-restart probe backs off, and tells "the API says there is no such
+ *     route" apart from "the host answered for an application that is not
+ *     serving yet";
+ *   - a production release must prove `deployedCommit`, and the report carries
+ *     the URL, the status, the answer class and any startup error it saw;
+ *   - a rollback proves the PREVIOUS commit is serving again, and a rollback
+ *     that could not finish — or that finished but could not prove the previous
+ *     commit is serving — is reported as critical with its backup kept;
+ *   - a re-uploaded commit is a no-op only when the tree really is that
+ *     release, so a run interrupted mid-apply is re-applied, not certified;
+ *   - `--diagnose` answers, read-only, whether the process answering the health
+ *     URL is the tree in the application root.
  */
-export const AGENT_VERSION = '2.0.0';
+export const AGENT_VERSION = '2.1.0';
 export const PROVENANCE_FORMAT = 1;
 export const PROVENANCE_SCHEMA = 'cmec-release-provenance/1';
 export const PROVENANCE_ALGORITHM = 'ed25519';
@@ -155,6 +174,7 @@ export const AGENT_USAGE = `usage:
   node apply-release.mjs              apply the pending production release (cron)
   node apply-release.mjs --dry-run    validate a pending package and report; apply nothing
   node apply-release.mjs --preflight  read-only upgrade readiness report; apply nothing
+  node apply-release.mjs --diagnose   read-only agent, release, Passenger and health report
   node apply-release.mjs --version    print the contract this build implements
   node apply-release.mjs --help       print this text
 
@@ -162,11 +182,11 @@ Use one mode at a time. An unknown argument is a configuration error (exit 2):
 a flag this agent silently ignored could turn a dry run into a real release.
 `;
 
-export const AGENT_MODES = ['--version', '--preflight', '--dry-run', '--help'];
+export const AGENT_MODES = ['--version', '--preflight', '--diagnose', '--dry-run', '--help'];
 
 /**
  * Parses the agent's own arguments. Pure: no environment, no file system.
- * Returns { ok, errors, mode, version, preflight, dryRun, help }.
+ * Returns { ok, errors, mode, version, preflight, diagnose, dryRun, help }.
  */
 export function parseAgentArguments(argv = []) {
   const errors = [];
@@ -189,6 +209,7 @@ export function parseAgentArguments(argv = []) {
     mode,
     version: mode === '--version',
     preflight: mode === '--preflight',
+    diagnose: mode === '--diagnose',
     dryRun: mode === '--dry-run',
     help: mode === '--help',
   };
@@ -825,13 +846,13 @@ export function preflightReport(options = {}) {
   let healthOk = false;
   let healthDetail = 'CMEC_HEALTH_BASE_URL is not set; a real release refuses to run without it';
   try {
-    const url = new URL(healthBaseUrl);
-    healthOk = url.protocol === 'https:' || url.protocol === 'http:';
-    healthDetail = healthOk
-      ? `CMEC_HEALTH_BASE_URL=${healthBaseUrl}`
-      : `CMEC_HEALTH_BASE_URL=${healthBaseUrl} is not an http(s) URL`;
-  } catch {
-    // keep the "not set / unparseable" detail
+    // Resolved the way the probe resolves it, so `--preflight` shows the exact
+    // URLs a release would ask and refuses a value that cannot describe a base.
+    const readyUrl = healthUrl(healthBaseUrl, 'health/ready');
+    healthOk = true;
+    healthDetail = `CMEC_HEALTH_BASE_URL=${healthBaseUrl} (the probe asks ${readyUrl})`;
+  } catch (error) {
+    healthDetail = error.message;
   }
   add('health-url', healthOk, healthDetail);
 
@@ -876,6 +897,180 @@ export function preflightReport(options = {}) {
     checks,
     problems,
     at: new Date(now).toISOString(),
+  };
+}
+
+/* ------------------------------------------------------------- diagnostics */
+
+/**
+ * One read-only answer to "what does this host think it is running?".
+ *
+ * It takes no lock, writes no file, touches no restart marker and applies
+ * nothing, so it is safe to run while a release is pending or while Passenger is
+ * serving. It exists because the earlier rollbacks could not answer their own
+ * central question from their reports: is the process that answers the health
+ * URL the one that runs the tree in the application root?
+ *
+ * Returns `{ agent, at, roots, startup, lock, state, appRootMarker, releases,
+ * health, verdict }`. `verdict.ok` is false when something it read contradicts
+ * something else it read; `verdict.problems` says what.
+ */
+export async function diagnoseReport(options = {}) {
+  const roots = rootsFromEnv({});
+  const appRoot = options.appRoot ?? roots.appRoot;
+  const stagingRoot = options.stagingRoot ?? roots.stagingRoot;
+  const agentRoot = options.agentRoot ?? roots.agentRoot;
+  const healthBaseUrl = String(options.healthBaseUrl ?? '').trim();
+  const stateKeyFile = options.stateKeyFile ?? path.join(agentRoot, STATE_KEY_FILE);
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const intervalMs = options.intervalMs ?? 500;
+  const now = options.now ?? Date.now();
+
+  const problems = [];
+  const startupFile = path.join(appRoot, 'deploy', 'cpanel', 'server.js');
+  const startupPresent = fs.existsSync(startupFile);
+  if (!startupPresent) {
+    problems.push(`${startupFile} is missing: ${appRoot} is not the application root Passenger starts`);
+  }
+
+  // cPanel names this host's startup file `<app root>/current/deploy/cpanel/
+  // server.js`. When `current` exists, where it really points is the fact that
+  // decides whether the tree the agent writes is the tree Passenger runs.
+  let current = null;
+  try {
+    const resolvedRoot = fs.realpathSync(appRoot);
+    const currentPath = path.join(appRoot, 'current');
+    const resolvedCurrent = fs.realpathSync(currentPath);
+    current = { path: currentPath, resolvesTo: resolvedCurrent, isThisRoot: resolvedCurrent === resolvedRoot };
+    if (!current.isThisRoot) {
+      problems.push(
+        `${currentPath} resolves to ${resolvedCurrent}, not ${resolvedRoot}: Passenger may be running a tree this agent never writes`,
+      );
+    }
+  } catch {
+    current = null; // no `current` entry: the startup file is directly in the root
+  }
+
+  const lockPath = path.join(agentRoot, 'lock');
+  let lockContents = null;
+  try {
+    lockContents = fs.readFileSync(lockPath, 'utf8');
+  } catch {
+    lockContents = null;
+  }
+  const lockPid = lockContents === null ? null : lockOwnerPid(lockContents);
+
+  const statePath = path.join(agentRoot, STATE_FILE);
+  let state = { present: false };
+  if (fs.existsSync(statePath)) {
+    try {
+      const stateKey = loadStateKey(stateKeyFile, stagingRoot);
+      const verified = verifySignedState(readJson(statePath), stateKey.publicKey, { now });
+      state = verified.ok
+        ? {
+            present: true,
+            trusted: true,
+            sequence: verified.payload.sequence ?? null,
+            environment: verified.payload.environment ?? null,
+            deployedSha: verified.payload.deployedSha ?? null,
+            lastResult: verified.payload.lastResult ?? null,
+            lastCommit: verified.payload.lastCommit ?? null,
+          }
+        : { present: true, trusted: false, reason: verified.reason };
+    } catch (error) {
+      state = { present: true, trusted: false, reason: error.message };
+    }
+  }
+
+  const incomingDir = path.join(stagingRoot, 'incoming');
+  const releases = [];
+  try {
+    for (const entry of fs.readdirSync(incomingDir, { withFileTypes: true }).slice(0, 20)) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(incomingDir, entry.name);
+      let manifest = null;
+      try {
+        manifest = readJson(path.join(dir, MANIFEST_FILE));
+      } catch {
+        manifest = null;
+      }
+      let result = null;
+      try {
+        result = readJson(path.join(dir, REPORT_FILE)).result ?? null;
+      } catch {
+        result = null;
+      }
+      releases.push({
+        directory: entry.name,
+        commit: manifest && typeof manifest.commit === 'string' ? manifest.commit : null,
+        channel: manifest ? channelOf(manifest) : null,
+        archive: fs.existsSync(path.join(dir, ARCHIVE_FILE)),
+        report: result,
+      });
+    }
+  } catch {
+    // No staging directory yet: there is nothing to list.
+  }
+
+  const appRootMarker = deployedCommitOf(appRoot);
+  let health = { probed: false, reason: 'CMEC_HEALTH_BASE_URL is not set, so Passenger and the API were not asked' };
+  if (healthBaseUrl !== '') {
+    const target = await probeTarget(healthBaseUrl, { timeoutMs, intervalMs });
+    let reported = null;
+    let lastBody = null;
+    try {
+      const liveUrl = healthUrl(healthBaseUrl, 'health');
+      const answer = await readAnswer(await fetch(liveUrl, { signal: AbortSignal.timeout(8000) }));
+      lastBody = answer.body || null;
+      const parsed = JSON.parse(answer.text);
+      reported = parsed && typeof parsed.deployedCommit === 'string' ? parsed.deployedCommit : null;
+    } catch (error) {
+      reported = null;
+      lastBody = error && error.message ? error.message : null;
+    }
+    health = {
+      probed: true,
+      url: target.url,
+      target,
+      deployedCommit: reported,
+      matchesAppRootMarker: appRootMarker !== null && reported === appRootMarker,
+      lastBody,
+    };
+    if (!target.ok) {
+      problems.push(`the health target is not this API: ${target.error}`);
+    } else if (reported === null) {
+      problems.push('the API answered but did not report deployedCommit, so the process answering cannot be identified');
+    } else if (appRootMarker !== null && reported !== appRootMarker) {
+      problems.push(
+        `the API reports ${reported} while ${appRoot}/.deployed-sha says ${appRootMarker}: the process answering is not the tree on disk`,
+      );
+    }
+    if (state.trusted === true && state.deployedSha && reported && state.deployedSha !== reported) {
+      problems.push(`the signed state says ${state.deployedSha} is deployed, the API reports ${reported}`);
+    }
+  }
+
+  return {
+    agent: { ...agentIdentity(), program: fileURLToPath(import.meta.url) },
+    at: new Date(now).toISOString(),
+    roots: { appRoot, stagingRoot, agentRoot },
+    startup: {
+      file: startupFile,
+      present: startupPresent,
+      compiledApi: fs.existsSync(path.join(appRoot, 'backend', 'dist', 'main.js')),
+      current,
+    },
+    lock: {
+      path: lockPath,
+      present: lockContents !== null,
+      ownerPid: lockPid,
+      ownerState: lockPid === null ? null : processState(lockPid),
+    },
+    state,
+    appRootMarker,
+    releases,
+    health,
+    verdict: { ok: problems.length === 0, problems },
   };
 }
 
@@ -1162,36 +1357,324 @@ function removeFile(appRoot, rel) {
   return true;
 }
 
+/* ---------------------------------------------------------- health probing */
+
+/*
+ * Why the probe is built this way
+ * -------------------------------
+ * A release is proven live by asking the running API, so the probe itself has
+ * to be trustworthy. Three things made it untrustworthy:
+ *
+ *   1. the URL was string-concatenated. `CMEC_HEALTH_BASE_URL` is typed by hand
+ *      on a host nobody can SSH into, and one trailing slash produced
+ *      `<base>//health/ready` — a path the API answers with its own 404. Every
+ *      attempt in the window then failed identically, and the report said only
+ *      "readiness answered 404";
+ *   2. nothing said WHO answered. A 404 from the API (route missing: the URL is
+ *      wrong) and a 404 from the web server or the document root (Passenger is
+ *      not serving the application yet) are different facts, and only one of
+ *      them can be fixed by waiting;
+ *   3. the probe ran only after every file had been replaced, so a wrong URL was
+ *      discovered at the most expensive moment — 11k files copied, then rolled
+ *      back. `probeTarget()` asks the same question before anything is written.
+ */
+
+/** How much of an answer is kept as evidence. Never a whole error page. */
+export const PROBE_BODY_LIMIT = 400;
+/** The longest a single backoff step may reach. */
+const PROBE_MAX_INTERVAL_MS = 15000;
+
+/**
+ * The URL one probe asks, built from the configured base and a route.
+ *
+ * Throws on a value that cannot describe an API base at all, so the caller
+ * reports a configuration problem instead of probing a guess.
+ */
+export function healthUrl(baseUrl, route) {
+  const raw = String(baseUrl ?? '').trim();
+  if (raw === '') throw new Error('CMEC_HEALTH_BASE_URL is not set; there is no target environment to probe');
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`CMEC_HEALTH_BASE_URL=${JSON.stringify(raw)} is not an absolute URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`CMEC_HEALTH_BASE_URL=${JSON.stringify(raw)} is not an http(s) URL`);
+  }
+  if (url.search !== '' || url.hash !== '') {
+    throw new Error(`CMEC_HEALTH_BASE_URL=${JSON.stringify(raw)} must not carry a query or a fragment`);
+  }
+  const basePath = url.pathname.replace(/\/+$/, '');
+  if (/\/health(\/(ready|live|db))?$/.test(basePath)) {
+    throw new Error(
+      `CMEC_HEALTH_BASE_URL=${JSON.stringify(raw)} already names a health endpoint; state the API base instead, e.g. https://exam.xdars.ir/api/v1`,
+    );
+  }
+  const suffix = String(route ?? '').replace(/^\/+/, '');
+  return `${url.origin}${basePath}/${suffix}`;
+}
+
+/**
+ * What one answer proves, from a release's point of view.
+ *
+ *  - `ok`                the API answered with its own JSON document;
+ *  - `api-route-missing` the API is up and does not serve this route: the URL is
+ *                        wrong or the release does not register it. Waiting
+ *                        cannot change that;
+ *  - `not-the-api`       something that is not the API answered (the web server,
+ *                        the document root, the page). The application may still
+ *                        be starting, so this is worth retrying;
+ *  - `not-serving`       the web server answered for an application that is not
+ *                        running (502/503/500 without a JSON body);
+ *  - `api-error`         the API itself answered 5xx.
+ */
+export function classifyProbeAnswer(status, contentType = '', body = '') {
+  const json = /json/i.test(String(contentType)) || /^[\s]*[{[]/.test(String(body));
+  if (status === 404) return json ? 'api-route-missing' : 'not-the-api';
+  if (status >= 500) return json ? 'api-error' : 'not-serving';
+  if (status >= 200 && status < 300) return json ? 'ok' : 'not-the-api';
+  return json ? 'api' : 'not-the-api';
+}
+
+/** Reads one answer into the shape the classifier and the report use. */
+async function readAnswer(response) {
+  let text = '';
+  try {
+    text = String(await response.text());
+  } catch {
+    text = '';
+  }
+  const contentType = response.headers && response.headers.get ? response.headers.get('content-type') || '' : '';
+  return {
+    status: response.status,
+    ok: response.ok === true,
+    contentType,
+    text: text.slice(0, PROBE_BODY_LIMIT),
+    body: text.replace(/\s+/g, ' ').trim().slice(0, PROBE_BODY_LIMIT),
+    class: classifyProbeAnswer(response.status, contentType, text),
+  };
+}
+
+/** One line that says what the probe saw, without a stack trace or a secret. */
+function probeProblem(url, answer) {
+  const why =
+    answer.class === 'api-route-missing'
+      ? 'the API is up but does not serve this route, so CMEC_HEALTH_BASE_URL or the release is wrong'
+      : answer.class === 'not-the-api'
+        ? 'the answer did not come from the API (no JSON body: the web server or the document root answered)'
+        : answer.class === 'not-serving'
+          ? 'the web server answered for an application that is not serving'
+          : answer.class === 'api-error'
+            ? 'the API answered with an error'
+            : 'the API answered';
+  const body = answer.body ? `: ${answer.body.slice(0, 160)}` : '';
+  return `GET ${url} answered ${answer.status} — ${why}${body}`;
+}
+
+/**
+ * The startup error a failing answer carried, when it carried one.
+ *
+ * A web server that answered for an application that could not start puts the
+ * reason in the body ("Web application could not be started ..."), and that is
+ * the one thing an operator needs from a rolled-back release. It is recorded as
+ * evidence, truncated, and never in place of the status code.
+ */
+function startupSnippetOf(health) {
+  if (!health || typeof health !== 'object') return null;
+  const body = typeof health.lastBody === 'string' ? health.lastBody.trim() : '';
+  if (body === '') return null;
+  if (health.lastClass !== 'not-serving' && health.lastClass !== 'api-error') return null;
+  return body.slice(0, PROBE_BODY_LIMIT);
+}
+
+/**
+ * Proves the release that was just applied is the one serving.
+ *
+ * Waits with exponential backoff, because a Passenger restart is lazy: the first
+ * request after `tmp/restart.txt` starts a new worker, and the previous one may
+ * still answer for a moment. A JSON 404 ends the wait at once — the API is up
+ * and the route does not exist, which no amount of waiting will fix.
+ *
+ * Returns `{ ok, deployedCommit, note, error, attempts, waitedMs, url,
+ * lastStatus, lastClass, lastBody }`; the evidence fields are what the report
+ * shows when a release is rolled back.
+ */
 async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit) {
-  // Fail closed: without an explicit target the probe would have to guess, and
-  // guessing here means certifying the wrong environment.
-  if (!baseUrl) return { ok: false, error: 'CMEC_HEALTH_BASE_URL is not set; there is no target environment to probe' };
-  const deadline = Date.now() + timeoutMs;
+  const evidence = { attempts: 0, waitedMs: 0, url: null, lastStatus: null, lastClass: null, lastBody: null };
+  const started = Date.now();
+  const finish = (value) => ({ ...value, ...evidence, waitedMs: Date.now() - started });
+
+  let readyUrl;
+  let liveUrl;
+  try {
+    readyUrl = healthUrl(baseUrl, 'health/ready');
+    liveUrl = healthUrl(baseUrl, 'health');
+  } catch (error) {
+    // Fail closed: without an explicit, usable target the probe would have to
+    // guess, and guessing here means certifying the wrong environment.
+    return finish({ ok: false, error: error.message });
+  }
+  evidence.url = readyUrl;
+
+  const deadline = started + Math.max(0, Number(timeoutMs) || 0);
+  const floor = Math.max(25, Number(intervalMs) || 1000);
+  let delay = floor;
   let detail = 'no attempt made';
-  while (Date.now() < deadline) {
+  for (;;) {
+    evidence.attempts += 1;
     try {
-      const ready = await fetch(`${baseUrl}/health/ready`, { signal: AbortSignal.timeout(8000) });
-      const health = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(8000) });
+      const ready = await readAnswer(await fetch(readyUrl, { signal: AbortSignal.timeout(8000) }));
+      evidence.lastStatus = ready.status;
+      evidence.lastClass = ready.class;
+      evidence.lastBody = ready.body || null;
       if (!ready.ok) {
-        detail = `readiness answered ${ready.status}`;
+        detail = probeProblem(readyUrl, ready);
+        if (ready.class === 'api-route-missing') return finish({ ok: false, error: detail });
       } else {
-        const body = await health.json().catch(() => null);
-        const live = body && typeof body === 'object' ? body.deployedCommit : undefined;
+        const health = await readAnswer(await fetch(liveUrl, { signal: AbortSignal.timeout(8000) }));
+        let live = null;
+        try {
+          const parsed = JSON.parse(health.text);
+          live = parsed && typeof parsed === 'object' && typeof parsed.deployedCommit === 'string' ? parsed.deployedCommit : null;
+        } catch {
+          live = null;
+        }
         if (requireCommit) {
-          if (live === commit) return { ok: true, deployedCommit: live, note: 'serving the released commit' };
-          detail = live ? `serving ${live}` : 'the API does not report a deployed commit yet';
+          if (live === commit) return finish({ ok: true, deployedCommit: live, note: 'serving the released commit' });
+          // Readiness is green but the process reports another commit (or none):
+          // the previous worker is still answering, so keep waiting for the new one.
+          evidence.lastStatus = health.status;
+          evidence.lastClass = live ? 'stale-commit' : 'no-commit';
+          evidence.lastBody = health.body || null;
+          detail = live
+            ? `${liveUrl} reports deployedCommit ${live}, not the released ${commit}`
+            : `${liveUrl} does not report a deployed commit yet (the previous process is still answering)`;
         } else if (health.ok) {
-          return { ok: true, deployedCommit: live ?? null, note: 'commit probe not available in this release' };
+          return finish({ ok: true, deployedCommit: live, note: 'commit probe not available in this release' });
         } else {
-          detail = `health answered ${health.status}`;
+          evidence.lastStatus = health.status;
+          evidence.lastClass = health.class;
+          evidence.lastBody = health.body || null;
+          detail = probeProblem(liveUrl, health);
         }
       }
     } catch (error) {
-      detail = error && error.message ? error.message : String(error);
+      detail = `${readyUrl} could not be reached: ${error && error.message ? error.message : String(error)}`;
+      evidence.lastStatus = null;
+      evidence.lastClass = 'unreachable';
+      evidence.lastBody = null;
     }
-    await sleep(intervalMs);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const wait = Math.min(delay, remaining);
+    // Jitter keeps a retrying cron run from lining up with the next one.
+    await sleep(wait + Math.floor(Math.random() * Math.min(250, Math.max(1, Math.floor(wait / 4)))));
+    delay = Math.min(Math.ceil(delay * 1.6), PROBE_MAX_INTERVAL_MS);
   }
-  return { ok: false, error: detail };
+  return finish({ ok: false, error: detail });
+}
+
+/**
+ * The target must answer before anything is replaced.
+ *
+ * `CMEC_HEALTH_BASE_URL` is typed by hand on a host with no SSH, and the only
+ * code that used it ran after the whole release had been copied: a typo cost a
+ * full apply and a rollback every time, with a report that said nothing more
+ * than a status code. This probe asks the same question first, against the
+ * release that is already live, and refuses to start when the configured URL
+ * does not reach this API.
+ *
+ * Both routes the release is certified on are asked, and both must be the API:
+ * `/health` has to answer with the Xdars health document, and `/health/ready`
+ * must not be a route the API does not serve (a JSON 404) or an answer that did
+ * not come from the API at all (a document-root or web-server page, whatever
+ * its status). Only the API's own 5xx is tolerated here — that is a dependency
+ * being down, not a wrong URL, and the post-restart probe decides whether the
+ * release is live.
+ *
+ * Returns `{ ok, note, error, readinessStatus, attempts, waitedMs, url,
+ * lastStatus, lastClass, lastBody }`.
+ */
+export async function probeTarget(baseUrl, { timeoutMs = 15000, intervalMs = 1000 } = {}) {
+  const evidence = { attempts: 0, waitedMs: 0, url: null, lastStatus: null, lastClass: null, lastBody: null };
+  const started = Date.now();
+  const finish = (value) => ({ ...value, ...evidence, waitedMs: Date.now() - started });
+
+  let liveUrl;
+  let readyUrl;
+  try {
+    liveUrl = healthUrl(baseUrl, 'health');
+    readyUrl = healthUrl(baseUrl, 'health/ready');
+  } catch (error) {
+    return finish({ ok: false, error: error.message });
+  }
+  evidence.url = liveUrl;
+
+  const deadline = started + Math.max(0, Number(timeoutMs) || 0);
+  const floor = Math.max(25, Number(intervalMs) || 1000);
+  let delay = floor;
+  let detail = 'no attempt made';
+  for (;;) {
+    evidence.attempts += 1;
+    try {
+      const live = await readAnswer(await fetch(liveUrl, { signal: AbortSignal.timeout(8000) }));
+      evidence.lastStatus = live.status;
+      evidence.lastClass = live.class;
+      evidence.lastBody = live.body || null;
+      let body = null;
+      try {
+        body = JSON.parse(live.text);
+      } catch {
+        body = null;
+      }
+      if (!live.ok) {
+        detail = probeProblem(liveUrl, live);
+        // The web server or the document root answering means the URL is not
+        // this API; the API answering 404 means the route is not there. Neither
+        // is a cold start, so neither is worth waiting for.
+        if (live.class === 'api-route-missing' || live.class === 'not-the-api') return finish({ ok: false, error: detail });
+      } else if (!body || body.application !== 'Xdars API') {
+        return finish({
+          ok: false,
+          error: `GET ${liveUrl} answered 200 but not with the Xdars API health document, so CMEC_HEALTH_BASE_URL points at something else`,
+        });
+      } else {
+        const ready = await readAnswer(await fetch(readyUrl, { signal: AbortSignal.timeout(8000) }));
+        evidence.lastStatus = ready.status;
+        evidence.lastClass = ready.class;
+        evidence.lastBody = ready.body || null;
+        // Readiness is asked for the same reason `/health` is: it is the route
+        // the release is certified on, and here it is asked of the release that
+        // is live now. A JSON 404 means the API is up without that route; any
+        // answer that is not the API's JSON at all — a document-root or web
+        // server page, whatever its status — means the configured URL does not
+        // reach this API. Both are wrong targets, so the run stops before a file
+        // is replaced instead of after 11k files and a rollback.
+        if (ready.class === 'api-route-missing' || ready.class === 'not-the-api') {
+          // The evidence must name the URL that answered wrongly, not `/health`.
+          evidence.url = readyUrl;
+          return finish({ ok: false, error: probeProblem(readyUrl, ready) });
+        }
+        // A JSON 5xx is the API itself answering with something it cannot reach
+        // (a database that is down, a dependency that is not up). The URL is
+        // right, so the release still goes ahead and the post-restart probe
+        // decides whether it is live.
+        return finish({ ok: true, readinessStatus: ready.status, note: `the API answers at ${liveUrl}` });
+      }
+    } catch (error) {
+      detail = `${liveUrl} could not be reached: ${error && error.message ? error.message : String(error)}`;
+      evidence.lastStatus = null;
+      evidence.lastClass = 'unreachable';
+      evidence.lastBody = null;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const wait = Math.min(delay, remaining);
+    await sleep(wait);
+    delay = Math.min(Math.ceil(delay * 1.6), PROBE_MAX_INTERVAL_MS);
+  }
+  return finish({ ok: false, error: detail });
 }
 
 /** Does this tree expose the commit probe in `/api/v1/health`? */
@@ -1215,12 +1698,38 @@ function deployedCommitOf(appRoot) {
 }
 
 /**
- * True when this exact commit is already deployed and still healthy. A release
- * re-uploaded after a crash, or the same commit published twice, must not
- * re-copy files or roll anything back.
+ * True when every file the manifest names is on disk with the release's own
+ * bytes.
+ *
+ * A run that dies between the first file and the last leaves `.deployed-sha`
+ * naming the new commit over a half-replaced tree, and a run that dies during a
+ * rollback leaves a mixture of both releases. Neither is a deployment, so the
+ * marker alone never makes a release a no-op: the tree has to be the release.
  */
-async function alreadyDeployed(ctx, commit) {
+function treeMatchesManifest(appRoot, manifest) {
+  try {
+    for (const entry of manifest.files) {
+      const file = path.join(appRoot, entry.path);
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size !== entry.size) return false;
+      if (sha256File(file) !== entry.sha256) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when this exact commit is already deployed, intact and still healthy. A
+ * release re-uploaded after a crash, or the same commit published twice, must
+ * not re-copy files or roll anything back — but an interrupted run must never be
+ * certified either, so the tree is verified against the manifest first.
+ */
+async function alreadyDeployed(ctx, manifest) {
+  const commit = manifest.commit;
   if (deployedCommitOf(ctx.appRoot) !== commit) return null;
+  if (!treeMatchesManifest(ctx.appRoot, manifest)) return null;
   const probe = await probeHealth(
     ctx.healthBaseUrl,
     commit,
@@ -1253,6 +1762,7 @@ export async function applyRelease(options) {
     healthTimeoutMs,
     healthIntervalMs,
     rollbackHealthTimeoutMs,
+    requireCommit: requireCommitOption,
   } = options;
 
   // The real root, so the two bookkeeping files are written next to the tree
@@ -1285,7 +1795,9 @@ export async function applyRelease(options) {
   const affected = [...new Set([...previous, ...nextFiles])];
   const backedUp = backupTargets(appRoot, affected, backupDir);
   const backedUpSet = new Set(backedUp);
-  const requireCommit = supportsCommitProbe(treeDir);
+  // A production release is only `applied` when the process serving it reports
+  // this exact commit; the caller decides that, and this is the fallback.
+  const requireCommit = typeof requireCommitOption === 'boolean' ? requireCommitOption : supportsCommitProbe(treeDir);
 
   const applied = [];
   const removed = [];
@@ -1364,13 +1876,32 @@ export async function applyRelease(options) {
     attempt(RELEASE_MANIFEST_FILE, () => restoreFile(manifestPath, previousManifestRaw));
     attempt(DEPLOYED_SHA_FILE, () => restoreFile(deployedShaPath, previousShaRaw));
     attempt('restart', () => touchRestart(restartFile));
+    // Prove the release that was live before this attempt is serving again.
+    // Asking for the commit this run tried to deploy would only prove that
+    // *something* answers; when the previous commit is known, the probe demands
+    // it, so a rollback that left the new process — or nothing — answering is
+    // recorded as a failed recovery instead of a silent success.
+    const previousCommit = previousShaRaw === null
+      ? null
+      : (() => {
+          const sha = previousShaRaw.toString('utf8').trim();
+          return SHA_RE.test(sha) ? sha : null;
+        })();
     const recovery = await probeHealth(
       healthBaseUrl,
-      manifest.commit,
+      previousCommit ?? manifest.commit,
       Math.min(rollbackHealthTimeoutMs, healthTimeoutMs),
       healthIntervalMs,
-      false,
+      previousCommit !== null && supportsCommitProbe(appRoot),
     );
+    // A rollback is only clean when every restore step finished AND the release
+    // that was live before this attempt is proven serving again. Files that were
+    // put back while nothing answers for the previous commit are not a recovered
+    // host: that is a critical state too, and it keeps its backup exactly like a
+    // failed restore does — otherwise the only copy of the previous bytes is
+    // deleted with the work directory while no release is proven to be serving.
+    const recoveryOk = recovery.ok === true;
+    const rollbackFailed = rollbackErrors.length > 0 || !recoveryOk;
     return {
       result: 'rolled_back',
       commit: manifest.commit,
@@ -1379,8 +1910,21 @@ export async function applyRelease(options) {
       restored: restored.length,
       error: error.message,
       rollbackErrors,
+      // A rollback that could not finish — or that finished but could not prove
+      // the previous release is serving — leaves a host that is neither release.
+      // That is a critical state, not a clean rollback: it is flagged, and the
+      // backup the restore reads from is kept and named, because those bytes are
+      // the only way back and must not be deleted with the work directory.
+      rollbackFailed,
+      ...(rollbackFailed
+        ? { critical: true, recoveryBackup: backupDir, recoveryPreviousCommit: previousCommit }
+        : {}),
       health: error.health ?? null,
+      // What the failing answer said, so the next run does not have to guess
+      // whether the application crashed or the probe never reached it.
+      startupError: startupSnippetOf(error.health),
       recovery,
+      recoveryOk,
       requireCommit,
     };
   }
@@ -2042,9 +2586,30 @@ async function processOne(ctx, release) {
   }
   const manifest = validation.manifest;
 
+  // Before a single file is replaced: does CMEC_HEALTH_BASE_URL reach this API?
+  // The only other code that reads it runs after the whole release has been
+  // copied, so a typo there used to cost a full apply and a rollback — three
+  // times in a row — with a report that said nothing beyond a status code.
+  if (!ctx.dryRun) {
+    const target = await probeTarget(ctx.healthBaseUrl, {
+      timeoutMs: Math.min(ctx.healthTimeoutMs, 30000),
+      intervalMs: Math.min(ctx.healthIntervalMs, 2000),
+    });
+    if (!target.ok) {
+      return writeReport(ctx, release, {
+        result: 'failed',
+        commit: manifest.commit,
+        files: 0,
+        removed: 0,
+        health: target,
+        error: `the release target is not answering at CMEC_HEALTH_BASE_URL: ${target.error}`,
+      });
+    }
+  }
+
   // Re-uploaded or re-run after a crash: the commit is already live and healthy,
   // so nothing is copied, restarted or rolled back.
-  const deployed = await alreadyDeployed(ctx, manifest.commit);
+  const deployed = await alreadyDeployed(ctx, manifest);
   if (deployed) {
     fs.rmSync(path.join(release.dir, ARCHIVE_FILE), { force: true });
     return writeReport(ctx, release, { result: 'noop', commit: manifest.commit, files: 0, removed: 0, health: deployed });
@@ -2082,6 +2647,9 @@ async function processOne(ctx, release) {
   const treeDir = path.join(workDir, 'tree');
   fs.mkdirSync(treeDir, { recursive: true });
   const archiveCopy = path.join(workDir, ARCHIVE_FILE);
+  // Set only when the release reached the apply step, so the cleanup below can
+  // tell a clean run from one that has to keep its backup.
+  let outcome = null;
 
   try {
     try {
@@ -2129,7 +2697,22 @@ async function processOne(ctx, release) {
       return writeReport(ctx, release, { result: 'dry_run', commit: manifest.commit, files: manifest.files.length });
     }
 
-    const outcome = await applyRelease({
+    // A production release must be able to prove which commit it is running.
+    // Without the commit probe a green readiness check certifies the process
+    // that answered — possibly the previous one — so it is refused up front
+    // instead of being applied and rolled back.
+    const production = channelOf(manifest) === PRODUCTION_CHANNEL;
+    if (production && !supportsCommitProbe(treeDir)) {
+      return writeReport(ctx, release, {
+        result: 'rejected',
+        commit: manifest.commit,
+        errors: [
+          'this production package cannot prove which commit is running: backend/dist/modules/health/health.controller.js does not report deployedCommit, so a readiness check could certify the previous process',
+        ],
+      });
+    }
+
+    outcome = await applyRelease({
       appRoot: ctx.appRoot,
       treeDir,
       manifest,
@@ -2140,6 +2723,9 @@ async function processOne(ctx, release) {
       healthTimeoutMs: ctx.healthTimeoutMs,
       healthIntervalMs: ctx.healthIntervalMs,
       rollbackHealthTimeoutMs: ctx.rollbackHealthTimeoutMs,
+      // Production always proves the commit; a staging package keeps the older,
+      // lenient probe so a staging host without the field still works.
+      requireCommit: production ? true : supportsCommitProbe(treeDir),
     });
     if (outcome.result === 'applied') {
       fs.rmSync(archivePath, { force: true });
@@ -2148,7 +2734,9 @@ async function processOne(ctx, release) {
   } catch (error) {
     return writeReport(ctx, release, { result: 'failed', commit: manifest.commit, errors: [error.message] });
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+    // A critical rollback keeps its backup: those bytes are the recovery path
+    // the report names, so the work directory is not deleted with it.
+    if (!outcome || outcome.critical !== true) fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 
@@ -2203,6 +2791,23 @@ export async function main(argv = process.argv.slice(2)) {
     });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report.ok ? 0 : 2;
+  }
+  // Read-only as well, and the only mode that asks the running application: it
+  // reports the agent, the release state, the lock and what Passenger answers,
+  // so an owner can tell "the tree on disk is not the process answering" from
+  // "the application is down" without touching a file, the lock or the restart
+  // marker.
+  if (args.diagnose) {
+    const { appRoot, stagingRoot, agentRoot } = rootsFromEnv(process.env);
+    const report = await diagnoseReport({
+      appRoot,
+      stagingRoot,
+      agentRoot,
+      healthBaseUrl: String(process.env.CMEC_HEALTH_BASE_URL || '').trim(),
+      stateKeyFile: process.env.CMEC_STATE_KEY_FILE || path.join(agentRoot, STATE_KEY_FILE),
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.verdict.ok ? 0 : 1;
   }
   // One parse, one verdict: the same `args` that decided the mode above is
   // what config() builds the run from, so the two can never disagree.
