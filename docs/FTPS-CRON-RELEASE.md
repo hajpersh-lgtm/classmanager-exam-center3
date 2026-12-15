@@ -336,20 +336,20 @@ production agent and its credentials cannot reach). None is configured, so none 
    - Never put the private key in GitHub, in a release, in `deployed.json`, or anywhere under
      `/home/xdars/xdars-deploy`.
 
-4. **Find the Node.js binary** of the application's virtualenv:
+4. **Confirm the Node.js binary.** The cron job runs the agent with CloudLinux's alternative
+   Node.js 24 build, not the application's `nodevenv`:
    ```sh
-   ls /home/xdars/nodevenv
+   /opt/alt/alt-nodejs24/root/usr/bin/node --version
    ```
-   The path is `/home/xdars/nodevenv/<app>/24/bin/node`; `<app>` is the name shown in
-   **Setup Node.js App**. If your host uses CloudLinux's alternative Node builds instead, use
-   `/opt/alt/alt-nodejs24/root/usr/bin/node`.
+   It must print `v24.x`. Use that absolute path in every agent command below, the cron entry
+   included.
 
 5. **Create the cron job** in **Cron Jobs → Add New Cron Job**:
 
    | Field | Value |
    | --- | --- |
    | Common settings | `Every 5 minutes` (`*/5 * * * *`) |
-   | Command | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
+   | Command | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
 
    `CMEC_ENV=production` is part of the command, not an optional extra: the agent refuses a real
    release without it (exit code `2`, nothing applied, no `report.json`), because a signed state
@@ -368,7 +368,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    **A staging host uses `CMEC_ENV=staging`** and must also point the health probe at its own API:
 
    ```
-   CMEC_ENV=staging CMEC_HEALTH_BASE_URL=https://<staging-host>/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1
+   CMEC_ENV=staging CMEC_HEALTH_BASE_URL=https://<staging-host>/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1
    ```
 
    The redirect keeps a log next to the agent; without it cPanel mails the output to the account.
@@ -383,7 +383,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    test exercises the real invocation:
 
    ```
-   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
+   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
    ```
 
    A dry run validates the manifest, the checksums and every archive member, then writes
@@ -526,10 +526,12 @@ A failed probe is reported with its evidence, never with a bare status code:
 The earlier rollbacks reported nothing but `readiness answered 404`, so **the cause of those runs is
 not proven**. Two mechanisms produce exactly that line, and the agent now either removes or
 distinguishes them: a probe URL built by concatenation (`…/api/v1//health/ready`, which the API
-answers with its own `404` — a defect, though the value on this host is recorded without the
-trailing slash), and a host answering for an application that is not serving. Because the report
-carries the URL, the attempt count, the answer class and the first 400 characters of the answer, the
-next failed run names which one it is instead of leaving a status code to interpret.
+answers with its own `404` — a defect in `2.0.0`, reproduced in
+`tests/cpanel-release-smoke.test.js`, though whether the cron line on this host carried the trailing
+slash during those runs has not been read), and a host answering for an application that is not
+serving. Because the report carries the URL, the attempt count, the answer class and the first 400
+characters of the answer, the next failed run names which one it is instead of leaving a status code
+to interpret.
 
 ## Rollback, recovery and the no-op rule
 
@@ -584,7 +586,7 @@ while Passenger is serving:
 
 ```sh
 CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
-  /home/xdars/nodevenv/xdars/24/bin/node \
+  /opt/alt/alt-nodejs24/root/usr/bin/node \
   /home/xdars/xdars-deploy-agent/apply-release.mjs --diagnose
 ```
 
@@ -725,7 +727,8 @@ Set these in the cron command only if the host differs from the defaults — exc
 - [ ] Cron job created, and its command was smoke-tested with `--dry-run` **on the 2.0.0 build**
       (never on a 1.x build), with no other run holding the lock: exit `0`, the output the actual
       `incoming/` contents call for, and `state.json` / `.deployed-sha` unchanged.
-- [ ] `ls /home/xdars/nodevenv` confirms the Node.js binary path in the cron command.
+- [ ] `/opt/alt/alt-nodejs24/root/usr/bin/node --version` prints `v24.x`, and that is the binary
+      the cron command names.
 - [ ] A backup of `/home/xdars/xdars` exists.
 - [ ] No migration file changed since the deployed commit, or the backup-and-apply-migration step is
       done and `migration_preapproved` is checked.
@@ -733,20 +736,38 @@ Set these in the cron command only if the host differs from the defaults — exc
 ## Why a release can be rolled back with `readiness answered 404`
 
 Run `49604889026/1` (commit `7984eb29`) applied 11 531 files and rolled back with
-`health check failed: readiness answered 404`. The package was not the problem: rebuilt from that
-commit with `deploy/cpanel/build.sh` and `tools/package-cpanel-release.mjs` it holds exactly 11 531
-files and answers `/api/v1/health/ready` with `200 {"status":"ok"}` on a real
-`deploy/cpanel/server.js` process. The probe URL was.
+`health check failed: readiness answered 404`. The report carries nothing else — no probe URL, no
+attempt count, no answer body — so **what that run hit is not established**.
 
-`2.0.0` built its readiness URL by string concatenation:
+Two facts bound the search. Both are laboratory results, not a reading of the host.
+
+**The package is not a plausible cause.** Rebuilt from that same commit in a laboratory setting with
+`deploy/cpanel/build.sh` and `tools/package-cpanel-release.mjs`, the tree holds 11 531 files — the
+same count the host report shows — and a real `deploy/cpanel/server.js` process built from it
+answers `/api/v1/health`, `/api/v1/health/live`, `/api/v1/health/ready` and `/api/v1/health/db`
+with `200`. Nothing here was run on the host.
+
+**A trailing slash in `CMEC_HEALTH_BASE_URL` reproduces exactly that failure.** `2.0.0` built its
+readiness URL by string concatenation:
 
     `${CMEC_HEALTH_BASE_URL}/health/ready`
 
-A base that already ends in a slash — `https://exam.xdars.ir/api/v1/` — therefore produced
+A base that ends in a slash — `https://exam.xdars.ir/api/v1/` — therefore produces
 `/api/v1//health/ready`. The API answers that path with its own JSON 404
-(`{"error":{"code":"NOT_FOUND",...}}`), so every attempt in the window failed identically and the
-report could only say "readiness answered 404". The same call built `/api/v1//health` for the commit
+(`{"error":{"code":"NOT_FOUND",...}}`), so every attempt in the window fails identically and the
+report can only say "readiness answered 404". The same call built `/api/v1//health` for the commit
 probe, which is why `deployedCommit` looked like it was never reported.
+`tests/cpanel-release-smoke.test.js` reproduces that double-slash 404 against a running release.
+
+**What is not established: that the failed run used a base with a trailing slash.** The value the
+cron line actually carried during run `49604889026/1` has not been read — neither that cron entry
+nor the run's `agent.log` was inspected on the host — and the failure line is identical for a second
+mechanism, a host answering for an application that is not serving (Passenger starting or crashed).
+The trailing slash is a real defect in `2.0.0` that produces the observed line; it is not an
+observed cause of that rollback. Settling it needs the operator to read the cron line and the run's
+`agent.log`. From `2.1.0` on, the report carries the URL, the attempt count, the answer class and
+the first 400 characters of the answer, so the next failure distinguishes the two instead of leaving
+a status code to interpret.
 
 What prevents it now, in the order it applies:
 
@@ -761,7 +782,7 @@ The operator rule is unchanged, and now has a test behind it: state the API base
 prefix and **without** a trailing slash.
 
     CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
-      /home/xdars/nodevenv/xdars/24/bin/node \
+      /opt/alt/alt-nodejs24/root/usr/bin/node \
       /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight
 
 Run `--preflight` on the installed `2.1.0` before re-running the publish. It is read-only — no lock,

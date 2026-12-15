@@ -593,3 +593,28 @@ test('the cron command states CMEC_HEALTH_BASE_URL, which the agent has no defau
   assert.equal(report.checks.find((check) => check.id === 'health-url').ok, false);
   assert.ok(report.problems.some((problem) => problem.startsWith('health-url:')));
 });
+
+test('every agent command in the runbook uses the host Node.js 24 binary', () => {
+  const ftps = read('docs/FTPS-CRON-RELEASE.md');
+  const binary = '/opt/alt/alt-nodejs24/root/usr/bin/node';
+
+  // The cron entry, the staging host, the dry run, --diagnose and --preflight.
+  const commands = ftps.match(/apply-release\.mjs\s+(?:--|>>)/g) || [];
+  const binaries = ftps.match(/\/opt\/alt\/alt-nodejs24\/root\/usr\/bin\/node/g) || [];
+  assert.ok(commands.length >= 5, 'the runbook still carries every agent command');
+  assert.ok(binaries.length >= commands.length, `each agent command names ${binary}`);
+
+  // The application's virtualenv binary is not the one the agent runs under.
+  assert.doesNotMatch(ftps, /nodevenv\/[^\s`]*\/bin\/node/, 'the runbook must not name a nodevenv binary');
+  assert.doesNotMatch(ftps, /ls \/home\/xdars\/nodevenv/, 'the runbook does not send the operator to the virtualenv');
+});
+
+test('the runbook states the trailing-slash cause as reproduced, not observed on the host', () => {
+  const ftps = read('docs/FTPS-CRON-RELEASE.md');
+  assert.match(ftps, /not established/i, 'the runbook says the failed run is not established');
+  assert.match(ftps, /reproduces that double-slash 404/, 'the double slash is described as reproduced');
+  assert.match(ftps, /has not been read/i, 'the host cron line and the run log are named as unread');
+  // The failed run reported no probe URL, so nothing may claim the URL was the cause.
+  assert.doesNotMatch(ftps, /The probe URL was\./);
+  assert.doesNotMatch(ftps, /The probe URL was the failure/i);
+});
