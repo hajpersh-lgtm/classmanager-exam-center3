@@ -1402,6 +1402,14 @@ async function probeHealth(baseUrl, commit, timeoutMs, intervalMs, requireCommit
  * release that is already live, and refuses to start when the configured URL
  * does not reach this API.
  *
+ * Both routes the release is certified on are asked, and both must be the API:
+ * `/health` has to answer with the Xdars health document, and `/health/ready`
+ * must not be a route the API does not serve (a JSON 404) or an answer that did
+ * not come from the API at all (a document-root or web-server page, whatever
+ * its status). Only the API's own 5xx is tolerated here — that is a dependency
+ * being down, not a wrong URL, and the post-restart probe decides whether the
+ * release is live.
+ *
  * Returns `{ ok, note, error, readinessStatus, attempts, waitedMs, url,
  * lastStatus, lastClass, lastBody }`.
  */
@@ -1453,9 +1461,22 @@ export async function probeTarget(baseUrl, { timeoutMs = 15000, intervalMs = 100
         evidence.lastStatus = ready.status;
         evidence.lastClass = ready.class;
         evidence.lastBody = ready.body || null;
-        if (ready.class === 'api-route-missing') return finish({ ok: false, error: probeProblem(readyUrl, ready) });
-        // A database that is down is not a URL problem: the release still goes
-        // ahead and the post-restart probe decides whether it is live.
+        // Readiness is asked for the same reason `/health` is: it is the route
+        // the release is certified on, and here it is asked of the release that
+        // is live now. A JSON 404 means the API is up without that route; any
+        // answer that is not the API's JSON at all — a document-root or web
+        // server page, whatever its status — means the configured URL does not
+        // reach this API. Both are wrong targets, so the run stops before a file
+        // is replaced instead of after 11k files and a rollback.
+        if (ready.class === 'api-route-missing' || ready.class === 'not-the-api') {
+          // The evidence must name the URL that answered wrongly, not `/health`.
+          evidence.url = readyUrl;
+          return finish({ ok: false, error: probeProblem(readyUrl, ready) });
+        }
+        // A JSON 5xx is the API itself answering with something it cannot reach
+        // (a database that is down, a dependency that is not up). The URL is
+        // right, so the release still goes ahead and the post-restart probe
+        // decides whether it is live.
         return finish({ ok: true, readinessStatus: ready.status, note: `the API answers at ${liveUrl}` });
       }
     } catch (error) {

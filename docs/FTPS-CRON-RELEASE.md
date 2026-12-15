@@ -486,10 +486,16 @@ A release is proven live by asking the running API, so the probe has to be trust
 directions: it must not certify the previous process, and it must not blame the release for a
 configuration typo.
 
-1. **Before anything is written**, `CMEC_HEALTH_BASE_URL` must reach this API: `GET <base>/health`
-   has to answer `200` with the `Xdars API` health document. If it does not, the run ends `failed`
-   with `files: 0` and the application root untouched — a wrong URL costs one refused run instead
-   of a full apply and a rollback.
+1. **Before anything is written**, `CMEC_HEALTH_BASE_URL` must reach this API on both routes the
+   release is certified on. `GET <base>/health` has to answer `200` with the `Xdars API` health
+   document, and `GET <base>/health/ready` has to be the API's own answer: a readiness route the
+   API does not serve (a JSON `404`) or an answer that did not come from the API at all (a
+   document-root or web-server page, whatever its status — `200` included) ends the run `failed`
+   with `files: 0` and the application root untouched, so a wrong URL costs one refused run instead
+   of a full apply and a rollback. The API's own JSON `5xx` is tolerated here: that is a dependency
+   being down, not a wrong URL, and the post-restart probe decides whether the release is live.
+   This preflight asks the release that is serving **now**, so it never depends on the commit being
+   released reporting itself.
 2. **After the restart** the probe asks `<base>/health/ready` and then `<base>/health`, backing off
    until `CMEC_HEALTH_TIMEOUT_MS` runs out. Only `200` from readiness counts, and a production
    release is `applied` only when `/health` reports `deployedCommit` equal to the commit just
@@ -507,12 +513,20 @@ A failed probe is reported with its evidence, never with a bare status code:
 
 | Field | Meaning |
 | --- | --- |
-| `health.url` | the exact URL that was asked (normalised, so a trailing slash shows up here) |
+| `health.url` | the exact URL that was asked, after normalisation — on a failed preflight it names the route that answered wrongly (`…/health/ready`) |
 | `health.attempts`, `health.waitedMs` | how many times it asked, and for how long |
 | `health.lastStatus`, `health.lastClass` | the last HTTP status, and who answered: `not-the-api`, `not-serving`, `api-route-missing`, `api-error`, `stale-commit`, `no-commit`, `unreachable` |
 | `health.lastBody` | the first 400 characters of that answer |
 | `startupError` | the answer itself when it looks like a startup failure, so `report.json` carries the reason the process did not come up |
 | `health.deployedCommit` | on success, the commit the API reported — the workflow checks it against `GITHUB_SHA` |
+
+The earlier rollbacks reported nothing but `readiness answered 404`, so **the cause of those runs is
+not proven**. Two mechanisms produce exactly that line, and the agent now either removes or
+distinguishes them: a probe URL built by concatenation (`…/api/v1//health/ready`, which the API
+answers with its own `404` — a defect, though the value on this host is recorded without the
+trailing slash), and a host answering for an application that is not serving. Because the report
+carries the URL, the attempt count, the answer class and the first 400 characters of the answer, the
+next failed run names which one it is instead of leaving a status code to interpret.
 
 ## Report matching
 

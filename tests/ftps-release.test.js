@@ -240,6 +240,7 @@ const appRoot = process.env.APP_ROOT;
 const mode = process.env.MODE || 'healthy';
 const readyAfterMs = Number(process.env.READY_AFTER_MS || '0');
 const afterRestart = process.env.AFTER_RESTART === '1';
+const preflightOnly = process.env.PREFLIGHT_ONLY === '1';
 const other = '${'c'.repeat(40)}';
 
 // Passenger restarts lazily: nothing changes until something touches
@@ -281,8 +282,12 @@ const server = http.createServer((req, res) => {
   };
 
   // A mode that describes the release that was just applied: before the restart
-  // marker moves, the previous release is still the one answering.
-  if (mode !== 'healthy' && (!afterRestart || restarted)) {
+  // marker moves, the previous release is still the one answering. A
+  // preflight-only mode is the opposite: it answers wrongly until Passenger is
+  // asked to restart, which is a dependency that is down during the preflight
+  // and healthy by the time the release is live.
+  const modeApplies = afterRestart ? restarted : preflightOnly ? !restarted : true;
+  if (mode !== 'healthy' && modeApplies) {
     // The host answering for an application that is not serving it: the document
     // root has no /api/... file, so it answers a plain 404.
     if (mode === 'docroot') return text(404, 'Not found');
@@ -296,9 +301,15 @@ const server = http.createServer((req, res) => {
     }
     // The API answering its own 404 for a path it does not serve.
     if (mode === 'route-missing') return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
-    if (mode === 'ready-missing') {
+    // /health is the API's own document while /health/ready answers wrongly:
+    // exactly the case the preflight has to refuse before a file is replaced.
+    // Each mode is one way that route can be wrong.
+    if (mode.startsWith('ready-')) {
       if (req.url.endsWith('/health/ready')) {
-        return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
+        if (mode === 'ready-missing') return json(404, { error: { code: 'NOT_FOUND', message: 'Cannot GET ' + req.url } });
+        if (mode === 'ready-html-404') return text(404, 'Not found');
+        if (mode === 'ready-html-page') return text(200, '<!doctype html><html><body>Xdars</body></html>', 'text/html; charset=utf-8');
+        if (mode === 'ready-json-503') return json(503, { status: 'error', database: 'unavailable' });
       }
       return json(200, { status: 'ok', application: 'Xdars API', deployedCommit: deployedCommit() });
     }
@@ -320,7 +331,7 @@ server.listen(0, '127.0.0.1', () => {
 });
 `;
 
-async function startHealth({ appRoot, stale = false, down = false, mode = null, readyAfterMs = 0, afterRestart = false }) {
+async function startHealth({ appRoot, stale = false, down = false, mode = null, readyAfterMs = 0, afterRestart = false, preflightOnly = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-health-'));
   const file = path.join(dir, 'health-server.mjs');
   fs.writeFileSync(file, HEALTH_SERVER);
@@ -332,6 +343,7 @@ async function startHealth({ appRoot, stale = false, down = false, mode = null, 
       MODE: resolved,
       READY_AFTER_MS: String(readyAfterMs),
       AFTER_RESTART: afterRestart ? '1' : '0',
+      PREFLIGHT_ONLY: preflightOnly ? '1' : '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -796,7 +808,9 @@ test('nothing is applied when the health endpoint is down', tarTest, async () =>
 /*
  * The 404 that rolled back three production releases.
  *
- * The released API cannot answer 404 on `/api/v1/health/ready` — with
+ * The exact cause of those three rollbacks is still not proven: the reports
+ * carried nothing but "readiness answered 404". The released API cannot answer
+ * 404 on `/api/v1/health/ready` by itself — with
  * CMEC_STATIC_ROOT set, `classifyStaticPath()` hands every `/api/…` path to the
  * Nest router, which registers the route. So a 404 on that URL is never the
  * release's own routing: it is either the host answering for an application that
@@ -891,8 +905,9 @@ test('a trailing slash in CMEC_HEALTH_BASE_URL still probes the API path', tarTe
   try {
     buildRelease({ staging });
     // Concatenation used to produce `<base>//health/ready`, which the API
-    // answers with its own 404 — a one-character typo that rolled the release
-    // back every single time.
+    // answers with its own 404: one character that makes every attempt fail.
+    // Whether that is what the earlier rollbacks hit is not proven, so the
+    // defect is fixed and the report is what settles it next time.
     const result = runAgent({ appRoot, staging, healthBase: `${health.base}/` });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const report = reportOf(staging);
@@ -900,6 +915,84 @@ test('a trailing slash in CMEC_HEALTH_BASE_URL still probes the API path', tarTe
     assert.equal(report.health.url, `${health.base}/health/ready`);
   } finally {
     await health.close();
+  }
+});
+
+/*
+ * The preflight answers one question before anything is written: does
+ * CMEC_HEALTH_BASE_URL reach this API? It asks both routes the release is
+ * certified on, so a readiness route the API does not serve — or an answer that
+ * is not the API at all — has to stop the run with `files: 0`, not after 11k
+ * files and a rollback. These cases pin each answer apart.
+ */
+async function preflightCase(mode, { afterRestart = false, preflightOnly = false } = {}) {
+  const { appRoot, staging } = makeWorkspace();
+  const health = await startHealth({ appRoot, mode, afterRestart, preflightOnly });
+  try {
+    buildRelease({ staging, files: { 'public/preflight-marker.css': 'only a real apply copies this\n' } });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    return { appRoot, staging, result, base: health.base };
+  } finally {
+    await health.close();
+  }
+}
+
+test('the preflight passes while the previous release is still serving, then the release applies', tarTest, async () => {
+  // The API answering is the release that is live now: it reports no
+  // `deployedCommit` of the new commit, and that must not matter before apply.
+  const { appRoot, staging, result, base } = await preflightCase(null);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+
+  const report = reportOf(staging);
+  assert.equal(report.result, 'applied');
+  assert.equal(report.health.ok, true);
+  assert.equal(report.health.note, 'serving the released commit', 'the applied release proves its own commit afterwards');
+  assert.equal(report.health.url, `${base}/health/ready`);
+  assert.ok(base.endsWith('/api/v1'), 'the production base shape (/api/v1) is the one probed');
+  assert.equal(readFile(appRoot, 'public/preflight-marker.css'), 'only a real apply copies this\n');
+});
+
+test('a readiness route answering a JSON 503 does not make the URL wrong', tarTest, async () => {
+  // The API is up and a dependency is not: the URL is right, so the release goes
+  // ahead. The 503 answers only until Passenger is asked to restart, so the
+  // post-restart probe sees a healthy API and the release is certified.
+  const { staging, result } = await preflightCase('ready-json-503', { preflightOnly: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(reportOf(staging).result, 'applied');
+});
+
+test('a readiness route that is not the API stops the release before any file is replaced', tarTest, async () => {
+  const cases = [
+    // The API is up and does not serve the route: the base URL or the release is wrong.
+    { mode: 'ready-missing', status: 404, cls: 'api-route-missing', why: /does not serve this route/, body: /NOT_FOUND/ },
+    // The document root or web server answered: this is not the API path.
+    { mode: 'ready-html-404', status: 404, cls: 'not-the-api', why: /did not come from the API/, body: /Not found/ },
+    // An unexpected page with a 200: still not the API's health document.
+    { mode: 'ready-html-page', status: 200, cls: 'not-the-api', why: /did not come from the API/, body: /Xdars/ },
+  ];
+
+  for (const expected of cases) {
+    const { appRoot, staging, result } = await preflightCase(expected.mode);
+    assert.equal(result.status, 1, `${expected.mode}: a wrong readiness target fails the run`);
+
+    const report = reportOf(staging);
+    assert.equal(report.result, 'failed', expected.mode);
+    assert.equal(report.files, 0, `${expected.mode}: no file is replaced`);
+    assert.equal(report.removed, 0, `${expected.mode}: no file is removed`);
+    assert.match(report.error, /not answering at CMEC_HEALTH_BASE_URL/, expected.mode);
+    assert.equal(report.health.ok, false, expected.mode);
+    assert.equal(report.health.attempts, 1, `${expected.mode}: a wrong target is not retried`);
+    assert.equal(report.health.lastStatus, expected.status, expected.mode);
+    assert.equal(report.health.lastClass, expected.cls, expected.mode);
+    assert.match(report.health.url, /\/api\/v1\/health\/ready$/, `${expected.mode}: the evidence names the route that answered wrongly`);
+    assert.match(report.error, expected.why, expected.mode);
+    assert.match(report.health.lastBody, expected.body, `${expected.mode}: the answer itself is kept as evidence`);
+
+    // Production is untouched: nothing replaced, nothing added, no restart asked.
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n', expected.mode);
+    assert.equal(exists(appRoot, 'public/preflight-marker.css'), false, expected.mode);
+    assert.equal(exists(appRoot, '.deployed-sha'), false, expected.mode);
+    assert.equal(readFile(appRoot, 'tmp/restart.txt'), 'previous restart\n', `${expected.mode}: Passenger is never asked to restart`);
   }
 });
 

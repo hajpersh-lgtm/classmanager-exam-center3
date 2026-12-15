@@ -85,7 +85,7 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
 | **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | Digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` with `MANIFEST_FORMAT = 2`, and after the `2.1.0` build `ab7c608871181211bb4838a90d4326f08539b9fdb40557a900ef655924e7b6ed` with `MANIFEST_FORMAT = 2`. |
+| **Expected output** | Digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` with `MANIFEST_FORMAT = 2`, and after the `2.1.0` build `e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890` with `MANIFEST_FORMAT = 2`. |
 | **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
 | **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |
 
@@ -141,14 +141,18 @@ so no cron tick may overlap it.
 
 #### Build `2.1.0` — the probe fix (same step, new digest)
 
-A publish needs `2.1.0`: `ab7c608871181211bb4838a90d4326f08539b9fdb40557a900ef655924e7b6ed`.
+A publish needs `2.1.0`: `e51c8a1a6785482eb27118a765b7ae223a6fde67b6eb5aa6eac4769a17cb7890`.
 `2.0.0` (`fe36…`) is still a known build — so the upgrade tool will replace it — but it proves a
 release from a readiness check alone, and it builds the probe URL by concatenation: one trailing
-slash in `CMEC_HEALTH_BASE_URL` makes every attempt answer the API's own `404`, and the release is
-rolled back with nothing more than "readiness answered 404" in the report. `2.1.0` fixes the URL,
-probes the target **before** a single file is replaced, backs off while Passenger starts, tells a
-JSON 404 (wrong route: fail fast) from a document-root 404 (not serving yet: keep waiting), and
-requires a production release to report its `deployedCommit`. Install it exactly as in step 6
+slash in `CMEC_HEALTH_BASE_URL` makes every attempt answer the API's own `404`, which is exactly the
+"readiness answered 404" line the failed publishes reported. That defect is real, but it is **not
+proven** to be what those runs hit — the value recorded on this host has no trailing slash, and the
+old report carried nothing that could tell the two apart. `2.1.0` fixes the URL, probes **both**
+routes the release is certified on **before** a single file is replaced (a readiness route the API
+does not serve, or an answer that is not the API at all, now ends the run with `files: 0`), backs
+off while Passenger starts, tells a JSON 404 (wrong route: fail fast) from a document-root 404 (not
+serving yet: keep waiting), and requires a production release to report its `deployedCommit`.
+Install it exactly as in step 6
 (copy, `chmod 700`, compare `sha256sum`), then step 7 must print `"version":"2.1.0"`.
 `upgrade-host-agent.mjs` performs the same install with its own gates and now targets `2.1.0`.
 
