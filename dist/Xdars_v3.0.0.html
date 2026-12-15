@@ -4129,6 +4129,14 @@ input.runner-answer { min-height: 48px; }
   const MIN_DISCRIMINATION_SAMPLE = 6;
   /** A single wrong option chosen this share of the time suggests a trap. */
   const DISTRACTOR_SHARE = 0.4;
+  /**
+   * Reliability policy: a coefficient is reported only from at least this many
+   * finalized answer sheets and this many consistently auto-scored items.
+   * Below either bound the result is a structured "unavailable" answer, never
+   * a number computed from too little data.
+   */
+  const MIN_RELIABILITY_STUDENTS = 10;
+  const MIN_RELIABILITY_ITEMS = 3;
 
   function round(value, digits) {
     return U.roundTo(value, digits === undefined ? 2 : digits);
@@ -4369,10 +4377,144 @@ input.runner-answer { min-height: 48px; }
     return { delta: delta, direction: delta > 2 ? 'up' : delta < -2 ? 'down' : 'flat' };
   }
 
+  /** Population variance, used for both item and total so the ratio is consistent. */
+  function varianceOf(values) {
+    const list = (values || []).map(Number).filter((value) => Number.isFinite(value));
+    if (!list.length) return 0;
+    const mean = list.reduce((sum, value) => sum + value, 0) / list.length;
+    return list.reduce((sum, value) => sum + (value - mean) * (value - mean), 0) / list.length;
+  }
+
+  /**
+   * Cautious, educational reading bands. They describe internal consistency
+   * only; a high value is not proof that the exam is valid, fair or unbiased.
+   */
+  function reliabilityBand(value) {
+    if (value == null || !Number.isFinite(Number(value))) return null;
+    const coefficient = Number(value);
+    if (coefficient >= 0.9) {
+      return { level: 'very_high', label: 'بسیار بالا', note: 'همسانی درونی بسیار بالاست؛ اگر بیش از حد بالا باشد ممکن است برخی سؤال‌ها تکراری باشند.' };
+    }
+    if (coefficient >= 0.8) return { level: 'high', label: 'بالا', note: 'همسانی درونی خوب است.' };
+    if (coefficient >= 0.7) return { level: 'acceptable', label: 'قابل قبول', note: 'همسانی درونی در محدودهٔ قابل قبول است.' };
+    if (coefficient >= 0.6) return { level: 'borderline', label: 'مرزی', note: 'همسانی درونی مرزی است؛ بازبینی سؤال‌ها را در نظر بگیرید.' };
+    return { level: 'low', label: 'کم', note: 'همسانی درونی پایین است؛ سؤال‌ها ممکن است ناهمگون باشند.' };
+  }
+
+  /**
+   * Internal consistency of one exam. KR-20 is used when every eligible item is
+   * scored dichotomously (0 or full marks); Cronbach's alpha is used when at
+   * least one eligible item carries partial credit. The two coefficients answer
+   * the same question on different score models, so they are never blended.
+   *
+   * `items` is `[{ id, points, scores }]` with `scores` aligned to the
+   * `studentCount` answer sheets. A sheet missing any item score is dropped
+   * from the sample rather than filled with an invented value. Below the
+   * documented minimum, or with zero total variance, the result is
+   * `available:false` with a Persian reason and the counts actually used.
+   */
+  function reliability(items, studentCount) {
+    const total = Math.max(0, Math.floor(Number(studentCount) || 0));
+    const list = (Array.isArray(items) ? items : [])
+      .filter((item) => item && Number(item.points) > 0 && Array.isArray(item.scores))
+      .map((item) => ({ id: String(item.id == null ? '' : item.id), points: Number(item.points), scores: item.scores }));
+    const caution = 'ضریب پایایی همسانی درونی سؤال‌ها را می‌سنجد و به‌تنهایی نشانهٔ روایی، عدالت یا نبود سوگیری آزمون نیست.';
+    const unavailable = (reason, students, itemsUsed) => ({
+      available: false,
+      metric: null,
+      metricLabel: null,
+      coefficient: null,
+      students: students,
+      items: itemsUsed,
+      reason: reason,
+      interpretation: null,
+      caution: caution
+    });
+
+    // A sheet missing any item score cannot enter a coefficient.
+    const usableStudents = [];
+    for (let index = 0; index < total; index += 1) {
+      const complete = list.every((item) => {
+        const value = item.scores[index];
+        return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+      });
+      if (complete) usableStudents.push(index);
+    }
+    const n = usableStudents.length;
+    const k = list.length;
+
+    if (!k || !n) {
+      return unavailable('برای محاسبهٔ پایایی، پاسخ‌برگ نهایی‌شده و سؤال با نمرهٔ معتبر لازم است.', n, k);
+    }
+    if (n < MIN_RELIABILITY_STUDENTS) {
+      return unavailable(
+        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_STUDENTS) + ' پاسخ‌برگ واجد شرایط لازم است؛ اکنون ' + U.faNum(n) + ' پاسخ‌برگ در دسترس است.',
+        n,
+        k
+      );
+    }
+    if (k < MIN_RELIABILITY_ITEMS) {
+      return unavailable(
+        'برای محاسبهٔ پایایی دست‌کم ' + U.faNum(MIN_RELIABILITY_ITEMS) + ' سؤال با نمرهٔ معتبر لازم است؛ اکنون ' + U.faNum(k) + ' سؤال واجد شرایط است.',
+        n,
+        k
+      );
+    }
+
+    const dichotomous = list.every((item) =>
+      usableStudents.every((index) => {
+        const value = Number(item.scores[index]);
+        return Math.abs(value) < 1e-9 || Math.abs(value - item.points) < 1e-9;
+      })
+    );
+    const columns = list.map((item) => usableStudents.map((index) => Number(item.scores[index])));
+    const totals = usableStudents.map((_, column) => columns.reduce((sum, scores) => sum + scores[column], 0));
+    const zeroVariance = 'واریانس نمرهٔ کل صفر است؛ همهٔ پاسخ‌برگ‌های واجد شرایط نمرهٔ یکسان گرفته‌اند.';
+
+    let metric;
+    let coefficient;
+    if (dichotomous) {
+      metric = 'kr20';
+      const binary = columns.map((scores) => scores.map((value) => (value > 0 ? 1 : 0)));
+      const pq = binary.reduce((sum, scores) => {
+        const p = scores.reduce((acc, value) => acc + value, 0) / n;
+        return sum + p * (1 - p);
+      }, 0);
+      const binaryTotals = usableStudents.map((_, column) => binary.reduce((sum, scores) => sum + scores[column], 0));
+      const binaryVariance = varianceOf(binaryTotals);
+      if (!(binaryVariance > 0)) return unavailable(zeroVariance, n, k);
+      coefficient = (k / (k - 1)) * (1 - pq / binaryVariance);
+    } else {
+      metric = 'cronbach';
+      const totalVariance = varianceOf(totals);
+      if (!(totalVariance > 0)) return unavailable(zeroVariance, n, k);
+      const itemVariance = columns.reduce((sum, scores) => sum + varianceOf(scores), 0);
+      coefficient = (k / (k - 1)) * (1 - itemVariance / totalVariance);
+    }
+
+    if (!Number.isFinite(coefficient)) {
+      return unavailable('ضرایب پایایی با دادهٔ فعلی قابل محاسبه نیست.', n, k);
+    }
+    const rounded = round(coefficient, 3);
+    return {
+      available: true,
+      metric: metric,
+      metricLabel: metric === 'kr20' ? 'KR-20' : 'آلفای کرونباخ',
+      coefficient: rounded,
+      students: n,
+      items: k,
+      reason: null,
+      interpretation: reliabilityBand(rounded),
+      caution: caution
+    };
+  }
+
   CM.analytics = {
     MIN_SAMPLE: MIN_SAMPLE,
     MIN_TOPIC_SAMPLE: MIN_TOPIC_SAMPLE,
     MIN_DISCRIMINATION_SAMPLE: MIN_DISCRIMINATION_SAMPLE,
+    MIN_RELIABILITY_STUDENTS: MIN_RELIABILITY_STUDENTS,
+    MIN_RELIABILITY_ITEMS: MIN_RELIABILITY_ITEMS,
     describe: describe,
     percent: percent,
     distribution: distribution,
@@ -4385,7 +4527,9 @@ input.runner-answer { min-height: 48px; }
     topicAccuracy: topicAccuracy,
     actionFor: actionFor,
     teachingPlan: teachingPlan,
-    trendOf: trendOf
+    trendOf: trendOf,
+    reliability: reliability,
+    reliabilityBand: reliabilityBand
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -12216,6 +12360,9 @@ input.runner-answer { min-height: 48px; }
         return {
           questionText: a.questionText,
           type: a.type,
+          // The exam snapshot is frozen on the submission, so a released
+          // result can typeset the same formulas the student saw.
+          formulas: q && Array.isArray(q.formulas) ? q.formulas.slice() : [],
           answer: displayAnswerText(q, a.answer),
           points: a.points,
           earned: a.earned,
@@ -19375,6 +19522,7 @@ input.runner-answer { min-height: 48px; }
       const question = questions.find((q) => q.id === answer.questionId) || null;
       const card = h('div', { class: 'grade-card' },
         h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + '  (' + U.faNum(answer.points) + ' نمره)' }),
+        D.formulas(question),
         h('div', { class: 'grade-answer' }, h('span', { class: 'small muted', text: 'پاسخ دانش‌آموز: ' }), answerDisplay(question, answer.answer))
       );
       if (question) {
@@ -19475,6 +19623,7 @@ input.runner-answer { min-height: 48px; }
   }
 
   CM.views.reports = {
+    openGrading: openGrading,
     render(container) {
       const initial = CM.uiState.reports || {};
       CM.uiState.reports = null;
@@ -19843,6 +19992,44 @@ input.runner-answer { min-height: 48px; }
     );
   }
 
+  /**
+   * Internal-consistency card. It draws only what the API computed; when the
+   * sample is below the documented minimum it shows the reason and the counts
+   * instead of a coefficient, never a placeholder number.
+   */
+  function reliabilityPanel(report) {
+    const rel = report && report.reliability;
+    const students = rel && rel.students != null ? rel.students : 0;
+    const items = rel && rel.items != null ? rel.items : 0;
+    const counts = h('p', { class: 'small muted', text: 'پاسخ‌برگ واجد شرایط: ' + U.faNum(students) + ' · سؤال واجد شرایط: ' + U.faNum(items) });
+    if (!rel || !rel.available) {
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'پایایی آزمون' }), D.badge('نامشخص', 'gray')),
+        D.notice((rel && rel.reason) || 'دادهٔ کافی برای محاسبهٔ پایایی وجود ندارد.', 'info'),
+        counts,
+        rel && rel.caution ? h('p', { class: 'small muted', text: rel.caution }) : null
+      );
+    }
+    const band = rel.interpretation || {};
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'پایایی آزمون' }),
+        D.badge(
+          rel.metricLabel + ' · ' + U.faNum(rel.coefficient, { maximumFractionDigits: 3 }),
+          band.level === 'low' || band.level === 'borderline' ? 'orange' : 'green'
+        )
+      ),
+      h('div', { class: 'stats-grid' },
+        D.statCard('ضریب پایایی', U.faNum(rel.coefficient, { maximumFractionDigits: 3 }), rel.metricLabel, 'chart', 'violet'),
+        D.statCard('پاسخ‌برگ واجد شرایط', U.faNum(rel.students), 'پاسخ‌برگ نهایی با نمرهٔ معتبر', 'users', 'blue'),
+        D.statCard('سؤال واجد شرایط', U.faNum(rel.items), 'سؤال با نمرهٔ معتبر', 'bank', 'gray'),
+        D.statCard('تفسیر', band.label || '—', band.note || '', 'check', band.level === 'low' ? 'orange' : 'green')
+      ),
+      rel.interpretation && rel.interpretation.note ? D.notice(rel.interpretation.note, 'info') : null,
+      rel.caution ? h('p', { class: 'small muted', text: rel.caution }) : null
+    );
+  }
+
   function classPanel(report) {
     const byClass = report.class.byClass;
     const trend = report.class.trend;
@@ -19872,7 +20059,8 @@ input.runner-answer { min-height: 48px; }
               ]))
             : D.emptyState('کلاسی به این آزمون متصل نیست.', 'برای تحلیل کلاسی، آزمون را به یک کلاس تخصیص دهید.')
         )
-      )
+      ),
+      reliabilityPanel(report)
     ];
   }
 
@@ -20186,7 +20374,7 @@ input.runner-answer { min-height: 48px; }
     await load();
   }
 
-  CM.analyticsPage = { render: render };
+  CM.analyticsPage = { render: render, reliabilityPanel: reliabilityPanel };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -23169,6 +23357,7 @@ input.runner-answer { min-height: 48px; }
       ),
       ...detail.answers.map((answer, index) => h('div', { class: 'question-preview' },
         h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)' }),
+        D.formulas(answer),
         h('div', { class: 'small' }, h('b', { text: 'پاسخ شما: ' }), answer.answer),
         h('div', { class: 'small muted', style: { marginTop: '4px' } }, h('b', { text: 'پاسخ صحیح: ' }), answer.correctAnswer || '—'),
         h('div', { class: 'inline', style: { marginTop: '6px' } },
@@ -23755,7 +23944,8 @@ input.runner-answer { min-height: 48px; }
 
   CM.views.student = {
     renderPortal: renderPortal,
-    renderRun: renderRun
+    renderRun: renderRun,
+    openResultDetail: openResultDetail
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -29606,7 +29796,7 @@ input.runner-answer { min-height: 48px; }
         rows.length
           ? D.dataTable({
               columns: [
-                { title: 'متن', render: (row) => String(row.text || '').slice(0, 90) },
+                { title: 'متن', render: (row) => h('div', null, h('span', { text: String(row.text || '').slice(0, 90) }), D.formulas(row)) },
                 { title: 'نوع', render: (row) => typeLabel(row.type) },
                 { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
@@ -30633,7 +30823,7 @@ input.runner-answer { min-height: 48px; }
       ),
       D.dataTable({
         columns: [
-          { title: 'سؤال', render: (item) => item.text },
+          { title: 'سؤال', render: (item) => h('div', null, h('span', { text: item.text }), D.formulas(item)) },
           { title: 'نوع', render: (item) => typeLabel(item.type) },
           { title: 'بارم', render: (item) => U.faNum(item.points) }
         ],
@@ -30642,7 +30832,8 @@ input.runner-answer { min-height: 48px; }
           return {
             text: U.faNum(index + 1) + '. ' + String(question.text || 'سؤال نامشخص').slice(0, 90),
             type: question.type || '',
-            points: Number(link.points) || 0
+            points: Number(link.points) || 0,
+            formulas: Array.isArray(question.formulas) ? question.formulas : []
           };
         })
       }),
@@ -39002,6 +39193,7 @@ input.runner-answer { min-height: 48px; }
   const CM = (root.CM = root.CM || {});
   const D = CM.dom;
   const U = CM.util;
+  const S = CM.superAdminContent;
   const h = D.h;
 
   const REAUTH_SCOPE = 'ai.quota';
@@ -39027,6 +39219,72 @@ input.runner-answer { min-height: 48px; }
   function costText(value, currency) {
     if (value == null) return '—';
     return Number(value).toFixed(6) + (currency ? ' ' + currency : '');
+  }
+
+  // ----------------------------------------------------------------- status
+
+  const STATE_TONES = {
+    not_configured: 'gray',
+    disabled: 'orange',
+    unverified: 'violet',
+    healthy: 'green',
+    failing: 'red',
+    unknown: 'gray'
+  };
+
+  function timestamp(value) {
+    return value ? U.formatDateTime(value) : '—';
+  }
+
+  /**
+   * Read-only provider diagnostics. The panel only formats the API's safe
+   * status: provider, model, timeout, the two server-side gates and aggregate
+   * ledger timestamps. It never receives or shows a credential, a header or a
+   * provider payload, and a refresh makes no provider call.
+   */
+  async function renderStatus(host, options) {
+    const env = S.normalizeEnv(options);
+    const refresh = D.button('به‌روزرسانی وضعیت', { variant: 'ghost', icon: 'refresh' });
+    refresh.addEventListener('click', env.withBusy(refresh, async () => {
+      await draw();
+    }));
+
+    async function draw() {
+      env.setView(host, [h('div', { class: 'card' }, h('div', { class: 'loading', text: 'در حال خواندن وضعیت ارائه‌دهنده…' }))]);
+      let data;
+      try {
+        data = await env.client.get('/admin/ai/status');
+      } catch (error) {
+        env.setView(host, [h('div', { class: 'card' }, env.errorBox((error && error.message) || 'خواندن وضعیت هوش مصنوعی ممکن نشد.'))]);
+        return;
+      }
+      const tone = STATE_TONES[data.state] || 'gray';
+      const enabled = data.enabled || {};
+      env.setView(host, [
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h3', { text: 'وضعیت ارائه‌دهندهٔ هوش مصنوعی' }),
+            D.badge(data.stateLabel || 'نامشخص', tone),
+            refresh
+          ),
+          h('div', { class: 'stats-grid' },
+            D.statCard('ارائه‌دهنده', data.provider || '—', data.configured ? 'پیکربندی‌شده' : 'پیکربندی نشده', 'settings', data.configured ? 'blue' : 'gray'),
+            D.statCard('مدل', data.model || '—', 'مدل تنظیم‌شده', 'dashboard', 'gray'),
+            D.statCard('مهلت پاسخ', U.faNum(data.timeoutMs) + ' میلی‌ثانیه', 'مهلت هر درخواست', 'clock', 'gray'),
+            D.statCard('دسترسی سرور', enabled.effective ? 'فعال' : 'غیرفعال', enabled.platform ? 'تنظیم پلتفرم روشن' : 'تنظیم پلتفرم خاموش', 'check', enabled.effective ? 'green' : 'orange'),
+            D.statCard('آخرین موفقیت', timestamp(data.lastSuccessAt), 'از دفتر مصرف', 'up', data.lastSuccessAt ? 'green' : 'gray'),
+            D.statCard('آخرین خطا', timestamp(data.lastFailureAt), data.lastError ? data.lastError.label : 'خطای ثبت‌شده‌ای نیست', 'warning', data.lastFailureAt ? 'red' : 'gray')
+          ),
+          D.notice(data.stateDetail || '', tone === 'red' ? 'warn' : 'info'),
+          h('p', { class: 'small muted', text: 'این وضعیت فقط از پیکربندی سرور و دفتر مصرف خوانده می‌شود؛ برای نمایش آن هیچ درخواستی به ارائه‌دهنده فرستاده نمی‌شود و هیچ کلید یا مقدار محرمانه‌ای نمایش داده نمی‌شود.' }),
+          data.telemetry && data.telemetry.available === false
+            ? h('p', { class: 'small muted', text: 'دفتر مصرف در دسترس نبود؛ وضعیت عملیاتی نامشخص است.' })
+            : null
+        )
+      ]);
+    }
+
+    await draw();
   }
 
   /**
@@ -39423,6 +39681,7 @@ input.runner-answer { min-height: 48px; }
 
   async function render(body) {
     const host = h('div');
+    const statusHost = h('div');
     const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
     let view = 'usage';
@@ -39437,16 +39696,18 @@ input.runner-answer { min-height: 48px; }
     }
 
     ctx().setView(body, [
-      ctx().pageHead('عملیات هوش مصنوعی', 'مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
+      ctx().pageHead('عملیات هوش مصنوعی', 'وضعیت ارائه‌دهنده، مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
         usageButton,
         quotaButton
       ]),
+      statusHost,
       host
     ]);
+    renderStatus(statusHost, { client: client(), state: state() }).catch(() => {});
     show('usage');
   }
 
-  CM.superAdminAi = { render: render };
+  CM.superAdminAi = { render: render, renderStatus: renderStatus };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -40789,7 +41050,7 @@ input.runner-answer { min-height: 48px; }
       const errorHost = h('div');
 
       const steps = h('ol', { class: 'backup-steps' },
-        h('li', { class: 'done' }, h('strong', { text: 'بررسی یکپارچگی و سازگاری' }), h('span', { text: 'پشتیبان باید تأییدشده و هم‌نسخه با شِمای فعلی باشد.' })),
+        h('li', { class: 'done' }, h('strong', { text: 'بررسی یکپارچگی و سازگاری' }), h('span', { text: 'پشتیبان باید تأییدشده باشد و شِمای آن با این نسخه سازگار باشد؛ نسخهٔ قدیمی‌تر پیش از تعویض به‌صورت خودکار با مهاجرت‌ها به‌روز می‌شود.' })),
         h('li', null, h('strong', { text: 'تهیهٔ نسخهٔ ایمنی' }), h('span', { text: 'پیش از هر تغییر، از وضعیت فعلی یک پشتیبان تأییدشده ساخته می‌شود.' })),
         h('li', null, h('strong', { text: 'بازنویسی در محیط موقت' }), h('span', { text: 'داده در یک تراکنش نوشته می‌شود و تا پایان اعتبارسنجی برای کاربران دیده نمی‌شود.' })),
         h('li', null, h('strong', { text: 'اعتبارسنجی' }), h('span', { text: 'تعداد ردیف‌ها، ارجاع فایل‌ها و محدودیت‌های پایگاه داده بررسی می‌شوند.' })),
@@ -40867,6 +41128,12 @@ input.runner-answer { min-height: 48px; }
           ['حجم', formatBytes(preflight.backup.sizeBytes)],
           ['نسخهٔ برنامه', preflight.backup.appVersion + ' → ' + preflight.appVersion],
           ['شِمای پشتیبان', U.faNum(preflight.backup.schemaVersion || 0) + ' → ' + U.faNum(preflight.schemaVersion || 0)],
+          [
+            'حالت بازیابی',
+            preflight.restoreMode === 'forward'
+              ? 'مهاجرت رو به جلو در نسخهٔ موقت (' + U.faNum((preflight.forwardMigrations || []).length) + ' مهاجرت)'
+              : 'هم‌نسخه، بدون مهاجرت'
+          ],
           ['محیط هدف', preflight.environment],
           ['تعویض', 'تراکنشی (اتمیک) با نسخهٔ ایمنی اجباری']
         ]),
@@ -44121,6 +44388,7 @@ input.runner-answer { min-height: 48px; }
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
+        D.formulas(answer),
         h('p', {
           class: 'muted',
           text:
