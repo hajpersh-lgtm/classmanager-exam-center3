@@ -212,7 +212,7 @@ jobs:
             echo "set net:max-retries 3"
             echo "set net:timeout 30"
             echo "set net:reconnect-interval-base 5"
-            echo "open -u $FTP_USERNAME, ftp://$connect_host:$FTP_PORT"
+            echo "open --user \"$FTP_USERNAME\" --env-password ftp://$connect_host:$FTP_PORT"
           } > "$RUNNER_TEMP/ftps-head.txt"
           echo "FTPS endpoint resolved to $endpoint_ip; TLS identity verified as $connect_host."
 
