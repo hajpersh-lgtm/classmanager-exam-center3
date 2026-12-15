@@ -13,8 +13,10 @@
  * documentation-only, or a modification of one exact independent test file).
  * Everything else is High Risk, including backend, API,
  * authentication, authorization, database, migrations, the shared exam engine,
- * UI code, any unknown path, any deletion, any copy, any rename, any binary
- * change and any diff that cannot be parsed.
+ * UI code, a published release artifact (the standalone HTML, the release ZIP
+ * and the SHA-256 manifest are always High Risk: recognising the path names the
+ * reason, it never lowers the class), any unknown path, any deletion, any copy,
+ * any rename, any binary change and any diff that cannot be parsed.
  *
  * Documentation (Markdown under docs/ and the root README/CHANGELOG) is inert
  * at runtime and is therefore allowlisted before the keyword rules, so a page
@@ -74,10 +76,33 @@ const DATABASE_WORDS = new Set([
 const hasWord = (repoPath, words) => pathTokens(repoPath).some((token) => words.has(token));
 
 /*
+ * Published release artifacts.
+ *
+ * `dist/` holds the standalone HTML and the ZIP that ships it, and the SHA-256
+ * manifest is what an operator verifies them against. These are the one surface
+ * where the diff *is* the thing that runs on someone's machine: the standalone
+ * HTML executes in the browser, the ZIP is a distribution container, and the
+ * manifest decides whether either is accepted. Naming the path only makes the
+ * reason precise — it never lowers the class, so every one of these files stays
+ * High Risk and needs the human sign-off described in
+ * docs/APPROVED-PUBLISHING.md § "Independent human approval".
+ */
+const RELEASE_ARTIFACT = (p) =>
+  p === 'dist' || p.startsWith('dist/') || /^docs\/RELEASE-[^/]*SHA256SUMS$/i.test(p);
+
+const RELEASE_ARTIFACT_REASON =
+  'Published release artifact (executable or distributed content): needs a documented human sign-off';
+
+/*
  * Evaluated in order; the first match names the reason. Every entry is High
  * Risk, so the order only decides which reason is reported.
  */
 export const HIGH_RISK_RULES = [
+  {
+    id: 'release-artifact',
+    reason: RELEASE_ARTIFACT_REASON,
+    matches: (p) => RELEASE_ARTIFACT(p),
+  },
   {
     id: 'exam-engine',
     reason: 'Exam computation, grading or question-schema change',
@@ -283,6 +308,16 @@ function classifyFile(file) {
     return verdict(base, 'high', 'deleted', 'a deletion is never a low-risk change');
   }
   if (file.binary) {
+    // A published artifact is still named as one: the reason a reviewer needs is
+    // what the file is, not only that git could not print it as text.
+    if (RELEASE_ARTIFACT(repoPath)) {
+      return verdict(
+        base,
+        'high',
+        'release-artifact',
+        `${RELEASE_ARTIFACT_REASON}; a binary change cannot be reviewed as text`,
+      );
+    }
     return verdict(base, 'high', 'binary', 'a binary change cannot be reviewed as text');
   }
   if (file.hunks === 0) {

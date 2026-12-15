@@ -385,14 +385,32 @@ const entryExists = (target) => {
   }
 };
 
-const waitForFile = async (file, label, ms = 15000) => {
+/*
+ * Wait for a JSON readiness file to be *complete*, not merely present.
+ *
+ * `fs.writeFileSync` creates the file (zero length) and only then writes the
+ * bytes, so a reader that waits on `existsSync` alone can open the file in
+ * between and parse `''` — "Unexpected end of JSON input". Waiting for a body
+ * that parses removes the race without weakening anything: a file that never
+ * completes still fails, with the label.
+ */
+const waitForJson = async (file, label, ms = 15000) => {
+  let parsed;
   await withTimeout(
     (async () => {
-      while (!fs.existsSync(file)) await new Promise((resolve) => setTimeout(resolve, 5));
+      for (;;) {
+        try {
+          parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+          return;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
     })(),
     ms,
     label,
   );
+  return parsed;
 };
 
 /*
@@ -710,7 +728,9 @@ import { acquireLock, releaseLock } from ${JSON.stringify(pathToFileURL(AGENT).h
 const [root, gate] = process.argv.slice(2);
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const lockPath = acquireLock(root, ${STALE_MS}, { warn: () => {} });
-fs.writeFileSync(gate + '.ready', JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath) }));
+const ready = gate + '.ready';
+fs.writeFileSync(ready + '.tmp', JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath) }));
+fs.renameSync(ready + '.tmp', ready);
 while (!fs.existsSync(gate + '.release')) wait(2);
 const released = releaseLock(lockPath);
 process.stdout.write(JSON.stringify({ pid: process.pid, acquired: Boolean(lockPath), released }) + '\\n');
@@ -738,8 +758,7 @@ process.stdout.write(JSON.stringify({ pid: process.pid, acquired: Boolean(lockPa
   });
   const finished = new Promise((resolve) => child.on('close', (code) => resolve(code)));
 
-  await waitForFile(`${gate}.ready`, 'the first process never took the lock');
-  const ready = JSON.parse(fs.readFileSync(`${gate}.ready`, 'utf8'));
+  const ready = await waitForJson(`${gate}.ready`, 'the first process never took the lock');
   assert.equal(ready.acquired, true, 'the first process takes the lock');
 
   // The run has now held the lock for far longer than the stale window.
