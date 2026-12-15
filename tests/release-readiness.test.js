@@ -460,6 +460,61 @@ test('the owner runbook states all four operator fields for every step', () => {
   }
 });
 
+// The canonical digest of the active build is the one the upgrade tool pins, not
+// a copy kept in these documents, so an expected value cannot drift away from the
+// build the operator actually installs. Both runbooks are checked: the failure
+// this guards against is a document quoting a superseded build as the expected
+// result, which is exactly how a stale 2.0.0 value survived in the runbook.
+let upgradeToolPromise;
+const loadUpgradeTool = () =>
+  (upgradeToolPromise ??= import(pathToFileURL(path.join(root, 'tools/upgrade-host-agent.mjs')).href));
+
+test('every digest an operator compares on the host is the full, canonical 2.1.0 value', async () => {
+  const tool = await loadUpgradeTool();
+  const canonical = tool.AGENT_2_1_0_SHA256;
+  assert.match(canonical, /^[0-9a-f]{64}$/, 'the upgrade tool pins a whole digest, never an abbreviation');
+  assert.equal(tool.AGENT_2_1_0_VERSION, '2.1.0');
+  assert.equal(canonical, sha256(fs.readFileSync(AGENT)), 'the pinned 2.1.0 digest is the agent in this repository');
+
+  // Every build these documents may legitimately name.
+  const known = new Set([LEGACY_SHA256, tool.AGENT_1_0_0_SHA256, tool.AGENT_2_0_0_SHA256, canonical]);
+
+  for (const file of ['docs/HOST-AGENT-UPGRADE-CHECKLIST.md', RUNBOOK]) {
+    const text = read(file);
+    for (const digest of text.match(/\b[0-9a-f]{64}\b/g) ?? []) {
+      assert.ok(known.has(digest), `${file} names a known build, not the digest ${digest}`);
+    }
+    // A digest the operator compares against the host must be whole: an
+    // abbreviated one matches nothing, so it can neither pass nor stop a step.
+    for (const row of text.split('\n').filter((line) => line.includes('**Expected output**'))) {
+      assert.doesNotMatch(
+        row,
+        /\b[0-9a-f]{8,63}…[0-9a-f]{4,64}\b/,
+        `${file}: an expected digest is written in full`,
+      );
+    }
+  }
+
+  // The rows that state what the upgraded host must print name the active build,
+  // and no longer quote the 2.0.0 build as the value to expect.
+  const lines = read(RUNBOOK).split('\n');
+  for (const marker of [
+    'After step 6 the same command must print',
+    'The agent digest is still',
+    '`installed.sha256` =',
+    'for `main` (agent `2.1.0`)',
+  ]) {
+    const row = lines.find((line) => line.includes(marker));
+    assert.ok(row, `the runbook states what the host prints: ${marker}`);
+    assert.ok(row.includes(canonical), `${marker} names the canonical 2.1.0 digest`);
+    if (marker !== 'for `main` (agent `2.1.0`)') {
+      // The step 6 row keeps the 2.0.0 digest on purpose, as the older build it
+      // replaces; the others must state the installed value and nothing older.
+      assert.ok(!row.includes(tool.AGENT_2_0_0_SHA256), `${marker} no longer quotes the 2.0.0 digest as the expected value`);
+    }
+  }
+});
+
 test('the runbook installs 2.0.0 before it asks it anything, and preflight before the dry run', () => {
   const blocks = runbookSteps(read(RUNBOOK));
   const find = (needle) => {
