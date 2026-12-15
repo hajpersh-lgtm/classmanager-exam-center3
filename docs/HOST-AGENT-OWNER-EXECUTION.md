@@ -1,4 +1,4 @@
-# Owner execution package: host agent `1.0.0` → `2.0.0`
+# Owner execution package: host agent `1.0.0` → `2.1.0`
 
 **What this is.** The runnable half of the upgrade: the exact order of commands an operator runs on
 the cPanel host, and for each one what must be true before it, what a correct result looks like,
@@ -29,7 +29,7 @@ Paths used below:
 
 **Shortcut, and the recommended path.** [`tools/upgrade-host-agent.mjs`](../tools/upgrade-host-agent.mjs)
 does steps 5–8 as one gated command on the host — it refuses to start any file whose sha256 is not
-the pinned `2.0.0` digest, backs the old build up, installs the verified build, then runs `--version`
+the pinned `2.1.0` digest, backs the old build up, installs the verified build, then runs `--version`
 and `--preflight` on it — and reports steps 1–3 as checks. `--apply` runs inside an owner-declared
 maintenance window (cron stopped, `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`) because the `1.0.0` lock
 cannot be claimed atomically from outside the agent. See §7. Steps 4, 9, 10 and 11 stay owner
@@ -65,8 +65,8 @@ actions.
 | 3 | Install `release-signing.pub` | The new agent must never start without a key it can use |
 | 4 | Set `RELEASE_PROVENANCE_KEY` (secret) and `STATE_SIGNING_PUBLIC_KEY` (variable) | The workflow must trust the host's state, and the host the workflow's packages |
 | 5 | Preserve the rollback artifact and the state copies | A rollback needs bytes that exist **before** the upgrade |
-| 6 | Install agent `2.0.0`, `chmod 700` | — |
-| 7 | `--version` | Safe only on a file whose digest already matches `2.0.0` |
+| 6 | Install agent `2.1.0`, `chmod 700` | — |
+| 7 | `--version` | Safe only on a file whose digest already matches `2.1.0` |
 | 8 | `--preflight`, read-only | **After** step 6, never before: on `1.0.0` this flag is unknown and the run becomes a release |
 | 9 | `--dry-run` | After preflight passes; it takes the lock, so it is the last check before publishing |
 | 10 | Confirm nothing was touched | Proves steps 6–9 changed no release state |
@@ -129,13 +129,13 @@ so no cron tick may overlap it.
 | **Stop if** | The backup is missing or its digest is not the `1.0.0` value. Recreate it first: `cp -p apply-release.mjs apply-release.mjs.backup-20261214` (while step 1 still shows the `1.0.0` digest), or from `git show 732a546:deploy/cpanel/agent/apply-release.mjs`. |
 | **Safe recovery** | Nothing in production changed. Recreate the backup from the source named above and re-run the step. |
 
-### Step 6 — Install agent `2.0.0`
+### Step 6 — Install agent `2.1.0`
 
 | | |
 | --- | --- |
 | **Precondition** | Step 5 done: a verified `1.0.0` backup exists. No cron run in progress. |
 | **Command** | Copy `deploy/cpanel/agent/apply-release.mjs` from `main` to `/home/xdars/xdars-deploy-agent/apply-release.mjs` (File Manager upload or terminal), then `chmod 700` it.<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>Compare with `git show <commit>:deploy/cpanel/agent/apply-release.mjs \| sha256sum` computed on a trusted machine. |
-| **Expected output** | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` for commit `36c7749` — and the same value you computed for the commit you installed. |
+| **Expected output** | `4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859` for `main` (agent `2.1.0`). `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` is the older `2.0.0` build for commit `36c7749` — and the same value you computed for the commit you installed. |
 | **Stop if** | The digests differ (a truncated or partial copy), or the file is not executable by its owner only (`700`). Do not run it. |
 | **Safe recovery** | Copy the file again from the same commit and re-check the digest. If the copy keeps failing, restore the `1.0.0` backup (checklist §6) and stop — a rollback costs publishing, not the running application. |
 
@@ -160,17 +160,17 @@ Install it exactly as in step 6
 
 | | |
 | --- | --- |
-| **Precondition** | Step 6 done: the installed digest matches `2.0.0`. **Never run this flag on a build whose digest is unknown or `1.0.0`.** |
+| **Precondition** | Step 6 done: the installed digest matches `2.1.0`. **Never run this flag on a build whose digest is unknown or `1.0.0`.** |
 | **Command** | `/home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --version` |
-| **Expected output** | One JSON line: `{"agent":"cmec-release-agent","version":"2.0.0","manifestFormat":2,"stateFormat":2,"provenanceSchema":"cmec-release-provenance/1","productionWorkflow":".github/workflows/publish.yml"}` |
-| **Stop if** | `version` is not `2.0.0`, `manifestFormat` is not `2`, or the command prints anything else (usage text, a report, an error). |
+| **Expected output** | One JSON line: `{"agent":"cmec-release-agent","version":"2.1.0","manifestFormat":2,"stateFormat":2,"provenanceSchema":"cmec-release-provenance/1","productionWorkflow":".github/workflows/publish.yml"}` |
+| **Stop if** | `version` is not `2.1.0`, `manifestFormat` is not `2`, or the command prints anything else (usage text, a report, an error). |
 | **Safe recovery** | Nothing was written: `--version` reads no file, takes no lock, needs no environment. Return to step 6 with the correct commit. |
 
 ### Step 8 — Read-only preflight
 
 | | |
 | --- | --- |
-| **Precondition** | Step 7 passed — the 2.0.0 install (step 6) is done; never run this flag before it, on `1.0.0` it is an unknown argument and the run becomes a release. `CMEC_ENV=production` and `CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1` are in the invocation — both are **required**, `2.0.0` has no default for either. |
+| **Precondition** | Step 7 passed — the 2.1.0 install (step 6) is done; never run this flag before it, on `1.0.0` it is an unknown argument and the run becomes a release. `CMEC_ENV=production` and `CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1` are in the invocation — both are **required**, `2.0.0` has no default for either. |
 | **Command** | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight` |
 | **Expected output** | Exit `0` and a JSON object with `"ok": true`, `"problems": []`, and every blocking check `ok`: `app-root`, `containment`, `environment`, `state-key`, `release-public-key`, `release-paths`, `health-url`. Non-blocking checks (`staging-incoming`, `state`, `program`) may report anything; `program` echoes the digest you verified in step 6. |
 | **Stop if** | Exit `2`, or a non-empty `problems` list. Each entry names the check and the prerequisite to fix — read it, do not work around it. A `state-key` failure sends you back to step 2, `release-public-key` to step 3, `environment`/`health-url` to the invocation. |
@@ -186,7 +186,7 @@ Install it exactly as in step 6
 | **Stop if** | Exit `1`, or `verdict.problems` names a disagreement. "the process answering is not the tree on disk" means Passenger serves a different tree than the agent writes — check `startup.current` before changing anything. "the signed state says X, the API reports Y" means an older process is still answering. Record the whole JSON in the release report; do not restart anything to make it agree. |
 | **Safe recovery** | Nothing was applied, locked or written. Re-run it as often as needed; it is the command to attach to any release problem report. |
 
-### Step 9 — Dry run (2.0.0 only)
+### Step 9 — Dry run (2.0.0 and later)
 
 | | |
 | --- | --- |
@@ -269,7 +269,7 @@ the agent itself is the problem follow checklist §6.
 | Installed digest matches no known build | Do not run the file, and do not let `upgrade-host-agent.mjs --apply` replace it — the tool reports it as blocking and leaves the file untouched | Identify the bytes first (`sha256sum`, and where they came from), then replace from a named commit (step 6) |
 | `state-signing.key` missing **and** a `state.json` exists | Do not generate a key | Owner decides; a new key orphans the existing state |
 | `release-signing.pub` is a private key or the wrong `keyId` | Do not install it | Re-copy the public half (step 3) |
-| `--version` does not report `2.0.0` / `manifestFormat: 2` | Do not run `--preflight` or `--dry-run` | Back to step 6 |
+| `--version` does not report `2.1.0` / `manifestFormat: 2` | Do not run `--preflight` or `--dry-run` | Back to step 6 |
 | `--preflight` exits `2` | Do not run `--dry-run` | Fix the named check (steps 2, 3, or the invocation) |
 | `--dry-run` is overlapped or exits non-zero | Do not publish | Re-run when quiet; read the report for exit `1` |
 | `.deployed-sha` appeared during the upgrade | Do not publish | Something ran as a release — investigate with the owner |
@@ -282,7 +282,7 @@ the agent itself is the problem follow checklist §6.
 1. Confirm `state-signing.key` on the host (step 2) — its presence is **unconfirmed**.
 2. Install `release-signing.pub` and verify its `keyId` (step 3).
 3. Set `RELEASE_PROVENANCE_KEY` and `STATE_SIGNING_PUBLIC_KEY` (step 4).
-4. Install `2.0.0`, then run `--version`, `--preflight` and `--dry-run` on it (steps 6–9).
+4. Install `2.1.0`, then run `--version`, `--preflight` and `--dry-run` on it (steps 6–9).
 5. Dispatch the first publish with the migration attestation (step 11 / §4).
 
 Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
@@ -298,10 +298,10 @@ installs a key.
 
 | | |
 | --- | --- |
-| **Precondition** | The `2.0.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
+| **Precondition** | The `2.1.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
 | **Command** | `cd /home/xdars/xdars-deploy-agent`<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node upgrade-host-agent.mjs --check`<br>then, inside the window:<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 CMEC_UPGRADE_MAINTENANCE_WINDOW=1 /home/xdars/nodevenv/xdars/24/bin/node upgrade-host-agent.mjs --apply` |
 | **Why the window is required** | The `1.0.0` lock cannot be claimed atomically from outside the agent, and a cron tick can take it in the instant between any check and the `rename` that installs the file. Reading the lock twice does not close that gap, and this tool must not take the lock itself. So `--apply` refuses without the window, and re-checks the lock **and** the process table immediately before the swap; if either is not quiet, it aborts with nothing written. Stop cron first: the window is the guarantee, the scan only proves the moment. |
-| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.0.0"`, `installed.build` `"1.0.0"`, a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `fe368e4c…b607b2`. |
+| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.1.0"`, `installed.build` `"1.0.0"` (or `"2.0.0"`), a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `4778dcc8…d22859`. |
 | **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0` digest nor the pinned `2.0.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
 | **Safe recovery** | `--check` writes nothing at all. A failed `--apply` either restored the backup it names — the result says `"restored": true` only when the restored file's digest **and** permissions were verified — or wrote nothing. If the result says the rollback could not be verified, it names the `backup` path: put that file back by hand before anything runs. `sha256sum apply-release.mjs` says which build is live. Nothing in the application root was touched either way. |
 
@@ -311,7 +311,7 @@ secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), co
 
 ### How the tool guarantees the bytes it runs
 
-Nothing is executed until its sha256 equals the pinned `2.0.0` digest, and the executed bytes are
+Nothing is executed until its sha256 equals the pinned `2.1.0` digest, and the executed bytes are
 the verified bytes: the tool reads the file once, hashes those bytes, writes them to a private
 `0700`/`0500` copy inside the agent root, hashes that copy **through the descriptor it hands to the
 child**, and starts `node --preserve-symlinks-main /proc/self/fd/3` with that descriptor inherited.
