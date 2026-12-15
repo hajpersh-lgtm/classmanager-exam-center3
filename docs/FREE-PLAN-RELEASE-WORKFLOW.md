@@ -104,13 +104,11 @@ workflow**, and only from `main`:
 
 The FTP account is chrooted to `xdars-deploy`; it cannot reach the application root. The program
 that applies a release, `deploy/cpanel/agent/apply-release.mjs`, is installed at
-`/home/xdars/xdars-deploy-agent/apply-release.mjs`, **outside** that chroot, and runs on a cron
-every five minutes.
+`/home/xdars/xdars-deploy-agent/apply-release.mjs`, **outside** that chroot, as agent **`2.1.0`**
+(manifest format 2, reported passing preflight). The cron entry is **disabled**: a package waits in
+`incoming/` until the owner enables it or runs the agent by hand.
 
-The list below describes the agent **in this repository**. The host still runs the older build, which
-understands only manifest format 1, so the signed-provenance rule below starts applying only after
-that agent and the matching `release-signing.pub` are installed (see *Upgrading the host agent* in
-[FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md)). It:
+The list below describes the agent that is installed. It:
 
 * verifies the manifest's signed provenance against the release public key installed next to it, and
   applies only a package signed by the approved publish workflow for this repository, this run and
@@ -142,10 +140,10 @@ no credential, no client, no remote path.
 There is a second, independent barrier — the release-provenance change. The package the dry run
 builds is on the `staging` channel and carries no signature (the workflow never receives
 `RELEASE_PROVENANCE_KEY`), so the production agent refuses it on that basis alone. That barrier is
-**implemented and CI-tested but not yet active on the host**: the installed agent predates format 2
-and refuses such a package for a blunter reason (it does not understand the format), and the upgraded
-agent plus the matching `release-signing.pub` have not been installed yet. Do not count on it until
-that upgrade is done and a publish has been verified end to end.
+**implemented, CI-tested and installed**: the host runs agent `2.1.0`, which refuses a staging or
+unsigned package before it reads the archive. What has not been recorded is the release key's
+identity and a publish carried through end to end, so the barrier is installed but not yet proven on
+the host.
 
 The dry run therefore does **not** test the real host agent, the cron tick, a health probe or FTP
 transport — only an approved `publish.yml` publish does that. A host-side staging rehearsal would

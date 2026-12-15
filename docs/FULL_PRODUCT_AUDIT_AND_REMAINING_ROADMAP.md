@@ -38,7 +38,7 @@ worse in practice because a new migration has landed.
 | Latest `main` SHA | `4c70f68646233dd2c0ec5d6e6b19e874cf75f01d` |
 | Areas audited | **15** (see §B) |
 | Feature rows re-assessed | **50** — 40 complete & verified · 5 partially implemented · 1 implemented-not-verified · 4 not implemented (3 intentional) |
-| Critical (P0) blockers | **0 open in code** — P0-1 is addressed on two independent levels, and they are **not** at the same stage. (a) *Workflow isolation — active now:* the staging dry run builds and validates its package locally and cannot upload anything, so a dry-run package has no path to production. (b) *Signed release provenance — implemented and CI-tested, not yet active on the host:* the agent applies only a package signed by the owner-gated publish job, once it is the format-2 agent with the matching `release-signing.pub`. Production publishing stays blocked until that upgrade is installed and verified; until then layer (b) enforces nothing on the host and layer (a) is the protection actually in force |
+| Critical (P0) blockers | **0 open in code** — P0-1 is addressed on two independent levels, and they are **not** at the same stage. (a) *Workflow isolation — active now:* the staging dry run builds and validates its package locally and cannot upload anything, so a dry-run package has no path to production. (b) *Signed release provenance — implemented, CI-tested and installed:* the host runs agent `2.1.0` (manifest format 2) with a reported passing preflight, so it refuses a staging, unsigned or old-format package before reading the archive. What is still unverified is the key identity behind that check (`release-signing.pub` / `RELEASE_PROVENANCE_KEY`) and a publish carried through end to end; the cron is disabled, so nothing is applied automatically |
 | Release-blocking (P1) defects | **0 open** — P1-1 (an archive taken before the latest migration could not be restored) is closed in Phase 2: an older archive is now brought forward by replaying the repository's own migrations in an isolated staging schema and promoting the validated result. See §C.2 and [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md) |
 | Important incomplete functionality (P2) | **3** |
 | Polish / improvements (P3) | **8** (one of them is a designed gate, not a defect) |
@@ -179,11 +179,11 @@ Legend: **CV** = COMPLETE & VERIFIED · **IV** = IMPLEMENTED BUT NOT FULLY VERIF
 
 **P0-1 · The owner-only production gate can be bypassed through the staging dry-run workflow.**
 
-**Status: fixed in code on `secure-package-provenance` (PR #85, unmerged); the host-agent upgrade is
-still pending, so production publishing remains blocked.** The fix has two independent layers, but
-they are not at the same stage: layer 2 is active as soon as the workflow is on `main`, while layer 1
-is implemented and CI-tested yet enforces nothing on the host until the upgrade is done. Each one
-alone keeps a dry-run package out of production — only the first one does so today:
+**Status: fixed in code and installed on the host as agent `2.1.0` (manifest format 2, reported
+passing preflight); the release key's identity is unverified and the cron is disabled, so production
+publishing still needs the owner.** The fix has two independent layers, and both are now in place:
+layer 2 is active as soon as the workflow is on `main`, and layer 1 runs on the host. Each one alone
+keeps a dry-run package out of production:
 
 1. **A signature, not a manifest field.** `publish.yml` signs the release manifest (format 2) with
    `RELEASE_PROVENANCE_KEY`, a repository secret reachable only in that workflow's owner-gated
@@ -205,14 +205,14 @@ packager, including new cases that pin the staging workflow's isolation, prove a
 validation leaves a populated production staging tree byte-for-byte unchanged, and prove the local
 validator never extracts a package its own inspection rejected (a recording `tar` wrapper shows the
 extraction command is not invoked for a linked member, a special file, an unsafe path, a digest or
-size mismatch, or a file-list mismatch). **Not operational yet** — the host still runs the format-1
-agent, so the host-side boundary is not live until the agent is replaced and `release-signing.pub` is
-installed and verified on the host. The analysis below records the pre-fix state and is kept as the
-root-cause record.
+size mismatch, or a file-list mismatch). **Installed on the host as agent `2.1.0`** (manifest format
+2, reported passing preflight); the release key's identity is not recorded in this repository and the
+cron is disabled, so the boundary is live but a publish still needs the owner. The analysis below
+records the pre-fix state and is kept as the root-cause record.
 
 *(Pre-fix state, kept as the root-cause record. `staging-dry-run.yml` no longer uploads anything: it
 builds and validates the package on the runner, so the upload path described below does not exist on
-`secure-package-provenance`.)*
+`main`.)*
 
 `publish.yml` correctly requires the repository owner to dispatch it (`publish.yml:64-105`: event
 must be `workflow_dispatch`, ref `refs/heads/main`, `GITHUB_ACTOR` **and**
@@ -382,7 +382,7 @@ improvement.
 
 | # | Priority | Task | Problem / acceptance criteria | Depends on | Risk if deferred |
 | --- | --- | --- | --- | --- | --- |
-| **R1** | **P0** | Close the dry-run release bypass — **code done on `secure-package-provenance`; host agent upgrade pending** | Two layers, each sufficient, at different stages. (a) *Pending host activation:* signed release provenance (manifest format 2) — the publish workflow signs with `RELEASE_PROVENANCE_KEY` and the agent verifies with `release-signing.pub`, refusing a staging, unsigned, foreign, tampered, replayed or old-format package before it reads the archive; implemented and CI-tested, but the host still runs the format-1 agent, so nothing is enforced there yet. (b) *Active now:* the staging dry run builds and validates locally, holds no secret, installs no upload client and cannot write to the production staging area. Regression tests prove a staged dry-run package is neither selected nor applied, and that a dry-run validation leaves a production staging tree unchanged | host agent upgrade + `release-signing.pub` install | Publishing stays blocked until the host runs the new agent — safe, but unavailable |
+| **R1** | **P0** | Close the dry-run release bypass — **code done and agent `2.1.0` installed on the host; key identity and first publish pending** | Two layers, each sufficient, at different stages. (a) *Installed on the host:* signed release provenance (manifest format 2) — the publish workflow signs with `RELEASE_PROVENANCE_KEY` and the agent verifies with `release-signing.pub`, refusing a staging, unsigned, foreign, tampered, replayed or old-format package before it reads the archive; the host now runs `2.1.0` and reported a passing preflight. (b) *Active now:* the staging dry run builds and validates locally, holds no secret, installs no upload client and cannot write to the production staging area. Regression tests prove a staged dry-run package is neither selected nor applied, and that a dry-run validation leaves a production staging tree unchanged | confirm the release key's `keyId` and that `RELEASE_PROVENANCE_KEY` holds its private half; owner dispatch | Publishing stays unavailable until the key is confirmed and the owner dispatches — the agent side is done, and the cron is disabled |
 | **R2** | **P1** | Restore older full archives — **done in Phase 2** | An older archive is rebuilt in a staging schema by replaying the repository's migrations to the archive's version, forward-migrated, validated and promoted in one transaction; a newer or unknown schema is refused in preflight with an actionable message; `backup-restore-history.test.ts` covers both directions and every refusal. Remaining work is operational: a rehearsal on a copy of production and an RTO measurement | — | — (closed) |
 | **R3** | **P2** | Finish formula rendering — **done in Phase 3** | `formulas` is now carried in the released-result, review and grading payloads and the existing `D.formulas` helper is called on every remaining surface (student result detail, result review, teacher grading sheet, question pickers); `tests/formula-surfaces.test.js` asserts each surface renders and that a sheet stored before the projection still shows its formulas from the snapshot | — | — (closed) |
 | **R4** | **P2** | Reliability coefficient or an honest claim — **done in Phase 3** | KR-20 for dichotomous items and Cronbach's α when any eligible item carries partial credit, with a documented minimum of 10 eligible sheets and 3 eligible items, incomplete-sheet and zero-variance guards, and a structured `available:false` answer below the bounds; documented in `docs/EXAM-ANALYTICS.md` §3 and shown on the analytics page | — | — (closed) |
@@ -414,8 +414,8 @@ pilot will surface first.
 Everything below was executed in this audit, in the project's own compose stack
 (`docker compose --project-name app -f docker-compose.base44.yml`), against the merged branch
 (`main` `4c70f68`). No production data, host or provider was involved. The two rows marked *(P0-1
-fix, on this branch)* were executed on the `secure-package-provenance` branch, where that fix lives;
-every other row is unchanged from the `4c70f68` pass.
+fix)* were executed on the branch that carried that fix, now merged into `main`; every other row is
+unchanged from the `4c70f68` pass.
 
 | Check | Command / environment | Result |
 | --- | --- | --- |
@@ -423,8 +423,8 @@ every other row is unchanged from the `4c70f68` pass.
 | Frontend suite | `docker compose … exec -T web sh -c 'cd /workspace && node --test tests/*.test.js'` — Node **24.24.0**, `node:24-bookworm-slim` | **675 tests · 671 pass · 3 fail · 1 skipped** (19.7 s) |
 | The 3 frontend failures | all three are `tests/ftps-release.test.js` cases that shell out to `git`; the dev image has no `git` binary (`AssertionError: git init -q: undefined`) | **environment-only** |
 | Release suite with git present | throwaway `node:24-bookworm-slim` + `apt-get install git`; `node --test tests/ftps-release.test.js` | **57/57 pass, 0 fail** — the suite is green when `git` exists |
-| Release provenance suite (P0-1 fix, on this branch) | `node --test tests/ftps-release.test.js` — Node **22.23.5** on the sandbox host (`git` and `tar` present) | **84 tests · 84 pass · 0 fail** (20.9 s). New cases: signed production package applied; real packager → agent round trip; staging package refused; forged owner; foreign run id; missing provenance; untrusted key; tampered digest; tampered signature; old format 1; replay outside the freshness window; no public key installed; scanner never selects a staging-only package |
-| Staging-isolation cases (P0-1 follow-up, on this branch) | same suite | **4 cases · 4 pass**: the staging workflow holds no secret, no upload client, no remote verb and no `incoming/` path; a dry-run validation leaves a populated production staging tree byte-for-byte unchanged; the local validator checks manifest, archive members and every file digest/size and refuses a misdescribed archive, a linked member, a wrong commit and a wrong channel; the validator CLI reports its result and exits non-zero on a bad package |
+| Release provenance suite (P0-1 fix) | `node --test tests/ftps-release.test.js` — Node **22.23.5** on the sandbox host (`git` and `tar` present) | **84 tests · 84 pass · 0 fail** (20.9 s). New cases: signed production package applied; real packager → agent round trip; staging package refused; forged owner; foreign run id; missing provenance; untrusted key; tampered digest; tampered signature; old format 1; replay outside the freshness window; no public key installed; scanner never selects a staging-only package |
+| Staging-isolation cases (P0-1 follow-up) | same suite | **4 cases · 4 pass**: the staging workflow holds no secret, no upload client, no remote verb and no `incoming/` path; a dry-run validation leaves a populated production staging tree byte-for-byte unchanged; the local validator checks manifest, archive members and every file digest/size and refuses a misdescribed archive, a linked member, a wrong commit and a wrong channel; the validator CLI reports its result and exits non-zero on a bad package |
 | Validator extraction-safety cases (PR #85 review fix) | same suite, with a recording `tar` wrapper that logs every invocation | **8 cases · 8 pass**: a valid package is extracted exactly once; a symbolic link, a special file (FIFO) and an unsafe member path (`..`, an absolute path, `.env`) are each refused **and** the extraction command is never invoked; the escape fixture (a link out of the tree plus a member landing through it) writes nothing outside the package; a digest mismatch, a size mismatch and a file-list mismatch each prevent extraction; temporary extraction directories are removed on success and on failure. All 8 fail against the pre-fix validator (which ran `tar -xzf` on every rejected archive) |
 | Full frontend suite with the provenance tests | `node --test tests/*.test.js` — Node **22.23.5**, sandbox host | **702 tests · 702 pass · 0 fail** |
 | Backend suite, PostgreSQL 16 | `npm run build` then `DATABASE_URL_TEST=…@db:5432/cmec_test node --test dist/test/*.test.js` (`postgres:16-alpine`) | build **OK**; **639 tests · 639 pass · 0 fail** (107.3 s) |
@@ -457,8 +457,8 @@ the real agent and the real packager, but no workflow was dispatched and nothing
 5. **Production / cPanel runtime, FTPS upload and host-agent apply.** Code-read only. The P0-1
    boundary is now covered by executed regression tests against the real agent and packager, and the
    staging dry run is local-only, so it exercises neither the host agent nor FTP transport. No
-   workflow was dispatched, nothing was uploaded to the real FTP host, and the real host still runs
-   the pre-fix agent until it is upgraded and the release public key installed.
+   workflow was dispatched and nothing was uploaded to the real FTP host; the host runs agent
+   `2.1.0`, and the release public key's identity is an owner check that is not recorded here.
 6. **Keyboard-only navigation and screen-reader passes** on signed-in screens.
 7. **Load/scale behaviour.** `tools/loadtest/` (k6 exam-cycle harness + seed) exists but was not
    run; the per-teacher AI burst guard is process-local.
@@ -492,6 +492,6 @@ the real agent and the real packager, but no workflow was dispatched and nothing
 | P2-4 older full archive refused | **closed (P1-1, Phase 2)** | The schema-equality gate was replaced by a staged forward restore that replays the real migrations and validates before promoting; a newer or unknown schema is still refused. Proven by `backup-restore-history.test.ts` on PostgreSQL 16 and 18 |
 | P2-5 no admin AI provider surface | **closed (R5, Phase 3)** | `GET /admin/ai/status` and a read-only panel section report provider, model, timeout, the two gates, aggregate ledger evidence and the last error category; no provider call and no key surface |
 | P3-1 … P3-6 | **P3-1 … P3-6, all still present** | Re-checked individually; P3-6 confirmed to be a designed gate |
-| — | **P0-1 (new, fixed in code; host activation pending)** | The staging dry-run workflow could stage a package the production cron would apply. The upload path is gone — the staging dry run now builds and validates locally without uploading anything, and that is in force today. Signed release provenance is implemented and CI-tested but enforces nothing on the host until the format-2 agent and `release-signing.pub` are installed, so publishing stays blocked in the meantime |
+| — | **P0-1 (fixed in code; agent installed, key unverified)** | The staging dry-run workflow could stage a package the production cron would apply. The upload path is gone — the staging dry run now builds and validates locally without uploading anything, and that is in force today. Signed release provenance is implemented, CI-tested and installed on the host as agent `2.1.0` (manifest format 2, reported passing preflight); the release key's identity is not recorded in this repository, and the cron is disabled, so publishing stays unavailable until that is confirmed and the owner dispatches |
 | — | **P2-3 (new), closed in Phase 3 (R4)** | KR-20 / Cronbach's α now exists with minimum-sample, incomplete-sheet and zero-variance guards, and the docs state what the coefficient does and does not prove |
 | — | **P3-7, P3-8 (new)** | CMQ review is not resumable; provenance is not surfaced in the bank UI |

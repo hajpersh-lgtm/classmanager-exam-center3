@@ -1,12 +1,14 @@
 # Host agent upgrade checklist (manifest format 2)
 
-- **Agent version this document describes:** `2.0.0`
+- **Agent version this document describes:** `2.1.0` (the installed build)
 - **Manifest format:** `2` (release provenance) · **State format:** `2` (signed deployment state)
 - **Applies to:** `/home/xdars/xdars-deploy-agent/apply-release.mjs` on the cPanel host
-- **Status of the host:** **inspected read-only; nothing was changed.** The installed build is the
-  original pipeline agent, byte-identical to commit `732a546` (SHA-256 `64e86325…84b4`), with
-  `MANIFEST_FORMAT = 1` and `STATE_FORMAT = 2`. Nothing in this document has been executed against
-  the host.
+- **Status of the host:** **upgraded.** The installed build is agent `2.1.0`
+  (SHA-256 `02723bae…adb3b`), `MANIFEST_FORMAT = 2`, and its read-only `--preflight` was reported
+  passing. The release cron is **disabled**. §2.1 and §5 keep the 1.0.0 history because a rollback
+  and a not-yet-upgraded host both still need it — not because that build is running. Nothing in
+  this repository executes anything on the host: every host step below is an owner action, and the
+  status recorded here is what the owner reported.
 
 Read this together with [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists and
 how a release flows) and [`PRODUCTION-RELEASE-READINESS.md`](PRODUCTION-RELEASE-READINESS.md) (what
@@ -23,9 +25,9 @@ right column to the left.
 
 | Prepared **in this repository** (reviewable, tested, no host access) | Done **by the operator on the host** (needs host access; never automated here) |
 | --- | --- |
-| The agent program itself: manifest/state validation, signed state, rollback, strict argument handling and the read-only `--preflight` report (§2.3, §2.4) | Identifying the installed build (§2.1), installing `release-signing.pub` (§3), replacing the program (§5) |
-| `tests/host-agent-upgrade.test.js`: the CLI boundary, the lock takeover, every preflight check and the fail-closed manifest/state contract, run against throwaway directories | Running `--preflight` and `--dry-run` on the real host and reading their output (§5) |
-| This checklist, and the digest table it is built on (§2.1) | Verifying the installed digest, recording the result, and dispatching the first publish (§5, §7) |
+| The agent program itself: manifest/state validation, signed state, rollback, strict argument handling and the read-only `--preflight` report (§2.3, §2.4) | **(done)** Identifying the installed build (§2.1), **(done)** replacing the program with `2.1.0` (§5) |
+| `tests/host-agent-upgrade.test.js`: the CLI boundary, the lock takeover, every preflight check and the fail-closed manifest/state contract, run against throwaway directories | **(done)** Running `--version` and `--preflight` on the real host; **(remaining)** `--dry-run` (§5 step 8) |
+| This checklist, and the digest table it is built on (§2.1) | **(done)** Verifying the installed digest and recording it; **(remaining)** confirming the release-key identity (§3, §7 row 2) and dispatching the first publish (§5, §7) |
 
 What the repository can prove offline is exactly what the test suite asserts: what the program
 does with a given manifest, state, argument list and directory layout. What it cannot prove — and
@@ -37,7 +39,7 @@ key, and cannot install, run or dispatch anything.
 
 ## 1. Which version is required, and what it changes
 
-| | Agent 1.x (format 1) | Agent 2.0.0 (format 2) |
+| | Agent 1.x (format 1) — the build this host replaced | Agent 2.x (format 2) — **installed: `2.1.0`** |
 | --- | --- | --- |
 | Manifest accepted | `format: 1`, unsigned | `format: 2` only; format 1 is **refused**, no fallback |
 | Production package | any uploaded manifest | must carry a provenance block that verifies with `release-signing.pub` |
@@ -46,18 +48,18 @@ key, and cannot install, run or dispatch anything.
 | `--version` | not implemented — the flag is **ignored** and the run continues into `main()` (§2.1) | prints the contract as JSON, before any configuration is read |
 
 The direction of the change matters: an **old agent refuses a new package** (`rejected`,
-`unsupported manifest format 2`). Publishing stops; nothing is applied. That is the safe failure,
-but it means **production publishing stays unavailable until the host runs 2.0.0 and the public key
-is installed**.
+`unsupported manifest format 2`). Publishing stops; nothing is applied. That is the safe failure —
+and it is now history on this host, which runs `2.1.0`. What still blocks a publish is the key
+identity that has not been recorded (§3, §7 row 2) and the owner's dispatch, not the agent version.
 
 `AGENT_VERSION` lives in `deploy/cpanel/agent/apply-release.mjs`; it is bumped whenever the
 validation contract changes, and `tests/release-readiness.test.js` keeps this document and the
 constant in step.
 
-### 1.1 The installed 1.0.0 build already writes a signed state
+### 1.1 The 1.0.0 build this host replaced already wrote a signed state
 
-The build on this host (`732a546`, SHA-256 `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4`)
-is **not** a "plain mirror" agent. It is the original pipeline build, and it already:
+The build that was installed before the upgrade (`732a546`, SHA-256 `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4`)
+was **not** a "plain mirror" agent. It is the original pipeline build, and it already:
 
 - writes `state.json` in the agent root and mirrors it to `<staging>/deployed.json`, both as an
   Ed25519-signed envelope with `STATE_FORMAT = 2`, `STATE_ALGORITHM = 'ed25519'`, `keyId`, a
@@ -81,7 +83,7 @@ share a baseline. The rules, as implemented in `deploy/cpanel/agent/apply-releas
 
 - **A state without `environment` is valid.** `statePayloadProblems` validates the field only when
   it is present ("absent on a state written before R11, accepted for compatibility"). A `state.json`
-  written by the installed 1.0.0 still verifies, still yields its `deployedSha` as the baseline, and
+  written by the replaced 1.0.0 still verifies, still yields its `deployedSha` as the baseline, and
   the chain continues from its `sequence` instead of restarting.
 - **A state that names a different environment is refused as a baseline for this host.**
   `previousStatePayload` reports that the state belongs to another environment and restarts this
@@ -89,10 +91,12 @@ share a baseline. The rules, as implemented in `deploy/cpanel/agent/apply-releas
 - **The reverse direction works too.** 1.0.0's payload checks do not know the field, so a state
   written by 2.0.0 is still readable by the old agent after a rollback (§6).
 
-Consequence for this host: chain continuity is preserved **if** the 1.0.0 agent ever ran. It has
-not — there is no `.deployed-sha` and no cron entry — so the first 2.0.0 run starts the chain at
-`sequence: 1` with `deployedSha: null`, and the first publish is therefore "no authenticated
-baseline" at the workflow gate, which then needs the migration attestation.
+Consequence for this host: chain continuity is preserved **if** the replaced 1.0.0 agent ever wrote a
+state, and a fresh chain starts at `sequence: 1` with `deployedSha: null` if it did not. Either way
+the workflow has **no authenticated baseline it has verified**, so the first publish is "no
+authenticated baseline" at the gate and needs the migration attestation. Nothing here asserts
+whether `state.json` exists: that is read-only information for the operator (`--preflight` `state`
+check, `--diagnose`), and it must never be created or edited by hand.
 
 ### 1.3 What the agent does to the host: in place, with no release directory
 
@@ -120,14 +124,18 @@ Capistrano-style deployer.
 
 ### 2.1 Identify an installed 1.x build — never by running it
 
+The build on this host has been identified and replaced (see the status at the top): it runs
+`2.1.0`. This section is the procedure for a host whose build is unknown, and the reason it must
+never be identified by running it.
+
 **Do not run `--version` against an agent that has not been identified yet.** The 1.0.0 build
-(commit `732a546`, the one installed on this host) has no `AGENT_VERSION` and no argument handling
+(commit `732a546`, the build this host replaced) has no `AGENT_VERSION` and no argument handling
 at all: `--version` is not recognised, is silently ignored, and the process falls through into
 `main()` as a **full release run**. That run takes the lock, scans `<staging>/incoming`, and — with
 a pending package and a healthy target — applies it and restarts Passenger. The same build has no
 `CMEC_ENV` concept and defaults `CMEC_HEALTH_BASE_URL` to `https://exam.xdars.ir/api/v1`, so nothing
-in that run is scoped away from Production. The flag only becomes safe *after* 2.0.0 is installed
-(§2.2, §5).
+in that run is scoped away from Production. The flag only becomes safe *after* a format-2 agent is
+installed (§2.2, §5) — which is the case on this host.
 
 Identify the installed build from the file itself, read-only:
 
@@ -144,10 +152,11 @@ installed file can be named by commit without executing it:
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
-| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — the probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **the build installed on this host.** The probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
 
-Agent `2.1.0` is the build a publish needs. `2.0.0` is still a *known* build (so the upgrade tool
-will replace it), but it certifies a release from a readiness check alone: it accepts a green
+Agent `2.1.0` is the build a publish needs, and it is what this host runs. `2.0.0` is still a
+*known* build (so the upgrade tool will replace it), but it certifies a release from a readiness
+check alone: it accepts a green
 `/health/ready` from the process that answered, it probes `${CMEC_HEALTH_BASE_URL}/health/ready` by
 concatenation (one trailing slash in that value makes every attempt answer the API's own `404`), and
 it never asks that route before it starts replacing files. Those defects can each produce the
@@ -173,22 +182,23 @@ Install that file, run `sha256sum` on the installed copy, and compare the two. R
 and the commit in this document when you do it. A digest that matches neither the installed copy
 you just wrote nor a commit you can name is still an unknown build: do not run it.
 
-### 2.2 Confirm 2.0.0, after it is installed
+### 2.2 Confirm the installed build with `--version`
 
-`--version` is safe on 2.0.0 and later: it is answered before `config()`, reads no file, takes no
-lock and needs no environment.
+`--version` is safe on a format-2 agent: it is answered before `config()`, reads no file, takes no
+lock and needs no environment. Run it with the host's own Node.js 24 binary, never the
+application's `nodevenv` one:
 
 ```sh
-/home/xdars/nodevenv/xdars/24/bin/node \
+/opt/alt/alt-nodejs24/root/usr/bin/node \
   /home/xdars/xdars-deploy-agent/apply-release.mjs --version
 ```
 
-Expected for this release:
+Expected on this host — the installed `2.1.0`, and the value the owner reported:
 
 ```json
 {
   "agent": "cmec-release-agent",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "manifestFormat": 2,
   "stateFormat": 2,
   "provenanceSchema": "cmec-release-provenance/1",
@@ -223,14 +233,20 @@ deliberate: a silently ignored `--dryrun` would be a real release, and a silentl
 `--preflight` answers "could a release run here", and applies nothing:
 
 ```sh
-/home/xdars/nodevenv/xdars/24/bin/node \
+/opt/alt/alt-nodejs24/root/usr/bin/node \
   /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight
 ```
 
 It prints one JSON object and exits `0` when every blocking check passes, `2` when one fails. It
-takes no lock, writes no file, starts nothing and probes no URL, so it is safe before the upgrade,
-after it, and while cron is enabled. **It is only safe on a build already identified as 2.0.0+ by
-digest**, for the reason in §2.1.
+takes no lock, writes no file, starts nothing and probes no URL, so it is safe at any time.
+**It is only safe on a build already identified as format-2 by digest**, for the reason in §2.1.
+
+**This host's preflight was reported passing** (`"ok": true`, no blocking problem). That is what
+moved the host from "installed but unverified" to "upgraded": the program, its arguments, the two
+keys' locations and permissions and the release-path layout all checked out in one read-only run.
+It is not a probe of the target and it does not identify the release key — a passing
+`release-public-key` check says the agent could read *an* Ed25519 public key, not which key the
+workflow holds (§3).
 
 | Check | Blocking | What it proves |
 | --- | --- | --- |
@@ -268,12 +284,21 @@ the staging root the FTP account can write:
   production package is rejected with *"this host has no trusted release signing key"*. The key is
   public, so installing it over FTP is not required — copy it out of band (cPanel File Manager,
   terminal, or the host's own tooling) and `chmod 644` it.
-- `state-signing.key` is a different matter: it is the host's **private** key, a release run
-  refuses to start without it (`exit 2`), and **whether it is installed on this host has not been
-  confirmed**. This document and `PRODUCTION-RELEASE-READINESS.md` used to disagree about it, so
-  the presence of the file must be treated as unverified until an operator reads `ls -l` on the
-  host; the read-only `--preflight` `state-key` check settles it in one step. If the key is absent,
-  generating and installing it is an owner action, and nothing may publish before that is done.
+- **What this repository does not record about either key.** The installed `release-signing.pub` is
+  not named here — no `keyId`, no fingerprint — and whether the repository secret
+  `RELEASE_PROVENANCE_KEY` exists, or holds the private half of that public key, is unverified: the
+  repository cannot read its own secrets. Confirm both before a publish (§4, §7 row 2). Do **not**
+  generate a new release key to close that gap: it invalidates every package already signed with
+  the old one.
+- `state-signing.key` is the host's **private** key, and a release run refuses to start without it
+  (`exit 2`). The agent found a usable key when the reported `--preflight` ran, but the key's
+  **public half is not recorded here**, so whether the `STATE_SIGNING_PUBLIC_KEY` variable matches
+  it remains **unconfirmed**; read `ls -l` on the host and compare, rather than generating a second
+  key. A second key while a `state.json` exists orphans the state the workflow trusts.
+- `state.json` itself is signed over its exact bytes: **never edit it by hand.** A hand-written
+  `sequence`, `deployedSha` or `lastResult` makes it untrusted, the workflow loses its baseline, and
+  the next publish is High Risk. Fix a state problem by the agent's own run or by the rollback in
+  §6, never with an editor.
 
 ## 4. Verify the key by key ID and fingerprint, safely
 
@@ -316,14 +341,20 @@ node tools/release-key-id.mjs release-signing.pub
   (*"the provenance was signed by a different key than the one this host trusts"*), so a wrong
   install fails closed at publish time instead of applying the wrong package.
 
-## 5. Upgrade procedure
+## 5. Upgrade procedure — and what of it is already done
 
-The upgrade itself touches only the agent directory: it installs no release, runs no migration and
-changes nothing in the application root. It needs no publish window, and on this host there is no
-cron entry to stop.
+The upgrade touches only the agent directory: it installs no release, runs no migration and changes
+nothing in the application root. It needs no publish window, and the cron on this host is disabled,
+so nothing competes for the lock.
+
+**Done on this host:** steps 1, 4, 5, 6 and 7 — the program is `2.1.0`, its digest was checked, and
+`--version` / `--preflight` were reported passing. **Remaining:** step 3 (the release-key identity is
+not recorded in this repository), step 8 (`--dry-run`) and step 10 (the owner's first publish).
+**Do not repeat steps 4–7**: re-installing a working agent buys nothing, and a re-generated key
+would invalidate every package signed with the old one.
 
 1. **Keep the existing backup; do not overwrite it.** `apply-release.mjs.backup-20261214` is already
-   byte-identical to the installed 1.0.0 build (`64e86325…84b4`), so it *is* the rollback artifact
+   byte-identical to the replaced 1.0.0 build (`64e86325…84b4`), so it *is* the rollback artifact
    (§6). If it ever goes missing, recreate it from the installed file or from
    `git show 732a546:deploy/cpanel/agent/apply-release.mjs`. Copy `state.json` and the mirror
    `<staging>/deployed.json` to `*.pre-upgrade` when they exist — on a host the agent has never
@@ -332,21 +363,23 @@ cron entry to stop.
    refuses to run without it), that the workflow can create `<staging>/incoming`, and that none of
    the release paths is a symlink (§1.3).
 3. **Install the public key** (§3) and check it (§4). Do this before the program, so the new agent
-   never starts without a key it can use.
-4. **Install agent 2.0.0** from `main` (`chmod 700`). Do not edit the file on the host.
-5. **Verify the installed bytes before running them:** `sha256sum` the installed file and compare it
-   with the digest you computed for the commit you installed (§2.1). Do not compare it with a value
-   copied from this document without recomputing: `2.0.0` was revised after PR #88. Only a matching
-   digest makes the next step safe.
-6. **Confirm the contract:** `apply-release.mjs --version` → `manifestFormat: 2`, `stateFormat: 2`
-   (§2.2).
-7. **Preflight, read-only:** `apply-release.mjs --preflight` must exit `0` with an empty `problems`
-   list (§2.4). A failing check names the prerequisite to fix — a missing key, a symlinked release
-   path, an unset `CMEC_ENV` or health URL — before any package is considered.
-8. **Dry run — on the 2.0.0 build only.** Run the cron command once with `--dry-run`. It **takes
-   the lock** (`--version` and `--preflight` do not), so a cron tick or any other agent run that
-   overlaps it makes the result unreadable: the loser prints `another run holds the lock; nothing
-   to do` and still exits `0`. **Exit code `0` alone is not a pass.** With an empty
+   never starts without a key it can use. On this host the step that remains is **confirmation**, not
+   installation: compare the installed key's `keyId`/fingerprint with the trusted machine's public
+   half.
+4. **(done)** **Install agent `2.1.0`** from `main` (`chmod 700`). Do not edit the file on the host.
+5. **(done)** **Verify the installed bytes before running them:** `sha256sum` the installed file and
+   compare it with the digest you computed for the commit you installed (§2.1). Do not compare it
+   with a value copied from this document without recomputing: `2.0.0` was revised after PR #88.
+   Only a matching digest makes the next step safe.
+6. **(done)** **Confirm the contract:** `apply-release.mjs --version` → `version: 2.1.0`,
+   `manifestFormat: 2`, `stateFormat: 2` (§2.2).
+7. **(done)** **Preflight, read-only:** `apply-release.mjs --preflight` must exit `0` with an empty
+   `problems` list (§2.4). A failing check names the prerequisite to fix — a missing key, a symlinked
+   release path, an unset `CMEC_ENV` or health URL — before any package is considered.
+8. **Dry run — on the installed format-2 build only.** Run the cron command once with `--dry-run`.
+   It **takes the lock** (`--version` and `--preflight` do not), so a cron tick or any other agent
+   run that overlaps it makes the result unreadable: the loser prints `another run holds the lock;
+   nothing to do` and still exits `0`. **Exit code `0` alone is not a pass.** With an empty
    `<staging>/incoming` the run prints **nothing at all** and exits `0`; the line `no
    production-eligible release is pending` belongs to a *refused* package and comes with exit `1`
    (a rejection of the package, not a failed upgrade). A waiting package produces a `dry_run`
@@ -354,18 +387,20 @@ cron entry to stop.
    (`pgrep -af apply-release.mjs` prints only this one), the expected output for the actual
    contents of `incoming/`, exit `0`, and `state.json`, `<staging>/deployed.json` and
    `.deployed-sha` unchanged (step 9).
-9. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha`. On this host the file
-   is **absent**, and absence is the correct result — it is written by the first applied release,
-   not by the upgrade. If it does exist, it still shows the previously deployed commit. The
-   application keeps serving either way.
+9. **Confirm nothing was touched:** `ls -l /home/xdars/xdars/.deployed-sha`. A host that has never
+   applied a release has **no** file, and absence is the correct result — it is written by the first
+   applied release, not by the upgrade. If it does exist, it still shows the previously deployed
+   commit. The application keeps serving either way.
 10. **First publish** is then an owner decision (`publish.yml` dispatch, with
-    `confirm_production_deploy` and `migration_preapproved`). This host has no `.deployed-sha`, so
-    there is **no authenticated baseline**: the workflow's baseline step verifies nothing,
+    `confirm_production_deploy` and `migration_preapproved`). With no state the workflow has
+    verified, there is **no authenticated baseline**: the baseline step verifies nothing,
     `tools/verify-deployed-state.mjs --gate` allows the release only when `migration_preapproved` is
     checked, and the change is classified **High Risk** once (fail-closed). The attestation states
     that production was backed up and any migrations in the release were applied by hand — the
     workflow never runs a migration. That gate is not to be bypassed; the owner ticks it only after
     doing the work it names. Watch the report: `applied` or `noop` with `"health": {"ok": true}`.
+    **Nothing publishes without this dispatch**: with cron disabled there is no other path from a
+    package to the application root.
 
 If the install itself is interrupted — the copy stops halfway, the session drops, the file is
 written twice — the installed program may be truncated. Do not run it and do not assume the old one
@@ -417,12 +452,14 @@ mid-takeover, whose target is that run's pid. The agent clears it by itself once
 while the pid is alive the claim keeps every other takeover out, which is what guarantees a single
 winner. Remove it by hand only under the same rule — no agent running.
 
-Cron itself is **not** changed by this checklist: the same command, same interval.
+Cron itself is **not** changed by this checklist: the same command, same interval — and on this host
+it stays **disabled** until the owner enables it deliberately. With no cron entry running, a pending
+package waits and nothing is applied on its own.
 
 ## 6. Rollback to the previous agent
 
-Roll back when the new agent refuses a package for a reason you cannot fix inside the publish
-window, when `--version` does not report 2.0.0, or when a release ends `rolled_back` for a reason
+Roll back when the installed agent refuses a package for a reason you cannot fix inside the publish
+window, when `--version` does not report `2.1.0`, or when a release ends `rolled_back` for a reason
 that is not the package.
 
 **A rollback never executes the restored agent on the host.** The 1.0.0 build ignores its arguments
@@ -432,7 +469,7 @@ it to Production. A rollback that ends by "testing" the old agent is therefore a
 release, not a verification. Every check below is static: read the files, never execute them.
 
 1. Stop the scheduled run (the cron job, if it was ever enabled) so no tick starts mid-rollback.
-2. Keep the current agent and its state files: copy `apply-release.mjs` (the 2.0.0 build being
+2. Keep the current agent and its state files: copy `apply-release.mjs` (the `2.1.0` build being
    rolled back) and, when they exist, `state.json` and `<staging>/deployed.json` to
    `*.pre-rollback`. Do not overwrite `apply-release.mjs.backup-20261214` (§5 step 1).
 3. Verify the rollback artifact before using it: `sha256sum apply-release.mjs.backup-20261214` must
@@ -465,13 +502,15 @@ format-2 packages. The application keeps serving the commit it already has; noth
 
 ## 7. Owner actions (cannot be done from this repository)
 
-| # | Action | Why it needs the owner |
+| # | Action | State |
 | --- | --- | --- |
-| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | Host file access; done read-only for this host: `732a546`, `MANIFEST_FORMAT = 1` |
-| 2 | Install `release-signing.pub` outside the FTP chroot and verify its key ID | Needs host file access and the key on the trusted machine |
-| 3 | Set the `RELEASE_PROVENANCE_KEY` repository secret from the offline key | The private key never enters the repository or this conversation |
-| 4 | Confirm `state-signing.key` exists on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) — its presence is **unconfirmed** (§3) — then set `STATE_SIGNING_PUBLIC_KEY` from its public half | Read from the host |
-| 5 | Replace the installed agent with 2.0.0, then run `--preflight` and `--dry-run` **on the new build only** (§5) | Host write |
-| 6 | Dispatch the first publish | Owner-gated by design (`publish.yml`) |
+| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | **(done)** `2.1.0`, `MANIFEST_FORMAT = 2`; the 1.0.0 build it replaced was `732a546`, `MANIFEST_FORMAT = 1` |
+| 2 | Confirm the installed `release-signing.pub` — `644`, outside the FTP chroot — and that its `keyId`/fingerprint is the public half of the repository secret `RELEASE_PROVENANCE_KEY` (§3, §4) | **not recorded here.** Which key is installed is unverified in this repository; confirm it, never re-generate it |
+| 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret exists and holds that private half | **not recorded here.** The repository cannot read its own secrets |
+| 4 | Confirm `state-signing.key` on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) and that `STATE_SIGNING_PUBLIC_KEY` matches its public half (§3) | **unconfirmed** in this repository — the agent's own preflight accepted the key, but the public half is not recorded here |
+| 5 | Replace the installed agent and confirm the contract (§5 steps 4–7) | **(done)** `2.1.0` installed, `--version` and `--preflight` reported passing |
+| 6 | `--dry-run` on the installed build (§5 step 8) | **remaining** — it takes the lock, so it needs a quiet moment; cron is disabled |
+| 7 | Dispatch the first publish | **remaining** and owner-gated by design (`publish.yml`); nothing publishes without it |
 
-Until 1–5 are done, treat production publishing as **unavailable**, not as "probably fine".
+Until rows 2–4 are confirmed and row 7 is dispatched, treat production publishing as
+**unavailable**, not as "probably fine". Rows 1 and 5 are done: do not redo them.

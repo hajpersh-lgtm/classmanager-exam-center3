@@ -119,9 +119,10 @@ These cannot be proven here; each needs a second PostgreSQL instance or a copy o
 
 ## 4. Requires real host access
 
-- **Host agent upgrade to manifest format 2** (`deploy/cpanel/agent/apply-release.mjs`) and the
-  install of `release-signing.pub` outside the FTP chroot. Until then a production publish is
-  refused by design and the host keeps enforcing only format 1.
+- **Release key identity** for the installed agent: agent `2.1.0` (manifest format 2) is on the host
+  with a reported passing preflight, but which `release-signing.pub` is installed, and whether
+  `RELEASE_PROVENANCE_KEY` holds its private half, is not recorded. Confirm it before a publish; the
+  cron is disabled, so nothing is applied automatically in the meantime.
 - **`BACKUP_DIR` on durable storage** (the Docker image expects the named volume
   `/var/lib/xdars-backups`; cPanel needs a path outside the served root). Confirm the path, its
   permissions (`0700`) and that it survives a deploy.
