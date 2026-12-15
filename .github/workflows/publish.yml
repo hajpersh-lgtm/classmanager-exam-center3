@@ -505,6 +505,21 @@ jobs:
             if (report.error) lines.push("- Error: " + report.error);
             if (Array.isArray(report.errors) && report.errors.length) lines.push("- Errors: " + report.errors.join("; "));
             if (Array.isArray(report.rollbackErrors) && report.rollbackErrors.length) lines.push("- Rollback problems: " + report.rollbackErrors.join("; "));
+            // A critical rollback is a host that is not in a known good state:
+            // the files were restored (or not) but the previous release is not
+            // proven to be serving. Say so loudly, and say where the bytes that
+            // recover it by hand were kept.
+            if (report.critical === true) {
+              lines.push(
+                "- **CRITICAL ROLLBACK — the host is not in a known good state.** " +
+                  (report.recoveryOk === true
+                    ? "The files were restored and the previous release answers again, but a rollback step failed."
+                    : "The previous release could not be proven to be serving again.")
+              );
+              if (report.recoveryBackup) lines.push("- Kept backup (the work directory is preserved until an operator clears it): " + report.recoveryBackup);
+              if (report.recoveryPreviousCommit) lines.push("- Commit that must be serving: " + report.recoveryPreviousCommit);
+              lines.push("- Do not dispatch another release; recover the host by hand, then confirm it with --diagnose.");
+            }
             if (report.health && report.health.note) lines.push("- Verification: " + report.health.note);
             // What the probe asked and what answered. Without this a failed
             // health check is one opaque status code in the report.
@@ -545,6 +560,10 @@ jobs:
               exit 1
               ;;
             *)
+              if node -e 'const r=require(process.argv[1]); process.exit(r.critical===true?0:1)' "$RUNNER_TEMP/report.json"; then
+                echo "::error::CRITICAL rollback for commit $GITHUB_SHA: the host could not be returned to a proven-serving release, and a backup was kept on it. Do not dispatch another release; recover the host by hand from the backup named in the report above, then confirm it with --diagnose."
+                exit 1
+              fi
               echo "::error::The host agent did not publish the release (result: $result). Read the report above and agent.log on the host."
               exit 1
               ;;

@@ -1400,7 +1400,76 @@ test('a rollback that cannot prove the previous release is serving says so', tar
     assert.equal(report.result, 'rolled_back');
     assert.equal(report.recoveryOk, false, 'a green answer from another process is not a recovery');
     assert.match(report.recovery.error, /not the released/);
-    assert.equal(report.critical, undefined, 'a rollback that completed its steps is not critical');
+    // Restoring the files is not recovering the host: nothing proves the
+    // previous release is serving, so the state is critical even though every
+    // rollback step finished, and the backup it reads from must survive.
+    assert.equal(report.rollbackFailed, true, 'a rollback that cannot prove the previous release is a failed rollback');
+    assert.equal(report.critical, true, 'a rollback that cannot prove the previous release is serving is critical');
+    assert.ok(report.recoveryBackup, 'the report names the kept backup');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that cannot prove the previous release keeps its backup on disk', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // The process answering reports a commit that is neither the released one nor
+  // the previous one, so the rollback restores the files but proves nothing.
+  const health = await startHealth({ appRoot, stale: true });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.equal(report.recoveryOk, false, JSON.stringify(report.recovery));
+    assert.equal(report.critical, true);
+    // The work directory holds the only copy of the previous bytes, so it is
+    // kept — and the report points at a path that still exists.
+    const backup = report.recoveryBackup;
+    assert.ok(backup, 'the report names the backup directory');
+    assert.ok(backup.startsWith(path.join(agentDirOf(staging), 'work')), 'the backup lives under the agent work directory');
+    assert.ok(fs.existsSync(backup), 'the backup directory still exists after the run');
+    assert.ok(fs.existsSync(path.join(backup, 'public/index.html')), 'the backup still holds the previous bytes');
+    assert.equal(readFile(backup, 'public/index.html'), 'previous page\n');
+    assert.deepEqual(
+      fs.readdirSync(path.join(agentDirOf(staging), 'work')),
+      [path.basename(path.dirname(backup))],
+      'the work directory of this run is the one kept',
+    );
+    // The files themselves were put back, so the operator recovers from a known tree.
+    assert.equal(readFile(appRoot, 'public/index.html'), 'previous page\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
+  } finally {
+    await health.close();
+  }
+});
+
+test('a rollback that restores the files and proves the previous release still clears its work directory', tarTest, async () => {
+  const { appRoot, staging } = makeWorkspace();
+  writeFile(appRoot, '.deployed-sha', `${OTHER_COMMIT}\n`);
+  // A release path the host cannot write (the target is a directory) fails the
+  // apply after earlier files were already replaced, without touching the
+  // application's health — so the rollback restores the files and can prove the
+  // previous commit is serving again.
+  fs.rmSync(path.join(appRoot, 'public/index.html'), { force: true });
+  fs.mkdirSync(path.join(appRoot, 'public/index.html'), { recursive: true });
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    const result = runAgent({ appRoot, staging, healthBase: health.base });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = reportOf(staging);
+    assert.equal(report.result, 'rolled_back');
+    assert.deepEqual(report.rollbackErrors, [], 'every rollback step finished');
+    assert.equal(report.recoveryOk, true, JSON.stringify(report.recovery));
+    assert.equal(report.recovery.deployedCommit, OTHER_COMMIT);
+    assert.equal(report.critical, undefined, 'a rollback that finished and proved the previous release is not critical');
+    // Nothing to recover by hand, so the work directory is cleared as before.
+    assert.deepEqual(fs.readdirSync(path.join(agentDirOf(staging), 'work')), [], 'a clean rollback deletes its work directory');
+    assert.equal(readFile(appRoot, 'backend/dist/main.js'), 'main from the previous release\n');
+    assert.equal(readFile(appRoot, '.deployed-sha').trim(), OTHER_COMMIT);
   } finally {
     await health.close();
   }

@@ -139,7 +139,8 @@ export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
  *   - a production release must prove `deployedCommit`, and the report carries
  *     the URL, the status, the answer class and any startup error it saw;
  *   - a rollback proves the PREVIOUS commit is serving again, and a rollback
- *     that could not finish is reported as critical with its backup kept;
+ *     that could not finish — or that finished but could not prove the previous
+ *     commit is serving — is reported as critical with its backup kept;
  *   - a re-uploaded commit is a no-op only when the tree really is that
  *     release, so a run interrupted mid-apply is re-applied, not certified;
  *   - `--diagnose` answers, read-only, whether the process answering the health
@@ -1893,7 +1894,14 @@ export async function applyRelease(options) {
       healthIntervalMs,
       previousCommit !== null && supportsCommitProbe(appRoot),
     );
-    const rollbackFailed = rollbackErrors.length > 0;
+    // A rollback is only clean when every restore step finished AND the release
+    // that was live before this attempt is proven serving again. Files that were
+    // put back while nothing answers for the previous commit are not a recovered
+    // host: that is a critical state too, and it keeps its backup exactly like a
+    // failed restore does — otherwise the only copy of the previous bytes is
+    // deleted with the work directory while no release is proven to be serving.
+    const recoveryOk = recovery.ok === true;
+    const rollbackFailed = rollbackErrors.length > 0 || !recoveryOk;
     return {
       result: 'rolled_back',
       commit: manifest.commit,
@@ -1902,7 +1910,8 @@ export async function applyRelease(options) {
       restored: restored.length,
       error: error.message,
       rollbackErrors,
-      // A rollback that could not finish leaves a tree that is neither release.
+      // A rollback that could not finish — or that finished but could not prove
+      // the previous release is serving — leaves a host that is neither release.
       // That is a critical state, not a clean rollback: it is flagged, and the
       // backup the restore reads from is kept and named, because those bytes are
       // the only way back and must not be deleted with the work directory.
@@ -1915,7 +1924,7 @@ export async function applyRelease(options) {
       // whether the application crashed or the probe never reached it.
       startupError: startupSnippetOf(error.health),
       recovery,
-      recoveryOk: recovery.ok === true,
+      recoveryOk,
       requireCommit,
     };
   }

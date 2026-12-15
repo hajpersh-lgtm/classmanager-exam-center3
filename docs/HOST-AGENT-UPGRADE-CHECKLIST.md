@@ -144,7 +144,7 @@ installed file can be named by commit without executing it:
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
-| `4778dcc8f6ecab5da18366fecf87fabfc32c9b95875e9632a772dfd1f0d22859` | agent `2.1.0` — the probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a failed rollback is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — the probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
 
 Agent `2.1.0` is the build a publish needs. `2.0.0` is still a *known* build (so the upgrade tool
 will replace it), but it certifies a release from a readiness check alone: it accepts a green
