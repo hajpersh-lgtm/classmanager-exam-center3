@@ -20,6 +20,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
@@ -493,8 +494,9 @@ test('the tag is created once, annotated, at the approved commit, and never forc
 test('the release attaches the committed artifacts and never rebuilds them', () => {
   const text = read(WORKFLOW);
   assert.match(text, /gh release create "\$tag" \\\n\s*--verify-tag/, 'the release attaches to the existing tag only');
-  assert.match(text, /"dist\/Xdars_v\$VERSION\.html"/);
-  assert.match(text, /"dist\/xdars-\$VERSION\.zip"/);
+  assert.match(text, /"release-source\/dist\/Xdars_v\$VERSION\.html"/, 'the HTML comes from the approved checkout');
+  assert.match(text, /"release-source\/dist\/xdars-\$VERSION\.zip"/, 'the ZIP comes from the approved checkout');
+  assert.doesNotMatch(text, /["']dist\/Xdars_v/, 'nothing is uploaded from the workflow checkout');
   assert.doesNotMatch(text, /node build\.mjs|package-release|npm run build|npm run package/, 'nothing is rebuilt');
   assert.doesNotMatch(text, /\bmv\s|\bcp\s|\bunzip\b|\bzip\s+-/, 'nothing is renamed or repackaged');
 });
@@ -521,5 +523,157 @@ test('no workflow runs on a tag push or a release event', () => {
     const block = onBlock(fs.readFileSync(path.join(dir, name), 'utf8'));
     assert.doesNotMatch(block, /^\s{2}release:/m, `${name} must not trigger on a release`);
     assert.doesNotMatch(block, /^\s{4}tags:/m, `${name} must not trigger on a tag`);
+  }
+});
+
+/* ---------------- workflow revision vs. approved release content ---------- */
+
+// The approved release commit (68c0625…) predates the release workflow, so it
+// does not contain tools/github-release.mjs. Checking it out as the only
+// source made `node tools/github-release.mjs` fail. These tests pin the fix:
+// the gate comes from the workflow revision, the content comes from the
+// approved commit, and the two are never confused.
+
+/** The steps of a job, split at the 6-space `- ` boundary. */
+function stepsOf(text) {
+  return text.split(/^ {6}- /m).slice(1);
+}
+
+/** The `ref:`/`path:` each checkout step was given, in order. */
+function checkoutsOf(text) {
+  return stepsOf(text)
+    .filter((step) => /actions\/checkout@[0-9a-f]{40}/.test(step))
+    .map((step) => ({
+      ref: (step.match(/^\s+ref:\s*(.+)$/m) || [])[1] || '',
+      path: (step.match(/^\s+path:\s*(.+)$/m) || [])[1] || '',
+    }));
+}
+
+test('each job checks out the workflow revision and the approved commit separately', () => {
+  const text = read(WORKFLOW);
+  for (const job of ['validate', 'release']) {
+    const checkouts = checkoutsOf(jobBlock(text, job));
+    assert.equal(checkouts.length, 2, `${job} must have exactly two checkouts`);
+
+    const implementation = checkouts.filter((entry) => entry.ref === '${{ github.sha }}');
+    assert.equal(implementation.length, 1, `${job} checks out the workflow revision once`);
+    assert.equal(implementation[0].path, '', `${job} keeps the workflow checkout at the default path`);
+
+    const content = checkouts.filter((entry) => entry.ref === '${{ inputs.expected_commit_sha }}');
+    assert.equal(content.length, 1, `${job} checks out the approved commit once`);
+    assert.equal(content[0].path, 'release-source', `${job} keeps the approved commit in release-source`);
+  }
+});
+
+test('the approved commit is only ever checked out into release-source', () => {
+  const text = read(WORKFLOW);
+  let seen = 0;
+  for (const step of stepsOf(text)) {
+    if (!/^\s+ref:\s*\$\{\{\s*inputs\.expected_commit_sha\s*\}\}/m.test(step)) continue;
+    seen += 1;
+    assert.match(
+      step,
+      /^\s+path:\s*release-source$/m,
+      'a checkout of the approved commit must use the release-source path, never the workflow checkout',
+    );
+  }
+  assert.equal(seen, 2, 'both jobs check out the approved commit into release-source');
+});
+
+test('the workflow checkout is proven to carry the gate before the gate is used', () => {
+  const text = read(WORKFLOW);
+  for (const job of ['validate', 'release']) {
+    assert.match(
+      jobBlock(text, job),
+      /test -f tools\/github-release\.mjs/,
+      `${job} must fail loudly when the gate is absent from the workflow checkout`,
+    );
+  }
+  assert.match(
+    jobBlock(text, 'validate'),
+    /WORKFLOW_SHA: \$\{\{ github\.sha \}\}/,
+    'the workflow checkout is compared with the dispatched main revision',
+  );
+});
+
+test('the gate reads artifacts and manifest only from release-source', () => {
+  const text = read(WORKFLOW);
+  const scoped = [...text.matchAll(/node tools\/github-release\.mjs (verify|assert-published) \\\n\s+--root release-source/g)];
+  assert.equal(scoped.length, 3, 'both gate runs and the published-release check pass --root release-source');
+  assert.doesNotMatch(
+    text,
+    /node tools\/github-release\.mjs (?:verify|assert-published) \\\n(?!\s+--root release-source)/,
+    'no artifact-reading invocation may fall back to the workflow checkout',
+  );
+});
+
+test('the commit check proves the release-source checkout, not the workflow checkout', () => {
+  const text = read(WORKFLOW);
+  const heads = [...text.matchAll(/--head-sha\s+"([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(heads.length, 2, 'both gate runs check a HEAD');
+  for (const value of heads) {
+    assert.equal(value, '$(git -C release-source rev-parse HEAD)');
+  }
+  assert.doesNotMatch(
+    text,
+    /--head-sha\s+"\$\(git rev-parse HEAD\)"/,
+    'the workflow checkout HEAD is never presented as the release commit',
+  );
+});
+
+test('the tag still points at the approved commit, never at the workflow revision', () => {
+  const release = jobBlock(read(WORKFLOW), 'release');
+  assert.match(release, /-f object="\$EXPECTED_COMMIT_SHA"/, 'the tag object points at the approved commit');
+  assert.match(
+    release,
+    /git -C release-source rev-parse HEAD\)" != "\$EXPECTED_COMMIT_SHA"/,
+    'the tag step re-proves release-source before tagging',
+  );
+  assert.doesNotMatch(release, /object="?\$\{\{\s*github\.sha/, 'the tag never points at the workflow revision');
+  assert.doesNotMatch(release, /-f object="\$GITHUB_SHA"/);
+});
+
+test('the gate reads the artifacts from the directory it is given', () => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-empty-'));
+  try {
+    const missing = run(
+      'verify',
+      '--root', empty,
+      '--version', '3.0.0',
+      '--expected-commit-sha', SHA,
+      '--head-sha', SHA,
+      '--tag-shas', '[]',
+      '--release-exists', 'false',
+    );
+    assert.equal(missing.status, 1, 'a directory without the artifacts must fail');
+    assert.match(missing.stderr, /does not exist in the checkout/);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+
+  // The same gate passes when the approved files are present at that root, which
+  // is exactly what release-source provides.
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-copy-'));
+  try {
+    fs.mkdirSync(path.join(copy, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(copy, 'docs'), { recursive: true });
+    fs.copyFileSync(path.join(root, HTML), path.join(copy, HTML));
+    fs.copyFileSync(path.join(root, ZIP), path.join(copy, ZIP));
+    fs.copyFileSync(
+      path.join(root, 'docs', 'RELEASE-3.0.0-SHA256SUMS'),
+      path.join(copy, 'docs', 'RELEASE-3.0.0-SHA256SUMS'),
+    );
+    const passed = run(
+      'verify',
+      '--root', copy,
+      '--version', '3.0.0',
+      '--expected-commit-sha', SHA,
+      '--head-sha', SHA,
+      '--tag-shas', '[]',
+      '--release-exists', 'false',
+    );
+    assert.equal(passed.status, 0, passed.stderr);
+  } finally {
+    fs.rmSync(copy, { recursive: true, force: true });
   }
 });

@@ -3,7 +3,24 @@ name: GitHub Release
 # Publishes a source release: an annotated tag and a GitHub Release carrying the
 # artifacts already committed in `dist/`.
 #
-# Isolation here is structural, not a naming convention. This workflow holds no FTP
+# Two separate checkouts, because the release implementation and the release
+# content are different commits:
+#
+#   1. The workflow checkout (the default one, at `github.sha`, the merged
+#      revision on `main` this run was dispatched from) supplies the gate
+#      itself: `.github/workflows/github-release.yml` and
+#      `tools/github-release.mjs`. It is never the source of release content.
+#   2. `release-source/` is a clean checkout of `expected_commit_sha` — the
+#      approved release commit. It supplies ONLY the two artifacts and the
+#      manifest, and the tag is created at that same commit.
+#
+# The gate reads artifacts exclusively through `--root release-source`, and the
+# commit check compares that checkout's HEAD, so the approved identity is
+# proven on the content that is actually uploaded. Both jobs use the same
+# architecture, so the release job cannot silently fall back to the workflow
+# checkout.
+#
+# Isolation is structural, not a naming convention. This workflow holds no FTP
 # credential, no release signing key and no deployment secret; it installs no
 # upload client; it has no step that connects to any host; it does not call,
 # reuse or depend on `publish.yml` or `staging-dry-run.yml`; and no other
@@ -74,27 +91,55 @@ jobs:
           fi
           echo "Release dispatch accepted for v$VERSION at $EXPECTED_COMMIT_SHA."
 
-      - name: Check out the approved commit
+      # 1. Workflow implementation: the merged revision on main this run was
+      #    dispatched from. Never the release content.
+      - name: Check out the workflow revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.expected_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Verify HEAD is the approved release commit
+      # 2. Release content: the approved commit, in its own directory.
+      - name: Check out the approved release commit into release-source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.expected_commit_sha }}
+          path: release-source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Confirm the workflow checkout carries the release gate
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -f tools/github-release.mjs || {
+            echo "::error::tools/github-release.mjs is missing from the workflow checkout; the gate cannot run."
+            exit 1
+          }
+          head="$(git rev-parse HEAD)"
+          if [[ "$head" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::the workflow checkout is $head, not the dispatched main revision $WORKFLOW_SHA."
+            exit 1
+          fi
+          echo "Gate present in the workflow checkout at $head."
+
+      - name: Verify release-source is the approved release commit
         shell: bash
         env:
           EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
         run: |
           set -euo pipefail
-          head="$(git rev-parse HEAD)"
+          head="$(git -C release-source rev-parse HEAD)"
           if [[ "$head" != "$EXPECTED_COMMIT_SHA" ]]; then
-            echo "::error::checked-out HEAD $head does not match expected_commit_sha $EXPECTED_COMMIT_SHA."
+            echo "::error::release-source is $head, not expected_commit_sha $EXPECTED_COMMIT_SHA."
             exit 1
           fi
-          echo "HEAD is $head."
+          echo "release-source is $head."
 
-      - name: Run the release gate
+      - name: Run the release gate against release-source
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,10 +164,13 @@ jobs:
             cat "$RUNNER_TEMP/release.err"
             exit 1
           fi
+          # --root: the artifacts and the manifest are read from the approved
+          # commit only. --head-sha: the commit check proves that checkout.
           node tools/github-release.mjs verify \
+            --root release-source \
             --version "$VERSION" \
             --expected-commit-sha "$EXPECTED_COMMIT_SHA" \
-            --head-sha "$(git rev-parse HEAD)" \
+            --head-sha "$(git -C release-source rev-parse HEAD)" \
             --tag-shas "$tag_shas" \
             --release-exists "$release_exists"
 
@@ -134,12 +182,31 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out the approved commit
+      # Same separation as the validate job: implementation from the workflow
+      # revision, release content from the approved commit only.
+      - name: Check out the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out the approved release commit into release-source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ inputs.expected_commit_sha }}
+          path: release-source
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Confirm the workflow checkout carries the release gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f tools/github-release.mjs || {
+            echo "::error::tools/github-release.mjs is missing from the workflow checkout; the gate cannot run."
+            exit 1
+          }
 
       - name: Re-run the release gate immediately before publishing
         shell: bash
@@ -167,13 +234,14 @@ jobs:
             exit 1
           fi
           node tools/github-release.mjs verify \
+            --root release-source \
             --version "$VERSION" \
             --expected-commit-sha "$EXPECTED_COMMIT_SHA" \
-            --head-sha "$(git rev-parse HEAD)" \
+            --head-sha "$(git -C release-source rev-parse HEAD)" \
             --tag-shas "$tag_shas" \
             --release-exists "$release_exists"
 
-      - name: Create the annotated tag (never forced)
+      - name: Create the annotated tag at the approved commit (never forced)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -182,6 +250,12 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
+          # The tag object points at the approved release commit, never at the
+          # workflow revision that happens to be running.
+          if [[ "$(git -C release-source rev-parse HEAD)" != "$EXPECTED_COMMIT_SHA" ]]; then
+            echo "::error::release-source is not the approved commit; refusing to tag."
+            exit 1
+          fi
           message="$(node tools/github-release.mjs tag-message --version "$VERSION")"
           tag_object="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/tags" \
             -f tag="$tag" \
@@ -211,13 +285,14 @@ jobs:
           tag="v$VERSION"
           node tools/github-release.mjs notes --version "$VERSION" --out "$RUNNER_TEMP/release-notes.md"
           # --verify-tag: the release attaches to the tag created above and never
-          # creates or moves one. The artifacts are uploaded exactly as committed.
+          # creates or moves one. Both files are uploaded from release-source, the
+          # verified checkout of the approved commit, exactly as committed.
           gh release create "$tag" \
             --verify-tag \
             --title "Xdars v$VERSION" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
-            "dist/Xdars_v$VERSION.html" \
-            "dist/xdars-$VERSION.zip"
+            "release-source/dist/Xdars_v$VERSION.html" \
+            "release-source/dist/xdars-$VERSION.zip"
 
       - name: Verify the published release and its assets
         shell: bash
@@ -228,6 +303,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" > "$RUNNER_TEMP/release.json"
           node tools/github-release.mjs assert-published \
+            --root release-source \
             --version "$VERSION" \
             --release-json "$RUNNER_TEMP/release.json"
 
