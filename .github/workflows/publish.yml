@@ -160,9 +160,6 @@ jobs:
             echo "::error::Missing GitHub Actions secret RELEASE_PROVENANCE_KEY. Without it this workflow cannot sign a production package and the host agent would refuse it. See docs/APPROVED-PUBLISHING.md."
             exit 1
           }
-          # The key only exists in this owner-gated job, for the length of the
-          # run. The staging dry run never receives it, which is what makes a
-          # staging package impossible to sign as production.
           umask 077
           printf '%s' "$RELEASE_PROVENANCE_KEY" > "$RUNNER_TEMP/release-signing.key"
           chmod 600 "$RUNNER_TEMP/release-signing.key"
@@ -174,27 +171,50 @@ jobs:
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PORT: ${{ secrets.FTP_PORT }}
           FTP_TLS_HOST: ${{ vars.FTP_TLS_HOST }}
+        shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq lftp
-          # The certificate is verified against the name we connect to. Shared
-          # hosting usually issues it for the server's own hostname, so the
-          # repository variable FTP_TLS_HOST may name that host; it defaults to
-          # FTP_SERVER. Certificate and hostname checks are never disabled.
+
+          # FTP_SERVER is the network endpoint supplied by cPanel. FTP_TLS_HOST
+          # is the DNS identity on the server certificate. Resolve the endpoint
+          # first, then map only the TLS identity to that endpoint IP for this
+          # ephemeral GitHub runner. lftp therefore connects to the cPanel FTP
+          # service while SNI and certificate hostname verification use the
+          # certificate's actual name. No certificate checks are disabled.
           connect_host="${FTP_TLS_HOST:-$FTP_SERVER}"
+          if [[ ! "$FTP_SERVER" =~ ^[A-Za-z0-9.-]+$ || ! "$connect_host" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::FTP host values must be valid DNS hostnames."
+            exit 1
+          fi
+          endpoint_ip="$(getent ahostsv4 "$FTP_SERVER" | awk 'NR == 1 {print $1}')"
+          if [[ -z "$endpoint_ip" ]]; then
+            echo "::error::Could not resolve FTP_SERVER to an IPv4 address."
+            exit 1
+          fi
+          if [[ "$connect_host" != "$FTP_SERVER" ]]; then
+            echo "$endpoint_ip $connect_host" | sudo tee -a /etc/hosts >/dev/null
+          fi
+          mapped_ip="$(getent ahostsv4 "$connect_host" | awk 'NR == 1 {print $1}')"
+          if [[ "$mapped_ip" != "$endpoint_ip" ]]; then
+            echo "::error::TLS hostname mapping did not resolve to the configured FTP endpoint."
+            exit 1
+          fi
+
           {
             echo "set cmd:verbose off"
             echo "set ftp:ssl-force true"
             echo "set ftp:ssl-protect-data true"
             echo "set ssl:verify-certificate true"
             echo "set ssl:check-hostname true"
+            echo "set ssl:use-sni true"
             echo "set net:max-retries 3"
             echo "set net:timeout 30"
             echo "set net:reconnect-interval-base 5"
             echo "open -u $FTP_USERNAME, ftp://$connect_host:$FTP_PORT"
           } > "$RUNNER_TEMP/ftps-head.txt"
-          echo "FTPS client configured for $connect_host:$FTP_PORT with certificate verification."
+          echo "FTPS endpoint resolved to $endpoint_ip; TLS identity verified as $connect_host."
 
       - name: Read and verify the deployed baseline
         env:
@@ -205,31 +225,10 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           set -eu
-          # `deployed.json` sits inside the FTP chroot, so the FTP account can
-          # rewrite it: parsing it and checking the shape of a SHA proves
-          # nothing. The agent signs its state with an Ed25519 key kept outside
-          # the chroot, and a baseline is used only when
-          #   - the signature verifies with the trusted public key this workflow
-          #     holds in the STATE_SIGNING_PUBLIC_KEY repository variable,
-          #   - the payload is complete and self-consistent, and
-          #   - it names the newest publish run whose publish JOB actually ran
-          #     and succeeded, which GitHub records and the FTP account cannot
-          #     write (that is the replay anchor; the workflow name and the job
-          #     name are read from publish.yml, not assumed here).
-          # Anything else is "no baseline", which the gate treats as High Risk.
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
           : > "$RUNNER_TEMP/deployed.json"
           LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
 
-          # This run has not succeeded yet, so it cannot vouch for itself.
-          #
-          # A workflow-level `success` is not a deployment. The publish job is
-          # skipped on a run that is not on main and on a dispatch without the
-          # deploy confirmation, so those runs must not invalidate the state the
-          # host really wrote; a job that failed published nothing either. The
-          # real job outcome comes from the Actions API and is attached to each
-          # successful run. A run we cannot interrogate keeps no `jobs`, and the
-          # verifier then refuses the baseline instead of guessing (fail-closed).
           runs_file="$RUNNER_TEMP/publish-runs.json"
           raw_runs="$RUNNER_TEMP/publish-runs.raw.json"
           : > "$runs_file"
@@ -249,10 +248,6 @@ jobs:
           fi
 
           printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
-          # `--environment production` is what makes the R11 environment
-          # identity check real: a validly signed state written by a staging
-          # host belongs to another environment, so it is not a baseline here
-          # and the release is treated as High Risk (fail-closed).
           node tools/verify-deployed-state.mjs \
             --state "$RUNNER_TEMP/deployed.json" \
             --public-key "$RUNNER_TEMP/state-public-key.pem" \
@@ -261,7 +256,6 @@ jobs:
             --environment production > "$RUNNER_TEMP/baseline.json" || true
 
           baseline="$(node -p 'const v = require(process.argv[1]); v.baseline || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
-          # One line only: the reason ends up in $GITHUB_ENV.
           problem="$( { node -p 'const v = require(process.argv[1]); v.problem || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo ""; } | tr '\n' ' ')"
           echo "BASELINE_PROBLEM=$problem" >> "$GITHUB_ENV"
           if [ -n "$baseline" ]; then
@@ -278,9 +272,6 @@ jobs:
 
       - name: Package and sign the release manifest
         env:
-          # GITHUB_REPOSITORY_OWNER is a default variable; the triggering actor
-          # is not, so it is passed explicitly. Both must name the owner in the
-          # signed provenance the host verifies.
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
           GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_PROVENANCE_KEY_FILE: ${{ runner.temp }}/release-signing.key
@@ -301,9 +292,6 @@ jobs:
           RELEASE_PROVENANCE_KEY_FILE: ${{ runner.temp }}/release-signing.key
         run: |
           set -eu
-          # The same validation the host agent runs, against the same public
-          # key: a package it would refuse is never uploaded. Nothing is
-          # published by this check, and no FTP secret is involved.
           node --input-type=module -e '
             import fs from "node:fs";
             import path from "node:path";
@@ -337,9 +325,6 @@ jobs:
           migrations_changed=0
           migration_diff=""
 
-          # The gate is a diff, not a count: a package that still carries every
-          # migration is only a change when the files themselves changed since
-          # the commit that is actually deployed.
           if [ -z "$baseline" ]; then
             baseline_unknown=1
             baseline_problem="${baseline_problem:-no authenticated deployed baseline is known}"
@@ -355,11 +340,6 @@ jobs:
               baseline_unknown=1
               baseline_problem="the signed baseline $baseline is not an ancestor of $GITHUB_SHA"
             else
-              # A failing `git diff` is not an empty diff. `|| true` used to turn
-              # a broken comparison into "no migration file changed", which would
-              # open the gate on a change set nobody ever looked at. The exit
-              # status decides instead: on failure the baseline is unusable and
-              # the release stays High Risk until the operator attests by hand.
               if migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations)"; then
                 if [ -n "$migration_diff" ]; then
                   migrations_changed=1
@@ -385,12 +365,6 @@ jobs:
           echo "MIGRATIONS_CHANGED=$migrations_changed" >> "$GITHUB_ENV"
           echo "BASELINE_PROBLEM=$baseline_problem" >> "$GITHUB_ENV"
 
-          # One decision, in one tested place: the gate may pass without the
-          # migration attestation only when the baseline is authenticated and no
-          # migration file changed since it.
-          # The same expected environment as the baseline step, so the gate is
-          # scoped to the host it publishes to. An unknown or empty value is
-          # refused there, never ignored.
           node tools/verify-deployed-state.mjs --gate \
             --baseline "$baseline" \
             --problem "$baseline_problem" \
@@ -414,7 +388,7 @@ jobs:
             git diff --no-color --no-ext-diff --find-renames "$baseline...$GITHUB_SHA" > "$RUNNER_TEMP/release.diff"
             node tools/classify-risk.mjs --diff-file "$RUNNER_TEMP/release.diff" --json > "$RUNNER_TEMP/risk.json" || true
           fi
-          PREVIOUS_SHA="${baseline}" BASELINE_UNKNOWN="$baseline_unknown" MIGRATIONS_CHANGED="$migrations_changed" \
+          PREVIOUS_SHA="$baseline" BASELINE_UNKNOWN="$baseline_unknown" MIGRATIONS_CHANGED="$migrations_changed" \
           BASELINE_PROBLEM="$baseline_problem" GATE_REASON="$gate_reason" \
           MIGRATION_DIFF="$migration_diff" MIGRATION_PREAPPROVED="$MIGRATION_PREAPPROVED" \
           RISK_FILE="$RUNNER_TEMP/risk.json" MANIFEST="$manifest" node -e '
@@ -483,10 +457,6 @@ jobs:
             echo "mkdir -p incoming/$GITHUB_SHA"
             echo "cd incoming/$GITHUB_SHA"
             echo "put -O . $RUNNER_TEMP/release/release.tar.gz"
-            # A report left by an earlier attempt, or by a dry run, must never be
-            # read as the outcome of this one. Removing it after the archive and
-            # before the manifest also makes the agent process this upload again
-            # instead of treating it as done.
             echo "rm -f report.json"
             echo "put -O . $RUNNER_TEMP/release/manifest.json"
             echo "bye"
@@ -502,12 +472,7 @@ jobs:
         run: |
           set -eu
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat incoming/$GITHUB_SHA/report.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-report.txt"
-
-          # Only a report that names THIS commit and THIS workflow run is the
-          # outcome of this publish. An older run's report, a dry-run report or a
-          # report for another commit is stale and is never read as success.
           report_matches='const fs=require("node:fs");try{const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(r.commit===process.argv[2]&&r.workflowRun===process.argv[3]?0:1)}catch{process.exit(1)}'
-
           deadline=$((SECONDS + REPORT_TIMEOUT_SECONDS))
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$RUNNER_TEMP/report.json"
@@ -542,9 +507,6 @@ jobs:
             process.stdout.write(lines.join("\n") + "\n");
           ' "$RUNNER_TEMP/report.json"
           result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json")"
-          # A publish is only successful when the host actually applied the
-          # release (`applied`) or found that exact commit already live and
-          # healthy (`noop`). `dry_run` validates a package and publishes nothing.
           case "$result" in
             applied)
               echo "::notice::Commit $GITHUB_SHA was applied and passed its health check; it is live on exam.xdars.ir."
