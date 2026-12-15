@@ -31,7 +31,7 @@ drop-in restart:
 | Artifact | Size | Built from |
 | --- | --- | --- |
 | `dist/Xdars_v3.0.0.html` | 2881 KB, 87 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.0.zip` | 517 files | `node tools/package-release.mjs` on this commit |
+| `dist/xdars-3.0.0.zip` | 573 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and were rebuilt together for the global
 student, class and relationship management change, so the ZIP carries the same
@@ -50,7 +50,12 @@ Checks on the package:
 - the ZIP contains the current backend (`data.controller.ts`, both new migrations, the
   national-code and identity modules) and every new document;
 - no `.env` with a value, no key material (`*.pem`, `*.key`, `*.p12`) and no `node_modules` or
-  `.git` directory is included; the two `.env.example` files carry placeholders only;
+  `.git` directory is included; the committed `*.example` templates carry placeholders only;
+- the packager refuses, by explicit rule rather than by `.gitignore`, every environment file
+  except the `*.example` templates, private keys and credential stores, database dumps, backup
+  archives, logs and temporary files, and every symlink (file or directory) — so a link can
+  never pull a file from outside the checkout into the package. `tests/package-release-security.test.js`
+  proves each rule on a throwaway fixture, in both directions;
 - the standalone HTML contains no key name (`NATIONAL_CODE_*`), no provider token and no
   server-only backup code;
 - SHA-256 of seven representative files (the standalone HTML, `config.ts`, `national-code.ts`,
@@ -73,11 +78,12 @@ is not the reviewed release candidate.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend / shared engine | `node --test tests/*.test.js` | **225 passed, 0 failed** |
-| Backend unit + integration | `npm test` in `backend/` against a real PostgreSQL 16 test database | **173 passed, 0 failed** (including 115 integration tests and 5 new configuration tests) |
+| Frontend / shared engine | `node --test tests/*.test.js` | **842 passed, 0 failed** |
+| Release packaging security | `node --test tests/package-release-security.test.js` | **5 passed, 0 failed** (4 of them fail on the pre-hardening packager) |
+| Backend unit + integration | `npm test` in `backend/` against a real PostgreSQL 16 test database, and again against PostgreSQL 18 | **702 passed, 0 failed** on both |
 | Backup version 2 | integration cases 41–43 | **passed**: membership-only students are exported, no national-code secret travels, restore is idempotent, an old backup cannot reintroduce secrets, a failed import rolls back |
 | Migration cycle | up → down → up of 1200 + 1300 on an isolated database with sample workspaces, students, exams, attempts and results | **26/26 checks passed** |
-| Docker image | `docker build -t xdars:3.0.0 .` | **built** (manifest list `sha256:afb01fc8…`) |
+| Docker image | `docker build -t xdars:3.0.0 .` | **built** (manifest list `sha256:4bc61703…`) |
 | Boot guard | compiled image, `NODE_ENV=production` | **refuses** to start without the keys; **starts** with two 40-character keys |
 | Secrets in artifacts | scan of the ZIP listing and the standalone HTML | no secret, no key name, no real data |
 

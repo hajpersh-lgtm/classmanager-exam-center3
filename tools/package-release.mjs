@@ -6,6 +6,10 @@
  * build.mjs for the version in src/core/version.js. Any other
  * `Xdars_v*.html` or legacy `ClassManager_Exam_Center_v*.html` is refused, so
  * an old release can never slip back into the package.
+ *
+ * The package also carries its own security rules: local secrets, key material,
+ * dumps, backups, logs and symlinks never ship (see "what may never ship"
+ * below). Those rules are explicit and independent of `.gitignore`.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,8 +30,63 @@ const htmlName = 'Xdars_v' + version + '.html';
 const standalone = path.join(root, 'dist', htmlName);
 
 const legacyPattern = /^(?:Xdars|ClassManager_Exam_Center)_v.*\.html$/i;
-const skipDirs = new Set(['.git', 'node_modules', 'dist']);
-const skipFiles = new Set(['.DS_Store']);
+const realRoot = fs.realpathSync(root);
+
+/* ------------------------------------------------------ what may never ship */
+/*
+ * `.gitignore` is NOT the boundary here. It answers "does git track this?", which
+ * is a different question from "is this safe to hand to an operator?", and it is
+ * edited for other reasons. The release package therefore carries its own
+ * explicit rules, listed below with the reason each one exists. They are name-
+ * and suffix-based so a reviewer can read them, and narrow enough that no
+ * application source or required release file is caught: nothing tracked in this
+ * repository matches them, and `tests/package-release-security.test.js` proves
+ * both directions on a throwaway fixture.
+ */
+
+// Directories that are never source: the repository itself, installed
+// dependencies, build output, editor/tool caches and local runtime folders.
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'dist',
+  '.vscode', '.idea', '.cache', '.venv', 'venv',
+  'coverage', '.nyc_output', 'tmp', '.tmp', 'logs', 'backups',
+]);
+
+// Committed templates are documentation, not secrets: `.env.example` and
+// `.env.production.example` ship so an operator can see which keys to set.
+const isEnvTemplate = (name) => /^\.env(\..+)?\.example$/i.test(name);
+
+// Every other dotenv file is a local secret store: `.env`, `.env.local`,
+// `.env.production`, `.env.staging`, … (the templates above are exempt).
+const isEnvSecret = (name) => /^\.env(\..*)?$/i.test(name) && !isEnvTemplate(name);
+
+// Private keys and credential stores, by exact name.
+const SECRET_NAMES = new Set([
+  '.npmrc', '.yarnrc', '.yarnrc.yml', '.pypirc', '.netrc', '.git-credentials',
+  '.pgpass', '.htpasswd', '.envrc', '.dockerconfigjson',
+  'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+  'credentials.json', 'service-account.json',
+  'secrets.yml', 'secrets.yaml', 'secrets.json', 'secrets.toml',
+]);
+
+// …and by extension: key material, keystores and credential blobs.
+const SECRET_SUFFIX = /\.(pem|key|p12|pfx|jks|keystore|ppk|asc|kdbx|credentials)$/i;
+
+// Local artifacts that never ship: database dumps, backup archives, logs and
+// temporary files. No source file in this repository carries these extensions.
+const LOCAL_ARTIFACT_SUFFIX =
+  /\.(sql|dump|bak|backup|old|orig|rej|swp|swo|tmp|temp|log|sqlite|sqlite3|db|zip|tar|tgz|tar\.gz|gz|7z|rar|bz2|xz)$/i;
+
+// Returns why a file name may not ship, or null when it may.
+function exclusionReason(name) {
+  // A committed template is documentation, never a secret.
+  if (isEnvTemplate(name)) return null;
+  if (isEnvSecret(name)) return 'an environment file that carries local secrets';
+  if (SECRET_NAMES.has(name.toLowerCase())) return 'a credential or private-key file';
+  if (SECRET_SUFFIX.test(name)) return 'private-key or credential material';
+  if (LOCAL_ARTIFACT_SUFFIX.test(name)) return 'a local dump, backup, log or temporary file';
+  return null;
+}
 
 function fail(message) {
   process.stderr.write('Release package failed: ' + message + '\n');
@@ -38,7 +97,7 @@ if (!fs.existsSync(standalone)) {
   fail('standalone build missing — run `node build.mjs` first (' + path.relative(root, standalone) + ')');
 }
 
-function collect(dir, prefix, out) {
+function collect(dir, prefix, out, skipped) {
   fs.readdirSync(dir, { withFileTypes: true })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .forEach((entry) => {
@@ -48,9 +107,22 @@ function collect(dir, prefix, out) {
       // submodule pointer, and it names an absolute path on the build host.
       // Neither is source content, so neither may be packaged: building from a
       // worktree used to ship `gitdir: /home/...` inside the release ZIP.
-      if (skipDirs.has(entry.name) || skipFiles.has(entry.name)) return;
+      // Nothing inside a skipped directory is read, so nothing in it is followed.
+      if (SKIP_DIRS.has(entry.name)) return;
+      // A symlink is not source content: following it can pull a file from
+      // outside the project (a home directory, `/etc`, another checkout) into the
+      // published ZIP, and its target path is host-specific. Refuse it instead of
+      // following it, for file and directory links alike.
+      if (entry.isSymbolicLink()) {
+        fail('symlink in the package tree: ' + rel + ' (refusing to follow it into the release)');
+      }
       if (entry.isDirectory()) {
-        collect(full, rel, out);
+        collect(full, rel, out, skipped);
+        return;
+      }
+      const reason = exclusionReason(entry.name);
+      if (reason) {
+        skipped.push(rel + ' (' + reason + ')');
         return;
       }
       if (legacyPattern.test(entry.name) && entry.name !== htmlName) {
@@ -59,12 +131,19 @@ function collect(dir, prefix, out) {
       if (legacyPattern.test(entry.name) && entry.name === htmlName) {
         fail('stray root-level build output: ' + rel + ' (dist/ is the only build location)');
       }
+      // Defence in depth: even a regular file must really live under the package
+      // root, so a mount or link can never contribute a path from elsewhere.
+      const real = fs.realpathSync(full);
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        fail('path outside the package root: ' + rel);
+      }
       out.push({ name: releaseName + '/' + rel, data: fs.readFileSync(full) });
     });
 }
 
 const files = [];
-collect(root, '', files);
+const skipped = [];
+collect(root, '', files, skipped);
 files.push({ name: releaseName + '/' + htmlName, data: fs.readFileSync(standalone) });
 files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
@@ -151,3 +230,11 @@ process.stdout.write(
   'Packaged ' + path.relative(root, out) + ' (' + files.length + ' files, standalone build: ' + htmlName +
     ', HTML files: ' + htmlFiles.join(', ') + ')\n'
 );
+// Names and reasons only: the content of an excluded file is never read, so it
+// can never reach the log either.
+if (skipped.length) {
+  process.stdout.write(
+    'Excluded ' + skipped.length + ' local-only path(s) that never ship:\n' +
+      skipped.map((item) => '  - ' + item + '\n').join('')
+  );
+}
