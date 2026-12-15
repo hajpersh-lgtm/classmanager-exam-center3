@@ -103,7 +103,7 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
 | **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. **On this host, now:** `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` with `MANIFEST_FORMAT = 2` — agent `2.1.0`. |
+| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` with `MANIFEST_FORMAT = 2` — agent `2.1.0`, which is what this host prints now. |
 | **Status on this host** | **done** — the second value is the installed one. This step is a confirmation now, not a prerequisite. |
 | **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
 | **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |

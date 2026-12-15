@@ -401,7 +401,9 @@ production agent and its credentials cannot reach). None is configured, so none 
    CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
    ```
 
-   A dry run validates the manifest, the checksums and every archive member, then writes
+   It **takes the lock** (`--version` and `--preflight` do not), so a cron tick and a hand run
+   never overlap; with nothing in `<staging>/incoming` the run prints **nothing at all** and exits
+   `0`. A dry run validates the manifest, the checksums and every archive member, then writes
    `report.json` with `"result": "dry_run"` **without touching the application root**. A `dry_run`
    report is never a publish and never a success: the workflow only accepts `applied` or `noop`, and
    the next real run still applies the release (a dry-run report does not mark it done).
