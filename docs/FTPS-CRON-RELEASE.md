@@ -36,14 +36,37 @@ Everything the agent owns lives in one directory, separated by purpose:
 └── agent.log             the cron redirect
 ```
 
-This is the layout the host **must** have. The format-2 `apply-release.mjs` is on `main` (PR #85),
-and neither it nor `release-signing.pub` is installed on the host yet, so those two rows are the
-target state, not the running one — see *Upgrading the host agent (required before the next
-publish)*. `state-signing.key` is a third case: a release run refuses to start without it, and
-**whether it exists on this host has not been confirmed** — an earlier version of this section
-implied it was installed while `PRODUCTION-RELEASE-READINESS.md` said it was not. Treat its
-presence as unverified until an operator reads `ls -l` on the host; the read-only `--preflight`
-`state-key` check settles it in one step ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3).
+This is the layout the host **has**. The installed agent is **`2.1.0`** (`MANIFEST_FORMAT = 2`), and
+the read-only `--preflight` on the host was reported passing — see *The host's recorded state* just
+below for what that does and does not establish. `release-signing.pub` and `state-signing.key` are
+listed because the format-2 agent reads them; this document records what was observed about them
+and nothing more.
+
+### The host's recorded state
+
+The host is not a laboratory: some of these steps have been executed on it. This table is the one
+record the host documents quote, so an operator reads the same facts everywhere.
+
+| Item | Recorded state | How it was recorded |
+| --- | --- | --- |
+| Installed agent | **`2.1.0`**, `MANIFEST_FORMAT = 2` | operator, read-only on the host (`--version`, `sha256sum`, `grep MANIFEST_FORMAT`) |
+| Host `--preflight` | **reported passing** — `"ok": true`, no blocking problem | operator, on the installed `2.1.0` |
+| Release cron | **disabled** — no enabled cron entry applies a release, so nothing is applied automatically | operator |
+| `release-signing.pub` | **not asserted in this repository.** Which key is installed (`keyId`/fingerprint) is not recorded here | — |
+| `RELEASE_PROVENANCE_KEY` (repository secret) | **not asserted.** Whether it exists, and whether it holds the private half of the installed public key, is unverified — the repository cannot read its own secrets | — |
+| `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY` | the agent needs the key to sign its state; its public half is not recorded here, so whether the repository variable matches it is **unconfirmed** | — |
+| Signed `state.json` | authoritative; **never edited by hand** — the signature covers the exact bytes, so a hand edit makes the state untrusted | rule, not an observation |
+
+Two consequences, and they are the two things an operator must not get wrong:
+
+- **The upgrade is done; do not redo it.** Installing the agent again, or generating a new release
+  key "to be sure", replaces a working install and — for a new key — invalidates every package
+  signed with the old one. What remains is confirmation and the first publish, not installation.
+- **The key material is a separate question from the agent.** A passing `--preflight` says nothing
+  about GitHub: it cannot tell whether `RELEASE_PROVENANCE_KEY` exists or holds the private half of
+  the key the host has. That is an owner check
+  ([`HOST-AGENT-OWNER-EXECUTION.md`](HOST-AGENT-OWNER-EXECUTION.md) step 3), and it is not implied
+  by the agent being upgraded.
 
 ### The signed baseline
 
@@ -132,12 +155,14 @@ Where this actually stands matters, so it is stated in four separate states rath
 | **1. Code implemented** | `tools/package-cpanel-release.mjs` signs a production manifest, `deploy/cpanel/agent/apply-release.mjs` verifies it, and `publish.yml` refuses to build a production package without `RELEASE_PROVENANCE_KEY`. **Merged into `main`** at `fde526c` (PR #85). |
 | **2. CI verified** | `tests/ftps-release.test.js` runs the real packager and the real agent against throwaway directories: unsigned, mis-signed, replayed, mis-channelled, tampered and staging packages are all refused, and a valid production package is applied. This proves the code's rules on `main`, **not** the host. |
 | **3. Workflow isolation active** | The staging dry run on `main` is local-only — no repository secret, no upload client, no remote path. It holds no FTP credential and cannot write to the production staging area. |
-| **4. Production activation** | **Pending.** Host-side provenance enforcement waits on the host-agent upgrade and the public-key installation: the format-2 agent and the matching `release-signing.pub` must be installed on the host, and then a publish verified end to end. See *Upgrading the host agent* below. |
+| **4. Production activation** | **Partially done.** The format-2 agent (`2.1.0`) **is installed on the host** and its `--preflight` was reported passing, so the host can now read a format-2 package and refuse a staging or unsigned one. What is **not** recorded: which release key is installed and whether `RELEASE_PROVENANCE_KEY` holds its private half, and any publish verified end to end. See *The host agent: what is done and what remains* below. |
 
-Read the rest of this section as a description of the **code on `main`** and of what the host will
-enforce once step 4 is done — not as a report of the running host. The workflow-isolation half is in
-force on `main` today; the host-side half is not: the installed agent understands only format 1, so
-a publish is still blocked until the host is upgraded.
+Read the rest of this section as a description of the **code on `main`** and of what the installed
+agent enforces. The workflow-isolation half is in force on `main` today; the host-side half is in
+force on the host as far as the agent goes — the installed `2.1.0` understands manifest format 2 and
+refuses a staging, unsigned or foreign package before it reads the archive. What has not been
+recorded is the key identity behind that signature check and a publish carried through end to end,
+so treat the provenance gate as **installed but not yet proven on the host**.
 
 The audit finding is therefore addressed on two independent levels:
 
@@ -145,9 +170,8 @@ The audit finding is therefore addressed on two independent levels:
    below). It holds no FTP credential, installs no upload client, and cannot write to the production
    staging area, a pending production package, manifest or report. This level is active on the PR
    branch and on `main` only once this PR is merged.
-2. **The host applies only a signed package** — implemented and CI-verified, but **not yet active**:
-   an agent installed before this change refuses a format-2 package outright, and the upgraded agent
-   is not on the host yet. The boundary is a signature, not a field:
+2. **The host applies only a signed package** — implemented, CI-verified, and **installed on the
+   host** as agent `2.1.0`. The boundary is a signature, not a field:
 
 - `publish.yml` signs every manifest it builds (Ed25519) with `RELEASE_PROVENANCE_KEY`, a repository
   secret that exists only in that workflow's **owner-gated publish job**.
@@ -202,48 +226,33 @@ so an old, validly signed package cannot be replayed to roll production back.
 The two keys never travel together and are never the same key: the host can prove what it deployed,
 the workflow can prove what it published.
 
-### Upgrading the host agent (required before the next publish)
+### The host agent: what is done and what remains
 
 The step-by-step procedure, the version to expect, the safe way to check the installed key's
 `keyId`/fingerprint and the rollback path live in
-[`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md). The summary below is the
-short version.
+[`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md). The status below is the short
+version of the same record.
 
-The agent that is installed today understands only format 1, so after this change reaches `main` it
-will refuse every package the publish workflow uploads (`rejected`, "unsupported manifest format").
-That is the safe direction — nothing is applied — but it also means **production publishing stays
-blocked until the host is upgraded**:
+| Step | State |
+| --- | --- |
+| 1. Release key generated offline, private half in `RELEASE_PROVENANCE_KEY` | **not recorded here.** The repository cannot read its own secrets; the owner confirms it |
+| 2. `release-signing.pub` installed next to the agent, `644`, outside the FTP chroot | **not recorded here.** Which key is installed (`keyId`/fingerprint) is an owner check — a passing `--preflight` does not identify it |
+| 3. `apply-release.mjs` replaced with the format-2 build, `chmod 700` | **done** — agent `2.1.0`, `MANIFEST_FORMAT = 2` |
+| 4. `--version` / `--preflight` on the new build | **done** — the contract reports `manifestFormat: 2` and the preflight was reported passing |
+| 5. `--dry-run` on the installed build | **not recorded as done.** It takes the lock, so it needs a quiet moment; cron is disabled, so it is quiet |
+| 6. First publish, owner-dispatched | **not done** — nothing publishes without that explicit dispatch |
 
-1. On a trusted machine (never on the host, never in the repository), generate the release key:
+**Do not repeat steps 3 and 4.** The install is recorded as done; re-uploading the program or
+generating a fresh release key to "make sure" would replace a working agent and, for a new key,
+invalidate every package signed with the old one. What remains is confirmation (steps 1–2), one
+command (step 5) and the owner's dispatch (step 6).
 
-   ```sh
-   openssl genpkey -algorithm ED25519 -out release-signing.key
-   chmod 600 release-signing.key
-   openssl pkey -in release-signing.key -pubout -out release-signing.pub
-   ```
+What the installed agent already does, and why the upgrade mattered: a format-2 package is accepted,
+and a format-1 (unsigned) or staging package is refused before its archive is read (`rejected`). The
+dry-run bypass is therefore closed on the host itself, not only in the workflow.
 
-2. Add the **private** key as the repository secret `RELEASE_PROVENANCE_KEY` (the whole PEM,
-   including the `BEGIN`/`END` lines), then delete the local copy.
-3. Upload `release-signing.pub` to `/home/xdars/xdars-deploy-agent/release-signing.pub` (`644`).
-   The private key never goes to the host.
-4. Replace `/home/xdars/xdars-deploy-agent/apply-release.mjs` with the format-2 version — from
-   `main` once this PR is merged, or from the `secure-package-provenance` branch before that
-   (`chmod 700`).
-5. Run the cron command once with `--dry-run` — on the newly installed 2.0.0 build only, never on a
-   1.x build (they ignore the flag and run a release). The dry run **takes the lock**, so no cron
-   tick may overlap it. With an empty `incoming/` it prints nothing at all and exits `0`; the line
-   `no production-eligible release is pending` is the *refusal* of a package and comes with exit
-   `1`. A waiting package produces a `dry_run` report (never a publish). The full pass criteria are
-   in [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §5 step 8.
-6. Publish normally. The workflow now signs, self-checks the package against the same contract the
-   agent uses, and uploads it.
-
-What happens in the meantime: an agent installed before this change understands only format 1, so it
-refuses a format-2 package outright (`unsupported manifest format 2`). The dry-run bypass is
-therefore closed the moment the new workflows are on `main`, even before the host is upgraded — what
-stops is publishing, not the guarantee.
-
-Until step 6 succeeds, treat production publishing as unavailable — not as "probably fine".
+Until the key identity is confirmed and step 6 succeeds, treat production publishing as unavailable —
+not as "probably fine". Cron being disabled means nothing is applied automatically in the meantime.
 
 ## Staging dry run: local validation only
 
@@ -298,7 +307,8 @@ production agent and its credentials cannot reach). None is configured, so none 
    root, and the agent reads `CMEC_STAGING_ROOT` (default `/home/xdars/xdars-deploy`).
 
 2. **Install the agent outside the FTP chroot** (once, and again only when the release format
-   changes):
+   changes) — **already done on this host: `2.1.0`, `MANIFEST_FORMAT = 2`.** Re-read the installed
+   digest to confirm it; do not re-upload it. The procedure, for a host that does not have it yet:
    - In File Manager create `/home/xdars/xdars-deploy-agent/` — a **sibling** of the FTP root, not
      a subdirectory of it.
    - Upload `deploy/cpanel/agent/apply-release.mjs` from this repository into it.
@@ -312,7 +322,9 @@ production agent and its credentials cannot reach). None is configured, so none 
 
 3. **Generate the state signing key** (once; keep it for the life of the host). It lives next to the
    agent, **outside** the FTP chroot, and must never be uploaded, copied into `incoming/`, or pasted
-   anywhere:
+   anywhere. **Check before you generate:** if `state-signing.key` already exists — or a
+   `state.json` does — a second key is the wrong move, because it orphans the state the workflow
+   trusts. Confirm the existing key instead, and generate one only on a host that has neither:
 
    ```sh
    cd /home/xdars/xdars-deploy-agent
@@ -336,20 +348,23 @@ production agent and its credentials cannot reach). None is configured, so none 
    - Never put the private key in GitHub, in a release, in `deployed.json`, or anywhere under
      `/home/xdars/xdars-deploy`.
 
-4. **Find the Node.js binary** of the application's virtualenv:
+4. **Confirm the Node.js binary.** The cron job runs the agent with CloudLinux's alternative
+   Node.js 24 build, not the application's `nodevenv`:
    ```sh
-   ls /home/xdars/nodevenv
+   /opt/alt/alt-nodejs24/root/usr/bin/node --version
    ```
-   The path is `/home/xdars/nodevenv/<app>/24/bin/node`; `<app>` is the name shown in
-   **Setup Node.js App**. If your host uses CloudLinux's alternative Node builds instead, use
-   `/opt/alt/alt-nodejs24/root/usr/bin/node`.
+   It must print `v24.x`. Use that absolute path in every agent command below, the cron entry
+   included.
 
-5. **Create the cron job** in **Cron Jobs → Add New Cron Job**:
+5. **Create the cron job** in **Cron Jobs → Add New Cron Job** — but only when the owner decides to
+   enable automatic releases. **On this host cron is currently disabled**: no enabled entry runs the
+   agent, so a pending package waits and nothing is applied on its own. Enabling it is a deliberate
+   owner action, taken after the key identity is confirmed and the dry run has passed.
 
    | Field | Value |
    | --- | --- |
    | Common settings | `Every 5 minutes` (`*/5 * * * *`) |
-   | Command | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
+   | Command | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1` |
 
    `CMEC_ENV=production` is part of the command, not an optional extra: the agent refuses a real
    release without it (exit code `2`, nothing applied, no `report.json`), because a signed state
@@ -358,7 +373,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    (see `docs/ENVIRONMENT-VARIABLES.md`).
    It is a fixed word, not a secret, so it is safe in the command line and in `agent.log`.
 
-   `CMEC_HEALTH_BASE_URL` is in the command for the same reason, and **2.0.0 has no default for
+   `CMEC_HEALTH_BASE_URL` is in the command for the same reason, and **the agent has no default for
    it**: the 1.x build baked `https://exam.xdars.ir/api/v1` in, and 2.0.0 removed that fallback
    deliberately — a host that does not state its own target must not be certified against
    Production's health. A real release without it exits `2` before it copies anything, and the
@@ -368,7 +383,7 @@ production agent and its credentials cannot reach). None is configured, so none 
    **A staging host uses `CMEC_ENV=staging`** and must also point the health probe at its own API:
 
    ```
-   CMEC_ENV=staging CMEC_HEALTH_BASE_URL=https://<staging-host>/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1
+   CMEC_ENV=staging CMEC_HEALTH_BASE_URL=https://<staging-host>/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs >> /home/xdars/xdars-deploy-agent/agent.log 2>&1
    ```
 
    The redirect keeps a log next to the agent; without it cPanel mails the output to the account.
@@ -383,10 +398,12 @@ production agent and its credentials cannot reach). None is configured, so none 
    test exercises the real invocation:
 
    ```
-   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /home/xdars/nodevenv/xdars/24/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
+   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run
    ```
 
-   A dry run validates the manifest, the checksums and every archive member, then writes
+   It **takes the lock** (`--version` and `--preflight` do not), so a cron tick and a hand run
+   never overlap; with nothing in `<staging>/incoming` the run prints **nothing at all** and exits
+   `0`. A dry run validates the manifest, the checksums and every archive member, then writes
    `report.json` with `"result": "dry_run"` **without touching the application root**. A `dry_run`
    report is never a publish and never a success: the workflow only accepts `applied` or `noop`, and
    the next real run still applies the release (a dry-run report does not mark it done).
@@ -526,10 +543,12 @@ A failed probe is reported with its evidence, never with a bare status code:
 The earlier rollbacks reported nothing but `readiness answered 404`, so **the cause of those runs is
 not proven**. Two mechanisms produce exactly that line, and the agent now either removes or
 distinguishes them: a probe URL built by concatenation (`…/api/v1//health/ready`, which the API
-answers with its own `404` — a defect, though the value on this host is recorded without the
-trailing slash), and a host answering for an application that is not serving. Because the report
-carries the URL, the attempt count, the answer class and the first 400 characters of the answer, the
-next failed run names which one it is instead of leaving a status code to interpret.
+answers with its own `404` — a defect in `2.0.0`, reproduced in
+`tests/cpanel-release-smoke.test.js`, though whether the cron line on this host carried the trailing
+slash during those runs has not been read), and a host answering for an application that is not
+serving. Because the report carries the URL, the attempt count, the answer class and the first 400
+characters of the answer, the next failed run names which one it is instead of leaving a status code
+to interpret.
 
 ## Rollback, recovery and the no-op rule
 
@@ -584,7 +603,7 @@ while Passenger is serving:
 
 ```sh
 CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
-  /home/xdars/nodevenv/xdars/24/bin/node \
+  /opt/alt/alt-nodejs24/root/usr/bin/node \
   /home/xdars/xdars-deploy-agent/apply-release.mjs --diagnose
 ```
 
@@ -643,10 +662,10 @@ Set these in the cron command only if the host differs from the defaults — exc
    first one whose API reports `deployedCommit`. A production package that cannot report it is
    refused before anything is applied (`rejected`), because readiness alone would certify whichever
    process answered — possibly the previous release. A staging package keeps the lenient probe.
-5. **The agent is installed by hand.** It does not update itself. The current contract is manifest
-   format 2 with signed provenance, so an agent installed before that change refuses every package
-   until `apply-release.mjs` and `release-signing.pub` are uploaded to
-   `/home/xdars/xdars-deploy-agent/`. Publishing is blocked, not silently unsafe, during that gap.
+5. **The agent is installed by hand — and that install is done.** Agent `2.1.0` (manifest format 2)
+   is on the host and its `--preflight` was reported passing. It still does not update itself, so a
+   future contract change needs the same hand install; until it happens an older agent refuses every
+   package the workflow builds. Publishing is blocked in that gap, not silently unsafe.
 6. **The health probe leaves the host.** It uses the public URL, so the host must be able to reach
    its own domain. If outbound HTTPS is blocked, set `CMEC_HEALTH_BASE_URL` to a URL that resolves
    locally and serves the same application.
@@ -668,10 +687,11 @@ Set these in the cron command only if the host differs from the defaults — exc
    when it was written, so the first release after a rotation cannot be authenticated. Run it with
    `migration_preapproved` checked (after verifying migrations by hand) and the next state is signed
    with the new key.
-10. **The first release after this change is High Risk.** A mirror written by an earlier agent version is
-    a plain, unsigned file (`format: 1`), so it cannot be authenticated. Install the new agent and
-    signing key, then run that first publish with `migration_preapproved` checked after verifying
-    migrations by hand; the state it writes is signed and the next release can be low risk.
+10. **The first publish is High Risk once.** The host has no authenticated baseline yet — no release
+    has been applied, so there is no signed state for the workflow to verify. That is the expected
+    fail-closed result, not a defect: run that publish with `migration_preapproved` checked after
+    verifying migrations by hand, and the state it writes becomes the baseline the next release can
+    be low risk against.
 11. **The baseline is tied to a successful workflow run, not to the files alone.** A release applied
     by hand, or one whose run ended red after the agent had already applied it (for example the
     workflow timed out waiting for `report.json`), leaves a signed state naming a run GitHub does not
@@ -683,13 +703,14 @@ Set these in the cron command only if the host differs from the defaults — exc
     a host-side rehearsal, only if a separate staging destination exists — none does today). The
     package it builds is on the `staging` channel and unsigned, so even if it were copied into the
     production staging area the agent would answer `rejected`.
-13. **Once the format-2 agent is installed, the provenance gate is the only way in.** No environment
+13. **On the installed format-2 agent, the provenance gate is the only way in.** No environment
     variable, workflow input or manifest field makes an unsigned package eligible. If
     `release-signing.pub` is missing, unreadable or from another key, every production release is
-    refused with a report that says exactly that. This describes the format-2 agent's rules (the
-    version on the `secure-package-provenance` PR branch, not yet on `main` or on the host); on a host
-    still running the older agent the effective outcome is the same refusal, for a blunter reason
-    (it does not understand format 2 at all).
+    refused with a report that says exactly that. This describes the rules of the agent that is
+    installed (`2.1.0`, on `main`); an older agent would refuse the same package for a blunter reason,
+    by not understanding format 2 at all. What the gate does **not** cover: it proves a package was
+    signed by the key next to the agent, not that the repository secret holds that key's private
+    half. That is the owner check in *The host's recorded state*.
 14. **A replay inside the freshness window is still possible.** Someone with FTP write access can
     re-upload a package that was signed less than `CMEC_RELEASE_MAX_AGE_MS` ago, which would roll
     production back to that commit. The agent records the change in its signed state and the report
@@ -709,23 +730,88 @@ Set these in the cron command only if the host differs from the defaults — exc
 
 ## Readiness checklist before the first publish
 
+Recorded state is marked **(done)**. Nothing marked done is repeated to "be sure": an agent
+re-install or a fresh key replaces a working setup.
+
 - [ ] `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD`, `FTP_PORT` secrets set.
-- [ ] `RELEASE_PROVENANCE_KEY` secret set to the release signing key's private half, and the local
-      copy deleted.
-- [ ] `/home/xdars/xdars-deploy-agent/apply-release.mjs` uploaded, `chmod 700`, and **not** visible
-      over FTP.
-- [ ] `/home/xdars/xdars-deploy-agent/state-signing.key` generated, `chmod 600`, **not** visible over
-      FTP and never copied anywhere else.
-- [ ] The matching public key is stored in the `STATE_SIGNING_PUBLIC_KEY` repository variable.
-- [ ] `/home/xdars/xdars-deploy-agent/release-signing.pub` holds the public half of
-      `RELEASE_PROVENANCE_KEY`, is `644`, and is **not** visible over FTP. Without it every
-      production package is refused.
-- [ ] `apply-release.mjs` is the manifest-format-2 version (from `main` once this PR is merged,
-      otherwise from the `secure-package-provenance` branch), not an earlier copy.
-- [ ] Cron job created, and its command was smoke-tested with `--dry-run` **on the 2.0.0 build**
-      (never on a 1.x build), with no other run holding the lock: exit `0`, the output the actual
-      `incoming/` contents call for, and `state.json` / `.deployed-sha` unchanged.
-- [ ] `ls /home/xdars/nodevenv` confirms the Node.js binary path in the cron command.
+- [ ] **(done)** Agent `2.1.0` installed at `/home/xdars/xdars-deploy-agent/apply-release.mjs`,
+      `chmod 700`, **not** visible over FTP. Re-read its digest instead of re-uploading it.
+- [ ] **(done)** `--version` reports `manifestFormat: 2` and `--preflight` was reported passing.
+- [ ] The installed release key is confirmed: `release-signing.pub` is `644`, **not** visible over
+      FTP, and its `keyId`/fingerprint is the public half of the repository secret
+      `RELEASE_PROVENANCE_KEY`. **Not recorded in this repository** — confirm it, do not generate a
+      new key.
+- [ ] `state-signing.key` exists at `600`, outside the FTP root, and its public half is the
+      `STATE_SIGNING_PUBLIC_KEY` repository variable. **Not recorded in this repository.**
+- [ ] `--dry-run` on the installed build: **not recorded as done.** With cron disabled there is no
+      competing run; exit `0`, the output the actual `incoming/` contents call for, and
+      `state.json` / `.deployed-sha` unchanged.
+- [ ] Cron stays **disabled** until the owner enables it deliberately. Nothing is applied
+      automatically in the meantime.
+- [ ] `state.json` is left exactly as the agent wrote it. It is signed over its exact bytes, so a
+      hand edit — a newer `sequence`, a different `deployedSha` — makes it untrusted, and the next
+      publish is High Risk.
+- [ ] `/opt/alt/alt-nodejs24/root/usr/bin/node --version` prints `v24.x`, and that is the binary
+      the cron command names.
 - [ ] A backup of `/home/xdars/xdars` exists.
 - [ ] No migration file changed since the deployed commit, or the backup-and-apply-migration step is
       done and `migration_preapproved` is checked.
+
+## Why a release can be rolled back with `readiness answered 404`
+
+Run `49604889026/1` (commit `7984eb29`) applied 11 531 files and rolled back with
+`health check failed: readiness answered 404`. The report carries nothing else — no probe URL, no
+attempt count, no answer body — so **what that run hit is not established**.
+
+Two facts bound the search. Both are laboratory results, not a reading of the host.
+
+**The package is not a plausible cause.** Rebuilt from that same commit in a laboratory setting with
+`deploy/cpanel/build.sh` and `tools/package-cpanel-release.mjs`, the tree holds 11 531 files — the
+same count the host report shows — and a real `deploy/cpanel/server.js` process built from it
+answers `/api/v1/health`, `/api/v1/health/live`, `/api/v1/health/ready` and `/api/v1/health/db`
+with `200`. Nothing here was run on the host.
+
+**A trailing slash in `CMEC_HEALTH_BASE_URL` reproduces exactly that failure.** `2.0.0` built its
+readiness URL by string concatenation:
+
+    `${CMEC_HEALTH_BASE_URL}/health/ready`
+
+A base that ends in a slash — `https://exam.xdars.ir/api/v1/` — therefore produces
+`/api/v1//health/ready`. The API answers that path with its own JSON 404
+(`{"error":{"code":"NOT_FOUND",...}}`), so every attempt in the window fails identically and the
+report can only say "readiness answered 404". The same call built `/api/v1//health` for the commit
+probe, which is why `deployedCommit` looked like it was never reported.
+`tests/cpanel-release-smoke.test.js` reproduces that double-slash 404 against a running release.
+
+**What is not established: that the failed run used a base with a trailing slash.** The value the
+cron line actually carried during run `49604889026/1` has not been read — neither that cron entry
+nor the run's `agent.log` was inspected on the host — and the failure line is identical for a second
+mechanism, a host answering for an application that is not serving (Passenger starting or crashed).
+The trailing slash is a real defect in `2.0.0` that produces the observed line; it is not an
+observed cause of that rollback. Settling it needs the operator to read the cron line and the run's
+`agent.log`. From `2.1.0` on, the report carries the URL, the attempt count, the answer class and
+the first 400 characters of the answer, so the next failure distinguishes the two instead of leaving
+a status code to interpret.
+
+What prevents it now, in the order it applies:
+
+| Guard | Where | What it does |
+| --- | --- | --- |
+| URL normalisation | agent `2.1.0`, `healthUrl()` | builds the probe URL with `URL`, strips a trailing slash, and refuses a base that already names a health endpoint |
+| pre-apply probe | agent `2.1.0`, `probeTarget()` | asks the target **before** a single file is replaced, so a wrong base fails with `files: 0` instead of an 11k-file rollback |
+| package health surface | `tools/release-health-surface.mjs`, run by `publish.yml` before upload | the tree that is about to travel must serve `/health`, `/health/live`, `/health/ready`, `/health/db` and report `deployedCommit`, or it is never uploaded |
+| package smoke test | `tests/cpanel-release-smoke.test.js`, CI `cpanel` job | builds the package, unpacks the tarball, runs `server.js`, probes every route under `/api/v1`, proves the commit after a restart, and drives a failing release through the real `applyRelease()` to prove the rollback restores and serves the previous commit |
+
+The operator rule is unchanged, and now has a test behind it: state the API base with the `/api/v1`
+prefix and **without** a trailing slash.
+
+    CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+      /opt/alt/alt-nodejs24/root/usr/bin/node \
+      /home/xdars/xdars-deploy-agent/apply-release.mjs --preflight
+
+The read-only `--preflight` on the installed `2.1.0` (already reported passing) checks the **shape**
+of that value and prints the exact URL the probe will ask, so a trailing slash or a value that names
+a health endpoint shows up there. It does not probe the target: `--diagnose` does that
+(`health.probed`), and so does the pre-apply probe of a real release — the one that ends a wrong URL
+with `files: 0` and `the release target is not answering at CMEC_HEALTH_BASE_URL` before any file is
+touched.

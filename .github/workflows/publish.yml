@@ -290,6 +290,13 @@ jobs:
             --channel production \
             --provenance-key-file "$RELEASE_PROVENANCE_KEY_FILE"
 
+      # The package that travels to the host must answer the probe the agent
+      # will ask. The agent's own pre-apply probe asks the *running* release, so
+      # a package that lost a health route passes it and only fails after the
+      # whole tree has been copied — the 404 rollback of run 49604889026.
+      - name: Assert the package answers the release health probes
+        run: node tools/release-health-surface.mjs "$RUNNER_TEMP/release/tree"
+
       - name: Verify the package is production-eligible before upload
         env:
           RELEASE_PROVENANCE_KEY_FILE: ${{ runner.temp }}/release-signing.key

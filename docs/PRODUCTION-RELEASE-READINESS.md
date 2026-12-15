@@ -24,9 +24,9 @@ stop conditions) · [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECK
 | 2. Risk gate classifies the change | `tools/classify-risk.mjs`, `.github/workflows/risk.yml` | **Ready.** Default Deny; one exact independent test path (`tests/release-readiness.test.js`) allowlisted, every other path and rule unchanged |
 | 3. Package is built and signed (manifest format 2, Ed25519 provenance) | `tools/package-cpanel-release.mjs`, `RELEASE_PROVENANCE_KEY` | **Ready.** Key exists only in the owner-gated job |
 | 4. Package is uploaded over explicit FTPS into the staging root | `publish.yml` | **Ready** (credentials are the owner's) |
-| 5. Host agent validates and applies | `deploy/cpanel/agent/apply-release.mjs` 2.0.0 | **Blocked on host upgrade** (see §4) |
-| 6. Agent restarts Passenger, health-checks, rolls back on failure | same agent | **Ready in code**, unproven on the host |
-| 7. Agent signs its deployment state; the workflow verifies it | `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY`, `tools/verify-deployed-state.mjs` | **Ready in code**; whether `state-signing.key` exists on the host is **unconfirmed** (the documents disagreed about it) — owner verification, blocker §4 #4 |
+| 5. Host agent validates and applies | `deploy/cpanel/agent/apply-release.mjs` **2.1.0 — installed** | **Upgraded.** `--version` reports `manifestFormat: 2` and the read-only `--preflight` was reported passing (§4 row 5) |
+| 6. Agent restarts Passenger, health-checks, rolls back on failure | same agent | **Ready in code and installed**; unproven on the host until a publish runs |
+| 7. Agent signs its deployment state; the workflow verifies it | `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY`, `tools/verify-deployed-state.mjs` | **Ready in code**; the agent accepted the host's state key in its preflight, but whether `STATE_SIGNING_PUBLIC_KEY` matches its public half is **unconfirmed** — owner verification, blocker §4 row 4 |
 
 A staging package can never take step 5: the agent refuses any channel other than `production`
 before it reads the archive, and the staging dry run holds no credential and no upload path.
@@ -53,20 +53,30 @@ before it reads the archive, and the staging dry run holds no credential and no 
 | Old and new archive restore | Proven on disposable databases by the two backend suites above, on PostgreSQL 16 locally and 16 + 18 in CI | **Proven locally** |
 | Restore on a copy of real data + RTO | Not performed: it needs a second database and a real archive | **Blocked on owner** — procedure in [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) |
 
-## 4. Blockers — what only the owner can do
+## 4. Host state and remaining owner actions
 
-| # | Blocker | Exact action | Blocks |
+The agent side of this list is done; the key material and the first publish are not. Nothing in this
+table is a repository observation — every "recorded" row is what the owner reported from the host,
+and every "not recorded" row is a fact this repository cannot see.
+
+| # | Item | Recorded state and exact action | Blocks |
 | --- | --- | --- | --- |
-| 1 | Installed agent build identified read-only | **Done:** SHA-256 `64e86325…84b4` matches commit `732a546`, `MANIFEST_FORMAT = 1`. Do **not** run `--version` on a 1.x build — the flag is ignored and the run proceeds as a release; use the digest and `MANIFEST_FORMAT` instead ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §2.1) | Any publish |
-| 2 | Release public key not installed | Place `release-signing.pub` in `/home/xdars/xdars-deploy-agent/` (`644`), outside the FTP chroot, and verify its `keyId`/fingerprint | Any publish |
-| 3 | `RELEASE_PROVENANCE_KEY` secret | Set it from the offline private key, then delete the local copy | Signing a package |
-| 4 | `STATE_SIGNING_PUBLIC_KEY` variable | Confirm `state-signing.key` exists on the host first (read-only `ls -l`, mode `600`, outside the FTP chroot) — its presence is **unconfirmed** ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3) — then set the variable from its public half | Verifying the deployed baseline |
-| 5 | Agent upgrade | Install 2.0.0, run `--preflight` and `--dry-run` on the new build (never on a 1.x build), confirm `manifestFormat: 2` | Applying a format-2 package |
-| 6 | `BACKUP_DIR` on the host | Confirm the directory, mode `0700`, and that it survives a deploy; keep it outside the served root | Restoring anything |
-| 7 | `BACKUP_ENCRYPTION_KEY` off-host copy | Store it in the host secret store **and** in a separate offline location | Disaster recovery |
-| 8 | Restore rehearsal + RTO | Run [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) on an isolated copy and record the numbers | A credible DR claim |
-| 9 | Off-host archive copy | Copy archives (and the key) off the host on a schedule the owner chooses | RPO beyond the host's disk |
-| 10 | PostgreSQL major version on the host | Confirm it matches a version CI covers (16 or 18) | Confidence in the rehearsal |
+| 1 | Installed agent build | **Done.** `2.1.0`, `MANIFEST_FORMAT = 2`. The build it replaced was `732a546` (`64e86325…84b4`, `MANIFEST_FORMAT = 1`), identified read-only by digest and `MANIFEST_FORMAT` — never by running `--version` on it ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §2.1) | — |
+| 2 | Release public key | **Not recorded here.** Which `release-signing.pub` is installed (`keyId`/fingerprint) is not documented, and nothing here confirms that `RELEASE_PROVENANCE_KEY` holds its private half. Confirm both; a passing `--preflight` says only that *an* Ed25519 public key was readable. **Do not generate a new key** — it invalidates every package already signed with the old one | Publishing a package the host accepts |
+| 3 | `RELEASE_PROVENANCE_KEY` secret | **Not recorded here** — the repository cannot read its own secrets. Confirm it exists and matches row 2 | Signing a package |
+| 4 | `STATE_SIGNING_PUBLIC_KEY` variable | The agent accepted the host's `state-signing.key` (its blocking `state-key` check passed), but the key's **public half is not recorded here**, so whether the variable matches it is **unconfirmed** ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3). Read `ls -l` on the host and compare; do not generate a second key while a `state.json` exists | Verifying the deployed baseline |
+| 5 | Agent upgrade | **Done.** `2.1.0` installed, `--version` reports `manifestFormat: 2`, `--preflight` reported passing. Remaining: `--dry-run` on the installed build (not recorded) — it takes the lock, and cron is disabled, so it is quiet | Confirming a package applies |
+| 6 | Release cron | **Disabled.** No enabled cron entry runs the agent, so a pending package waits and **nothing is applied automatically**. Enabling it is a deliberate owner action after rows 2–5 | Automatic release |
+| 7 | `BACKUP_DIR` on the host | Confirm the directory, mode `0700`, and that it survives a deploy; keep it outside the served root | Restoring anything |
+| 8 | `BACKUP_ENCRYPTION_KEY` off-host copy | Store it in the host secret store **and** in a separate offline location | Disaster recovery |
+| 9 | Restore rehearsal + RTO | Run [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) on an isolated copy and record the numbers | A credible DR claim |
+| 10 | Off-host archive copy | Copy archives (and the key) off the host on a schedule the owner chooses | RPO beyond the host's disk |
+| 11 | PostgreSQL major version on the host | Confirm it matches a version CI covers (16 or 18) | Confidence in the rehearsal |
+
+Two rules hold for the state file itself: the signed `state.json` is **never edited by hand** (the
+signature covers its exact bytes, so a hand edit makes it untrusted and costs the baseline), and no
+release reaches production without an explicit owner dispatch — with cron disabled there is no other
+path.
 
 ## 5. Deliberately not done in this phase
 
@@ -81,14 +91,19 @@ before it reads the archive, and the staging dry run holds no credential and no 
 
 All of the following, in order:
 
-1. §4 rows 1–5 done, with the installed agent's SHA-256 (row 1) and, after the upgrade, its
-   `--version` output, plus the key `keyId`, recorded in this file.
-2. A `--dry-run` on the host starts without error; with an empty incoming directory it prints
+1. §4 rows 1 and 5 done — **already true**: agent `2.1.0`, `--version` reports `manifestFormat: 2`,
+   preflight reported passing. Record its SHA-256 and that output in this file.
+2. §4 rows 2–4 confirmed by the owner: the installed release key's `keyId` matches the trusted
+   machine's public half, `RELEASE_PROVENANCE_KEY` exists and holds that private half, and
+   `STATE_SIGNING_PUBLIC_KEY` matches the host's state key. Nothing in this repository can confirm
+   them, and none of them is closed by the agent upgrade.
+3. A `--dry-run` on the host starts without error; with an empty incoming directory it prints
    nothing and exits `0`, and it changes nothing in the application root.
-3. The backup prerequisites (§4 rows 6–9) are confirmed by the owner.
-4. A restore rehearsal has been run on an isolated copy and its RTO recorded in
+4. The backup prerequisites (§4 rows 7–10) are confirmed by the owner.
+5. A restore rehearsal has been run on an isolated copy and its RTO recorded in
    [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) §5.
-5. The owner dispatches the first publish and reads an `applied` (or `noop`) report with
-   `"health": {"ok": true}`.
+6. The owner dispatches the first publish and reads an `applied` (or `noop`) report with
+   `"health": {"ok": true}`. Nothing publishes without that dispatch.
 
-Until 1–5 hold, the honest status is **release-ready in code, not releasable on the host**.
+Until 1–6 hold, the honest status is **release-ready in code, agent installed, not yet releasable on
+the host** — the open items are key confirmation and the owner's dispatch, not the agent version.
