@@ -68,6 +68,40 @@ it, and a cron agent on the host validates and applies it.
    report before uploading, and the agent re-validates the package and answers `noop` when that
    exact commit is already live and healthy.
 
+## Independent human approval
+
+The PR risk gate (`tools/classify-risk.mjs`, workflow **PR risk**) classifies a pull request from
+its real diff and nothing else. A High Risk verdict is a request for a human decision, not a
+malfunction: the job exits `2` on purpose, and exit `1` — the input could not be read — is treated
+as High Risk as well.
+
+Some changes are High Risk whatever they contain, because the diff *is* what ships:
+
+| Surface | Rule | Why |
+| --- | --- | --- |
+| `dist/**` (standalone `Xdars_v*.html`, release `.zip`) | `release-artifact` | the HTML executes in a browser and the ZIP is the distribution container |
+| `docs/RELEASE-*-SHA256SUMS` | `release-artifact` | the manifest is what an operator verifies the artifacts against |
+
+Recognising the path only names the reason: it never lowers the class, and no label, environment
+variable or PR title can lower it either.
+
+A release-artifact change is merged only after a reviewer has signed it off in writing on the pull
+request. The sign-off names the hashes that were verified and confirms:
+
+1. `sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS` matches both artifacts (`tests/release-hashes.test.js`
+   asserts the same thing in CI).
+2. The ZIP carries `xdars-3.0.0/Xdars_v3.0.0.html` byte for byte (`tests/release-hashes.test.js`),
+   carries no other `Xdars_v*.html` or legacy executable, and carries no `.git` directory or
+   worktree pointer — a build from a git worktree used to ship `gitdir: /home/...` in the archive.
+3. The artifacts were rebuilt from the reviewed source (`node build.mjs`, then
+   `node tools/package-release.mjs`) and the pull request names the source commit the build came from.
+4. Every other CI job for the head commit is green. A skipped job is not a passing one.
+
+On plans without branch protection the risk job cannot block a merge by itself, so this review is
+the control; `.github/CODEOWNERS` records who owns the sensitive paths. Merging is still not
+publishing: production needs the owner dispatch below, which recomputes the class from the diff it
+is about to ship.
+
 ## Owner dispatch approval (no paid environment)
 
 The publish workflow has only the `workflow_dispatch` trigger. Before any deployment
