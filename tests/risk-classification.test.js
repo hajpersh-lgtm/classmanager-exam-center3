@@ -6,7 +6,9 @@
  * asks the classifier for a verdict. The rules under test are the ones a deploy
  * gate depends on: Default Deny, High Risk for backend / API / authentication /
  * database / exam computation, High Risk for a mixed change, for a rename, for
- * a deletion, for an unknown path, and for a diff that cannot be trusted.
+ * a deletion, for an unknown path, for a published release artifact (the
+ * standalone HTML, the release ZIP and the SHA-256 manifest are always High
+ * Risk), and for a diff that cannot be trusted.
  *
  * Nothing here reads this repository's history, a network or a host: the git
  * case builds its own throwaway repository and is skipped where git is absent.
@@ -258,11 +260,56 @@ test('a deletion is High Risk even when the deleted file is a stylesheet', async
 
 test('an unknown path is High Risk (Default Deny)', async () => {
   const { classifyDiff } = await load();
-  for (const file of ['scripts/release.sh', 'index.html', 'tools/classify-risk.mjs', 'dist/Xdars_v3.html']) {
+  for (const file of ['scripts/release.sh', 'index.html', 'tools/classify-risk.mjs']) {
     const result = classifyDiff(modify(file));
     assert.equal(result.classification, 'high', `${file} must be High Risk`);
     assert.equal(result.files[0].rule, 'unknown-path', `${file} must be unknown-path`);
   }
+});
+
+/* ------------------------------------------------ published release artifacts */
+
+test('a published release artifact is High Risk, and the reason names it', async () => {
+  const { classifyDiff } = await load();
+  const cases = [
+    [
+      'dist/Xdars_v3.0.0.html',
+      modify('dist/Xdars_v3.0.0.html', { removed: ['<p>a</p>'], added: ['<p>b</p>'] }),
+    ],
+    ['dist/xdars-3.0.0.zip', binary('dist/xdars-3.0.0.zip')],
+    [
+      'docs/RELEASE-3.0.0-SHA256SUMS',
+      modify('docs/RELEASE-3.0.0-SHA256SUMS', { removed: ['aa  dist/x'], added: ['bb  dist/x'] }),
+    ],
+  ];
+  for (const [file, diffText] of cases) {
+    const result = classifyDiff(diffText);
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'release-artifact', `${file} must be named as a release artifact`);
+    assert.deepEqual(result.reasons, ['release-artifact'], `${file} reports the artifact reason`);
+  }
+});
+
+test('recognising a release artifact never lowers the class of anything in dist/', async () => {
+  const { classifyDiff } = await load();
+  for (const file of [
+    'dist/notes.md',
+    'dist/app.css',
+    'dist/Xdars_v3.0.0.html',
+    'dist/nested/xdars-3.0.0.zip',
+    'dist/xdars-3.0.0-SHA256SUMS',
+  ]) {
+    const result = classifyDiff(modify(file));
+    assert.equal(result.classification, 'high', `${file} must be High Risk`);
+    assert.equal(result.files[0].rule, 'release-artifact', `${file} must be named as a release artifact`);
+  }
+
+  // Adding, deleting, copying or renaming an artifact keeps its own High Risk
+  // reason: the artifact rule only names a modification, it never excuses one.
+  assert.equal(classifyDiff(create('dist/new.html')).classification, 'high');
+  assert.equal(classifyDiff(remove('dist/Xdars_v3.0.0.html')).files[0].rule, 'deleted');
+  assert.equal(classifyDiff(copy('dist/Xdars_v3.0.0.html', 'dist/copy.html')).files[0].rule, 'copied');
+  assert.equal(classifyDiff(rename('dist/a.html', 'dist/b.html')).files[0].rule, 'renamed');
 });
 
 /* ------------------------------------------------ independent test suites */

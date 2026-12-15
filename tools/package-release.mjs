@@ -44,12 +44,15 @@ function collect(dir, prefix, out) {
     .forEach((entry) => {
       const full = path.join(dir, entry.name);
       const rel = prefix ? prefix + '/' + entry.name : entry.name;
+      // A `.git` directory is the repository; a `.git` *file* is the worktree or
+      // submodule pointer, and it names an absolute path on the build host.
+      // Neither is source content, so neither may be packaged: building from a
+      // worktree used to ship `gitdir: /home/...` inside the release ZIP.
+      if (skipDirs.has(entry.name) || skipFiles.has(entry.name)) return;
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) return;
         collect(full, rel, out);
         return;
       }
-      if (skipFiles.has(entry.name)) return;
       if (legacyPattern.test(entry.name) && entry.name !== htmlName) {
         fail('legacy executable in the package tree: ' + rel);
       }
