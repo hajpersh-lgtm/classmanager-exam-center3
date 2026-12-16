@@ -75,6 +75,21 @@ test('the 3.0.1 ZIP carries no repository metadata', () => {
   assert.deepEqual(metadata, [], 'the package carries no .git directory or worktree pointer');
 });
 
+test('the 3.0.1 ZIP does not carry the manifest that names it', () => {
+  const names = readZip(fs.readFileSync(path.join(root, zipPath))).map((entry) => entry.name);
+  assert.equal(
+    names.includes('xdars-3.0.1/docs/RELEASE-3.0.1-SHA256SUMS'),
+    false,
+    'a manifest inside the archive could only hold a stale hash of the archive itself'
+  );
+  // The external manifest is the single source of truth for both artifacts, so
+  // the ZIP hash never has to be recorded by a file inside that ZIP.
+  assert.deepEqual(
+    entries(manifestPath).map((entry) => entry.file).sort(),
+    [htmlPath, zipPath].sort()
+  );
+});
+
 test('the published 3.0.0 artifacts are untouched by this release', () => {
   // 3.0.0 is immutable: its manifest and both its files must still hash exactly
   // as published, and 3.0.1 must be a genuinely different build.

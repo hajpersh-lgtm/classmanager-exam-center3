@@ -37,6 +37,17 @@
   }
 
   /**
+   * The client-only demonstration workspace is part of the standalone offline
+   * build, not of the served site: there is no callback for it and the page is
+   * marked `data-runtime="server"`, so every entry point below disappears in
+   * production. It is never a fallback for a failed sign-in.
+   */
+  function demoAvailable() {
+    if (!state.onDemo) return false;
+    return !CM.runtime || CM.runtime.localModeAllowed();
+  }
+
+  /**
    * Right-column order for a matching question on the student sheet.
    *
    * The frozen exam snapshot always ships the right column sorted by pair id,
@@ -217,18 +228,23 @@
                 }
               })
             }),
-            D.button('ورود به نسخه نمایشی محلی', {
-              variant: 'ghost',
-              onclick: () => confirmDemo()
-            })
+            demoAvailable()
+              ? D.button('ورود به نسخه نمایشی محلی', {
+                  variant: 'ghost',
+                  onclick: () => confirmDemo()
+                })
+              : null
           ),
-          h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
+          demoAvailable()
+            ? h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
+            : h('p', { class: 'auth-form-foot', text: 'تا زمانی که سرور در دسترس نباشد، ورود و کار با فضای کاری ممکن نیست.' })
         ]
       })
     );
   }
 
   function confirmDemo() {
+    if (!demoAvailable()) return;
     const modal = D.modal({ title: 'حالت نمایشی محلی', size: 'sm' });
     modal.body.appendChild(
       h('p', {
@@ -439,7 +455,9 @@
           isRegister
             ? null
             : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
+          demoAvailable()
+            ? h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
+            : null
         );
 
     setView(

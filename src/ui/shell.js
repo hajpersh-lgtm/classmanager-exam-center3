@@ -417,7 +417,21 @@
     }
   }
 
+  /**
+   * The local workspace paints the teacher and student screens from the
+   * browser-local store, with no session behind them. It exists only in the
+   * standalone offline build, so on a served page this renderer refuses to run
+   * — a direct call to `CM.shell.init()`/`render()` cannot open the internal
+   * environment without authentication.
+   */
+  function requireLocalBuild() {
+    if (CM.runtime && !CM.runtime.localModeAllowed()) {
+      throw new Error('فضای کاری محلی در این نسخه غیرفعال است؛ برای ادامه وارد حساب خود شوید.');
+    }
+  }
+
   function render() {
+    requireLocalBuild();
     if (CM.uiState && typeof CM.uiState.runnerCleanup === 'function') {
       const cleanup = CM.uiState.runnerCleanup;
       CM.uiState.runnerCleanup = null;
@@ -481,6 +495,7 @@
   }
 
   function init() {
+    requireLocalBuild();
     root.addEventListener('hashchange', render);
     document.addEventListener('keydown', onKeydown);
     // Track typed-but-unsaved edits so a storage event from another tab waits.

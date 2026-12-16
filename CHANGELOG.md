@@ -402,14 +402,47 @@ ship as new 3.0.1 artifacts and nothing was deployed or released.
   workspaces survive the removal, and `docs/BACKUP-RECOVERY.md` now describes what a historical
   restore does to a removed membership exactly as the import implements it.
 
+### Added
+
+- **The photo pipeline runs on the server.** An upload is validated from its real bytes and then
+  decoded and re-encoded: a 512×512 WebP square for the profile, the student list and the mobile
+  avatar, plus a bounded (≤1600 px) full-frame reference copy. EXIF, GPS, XMP and ICC blocks are
+  dropped, the EXIF orientation is applied to the pixels first, the aspect ratio is preserved
+  (centre crop for the square, `inside` shrink for the reference), and both stored files are
+  capped at 512 KB — so a 24-megapixel phone photo never reaches the database. A file that passes
+  the header check but cannot be decoded is refused and nothing is stored.
+  (`backend/src/modules/workspaces/student-photo-codec.ts`)
+- **The student profile reports its own states.** The profile dialog shows a skeleton while it
+  loads, an error with a retry action when it fails, a dashed placeholder when there is no photo,
+  and a state line under the preview that names what is stored; the photo dialog keeps the chosen
+  image visible when a save fails so the teacher can retry. The layout stacks on a phone and sits
+  beside the details on a wide screen. (`src/ui/server-teacher.js`, `src/styles/app.css`)
+
+### Security
+
+- **The local offline preview is closed on the served site.** The production build marks its page
+  with `data-runtime="server"`, and on such a page the client-only workspace has no entry point at
+  all: no sign-in link, no offline-screen button, no `CM.app.startLocal` global, no demo callback
+  passed to the server workspace, and the internal workspace renderer refuses to run. The
+  standalone offline artifact keeps the workspace it exists for. (`src/core/runtime.js`,
+  `src/ui/app.js`, `src/ui/server.js`, `src/ui/shell.js`, `tools/build-frontend.mjs`)
+
 ### Changed
 
+- The photo upload contract is now `PUT /students/{id}/photo` with `{ original: { data } }` only:
+  the browser no longer fabricates a "standardized" copy with a canvas, because the server would
+  have to trust it. A `standardized` part from an older client is accepted and ignored.
+  (`docs/API-CONTRACTS.md`)
 - Version 3.0.1 in `package.json`, `package-lock.json`, `backend/package.json`,
   `backend/package-lock.json`, `backend/src/version.ts` and `src/core/version.js`.
 - New release artifacts built from this tree: `dist/Xdars_v3.0.1.html` and
   `dist/xdars-3.0.1.zip`, with `docs/RELEASE-3.0.1-SHA256SUMS` and `docs/RELEASE-3.0.1.md`.
   `tests/release-hashes-3.0.1.test.js` pins the new pair and re-checks that both published 3.0.0
   files still hash to their own manifest.
+- `tools/package-release.mjs` no longer packs the current release's own SHA-256 manifest into the
+  ZIP: a manifest inside the archive could only carry a stale hash of that archive. The external
+  `docs/RELEASE-3.0.1-SHA256SUMS` records both artifact hashes, and
+  `tests/release-hashes-3.0.1.test.js` pins the rule.
 - `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
   owner-approved step and this release does not add itself to that gate.
 

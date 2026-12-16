@@ -2,14 +2,28 @@
  * Bootstraps storage, auth, the server connection and the router.
  *
  * When the API answers, the app opens the secure server workspace (login is
- * required). When it does not, the local demonstration workspace is available
- * explicitly — never as a silent fallback for authentication.
+ * required). When it does not, the standalone offline build may open the local
+ * demonstration workspace — explicitly, never as a silent fallback for
+ * authentication. That local workspace does not exist on a served page: the
+ * production build marks its document with `data-runtime="server"`
+ * (src/core/runtime.js), so on the deployed site this module has no way to
+ * start it, no global that exposes it and no callback that reaches it.
  */
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
 
+  /** The local demonstration workspace is only part of the standalone build. */
+  function localAllowed() {
+    return !CM.runtime || CM.runtime.localModeAllowed();
+  }
+
   function startLocal() {
+    // Defence in depth: even a direct call from a script or the console must
+    // not open the client-only workspace on a served page.
+    if (!localAllowed()) {
+      throw new Error('حالت نمایشی محلی در این نسخه غیرفعال است؛ برای ادامه وارد حساب خود شوید.');
+    }
     const diagnostics = CM.store.getDiagnostics();
     CM.shell.init();
     // The standalone file has no API: say which capabilities therefore do not
@@ -56,14 +70,16 @@
       CM.teacherRecovery.render(recovery.token());
       return;
     }
-    CM.auth = CM.createAuth(root);
-    CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
-    CM.store.init();
-    if (CM.server) CM.server.start({ onDemo: startLocal });
-    else startLocal();
+    if (CM.server) {
+      // The offline screen offers the local workspace only where it is the
+      // whole product; on a served page the callback is null.
+      CM.server.start({ onDemo: localAllowed() ? startLocal : null });
+      return;
+    }
+    if (localAllowed()) startLocal();
   }
 
-  CM.app = { boot: boot, startLocal: startLocal };
+  CM.app = localAllowed() ? { boot: boot, startLocal: startLocal } : { boot: boot };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

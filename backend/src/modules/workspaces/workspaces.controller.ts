@@ -40,6 +40,7 @@ import {
 import { shared } from '../../shared/engine';
 import { randomUUID } from 'node:crypto';
 import { decodePhotoPart, ImageFailure, ImageValidationError } from './student-photo';
+import { ImageProcessingError, optimizeStudentPhoto, OptimizedPhoto } from './student-photo-codec';
 
 const GRADING_RULE_KEYS = ['whitespace', 'persian', 'caseInsensitive', 'digits', 'punctuation', 'diacritics'] as const;
 
@@ -796,10 +797,11 @@ export class WorkspacesController {
   // ---------------------------------------------------------- student photo
 
   /**
-   * Stores a student's photo privately. Both files arrive together — the
-   * original upload and the standardized square copy the profile shows — so a
-   * rejected request can never leave a half-replaced photo. There is no public
-   * address for either file: only the authenticated read below returns bytes.
+   * Stores a student's photo privately. The upload is decoded and re-encoded on
+   * the server into the two stored copies — a 512-pixel square for the profile
+   * and a bounded full-frame reference — and both land in one row, so a rejected
+   * request can never leave a half-replaced photo. There is no public address
+   * for either file: only the authenticated read below returns bytes.
    */
   @Put('students/:studentId/photo')
   async uploadStudentPhoto(
@@ -811,8 +813,21 @@ export class WorkspacesController {
     const { student, enrollment } = await this.studentMembership(userId, studentId);
     const workspaceId = enrollment ? enrollment.workspaceId : student.workspaceId;
     const maxPhotoBytes = await this.settings.get<number>('uploads.photoMaxBytes');
+    // The client sends the file it has; the server decides what is stored. Both
+    // copies are decoded and re-encoded here (bounded, WebP, no metadata), so a
+    // `standardized` part from an older client is accepted but ignored: the
+    // browser is never trusted to decide what ends up in the database.
     const original = decodePhoto(body?.original, 'تصویر اصلی', maxPhotoBytes);
-    const standardized = decodePhoto(body?.standardized, 'تصویر استانداردشده', maxPhotoBytes);
+    let optimized: OptimizedPhoto;
+    try {
+      optimized = await optimizeStudentPhoto(original.data);
+    } catch (error) {
+      if (error instanceof ImageProcessingError) {
+        throw errors.validation('این تصویر قابل پردازش نیست؛ فایل سالم دیگری انتخاب کنید.');
+      }
+      throw error;
+    }
+    const standardized = optimized.standardized;
     const existed = !!(await this.photos.findOne({ where: { studentId }, select: ['studentId'] }));
     // Both files land in one row in a single statement, so a replacement is
     // atomic and two concurrent uploads never leave a half-written or
@@ -820,9 +835,11 @@ export class WorkspacesController {
     await this.photos.upsert(
       {
         studentId,
-        originalMime: original.mime,
-        originalData: original.data,
-        originalSize: original.data.length,
+        // The stored "original" is the normalized reference copy — full frame,
+        // aspect preserved, metadata-free and bounded — never the raw upload.
+        originalMime: optimized.reference.mime,
+        originalData: optimized.reference.data,
+        originalSize: optimized.reference.data.length,
         standardizedMime: standardized.mime,
         standardizedData: standardized.data,
         standardizedSize: standardized.data.length,
@@ -838,8 +855,13 @@ export class WorkspacesController {
       action: existed ? 'student.photo_replaced' : 'student.photo_uploaded',
       entity: 'student',
       entityId: studentId,
-      // Counts only: the image bytes never reach the audit log.
-      metadata: { originalBytes: original.data.length, standardizedBytes: standardized.data.length }
+      // Counts only: the image bytes never reach the audit log. `uploadedBytes`
+      // is what arrived; the other two are what is stored after compression.
+      metadata: {
+        uploadedBytes: original.data.length,
+        referenceBytes: optimized.reference.data.length,
+        standardizedBytes: standardized.data.length
+      }
     });
     return { studentId, hasPhoto: true, photoUpdatedAt: saved.updatedAt };
   }

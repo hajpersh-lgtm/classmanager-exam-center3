@@ -25,6 +25,19 @@
   const ACCEPTED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
   const ACCEPTED_EXT = ['.jpg', '.jpeg', '.png', '.webp'];
 
+  /** Persian digits, so a size reads the same as the rest of the interface. */
+  function faDigits(text) {
+    return String(text).replace(/[0-9]/g, (digit) => String.fromCharCode(0x06f0 + Number(digit)));
+  }
+
+  /** "۳۸۴ کیلوبایت" — shown next to the upload control. */
+  function formatBytes(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return faDigits(Math.round(n)) + ' بایت';
+    if (n < 1024 * 1024) return faDigits(Math.round(n / 1024)) + ' کیلوبایت';
+    return faDigits((Math.round((n / (1024 * 1024)) * 10) / 10).toFixed(1)).replace('.', '٫') + ' مگابایت';
+  }
+
   /** True when an image's pixel dimensions are within the stored limits. */
   function withinPixelLimit(width, height) {
     const w = Number(width) || 0;
@@ -108,6 +121,7 @@
     STANDARD_PROMPT: STANDARD_PROMPT,
     validateFile: validateFile,
     squareCrop: squareCrop,
-    withinPixelLimit: withinPixelLimit
+    withinPixelLimit: withinPixelLimit,
+    formatBytes: formatBytes
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -73,17 +73,27 @@ for (const source of earlySources) {
 }
 // The public page references only the combined asset, never the source modules.
 // `data-api-base` is added only when the build targets a separate API origin.
+//
+// `data-runtime="server"` is always added: it is what closes the client-only
+// demonstration workspace ("local offline preview") on the deployed site. The
+// standalone single-file build (build.mjs) never carries it, so the offline
+// artifact keeps that workspace. See src/core/runtime.js.
 let publicHtml = html
   .replace(/<script src="[^"]+"><\/script>\s*/g, '')
   // Root-absolute so a nested route (/c/<slug>) still resolves the bundle.
   .replace('</body>', '<script src="/assets/app.js"></script>\n</body>')
-  .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + apiBaseAttribute + '>');
+  .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + ' data-runtime="server"' + apiBaseAttribute + '>');
 // The early asset keeps its own tag in <head>, ahead of every other resource.
 for (const asset of earlyAssets) {
   publicHtml = publicHtml.replace(
     '<script src="' + asset.source + '" data-early-recovery></script>',
     '<script src="/assets/' + asset.name + '"></script>'
   );
+}
+// A served page without the flag would silently re-open the client-only
+// workspace, so the build refuses to emit one.
+if (!/data-runtime="server"/.test(publicHtml)) {
+  throw new Error('the production page is missing data-runtime="server"');
 }
 fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
 const publicSourceDir = path.join(outputDir, 'src');
