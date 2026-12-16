@@ -30,6 +30,14 @@ jobs:
     services:
       postgres:
         image: postgres:16
+        # GitHub starts a job's service containers before any step runs, so
+        # only the service's own credentials can authenticate this pull. An
+        # anonymous pull of the official image is what hit Docker Hub's 429.
+        # A fork PR has no repository secrets, so the runner skips the login
+        # and keeps pulling anonymously instead of failing.
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -97,6 +105,12 @@ jobs:
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
+        # Same authenticated pull as the cPanel job, per matrix version: this
+        # service is created before the job's steps, so credentials belong
+        # here rather than on a login step.
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -158,8 +172,21 @@ jobs:
     name: Docker image and persistent-volume configuration
     runs-on: ubuntu-latest
     needs: [frontend, backend]
+    # `docker build` pulls the Dockerfile's node:24-bookworm-slim base images
+    # from Docker Hub, so this job logs in before building. The username is
+    # surfaced through env only because `secrets` cannot be read in a step
+    # `if`; a fork PR has no secrets, so the value is empty, the login step is
+    # skipped and the build pulls anonymously instead of failing.
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v4
+      - name: Authenticate Docker Hub pulls
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build production image
         run: docker build -t xdars:ci .
       - name: Validate production Compose backup storage
