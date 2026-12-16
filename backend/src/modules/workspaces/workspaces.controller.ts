@@ -29,6 +29,7 @@ import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { WorkspaceAccess } from './access.service';
 import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
+import { clearLegacyWorkspaceLink } from '../auth/student-identity';
 import {
   assertNationalCode,
   encryptNationalCode,
@@ -1084,6 +1085,14 @@ export class WorkspacesController {
     if (enrollment) {
       await this.enrollments.update({ id: enrollment.id }, { status: 'removed', updatedAt: new Date() });
     }
+    // The legacy single-workspace pointer is dropped together with the
+    // membership it names: keeping it would let the old fallback re-open the
+    // workspace the teacher just removed the student from.
+    await clearLegacyWorkspaceLink(
+      this.dataSource,
+      student.id,
+      enrollment ? enrollment.workspaceId : student.workspaceId
+    );
     // The global account is deactivated only when no active membership remains
     // anywhere. A legacy account without an enrollment row may still be active
     // for another teacher, and removing it from one workspace must never close
