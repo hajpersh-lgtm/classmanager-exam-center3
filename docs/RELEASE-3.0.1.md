@@ -94,9 +94,15 @@ is the photo upload body (below), which the server keeps compatible with the old
 | `dist/xdars-3.0.1.zip` | 590 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and rebuilt together after the last code change, so the
-ZIP carries the same standalone HTML as `dist/`. `build.mjs` and `package-release.mjs` refuse to
-run when `package.json` and `src/core/version.js` disagree; `tests/version.test.js` enforces the
-remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is not the current version.
+ZIP carries the same standalone HTML as `dist/`. The archive was rebuilt once more on the merged
+release HEAD (`affcfc8`): the earlier candidate had been packed before `main` was merged in, so it
+carried the pre-merge copies of `.github/workflows/ci.yml` and `tests/release-readiness.test.js`
+while its own manifest was still self-consistent. The standalone HTML was left exactly as built,
+because the merge changed no input to it — `git diff affcfc8^1 affcfc8` touches only those two
+files — and the packaged HTML still matches `dist/Xdars_v3.0.1.html` byte for byte. `build.mjs` and
+`package-release.mjs` refuse to run when `package.json` and `src/core/version.js` disagree;
+`tests/version.test.js` enforces the remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is
+not the current version.
 
 Checks on the package:
 
@@ -136,7 +142,7 @@ sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **970 passed, 1 skipped, 0 failed** (971 tests) |
+| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **977 passed, 1 skipped, 0 failed** (978 tests) |
 | Backend unit + integration on PostgreSQL 16 | `npm test` in `backend/` against a fresh `cmec_test` database | **727 passed, 0 failed** |
 | Backend unit + integration on PostgreSQL 18 | same suite, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **727 passed, 0 failed** (serial, 362 s) |
 | cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean container | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, and `backend/node_modules/typescript` is pruned as the script requires |
