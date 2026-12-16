@@ -154,6 +154,8 @@ These cannot be proven here; each needs a second PostgreSQL instance or a copy o
 | RPO / RTO numbers | **Not measured.** RPO is the age of the newest verified archive; the default schedule is *disabled* (`scheduleEnabled: false`), so it is operator-driven until someone enables it. |
 | Real-host rehearsal of a restore | **Not performed** and not claimed. |
 | Concurrent restore from two API instances | Prevented by the partial unique index and the advisory lock; proven by construction and the existing suite, not by a multi-instance load test. |
+| Automatic legacy `students.workspace_id` → membership conversion | **Not implemented.** Legacy accounts keep workspace access through that column, and a restore can bring the column back. The audit, the idempotent conversion and the independent test that would cover it are planned in [`BACKUP-COMPATIBILITY.md`](BACKUP-COMPATIBILITY.md). |
+| Blocking a restore that would re-activate a removed membership | **Not implemented, by decision.** A restore is a full restore of the historical state and is allowed to re-activate memberships; the post-restore membership check in the pre-flight below is the control. |
 
 ---
 
@@ -170,6 +172,14 @@ These cannot be proven here; each needs a second PostgreSQL instance or a copy o
 5. Run the restore, watch the stages, and read the job's `validation` block on success.
 6. Check **مرکز سلامت**: schema state `current`, no open incident.
 7. Sign in as a teacher and as one student; open one exam result and one student photo.
-8. If the job ended `failed` or `rolled_back`, the database is unchanged — read the error code
+8. **Mandatory after every restore: verify active memberships and each student's workspace
+   access.** The restore writes the historical state, so a membership that was removed after
+   the archive was taken is active again — this is allowed and not blocked by the restore, and
+   it is why the check is not optional. List the `active` memberships of the workspace, list
+   the legacy `students.workspace_id` accounts that hold access without a membership row, and
+   open the workspace as one restored student. Remove anything that should no longer be active.
+   A workspace-level version 1 import restores no memberships at all, and no automatic
+   legacy-to-membership conversion runs.
+9. If the job ended `failed` or `rolled_back`, the database is unchanged — read the error code
    (`TENANT_MISMATCH`, `INCOMPATIBLE`, `CHECKSUM_MISMATCH`, `MIGRATION_FAILED`, …) and fix the
    cause before retrying.

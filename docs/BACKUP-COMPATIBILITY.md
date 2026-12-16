@@ -51,6 +51,45 @@ Version 1 files (no `enrollments`) still import; they simply restore no membersh
   different existing workspace reuses rows by id, so class/exam references keep pointing at
   the rows that already exist.
 
+### Restoring memberships, and what a restore can re-activate
+
+- **A restore writes the historical state, so it can re-activate a removed membership.** If a
+  membership was `active` when the file was exported and was removed (or set to `pending` or
+  `rejected`) afterwards, the restore brings it back as `active`. This is a full restore of the
+  past database state, not a per-person merge. It is **allowed today and deliberately not
+  blocked**: an operator restoring a file is asking for that state back. The consequence is
+  that every restore must be followed by a membership check — see
+  [`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md) and
+  [`DISASTER-RECOVERY-CHECKLIST.md`](DISASTER-RECOVERY-CHECKLIST.md).
+- **A version 1 file restores no memberships.** It carries no `enrollments` array, so the
+  students are restored but nobody is re-admitted to the workspace; memberships have to be
+  re-added from the teacher panel.
+- **Legacy accounts fall back to legacy workspace access.** A student whose row still has
+  `students.workspace_id` pointing at the workspace keeps access to it through that column even
+  without an active `student_enrollments` row (the same fallback `studentContexts()` and
+  `workspaceStudentIds()` apply). The fallback is limited to the workspace named in that
+  column and grants nothing elsewhere, and restoring an old file can restore that column too.
+- **No automatic legacy-to-membership conversion is implemented.** Nothing scans legacy
+  `students.workspace_id` rows and creates memberships for them, so after a restore a workspace
+  can hold both kinds of member, and the legacy ones do not appear in membership counts or in
+  the enrollment list.
+
+#### Compatibility plan (not implemented)
+
+1. A read-only audit that lists, per workspace, the legacy `students.workspace_id` rows that
+   have no membership row for that workspace. No writes.
+2. A one-off, idempotent conversion that inserts an `active` membership for each such row
+   (`INSERT … ON CONFLICT DO NOTHING`) and leaves the legacy column untouched, so the change
+   can be rolled back.
+3. Only after the conversion has run everywhere, stop reading the legacy column in
+   `studentContexts()` and `workspaceStudentIds()`.
+
+The independent test that would cover it — to be added with the conversion, not before —
+is `backend/src/test/legacy-membership-conversion.test.ts`: a workspace with a legacy student
+row and no enrollment converts to exactly one `active` membership; a second run adds nothing; a
+student whose membership is `removed` is not re-activated; and each student's workspace access
+is identical before and after the conversion.
+
 ## Offline format (1.0.0)
 
 ## Current format
