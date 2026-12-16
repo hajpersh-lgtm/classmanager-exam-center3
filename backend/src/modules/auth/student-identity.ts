@@ -1,4 +1,4 @@
-import { DataSource, In } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { ClassRoom, Student, StudentEnrollment, TeacherProfile, Workspace } from '../../database/entities';
 import { errors } from '../../common/errors';
 import {
@@ -22,14 +22,19 @@ export interface StudentContext {
 export async function studentContexts(dataSource: DataSource, studentId: string): Promise<StudentContext[]> {
   const student = await dataSource.getRepository(Student).findOne({ where: { id: studentId } });
   if (!student) return [];
-  const enrollments = await dataSource
-    .getRepository(StudentEnrollment)
-    .find({ where: { studentId, status: 'active' } });
+  // Every membership row is read, whatever its status: a removed, inactive or
+  // rejected row must keep the legacy single-workspace column from re-opening
+  // that workspace. Only an `active` row grants access.
+  const enrollments = await dataSource.getRepository(StudentEnrollment).find({ where: { studentId } });
   const contexts = new Map<string, StudentContext>();
   for (const enrollment of enrollments) {
+    if (enrollment.status !== 'active') continue;
     contexts.set(enrollment.workspaceId, { workspaceId: enrollment.workspaceId, classId: enrollment.classId });
   }
-  if (student.workspaceId && !contexts.has(student.workspaceId)) {
+  // The legacy column still serves an account that was never enrolled, but it
+  // may never revive a workspace this student already has a membership row in.
+  const legacyOnly = !!student.workspaceId && !enrollments.some((row) => row.workspaceId === student.workspaceId);
+  if (legacyOnly && student.workspaceId) {
     contexts.set(student.workspaceId, { workspaceId: student.workspaceId, classId: student.classId });
   }
   return Array.from(contexts.values());
@@ -66,13 +71,35 @@ export function eligibleFor(
  */
 export async function workspaceStudentIds(dataSource: DataSource, workspaceId: string): Promise<Set<string>> {
   const ids = new Set<string>();
-  const enrollments = await dataSource
-    .getRepository(StudentEnrollment)
-    .find({ where: { workspaceId, status: 'active' } });
-  for (const row of enrollments) ids.add(row.studentId);
+  // Every row for this workspace is read, whatever its status: a removed or
+  // inactive membership must not put the student back on the roster through the
+  // legacy single-workspace column.
+  const memberships = await dataSource.getRepository(StudentEnrollment).find({ where: { workspaceId } });
+  const enrolled = new Set<string>();
+  for (const row of memberships) {
+    enrolled.add(row.studentId);
+    if (row.status === 'active') ids.add(row.studentId);
+  }
   const legacy = await dataSource.getRepository(Student).find({ where: { workspaceId } });
-  for (const row of legacy) ids.add(row.id);
+  for (const row of legacy) if (!enrolled.has(row.id)) ids.add(row.id);
   return ids;
+}
+
+/**
+ * Drops the legacy single-workspace pointer once its membership is removed, so
+ * `students.workspace_id` cannot keep naming a workspace the student no longer
+ * belongs to. The global account and every other membership stay untouched, and
+ * a pointer that already moved elsewhere is left alone.
+ */
+export async function clearLegacyWorkspaceLink(
+  runner: DataSource | EntityManager,
+  studentId: string,
+  workspaceId: string | null
+): Promise<void> {
+  if (!workspaceId) return;
+  await runner
+    .getRepository(Student)
+    .update({ id: studentId, workspaceId }, { workspaceId: null, classId: null, updatedAt: new Date() });
 }
 
 export async function findStudentByNationalCode(dataSource: DataSource, nationalCode: string): Promise<Student | null> {
