@@ -870,10 +870,12 @@
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
       out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
+      // The right column is identified by its own opaque id: the student never
+      // receives anything that ties a right item to the pair it completes.
       out.rightOptions = matchingRightOrder(q)
         .map((id) => byId.get(id))
         .filter(Boolean)
-        .map((pair) => ({ id: pair.id, text: pair.right }));
+        .map((pair) => ({ id: S.matchingRightId(pair), text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
     // The server snapshot carries both image shapes to the student; the offline
@@ -1185,12 +1187,15 @@
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      const ids = new Set(pairs.map((pair) => pair.id));
+      const leftIds = new Set(pairs.map((pair) => pair.id));
+      // Only the right column's own ids are accepted: the pair ids are not
+      // answers, so a payload that echoes one back is dropped here.
+      const rightIds = new Set(pairs.map((pair) => S.matchingRightId(pair)));
       const out = {};
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         Object.keys(value).forEach((leftId) => {
           const rightId = value[leftId];
-          if (ids.has(leftId) && ids.has(rightId)) out[leftId] = rightId;
+          if (leftIds.has(leftId) && rightIds.has(rightId)) out[leftId] = rightId;
         });
       }
       return out;
@@ -1335,10 +1340,13 @@
           totalScore: Number(exam.totalScore) || 0,
           questions: U.deepClone(exam.questions || []).map((question) => {
             if (question.type !== 'matching') return question;
-            const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
+            // A question written before the right column had its own id is
+            // frozen with one here, so this attempt never exposes the pairing.
+            const frozen = S.ensureMatchingRightIds(question);
+            const pairs = Array.isArray(frozen.pairs) ? frozen.pairs.filter((pair) => pair && pair.id) : [];
             const order = pairs.map((pair) => pair.id);
-            return Object.assign({}, question, {
-              rightOrder: question.shuffleRight ? shuffleIds(order) : order
+            return Object.assign({}, frozen, {
+              rightOrder: frozen.shuffleRight ? shuffleIds(order) : order
             });
           })
         }
@@ -1482,11 +1490,12 @@
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      const byId = new Map(pairs.map((pair) => [pair.id, pair]));
+      // The stored answer holds the right column's own id, never the pair id.
+      const byRightId = new Map(pairs.map((pair) => [S.matchingRightId(pair), pair]));
       const map = given && typeof given === 'object' ? given : {};
       const lines = pairs
         .filter((pair) => map[pair.id])
-        .map((pair) => pair.left + ' ← ' + ((byId.get(map[pair.id]) || {}).right || '—'));
+        .map((pair) => pair.left + ' ← ' + ((byRightId.get(map[pair.id]) || {}).right || '—'));
       return lines.length ? lines.join('؛ ') : '—';
     }
     if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';

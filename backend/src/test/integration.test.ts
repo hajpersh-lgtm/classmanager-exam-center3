@@ -1159,6 +1159,18 @@ test('Xdars API — integration', async (t) => {
 
     const matchingQuestion = snapshotQuestions.find((q: any) => q.type === 'matching');
     const pairId = matchingQuestion.pairs[0].id;
+    // The correct pairing lives in the teacher's snapshot only; the student
+    // payload lists both columns and never says which right item completes a
+    // left item.
+    const preview = await api(ctx, 'GET', `/exams/${exam.body.id}/preview`, undefined, state.teacher.accessToken);
+    const keyQuestion = preview.body.keys.find((q: any) => q.type === 'matching');
+    const rightId = keyQuestion.pairs[0].rightId;
+    assert.ok(rightId && rightId !== pairId, 'the right column has its own id');
+    const studentPairIds = new Set(matchingQuestion.pairs.map((pair: any) => pair.id));
+    for (const option of matchingQuestion.rightOptions) {
+      assert.equal(studentPairIds.has(option.id), false, 'no right option is keyed by a pair id');
+    }
+    assert.equal(JSON.stringify(matchingQuestion).includes('rightId'), false);
 
     const answers: any = {
       mcq: 1,
@@ -1166,7 +1178,7 @@ test('Xdars API — integration', async (t) => {
       tf: true,
       essay: 'متن تشریحی',
       fill: 'تهران',
-      matching: { [pairId]: pairId },
+      matching: { [pairId]: rightId },
       numeric: '10.4',
       short: 'پایتخت'
     };
@@ -1180,6 +1192,7 @@ test('Xdars API — integration', async (t) => {
       ['multi', 'not-an-array'],
       ['tf', 'true'],
       ['matching', { bogus: 'x' }],
+      ['matching', { [pairId]: pairId }],
       ['numeric', 'abc'],
       ['essay', { not: 'text' }],
       ['short', 12]

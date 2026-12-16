@@ -8,7 +8,8 @@ export interface SnapshotQuestion {
   text: string;
   points: number;
   options?: string[];
-  pairs?: Array<{ id: string; left: string; right?: string }>;
+  /** `rightId` is the right column's own id; the answer stores it, never `id`. */
+  pairs?: Array<{ id: string; rightId?: string; left: string; right?: string }>;
   rightOptions?: Array<{ id: string; text: string }>;
   correct?: number | boolean | null;
   correctIndexes?: number[];
@@ -60,7 +61,9 @@ export function buildSnapshot(
         Object.assign({}, source.payload, { id: source.id, points, order: index }),
         index
       );
-      return normalized as SnapshotQuestion;
+      // Every matching question is published with an opaque id for each right
+      // column item, so the pair id can never double as the answer.
+      return shared.schema.ensureMatchingRightIds(normalized) as SnapshotQuestion;
     });
 
   const settings = exam.settings || {};
@@ -107,10 +110,14 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
       if (q.type === 'matching') {
         const pairs = (q.pairs || []).filter((pair) => pair && pair.id);
         out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
+        // The right column is keyed by its own id, unrelated to the pair id and
+        // ordered by it, so neither the values nor the order reveals the pairs.
         out.rightOptions = pairs
           .slice()
-          .sort((a, b) => String(a.id).localeCompare(String(b.id)))
-          .map((pair) => ({ id: pair.id, text: pair.right }));
+          .sort((a, b) =>
+            String(shared.schema.matchingRightId(a)).localeCompare(String(shared.schema.matchingRightId(b)))
+          )
+          .map((pair) => ({ id: shared.schema.matchingRightId(pair), text: pair.right }));
         out.shuffleRight = q.shuffleRight === true;
       }
       if (q.mediaUrl) out.mediaUrl = q.mediaUrl;
@@ -120,6 +127,20 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
       if (Array.isArray(q.assets) && q.assets.length) out.assets = q.assets;
       return out;
     })
+  };
+}
+
+/**
+ * Freezes a right-column id on every matching question of a snapshot. A
+ * snapshot published before the split is re-keyed when an attempt starts from
+ * it, so the student's payload never carries the pair id as an answer.
+ */
+export function ensureSnapshotRightIds(snapshot: ExamSnapshot): ExamSnapshot {
+  return {
+    ...snapshot,
+    questions: (snapshot.questions || []).map(
+      (question) => shared.schema.ensureMatchingRightIds(question) as SnapshotQuestion
+    )
   };
 }
 
@@ -158,7 +179,11 @@ export function studentAnswerText(question: SnapshotQuestion | null, answer: any
       return (question.pairs || [])
         .map((pair) => {
           const chosenId = map[pair.id];
-          const right = chosenId ? (question.pairs || []).find((row) => row.id === chosenId) : null;
+          // The stored answer is a right-column id, so the wording is found by
+          // that id — the pair id only keys the row.
+          const right = chosenId
+            ? (question.pairs || []).find((row) => shared.schema.matchingRightId(row) === chosenId)
+            : null;
           return pair.left + ' ← ' + (right && right.right != null ? right.right : '—');
         })
         .join('؛ ');
