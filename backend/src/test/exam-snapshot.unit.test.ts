@@ -29,11 +29,12 @@ test('a matching answer pairs each left item with the chosen right item', () => 
   const question = {
     type: 'matching',
     pairs: [
-      { id: 'p1', left: 'آب', right: 'H2O' },
-      { id: 'p2', left: 'نمک', right: 'NaCl' }
+      { id: 'p1', rightId: 'r1', left: 'آب', right: 'H2O' },
+      { id: 'p2', rightId: 'r2', left: 'نمک', right: 'NaCl' }
     ]
   } as any;
-  assert.equal(studentAnswerText(question, { p1: 'p2', p2: 'p1' }), 'آب ← NaCl؛ نمک ← H2O');
+  // The answer holds the right column's own id, never the pair id.
+  assert.equal(studentAnswerText(question, { p1: 'r2', p2: 'r1' }), 'آب ← NaCl؛ نمک ← H2O');
 });
 
 test('a numeric answer uses Persian digits', () => {

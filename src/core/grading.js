@@ -107,7 +107,9 @@
       const given = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
       let correctPairs = 0;
       pairs.forEach((pair) => {
-        if (given[pair.id] === pair.id) correctPairs += 1;
+        // The right column's own id is the answer; the pair id is only the key
+        // of the row, so a guess that echoes it back never scores.
+        if (given[pair.id] === S.matchingRightId(pair)) correctPairs += 1;
       });
       const earned = U.roundTo((points * correctPairs) / pairs.length, 2);
       return {
