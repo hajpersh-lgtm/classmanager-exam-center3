@@ -376,6 +376,43 @@ versioning.
   `shared_exam_imports` and `exams`. Existing publications are backfilled as version 1 from the
   snapshot they already froze; no existing row is dropped or rewritten.
 
+## 3.0.1 (matching answer-key and membership fixes) — 2026-12-16
+
+Patch release built from the 3.0.0 tree plus PRs #101, #102, #103, #104 and #106. The published
+3.0.0 artifacts, their ZIP, standalone HTML and SHA-256 manifest are **not** touched: the fixes
+ship as new 3.0.1 artifacts and nothing was deployed or released.
+
+### Fixed
+
+- **Exam matching never discloses the pairing.** Each right-column item carries its own
+  `rightId`, independent of the pair id, and the frozen snapshot always ships the right column in
+  an order in which no item sits next to the left row it answers — including when `shuffleRight`
+  is off. Grading accepts only a valid right-column id, so an answer that echoes pair ids scores
+  nothing. Attempts and snapshots stored before the change keep grading by pair id.
+- **Game matching uses its own right ids.** A game snapshot gives every pair a unique opaque
+  `rightId` that is never a pair id; the student snapshot exposes the right column keyed by that
+  id only, so neither the payload nor its order reveals the answer. Older snapshots without a
+  `rightId` stay compatible, and the teacher's answer review reads the same ids it grades by.
+- **The offline exam warns before it starts.** Starting an offline attempt first shows a dialog
+  that names the graded question types and states that the answer key is readable in the browser
+  and in `localStorage` (DevTools). Declining creates no attempt; confirming starts exactly one.
+  Resuming an existing attempt is unaffected.
+- **A removed membership stays removed.** The legacy single-workspace pointer no longer
+  re-activates a `removed` membership, the student's account and their memberships in other
+  workspaces survive the removal, and `docs/BACKUP-RECOVERY.md` now describes what a historical
+  restore does to a removed membership exactly as the import implements it.
+
+### Changed
+
+- Version 3.0.1 in `package.json`, `package-lock.json`, `backend/package.json`,
+  `backend/package-lock.json`, `backend/src/version.ts` and `src/core/version.js`.
+- New release artifacts built from this tree: `dist/Xdars_v3.0.1.html` and
+  `dist/xdars-3.0.1.zip`, with `docs/RELEASE-3.0.1-SHA256SUMS` and `docs/RELEASE-3.0.1.md`.
+  `tests/release-hashes-3.0.1.test.js` pins the new pair and re-checks that both published 3.0.0
+  files still hash to their own manifest.
+- `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
+  owner-approved step and this release does not add itself to that gate.
+
 ## 3.0.0 (global student identity and production release) — 2026-12-07
 
 ### Added

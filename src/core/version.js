@@ -7,5 +7,5 @@
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
-  CM.VERSION = '3.0.0';
+  CM.VERSION = '3.0.1';
 })(typeof window !== 'undefined' ? window : globalThis);
