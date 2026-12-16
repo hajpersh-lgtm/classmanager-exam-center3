@@ -1,0 +1,171 @@
+# Xdars 3.0.1 — patch release candidate
+
+Patch release prepared for review. **Nothing in this release was deployed, no GitHub Release was
+published, no migration was run against a production database and no host was changed.**
+
+## Base
+
+- Repository: `hajpersh-lgtm/classmanager-exam-center3`
+- Base commit (main): `a29bb98582f75915df79ad8a8c9720b95758c5cf` — the merge of PR #106, on top of
+  PRs #101, #102, #103 and #104.
+- Release branch: `prepare-release-v301` (this session's working branch), PR opened against `main`.
+- The last CI run on the base commit was green (frontend, backend on PostgreSQL 16 and 18,
+  cPanel build, Docker image / persistent-volume checks, main release guard).
+
+## Version decision
+
+`3.0.0 → 3.0.1`.
+
+3.0.0 is published: its standalone HTML, its ZIP and `docs/RELEASE-3.0.0-SHA256SUMS` are
+immutable, and re-hashing them after a code change would silently invalidate a hash an operator
+may already have recorded. The matching fixes and the server-side photo pipeline therefore ship
+as a new artifact pair under a new patch version, and the published 3.0.0 files are not touched.
+
+This is a patch, not a minor: no API route is added or removed, no migration is added, no
+environment variable is added, and the account model is unchanged. The one visible contract change
+is the photo upload body (below), which the server keeps compatible with the older client shape.
+
+## What changed
+
+### Fixed
+
+- **Exam matching never discloses the pairing.** Each right-column item carries its own
+  `rightId`, independent of the pair id, and the frozen snapshot always ships the right column in
+  an order in which no item sits next to the left row it answers — including when `shuffleRight`
+  is off. Grading accepts only a valid right-column id, so an answer that echoes pair ids scores
+  nothing. Attempts and snapshots stored before the change keep grading by pair id.
+- **Game matching uses its own right ids.** A game snapshot gives every pair a unique opaque
+  `rightId` that is never a pair id; the student snapshot exposes the right column keyed by that
+  id only, so neither the payload nor its order reveals the answer. Older snapshots without a
+  `rightId` stay compatible.
+- **The offline exam warns before it starts.** Starting an offline attempt first shows a dialog
+  that names the graded question types and states that the answer key is readable in the browser
+  and in `localStorage`. Declining creates no attempt; confirming starts exactly one. Resuming an
+  existing attempt is unaffected.
+- **A removed membership stays removed.** The legacy single-workspace pointer no longer
+  re-activates a `removed` membership, the student's account and their memberships in other
+  workspaces survive the removal, and `docs/BACKUP-RECOVERY.md` describes what a historical
+  restore does to a removed membership exactly as the import implements it.
+
+### Added
+
+- **The photo pipeline runs on the server.** An upload is validated from its real bytes and then
+  decoded and re-encoded: a 512×512 WebP square for the profile, the student list and the mobile
+  avatar, plus a bounded (≤1600 px) full-frame reference copy. EXIF, GPS, XMP and ICC blocks are
+  dropped, the EXIF orientation is applied to the pixels first, the aspect ratio is preserved, and
+  both stored files are capped at 512 KB — so a 24-megapixel phone photo never reaches the
+  database. A file that passes the header check but cannot be decoded is refused and nothing is
+  stored. (`backend/src/modules/workspaces/student-photo-codec.ts`)
+- **The student profile reports its own states.** The profile dialog shows a skeleton while it
+  loads, an error with a retry action when it fails, a dashed placeholder when there is no photo,
+  and a state line under the preview that names what is stored; the photo dialog keeps the chosen
+  image visible when a save fails so the teacher can retry. (`src/ui/server-teacher.js`,
+  `src/styles/app.css`)
+
+### Security
+
+- **The local offline preview is closed on the served site.** The production build marks its page
+  with `data-runtime="server"`, and on such a page the client-only workspace has no entry point at
+  all: no sign-in link, no offline-screen button, no `CM.app.startLocal` global, no demo callback
+  passed to the server workspace, and the internal workspace renderer refuses to run. The
+  standalone offline artifact keeps the workspace it exists for. (`src/core/runtime.js`,
+  `src/ui/app.js`, `src/ui/server.js`, `src/ui/shell.js`, `tools/build-frontend.mjs`)
+
+### Changed
+
+- The photo upload contract is now `PUT /students/{id}/photo` with `{ original: { data } }` only:
+  the browser no longer fabricates a "standardized" copy with a canvas, because the server would
+  have to trust it. A `standardized` part from an older client is accepted and ignored.
+  (`docs/API-CONTRACTS.md`)
+- Version 3.0.1 in `package.json`, `package-lock.json`, `backend/package.json`,
+  `backend/package-lock.json`, `backend/src/version.ts` and `src/core/version.js`.
+- `tools/package-release.mjs` no longer packs the current release's own SHA-256 manifest into the
+  ZIP: a manifest inside the archive could only carry a stale hash of that archive. The external
+  `docs/RELEASE-3.0.1-SHA256SUMS` records both artifact hashes and
+  `tests/release-hashes-3.0.1.test.js` pins the rule.
+- `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
+  owner-approved step and this release does not add itself to that gate.
+
+## Artifacts
+
+| Artifact | Size | Built from |
+| --- | --- | --- |
+| `dist/Xdars_v3.0.1.html` | 2917 KB, 88 inlined modules | `node build.mjs` on this commit |
+| `dist/xdars-3.0.1.zip` | 590 files | `node tools/package-release.mjs` on this commit |
+
+Both are produced from the same checkout and rebuilt together after the last code change, so the
+ZIP carries the same standalone HTML as `dist/`. `build.mjs` and `package-release.mjs` refuse to
+run when `package.json` and `src/core/version.js` disagree; `tests/version.test.js` enforces the
+remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is not the current version.
+
+Checks on the package:
+
+- the ZIP contains the current backend (`student-photo-codec.ts`, the matching changes, the
+  membership fix) and every document of this release, including this file;
+- the ZIP does **not** contain the current release's manifest — it ships beside the archive;
+- no `.env` with a value, no key material (`*.pem`, `*.key`, `*.p12`), no `node_modules` and no
+  `.git` directory is included; the committed `*.example` templates carry placeholders only;
+- the packager refuses, by explicit rule rather than by `.gitignore`, every environment file
+  except the `*.example` templates, private keys and credential stores, database dumps, backup
+  archives, logs and temporary files, and every symlink — so a link can never pull a file from
+  outside the checkout into the package (`tests/package-release-security.test.js`);
+- the standalone HTML contains no key name (`NATIONAL_CODE_*`), no provider token and no
+  server-only backup code (`tests/release-hashes-3.0.1.test.js` plus the shared-engine tests).
+
+### Verifying the published artifacts
+
+`docs/RELEASE-3.0.1-SHA256SUMS` is the committed manifest for the two 3.0.1 artifacts. From the
+repository root:
+
+```sh
+sha256sum -c docs/RELEASE-3.0.1-SHA256SUMS
+```
+
+Both lines must report `OK`. The manifest deliberately records no hash of itself, and it is never
+inside the ZIP, so there is no circular dependency: the archive is hashed after it is final.
+Rebuilding an artifact changes its hash; a mismatch means the file is not the reviewed release
+candidate.
+
+The published 3.0.0 pair stays valid independently:
+
+```sh
+sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
+```
+
+## Verification actually executed
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **970 passed, 1 skipped, 0 failed** (971 tests) |
+| Backend unit + integration on PostgreSQL 16 | `npm test` in `backend/` against a fresh `cmec_test` database | **727 passed, 0 failed** |
+| Backend unit + integration on PostgreSQL 18 | same suite, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **727 passed, 0 failed** (serial, 362 s) |
+| cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean container | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, and `backend/node_modules/typescript` is pruned as the script requires |
+| Artifact integrity | `sha256sum -c docs/RELEASE-3.0.1-SHA256SUMS`, `tests/release-hashes-3.0.1.test.js` | both artifacts match; the ZIP carries the standalone HTML byte for byte; both published 3.0.0 files still match their own manifest |
+| Standalone artifact inspection | read of the built `dist/Xdars_v3.0.1.html` | its `<html>` element carries no `data-runtime="server"`, so the offline workspace keeps its entry points, and no `NATIONAL_CODE_` key name appears in the file |
+
+## Operator actions still required (not done here, by design)
+
+1. **Review and merge the release PR into `main`.** Nothing is deployed by merging.
+2. **Deploy the new build** with the procedure the host already uses
+   (`docs/DEPLOYMENT-CPANEL.md`); the release artifacts in `dist/` are for the standalone offline
+   product, the cPanel tree comes from `deploy/cpanel/build.sh`.
+3. **Confirm `NATIONAL_CODE_HMAC_KEY` and `NATIONAL_CODE_ENC_KEY` are set** in the production
+   secret store before the new API starts — unchanged from 3.0.0, and the API still refuses to
+   boot without them.
+4. **Re-upload a student photo** if a workspace shows a legacy image: the new pipeline only
+   applies to uploads made after the deploy, and the existing files keep serving.
+5. **Publish the release** — no deployment, no GitHub Release and no host change was performed
+   here.
+
+## Not automatically verified in this release
+
+- **The signed-in teacher profile screen on a real deployment.** The preview browser is an
+  anonymous visitor, so the photo and profile dialogs were not exercised end to end here; they
+  are covered by the frontend and backend suites and need one manual pass after the deploy.
+- **PostgreSQL 18 and the cPanel build in this session.** Both are recorded in the verification
+  table with their actual outcome; a failure there is not a pass, and the base commit's green CI
+  ran the same suites.
+- **Real photo files from production.** The codec is tested with generated fixtures (including a
+  24-megapixel frame and an EXIF-rotated one), not with an operator's real upload.
+- **A production migration run.** This release adds no migration; the 3.0.0 migrations are
+  already applied on a deployed instance.
