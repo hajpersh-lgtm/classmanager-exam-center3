@@ -44,6 +44,12 @@ The export is recorded in the audit log as `workspace.exported`.
 3. Read the returned summary (`{ imported: { classes, students, enrollments, questions, … } }`).
    `0` for a section means those rows already existed.
 4. Reload the student list and one exam result.
+5. **Verify access — mandatory after every restore.** Read the active memberships of the
+   workspace and open one restored student's workspace access. A restore writes the historical
+   state, so a membership that was removed after the file was exported is **active again**; a
+   version 1 file restores no memberships at all; and a legacy `students.workspace_id` account
+   keeps access through that column without a membership row. Remove anything that should no
+   longer be active before you tell anyone the restore is finished.
 
 The import runs in a single transaction: any error rolls the whole import back, leaving the
 workspace exactly as it was. The audit log records `workspace.imported` with the summary.
@@ -60,7 +66,9 @@ workspace exactly as it was. The audit log records `workspace.imported` with the
 | Restoring a workspace whose students already have photos | Every existing photo is left untouched; the import never deletes or replaces `student_photos` rows. |
 | A failure in the middle of an import | Nothing is written; the transaction rolls back. |
 | Restoring into a different workspace on the same installation | Rows are reused by id; an enrollment whose id already exists is inserted with a fresh id so the membership is not lost. |
-| A version 1 backup | Students and content restore; no memberships. |
+| A membership removed after the backup was taken | Comes back `active`: the restore writes the historical state. Allowed and not blocked — re-check the memberships after the restore and remove what should not be active. |
+| A version 1 backup | Students and content restore; **no memberships** — nobody is re-admitted, re-add them from the teacher panel. |
+| A student who only has the legacy `students.workspace_id` column | Keeps legacy workspace access through that column; no membership row is created and no automatic legacy-to-membership conversion runs. |
 | A file with `nationalCodeHmac`/`nationalCodeEnc` (old export) | Those fields are ignored; the student's secret columns stay `NULL`. |
 
 ## Verifying a restore
@@ -69,10 +77,19 @@ workspace exactly as it was. The audit log records `workspace.imported` with the
 # counts as the API sees them
 psql "$DATABASE_URL" -c "SELECT count(*) FROM students WHERE workspace_id = '<workspace-id>'"
 psql "$DATABASE_URL" -c "SELECT status, count(*) FROM student_enrollments WHERE workspace_id = '<workspace-id>' GROUP BY status"
+
+# who is active, and who is only reachable through the legacy column
+psql "$DATABASE_URL" -c "SELECT s.id, s.full_name FROM student_enrollments e JOIN students s ON s.id = e.student_id WHERE e.workspace_id = '<workspace-id>' AND e.status = 'active'"
+psql "$DATABASE_URL" -c "SELECT id, full_name FROM students WHERE workspace_id = '<workspace-id>' AND id NOT IN (SELECT student_id FROM student_enrollments WHERE workspace_id = '<workspace-id>')"
 ```
 
 Compare with the file's own rows. Then sign in as one restored student (national code) and
 confirm the workspace appears once.
+
+**This membership check is mandatory after every restore, not optional.** The restore writes
+the historical state, so a membership removed after the file was exported is active again, and
+the second query lists the legacy accounts that keep access without a membership row. Decide on
+each row before announcing the restore as complete.
 
 ## Full-database backup (operator)
 

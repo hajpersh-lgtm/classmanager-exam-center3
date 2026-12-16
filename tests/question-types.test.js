@@ -115,7 +115,8 @@ function answerAllTypes(scenario, attempt) {
   CM.Service.saveAttemptAnswer(attempt.id, byType.fill.id, 'پاریس', student.id);
   const map = {};
   byType.matching.pairs.forEach((pair) => {
-    map[pair.id] = pair.id;
+    // The answer is the right column's own id; the pair id only keys the row.
+    map[pair.id] = pair.rightId;
   });
   CM.Service.saveAttemptAnswer(attempt.id, byType.matching.id, map, student.id);
   CM.Service.saveAttemptAnswer(attempt.id, byType.numeric.id, '۳٫۱۴', student.id);
@@ -216,7 +217,9 @@ test('student answers persist, resume unchanged and grade across all types', () 
 
   const resumed = CM.Service.getAttempt(started.attempt.id, s.student.id);
   assert.equal(resumed.attempt.answers[s.byType.multi.id].join(','), '0,2');
-  assert.equal(resumed.attempt.answers[s.byType.matching.id][s.byType.matching.pairs[0].id], s.byType.matching.pairs[0].id);
+  const firstPair = s.byType.matching.pairs[0];
+  assert.equal(resumed.attempt.answers[s.byType.matching.id][firstPair.id], firstPair.rightId);
+  assert.notEqual(firstPair.rightId, firstPair.id, 'the answer is the right-column id, never the pair id');
   assert.equal(resumed.attempt.answers[s.byType.numeric.id], '۳٫۱۴');
   // The shuffled right-column order is stable across resumes.
   const firstOrder = resumed.attempt.examSnapshot.questions.find((q) => q.type === 'matching').rightOptions.map((x) => x.id);
@@ -388,7 +391,7 @@ test('backup and restore preserve multiple-select, matching and numeric answer s
   const multi = restored.answers.find((a) => a.type === 'multi');
   assert.deepEqual(multi.answer, [0, 2]);
   const matching = restored.answers.find((a) => a.type === 'matching');
-  assert.equal(matching.answer[s.byType.matching.pairs[0].id], s.byType.matching.pairs[0].id);
+  assert.equal(matching.answer[s.byType.matching.pairs[0].id], s.byType.matching.pairs[0].rightId);
   const numeric = restored.answers.find((a) => a.type === 'numeric');
   assert.equal(numeric.answer, '۳٫۱۴');
   const snapshotMatching = restored.examSnapshot.questions.find((q) => q.type === 'matching');

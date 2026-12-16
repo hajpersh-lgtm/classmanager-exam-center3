@@ -17,7 +17,14 @@ import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
-import { ExamSnapshot, correctAnswerText, findSnapshotQuestion, studentAnswerText, toStudentSnapshot } from '../exams/snapshot';
+import {
+  ExamSnapshot,
+  correctAnswerText,
+  ensureSnapshotRightIds,
+  findSnapshotQuestion,
+  studentAnswerText,
+  toStudentSnapshot
+} from '../exams/snapshot';
 
 const U = shared.util;
 
@@ -112,7 +119,9 @@ export class AttemptsService {
 
     const exam = await this.exams.findOne({ where: { id: assignment.examId } });
     if (!exam || exam.status !== 'published' || !exam.publishedSnapshot) throw errors.conflict('آزمون در دسترس نیست.');
-    const snapshot = exam.publishedSnapshot as unknown as ExamSnapshot;
+    // A snapshot published before the right column had its own id is re-keyed
+    // for this attempt, so the answer key never travels to the student.
+    const snapshot = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
     if (existing) {
@@ -851,9 +860,13 @@ export class AttemptsService {
     if (type === 'matching') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw errors.validation('پاسخ تطبیق معتبر نیست.');
       const pairIds = new Set((question.pairs || []).map((pair: any) => pair.id));
+      // Only a right-column id is a valid answer; the pair id keys the row.
+      const rightIds = new Set(
+        (question.pairs || []).map((pair: any) => shared.schema.matchingRightId(pair))
+      );
       const out: Record<string, string> = {};
       for (const [key, target] of Object.entries(value as Record<string, unknown>)) {
-        if (!pairIds.has(key) || typeof target !== 'string' || !pairIds.has(target)) {
+        if (!pairIds.has(key) || typeof target !== 'string' || !rightIds.has(target)) {
           throw errors.validation('یکی از جفت‌های تطبیق معتبر نیست.');
         }
         out[key] = target;

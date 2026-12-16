@@ -8,6 +8,7 @@ import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { randomToken } from '../auth/password';
+import { clearLegacyWorkspaceLink } from '../auth/student-identity';
 
 function teacherId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden('این بخش مخصوص معلمان است.');
@@ -254,6 +255,9 @@ export class EnrollmentsController {
     const enrollment = await this.enrollments.findOne({ where: { id: enrollmentId, workspaceId } });
     if (!enrollment) throw errors.notFound('عضویت پیدا نشد.');
     await this.enrollments.update({ id: enrollmentId }, { status: 'removed', updatedAt: new Date() });
+    // A removed membership also loses the legacy single-workspace pointer when
+    // that is the workspace it named, so the old fallback cannot re-open it.
+    await clearLegacyWorkspaceLink(this.dataSource, enrollment.studentId, workspaceId);
     await this.audit.record({
       workspaceId,
       actorUserId: userId,

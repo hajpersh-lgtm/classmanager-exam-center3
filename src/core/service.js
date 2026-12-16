@@ -843,6 +843,29 @@
   }
 
   /**
+   * A display order for the right column in which no item sits next to the left
+   * row it answers.
+   *
+   * Pairs are stored in the order the teacher entered them, so showing the
+   * right column in that order would hand the pairing to the student by
+   * position alone — independent ids would not help. Every row must move, not
+   * only the two ends, so a reversal is not enough: a shuffled question gets a
+   * random order with no row in its own place, and a fixed one is shifted by
+   * one, which stays stable across re-renders and still never lines up.
+   */
+  function rightColumnOrder(ids, shuffleIt) {
+    if (ids.length < 2) return ids.slice();
+    const movesEveryRow = (order) => order.every((id, index) => id !== ids[index]);
+    if (shuffleIt) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const order = shuffleIds(ids);
+        if (movesEveryRow(order)) return order;
+      }
+    }
+    return ids.slice(1).concat(ids[0]);
+  }
+
+  /**
    * Right-column order for a matching question. An attempt snapshot stores its
    * own order so a resumed attempt shows exactly the same layout; a preview
    * derives one from the question configuration.
@@ -852,7 +875,7 @@
     const ids = pairs.map((pair) => pair.id);
     const stored = Array.isArray(question.rightOrder) ? question.rightOrder : null;
     if (stored && stored.length === ids.length && ids.every((id) => stored.indexOf(id) >= 0)) return stored.slice();
-    return question.shuffleRight ? shuffleIds(ids) : ids;
+    return rightColumnOrder(ids, question.shuffleRight === true);
   }
 
   function studentQuestion(q, index) {
@@ -870,10 +893,12 @@
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
       out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
+      // The right column is identified by its own opaque id: the student never
+      // receives anything that ties a right item to the pair it completes.
       out.rightOptions = matchingRightOrder(q)
         .map((id) => byId.get(id))
         .filter(Boolean)
-        .map((pair) => ({ id: pair.id, text: pair.right }));
+        .map((pair) => ({ id: S.matchingRightId(pair), text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
     // The server snapshot carries both image shapes to the student; the offline
@@ -1185,12 +1210,15 @@
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      const ids = new Set(pairs.map((pair) => pair.id));
+      const leftIds = new Set(pairs.map((pair) => pair.id));
+      // Only the right column's own ids are accepted: the pair ids are not
+      // answers, so a payload that echoes one back is dropped here.
+      const rightIds = new Set(pairs.map((pair) => S.matchingRightId(pair)));
       const out = {};
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         Object.keys(value).forEach((leftId) => {
           const rightId = value[leftId];
-          if (ids.has(leftId) && ids.has(rightId)) out[leftId] = rightId;
+          if (leftIds.has(leftId) && rightIds.has(rightId)) out[leftId] = rightId;
         });
       }
       return out;
@@ -1335,10 +1363,15 @@
           totalScore: Number(exam.totalScore) || 0,
           questions: U.deepClone(exam.questions || []).map((question) => {
             if (question.type !== 'matching') return question;
-            const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
+            // A question written before the right column had its own id is
+            // frozen with one here, so this attempt never exposes the pairing.
+            const frozen = S.ensureMatchingRightIds(question);
+            const pairs = Array.isArray(frozen.pairs) ? frozen.pairs.filter((pair) => pair && pair.id) : [];
             const order = pairs.map((pair) => pair.id);
-            return Object.assign({}, question, {
-              rightOrder: question.shuffleRight ? shuffleIds(order) : order
+            return Object.assign({}, frozen, {
+              // Never the pair order: that order is the answer, so publishing
+              // it would give the pairing away by position.
+              rightOrder: rightColumnOrder(order, frozen.shuffleRight === true)
             });
           })
         }
@@ -1482,11 +1515,12 @@
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      const byId = new Map(pairs.map((pair) => [pair.id, pair]));
+      // The stored answer holds the right column's own id, never the pair id.
+      const byRightId = new Map(pairs.map((pair) => [S.matchingRightId(pair), pair]));
       const map = given && typeof given === 'object' ? given : {};
       const lines = pairs
         .filter((pair) => map[pair.id])
-        .map((pair) => pair.left + ' ← ' + ((byId.get(map[pair.id]) || {}).right || '—'));
+        .map((pair) => pair.left + ' ← ' + ((byRightId.get(map[pair.id]) || {}).right || '—'));
       return lines.length ? lines.join('؛ ') : '—';
     }
     if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';

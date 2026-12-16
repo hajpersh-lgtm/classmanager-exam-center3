@@ -211,16 +211,33 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     owner.token
   );
   assert.equal(alphaAssignment.status, 201, JSON.stringify(alphaAssignment.body));
-  function matchingAnswer(score: number) {
-    if (score === 2) return { a: 'a', b: 'b' };
-    // b points at the other (valid but wrong) pair, so exactly one pair matches.
-    if (score === 1) return { a: 'a', b: 'a' };
+  // The right column is keyed by its own opaque id, so the fixture reads it
+  // from the teacher's published snapshot instead of reusing the pair id.
+  const alphaPreview = await helpers.api(ctx, 'GET', `/exams/${alphaExam.id}/preview`, undefined, owner.token);
+  assert.equal(alphaPreview.status, 200, JSON.stringify(alphaPreview.body));
+  const alphaRightIds = new Map<string, { a: string; b: string }>();
+  for (const question of alphaQuestions) {
+    const key = (alphaPreview.body.keys || []).find((entry: any) => entry.id === question.id);
+    assert.ok(key && key.type === 'matching', 'the preview carries the matching key');
+    const byPair: Record<string, string> = {};
+    for (const pair of key.pairs) byPair[pair.id] = pair.rightId;
+    assert.ok(byPair.a && byPair.b, 'every right item has its own id');
+    assert.notEqual(byPair.a, 'a', 'the right id never repeats the pair id');
+    assert.notEqual(byPair.b, 'b', 'the right id never repeats the pair id');
+    alphaRightIds.set(question.id, { a: byPair.a, b: byPair.b });
+  }
+  function matchingAnswer(score: number, rightIds: { a: string; b: string }) {
+    if (score === 2) return { a: rightIds.a, b: rightIds.b };
+    // b points at the other (valid but wrong) right item, so exactly one pair matches.
+    if (score === 1) return { a: rightIds.a, b: rightIds.a };
     return {};
   }
   for (let column = 0; column < 12; column += 1) {
     const answers: Record<string, unknown> = {};
     alphaQuestions.forEach((question, item) => {
-      answers[question.id] = matchingAnswer(alphaColumns[item][column]);
+      const rightIds = alphaRightIds.get(question.id);
+      assert.ok(rightIds, 'the fixture knows the right ids of every matching question');
+      answers[question.id] = matchingAnswer(alphaColumns[item][column], rightIds as { a: string; b: string });
     });
     await runAttempt(students[column], alphaAssignment.body.id, answers);
   }

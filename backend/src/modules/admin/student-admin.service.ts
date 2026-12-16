@@ -23,6 +23,7 @@ import {
   nationalCodeHmac,
   normalizeNationalCode
 } from '../auth/national-code';
+import { clearLegacyWorkspaceLink } from '../auth/student-identity';
 import { PlatformAdminService } from './admin.service';
 import { PERMISSIONS } from './permissions';
 import { safeHistoryMetadata } from './teacher-directory.service';
@@ -720,6 +721,10 @@ export class StudentAdminService {
           updatedAt: new Date()
         }
       );
+      // The legacy single-workspace pointer goes with the revoked membership,
+      // so the old fallback can never re-open the workspace an administrator
+      // removed the student from.
+      await clearLegacyWorkspaceLink(tx, student.id, enrollment.workspaceId);
     });
 
     const remaining = await this.hasOtherActiveEnrollment(student.id, enrollment.id);
