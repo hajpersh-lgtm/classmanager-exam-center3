@@ -2,7 +2,9 @@
 
 **Where this stands.** The upgrade has been carried out on the TNTcloud host: the installed agent is
 **`2.1.0`** with **`manifestFormat: 2`**, and its read-only `--preflight` was reported passing. The
-release **cron is disabled**, so nothing is applied automatically. What is **not** recorded in this
+release **cron is enabled** (`*/5 * * * *`), so a package the workflow uploads is applied on the next
+tick, within about five minutes — a normal release needs no manual agent run and no FTP upload by the
+operator. What is **not** recorded in this
 repository is the key material — which `release-signing.pub` is installed, whether the
 `RELEASE_PROVENANCE_KEY` secret exists, and whether `STATE_SIGNING_PUBLIC_KEY` matches the host's
 state key — and the `--dry-run` has not been recorded as run. Those, and the owner's dispatch, are
@@ -86,7 +88,7 @@ actions.
 | 6 | Install agent `2.1.0`, `chmod 700` | — | **done** — do not repeat |
 | 7 | `--version` | Safe only on a file whose digest already matches `2.1.0` | **done** — reports `manifestFormat: 2` |
 | 8 | `--preflight`, read-only | **After** step 6, never before: on `1.0.0` this flag is unknown and the run becomes a release | **done** — reported passing |
-| 9 | `--dry-run` | After preflight passes; it takes the lock, so it is the last check before publishing | **remaining** — cron is disabled, so the lock is free |
+| 9 | `--dry-run` | After preflight passes; it takes the lock, so it is the last check before publishing | **remaining** — the enabled cron takes the lock every five minutes, so time the run between ticks |
 | 10 | Confirm nothing was touched | Proves steps 6–9 changed no release state | **remaining**, with step 9 |
 | 11 | First publish — owner dispatch only | See §4; documented here, not performed here | **remaining** — nothing publishes without it |
 
@@ -218,7 +220,7 @@ Install it exactly as in step 6
 | --- | --- |
 | **Precondition** | Step 8 passed. No cron tick and no other agent run can overlap: confirm with `pgrep -af apply-release.mjs` (must print nothing but your own command). |
 | **Command** | `CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node /home/xdars/xdars-deploy-agent/apply-release.mjs --dry-run` |
-| **Status on this host** | **remaining** — not recorded as run. Cron is disabled, so the lock is free and nothing competes; this is the last check before the owner's dispatch. |
+| **Status on this host** | **remaining** — not recorded as run. The enabled cron takes the lock every five minutes, so run this between ticks with no agent process running; a tick that wins the race prints `another run holds the lock; nothing to do` and the dry run is retried. This is the last check before the owner's dispatch. |
 | **Expected output** | Exit `0`. With an **empty** `<staging>/incoming` the run prints **nothing at all**. A waiting package produces a `dry_run` report (never a publish). The line `no production-eligible release is pending` is the **refusal** of a package and comes with exit `1`. Exit `0` alone is not a pass — the pass is: no overlapping run, the output the actual `incoming/` contents call for, exit `0`, and step 10 unchanged. |
 | **Stop if** | The run prints `another run holds the lock; nothing to do` (an overlap: re-run when it is quiet), exit `1` (a refused package — read its `report.json`), or exit `2` (configuration, back to step 8). |
 | **Safe recovery** | A dry run never touches the application root. If a run was killed while holding the lock, the next run takes it over as soon as that pid is gone; clear a lock by hand only after `pgrep -af apply-release.mjs` prints nothing (checklist §5). |
@@ -275,7 +277,8 @@ bypassed by following it.**
 **Preconditions before dispatch.** Steps 1–10 passed; a fresh backup of the application root exists
 (cPanel → Backup, or File Manager → Compress and download); any migration in the release was applied
 by hand and recorded; the release key's `keyId` and the repository secret are confirmed to match.
-**No publish happens without this dispatch**: with cron disabled there is no other path from an
+**No publish happens without this dispatch**: the enabled cron applies only a package this dispatch
+caused the workflow to upload, so it is not another path from an
 uploaded package to the application root.
 
 **What the gates will do, and why that is correct.** With no state the workflow has verified, there

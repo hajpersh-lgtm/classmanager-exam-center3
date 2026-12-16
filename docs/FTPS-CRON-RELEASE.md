@@ -51,7 +51,7 @@ record the host documents quote, so an operator reads the same facts everywhere.
 | --- | --- | --- |
 | Installed agent | **`2.1.0`**, `MANIFEST_FORMAT = 2` | operator, read-only on the host (`--version`, `sha256sum`, `grep MANIFEST_FORMAT`) |
 | Host `--preflight` | **reported passing** — `"ok": true`, no blocking problem | operator, on the installed `2.1.0` |
-| Release cron | **disabled** — no enabled cron entry applies a release, so nothing is applied automatically | operator |
+| Release cron | **enabled** — `*/5 * * * *` runs the installed agent, so a package the workflow uploads is applied on the next tick, within about five minutes. A normal release needs no manual agent run and no FTP upload by the operator | operator |
 | `release-signing.pub` | **not asserted in this repository.** Which key is installed (`keyId`/fingerprint) is not recorded here | — |
 | `RELEASE_PROVENANCE_KEY` (repository secret) | **not asserted.** Whether it exists, and whether it holds the private half of the installed public key, is unverified — the repository cannot read its own secrets | — |
 | `state-signing.key` → `STATE_SIGNING_PUBLIC_KEY` | the agent needs the key to sign its state; its public half is not recorded here, so whether the repository variable matches it is **unconfirmed** | — |
@@ -239,7 +239,7 @@ version of the same record.
 | 2. `release-signing.pub` installed next to the agent, `644`, outside the FTP chroot | **not recorded here.** Which key is installed (`keyId`/fingerprint) is an owner check — a passing `--preflight` does not identify it |
 | 3. `apply-release.mjs` replaced with the format-2 build, `chmod 700` | **done** — agent `2.1.0`, `MANIFEST_FORMAT = 2` |
 | 4. `--version` / `--preflight` on the new build | **done** — the contract reports `manifestFormat: 2` and the preflight was reported passing |
-| 5. `--dry-run` on the installed build | **not recorded as done.** It takes the lock, so it needs a quiet moment; cron is disabled, so it is quiet |
+| 5. `--dry-run` on the installed build | **not recorded as done.** It takes the lock, and the enabled cron takes it every five minutes, so time the run between ticks (`pgrep -af apply-release.mjs` prints nothing) |
 | 6. First publish, owner-dispatched | **not done** — nothing publishes without that explicit dispatch |
 
 **Do not repeat steps 3 and 4.** The install is recorded as done; re-uploading the program or
@@ -252,7 +252,8 @@ and a format-1 (unsigned) or staging package is refused before its archive is re
 dry-run bypass is therefore closed on the host itself, not only in the workflow.
 
 Until the key identity is confirmed and step 6 succeeds, treat production publishing as unavailable —
-not as "probably fine". Cron being disabled means nothing is applied automatically in the meantime.
+not as "probably fine". The enabled cron does not change that: it applies only a package the owner's
+dispatch caused the workflow to upload, and only once the key identity is confirmed.
 
 ## Staging dry run: local validation only
 
@@ -356,10 +357,12 @@ production agent and its credentials cannot reach). None is configured, so none 
    It must print `v24.x`. Use that absolute path in every agent command below, the cron entry
    included.
 
-5. **Create the cron job** in **Cron Jobs → Add New Cron Job** — but only when the owner decides to
-   enable automatic releases. **On this host cron is currently disabled**: no enabled entry runs the
-   agent, so a pending package waits and nothing is applied on its own. Enabling it is a deliberate
-   owner action, taken after the key identity is confirmed and the dry run has passed.
+5. **Check the cron job** in **Cron Jobs → Add New Cron Job** — **already enabled on this host**, and
+   it runs the entry below every five minutes. A normal release therefore needs **no manual agent run
+   and no FTP upload by the operator**: the owner dispatches the workflow, it uploads into
+   `incoming/<commit>/`, and the next tick applies the package — within about five minutes of its
+   arrival. A pending package never waits for the owner to enable anything, and nothing is applied
+   except a package the workflow itself uploaded.
 
    | Field | Value |
    | --- | --- |
@@ -743,11 +746,13 @@ re-install or a fresh key replaces a working setup.
       new key.
 - [ ] `state-signing.key` exists at `600`, outside the FTP root, and its public half is the
       `STATE_SIGNING_PUBLIC_KEY` repository variable. **Not recorded in this repository.**
-- [ ] `--dry-run` on the installed build: **not recorded as done.** With cron disabled there is no
-      competing run; exit `0`, the output the actual `incoming/` contents call for, and
-      `state.json` / `.deployed-sha` unchanged.
-- [ ] Cron stays **disabled** until the owner enables it deliberately. Nothing is applied
-      automatically in the meantime.
+- [ ] `--dry-run` on the installed build: **not recorded as done.** The enabled cron takes the lock
+      every five minutes, so time the run between ticks (`pgrep -af apply-release.mjs` prints
+      nothing; a tick that wins prints `another run holds the lock; nothing to do` — retry); exit
+      `0`, the output the actual `incoming/` contents call for, and `state.json` / `.deployed-sha`
+      unchanged.
+- [ ] **(done)** The cron entry is **enabled** (`*/5 * * * *`, the command in step 5). A package the
+      workflow uploads is applied on the next tick, so there is nothing to enable before a release.
 - [ ] `state.json` is left exactly as the agent wrote it. It is signed over its exact bytes, so a
       hand edit — a newer `sequence`, a different `deployedSha` — makes it untrusted, and the next
       publish is High Risk.
