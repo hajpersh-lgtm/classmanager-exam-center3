@@ -102,6 +102,69 @@ test('a snapshot published before the split still grades and is re-keyed on dema
   assert.equal(shared.grading.gradeAnswer(rekeyed.questions[0], correct, {}).earned, 2);
 });
 
+function assertIndependentIds(pairs: any[]) {
+  const ids = pairs.map((pair) => pair.id);
+  const rights = pairs.map((pair) => pair.rightId);
+  assert.equal(new Set(ids).size, ids.length, 'every pair id is unique');
+  assert.equal(new Set(rights).size, rights.length, 'every right id is unique');
+  for (const rightId of rights) {
+    assert.ok(rightId, 'every pair carries a right-column id');
+    assert.ok(!ids.includes(rightId), 'no right id repeats any pair id of the question');
+  }
+}
+
+test('a published snapshot replaces a right id that echoes a pair id', () => {
+  const snapshot = snapshotFor({
+    pairs: [
+      { id: 'p1', rightId: 'p1', left: 'آب', right: 'H2O' },
+      { id: 'p2', rightId: 'p1', left: 'نمک', right: 'NaCl' },
+      { id: 'p3', rightId: 'r3', left: 'اکسیژن', right: 'O2' }
+    ]
+  });
+  const pairsOut = (snapshot.questions[0] as any).pairs;
+  assertIndependentIds(pairsOut);
+  assert.equal(pairsOut[2].rightId, 'r3', 'a valid right id is not rewritten');
+});
+
+test('duplicate pair ids and duplicate right ids are made unique', () => {
+  const snapshot = snapshotFor({
+    pairs: [
+      { id: 'p1', rightId: 'same', left: 'آب', right: 'H2O' },
+      { id: 'p1', rightId: 'same', left: 'نمک', right: 'NaCl' }
+    ]
+  });
+  assertIndependentIds((snapshot.questions[0] as any).pairs);
+});
+
+test('re-keying a stored snapshot refuses a right id that echoes another row', () => {
+  const stored: any = {
+    examId: 'exam-echo',
+    title: 'آزمون',
+    description: '',
+    type: 'graded',
+    durationMinutes: 30,
+    settings: {},
+    gradingSettings: {},
+    totalScore: 2,
+    publishedAt: '2026-01-01T00:00:00.000Z',
+    questions: [
+      {
+        id: 'q1',
+        order: 0,
+        type: 'matching',
+        text: 'وصل کنید',
+        points: 2,
+        pairs: [
+          { id: 'p1', rightId: 'p2', left: 'آب', right: 'H2O' },
+          { id: 'p2', rightId: 'p1', left: 'نمک', right: 'NaCl' }
+        ]
+      }
+    ]
+  };
+  const rekeyed = ensureSnapshotRightIds(stored);
+  assertIndependentIds(rekeyed.questions[0].pairs as any[]);
+});
+
 test('the teacher view renders the chosen right item', () => {
   const snapshot = snapshotFor({ pairs });
   const question = snapshot.questions[0] as any;

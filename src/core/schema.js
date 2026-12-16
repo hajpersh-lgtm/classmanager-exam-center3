@@ -207,21 +207,34 @@
   function normalizeMatchingPairs(input) {
     const list = Array.isArray(input) ? input : [];
     const seen = new Set();
-    const seenRight = new Set();
-    return list.map((raw) => {
+    // Pair ids are settled for the whole question first, so a right-column id
+    // can be checked against every pair id — including rows that come later.
+    const rows = list.map((raw) => {
       const pair = raw && typeof raw === 'object' ? raw : {};
       let id = U.safeId(pair.id);
       if (!id || seen.has(id)) id = newId('pair');
       seen.add(id);
-      let rightId = U.safeId(pair.rightId);
-      if (!rightId || rightId === id || seenRight.has(rightId)) rightId = newId('right');
-      seenRight.add(rightId);
       return {
         id: id,
-        rightId: rightId,
+        rightId: U.safeId(pair.rightId),
         left: U.safeText(pair.left, 400),
         right: U.safeText(pair.right, 400)
       };
+    });
+    const seenRight = new Set();
+    return rows.map((row) => {
+      // A right-column id must never repeat any pair id of the question: the
+      // student sees both columns, so an echoed id would link a left item to
+      // the right item that completes it.
+      let rightId = row.rightId;
+      if (!rightId || seen.has(rightId) || seenRight.has(rightId)) {
+        do {
+          rightId = newId('right');
+        } while (seen.has(rightId) || seenRight.has(rightId));
+      }
+      seenRight.add(rightId);
+      row.rightId = rightId;
+      return row;
     });
   }
 
@@ -243,11 +256,18 @@
   function ensureMatchingRightIds(question) {
     if (!question || question.type !== 'matching') return question;
     const pairs = Array.isArray(question.pairs) ? question.pairs : [];
+    // Every pair id of the question, so a right-column id may never echo one.
+    const pairIds = new Set(pairs.filter((pair) => pair && pair.id).map((pair) => pair.id));
     const seen = new Set();
     const next = pairs.map((pair) => {
       if (!pair || !pair.id) return pair;
       const current = typeof pair.rightId === 'string' ? pair.rightId : '';
-      const rightId = current && current !== pair.id && !seen.has(current) ? current : newId('right');
+      let rightId = current;
+      if (!rightId || pairIds.has(rightId) || seen.has(rightId)) {
+        do {
+          rightId = newId('right');
+        } while (pairIds.has(rightId) || seen.has(rightId));
+      }
       seen.add(rightId);
       return Object.assign({}, pair, { rightId: rightId });
     });

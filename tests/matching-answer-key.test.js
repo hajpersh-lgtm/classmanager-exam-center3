@@ -154,6 +154,100 @@ test('the teacher review still shows the wording the student chose', () => {
   assert.match(text, /H2O/);
 });
 
+function assertIndependentIds(pairs) {
+  const ids = pairs.map((pair) => pair.id);
+  const rights = pairs.map((pair) => pair.rightId);
+  assert.equal(new Set(ids).size, ids.length, 'every pair id is unique');
+  assert.equal(new Set(rights).size, rights.length, 'every right id is unique');
+  rights.forEach((rightId) => {
+    assert.ok(rightId, 'every pair carries a right-column id');
+    assert.ok(!ids.includes(rightId), 'no right id repeats any pair id of the question');
+  });
+}
+
+test('a right id that echoes its own pair id is replaced', () => {
+  setup();
+  const pairs = CM.schema.normalizeMatchingPairs([
+    { id: 'p1', rightId: 'p1', left: 'آب', right: 'H2O' },
+    { id: 'p2', rightId: 'r2', left: 'نمک', right: 'NaCl' }
+  ]);
+  assertIndependentIds(pairs);
+  assert.equal(pairs[1].rightId, 'r2', 'a healthy right id is kept as it is');
+});
+
+test('a right id that echoes another row\'s pair id is replaced', () => {
+  setup();
+  const pairs = CM.schema.normalizeMatchingPairs([
+    { id: 'p1', rightId: 'p2', left: 'آب', right: 'H2O' },
+    { id: 'p2', rightId: 'r2', left: 'نمک', right: 'NaCl' }
+  ]);
+  assertIndependentIds(pairs);
+  assert.equal(pairs[1].rightId, 'r2');
+});
+
+test('duplicate right ids and duplicate pair ids are all made unique', () => {
+  setup();
+  const pairs = CM.schema.normalizeMatchingPairs([
+    { id: 'p1', rightId: 'same', left: 'آب', right: 'H2O' },
+    { id: 'p1', rightId: 'same', left: 'نمک', right: 'NaCl' },
+    { id: 'p3', rightId: 'same', left: 'اکسیژن', right: 'O2' }
+  ]);
+  assertIndependentIds(pairs);
+});
+
+test('freezing a stored question also refuses any pair-id echo', () => {
+  setup();
+  const legacy = {
+    type: 'matching',
+    points: 2,
+    pairs: [
+      { id: 'p1', rightId: 'p1', left: 'آب', right: 'H2O' },
+      { id: 'p2', rightId: 'p1', left: 'نمک', right: 'NaCl' },
+      { id: 'p3', rightId: 'r3', left: 'اکسیژن', right: 'O2' }
+    ]
+  };
+  const frozen = CM.schema.ensureMatchingRightIds(legacy);
+  assertIndependentIds(frozen.pairs);
+  assert.equal(frozen.pairs[2].rightId, 'r3', 'a valid right id is not rewritten');
+});
+
+test('legacy pairs without any right id still get independent ids', () => {
+  setup();
+  const normalized = CM.schema.normalizeMatchingPairs([
+    { id: 'p1', left: 'آب', right: 'H2O' },
+    { id: 'p2', left: 'نمک', right: 'NaCl' }
+  ]);
+  assertIndependentIds(normalized);
+  const frozen = CM.schema.ensureMatchingRightIds({
+    type: 'matching',
+    points: 2,
+    pairs: [
+      { id: 'p1', left: 'آب', right: 'H2O' },
+      { id: 'p2', left: 'نمک', right: 'NaCl' }
+    ]
+  });
+  assertIndependentIds(frozen.pairs);
+  // The legacy answer sheet, keyed by pair id, keeps grading as it did.
+  assert.equal(CM.grading.gradeAnswer({ type: 'matching', points: 2, pairs: [
+    { id: 'p1', left: 'آب', right: 'H2O' },
+    { id: 'p2', left: 'نمک', right: 'NaCl' }
+  ] }, { p1: 'p1', p2: 'p2' }, {}).earned, 2);
+});
+
+test('an echoing right id never reaches the student payload', () => {
+  setup();
+  const s = publishedExam(matchingQuestion([
+    { id: 'p1', rightId: 'p2', left: 'آب', right: 'H2O' },
+    { id: 'p2', rightId: 'p1', left: 'نمک', right: 'NaCl' }
+  ]));
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  const question = studentMatchingQuestion(started.attempt.examSnapshot);
+  const pairIds = new Set(question.pairs.map((pair) => pair.id));
+  question.rightOptions.forEach((option) => {
+    assert.ok(!pairIds.has(option.id), 'no right option is keyed by a pair id');
+  });
+});
+
 test('a snapshot written before the split still grades, and freezing it closes the leak', () => {
   setup();
   // A published snapshot from before right-column ids existed.
