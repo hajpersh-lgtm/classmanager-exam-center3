@@ -3302,80 +3302,21 @@ input.runner-answer { min-height: 48px; }
   /**
    * Matching pairs keep a stable id per pair: the student's answer map and the
    * grading snapshot refer to these ids, never to display order.
-   *
-   * The right column also carries its own id (`rightId`). It is the only value
-   * the student's answer may hold, and it is deliberately unrelated to the
-   * pair id: the student payload lists the two columns separately, so nothing
-   * in it links a left item to the right item that completes it.
    */
   function normalizeMatchingPairs(input) {
     const list = Array.isArray(input) ? input : [];
     const seen = new Set();
-    // Pair ids are settled for the whole question first, so a right-column id
-    // can be checked against every pair id — including rows that come later.
-    const rows = list.map((raw) => {
+    return list.map((raw) => {
       const pair = raw && typeof raw === 'object' ? raw : {};
       let id = U.safeId(pair.id);
       if (!id || seen.has(id)) id = newId('pair');
       seen.add(id);
       return {
         id: id,
-        rightId: U.safeId(pair.rightId),
         left: U.safeText(pair.left, 400),
         right: U.safeText(pair.right, 400)
       };
     });
-    const seenRight = new Set();
-    return rows.map((row) => {
-      // A right-column id must never repeat any pair id of the question: the
-      // student sees both columns, so an echoed id would link a left item to
-      // the right item that completes it.
-      let rightId = row.rightId;
-      if (!rightId || seen.has(rightId) || seenRight.has(rightId)) {
-        do {
-          rightId = newId('right');
-        } while (seen.has(rightId) || seenRight.has(rightId));
-      }
-      seenRight.add(rightId);
-      row.rightId = rightId;
-      return row;
-    });
-  }
-
-  /**
-   * The id a student's answer stores for this pair's right-column item. A
-   * snapshot published before right-column ids existed keyed that answer by the
-   * pair id itself, so such a snapshot keeps grading exactly as it did.
-   */
-  function matchingRightId(pair) {
-    if (pair && typeof pair.rightId === 'string' && pair.rightId) return pair.rightId;
-    return pair && pair.id ? pair.id : '';
-  }
-
-  /**
-   * Freezes a right-column id onto every pair of a matching question. Used when
-   * a snapshot is created from question data written before the split, so the
-   * student's payload never carries the pair id as an answer value.
-   */
-  function ensureMatchingRightIds(question) {
-    if (!question || question.type !== 'matching') return question;
-    const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-    // Every pair id of the question, so a right-column id may never echo one.
-    const pairIds = new Set(pairs.filter((pair) => pair && pair.id).map((pair) => pair.id));
-    const seen = new Set();
-    const next = pairs.map((pair) => {
-      if (!pair || !pair.id) return pair;
-      const current = typeof pair.rightId === 'string' ? pair.rightId : '';
-      let rightId = current;
-      if (!rightId || pairIds.has(rightId) || seen.has(rightId)) {
-        do {
-          rightId = newId('right');
-        } while (pairIds.has(rightId) || seen.has(rightId));
-      }
-      seen.add(rightId);
-      return Object.assign({}, pair, { rightId: rightId });
-    });
-    return Object.assign({}, question, { pairs: next });
   }
 
   /**
@@ -3749,8 +3690,6 @@ input.runner-answer { min-height: 48px; }
     normalizeAcceptedAnswers,
     normalizeCorrectIndexes,
     normalizeMatchingPairs,
-    matchingRightId,
-    ensureMatchingRightIds,
     snapshotFromBankQuestion
   };
 
@@ -6823,9 +6762,7 @@ input.runner-answer { min-height: 48px; }
       const given = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
       let correctPairs = 0;
       pairs.forEach((pair) => {
-        // The right column's own id is the answer; the pair id is only the key
-        // of the row, so a guess that echoes it back never scores.
-        if (given[pair.id] === S.matchingRightId(pair)) correctPairs += 1;
+        if (given[pair.id] === pair.id) correctPairs += 1;
       });
       const earned = U.roundTo((points * correctPairs) / pairs.length, 2);
       return {
@@ -7123,17 +7060,14 @@ input.runner-answer { min-height: 48px; }
     }
 
     if (kind === 'matching') {
-      const pairs = settleMatchingIds({
-        pairs: (Array.isArray(row.pairs) ? row.pairs : [])
-          .map((pair, pairIndex) => ({
-            id: 'p' + (pairIndex + 1),
-            rightId: pair && pair.rightId,
-            left: text(pair && pair.left, 300),
-            right: text(pair && pair.right, 300)
-          }))
-          .filter((pair) => pair.left && pair.right)
-          .slice(0, 10)
-      });
+      const pairs = (Array.isArray(row.pairs) ? row.pairs : [])
+        .map((pair, pairIndex) => ({
+          id: 'p' + (pairIndex + 1),
+          left: text(pair && pair.left, 300),
+          right: text(pair && pair.right, 300)
+        }))
+        .filter((pair) => pair.left && pair.right)
+        .slice(0, 10);
       if (pairs.length < 2) fail('بازی تطبیق مرحلهٔ ' + U.faNum(index + 1) + ' باید دست‌کم دو جفت کامل داشته باشد.');
       return Object.assign(base, { kind: 'matching', pairs });
     }
@@ -7245,78 +7179,6 @@ input.runner-answer { min-height: 48px; }
   }
 
   /**
-   * The id a matching answer must carry for this pair.
-   *
-   * New snapshots give every pair an opaque `rightId`, so the student payload
-   * (and the answer it echoes) never reveals which left item completes which
-   * right item. Snapshots stored before that change have no `rightId`; for
-   * those the pair id remains the answer value, so already-stored answers keep
-   * grading exactly as before.
-   */
-  function rightIdOf(pair) {
-    if (!pair) return '';
-    return pair.rightId ? String(pair.rightId) : String(pair.id || '');
-  }
-
-  function freshRightId(pairIds, used) {
-    let id = U.uid('r');
-    while (pairIds.has(id) || used.has(id)) id = U.uid('r');
-    return id;
-  }
-
-  /**
-   * Settles the ids of one matching stage, in place.
-   *
-   * Pair ids key the student's answer map and each pair's right-column item
-   * carries its own opaque `rightId` — the only value an answer may hold. Both
-   * sets are made unique, and a right-column id may never equal a pair id of
-   * the same stage: the student sees both columns, so an echoed id would link a
-   * left item to the right item that completes it.
-   *
-   * A well-formed `rightId` already on a pair is kept, so a snapshot rebuilt
-   * from an existing one stays stable and its stored answers keep grading.
-   * Anything else — missing, echoing a pair id, or a duplicate — is replaced
-   * instead of trusted, so an invalid stored id never becomes an answer key.
-   */
-  function settleMatchingIds(stage) {
-    const pairs = Array.isArray(stage && stage.pairs) ? stage.pairs : [];
-    // Pass 1: settle pair ids first, so a right-column id can be checked
-    // against every pair id of the stage — including the rows that come later.
-    const reserved = new Set();
-    pairs.forEach((pair) => {
-      const id = U.safeId(pair && pair.id);
-      if (id && !reserved.has(id)) reserved.add(id);
-    });
-    const pairIds = new Set();
-    pairs.forEach((pair, index) => {
-      let id = U.safeId(pair.id);
-      if (!id || pairIds.has(id)) {
-        let candidate = 'p' + (index + 1);
-        let suffix = 2;
-        while (reserved.has(candidate) || pairIds.has(candidate)) {
-          candidate = 'p' + (index + 1) + '_' + suffix;
-          suffix += 1;
-        }
-        id = candidate;
-      }
-      pairIds.add(id);
-      pair.id = id;
-    });
-    // Pass 2: right-column ids, none of them echoing any pair id.
-    const usedRightIds = new Set();
-    pairs.forEach((pair) => {
-      const current = U.safeId(pair.rightId);
-      let rightId = current;
-      if (!rightId || pairIds.has(rightId) || usedRightIds.has(rightId)) {
-        rightId = freshRightId(pairIds, usedRightIds);
-      }
-      usedRightIds.add(rightId);
-      pair.rightId = rightId;
-    });
-    return pairs;
-  }
-
-  /**
    * Freezes a game into an immutable assignment snapshot. Everything grading
    * needs — including the answer key — lives here, so editing the game later
    * never changes an assignment that was already given to students.
@@ -7326,14 +7188,9 @@ input.runner-answer { min-height: 48px; }
     const stages = (source.content && Array.isArray(source.content.stages) ? source.content.stages : []).map((stage) => {
       const copy = U.deepClone(stage);
       if (copy.kind === 'matching') {
-        // Each pair carries its own opaque right-column id, so a submitted
-        // answer never doubles as the answer key. A valid id already on the
-        // pair is preserved (a snapshot rebuilt from an existing one stays
-        // stable); a duplicate or an id echoing a pair id is replaced.
-        settleMatchingIds(copy);
         // A fixed, non-identity order for the right column: stable across
         // reloads, and never the answer order.
-        const ids = copy.pairs.map(rightIdOf);
+        const ids = copy.pairs.map((pair) => pair.id);
         let order = shuffle(ids);
         if (ids.length > 1 && order.join('|') === ids.join('|')) order = order.slice().reverse();
         copy.rightOrder = order;
@@ -7380,32 +7237,14 @@ input.runner-answer { min-height: 48px; }
       };
       if (stage.kind === 'choice') out.options = (stage.options || []).slice();
       if (stage.kind === 'matching') {
-        // Left items keep the pair id; the right column is keyed by its own
-        // opaque id only, so nothing in this payload links a left item to the
-        // right item that completes it.
-        const pairs = stage.pairs || [];
-        // A snapshot that carries right-column ids never falls back to a pair
-        // id for the student: that would hand back the answer. Only a legacy
-        // snapshot (no rightId anywhere) keeps the pair-id form it grades by.
-        const keyed = pairs.some((pair) => pair && pair.rightId);
-        const byRightId = new Map();
-        pairs.forEach((pair) => {
-          if (keyed && !(pair && pair.rightId)) return;
-          const id = rightIdOf(pair);
-          if (!byRightId.has(id)) byRightId.set(id, pair.right);
-        });
-        out.lefts = pairs.map((pair) => ({ id: pair.id, text: pair.left }));
+        out.lefts = (stage.pairs || []).map((pair) => ({ id: pair.id, text: pair.left }));
+        const byId = new Map((stage.pairs || []).map((pair) => [pair.id, pair.right]));
         const order = Array.isArray(stage.rightOrder) && stage.rightOrder.length
           ? stage.rightOrder
-          : pairs.map(rightIdOf);
-        const seen = new Set();
+          : (stage.pairs || []).map((pair) => pair.id);
         out.rights = order
-          .filter((id) => {
-            if (!byRightId.has(id) || seen.has(id)) return false;
-            seen.add(id);
-            return true;
-          })
-          .map((id) => ({ id: id, text: byRightId.get(id) }));
+          .filter((id) => byId.has(id))
+          .map((id) => ({ id: id, text: byId.get(id) }));
       }
       return out;
     });
@@ -7452,16 +7291,12 @@ input.runner-answer { min-height: 48px; }
       if (value == null) return null;
       if (typeof value !== 'object' || Array.isArray(value)) fail('پاسخ تطبیق معتبر نیست.');
       const pairIds = new Set((stage.pairs || []).map((pair) => pair.id));
-      // A submitted value must be a right-column id; a pair id is not an
-      // answer (it is only the legacy form of snapshots stored before
-      // `rightId` existed, where `rightIdOf` falls back to the pair id).
-      const rightIds = new Set((stage.pairs || []).map(rightIdOf));
       const out = {};
       Object.keys(value).forEach((key) => {
         const target = value[key];
         if (!pairIds.has(key)) fail('یکی از جفت‌های تطبیق معتبر نیست.');
         if (target == null || target === '') return;
-        if (!rightIds.has(String(target))) fail('یکی از جفت‌های تطبیق معتبر نیست.');
+        if (!pairIds.has(String(target))) fail('یکی از جفت‌های تطبیق معتبر نیست.');
         out[key] = String(target);
       });
       return out;
@@ -7495,7 +7330,7 @@ input.runner-answer { min-height: 48px; }
     if (stage.kind === 'matching') {
       const pairs = stage.pairs || [];
       const answer = raw && typeof raw === 'object' ? raw : {};
-      const correctPairs = pairs.filter((pair) => answer[pair.id] === rightIdOf(pair)).length;
+      const correctPairs = pairs.filter((pair) => answer[pair.id] === pair.id).length;
       out.correctPairs = correctPairs;
       out.totalPairs = pairs.length;
       out.correct = pairs.length > 0 && correctPairs === pairs.length;
@@ -7633,7 +7468,6 @@ input.runner-answer { min-height: 48px; }
     resultModeLabel,
     isAnswered,
     stagePrompt,
-    rightIdOf,
     validateGame,
     buildSnapshot,
     toStudentSnapshot,
@@ -11857,12 +11691,10 @@ input.runner-answer { min-height: 48px; }
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
       out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
-      // The right column is identified by its own opaque id: the student never
-      // receives anything that ties a right item to the pair it completes.
       out.rightOptions = matchingRightOrder(q)
         .map((id) => byId.get(id))
         .filter(Boolean)
-        .map((pair) => ({ id: S.matchingRightId(pair), text: pair.right }));
+        .map((pair) => ({ id: pair.id, text: pair.right }));
       out.shuffleRight = q.shuffleRight === true;
     }
     // The server snapshot carries both image shapes to the student; the offline
@@ -12174,15 +12006,12 @@ input.runner-answer { min-height: 48px; }
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      const leftIds = new Set(pairs.map((pair) => pair.id));
-      // Only the right column's own ids are accepted: the pair ids are not
-      // answers, so a payload that echoes one back is dropped here.
-      const rightIds = new Set(pairs.map((pair) => S.matchingRightId(pair)));
+      const ids = new Set(pairs.map((pair) => pair.id));
       const out = {};
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         Object.keys(value).forEach((leftId) => {
           const rightId = value[leftId];
-          if (leftIds.has(leftId) && rightIds.has(rightId)) out[leftId] = rightId;
+          if (ids.has(leftId) && ids.has(rightId)) out[leftId] = rightId;
         });
       }
       return out;
@@ -12327,13 +12156,10 @@ input.runner-answer { min-height: 48px; }
           totalScore: Number(exam.totalScore) || 0,
           questions: U.deepClone(exam.questions || []).map((question) => {
             if (question.type !== 'matching') return question;
-            // A question written before the right column had its own id is
-            // frozen with one here, so this attempt never exposes the pairing.
-            const frozen = S.ensureMatchingRightIds(question);
-            const pairs = Array.isArray(frozen.pairs) ? frozen.pairs.filter((pair) => pair && pair.id) : [];
+            const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];
             const order = pairs.map((pair) => pair.id);
-            return Object.assign({}, frozen, {
-              rightOrder: frozen.shuffleRight ? shuffleIds(order) : order
+            return Object.assign({}, question, {
+              rightOrder: question.shuffleRight ? shuffleIds(order) : order
             });
           })
         }
@@ -12477,12 +12303,11 @@ input.runner-answer { min-height: 48px; }
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs : [];
-      // The stored answer holds the right column's own id, never the pair id.
-      const byRightId = new Map(pairs.map((pair) => [S.matchingRightId(pair), pair]));
+      const byId = new Map(pairs.map((pair) => [pair.id, pair]));
       const map = given && typeof given === 'object' ? given : {};
       const lines = pairs
         .filter((pair) => map[pair.id])
-        .map((pair) => pair.left + ' ← ' + ((byRightId.get(map[pair.id]) || {}).right || '—'));
+        .map((pair) => pair.left + ' ← ' + ((byId.get(map[pair.id]) || {}).right || '—'));
       return lines.length ? lines.join('؛ ') : '—';
     }
     if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';
@@ -23419,28 +23244,6 @@ input.runner-answer { min-height: 48px; }
   const S = CM.schema;
   const h = D.h;
 
-  /*
-   * Offline grading is not secure: the frozen attempt snapshot lives in this
-   * browser's localStorage together with the answer key it needs, so anyone
-   * with DevTools can read it. The student is told this before an attempt
-   * starts; the warning names the graded question types rather than one of
-   * them, so it never implies that only matching items are affected.
-   */
-  const OFFLINE_ANSWER_KEY_WARNING =
-    'در نسخهٔ آفلاین، پاسخنامهٔ آزمون همراه با کلید سؤالات نمره‌دار (چندگزینه‌ای، درست/نادرست، تطبیق و پاسخ کوتاه) '
-    + 'داخل همین مرورگر ذخیره می‌شود و با ابزارهای توسعه‌دهندهٔ مرورگر (DevTools) قابل مشاهده است. '
-    + 'این آزمون برای تمرین و ارزیابی کلاسی است، نه آزمون امن.';
-
-  /** Asks before an offline attempt starts. Resolves true to start, false to cancel. */
-  function confirmOfflineExamWarning() {
-    return D.confirmDialog({
-      title: 'پیش از شروع آزمون',
-      message: OFFLINE_ANSWER_KEY_WARNING,
-      confirmText: 'می‌پذیرم و شروع می‌کنم',
-      cancelText: 'انصراف'
-    });
-  }
-
   function currentStudent() {
     const id = CM.auth.getStudentId();
     if (!id) return null;
@@ -23683,9 +23486,7 @@ input.runner-answer { min-height: 48px; }
     shell.appendChild(wrap);
     container.appendChild(shell);
 
-    async function start(item) {
-      const accepted = await confirmOfflineExamWarning();
-      if (!accepted) return;
+    function start(item) {
       try {
         const result = CM.Service.startAttempt(item.assignment.id, student.id);
         if (result.submission) {
@@ -24142,8 +23943,6 @@ input.runner-answer { min-height: 48px; }
   }
 
   CM.views.student = {
-    offlineExamWarning: OFFLINE_ANSWER_KEY_WARNING,
-    confirmOfflineExamWarning: confirmOfflineExamWarning,
     renderPortal: renderPortal,
     renderRun: renderRun,
     openResultDetail: openResultDetail
