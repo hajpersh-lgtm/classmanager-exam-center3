@@ -490,7 +490,7 @@ release, not a verification. Every check below is static: read the files, never 
    payload and a `signature`, and either no `environment` field or `environment: "production"`.
    A state that cannot be read that way means the rollback is **not** complete: nothing may run in
    Production, and the owner decides the next step.
-7. Leave the cron job **off**. It stays off until the owner and the technical lead have confirmed, in
+7. Do **not** re-enable the cron job. It stays off until the owner and the technical lead have confirmed, in
    writing, that the restored program and the state are mutually compatible — re-enabling it early
    lets a tick apply a package with a program that is not yet trusted.
 8. Record the rollback, its reason and both digests in `docs/PRODUCTION-RELEASE-READINESS.md` §5,
