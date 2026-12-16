@@ -2157,7 +2157,9 @@ export class GamesService {
       return pairs
         .map((pair: any) => {
           const target = (answer as any)[pair.id];
-          const right = pairs.find((row: any) => row.id === target);
+          // The chosen option is identified by the pair's own right-column id;
+          // snapshots stored before that id existed fall back to the pair id.
+          const right = pairs.find((row: any) => G.rightIdOf(row) === target);
           return right ? pair.left + ' ← ' + right.right : '';
         })
         .filter(Boolean)
