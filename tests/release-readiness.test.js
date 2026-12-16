@@ -413,14 +413,639 @@ test('no backend test fetches an absolute URL or reads a deployment credential',
   }
 });
 
-test('every test job in CI runs without a secret', () => {
-  const ci = read('.github/workflows/ci.yml');
-  assert.doesNotMatch(ci, /secrets\.[A-Za-z_]/, 'a test job never receives a repository secret');
-  assert.doesNotMatch(ci, /FTP_(?:SERVER|USERNAME|PASSWORD|PORT)|RELEASE_PROVENANCE_KEY/);
+/* ------------------------------------------- the CI secret invariant */
+
+/*
+ * `ci.yml` needs exactly two repository secrets, and only to authenticate
+ * public Docker Hub pulls: GitHub creates a job's service containers before any
+ * step runs, so only `services.<id>.credentials` can log in a `postgres:16`
+ * pull, and the image job logs in with `docker/login-action` before it pulls
+ * the Dockerfile's base images. Every other secret in this repository — FTP
+ * access to the host, the release provenance key — belongs to a deployment and
+ * must never enter a test job.
+ *
+ * An earlier form of this check forbade the string `secrets.` anywhere in the
+ * file, which could not tell a pull credential from a deployment one. What
+ * follows reads the workflow as a document and states, per reference, where it
+ * is allowed to sit; the tests after it feed the audit the workflows that must
+ * still be refused.
+ *
+ * The authentication itself is a separate change, so the shape below is
+ * enforced when a pull credential is present rather than demanded: on a branch
+ * where CI holds no secret the workflow is valid as it is, and the moment one
+ * of the two names appears, the whole shape has to be right.
+ */
+
+// No YAML library is a dependency of this repository (root package.json has
+// only terser, the backend has the Nest stack) and a test may not add one, so
+// this reads the subset a GitHub Actions workflow is written in: block mappings
+// and sequences, flow sequences of scalars, quoted scalars, comments, and the
+// `|`/`>` block scalars a `run:` script needs. Anything outside that subset
+// throws, so a workflow this reader cannot follow fails the suite loudly
+// instead of being asserted about blindly.
+function parseWorkflowYaml(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let index = 0;
+
+  const fail = (message, lineNumber) => {
+    throw new Error(`workflow YAML, line ${lineNumber}: ${message}`);
+  };
+
+  /** Drop a trailing `# comment` that is not inside quotes. */
+  const stripComment = (line) => {
+    let quote = null;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+        return line.slice(0, i).trimEnd();
+      }
+    }
+    return line;
+  };
+
+  const peek = () => {
+    for (let i = index; i < lines.length; i += 1) {
+      const raw = lines[i];
+      if (raw.trim() === '' || raw.trim().startsWith('#')) continue;
+      return {
+        index: i,
+        indent: raw.length - raw.trimStart().length,
+        text: stripComment(raw.trim()),
+        lineNumber: i + 1,
+      };
+    }
+    return null;
+  };
+
+  const next = () => {
+    const line = peek();
+    if (line) index = line.index + 1;
+    return line;
+  };
+
+  const unread = (line) => {
+    index = line.index;
+  };
+
+  const unquote = (value, lineNumber) => {
+    if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1).replace(/\\(["\\])/g, '$1');
+    if (value.startsWith("'") || value.startsWith('"')) fail('an unterminated quoted value', lineNumber);
+    return value;
+  };
+
+  /** `key: value` → `{ key, rest }`, or null when the text is a plain scalar. */
+  const splitKey = (text, lineNumber) => {
+    let quote = null;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === ':' && (i === text.length - 1 || text[i + 1] === ' ')) {
+        const key = unquote(text.slice(0, i).trim(), lineNumber);
+        if (key === '') return null;
+        return { key, rest: text.slice(i + 1).trim() };
+      }
+    }
+    return null;
+  };
+
+  const parseFlowSequence = (rest, lineNumber) => {
+    if (!rest.endsWith(']')) fail('a flow sequence must close on the same line', lineNumber);
+    const inner = rest.slice(1, -1).trim();
+    if (inner === '') return [];
+    const items = [];
+    let current = '';
+    let quote = null;
+    for (const ch of inner) {
+      if (quote) {
+        current += ch;
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ',') {
+        items.push(unquote(current.trim(), lineNumber));
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    if (quote) fail('an unterminated quoted value in a flow sequence', lineNumber);
+    if (current.trim() !== '') items.push(unquote(current.trim(), lineNumber));
+    return items;
+  };
+
+  const readBlockScalar = (parentIndent, indicator, lineNumber) => {
+    const collected = [];
+    let blockIndent = null;
+    while (index < lines.length) {
+      const raw = lines[index];
+      if (raw.trim() === '') {
+        collected.push('');
+        index += 1;
+        continue;
+      }
+      const indent = raw.length - raw.trimStart().length;
+      if (indent <= parentIndent) break;
+      if (blockIndent === null) blockIndent = indent;
+      if (indent < blockIndent) fail('a block scalar line is indented less than its first line', index + 1);
+      collected.push(raw.slice(blockIndent));
+      index += 1;
+    }
+    while (collected.length > 0 && collected[collected.length - 1] === '') collected.pop();
+    return indicator.startsWith('>') ? collected.join(' ') : collected.join('\n');
+  };
+
+  const parseValue = (rest, parentIndent, lineNumber) => {
+    if (rest === '') {
+      const line = peek();
+      if (!line || line.indent <= parentIndent) return null;
+      index = line.index;
+      return parseNode(next());
+    }
+    if (/^[|>][+-]?\d*$/.test(rest)) return readBlockScalar(parentIndent, rest, lineNumber);
+    if (rest.startsWith('[')) return parseFlowSequence(rest, lineNumber);
+    if (rest.startsWith('{')) fail('flow mappings are not supported by this reader', lineNumber);
+    if (/^[&*!]/.test(rest)) fail('anchors, aliases and tags are not supported by this reader', lineNumber);
+    if (rest === '~' || rest === 'null') return null;
+    return unquote(rest, lineNumber);
+  };
+
+  const parseMapping = (first) => {
+    const indent = first.indent;
+    const result = {};
+    for (let line = first; line; line = next()) {
+      if (line.indent < indent) {
+        unread(line);
+        break;
+      }
+      if (line.indent > indent) fail(`unexpected indentation (expected ${indent})`, line.lineNumber);
+      if (line.text === '-' || line.text.startsWith('- ')) fail('a sequence item inside a mapping', line.lineNumber);
+      const entry = splitKey(line.text, line.lineNumber);
+      if (!entry) fail(`expected "key: value", found ${JSON.stringify(line.text)}`, line.lineNumber);
+      if (Object.prototype.hasOwnProperty.call(result, entry.key)) fail(`duplicate key ${entry.key}`, line.lineNumber);
+      result[entry.key] = parseValue(entry.rest, indent, line.lineNumber);
+    }
+    return result;
+  };
+
+  const parseSequence = (first) => {
+    const indent = first.indent;
+    const result = [];
+    for (let line = first; line; line = next()) {
+      if (line.indent < indent) {
+        unread(line);
+        break;
+      }
+      if (line.indent > indent) fail(`unexpected indentation in a sequence (expected ${indent})`, line.lineNumber);
+      if (!(line.text === '-' || line.text.startsWith('- '))) {
+        unread(line);
+        break;
+      }
+      const afterDash = line.text.slice(1);
+      const rest = afterDash.trim();
+      if (rest === '') {
+        result.push(parseValue('', indent, line.lineNumber));
+        continue;
+      }
+      const entry = splitKey(rest, line.lineNumber);
+      if (!entry) {
+        result.push(parseValue(rest, indent, line.lineNumber));
+        continue;
+      }
+      // `- key: value` opens a mapping whose keys align with `key`, not with the dash.
+      const itemIndent = indent + 1 + (afterDash.length - afterDash.trimStart().length);
+      const item = {};
+      item[entry.key] = parseValue(entry.rest, itemIndent, line.lineNumber);
+      for (let sibling = next(); sibling; sibling = next()) {
+        if (sibling.indent < itemIndent) {
+          unread(sibling);
+          break;
+        }
+        if (sibling.indent > itemIndent) fail('unexpected indentation in a sequence item', sibling.lineNumber);
+        const more = splitKey(sibling.text, sibling.lineNumber);
+        if (!more) fail(`expected "key: value", found ${JSON.stringify(sibling.text)}`, sibling.lineNumber);
+        if (Object.prototype.hasOwnProperty.call(item, more.key)) fail(`duplicate key ${more.key}`, sibling.lineNumber);
+        item[more.key] = parseValue(more.rest, itemIndent, sibling.lineNumber);
+      }
+      result.push(item);
+    }
+    return result;
+  };
+
+  const parseNode = (first) =>
+    first.text === '-' || first.text.startsWith('- ') ? parseSequence(first) : parseMapping(first);
+
+  const first = next();
+  if (!first) return {};
+  const document = parseNode(first);
+  const trailing = next();
+  if (trailing) fail('unexpected content after the document', trailing.lineNumber);
+  return document;
+}
+
+/** The only secrets CI may hold, and only to pull public images. */
+const PULL_SECRETS = new Set(['DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN']);
+/** Names that belong to a deployment or a release, never to CI. */
+const DEPLOYMENT_CREDENTIAL = /\b(?:FTP_SERVER|FTP_USERNAME|FTP_PASSWORD|FTP_PORT|RELEASE_PROVENANCE_KEY)\b/;
+const SECRET_REFERENCE = /\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)/g;
+const mentionsSecret = (value) => /\bsecrets\./.test(value);
+const isLoginStep = (step) => typeof step?.uses === 'string' && step.uses.startsWith('docker/login-action@');
+const isBuildStep = (step) => typeof step?.run === 'string' && /\bdocker\s+build\b/.test(step.run);
+
+/** Every (path, key, value) in a parsed workflow, in document order. */
+function forEachNode(node, visit, at = []) {
+  if (Array.isArray(node)) {
+    node.forEach((item, i) => forEachNode(item, visit, [...at, i]));
+    return;
+  }
+  if (node && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      visit([...at, key], key, value);
+      forEachNode(value, visit, [...at, key]);
+    }
+  }
+}
+
+/*
+ * Where a pull credential is allowed to sit. The two service containers are the
+ * only place a `postgres` image can log in, because GitHub starts them before
+ * any step runs. The image job logs in with `docker/login-action` before it
+ * builds, and that step's fork guard reads the username from the job's env
+ * because the `secrets` context is not available in a step `if` — so the
+ * username alone, never the token, may sit there.
+ */
+function auditCiSecrets(workflow) {
+  const violations = [];
+  const note = (message) => violations.push(message);
+  const at = (path) => path.join('.');
+  const jobs = workflow.jobs ?? {};
+
+  // Every secret reference in the document, with the path it sits at. A
+  // reference written in a comment is not in this list, which is the point:
+  // what counts is the document, not the text around it.
+  const usages = [];
+  forEachNode(workflow, (path, key, value) => {
+    if (DEPLOYMENT_CREDENTIAL.test(key)) note(`a deployment credential (${key}) is named at ${at(path)}`);
+    if (typeof value !== 'string') return;
+    if (DEPLOYMENT_CREDENTIAL.test(value)) note(`a deployment credential is named at ${at(path)}`);
+    for (const match of value.matchAll(SECRET_REFERENCE)) {
+      usages.push({ path, key, name: match[1], value });
+    }
+  });
+
+  // 1. Does this workflow authenticate its pulls at all? CI on `main` holds no
+  // secret, and the authentication is a change of its own, so the shape below is
+  // demanded only once a pull credential (or a login step) is present. A check
+  // that required the credential would fail every branch until that change
+  // landed, and a check that ignored it would let the shape drift afterwards.
+  const dockerSteps = Array.isArray(jobs.docker?.steps) ? jobs.docker.steps : [];
+  const loginIndexes = dockerSteps.map((step, i) => (isLoginStep(step) ? i : -1)).filter((i) => i >= 0);
+  const buildIndex = dockerSteps.findIndex(isBuildStep);
+  const loginIndex = loginIndexes[0];
+  const login = loginIndex === undefined ? null : dockerSteps[loginIndex];
+  const guarded = typeof login?.if === 'string' && /env\.DOCKERHUB_USERNAME/.test(login.if);
+  const authenticates = usages.length > 0 || loginIndexes.length > 0;
+
+  const credentialSlots = [
+    ['jobs.cpanel.services.postgres.credentials.username', 'DOCKERHUB_USERNAME'],
+    ['jobs.cpanel.services.postgres.credentials.password', 'DOCKERHUB_TOKEN'],
+    ['jobs.backend.services.postgres.credentials.username', 'DOCKERHUB_USERNAME'],
+    ['jobs.backend.services.postgres.credentials.password', 'DOCKERHUB_TOKEN'],
+  ];
+  const allowedPaths = new Set(credentialSlots.map(([path]) => path));
+
+  if (authenticates) {
+    // 1a. Both service containers authenticate their pull, with the right half
+    // of the credential in each field.
+    for (const [path, secret] of credentialSlots) {
+      const usage = usages.find((candidate) => at(candidate.path) === path);
+      if (!usage) {
+        note(`${path} is missing: this service would pull Docker Hub anonymously`);
+        continue;
+      }
+      if (usage.name !== secret) note(`${path} references secrets.${usage.name} instead of secrets.${secret}`);
+      const expected = '$' + `{{ secrets.${secret} }}`;
+      if (usage.value.trim() !== expected) note(`${path} must be exactly ${expected}`);
+    }
+
+    // 1b. The image job logs in before it builds, and the login is skipped when
+    // a fork has no secrets rather than failing the build.
+    if (loginIndexes.length !== 1) note(`the docker job must log in exactly once, and logs in ${loginIndexes.length} time(s)`);
+    if (buildIndex < 0) note('the docker job has no docker build step');
+    if (loginIndex !== undefined && buildIndex >= 0 && loginIndex > buildIndex) {
+      note('the Docker Hub login must run before docker build, or the build pulls anonymously');
+    }
+    if (login && !guarded) {
+      note('the login step must be skipped when a fork has no secrets: its if must read env.DOCKERHUB_USERNAME');
+    }
+    if (login) {
+      allowedPaths.add(`jobs.docker.steps.${loginIndex}.with.username`);
+      allowedPaths.add(`jobs.docker.steps.${loginIndex}.with.password`);
+      if (login.with?.username !== '${{ secrets.DOCKERHUB_USERNAME }}') {
+        note('the login step must read secrets.DOCKERHUB_USERNAME as its username');
+      }
+      if (login.with?.password !== '${{ secrets.DOCKERHUB_TOKEN }}') {
+        note('the login step must read secrets.DOCKERHUB_TOKEN as its password');
+      }
+    }
+    const guardPath = 'jobs.docker.env.DOCKERHUB_USERNAME';
+    if (guarded && jobs.docker?.env?.DOCKERHUB_USERNAME !== undefined) allowedPaths.add(guardPath);
+  }
+
+  // 3. A job that runs a suite hands no secret to the process that runs it: the
+  // only references it may hold are the service-container pull credentials,
+  // which the runner's Docker daemon consumes before the job starts. The job
+  // names are read off the workflow, so a renamed job stays covered.
+  const testJobs = Object.entries(jobs)
+    .filter(
+      ([, job]) =>
+        Array.isArray(job?.steps) &&
+        job.steps.some((step) => typeof step?.run === 'string' && /\bnode --test\b|\bnpm (?:ci|test)\b/.test(step.run)),
+    )
+    .map(([name]) => name);
+  for (const usage of usages) {
+    if (usage.path[0] !== 'jobs' || !testJobs.includes(usage.path[1])) continue;
+    if (allowedPaths.has(at(usage.path))) continue;
+    note(`${usage.path[1]} is a test job and may not reference secrets.${usage.name} (at ${at(usage.path)})`);
+  }
+
+  // 4. Every other reference: the name must be a pull credential, and the path
+  // one of the places above. This is what catches a secret in a top-level env,
+  // in a step's `with:`, in a `strategy:` or anywhere else the reader can see.
+  for (const usage of usages) {
+    if (!PULL_SECRETS.has(usage.name)) {
+      note(`${at(usage.path)} uses secrets.${usage.name}, which is not a Docker Hub pull credential`);
+      continue;
+    }
+    if (!allowedPaths.has(at(usage.path))) {
+      note(`${at(usage.path)} carries secrets.${usage.name} outside the three places a pull credential may sit`);
+    }
+  }
+
+  // 5. Nothing hands a secret to a shell: no `env` block and no `run` script may
+  // carry one, and no command may name a Docker Hub secret to print it. That
+  // covers `echo`, `printf`, `printenv`, `set -x` and a debug step alike.
+  for (const [jobName, job] of Object.entries(jobs)) {
+    for (const [key, value] of Object.entries(job?.env ?? {})) {
+      if (typeof value === 'string' && mentionsSecret(value) && !allowedPaths.has(`jobs.${jobName}.env.${key}`)) {
+        note(`jobs.${jobName}.env.${key} hands a secret to every step of the job`);
+      }
+    }
+    for (const [serviceName, service] of Object.entries(job?.services ?? {})) {
+      for (const [key, value] of Object.entries(service?.env ?? {})) {
+        if (typeof value === 'string' && mentionsSecret(value)) {
+          note(`jobs.${jobName}.services.${serviceName}.env.${key} carries a secret; a service container takes one only as a pull credential`);
+        }
+      }
+    }
+    (job?.steps ?? []).forEach((step, i) => {
+      const where = `jobs.${jobName}.steps.${i}`;
+      if (typeof step?.run === 'string') {
+        if (mentionsSecret(step.run)) note(`${where} passes a secret into a shell command`);
+        if (/\bDOCKERHUB_(?:USERNAME|TOKEN)\b/.test(step.run)) note(`${where} names a Docker Hub secret inside a shell command`);
+      }
+      for (const [key, value] of Object.entries(step?.env ?? {})) {
+        if (typeof value === 'string' && mentionsSecret(value)) note(`${where}.env.${key} hands a secret to a shell command`);
+      }
+    });
+  }
+
+  return { violations, usages, testJobs };
+}
+
+/*
+ * The shape the Docker Hub authentication change must have, applied to a copy of
+ * a workflow: the two service-container credentials, the login step before the
+ * build with its fork guard, and the username in the job env that guard reads.
+ * It is idempotent, so it keeps working once that change lands on `main`.
+ */
+function withDockerHubAuth(workflow) {
+  const authenticated = structuredClone(workflow);
+  for (const job of ['cpanel', 'backend']) {
+    const service = authenticated.jobs?.[job]?.services?.postgres;
+    if (service && !service.credentials) {
+      service.credentials = {
+        username: '${{ secrets.DOCKERHUB_USERNAME }}',
+        password: '${{ secrets.DOCKERHUB_TOKEN }}',
+      };
+    }
+  }
+  const steps = authenticated.jobs?.docker?.steps;
+  if (Array.isArray(steps) && !steps.some(isLoginStep)) {
+    const buildIndex = steps.findIndex(isBuildStep);
+    steps.splice(buildIndex < 0 ? steps.length : buildIndex, 0, {
+      name: 'Authenticate Docker Hub pulls',
+      if: "env.DOCKERHUB_USERNAME != ''",
+      uses: 'docker/login-action@v3',
+      with: {
+        username: '${{ secrets.DOCKERHUB_USERNAME }}',
+        password: '${{ secrets.DOCKERHUB_TOKEN }}',
+      },
+    });
+    authenticated.jobs.docker.env = {
+      ...(authenticated.jobs.docker.env ?? {}),
+      DOCKERHUB_USERNAME: '${{ secrets.DOCKERHUB_USERNAME }}',
+    };
+  }
+  return authenticated;
+}
+
+const ciWorkflow = () => parseWorkflowYaml(read('.github/workflows/ci.yml'));
+const mutateCi = () => withDockerHubAuth(ciWorkflow());
+const violationsOf = (workflow) => auditCiSecrets(workflow).violations;
+const loginIndexOf = (workflow) => workflow.jobs.docker.steps.findIndex(isLoginStep);
+const buildIndexOf = (workflow) => workflow.jobs.docker.steps.findIndex(isBuildStep);
+
+test('the workflow reader sees the document the workflow actually is', () => {
+  const workflow = ciWorkflow();
+  assert.equal(workflow.name, 'CI');
+  assert.deepEqual(workflow.on.push.branches, ['main']);
+  assert.deepEqual(workflow.jobs.docker.needs, ['frontend', 'backend']);
+  assert.equal(workflow.jobs.cpanel.services.postgres.image, 'postgres:16');
+  assert.deepEqual(workflow.jobs.backend.strategy.matrix.postgres, ['16', '18']);
+  assert.equal(workflow.jobs.cpanel.steps[0].uses, 'actions/checkout@v4');
+  // A block scalar keeps its lines; a folded one folds them.
+  const assertStep = workflow.jobs.cpanel.steps.find((step) => step.name === 'Assert the release tree');
+  assert.match(assertStep.run, /^set -eu\ntest -f public\/index\.html\n/, 'a `|` scalar keeps its lines');
+  assert.match(assertStep.run, /\n {2}test -f "src\/core\/\$module\.js"\n/, 'and the indentation inside it');
+  assert.match(workflow.jobs.cpanel.services.postgres.options, /pg_isready/, 'a `>` scalar is folded into one value');
+  // `- 5432:5432` is a scalar, not a mapping: the colon is not followed by a space.
+  assert.deepEqual(workflow.jobs.cpanel.services.postgres.ports, ['5432:5432']);
+});
+
+test('only the two Docker Hub pull credentials may be used in CI, and only where a pull needs them', () => {
+  const workflow = ciWorkflow();
+  const { violations, usages, testJobs } = auditCiSecrets(workflow);
+  assert.deepEqual(violations, [], 'the CI workflow must satisfy the secret invariant');
+  assert.deepEqual(testJobs.sort(), ['backend', 'cpanel', 'frontend'], 'the invariant covers every job that runs a suite');
+
+  // The workflow as it stands holds no secret at all; whatever it does hold must
+  // be one of the two pull credentials, which is the only exception it can earn.
+  for (const usage of usages) {
+    assert.ok(PULL_SECRETS.has(usage.name), `${usage.path.join('.')} uses a secret that is not a pull credential`);
+  }
+
+  // The positive case for both allowed names: the documented authentication
+  // shape is accepted, in both services and in the login step before the build.
+  const authenticated = withDockerHubAuth(workflow);
+  const authAudit = auditCiSecrets(authenticated);
+  assert.deepEqual(authAudit.violations, [], 'the documented pull-authentication shape must be accepted');
+  for (const job of ['cpanel', 'backend']) {
+    const credentials = authenticated.jobs[job].services.postgres.credentials;
+    assert.equal(credentials.username, '${{ secrets.DOCKERHUB_USERNAME }}', `${job} logs in the pull with the username`);
+    assert.equal(credentials.password, '${{ secrets.DOCKERHUB_TOKEN }}', `${job} logs in the pull with the token`);
+  }
+  assert.deepEqual(
+    [...new Set(authAudit.usages.map((usage) => usage.name))].sort(),
+    ['DOCKERHUB_TOKEN', 'DOCKERHUB_USERNAME'],
+    'the only secrets in CI are the two pull credentials',
+  );
+  assert.ok(loginIndexOf(authenticated) < buildIndexOf(authenticated), 'the login runs before the build');
 
   const backendPackage = JSON.parse(read('backend/package.json'));
   assert.match(backendPackage.scripts.test, /localhost:5432/, 'the default test database is loopback');
   assert.doesNotMatch(backendPackage.scripts.test, /@(?!localhost)[A-Za-z0-9.-]+:/, 'the default test database is never remote');
+});
+
+test('a deployment credential in CI is still refused', () => {
+  const provenance = mutateCi();
+  provenance.jobs.frontend.env = { RELEASE_PROVENANCE_KEY: '${{ secrets.RELEASE_PROVENANCE_KEY }}' };
+  const provenanceViolations = violationsOf(provenance).join('\n');
+  assert.match(provenanceViolations, /RELEASE_PROVENANCE_KEY/, 'the release key is named as the offending credential');
+  assert.match(provenanceViolations, /frontend is a test job/, 'a test job is named as the reason it may not be there');
+
+  const ftp = mutateCi();
+  ftp.jobs.backend.env.FTP_PASSWORD = '${{ secrets.FTP_PASSWORD }}';
+  assert.match(violationsOf(ftp).join('\n'), /FTP_PASSWORD/, 'the FTP password is refused in a test job');
+
+  // A host credential does not become acceptable by being written as a literal.
+  const literal = mutateCi();
+  literal.jobs.cpanel.env.FTP_SERVER = 'ftp.example.invalid';
+  assert.match(violationsOf(literal).join('\n'), /deployment credential \(FTP_SERVER\)/, 'a literal host credential is refused too');
+});
+
+test('an unknown secret is refused even in a place a pull credential may sit', () => {
+  const workflow = mutateCi();
+  workflow.jobs.docker.steps[loginIndexOf(workflow)].with.token = '${{ secrets.GITHUB_RELEASE_TOKEN }}';
+  const violations = violationsOf(workflow).join('\n');
+  assert.match(violations, /GITHUB_RELEASE_TOKEN/, 'the unknown name is reported');
+  assert.match(violations, /not a Docker Hub pull credential/, 'and the reason is the name, not the location');
+});
+
+test('the token may not sit in a job env, where every step would inherit it', () => {
+  const testJob = mutateCi();
+  testJob.jobs.backend.env.DOCKERHUB_TOKEN = '${{ secrets.DOCKERHUB_TOKEN }}';
+  const testJobViolations = violationsOf(testJob).join('\n');
+  assert.match(testJobViolations, /backend is a test job/, 'a test job may not inherit the token');
+  assert.match(testJobViolations, /hands a secret to every step of the job/, 'nor may any job env carry it');
+
+  // The username alone is the one env entry allowed, and only for the fork guard.
+  const dockerJob = mutateCi();
+  dockerJob.jobs.docker.env.DOCKERHUB_TOKEN = '${{ secrets.DOCKERHUB_TOKEN }}';
+  assert.match(
+    violationsOf(dockerJob).join('\n'),
+    /jobs\.docker\.env\.DOCKERHUB_TOKEN hands a secret to every step of the job/,
+    'the image job may not export the token',
+  );
+
+  const unguarded = mutateCi();
+  delete unguarded.jobs.docker.steps[loginIndexOf(unguarded)].if;
+  const unguardedViolations = violationsOf(unguarded).join('\n');
+  assert.match(unguardedViolations, /must be skipped when a fork has no secrets/, 'the fork guard is required');
+  assert.match(
+    unguardedViolations,
+    /jobs\.docker\.env\.DOCKERHUB_USERNAME carries secrets\.DOCKERHUB_USERNAME outside/,
+    'without the guard, the env username has no justification',
+  );
+});
+
+test('a pull credential in an unrelated step is refused, and nothing may print one', () => {
+  const stepEnv = mutateCi();
+  stepEnv.jobs.docker.steps.push({ name: 'Print the login', run: 'echo hello', env: { TOKEN: '${{ secrets.DOCKERHUB_TOKEN }}' } });
+  assert.match(
+    violationsOf(stepEnv).join('\n'),
+    /jobs\.docker\.steps\.\d+\.env\.TOKEN hands a secret to a shell command/,
+    'a step env may not carry the token',
+  );
+
+  const printed = mutateCi();
+  printed.jobs.docker.steps.push({ name: 'Debug', run: 'echo "$DOCKERHUB_TOKEN"' });
+  assert.match(
+    violationsOf(printed).join('\n'),
+    /names a Docker Hub secret inside a shell command/,
+    'a command may not name the token, so it cannot print it',
+  );
+
+  const interpolated = mutateCi();
+  interpolated.jobs.docker.steps.push({ name: 'Debug', run: 'set -x; echo ${{ secrets.DOCKERHUB_TOKEN }}' });
+  assert.match(
+    violationsOf(interpolated).join('\n'),
+    /passes a secret into a shell command/,
+    'a shell may not interpolate the token either',
+  );
+
+  const serviceEnv = mutateCi();
+  serviceEnv.jobs.cpanel.services.postgres.env.PGPASSWORD = '${{ secrets.DOCKERHUB_TOKEN }}';
+  assert.match(
+    violationsOf(serviceEnv).join('\n'),
+    /services\.postgres\.env\.PGPASSWORD carries a secret/,
+    'a service takes the credential as a pull credential, not as an environment value',
+  );
+});
+
+test('a PostgreSQL service that lost or swapped its credentials is detected', () => {
+  const missing = mutateCi();
+  delete missing.jobs.backend.services.postgres.credentials;
+  assert.match(
+    violationsOf(missing).join('\n'),
+    /jobs\.backend\.services\.postgres\.credentials\.username is missing/,
+    'the backend service would pull anonymously',
+  );
+
+  const missingCpanel = mutateCi();
+  delete missingCpanel.jobs.cpanel.services.postgres.credentials.password;
+  assert.match(
+    violationsOf(missingCpanel).join('\n'),
+    /jobs\.cpanel\.services\.postgres\.credentials\.password is missing/,
+    'the cPanel service would pull anonymously',
+  );
+
+  const swapped = mutateCi();
+  swapped.jobs.cpanel.services.postgres.credentials.password = '${{ secrets.DOCKERHUB_USERNAME }}';
+  assert.match(
+    violationsOf(swapped).join('\n'),
+    /references secrets\.DOCKERHUB_USERNAME instead of secrets\.DOCKERHUB_TOKEN/,
+    'the two halves are not interchangeable',
+  );
+});
+
+test('a login moved after the build is detected', () => {
+  const workflow = mutateCi();
+  const steps = workflow.jobs.docker.steps;
+  const [login] = steps.splice(loginIndexOf(workflow), 1);
+  steps.splice(buildIndexOf(workflow) + 1, 0, login);
+  assert.ok(loginIndexOf(workflow) > buildIndexOf(workflow), 'the fixture really did move the login');
+  assert.match(
+    violationsOf(workflow).join('\n'),
+    /the Docker Hub login must run before docker build/,
+    'a build that pulls before logging in is refused',
+  );
 });
 
 test('the production publish stays owner-dispatched and never runs on a push or a pull request', () => {
