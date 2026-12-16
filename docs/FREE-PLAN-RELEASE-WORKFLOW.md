@@ -105,8 +105,9 @@ workflow**, and only from `main`:
 The FTP account is chrooted to `xdars-deploy`; it cannot reach the application root. The program
 that applies a release, `deploy/cpanel/agent/apply-release.mjs`, is installed at
 `/home/xdars/xdars-deploy-agent/apply-release.mjs`, **outside** that chroot, as agent **`2.1.0`**
-(manifest format 2, reported passing preflight). The cron entry is **disabled**: a package waits in
-`incoming/` until the owner enables it or runs the agent by hand.
+(manifest format 2, reported passing preflight). The cron entry is **enabled** (`*/5 * * * *`): a
+package uploaded into `incoming/` is applied on the next tick, within about five minutes, so a normal
+release needs no manual agent run and no FTP upload by the operator.
 
 The list below describes the agent that is installed. It:
 

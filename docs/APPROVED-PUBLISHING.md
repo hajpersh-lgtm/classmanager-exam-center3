@@ -23,8 +23,10 @@ it, and a cron agent on the host validates and applies it.
 4. **Apply on the host.** The cron agent (`deploy/cpanel/agent/apply-release.mjs`, installed at
    `/home/xdars/xdars-deploy-agent/apply-release.mjs` — **outside** the FTP chroot) first verifies
    the provenance signature against `release-signing.pub`. The host runs this build — agent `2.1.0`,
-   manifest format 2, reported passing preflight — and its cron is **disabled**, so a package waits
-   until the owner enables it or runs the agent by hand. Which key is installed, and whether
+   manifest format 2, reported passing preflight — and its cron is **enabled** (`*/5 * * * *`), so a
+   package the workflow uploads is applied on the next tick, within about five minutes. A normal
+   release therefore needs **no manual agent run and no FTP upload by the operator**: dispatch the
+   workflow and wait for its report. Which key is installed, and whether
    `RELEASE_PROVENANCE_KEY` holds its private half, is not recorded in this repository (see
    [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md), *The host's recorded state*). A package with no provenance, from the
    staging channel, from another workflow, run or actor, signed by another key, with a tampered body

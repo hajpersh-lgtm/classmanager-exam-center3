@@ -5,7 +5,8 @@
 - **Applies to:** `/home/xdars/xdars-deploy-agent/apply-release.mjs` on the cPanel host
 - **Status of the host:** **upgraded.** The installed build is agent `2.1.0`
   (SHA-256 `02723bae…adb3b`), `MANIFEST_FORMAT = 2`, and its read-only `--preflight` was reported
-  passing. The release cron is **disabled**. §2.1 and §5 keep the 1.0.0 history because a rollback
+  passing. The release cron is **enabled** (`*/5 * * * *`), so a package the workflow uploads is
+  applied on the next tick, within about five minutes. §2.1 and §5 keep the 1.0.0 history because a rollback
   and a not-yet-upgraded host both still need it — not because that build is running. Nothing in
   this repository executes anything on the host: every host step below is an owner action, and the
   status recorded here is what the owner reported.
@@ -344,8 +345,8 @@ node tools/release-key-id.mjs release-signing.pub
 ## 5. Upgrade procedure — and what of it is already done
 
 The upgrade touches only the agent directory: it installs no release, runs no migration and changes
-nothing in the application root. It needs no publish window, and the cron on this host is disabled,
-so nothing competes for the lock.
+nothing in the application root. It needs no publish window: `--version` and `--preflight` take no
+lock, and the enabled cron competes only with the `--dry-run` in step 8, which is timed between ticks.
 
 **Done on this host:** steps 1, 4, 5, 6 and 7 — the program is `2.1.0`, its digest was checked, and
 `--version` / `--preflight` were reported passing. **Remaining:** step 3 (the release-key identity is
@@ -399,8 +400,8 @@ would invalidate every package signed with the old one.
     that production was backed up and any migrations in the release were applied by hand — the
     workflow never runs a migration. That gate is not to be bypassed; the owner ticks it only after
     doing the work it names. Watch the report: `applied` or `noop` with `"health": {"ok": true}`.
-    **Nothing publishes without this dispatch**: with cron disabled there is no other path from a
-    package to the application root.
+    **Nothing publishes without this dispatch**: the enabled cron applies only a package this dispatch
+    caused the workflow to upload, so it is not another path from a package to the application root.
 
 If the install itself is interrupted — the copy stops halfway, the session drops, the file is
 written twice — the installed program may be truncated. Do not run it and do not assume the old one
@@ -453,8 +454,8 @@ while the pid is alive the claim keeps every other takeover out, which is what g
 winner. Remove it by hand only under the same rule — no agent running.
 
 Cron itself is **not** changed by this checklist: the same command, same interval — and on this host
-it stays **disabled** until the owner enables it deliberately. With no cron entry running, a pending
-package waits and nothing is applied on its own.
+it is **enabled**. A package the workflow uploads is therefore applied on the next tick, within about
+five minutes, with no manual agent run and no FTP upload by the operator.
 
 ## 6. Rollback to the previous agent
 
@@ -468,7 +469,8 @@ release run — taking the lock, scanning `<staging>/incoming` and, with a pendi
 it to Production. A rollback that ends by "testing" the old agent is therefore a production
 release, not a verification. Every check below is static: read the files, never execute them.
 
-1. Stop the scheduled run (the cron job, if it was ever enabled) so no tick starts mid-rollback.
+1. Stop the scheduled run **first** — the cron job is enabled, so remove or pause it in **Cron Jobs**
+   before touching the agent, so no tick starts mid-rollback.
 2. Keep the current agent and its state files: copy `apply-release.mjs` (the `2.1.0` build being
    rolled back) and, when they exist, `state.json` and `<staging>/deployed.json` to
    `*.pre-rollback`. Do not overwrite `apply-release.mjs.backup-20261214` (§5 step 1).
@@ -488,8 +490,9 @@ release, not a verification. Every check below is static: read the files, never 
    payload and a `signature`, and either no `environment` field or `environment: "production"`.
    A state that cannot be read that way means the rollback is **not** complete: nothing may run in
    Production, and the owner decides the next step.
-7. Do **not** re-enable the cron job. It stays off until the owner and the technical lead have
-   confirmed, in writing, that the restored program and the state are mutually compatible.
+7. Do **not** re-enable the cron job. It stays off until the owner and the technical lead have confirmed, in
+   writing, that the restored program and the state are mutually compatible — re-enabling it early
+   lets a tick apply a package with a program that is not yet trusted.
 8. Record the rollback, its reason and both digests in `docs/PRODUCTION-RELEASE-READINESS.md` §5,
    then stop for the owner's decision.
 
@@ -509,7 +512,7 @@ format-2 packages. The application keeps serving the commit it already has; noth
 | 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret exists and holds that private half | **not recorded here.** The repository cannot read its own secrets |
 | 4 | Confirm `state-signing.key` on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) and that `STATE_SIGNING_PUBLIC_KEY` matches its public half (§3) | **unconfirmed** in this repository — the agent's own preflight accepted the key, but the public half is not recorded here |
 | 5 | Replace the installed agent and confirm the contract (§5 steps 4–7) | **(done)** `2.1.0` installed, `--version` and `--preflight` reported passing |
-| 6 | `--dry-run` on the installed build (§5 step 8) | **remaining** — it takes the lock, so it needs a quiet moment; cron is disabled |
+| 6 | `--dry-run` on the installed build (§5 step 8) | **remaining** — it takes the lock, and the enabled cron takes it every five minutes, so it needs a moment between ticks |
 | 7 | Dispatch the first publish | **remaining** and owner-gated by design (`publish.yml`); nothing publishes without it |
 
 Until rows 2–4 are confirmed and row 7 is dispatched, treat production publishing as

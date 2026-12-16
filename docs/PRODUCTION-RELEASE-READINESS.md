@@ -65,8 +65,8 @@ and every "not recorded" row is a fact this repository cannot see.
 | 2 | Release public key | **Not recorded here.** Which `release-signing.pub` is installed (`keyId`/fingerprint) is not documented, and nothing here confirms that `RELEASE_PROVENANCE_KEY` holds its private half. Confirm both; a passing `--preflight` says only that *an* Ed25519 public key was readable. **Do not generate a new key** — it invalidates every package already signed with the old one | Publishing a package the host accepts |
 | 3 | `RELEASE_PROVENANCE_KEY` secret | **Not recorded here** — the repository cannot read its own secrets. Confirm it exists and matches row 2 | Signing a package |
 | 4 | `STATE_SIGNING_PUBLIC_KEY` variable | The agent accepted the host's `state-signing.key` (its blocking `state-key` check passed), but the key's **public half is not recorded here**, so whether the variable matches it is **unconfirmed** ([`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) §3). Read `ls -l` on the host and compare; do not generate a second key while a `state.json` exists | Verifying the deployed baseline |
-| 5 | Agent upgrade | **Done.** `2.1.0` installed, `--version` reports `manifestFormat: 2`, `--preflight` reported passing. Remaining: `--dry-run` on the installed build (not recorded) — it takes the lock, and cron is disabled, so it is quiet | Confirming a package applies |
-| 6 | Release cron | **Disabled.** No enabled cron entry runs the agent, so a pending package waits and **nothing is applied automatically**. Enabling it is a deliberate owner action after rows 2–5 | Automatic release |
+| 5 | Agent upgrade | **Done.** `2.1.0` installed, `--version` reports `manifestFormat: 2`, `--preflight` reported passing. Remaining: `--dry-run` on the installed build (not recorded) — it takes the lock, and the enabled cron takes it every five minutes, so time the run between ticks | Confirming a package applies |
+| 6 | Release cron | **Enabled.** `*/5 * * * *` runs the installed agent, so a package the workflow uploads is applied on the next tick, within about five minutes. A normal release needs no manual agent run and no FTP upload by the operator; what still blocks a publish is rows 2–4 (key identity) and the owner's dispatch | — |
 | 7 | `BACKUP_DIR` on the host | Confirm the directory, mode `0700`, and that it survives a deploy; keep it outside the served root | Restoring anything |
 | 8 | `BACKUP_ENCRYPTION_KEY` off-host copy | Store it in the host secret store **and** in a separate offline location | Disaster recovery |
 | 9 | Restore rehearsal + RTO | Run [`DISASTER-RECOVERY-REHEARSAL.md`](DISASTER-RECOVERY-REHEARSAL.md) on an isolated copy and record the numbers | A credible DR claim |
@@ -75,8 +75,8 @@ and every "not recorded" row is a fact this repository cannot see.
 
 Two rules hold for the state file itself: the signed `state.json` is **never edited by hand** (the
 signature covers its exact bytes, so a hand edit makes it untrusted and costs the baseline), and no
-release reaches production without an explicit owner dispatch — with cron disabled there is no other
-path.
+release reaches production without an explicit owner dispatch — the enabled cron applies only what
+that dispatch caused the workflow to upload, so it is not a second path.
 
 ## 5. Deliberately not done in this phase
 

@@ -122,12 +122,13 @@ These cannot be proven here; each needs a second PostgreSQL instance or a copy o
 - **Release key identity** for the installed agent: agent `2.1.0` (manifest format 2) is on the host
   with a reported passing preflight, but which `release-signing.pub` is installed, and whether
   `RELEASE_PROVENANCE_KEY` holds its private half, is not recorded. Confirm it before a publish; the
-  cron is disabled, so nothing is applied automatically in the meantime.
+  cron is enabled, so a package the workflow uploads is applied within about five minutes of arriving.
 - **`BACKUP_DIR` on durable storage** (the Docker image expects the named volume
   `/var/lib/xdars-backups`; cPanel needs a path outside the served root). Confirm the path, its
   permissions (`0700`) and that it survives a deploy.
 - **`BACKUP_ENCRYPTION_KEY` in the host secret store**, backed up separately from the archives.
-- **The release cron** stays as it is; this phase neither enabled nor changed it.
+- **The release cron** is **enabled** (`*/5 * * * *`) and stays as it is; this phase neither enabled
+  nor changed it.
 - **An off-host copy** of the archives (and the key) is still a manual, external step.
 
 ## 5. Requires explicit human approval
