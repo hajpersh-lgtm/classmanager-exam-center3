@@ -107,13 +107,13 @@ test('true/false stages grade only an exact boolean', () => {
   assert.equal(graded.stages[1].correct, false);
 });
 
-test('matching stages give partial credit per correct pair', () => {
+function matchingSnapshot(points) {
   const built = G.validateGame({
     type: 'matching',
     title: 'm',
     content: {
       stages: [{
-        points: 3,
+        points: points == null ? 3 : points,
         pairs: [
           { left: 'الف', right: '۱' },
           { left: 'ب', right: '۲' },
@@ -122,12 +122,116 @@ test('matching stages give partial credit per correct pair', () => {
       }]
     }
   });
-  const snapshot = G.buildSnapshot(built.game);
-  const graded = G.gradeAttempt(snapshot, { stg_1: { p1: 'p1', p2: 'p1', p3: 'p3' } });
+  return G.buildSnapshot(built.game);
+}
+
+function answersByPair(snapshot) {
+  const out = {};
+  snapshot.stages[0].pairs.forEach((pair) => { out[pair.id] = pair.rightId; });
+  return out;
+}
+
+test('matching stages give partial credit per correct pair', () => {
+  const snapshot = matchingSnapshot();
+  const pairs = snapshot.stages[0].pairs;
+  const answers = answersByPair(snapshot);
+  answers[pairs[1].id] = pairs[0].rightId; // one wrong pairing
+  const graded = G.gradeAttempt(snapshot, { stg_1: answers });
   assert.equal(graded.stages[0].correctPairs, 2);
   assert.equal(graded.stages[0].totalPairs, 3);
   assert.equal(graded.stages[0].earned, 2);
   assert.equal(graded.stages[0].correct, false);
+});
+
+test('the matching right column has its own opaque id, not the pair id', () => {
+  const snapshot = matchingSnapshot();
+  const pairs = snapshot.stages[0].pairs;
+  const rightIds = pairs.map((pair) => pair.rightId);
+  rightIds.forEach((rightId, index) => {
+    assert.equal(typeof rightId, 'string');
+    assert.ok(rightId.length > 0, 'every pair carries a rightId');
+    assert.notEqual(rightId, pairs[index].id);
+    assert.equal(rightId.indexOf(pairs[index].id), -1, 'a rightId is not derived from the pair id');
+  });
+  assert.equal(new Set(rightIds).size, rightIds.length, 'rightIds are unique');
+
+  // A rebuilt snapshot keeps the ids it already carries.
+  const rebuilt = G.buildSnapshot({ content: { stages: snapshot.stages } });
+  assert.deepEqual(rebuilt.stages[0].pairs.map((pair) => pair.rightId), rightIds);
+  assert.deepEqual(
+    rebuilt.stages[0].rightOrder.slice().sort(),
+    rightIds.slice().sort(),
+    'the right column order is built from rightIds'
+  );
+});
+
+test('an answer that echoes pair ids is not an answer and earns nothing', () => {
+  const snapshot = matchingSnapshot();
+  const stage = snapshot.stages[0];
+  const echo = {};
+  stage.pairs.forEach((pair) => { echo[pair.id] = pair.id; });
+
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: echo }).score, 0, 'echoing pair ids scores nothing');
+  assert.throws(() => G.sanitizeAnswer(stage, { p1: 'p1' }), /معتبر نیست/);
+
+  // The student payload links no left item to the right item that completes it.
+  const view = G.toStudentSnapshot(snapshot);
+  const studentStage = view.stages[0];
+  assert.deepEqual(studentStage.lefts.map((row) => row.id), stage.pairs.map((pair) => pair.id));
+  assert.deepEqual(studentStage.rights.map((row) => row.id).slice().sort(), stage.pairs.map((pair) => pair.rightId).slice().sort());
+  studentStage.lefts.forEach((left) => assert.deepEqual(Object.keys(left).sort(), ['id', 'text']));
+  studentStage.rights.forEach((right) => assert.deepEqual(Object.keys(right).sort(), ['id', 'text']));
+  const serialized = JSON.stringify(view);
+  assert.equal(serialized.includes('rightId'), false);
+  const leftOnly = JSON.stringify(studentStage.lefts);
+  stage.pairs.forEach((pair) => {
+    assert.equal(leftOnly.includes(pair.rightId), false, 'no left item carries its right-column id');
+  });
+});
+
+test('submitting the snapshot right ids earns full and proportional credit', () => {
+  const snapshot = matchingSnapshot();
+  const pairs = snapshot.stages[0].pairs;
+  const answers = answersByPair(snapshot);
+  assert.deepEqual(G.sanitizeAnswer(snapshot.stages[0], answers), answers);
+
+  const full = G.gradeAttempt(snapshot, { stg_1: answers });
+  assert.equal(full.score, 3);
+  assert.equal(full.stages[0].correct, true);
+  assert.equal(full.stages[0].correctPairs, 3);
+
+  const partial = Object.assign({}, answers);
+  delete partial[pairs[2].id]; // two of three pairs answered, both right
+  const graded = G.gradeAttempt(snapshot, { stg_1: partial });
+  assert.equal(graded.stages[0].correctPairs, 2);
+  assert.equal(graded.score, 2, 'partial credit stays proportional to the answered pairs');
+});
+
+test('legacy matching snapshots keep grading their stored pair-id answers', () => {
+  const legacy = {
+    gameId: 'g-legacy',
+    title: 'legacy',
+    type: 'matching',
+    totalPoints: 4,
+    stages: [{
+      id: 'stg_1',
+      kind: 'matching',
+      prompt: 'legacy',
+      points: 4,
+      pairs: [
+        { id: 'p1', left: 'a', right: '1' },
+        { id: 'p2', left: 'b', right: '2' }
+      ],
+      rightOrder: ['p2', 'p1']
+    }]
+  };
+  // A snapshot stored before rightId existed: pair ids are the answer values.
+  assert.equal(G.gradeAttempt(legacy, { stg_1: { p1: 'p1', p2: 'p2' } }).score, 4);
+  const stored = { stg_1: { p1: 'p1', p2: 'p1' } };
+  assert.equal(G.gradeAttempt(legacy, stored).score, 2);
+  assert.deepEqual(G.sanitizeAnswer(legacy.stages[0], { p1: 'p1', p2: 'p2' }), { p1: 'p1', p2: 'p2' });
+  const view = G.toStudentSnapshot(legacy);
+  assert.deepEqual(view.stages[0].rights.map((row) => row.id), ['p2', 'p1']);
 });
 
 test('word stages normalize Persian text before comparing', () => {

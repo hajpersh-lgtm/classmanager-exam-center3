@@ -31,6 +31,31 @@ test('server grading ignores any client-supplied score', () => {
   assert.equal(graded.maxScore, 4);
 });
 
+test('server grading accepts a matching right-column id, never a pair-id echo', () => {
+  const built = G.validateGame({
+    type: 'matching',
+    title: 'تطبیق',
+    content: {
+      stages: [{
+        points: 2,
+        pairs: [
+          { left: 'a', right: '1' },
+          { left: 'b', right: '2' }
+        ]
+      }]
+    }
+  });
+  assert.equal(built.ok, true);
+  const snapshot = G.buildSnapshot(built.game);
+  const stage = snapshot.stages[0];
+  const rightIds: string[] = stage.pairs.map((pair: any) => pair.rightId);
+  rightIds.forEach((rightId, index) => assert.notEqual(rightId, stage.pairs[index].id));
+
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: { p1: 'p1', p2: 'p2' } } as any).score, 0);
+  assert.throws(() => G.sanitizeAnswer(stage, { p1: 'p1' }));
+  assert.equal(G.gradeAttempt(snapshot, { stg_1: { p1: rightIds[0], p2: rightIds[1] } } as any).score, 2);
+});
+
 test('server analytics summarise persisted attempts only', () => {
   const summary = G.summarizeAssignment({
     rosterIds: ['a', 'b'],
