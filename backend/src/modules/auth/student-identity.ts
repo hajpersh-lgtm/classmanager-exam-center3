@@ -33,7 +33,13 @@ export async function studentContexts(dataSource: DataSource, studentId: string)
   }
   // The legacy column still serves an account that was never enrolled, but it
   // may never revive a workspace this student already has a membership row in.
-  const legacyOnly = !!student.workspaceId && !enrollments.some((row) => row.workspaceId === student.workspaceId);
+  // A `pending` row is a request, not a decision: redeeming an invitation for
+  // the workspace the account already reaches through the legacy column must
+  // not suspend that access while the teacher decides. Every decided status
+  // (active, inactive, removed, rejected) still suppresses the fallback.
+  const legacyOnly =
+    !!student.workspaceId &&
+    !enrollments.some((row) => row.workspaceId === student.workspaceId && row.status !== 'pending');
   if (legacyOnly && student.workspaceId) {
     contexts.set(student.workspaceId, { workspaceId: student.workspaceId, classId: student.classId });
   }
@@ -71,12 +77,15 @@ export function eligibleFor(
  */
 export async function workspaceStudentIds(dataSource: DataSource, workspaceId: string): Promise<Set<string>> {
   const ids = new Set<string>();
-  // Every row for this workspace is read, whatever its status: a removed or
-  // inactive membership must not put the student back on the roster through the
-  // legacy single-workspace column.
+  // Every decided row for this workspace is read, whatever its status: a removed
+  // or inactive membership must not put the student back on the roster through
+  // the legacy single-workspace column. A `pending` row is only a request, so it
+  // neither adds the student nor hides the legacy row they still belong to while
+  // the teacher decides.
   const memberships = await dataSource.getRepository(StudentEnrollment).find({ where: { workspaceId } });
   const enrolled = new Set<string>();
   for (const row of memberships) {
+    if (row.status === 'pending') continue;
     enrolled.add(row.studentId);
     if (row.status === 'active') ids.add(row.studentId);
   }

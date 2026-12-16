@@ -334,4 +334,82 @@ test('removed membership — a deleted workspace membership closes exactly that 
     assert.equal(pointer[0].workspace_id, null, 'the legacy single-workspace pointer is dropped with the membership');
     assert.equal(pointer[0].class_id, null, 'the class of the removed workspace goes with it');
   });
+
+  // ------------------- 4. a pending request never suspends the legacy workspace
+
+  await t.test('4. a pending invitation does not suspend the workspace the account already reaches', async () => {
+    // A second, accepted membership proves a pending request leaves every other
+    // workspace untouched.
+    await ctx.dataSource.query(
+      `INSERT INTO student_enrollments (student_id, workspace_id, class_id, local_code, status, approved_at)
+       VALUES ($1, $2, $3, 'C2-2', 'active', now())`,
+      [legacyStudent, teacherB.workspaceId, classB]
+    );
+
+    // The teacher invites the legacy account into the very workspace it already
+    // reaches through the single-workspace column.
+    const invite = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${teacherA.workspaceId}/invites`,
+      { classId: classA, expiresInHours: 2, maxUses: 1 },
+      teacherA.token
+    );
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+
+    const { token } = await signInStudent(legacyCode);
+    const redeemed = await helpers.api(ctx, 'POST', '/student/enrollments/redeem', { code: invite.body.code }, token);
+    assert.equal(redeemed.status, 201, JSON.stringify(redeemed.body));
+    assert.equal(redeemed.body.status, 'pending', 'the request still waits for the teacher');
+
+    const pendingRow = await ctx.dataSource.query(
+      'SELECT status FROM student_enrollments WHERE student_id = $1 AND workspace_id = $2',
+      [legacyStudent, teacherA.workspaceId]
+    );
+    assert.equal(pendingRow[0].status, 'pending');
+
+    // The request is not a decision: the legacy workspace keeps working.
+    const list = await helpers.api(ctx, 'GET', '/student/assignments', undefined, token);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.ok(
+      list.body.some((row: any) => row.assignmentId === assignmentA),
+      'the workspace reached through the legacy column is still listed while the request is pending'
+    );
+    const startA = await helpers.api(ctx, 'POST', `/student/assignments/${assignmentA}/start`, undefined, token);
+    assert.equal(startA.status, 201, JSON.stringify(startA.body));
+
+    const me = await helpers.api(ctx, 'GET', '/auth/me', undefined, token);
+    assert.equal(me.status, 200, JSON.stringify(me.body));
+    assert.equal(me.body.student.status, 'active', 'a pending request never suspends the global account');
+    const pointer = await ctx.dataSource.query('SELECT workspace_id FROM students WHERE id = $1', [legacyStudent]);
+    assert.equal(pointer[0].workspace_id, teacherA.workspaceId, 'the legacy pointer still names its workspace');
+
+    // The other membership is untouched.
+    const startB = await helpers.api(ctx, 'POST', `/student/assignments/${assignmentB}/start`, undefined, token);
+    assert.equal(startB.status, 201, JSON.stringify(startB.body));
+
+    // A decision closes the fallback: a rejected request denies the workspace.
+    await ctx.dataSource.query(
+      `UPDATE student_enrollments SET status = 'rejected' WHERE student_id = $1 AND workspace_id = $2`,
+      [legacyStudent, teacherA.workspaceId]
+    );
+    const rejectedList = await helpers.api(ctx, 'GET', '/student/assignments', undefined, token);
+    assert.equal(rejectedList.status, 200, JSON.stringify(rejectedList.body));
+    assert.ok(
+      !rejectedList.body.some((row: any) => row.assignmentId === assignmentA),
+      'a rejected membership never re-opens the legacy workspace'
+    );
+    const rejectedStart = await helpers.api(ctx, 'POST', `/student/assignments/${assignmentA}/start`, undefined, token);
+    assert.equal(rejectedStart.status, 404, JSON.stringify(rejectedStart.body));
+
+    // A removal denies it too, and the other workspace still works.
+    await ctx.dataSource.query(
+      `UPDATE student_enrollments SET status = 'removed' WHERE student_id = $1 AND workspace_id = $2`,
+      [legacyStudent, teacherA.workspaceId]
+    );
+    const removedStart = await helpers.api(ctx, 'POST', `/student/assignments/${assignmentA}/start`, undefined, token);
+    assert.equal(removedStart.status, 404, JSON.stringify(removedStart.body));
+    const stillB = await helpers.api(ctx, 'POST', `/student/assignments/${assignmentB}/start`, undefined, token);
+    assert.equal(stillB.status, 201, JSON.stringify(stillB.body));
+  });
 });
