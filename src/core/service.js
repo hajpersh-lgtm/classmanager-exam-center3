@@ -843,6 +843,29 @@
   }
 
   /**
+   * A display order for the right column in which no item sits next to the left
+   * row it answers.
+   *
+   * Pairs are stored in the order the teacher entered them, so showing the
+   * right column in that order would hand the pairing to the student by
+   * position alone — independent ids would not help. Every row must move, not
+   * only the two ends, so a reversal is not enough: a shuffled question gets a
+   * random order with no row in its own place, and a fixed one is shifted by
+   * one, which stays stable across re-renders and still never lines up.
+   */
+  function rightColumnOrder(ids, shuffleIt) {
+    if (ids.length < 2) return ids.slice();
+    const movesEveryRow = (order) => order.every((id, index) => id !== ids[index]);
+    if (shuffleIt) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const order = shuffleIds(ids);
+        if (movesEveryRow(order)) return order;
+      }
+    }
+    return ids.slice(1).concat(ids[0]);
+  }
+
+  /**
    * Right-column order for a matching question. An attempt snapshot stores its
    * own order so a resumed attempt shows exactly the same layout; a preview
    * derives one from the question configuration.
@@ -852,7 +875,7 @@
     const ids = pairs.map((pair) => pair.id);
     const stored = Array.isArray(question.rightOrder) ? question.rightOrder : null;
     if (stored && stored.length === ids.length && ids.every((id) => stored.indexOf(id) >= 0)) return stored.slice();
-    return question.shuffleRight ? shuffleIds(ids) : ids;
+    return rightColumnOrder(ids, question.shuffleRight === true);
   }
 
   function studentQuestion(q, index) {
@@ -1346,7 +1369,9 @@
             const pairs = Array.isArray(frozen.pairs) ? frozen.pairs.filter((pair) => pair && pair.id) : [];
             const order = pairs.map((pair) => pair.id);
             return Object.assign({}, frozen, {
-              rightOrder: frozen.shuffleRight ? shuffleIds(order) : order
+              // Never the pair order: that order is the answer, so publishing
+              // it would give the pairing away by position.
+              rightOrder: rightColumnOrder(order, frozen.shuffleRight === true)
             });
           })
         }

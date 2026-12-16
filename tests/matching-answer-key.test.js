@@ -273,3 +273,39 @@ test('a snapshot written before the split still grades, and freezing it closes t
   });
   assert.equal(CM.grading.gradeAnswer(frozen, correct, {}).earned, 2);
 });
+
+test('the right column is never published in the answer order', () => {
+  // A fixed (unshuffled) right column is the default, and the pairs are stored
+  // in the order the teacher entered them: showing that order would let a
+  // student read the pairing off the positions, whatever the ids say.
+  [false, true].forEach((shuffleRight) => {
+    setup();
+    const question = matchingQuestion();
+    question.shuffleRight = shuffleRight;
+    const s = publishedExam(question);
+    const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+    const shown = studentMatchingQuestion(started.attempt.examSnapshot);
+    const answerByPairId = new Map(question.pairs.map((pair) => [pair.id, pair.rightId]));
+    const aligned = shown.pairs.filter((pair, index) => {
+      const option = shown.rightOptions[index];
+      return option && option.id === answerByPairId.get(pair.id);
+    });
+    assert.equal(aligned.length, 0, `no left row is answered by the option in its own position (shuffleRight: ${shuffleRight})`);
+    assert.equal(shown.rightOptions.length, shown.pairs.length, 'every right item is still offered');
+    assert.equal(new Set(shown.rightOptions.map((option) => option.id)).size, shown.rightOptions.length, 'the right column has no duplicate');
+  });
+});
+
+test('a stored right order is kept, so a resumed attempt never moves', () => {
+  setup();
+  const s = publishedExam(matchingQuestion());
+  const started = CM.Service.startAttempt(s.assignment.id, s.student.id);
+  const first = studentMatchingQuestion(started.attempt.examSnapshot);
+  const resumed = CM.Service.getAttempt(started.attempt.id, s.student.id);
+  const again = studentMatchingQuestion(resumed.attempt.examSnapshot);
+  assert.deepEqual(
+    again.rightOptions.map((option) => option.id),
+    first.rightOptions.map((option) => option.id),
+    'the right column keeps its order across a resume'
+  );
+});
