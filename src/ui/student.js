@@ -10,6 +10,28 @@
   const S = CM.schema;
   const h = D.h;
 
+  /*
+   * Offline grading is not secure: the frozen attempt snapshot lives in this
+   * browser's localStorage together with the answer key it needs, so anyone
+   * with DevTools can read it. The student is told this before an attempt
+   * starts; the warning names the graded question types rather than one of
+   * them, so it never implies that only matching items are affected.
+   */
+  const OFFLINE_ANSWER_KEY_WARNING =
+    'در نسخهٔ آفلاین، پاسخنامهٔ آزمون همراه با کلید سؤالات نمره‌دار (چندگزینه‌ای، درست/نادرست، تطبیق و پاسخ کوتاه) '
+    + 'داخل همین مرورگر ذخیره می‌شود و با ابزارهای توسعه‌دهندهٔ مرورگر (DevTools) قابل مشاهده است. '
+    + 'این آزمون برای تمرین و ارزیابی کلاسی است، نه آزمون امن.';
+
+  /** Asks before an offline attempt starts. Resolves true to start, false to cancel. */
+  function confirmOfflineExamWarning() {
+    return D.confirmDialog({
+      title: 'پیش از شروع آزمون',
+      message: OFFLINE_ANSWER_KEY_WARNING,
+      confirmText: 'می‌پذیرم و شروع می‌کنم',
+      cancelText: 'انصراف'
+    });
+  }
+
   function currentStudent() {
     const id = CM.auth.getStudentId();
     if (!id) return null;
@@ -252,7 +274,9 @@
     shell.appendChild(wrap);
     container.appendChild(shell);
 
-    function start(item) {
+    async function start(item) {
+      const accepted = await confirmOfflineExamWarning();
+      if (!accepted) return;
       try {
         const result = CM.Service.startAttempt(item.assignment.id, student.id);
         if (result.submission) {
@@ -709,6 +733,8 @@
   }
 
   CM.views.student = {
+    offlineExamWarning: OFFLINE_ANSWER_KEY_WARNING,
+    confirmOfflineExamWarning: confirmOfflineExamWarning,
     renderPortal: renderPortal,
     renderRun: renderRun,
     openResultDetail: openResultDetail

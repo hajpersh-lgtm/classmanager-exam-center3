@@ -26,9 +26,16 @@ Xdars ships in two forms with different boundaries. Read the section that matche
   Browser quota limits apply; very large histories require the server deployment.
 - Backup merge remaps incoming records to the active workspace; merging two different
   workspaces into one is not offered.
-- Timing runs in the browser, so a technically capable student can tamper with local data. The
-  stored attempt snapshot contains the answer key (needed for local grading); the UI never
-  shows it before release, but devtools can read it.
+- **Offline grading is not secure, and this build cannot make it secure.** When an attempt
+  starts, the frozen attempt snapshot is written to `localStorage`, and it contains the answer
+  key of every graded question — multiple choice, true/false, matching and short answer —
+  because grading happens in the browser. Anyone can open browser DevTools (Application →
+  Local Storage, or the console) and read it, before the result is released. The interface
+  never displays the key, but that is a UI decision, not a protection: treat every offline
+  score as self-reported. No graded type is exempt — hiding only one of them (matching, for
+  example) would not change this. The student is shown this warning before an offline attempt
+  starts and can cancel it.
+- Timing runs in the browser, so a technically capable student can tamper with local data.
 
 ## Server deployment
 
