@@ -234,6 +234,106 @@ test('legacy matching snapshots keep grading their stored pair-id answers', () =
   assert.deepEqual(view.stages[0].rights.map((row) => row.id), ['p2', 'p1']);
 });
 
+function snapshotOf(stage) {
+  return G.buildSnapshot({ content: { stages: [stage] } }).stages[0];
+}
+
+test('a stored matching rightId that echoes a pair id is replaced, never trusted', () => {
+  const stage = snapshotOf({
+    id: 'stg_1',
+    kind: 'matching',
+    points: 3,
+    pairs: [
+      { id: 'p1', rightId: 'p1', left: 'a', right: '1' }, // echoes its own pair id
+      { id: 'p2', rightId: 'p3', left: 'b', right: '2' }, // echoes a later pair id
+      { id: 'p3', rightId: 'r_kept_1', left: 'c', right: '3' } // valid, must survive
+    ]
+  });
+  const pairIds = stage.pairs.map((pair) => pair.id);
+  const rightIds = stage.pairs.map((pair) => pair.rightId);
+  assert.deepEqual(pairIds, ['p1', 'p2', 'p3']);
+  assert.equal(new Set(rightIds).size, rightIds.length, 'rightIds stay unique');
+  rightIds.forEach((rightId) => {
+    assert.ok(rightId, 'every pair keeps a right-column id');
+    pairIds.forEach((pairId) => assert.notEqual(rightId, pairId, 'no rightId echoes a pair id'));
+  });
+  assert.notEqual(stage.pairs[0].rightId, 'p1');
+  assert.notEqual(stage.pairs[1].rightId, 'p3');
+  assert.equal(stage.pairs[2].rightId, 'r_kept_1', 'a valid stored id is preserved');
+
+  const answers = {};
+  stage.pairs.forEach((pair) => { answers[pair.id] = pair.rightId; });
+  assert.equal(G.gradeAttempt({ stages: [stage] }, { stg_1: answers }).score, 3);
+  assert.throws(() => G.sanitizeAnswer(stage, { p1: 'p1' }), /معتبر نیست/);
+
+  const lefts = JSON.stringify(G.toStudentSnapshot({ stages: [stage] }).stages[0].lefts);
+  stage.pairs.forEach((pair) => {
+    assert.equal(lefts.includes(pair.rightId), false, 'no left item carries a right-column id');
+  });
+});
+
+test('duplicate matching right ids are made unique', () => {
+  const stage = snapshotOf({
+    id: 'stg_1',
+    kind: 'matching',
+    points: 2,
+    pairs: [
+      { id: 'p1', rightId: 'r_dup', left: 'a', right: '1' },
+      { id: 'p2', rightId: 'r_dup', left: 'b', right: '2' }
+    ]
+  });
+  const rightIds = stage.pairs.map((pair) => pair.rightId);
+  assert.equal(rightIds[0], 'r_dup', 'the first valid id is kept');
+  assert.notEqual(rightIds[1], 'r_dup', 'the duplicate is replaced');
+  assert.equal(new Set(rightIds).size, 2);
+  assert.deepEqual(stage.rightOrder.slice().sort(), rightIds.slice().sort());
+  assert.equal(new Set(stage.rightOrder).size, 2, 'the right column lists each item once');
+
+  const answers = {};
+  stage.pairs.forEach((pair) => { answers[pair.id] = pair.rightId; });
+  assert.equal(G.gradeAttempt({ stages: [stage] }, { stg_1: answers }).score, 2);
+  const wrong = { p1: rightIds[1], p2: rightIds[0] };
+  assert.equal(G.gradeAttempt({ stages: [stage] }, { stg_1: wrong }).score, 0, 'a swapped pairing earns nothing');
+});
+
+test('duplicate matching pair ids are made unique', () => {
+  const stage = snapshotOf({
+    id: 'stg_1',
+    kind: 'matching',
+    points: 2,
+    pairs: [
+      { id: 'p1', left: 'a', right: '1' },
+      { id: 'p1', left: 'b', right: '2' }
+    ]
+  });
+  const pairIds = stage.pairs.map((pair) => pair.id);
+  assert.equal(pairIds[0], 'p1', 'the first id is kept');
+  assert.notEqual(pairIds[1], 'p1', 'the duplicate is replaced');
+  assert.equal(new Set(pairIds).size, 2);
+  const rightIds = stage.pairs.map((pair) => pair.rightId);
+  rightIds.forEach((rightId) => {
+    assert.equal(pairIds.includes(rightId), false, 'a rightId never echoes a pair id');
+  });
+  assert.equal(G.sanitizeAnswer(stage, { [pairIds[0]]: rightIds[0] })[pairIds[0]], rightIds[0]);
+});
+
+test('a half-migrated matching stage never exposes its pair-id answer', () => {
+  // Corrupt stored data: one pair has a right-column id, the other does not.
+  const stage = {
+    id: 'stg_1',
+    kind: 'matching',
+    points: 2,
+    rightOrder: ['r_a', 'p2'],
+    pairs: [
+      { id: 'p1', rightId: 'r_a', left: 'a', right: '1' },
+      { id: 'p2', left: 'b', right: '2' }
+    ]
+  };
+  const view = G.toStudentSnapshot({ stages: [stage] });
+  assert.deepEqual(view.stages[0].rights.map((row) => row.id), ['r_a'], 'a pair-id fallback is not offered');
+  assert.deepEqual(view.stages[0].lefts.map((row) => row.id), ['p1', 'p2'], 'left items keep their pair id');
+});
+
 test('word stages normalize Persian text before comparing', () => {
   const built = G.validateGame({
     type: 'word',

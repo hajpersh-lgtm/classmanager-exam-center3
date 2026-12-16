@@ -163,14 +163,17 @@
     }
 
     if (kind === 'matching') {
-      const pairs = (Array.isArray(row.pairs) ? row.pairs : [])
-        .map((pair, pairIndex) => ({
-          id: 'p' + (pairIndex + 1),
-          left: text(pair && pair.left, 300),
-          right: text(pair && pair.right, 300)
-        }))
-        .filter((pair) => pair.left && pair.right)
-        .slice(0, 10);
+      const pairs = settleMatchingIds({
+        pairs: (Array.isArray(row.pairs) ? row.pairs : [])
+          .map((pair, pairIndex) => ({
+            id: 'p' + (pairIndex + 1),
+            rightId: pair && pair.rightId,
+            left: text(pair && pair.left, 300),
+            right: text(pair && pair.right, 300)
+          }))
+          .filter((pair) => pair.left && pair.right)
+          .slice(0, 10)
+      });
       if (pairs.length < 2) fail('بازی تطبیق مرحلهٔ ' + U.faNum(index + 1) + ' باید دست‌کم دو جفت کامل داشته باشد.');
       return Object.assign(base, { kind: 'matching', pairs });
     }
@@ -295,6 +298,64 @@
     return pair.rightId ? String(pair.rightId) : String(pair.id || '');
   }
 
+  function freshRightId(pairIds, used) {
+    let id = U.uid('r');
+    while (pairIds.has(id) || used.has(id)) id = U.uid('r');
+    return id;
+  }
+
+  /**
+   * Settles the ids of one matching stage, in place.
+   *
+   * Pair ids key the student's answer map and each pair's right-column item
+   * carries its own opaque `rightId` — the only value an answer may hold. Both
+   * sets are made unique, and a right-column id may never equal a pair id of
+   * the same stage: the student sees both columns, so an echoed id would link a
+   * left item to the right item that completes it.
+   *
+   * A well-formed `rightId` already on a pair is kept, so a snapshot rebuilt
+   * from an existing one stays stable and its stored answers keep grading.
+   * Anything else — missing, echoing a pair id, or a duplicate — is replaced
+   * instead of trusted, so an invalid stored id never becomes an answer key.
+   */
+  function settleMatchingIds(stage) {
+    const pairs = Array.isArray(stage && stage.pairs) ? stage.pairs : [];
+    // Pass 1: settle pair ids first, so a right-column id can be checked
+    // against every pair id of the stage — including the rows that come later.
+    const reserved = new Set();
+    pairs.forEach((pair) => {
+      const id = U.safeId(pair && pair.id);
+      if (id && !reserved.has(id)) reserved.add(id);
+    });
+    const pairIds = new Set();
+    pairs.forEach((pair, index) => {
+      let id = U.safeId(pair.id);
+      if (!id || pairIds.has(id)) {
+        let candidate = 'p' + (index + 1);
+        let suffix = 2;
+        while (reserved.has(candidate) || pairIds.has(candidate)) {
+          candidate = 'p' + (index + 1) + '_' + suffix;
+          suffix += 1;
+        }
+        id = candidate;
+      }
+      pairIds.add(id);
+      pair.id = id;
+    });
+    // Pass 2: right-column ids, none of them echoing any pair id.
+    const usedRightIds = new Set();
+    pairs.forEach((pair) => {
+      const current = U.safeId(pair.rightId);
+      let rightId = current;
+      if (!rightId || pairIds.has(rightId) || usedRightIds.has(rightId)) {
+        rightId = freshRightId(pairIds, usedRightIds);
+      }
+      usedRightIds.add(rightId);
+      pair.rightId = rightId;
+    });
+    return pairs;
+  }
+
   /**
    * Freezes a game into an immutable assignment snapshot. Everything grading
    * needs — including the answer key — lives here, so editing the game later
@@ -306,11 +367,10 @@
       const copy = U.deepClone(stage);
       if (copy.kind === 'matching') {
         // Each pair carries its own opaque right-column id, so a submitted
-        // answer never doubles as the answer key. An id already on the pair is
-        // preserved (a snapshot rebuilt from an existing one stays stable).
-        copy.pairs.forEach((pair) => {
-          if (!pair.rightId) pair.rightId = U.uid('r');
-        });
+        // answer never doubles as the answer key. A valid id already on the
+        // pair is preserved (a snapshot rebuilt from an existing one stays
+        // stable); a duplicate or an id echoing a pair id is replaced.
+        settleMatchingIds(copy);
         // A fixed, non-identity order for the right column: stable across
         // reloads, and never the answer order.
         const ids = copy.pairs.map(rightIdOf);
@@ -363,13 +423,28 @@
         // Left items keep the pair id; the right column is keyed by its own
         // opaque id only, so nothing in this payload links a left item to the
         // right item that completes it.
-        out.lefts = (stage.pairs || []).map((pair) => ({ id: pair.id, text: pair.left }));
-        const byRightId = new Map((stage.pairs || []).map((pair) => [rightIdOf(pair), pair.right]));
+        const pairs = stage.pairs || [];
+        // A snapshot that carries right-column ids never falls back to a pair
+        // id for the student: that would hand back the answer. Only a legacy
+        // snapshot (no rightId anywhere) keeps the pair-id form it grades by.
+        const keyed = pairs.some((pair) => pair && pair.rightId);
+        const byRightId = new Map();
+        pairs.forEach((pair) => {
+          if (keyed && !(pair && pair.rightId)) return;
+          const id = rightIdOf(pair);
+          if (!byRightId.has(id)) byRightId.set(id, pair.right);
+        });
+        out.lefts = pairs.map((pair) => ({ id: pair.id, text: pair.left }));
         const order = Array.isArray(stage.rightOrder) && stage.rightOrder.length
           ? stage.rightOrder
-          : (stage.pairs || []).map(rightIdOf);
+          : pairs.map(rightIdOf);
+        const seen = new Set();
         out.rights = order
-          .filter((id) => byRightId.has(id))
+          .filter((id) => {
+            if (!byRightId.has(id) || seen.has(id)) return false;
+            seen.add(id);
+            return true;
+          })
           .map((id) => ({ id: id, text: byRightId.get(id) }));
       }
       return out;

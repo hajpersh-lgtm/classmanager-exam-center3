@@ -56,6 +56,50 @@ test('server grading accepts a matching right-column id, never a pair-id echo', 
   assert.equal(G.gradeAttempt(snapshot, { stg_1: { p1: rightIds[0], p2: rightIds[1] } } as any).score, 2);
 });
 
+test('server snapshots replace an echoed or duplicated matching right id', () => {
+  const snapshot = G.buildSnapshot({
+    content: {
+      stages: [
+        {
+          id: 'stg_1',
+          kind: 'matching',
+          points: 3,
+          pairs: [
+            { id: 'p1', rightId: 'p2', left: 'a', right: '1' }, // echoes another pair id
+            { id: 'p2', rightId: 'p2', left: 'b', right: '2' }, // echoes its own pair id
+            { id: 'p3', rightId: 'r_kept_1', left: 'c', right: '3' }
+          ]
+        },
+        {
+          id: 'stg_2',
+          kind: 'matching',
+          points: 2,
+          pairs: [
+            { id: 'p1', rightId: 'r_dup', left: 'a', right: '1' },
+            { id: 'p2', rightId: 'r_dup', left: 'b', right: '2' }
+          ]
+        }
+      ]
+    }
+  });
+  const first = snapshot.stages[0];
+  const pairIds = first.pairs.map((pair: any) => pair.id);
+  const rightIds = first.pairs.map((pair: any) => pair.rightId);
+  assert.deepEqual(pairIds, ['p1', 'p2', 'p3']);
+  assert.equal(new Set(rightIds).size, rightIds.length);
+  rightIds.forEach((rightId: string) => {
+    assert.ok(rightId);
+    pairIds.forEach((pairId: string) => assert.notEqual(rightId, pairId, 'no rightId echoes a pair id'));
+  });
+  assert.equal(first.pairs[2].rightId, 'r_kept_1', 'a valid stored id is preserved');
+  assert.throws(() => G.sanitizeAnswer(first, { p1: 'p1' }));
+
+  const secondRightIds = snapshot.stages[1].pairs.map((pair: any) => pair.rightId);
+  assert.equal(secondRightIds[0], 'r_dup');
+  assert.notEqual(secondRightIds[1], 'r_dup');
+  assert.equal(new Set(secondRightIds).size, 2);
+});
+
 test('server analytics summarise persisted attempts only', () => {
   const summary = G.summarizeAssignment({
     rosterIds: ['a', 'b'],
