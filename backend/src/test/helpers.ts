@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import { DataSource } from 'typeorm';
 import { installBodyParsers } from '../common/body-parsers';
+import { photoIngress } from '../common/photo-ingress';
 import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
@@ -40,6 +41,9 @@ export async function startApp(): Promise<TestContext> {
   const { AppModule } = await import('../app.module');
   const app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
   app.use('/api/v1/ai', aiPayloadGuard);
+  // Mirrors main.ts: the photo route's ingress guard runs before its body is
+  // buffered, so the suite proves the production order, not a looser one.
+  app.use(photoIngress());
   // The same parser pipeline and limits as main.ts, so the suite proves the
   // production limits rather than a looser copy of them.
   installBodyParsers(app);

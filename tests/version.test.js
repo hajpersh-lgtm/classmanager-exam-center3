@@ -45,7 +45,7 @@ test('every module inlined by the standalone build is safe to embed', () => {
   // build when the HTML5 bridge snippet was embedded in a prompt string.
   const closing = '</scr' + 'ipt>';
   const html = read('index.html');
-  const sources = Array.from(html.matchAll(/<script src="([^"]+)"><\/script>/g)).map((m) => m[1]);
+  const sources = Array.from(html.matchAll(/<script src="([^"]+)"[^>]*><\/script>/g)).map((m) => m[1]);
   assert.ok(sources.length > 0, 'index.html must list the modules to inline');
   for (const src of sources) {
     assert.equal(read(src).includes(closing), false, src + ' must not contain a literal closing script tag');

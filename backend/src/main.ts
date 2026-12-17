@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { installBodyParsers } from './common/body-parsers';
+import { photoIngress } from './common/photo-ingress';
 import { installStaticFrontend } from './common/static-frontend';
 import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
@@ -23,6 +24,10 @@ async function bootstrap() {
     installStaticFrontend(app, { root: config.staticRoot, repoRoot: config.repoRoot });
   }
   app.use('/api/v1/ai', aiPayloadGuard);
+  // The photo route's body is buffered before any Nest guard can run, so its
+  // ingress guard comes first: credential presence, per-address rate and a
+  // concurrency window, all decided before a byte of the 14 MB body is read.
+  app.use(photoIngress());
   // Raw uploads and the smaller auth-body cap live in one shared module, so the
   // test server enforces exactly the same limits as this one.
   installBodyParsers(app);

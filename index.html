@@ -25,8 +25,13 @@
   <div class="boot-screen">برای استفاده از این برنامه، جاوااسکریپت مرورگر باید فعال باشد.</div>
 </noscript>
 
+<!-- `data-local-preview` marks the client-only demonstration workspace and its
+     browser-local data layer. The development page and the standalone artifact
+     load every module below; tools/build-frontend.mjs leaves each marked module
+     out of the published bundle, so the deployed site ships no local-workspace
+     code and no way to start it (see tools/production-bundle.mjs). -->
 <script src="/src/core/version.js"></script>
-<script src="/src/core/runtime.js"></script>
+<script src="/src/core/runtime.js" data-local-preview></script>
 <script src="/src/core/util.js"></script>
 <script src="/src/core/admin.js"></script>
 <script src="/src/core/jalali.js"></script>
@@ -38,17 +43,17 @@
 <script src="/src/core/curriculum.js"></script>
 <script src="/src/core/taxonomy.js"></script>
 <script src="/src/core/shared-exams.js"></script>
-<script src="/src/core/dedup.js"></script>
-<script src="/src/core/storage.js"></script>
+<script src="/src/core/dedup.js" data-local-preview></script>
+<script src="/src/core/storage.js" data-local-preview></script>
 <script src="/src/core/migrations.js"></script>
-<script src="/src/core/store.js"></script>
+<script src="/src/core/store.js" data-local-preview></script>
 <script src="/src/core/grading.js"></script>
 <script src="/src/core/game-engine.js"></script>
 <script src="/src/core/shared-games.js"></script>
 <script src="/src/core/html5-package.js"></script>
 <script src="/src/core/html5-prompt.js"></script>
 <script src="/src/core/backup.js"></script>
-<script src="/src/core/auth.js"></script>
+<script src="/src/core/auth.js" data-local-preview></script>
 <script src="/src/core/cmq.js"></script>
 <script src="/src/core/cmq-prompt.js"></script>
 <script src="/src/core/cmq-review-session.js"></script>
@@ -57,25 +62,25 @@
 <script src="/src/core/teacher-defaults.js"></script>
 <script src="/src/core/student-photo.js"></script>
 <script src="/src/core/creator-profile.js"></script>
-<script src="/src/core/import-service.js"></script>
+<script src="/src/core/import-service.js" data-local-preview></script>
 <script src="/src/ui/brand.js"></script>
 <script src="/src/ui/dom.js"></script>
 <script src="/src/ui/notification-center.js"></script>
 <script src="/src/ui/taxonomy-fields.js"></script>
 <script src="/src/ui/datepicker.js"></script>
-<script src="/src/ui/shell.js"></script>
+<script src="/src/ui/shell.js" data-local-preview></script>
 <script src="/src/ui/teacher-dashboard-shared.js"></script>
-<script src="/src/ui/teacher-dashboard.js"></script>
-<script src="/src/ui/teacher-classes.js"></script>
-<script src="/src/ui/teacher-exams.js"></script>
-<script src="/src/ui/teacher-import.js"></script>
-<script src="/src/ui/teacher-assignments.js"></script>
-<script src="/src/ui/teacher-reports.js"></script>
+<script src="/src/ui/teacher-dashboard.js" data-local-preview></script>
+<script src="/src/ui/teacher-classes.js" data-local-preview></script>
+<script src="/src/ui/teacher-exams.js" data-local-preview></script>
+<script src="/src/ui/teacher-import.js" data-local-preview></script>
+<script src="/src/ui/teacher-assignments.js" data-local-preview></script>
+<script src="/src/ui/teacher-reports.js" data-local-preview></script>
 <script src="/src/ui/analytics.js"></script>
-<script src="/src/ui/teacher-settings.js"></script>
+<script src="/src/ui/teacher-settings.js" data-local-preview></script>
 <script src="/src/ui/teacher-question-bank.js"></script>
 <script src="/src/ui/shared-exam-bank.js"></script>
-<script src="/src/ui/student.js"></script>
+<script src="/src/ui/student.js" data-local-preview></script>
 <script src="/src/ui/student-title.js"></script>
 <script src="/src/ui/student-performance.js"></script>
 <script src="/src/ui/game-player.js"></script>
@@ -112,6 +117,10 @@
 <script src="/src/ui/teacher-public-profile.js"></script>
 <script src="/src/ui/public-creator.js"></script>
 <script src="/src/ui/server.js"></script>
+<!-- The local workspace module loads last, right before the bootstrapper that
+     uses it; it is marked like the modules above, so the production bundle
+     never contains it. -->
+<script src="/src/ui/local-preview.js" data-local-preview></script>
 <script src="/src/ui/app.js"></script>
 </body>
 </html>

@@ -154,6 +154,13 @@ npm audit --omit=dev --audit-level=high   →  exit 0
 بدون تست مهاجرت ریسک بیشتری از خود یافته دارد. پیشنهاد: R11 به‌عنوان یک کار مستقل با ماتریس
 تست کامل. هیچ‌کدام از این‌ها High یا Critical نیستند و CI (`--audit-level=high`) سبز است.
 
+> **به‌روزرسانی 3.0.1:** با افزودن `overrides.file-type: ^21.3.4` در `backend/package.json`
+> و بازسازی lock، ردیف `file-type` و ردیف `@nestjs/common` از گزارش حذف شدند؛
+> `npm audit --omit=dev` اکنون **۳ مورد Moderate** (همان زنجیره‌ی `@nestjs/core`) گزارش
+> می‌کند. خروجی خام قبل/بعد در `docs/SECURITY-3.0.1-AUDIT.txt` و تحلیل دسترسی‌پذیری در
+> `docs/SECURITY-3.0.1.md` §۳ آمده است. این سند سابقه‌ی R10 است و اعداد بالای آن
+> وضعیت همان دور را ثبت می‌کند.
+
 ## ۷. Secret Scan
 
 - الگوی کلید خصوصی (`BEGIN … PRIVATE KEY`): **هیچ موردی**.

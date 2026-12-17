@@ -9,7 +9,83 @@
 <!-- The one-time recovery token travels in the URL fragment and must be read
      and stripped before anything else loads. This file stays separate from the
      bundle (tools/build-frontend.mjs emits it as its own early asset). -->
-<script src="/src/ui/recovery-token.js" data-early-recovery></script>
+<script>
+/* ==== /src/ui/recovery-token.js ==== */
+/*
+ * Captures the one-time teacher recovery token from the URL fragment
+ * (`/reset#token=…`) as early as the page can run script, then removes the
+ * fragment from the address bar and the current history entry.
+ *
+ * A fragment is the only part of a URL the browser never sends anywhere: it is
+ * not part of the request line, not part of a `Referer` header and not part of
+ * a proxy's access log. The token therefore travels in the fragment, is read
+ * once here, and lives only in this closure until the reset page consumes it.
+ *
+ * This module is loaded first, ahead of every other subresource, so the
+ * fragment is stripped before the page renders or starts its own requests. It
+ * deliberately has no dependencies, logs nothing and never touches storage, so
+ * no telemetry can observe the token.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  /**
+   * Reads the token from a `/reset` fragment and strips the fragment.
+   *
+   * Returns `null` when the window is not on `/reset` (a different route),
+   * `''` when the route has no fragment token, and the token otherwise. A
+   * `?token=…` query string is never read: it would reach the server, the
+   * referrer and the access log.
+   */
+  function capture(win) {
+    const w = win || root;
+    const loc = w.location || {};
+    const pathname = String(loc.pathname || '/');
+    const route = pathname.replace(/\/+$/, '') || '/';
+    if (route !== '/reset') return null;
+
+    const hash = String(loc.hash || '');
+    let token = '';
+    if (hash.length > 1) {
+      try {
+        token = new URLSearchParams(hash.slice(1)).get('token') || '';
+      } catch (error) {
+        token = '';
+      }
+    }
+
+    // Drop the fragment from the visible URL and from the current history
+    // entry. `replaceState` (not `pushState`) so the token never becomes a
+    // history entry the back button can return to.
+    if (hash) {
+      const history = w.history;
+      if (history && typeof history.replaceState === 'function') {
+        try {
+          history.replaceState(history.state === undefined ? null : history.state, '', pathname + String(loc.search || ''));
+        } catch (error) {
+          /* a sandboxed frame may refuse; the fragment still never leaves the browser */
+        }
+      }
+    }
+    return token;
+  }
+
+  // Captured at load, before anything else on the page runs.
+  let captured = capture(root);
+
+  CM.recoveryToken = {
+    capture: capture,
+    isResetRoute: () => captured !== null,
+    token: () => (captured === null ? '' : captured),
+    /** Forgets the token once it has been spent. */
+    clear: () => {
+      captured = null;
+    }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
 <link rel="icon" type="image/png" sizes="64x64" href="/src/assets/xdars-icon-64.png">
 <link rel="apple-touch-icon" href="/src/assets/xdars-icon-192.png">
 <!-- Offline KaTeX (JS, CSS and woff2 fonts live in src/vendor): formulas never
@@ -2376,6 +2452,11 @@ input.runner-answer { min-height: 48px; }
   <div class="boot-screen">برای استفاده از این برنامه، جاوااسکریپت مرورگر باید فعال باشد.</div>
 </noscript>
 
+<!-- `data-local-preview` marks the client-only demonstration workspace and its
+     browser-local data layer. The development page and the standalone artifact
+     load every module below; tools/build-frontend.mjs leaves each marked module
+     out of the published bundle, so the deployed site ships no local-workspace
+     code and no way to start it (see tools/production-bundle.mjs). -->
 <script>
 /* ==== /src/core/version.js ==== */
 /*
@@ -44039,8 +44120,7 @@ input.runner-answer { min-height: 48px; }
     studentTab: 'exams',
     studentSeq: 0,
     studentWorkspaceId: '',
-    timer: null,
-    onDemo: null
+    timer: null
   };
 
   function app() {
@@ -44048,14 +44128,16 @@ input.runner-answer { min-height: 48px; }
   }
 
   /**
-   * The client-only demonstration workspace is part of the standalone offline
-   * build, not of the served site: there is no callback for it and the page is
-   * marked `data-runtime="server"`, so every entry point below disappears in
-   * production. It is never a fallback for a failed sign-in.
+   * The local demonstration workspace owns its own entry points and wording
+   * (src/ui/local-preview.js, which index.html marks `data-local-preview`). This
+   * module only asks that handle for a control: the published bundle carries no
+   * local-preview module, so every call below returns null and the served page
+   * renders no demo control at all. It is never a fallback for a failed sign-in.
    */
-  function demoAvailable() {
-    if (!state.onDemo) return false;
-    return !CM.runtime || CM.runtime.localModeAllowed();
+  function localDemo(part) {
+    const demo = CM.localDemo;
+    if (!demo || typeof demo[part] !== 'function') return null;
+    return demo[part]() || null;
   }
 
   /**
@@ -44172,8 +44254,7 @@ input.runner-answer { min-height: 48px; }
 
   // ------------------------------------------------------------------ boot
 
-  async function start(options) {
-    state.onDemo = options && options.onDemo;
+  async function start() {
     state.client = CM.api.createClient();
     state.client.on((event) => {
       if (event.type === 'unauthorized' && state.session) {
@@ -44239,37 +44320,11 @@ input.runner-answer { min-height: 48px; }
                 }
               })
             }),
-            demoAvailable()
-              ? D.button('ورود به نسخه نمایشی محلی', {
-                  variant: 'ghost',
-                  onclick: () => confirmDemo()
-                })
-              : null
+            localDemo('offlineButton')
           ),
-          demoAvailable()
-            ? h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
-            : h('p', { class: 'auth-form-foot', text: 'تا زمانی که سرور در دسترس نباشد، ورود و کار با فضای کاری ممکن نیست.' })
+          localDemo('offlineNote') ||
+            h('p', { class: 'auth-form-foot', text: 'تا زمانی که سرور در دسترس نباشد، ورود و کار با فضای کاری ممکن نیست.' })
         ]
-      })
-    );
-  }
-
-  function confirmDemo() {
-    if (!demoAvailable()) return;
-    const modal = D.modal({ title: 'حالت نمایشی محلی', size: 'sm' });
-    modal.body.appendChild(
-      h('p', {
-        text:
-          'در حالت نمایشی، داده‌ها فقط در همین مرورگر می‌مانند و هیچ رمز یا نشست واقعی وجود ندارد. برای استفاده چندکاربره و امن، سرور را متصل کنید.'
-      })
-    );
-    modal.footer.appendChild(
-      D.button('فهمیدم؛ ورود نمایشی', {
-        variant: 'secondary',
-        onclick: () => {
-          modal.close();
-          if (state.onDemo) state.onDemo();
-        }
       })
     );
   }
@@ -44466,9 +44521,7 @@ input.runner-answer { min-height: 48px; }
           isRegister
             ? null
             : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          demoAvailable()
-            ? h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
-            : null
+          localDemo('signInLink')
         );
 
     setView(
@@ -45104,32 +45157,46 @@ input.runner-answer { min-height: 48px; }
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
+<!-- The local workspace module loads last, right before the bootstrapper that
+     uses it; it is marked like the modules above, so the production bundle
+     never contains it. -->
 <script>
-/* ==== /src/ui/app.js ==== */
+/* ==== /src/ui/local-preview.js ==== */
 /*
- * Bootstraps storage, auth, the server connection and the router.
+ * The client-only demonstration workspace ("local offline preview").
  *
- * When the API answers, the app opens the secure server workspace (login is
- * required). When it does not, the standalone offline build may open the local
- * demonstration workspace — explicitly, never as a silent fallback for
- * authentication. That local workspace does not exist on a served page: the
- * production build marks its document with `data-runtime="server"`
- * (src/core/runtime.js), so on the deployed site this module has no way to
- * start it, no global that exposes it and no callback that reaches it.
+ * The same sources produce two very different pages, and this module belongs to
+ * only one of them:
+ *
+ *  - the standalone single-file build (`build.mjs`) inlines every module, so the
+ *    offline artifact keeps the local workspace that IS its product;
+ *  - the production page (`tools/build-frontend.mjs`) leaves out every module
+ *    index.html marks with `data-local-preview`, so the deployed bundle ships no
+ *    local-workspace code at all: no starter, no demo control, no wording.
+ *
+ * This module therefore owns everything about the local workspace, including the
+ * two places it can be entered from the server screens (`CM.localDemo`, read by
+ * src/ui/server.js). Nothing else in the page knows how to open it.
+ *
+ * The `data-runtime="server"` flag (src/core/runtime.js) stays as defence in
+ * depth for the builds that do carry this module: even there, a direct call
+ * refuses to paint the workspace on a page the production build emitted.
  */
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
+  const D = CM.dom;
+  const h = D.h;
 
-  /** The local demonstration workspace is only part of the standalone build. */
-  function localAllowed() {
+  /** False only on a page the production build emitted. */
+  function available() {
     return !CM.runtime || CM.runtime.localModeAllowed();
   }
 
-  function startLocal() {
+  function start() {
     // Defence in depth: even a direct call from a script or the console must
     // not open the client-only workspace on a served page.
-    if (!localAllowed()) {
+    if (!available()) {
       throw new Error('حالت نمایشی محلی در این نسخه غیرفعال است؛ برای ادامه وارد حساب خود شوید.');
     }
     const diagnostics = CM.store.getDiagnostics();
@@ -45159,6 +45226,93 @@ input.runner-answer { min-height: 48px; }
     });
   }
 
+  /** Explicit, worded confirmation — the local workspace is never a silent fallback. */
+  function confirm() {
+    if (!available()) return;
+    const modal = D.modal({ title: 'حالت نمایشی محلی', size: 'sm' });
+    modal.body.appendChild(
+      h('p', {
+        text:
+          'در حالت نمایشی، داده‌ها فقط در همین مرورگر می‌مانند و هیچ رمز یا نشست واقعی وجود ندارد. برای استفاده چندکاربره و امن، سرور را متصل کنید.'
+      })
+    );
+    modal.footer.appendChild(
+      D.button('فهمیدم؛ ورود نمایشی', {
+        variant: 'secondary',
+        onclick: () => {
+          modal.close();
+          start();
+        }
+      })
+    );
+  }
+
+  /** The offline screen's entry, or null where this build does not allow it. */
+  function offlineButton() {
+    if (!available()) return null;
+    return D.button('ورود به نسخه نمایشی محلی', { variant: 'ghost', onclick: () => confirm() });
+  }
+
+  /** The note that replaces the "no server, no work" line when the entry is offered. */
+  function offlineNote() {
+    if (!available()) return null;
+    return h('p', {
+      class: 'auth-form-foot',
+      text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.'
+    });
+  }
+
+  /** The quiet link under the sign-in form. */
+  function signInLink() {
+    if (!available()) return null;
+    return h('button', { type: 'button', class: 'auth-link', onclick: () => confirm() }, 'نسخه نمایشی محلی');
+  }
+
+  // Read by src/ui/server.js: one handle name, no wording and no control of its
+  // own. The published bundle carries neither this module nor these renderers.
+  CM.localDemo = {
+    start: start,
+    offlineButton: offlineButton,
+    offlineNote: offlineNote,
+    signInLink: signInLink
+  };
+  // The bootstrapper (src/ui/app.js) reads this handle when no server module is
+  // part of the build. The published bundle never assigns it.
+  CM.app = CM.app || {};
+  CM.app.startLocal = start;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/ui/app.js ==== */
+/*
+ * Bootstraps storage, auth, the server connection and the router.
+ *
+ * When the API answers, the app opens the secure server workspace (login is
+ * required). When it does not, the standalone offline build may open the local
+ * demonstration workspace — explicitly, never as a silent fallback for
+ * authentication. That workspace is not part of the production bundle at all:
+ * `src/ui/local-preview.js` is marked `data-local-preview` in index.html and
+ * `tools/build-frontend.mjs` leaves every marked module out of the published
+ * bundle, so the deployed page carries no local-workspace code, no global that
+ * exposes it and no callback that reaches it.
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  /**
+   * The local workspace starter, when this build ships it (the standalone
+   * artifact and the development page): `src/ui/local-preview.js` registers it
+   * on `CM.app` before this module loads. The production bundle carries no such
+   * module and no such assignment, so this is null there — a missing capability,
+   * not a check that can be flipped from the console or the DOM.
+   */
+  function localPreview() {
+    const start = CM.app && CM.app.startLocal;
+    return typeof start === 'function' ? start : null;
+  }
+
   function boot() {
     if (CM.booted) return;
     CM.booted = true;
@@ -45179,15 +45333,19 @@ input.runner-answer { min-height: 48px; }
       return;
     }
     if (CM.server) {
-      // The offline screen offers the local workspace only where it is the
-      // whole product; on a served page the callback is null.
-      CM.server.start({ onDemo: localAllowed() ? startLocal : null });
+      // The server screens ask CM.localDemo for the local workspace's entry
+      // points; the published bundle carries neither module.
+      CM.server.start();
       return;
     }
-    if (localAllowed()) startLocal();
+    const local = localPreview();
+    if (local) local();
   }
 
-  CM.app = localAllowed() ? { boot: boot, startLocal: startLocal } : { boot: boot };
+  // `CM.app` may already exist: the local-preview module (present only in builds
+  // that carry it) registers its starter here before this module loads.
+  CM.app = CM.app || {};
+  CM.app.boot = boot;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

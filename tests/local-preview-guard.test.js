@@ -189,46 +189,45 @@ test('a served page exposes no global that starts the local workspace', () => {
   assert.equal(typeof CM.app.boot, 'function');
 });
 
-test('a served page never hands the server workspace a demo callback', () => {
+test('a served page never hands the server workspace a local-workspace handle', () => {
   const CM = load(SERVED, [ui('app.js')]);
   const calls = [];
   CM.server = { start: (options) => calls.push(options) };
   CM.app.boot();
   assert.equal(calls.length, 1, 'boot starts the server workspace once');
-  assert.equal(calls[0].onDemo, null, 'the offline screen gets no local-workspace callback');
+  assert.equal(calls[0], undefined, 'boot hands the server workspace no local-workspace options');
+  assert.equal(CM.localDemo, undefined, 'a served page carries no local-preview module to offer');
 });
 
 test('the standalone offline build keeps its local workspace', () => {
-  const CM = load(STANDALONE, [ui('app.js')]);
+  const CM = load(STANDALONE, [ui('local-preview.js'), ui('app.js')]);
   assert.equal(typeof CM.app.startLocal, 'function', 'the offline artifact can still open it');
-  const calls = [];
-  CM.server = { start: (options) => calls.push(options) };
-  CM.app.boot();
-  assert.equal(typeof calls[0].onDemo, 'function', 'the offline screen can still offer it');
+  assert.equal(typeof CM.localDemo, 'object', 'the offline artifact keeps the entry points server.js asks for');
+  assert.equal(typeof CM.localDemo.offlineButton, 'function', 'the offline screen can still offer it');
+  assert.equal(typeof CM.localDemo.signInLink, 'function');
 });
 
 // ------------------------------------------------- the offline screen's UI
 
-async function offlineScreen(attributes, onDemo) {
-  const CM = load(attributes, [ui('server.js')]);
+async function offlineScreen(attributes, options) {
+  const withLocal = Boolean(options && options.withLocal);
+  const files = (withLocal ? [ui('local-preview.js')] : []).concat([ui('server.js')]);
+  const CM = load(attributes, files);
   CM.api = { createClient: () => ({ on() {}, health: async () => false }) };
-  await CM.server.start({ onDemo });
+  await CM.server.start();
   return { CM, text: textOf(globalThis.document.getElementById('app')) };
 }
 
 test('the production offline screen offers no way into the local workspace', async () => {
-  let demoCalls = 0;
-  const { text } = await offlineScreen(SERVED, () => {
-    demoCalls += 1;
-  });
+  const { CM, text } = await offlineScreen(SERVED);
   assert.match(text, /سرور در دسترس نیست/, 'the connection message is still shown');
   assert.equal(text.includes('نمایشی محلی'), false, 'no local-preview control or note is rendered');
   assert.equal(text.includes('ورود به نسخه نمایشی'), false);
-  assert.equal(demoCalls, 0);
+  assert.equal(CM.localDemo, undefined, 'the production page carries no local-preview module at all');
 });
 
 test('the offline artifact still offers its local workspace', async () => {
-  const { text } = await offlineScreen(STANDALONE, () => {});
+  const { text } = await offlineScreen(STANDALONE, { withLocal: true });
   assert.match(text, /ورود به نسخه نمایشی محلی/, 'the offline artifact keeps the entry it exists for');
 });
 
@@ -245,7 +244,7 @@ test('the sign-in screen of a served page carries no local-preview link', async 
       }
     })
   };
-  await CM.server.start({ onDemo: () => {} });
+  await CM.server.start();
   const text = textOf(globalThis.document.getElementById('app'));
   assert.match(text, /ورود/, 'the sign-in form is rendered');
   assert.equal(text.includes('نمایشی محلی'), false, 'the sign-in screen has no local-preview link');

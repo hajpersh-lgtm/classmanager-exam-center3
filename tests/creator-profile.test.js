@@ -95,7 +95,7 @@ test('creator profile — the public page loads its assets from the site root', 
   // /c/src/… and 404, leaving the public page on its boot screen forever.
   const root = path.join(__dirname, '..');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
+  const scripts = [...html.matchAll(/<script src="([^"]+)"[^>]*><\/script>/g)].map((match) => match[1]);
   assert.ok(scripts.length > 0);
   for (const src of scripts) assert.ok(src.startsWith('/'), src + ' must be root-absolute');
   const links = [...html.matchAll(/<(?:link|script)[^>]+(?:href|src)="([^"]+)"/g)].map((match) => match[1]);
