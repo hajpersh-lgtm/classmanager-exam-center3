@@ -84,6 +84,20 @@ test('a neighbouring file keeps its mode — the repair is not recursive', (t) =
   assert.equal(modeOf(sibling), 0o600, 'an unrelated file in the same directory is untouched');
 });
 
+test('a repair that cannot chmod names the owner, mode and build uid, not a raw EPERM', () => {
+  const file = '/home/app/backend/node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64.node';
+  const stat = { uid: 1000, gid: 1000 };
+  const error = Object.assign(new Error("EPERM: operation not permitted, chmod '" + file + "'"), { code: 'EPERM' });
+
+  const message = verify.ownershipRepairError(file, 0o600, stat, error);
+  assert.ok(message.includes(file), 'the message names the file');
+  assert.match(message, /\bmode 600\b/, 'the octal mode is shown');
+  assert.match(message, /uid 1000:1000/, 'the owner uid:gid is shown');
+  assert.ok(message.includes('build user is uid ' + process.getuid()), 'the build uid is shown');
+  assert.match(message, /EPERM/, 'the errno code is shown');
+  assert.match(message, /run the build as the user that owns the application files/, 'the remedy is stated');
+});
+
 test('every .node sharp ships is found, and nothing else is', (t) => {
   const dir = tempDir(t);
   const img = path.join(dir, 'node_modules', '@img', 'sharp-linux-x64', 'lib', 'sharp-linux-x64.node');

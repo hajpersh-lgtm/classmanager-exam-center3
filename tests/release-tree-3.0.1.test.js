@@ -7,10 +7,11 @@
  * a tracked file added, removed or changed since the archive was built fails
  * here, and so does anything the archive carries that the tree does not.
  *
- * The tree is read through Git (the index, which is the checked-out commit in a
- * clean CI checkout), so no hand-kept list of file names can go stale. The
- * comparison itself is exercised against synthetic archives below, so each
- * failure mode is proven rather than assumed.
+ * The tree is read from the commit object (git ls-tree HEAD), never the index
+ * and never the working directory, so a staged or unstaged edit can neither
+ * hide a stale archive nor fail the check for the wrong reason. The comparison
+ * itself is exercised against synthetic archives below, so each failure mode is
+ * proven rather than assumed.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -90,6 +91,22 @@ test('an entry outside the package directory, or escaping it, is never accepted'
 // The real archive, checked against the commit it sits in.
 
 const skip = tree.gitAvailable(root) ? false : 'git is not available in this environment';
+
+test('the expected tree comes from the commit, never from the working tree', { skip }, () => {
+  const tracked = tree.trackedFiles(root);
+  const readme = tracked.find((file) => file.path === 'README.md');
+  assert.ok(readme, 'README.md is tracked at HEAD');
+  // A path that exists in the commit but nowhere on disk: an expectation read
+  // from the working tree would fail here (or silently compare the wrong bytes).
+  const { expected } = tree.expectedForRelease(root, VERSION, [
+    { mode: readme.mode, type: readme.type, oid: readme.oid, path: 'not-on-disk/readme.md' }
+  ]);
+  assert.equal(
+    expected.get('not-on-disk/readme.md'),
+    tree.blobSha1(tree.blobAtCommit(root, 'README.md')),
+    'the expected bytes are the commit object, not a file on disk'
+  );
+});
 
 function load() {
   const entries = readZip(fs.readFileSync(zipPath));

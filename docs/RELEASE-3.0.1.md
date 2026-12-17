@@ -95,7 +95,7 @@ is the photo upload body (below), which the server keeps compatible with the old
 | Artifact | Size | Built from |
 | --- | --- | --- |
 | `dist/Xdars_v3.0.1.html` | 2917 KB, 88 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.1.zip` | 4312 KB, 595 files | `node tools/package-release.mjs` on this commit |
+| `dist/xdars-3.0.1.zip` | 4314 KB, 595 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and rebuilt together after the last code change, so the
 ZIP carries the same standalone HTML as `dist/`. The archive was rebuilt once more on the merged
@@ -103,7 +103,10 @@ release HEAD (`affcfc8`): the earlier candidate had been packed before `main` wa
 carried the pre-merge copies of `.github/workflows/ci.yml` and `tests/release-readiness.test.js`
 while its own manifest was still self-consistent. The standalone HTML was left exactly as built,
 because the merge changed no input to it — `git diff affcfc8^1 affcfc8` touches only those two
-files — and the packaged HTML still matches `dist/Xdars_v3.0.1.html` byte for byte. `build.mjs` and
+files — and the packaged HTML still matches `dist/Xdars_v3.0.1.html` byte for byte. The archive was repacked
+once more after the second audit round (the commit-based release-tree check and the
+ownership-repair message); the standalone HTML was left untouched again, because neither change is
+an input to `build.mjs`. `build.mjs` and
 `package-release.mjs` refuse to run when `package.json` and `src/core/version.js` disagree;
 `tests/version.test.js` enforces the remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is
 not the current version.
@@ -144,8 +147,23 @@ sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
 
 ## Additional audit before merge (this revision)
 
-Three open items were closed on the release branch. No runtime code changed, and the published
-3.0.0 artifacts were not touched.
+Three open items were closed on the release branch, and a second audit round closed two more
+defects the first round had left: the release-tree check now reads the commit instead of the
+working tree, and a failed binding-mode repair reports the owner and the remedy instead of a raw
+`EPERM`. No runtime code changed, and the published 3.0.0 artifacts were not touched.
+
+### Two audit defects fixed in this round
+
+- **The release-tree check depended on the working tree.** It read tracked files from disk, so a
+  harmless edit (adding a newline to `README.md`) failed the "release ZIP matches the Git tree"
+  test even though the commit was unchanged. It now reads `git ls-tree HEAD` and the blob objects,
+  so the verdict describes the commit; `tests/release-tree-3.0.1.test.js` gained a regression test
+  that resolves a path present in the commit but absent on disk.
+- **A failed binding-mode repair was opaque.** When the binding was owned by another user,
+  `chmod` failed with `EPERM: operation not permitted, chmod '<path>'`. `repairReadMode` now wraps
+  that failure in `ownershipRepairError`, which names the file, its octal mode, the owner uid:gid,
+  the build uid and the errno, and states the remedy; `tests/sharp-native-binding.test.js` pins it.
+  The successful repair path is unchanged (read bits only, no exec bit).
 
 ### The sharp native binding on the host — not a missing exec bit
 
@@ -179,6 +197,12 @@ installed binding's read bits and a real encode in both *Backend tests* jobs. Th
 glibc/CPU requirement (2.28+, SSE4.2) is unchanged and still needs the one manual pass listed at the
 end of this file.
 
+A binding that cannot be repaired because it is owned by another user no longer surfaces a bare
+`EPERM: operation not permitted, chmod '<path>'`: the check reports the file, its octal mode, the
+owner uid:gid, the build user's uid, the errno and the remedy (run the build as the user that owns
+the application files). `tests/sharp-native-binding.test.js` pins that message, so the next operator
+sees the cause instead of a raw syscall error.
+
 ### The photo path — audited, no defect found
 
 | Requirement | Where it is enforced | Evidence |
@@ -194,14 +218,17 @@ end of this file.
 
 ### The ZIP is reconciled with the Git tree
 
-`tests/release-tree-3.0.1.test.js` reads the tracked tree through Git and compares every path and
+`tests/release-tree-3.0.1.test.js` reads the commit's tree (`git ls-tree HEAD` and the objects from
+`git cat-file --batch`, never the index and never the working directory) and compares every path and
 every byte with `dist/xdars-3.0.1.zip`: an entry the tree does not have, a tracked file the archive
 lost, and a single changed byte all fail; the standalone HTML must equal `dist/Xdars_v3.0.1.html`;
 the manifest that names the ZIP may not travel inside it; nothing under a skipped directory or
 matching a secret/local-artifact rule may appear; and only the two explicit rules (skipped build
 output, the current manifest) may exclude a tracked file. The comparison itself is tested against
-synthetic archives, so each failure mode is proven rather than assumed. It caught a stale
-`deploy/cpanel/build.sh` in this revision before the ZIP was repacked.
+synthetic archives, so each failure mode is proven rather than assumed. Reading the commit rather
+than the index means a staged or unstaged edit can neither hide a stale archive nor fail the check
+for the wrong reason; a regression test proves a path present in the commit but absent on disk still
+resolves from the object. It caught a stale `deploy/cpanel/build.sh` before the ZIP was repacked.
 
 Consequence, recorded deliberately: while the 3.0.1 artifacts stay committed, any later change to a
 tracked file must be followed by `node tools/package-release.mjs` and a refreshed
@@ -213,12 +240,13 @@ them.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **997 passed, 1 skipped, 0 failed** (998 tests) |
-| Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **12 passed, 0 failed**: the committed ZIP reconciles with every tracked path and byte, and each synthetic failure mode (extra, missing, one changed byte, escape) is rejected |
-| sharp binding on Linux | `node deploy/cpanel/verify-sharp-native.js backend` and `backend/src/test/sharp-native.test.ts` | binding `0644`, sharp 0.35.6 / libvips 8.18.8 loads and encodes; a `0600` install is repaired to `0644` by read bits only and loads |
-| Backend unit + integration on PostgreSQL 16 | `npm test` in `backend/` against a fresh `cmec_test` database | **730 passed, 0 failed** |
-| Backend unit + integration on PostgreSQL 18 | same suite, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **730 passed, 0 failed** (serial, 404 s) |
-| cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean container | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, `backend/node_modules/typescript` is pruned as the script requires, and the new binding step loads sharp 0.35.6 / libvips 8.18.8 from the installed binding |
+| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` (Node.js 22.23.5) | **999 passed, 1 skipped, 0 failed** (1000 tests; the two new tests are the commit-based tree regression and the ownership-repair message) |
+| Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **13 passed, 0 failed**: the expectations come from the commit's objects (`git ls-tree HEAD`), not the index or the working tree; the committed ZIP reconciles with every tracked path and byte, each synthetic failure mode (extra, missing, one changed byte, escape) is rejected, and a new regression test proves a path present in the commit but absent on disk still resolves from the object |
+| sharp binding on Linux | `node deploy/cpanel/verify-sharp-native.js backend` and `backend/src/test/sharp-native.test.ts` | binding `0644`, sharp 0.35.6 / libvips 8.18.8 loads and encodes 44 bytes; a `0600` install is repaired to `0644` by read bits only and loads |
+| sharp binding under a hardened umask | `umask 077; npm ci` in a clean `node:24-bookworm-slim` container, then `verify-sharp-native.js` | `npm ci` installed the binding `0600`; the check repaired it to `0644` (read bits only) and then loaded sharp 0.35.6 / libvips 8.18.8 and encoded 44 bytes |
+| Backend unit + integration on PostgreSQL 16 | `npm test` in a clean `node:24-bookworm-slim` container against a fresh `cmec_v16_test` database (PostgreSQL 16.16) | **730 passed, 0 failed** (parallel, 143 s) |
+| Backend unit + integration on PostgreSQL 18 | same suite on PostgreSQL 18.7, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **730 passed, 0 failed** (serial, 338 s) |
+| cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean `node:24-bookworm-slim` container (x86_64, glibc 2.36) | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, `backend/node_modules/typescript` is pruned as the script requires, and the new binding step loads sharp 0.35.6 / libvips 8.18.8 from the installed binding (mode `0644`, 44-byte WebP) |
 | Artifact integrity | `sha256sum -c docs/RELEASE-3.0.1-SHA256SUMS`, `tests/release-hashes-3.0.1.test.js` | both artifacts match; the ZIP carries the standalone HTML byte for byte; both published 3.0.0 files still match their own manifest |
 | Standalone artifact inspection | read of the built `dist/Xdars_v3.0.1.html` | its `<html>` element carries no `data-runtime="server"`, so the offline workspace keeps its entry points, and no `NATIONAL_CODE_` key name appears in the file |
 

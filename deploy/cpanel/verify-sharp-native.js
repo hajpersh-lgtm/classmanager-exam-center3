@@ -65,13 +65,36 @@ function isReadableByAll(file) {
 }
 
 /**
+ * The message for a binding whose mode cannot be repaired because the file is
+ * not owned by the user running the build. A raw `EPERM: operation not
+ * permitted, chmod '<path>'` names none of the facts an operator needs, so this
+ * states the file, its mode, its owner, the build uid and the errno, and then
+ * the remedy: run the build as the user that owns the application files.
+ */
+function ownershipRepairError(file, before, stat, error) {
+  const code = (error && error.code) || 'UNKNOWN';
+  return (
+    'cannot repair the sharp binding mode: ' + file +
+    ' is mode ' + before.toString(8) + ' and owned by uid ' + stat.uid + ':' + stat.gid +
+    ', but the build user is uid ' + process.getuid() + ' (' + code + ')' +
+    ' — run the build as the user that owns the application files, then retry'
+  );
+}
+
+/**
  * Adds only the missing read bits to one binding file. Returns what changed so
- * the caller can report it; a second call is a no-op.
+ * the caller can report it; a second call is a no-op. A binding owned by another
+ * user cannot be chmodded by the build user, so that failure is reported with
+ * the owner and the build uid instead of a bare errno.
  */
 function repairReadMode(file) {
   const before = modeOf(file);
   if ((before & READ_BITS) === READ_BITS) return { file, before, after: before, changed: false };
-  fs.chmodSync(file, before | READ_BITS);
+  try {
+    fs.chmodSync(file, before | READ_BITS);
+  } catch (error) {
+    throw new Error(ownershipRepairError(file, before, fs.statSync(file), error));
+  }
   return { file, before, after: modeOf(file), changed: true };
 }
 
@@ -184,6 +207,16 @@ async function main() {
   }
 }
 
-module.exports = { READ_BITS, nativeBindings, modeOf, isReadableByAll, repairReadMode, describe, directoryModes, verify };
+module.exports = {
+  READ_BITS,
+  nativeBindings,
+  modeOf,
+  isReadableByAll,
+  ownershipRepairError,
+  repairReadMode,
+  describe,
+  directoryModes,
+  verify,
+};
 
 if (require.main === module) main();

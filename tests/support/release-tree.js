@@ -17,7 +17,6 @@
  * a drift between the two is itself a failure the release test reports.
  */
 const { execFileSync } = require('node:child_process');
-const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
@@ -85,19 +84,22 @@ function headCommit(root) {
 }
 
 /**
- * Every tracked path with its Git file mode. The index is used rather than a
- * directory walk so untracked files can never be mistaken for release content;
- * in a clean CI checkout the index is exactly the checked-out commit.
+ * Every tracked path in the commit, with its Git file mode and blob id.
+ *
+ * `ls-tree` of the commit is used rather than the index or a directory walk:
+ * the index carries staged edits that are not in the commit, and a directory
+ * walk carries whatever is on disk. Neither is the thing the archive claims to
+ * describe — the commit is.
  */
-function trackedFiles(root) {
-  const raw = git(root, ['ls-files', '-s', '-z']).toString('utf8');
+function trackedFiles(root, ref = 'HEAD') {
+  const raw = git(root, ['ls-tree', '-r', '-z', '--full-tree', ref]).toString('utf8');
   return raw
     .split('\0')
     .filter(Boolean)
     .map((line) => {
       const tab = line.indexOf('\t');
-      const [mode, , oid] = line.slice(0, tab).split(' ');
-      return { mode, oid, path: line.slice(tab + 1) };
+      const [mode, type, oid] = line.slice(0, tab).split(' ');
+      return { mode, type, oid, path: line.slice(tab + 1) };
     });
 }
 
@@ -107,14 +109,65 @@ function blobSha1(data) {
 }
 
 /**
+ * The bytes of many blobs in one `git cat-file --batch` call. Reading them from
+ * the object database is what keeps the verdict independent of the working
+ * tree; one process serves the whole tree.
+ */
+function readBlobs(root, oids) {
+  const unique = [...new Set(oids)];
+  const out = new Map();
+  if (!unique.length) return out;
+  const raw = execFileSync('git', ['-C', root, 'cat-file', '--batch'], {
+    input: unique.join('\n') + '\n',
+    maxBuffer: 512 * 1024 * 1024,
+  });
+  let cursor = 0;
+  for (const oid of unique) {
+    const newline = raw.indexOf(0x0a, cursor);
+    if (newline < 0) throw new Error('git cat-file --batch returned no header for ' + oid);
+    const header = raw.toString('utf8', cursor, newline).split(' ');
+    if (header[1] !== 'blob') throw new Error('not a blob in the package tree: ' + oid + ' (' + header.join(' ') + ')');
+    const size = Number(header[2]);
+    const start = newline + 1;
+    out.set(oid, raw.subarray(start, start + size));
+    cursor = start + size + 1; // the record is followed by one newline
+  }
+  return out;
+}
+
+/** The blob id of one path in the commit, or null when it is not tracked there. */
+function blobOidAt(root, filePath, ref = 'HEAD') {
+  try {
+    const oid = git(root, ['rev-parse', '--verify', '--quiet', ref + ':' + filePath]).toString('utf8').trim();
+    return oid || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The bytes of one path in the commit. */
+function blobAtCommit(root, filePath, ref = 'HEAD') {
+  const oid = blobOidAt(root, filePath, ref);
+  if (!oid) throw new Error('not tracked at ' + ref + ': ' + filePath);
+  return readBlobs(root, [oid]).get(oid);
+}
+
+/**
  * What the archive must contain for `version`, as path -> blob id, plus the
  * tracked paths the release rules exclude and the rule that excluded each.
+ *
+ * `tracked` defaults to the commit's tree; every byte is read from that tree's
+ * objects, so nothing here touches the working directory.
  */
 function expectedForRelease(root, version, tracked = trackedFiles(root)) {
   const expected = new Map();
   const excluded = [];
+  const wanted = [];
 
   for (const file of tracked) {
+    if (file.type && file.type !== 'blob') {
+      throw new Error('not a file in the package tree: ' + file.path + ' (' + file.type + ')');
+    }
     if (file.mode === '120000') {
       throw new Error('tracked symlink in the package tree: ' + file.path + ' (the packager refuses to follow it)');
     }
@@ -133,19 +186,20 @@ function expectedForRelease(root, version, tracked = trackedFiles(root)) {
       excluded.push({ path: file.path, rule: RULE_NEVER_SHIP, reason });
       continue;
     }
-    let bytes;
-    try {
-      bytes = fs.readFileSync(path.join(root, file.path));
-    } catch {
-      throw new Error('tracked file is missing from the working tree: ' + file.path);
-    }
-    expected.set(file.path, blobSha1(bytes));
+    wanted.push(file);
   }
 
   // The standalone build is added by the packager, never by the tree walk, so
   // it is expected under its package-root name.
   const standalone = 'Xdars_v' + version + '.html';
-  expected.set(standalone, blobSha1(fs.readFileSync(path.join(root, 'dist', standalone))));
+  const standaloneOid = blobOidAt(root, 'dist/' + standalone);
+  if (!standaloneOid) {
+    throw new Error('the standalone build is not tracked at HEAD: dist/' + standalone);
+  }
+
+  const blobs = readBlobs(root, wanted.map((file) => file.oid).concat([standaloneOid]));
+  for (const file of wanted) expected.set(file.path, blobSha1(blobs.get(file.oid)));
+  expected.set(standalone, blobSha1(blobs.get(standaloneOid)));
   return { expected, excluded };
 }
 
@@ -195,6 +249,9 @@ module.exports = {
   headCommit,
   trackedFiles,
   blobSha1,
+  readBlobs,
+  blobOidAt,
+  blobAtCommit,
   expectedForRelease,
   reconcile,
 };
