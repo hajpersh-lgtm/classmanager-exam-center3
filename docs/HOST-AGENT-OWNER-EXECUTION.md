@@ -105,8 +105,8 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
 | **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After the 2.2.0 upgrade, the same command must print `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` with `MANIFEST_FORMAT = 2` — agent `2.2.0`. Until that separately approved upgrade, this host still prints the 2.1.0 digest `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
-| **Status on this host** | **done** — the second value is the installed one. This step is a confirmation now, not a prerequisite. |
+| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print for the 2.2.0 upgrade `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` with `MANIFEST_FORMAT = 2` — agent `2.2.0`. Until that separately approved upgrade, this host still prints the 2.1.0 digest `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
+| **Status on this host** | **done** — the current host matches the 2.1.0 digest stated in the paragraph above; 2.2.0 remains a candidate until the separately approved upgrade. |
 | **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
 | **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |
 
@@ -231,7 +231,7 @@ Install it exactly as in step 6
 | --- | --- |
 | **Precondition** | Step 9 done. |
 | **Command** | `ls -l /home/xdars/xdars/.deployed-sha`<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | A host that has never applied a release has **no** `.deployed-sha` — it is written by the first applied release, not by the upgrade. The current host agent digest remains `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`; the candidate 2.2.0 digest is `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7`. |
+| **Expected output** | A host that has never applied a release has **no** `.deployed-sha` — it is written by the first applied release, not by the upgrade. The agent digest is still `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` for the 2.2.0 candidate; the host currently has the previous 2.1.0 digest `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
 | **Status on this host** | **remaining**, with step 9. It also says what `state.json` must look like afterwards: untouched by hand. |
 | **Stop if** | `.deployed-sha` appeared, `state.json` changed, or the digest changed: something ran as a release. Do not publish; investigate with the owner. |
 | **Safe recovery** | The application still serves its current commit either way. Record what changed, and follow checklist §6 (rollback, static checks only) if the agent itself must go back. |
