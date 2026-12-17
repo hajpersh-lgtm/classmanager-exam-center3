@@ -4,13 +4,11 @@
 - **Repository candidate:** `2.2.0` (fork-free gzip extraction; pending review and owner-approved host upgrade)
 - **Manifest format:** `2` (release provenance) · **State format:** `2` (signed deployment state)
 - **Applies to:** `/home/xdars/xdars-deploy-agent/apply-release.mjs` on the cPanel host
-- **Status of the host:** **upgraded.** The installed build is agent `2.1.0`
-  (SHA-256 `02723bae…adb3b`), `MANIFEST_FORMAT = 2`, and its read-only `--preflight` was reported
-  passing. The release cron is **enabled** (`*/5 * * * *`), so a package the workflow uploads is
-  applied on the next tick, within about five minutes. §2.1 and §5 keep the 1.0.0 history because a rollback
-  and a not-yet-upgraded host both still need it — not because that build is running. Nothing in
-  this repository executes anything on the host: every host step below is an owner action, and the
-  status recorded here is what the owner reported.
+- **Production host:** agent `2.1.0` is installed (SHA-256 `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`); candidate `2.2.0` is **not installed**.
+- **Application:** Production remains on Xdars `3.0.0`; the failed publish of commit `12684d1d08a3e150638f0566b7369648b168aa86` did not apply any files.
+- **Current release blocker:** GNU tar attempted to start a gzip child process and cPanel refused the fork. Agent `2.2.0` removes that dependency by decompressing with Node.js zlib before invoking plain tar.
+- **Cron:** still enabled (`*/5 * * * *`). Do not upload a new application release until the separately approved Agent `2.2.0` upgrade has passed `--version` and `--preflight`.
+- This document distinguishes repository checks from host actions; CI never installs an agent or publishes to Production.
 
 Read this together with [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists and
 how a release flows) and [`PRODUCTION-RELEASE-READINESS.md`](PRODUCTION-RELEASE-READINESS.md) (what
@@ -50,9 +48,11 @@ key, and cannot install, run or dispatch anything.
 | `--version` | not implemented — the flag is **ignored** and the run continues into `main()` (§2.1) | prints the contract as JSON, before any configuration is read |
 
 The direction of the change matters: an **old agent refuses a new package** (`rejected`,
-`unsupported manifest format 2`). Publishing stops; nothing is applied. That is the safe failure —
-and it is now history on this host, which runs `2.1.0`. What still blocks a publish is the key
-identity that has not been recorded (§3, §7 row 2) and the owner's dispatch, not the agent version.
+`unsupported manifest format 2`). Publishing stops; nothing is applied. The host now runs `2.1.0`,
+but the latest publish failed before extraction completed (`tar: child process: Cannot fork`).
+Agent `2.2.0` addresses that specific failure; it must be installed and verified before a new
+Production Publish is dispatched. The migration gate, signed provenance checks, human approval
+and post-deploy health proof remain mandatory.
 
 `AGENT_VERSION` lives in `deploy/cpanel/agent/apply-release.mjs`; it is bumped whenever the
 validation contract changes, and `tests/release-readiness.test.js` keeps this document and the
@@ -154,8 +154,8 @@ installed file can be named by commit without executing it:
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
-| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **the build installed on this host.**
-| `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` | agent `2.2.0` — repository candidate: in-process Node zlib decompression and plain-tar inspection/extraction; **not installed on the host** | `2` | The probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **currently installed on this host** | `2` |
+| `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` | agent `2.2.0` — repository candidate: in-process Node zlib decompression and plain-tar inspection/extraction; **not installed on the host** | `2` |
 
 Agent `2.1.0` is what this host currently runs. Candidate `2.2.0` removes the GNU tar `-z` dependency by streaming gzip through Node's built-in zlib, then listing and extracting the private uncompressed tar with plain GNU tar. It keeps the existing manifest, provenance, path, symlink, checksum, extracted-tree and health checks; it is not installed until the owner completes the separate upgrade. `2.0.0` is still a
 *known* build (so the upgrade tool will replace it), but it certifies a release from a readiness
