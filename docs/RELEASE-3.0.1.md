@@ -106,6 +106,10 @@ is the photo upload body (below), which the server keeps compatible with the old
   uses — and the job never installed it, so in a clean checkout the file failed to load
   (`Cannot find module 'terser'`) and the check reported a failure that was not a product defect.
   The job now runs `npm ci --include=dev`, exactly the install `deploy/cpanel/build.sh` performs.
+- The Docker build stage copies `tools/production-bundle.mjs`, which `tools/build-frontend.mjs`
+  imports. The stage copied only the entry point, so `RUN node tools/build-frontend.mjs` failed
+  with `ERR_MODULE_NOT_FOUND` and the image could not be built; `docker build -t xdars:ci .` now
+  completes.
 - `deploy/cpanel/build.sh` pins `umask 022` for its installs and runs
   `deploy/cpanel/verify-sharp-native.js` after the prune, so the sharp native binding cannot be
   installed without its read bits and a host that cannot load it fails the build (§16 of
