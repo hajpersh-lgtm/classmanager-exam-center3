@@ -708,6 +708,17 @@ test('the installed 2.1.0 build is recognised as a safe upgrade source', async (
   assert.equal(report.checks.find((entry) => entry.id === 'installed-build').ok, true);
 });
 
+test('the installed 2.2.0 build is recognised as the current pinned build', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  installLegacy(host, { bytes: fs.readFileSync(AGENT) });
+  const { spawn } = fakeSpawn();
+  const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
+  assert.equal(report.ok, true, report.problems.join('; '));
+  assert.equal(report.installed.build, '2.2.0');
+  assert.equal(report.checks.find((entry) => entry.id === 'installed-build').ok, true);
+});
+
 test('an installed build that is neither pinned digest is blocking, never advisory', async () => {
   const tool = await loadTool();
   const host = makeHost();
