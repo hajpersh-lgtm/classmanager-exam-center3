@@ -170,7 +170,7 @@ a healthy release; upgrade it before the next publish.
 A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
-The `2.1.0` row is the build on `main`; the `2.0.0` row is the build it replaces. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
+The `2.2.0` row is the current repository candidate; the `2.1.0` row is the build still installed on this host. The `2.0.0` row is the earlier build that `2.1.0` replaced. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
 `85950fdf…92a12`) predates the strict argument handling and the read-only `--preflight` report
 (§2.3) and is **superseded**: do not install it, and never compare an installed file against a
 digest copied from an older revision of this document. `tests/release-readiness.test.js` pins the
