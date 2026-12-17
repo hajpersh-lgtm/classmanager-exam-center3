@@ -938,7 +938,7 @@ export function upgradeReport(options = {}) {
     );
   } else if (alreadyUpgraded) {
     add('installed-build', true, `${installedFile} is already sha256 ${installedSha256} (2.2.0)`);
-  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0' || installedBuild === '2.1.0') {
+  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0' || installedBuild === '2.1.0' || installedBuild === '2.2.0') {
     add(
       'installed-build',
       true,
