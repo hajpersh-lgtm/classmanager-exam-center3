@@ -662,13 +662,13 @@ test('every stop condition is reported with the fix, and nothing is executed on 
   fs.writeFileSync(candidate, '// not the build you think\n');
   const tampered = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(tampered.ok, false);
-  assert.match(tampered.problems.join('; '), /candidate-digest: .*not the pinned 2\.1\.0 digest/);
+  assert.match(tampered.problems.join('; '), /candidate-digest: .*not the pinned 2\.2\.0 digest/);
   assert.equal(calls.length, 0, 'an unverified candidate is never executed');
 
   // A missing candidate names the upload the owner has to do.
   fs.rmSync(candidate);
   const missing = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
-  assert.match(missing.problems.join('; '), /candidate-file: .*upload the 2\.1\.0 build/);
+  assert.match(missing.problems.join('; '), /candidate-file: .*upload the 2\.2\.0 build/);
 });
 
 test('a held lock stops the upgrade and a dead one does not', async () => {
@@ -709,7 +709,7 @@ test('an installed build that is neither pinned digest is blocking, never adviso
   assert.equal(report.installed.build, 'unknown');
   const check = report.checks.find((entry) => entry.id === 'installed-build');
   assert.equal(check.ok, false);
-  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0 or 2\.1\.0 digests/);
+  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0 or 2\.2\.0 digests/);
   assert.match(report.problems.join('; '), /owner must investigate/);
   assert.equal(calls.length, 0, 'nothing is executed while the installed build is unknown');
 
@@ -920,7 +920,7 @@ test('an install that does not verify is rolled back from the backup', async () 
   assert.equal(result.rollback.verified, true);
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is the build that was there before');
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
-  assert.match(result.problems.join('; '), /version: .*not version 2\.1\.0/);
+  assert.match(result.problems.join('; '), /version: .*not version 2\.2\.0/);
   assert.equal(calls.length, 3, 'the preflight is not asked of a build that failed its contract');
   for (const call of calls) assert.equal(call.digest, tool.AGENT_2_2_0_SHA256, `${call.mode} ran unverified bytes`);
 });
