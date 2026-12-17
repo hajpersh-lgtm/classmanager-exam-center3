@@ -96,7 +96,7 @@ function uploadCandidate(host) {
  * purpose: the tool must never execute it, so its content only has to be
  * recognisable in a backup. The shipped `1.0.0` bytes are not in this repository,
  * so `knownBuildsFor()` registers this digest as the 1.0.0 stand-in — the tool's
- * own default still knows exactly two digests.
+ * own default recognises the published 1.0.0, 2.0.0, 2.1.0 and 2.2.0 builds.
  */
 const LEGACY_BYTES = '// the 1.0.0 build: no argument parsing, falls through into a release run\n';
 const LEGACY_SHA256 = sha256(LEGACY_BYTES);
@@ -109,7 +109,7 @@ function installLegacy(host, { bytes = LEGACY_BYTES, mode = 0o700 } = {}) {
 }
 
 /**
- * The digest map every report in this suite is given: the two pinned builds plus
+ * The digest map every report in this suite is given: the pinned production builds plus
  * the stand-in above. Production passes nothing and gets only the two pins.
  */
 const knownBuildsFor = () => ({
@@ -696,6 +696,18 @@ test('a held lock stops the upgrade and a dead one does not', async () => {
 
 /* ------------------------------------------------- unknown installed builds */
 
+test('the installed 2.1.0 build is recognised as a safe upgrade source', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  installLegacy(host);
+  const { spawn } = fakeSpawn();
+  const knownBuilds = { ...knownBuildsFor(), [LEGACY_SHA256]: '2.1.0' };
+  const report = tool.upgradeReport({ ...options(host, { knownBuilds }), spawn, processScan: quietScan });
+  assert.equal(report.ok, true, report.problems.join('; '));
+  assert.equal(report.installed.build, '2.1.0');
+  assert.equal(report.checks.find((entry) => entry.id === 'installed-build').ok, true);
+});
+
 test('an installed build that is neither pinned digest is blocking, never advisory', async () => {
   const tool = await loadTool();
   const host = makeHost();
@@ -709,7 +721,7 @@ test('an installed build that is neither pinned digest is blocking, never adviso
   assert.equal(report.installed.build, 'unknown');
   const check = report.checks.find((entry) => entry.id === 'installed-build');
   assert.equal(check.ok, false);
-  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0 or 2\.2\.0 digests/);
+  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0, 2\.1\.0 or 2\.2\.0 digests/);
   assert.match(report.problems.join('; '), /owner must investigate/);
   assert.equal(calls.length, 0, 'nothing is executed while the installed build is unknown');
 
