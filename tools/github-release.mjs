@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(HERE, '..');
 
-/** The commit Xdars 3.0.0 was reviewed and packaged from. */
+/** The original commit Xdars 3.0.0 was reviewed and packaged from. */
 export const RELEASE_COMMIT_SHA = '68c062562459320064ebd8e56a9f20ceada70660';
 
 /**
@@ -48,6 +48,20 @@ export const APPROVED_RELEASES = {
       {
         path: 'dist/xdars-3.0.0.zip',
         sha256: 'b9cbc7430e0cd304b00b1a79fbca6f96a092aa4cc325c97c725508dc534ec72b',
+      },
+    ],
+  },
+  '3.0.1': {
+    commit: 'e4dde1b43dd89c80c359738a002eb44455cb4857',
+    manifest: 'docs/RELEASE-3.0.1-SHA256SUMS',
+    artifacts: [
+      {
+        path: 'dist/Xdars_v3.0.1.html',
+        sha256: '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52',
+      },
+      {
+        path: 'dist/xdars-3.0.1.zip',
+        sha256: 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb',
       },
     ],
   },

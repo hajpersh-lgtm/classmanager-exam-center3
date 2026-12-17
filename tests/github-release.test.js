@@ -108,10 +108,10 @@ test('the committed manifest lists exactly the approved hashes', async () => {
 
 test('an unapproved version is refused even with a valid commit', async () => {
   const { validateInputs, evaluateRelease } = await load();
-  for (const version of ['3.0.1', '2.2.0', '', null, undefined]) {
+  for (const version of ['3.0.2', '2.2.0', '', null, undefined]) {
     assert.ok(validateInputs({ version, expectedCommitSha: SHA }).length > 0, `${version} must be refused`);
   }
-  const result = evaluateRelease(validContext({ version: '3.0.1' }));
+  const result = evaluateRelease(validContext({ version: '3.0.2' }));
   assert.equal(result.ok, false);
   assert.equal(result.stage, 'inputs');
   assert.match(result.errors.join('\n'), /no approved release record/);
