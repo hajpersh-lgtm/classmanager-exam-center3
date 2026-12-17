@@ -1,16 +1,14 @@
 # Xdars 3.0.1 — patch release candidate
 
-Patch release prepared for review. **Nothing in this release was deployed, no GitHub Release was
-published, no migration was run against a production database and no host was changed.**
+Patch release candidate prepared for review. **Nothing in this release has been deployed, no GitHub Release has been
+published, no migration has been run against a production database and no host has been changed.**
 
 ## Base
 
 - Repository: `hajpersh-lgtm/classmanager-exam-center3`
-- Base commit (main): `a29bb98582f75915df79ad8a8c9720b95758c5cf` — the merge of PR #106, on top of
-  PRs #101, #102, #103 and #104.
-- Release branch: `prepare-release-v301` (this session's working branch), PR opened against `main`.
-- The last CI run on the base commit was green (frontend, backend on PostgreSQL 16 and 18,
-  cPanel build, Docker image / persistent-volume checks, main release guard).
+- Approved release-source commit: `e4dde1b43dd89c80c359738a002eb44455cb4857` — the verified merge commit of PR #111 on `main`.
+- The 3.0.1 HTML and ZIP are committed at this exact tree; their hashes are pinned below and in `docs/RELEASE-3.0.1-SHA256SUMS`.
+- The merged main commit passed frontend, backend on PostgreSQL 16 and 18, cPanel build, Docker image / persistent-volume checks, and the main-branch release guard.
 
 ## Version decision
 
@@ -110,8 +108,7 @@ is the photo upload body (below), which the server keeps compatible with the old
   ZIP: a manifest inside the archive could only carry a stale hash of that archive. The external
   `docs/RELEASE-3.0.1-SHA256SUMS` records both artifact hashes and
   `tests/release-hashes-3.0.1.test.js` pins the rule.
-- `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
-  owner-approved step and this release does not add itself to that gate.
+- `tools/github-release.mjs` keeps the 3.0.0 record unchanged and adds an explicit 3.0.1 approval bound to the exact merged commit and the two hashes in this manifest. Publishing the GitHub Release remains a separate owner-approved step.
 - The frontend CI job installs the root devDependency before running the suite.
   `tests/production-bundle.test.js` minifies with `terser` — the same package `tools/build-frontend.mjs`
   uses — and the job never installed it, so in a clean checkout the file failed to load

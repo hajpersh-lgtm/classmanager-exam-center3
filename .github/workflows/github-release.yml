@@ -42,10 +42,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Approved release version, exactly as recorded (3.0.0)"
+        description: "Approved release version, exactly as recorded (3.0.1)"
         type: string
         required: true
-        default: "3.0.0"
+        default: "3.0.1"
       expected_commit_sha:
         description: "Full 40-character SHA of the approved main commit"
         type: string

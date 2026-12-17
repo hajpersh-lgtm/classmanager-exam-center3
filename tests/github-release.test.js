@@ -108,10 +108,10 @@ test('the committed manifest lists exactly the approved hashes', async () => {
 
 test('an unapproved version is refused even with a valid commit', async () => {
   const { validateInputs, evaluateRelease } = await load();
-  for (const version of ['3.0.1', '2.2.0', '', null, undefined]) {
+  for (const version of ['3.0.2', '2.2.0', '', null, undefined]) {
     assert.ok(validateInputs({ version, expectedCommitSha: SHA }).length > 0, `${version} must be refused`);
   }
-  const result = evaluateRelease(validContext({ version: '3.0.1' }));
+  const result = evaluateRelease(validContext({ version: '3.0.2' }));
   assert.equal(result.ok, false);
   assert.equal(result.stage, 'inputs');
   assert.match(result.errors.join('\n'), /no approved release record/);
@@ -676,4 +676,38 @@ test('the gate reads the artifacts from the directory it is given', () => {
   } finally {
     fs.rmSync(copy, { recursive: true, force: true });
   }
+});
+
+
+/* ---------------------------------------------- approved 3.0.1 record */
+
+test('3.0.1 is approved only for the merged, reviewed main commit and its committed artifacts', async () => {
+  const { APPROVED_RELEASES, hashArtifacts, validateManifest, validateCommit, tagFor, releaseNotes } = await load();
+  const commit = 'e4dde1b43dd89c80c359738a002eb44455cb4857';
+  const record = APPROVED_RELEASES['3.0.1'];
+  assert.ok(record);
+  assert.equal(record.commit, commit);
+  assert.equal(record.manifest, 'docs/RELEASE-3.0.1-SHA256SUMS');
+  assert.deepEqual(record.artifacts.map(({ path, sha256 }) => [path, sha256]), [
+    ['dist/Xdars_v3.0.1.html', '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
+    ['dist/xdars-3.0.1.zip', 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
+  ]);
+  assert.deepEqual(
+    hashArtifacts(root, '3.0.1').map(({ path, exists, sha256 }) => [path, exists, sha256]),
+    [
+      ['dist/Xdars_v3.0.1.html', true, '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
+      ['dist/xdars-3.0.1.zip', true, 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
+    ],
+  );
+  const manifest = fs.readFileSync(path.join(root, record.manifest), 'utf8');
+  assert.deepEqual(validateManifest({ version: '3.0.1', manifestText: manifest }), []);
+  assert.deepEqual(validateCommit({ version: '3.0.1', expectedCommitSha: commit, headSha: commit }), []);
+  assert.equal(tagFor('3.0.1'), 'v3.0.1');
+  assert.match(releaseNotes({ version: '3.0.1' }), new RegExp(commit));
+});
+
+test('3.0.0 release record remains immutable when 3.0.1 is approved', async () => {
+  const { APPROVED_RELEASES } = await load();
+  assert.equal(APPROVED_RELEASES['3.0.0'].commit, '68c062562459320064ebd8e56a9f20ceada70660');
+  assert.equal(APPROVED_RELEASES['3.0.0'].manifest, 'docs/RELEASE-3.0.0-SHA256SUMS');
 });

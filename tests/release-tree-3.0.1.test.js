@@ -23,6 +23,10 @@ const tree = require('./support/release-tree');
 
 const root = path.join(__dirname, '..');
 const VERSION = '3.0.1';
+// The release package is built from this approved source commit. The PR that
+// approves the release gate adds workflow/docs/tests after that source snapshot;
+// those governance files must not be expected inside the already-built app ZIP.
+const RELEASE_SOURCE_COMMIT = 'e4dde1b43dd89c80c359738a002eb44455cb4857';
 const PREFIX = 'xdars-' + VERSION + '/';
 const STANDALONE = 'Xdars_v' + VERSION + '.html';
 const zipPath = path.join(root, 'dist', 'xdars-' + VERSION + '.zip');
@@ -110,7 +114,8 @@ test('the expected tree comes from the commit, never from the working tree', { s
 
 function load() {
   const entries = readZip(fs.readFileSync(zipPath));
-  const { expected, excluded } = tree.expectedForRelease(root, VERSION);
+  const sourceTree = tree.trackedFiles(root, RELEASE_SOURCE_COMMIT);
+  const { expected, excluded } = tree.expectedForRelease(root, VERSION, sourceTree);
   return { entries, expected, excluded, result: tree.reconcile(expected, entries, PREFIX) };
 }
 
