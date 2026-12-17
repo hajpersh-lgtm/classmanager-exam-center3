@@ -1,6 +1,7 @@
 # Host agent upgrade checklist (manifest format 2)
 
-- **Agent version this document describes:** `2.1.0` (the installed build)
+- **Installed host agent:** `2.1.0` (still installed; no host change is part of this PR)
+- **Repository candidate:** `2.2.0` (fork-free gzip extraction; pending review and owner-approved host upgrade)
 - **Manifest format:** `2` (release provenance) · **State format:** `2` (signed deployment state)
 - **Applies to:** `/home/xdars/xdars-deploy-agent/apply-release.mjs` on the cPanel host
 - **Status of the host:** **upgraded.** The installed build is agent `2.1.0`
@@ -153,9 +154,10 @@ installed file can be named by commit without executing it:
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
-| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **the build installed on this host.** The probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **the build installed on this host.**
+| `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` | agent `2.2.0` — repository candidate: in-process Node zlib decompression and plain-tar inspection/extraction; **not installed on the host** | `2` | The probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
 
-Agent `2.1.0` is the build a publish needs, and it is what this host runs. `2.0.0` is still a
+Agent `2.1.0` is what this host currently runs. Candidate `2.2.0` removes the GNU tar `-z` dependency by streaming gzip through Node's built-in zlib, then listing and extracting the private uncompressed tar with plain GNU tar. It keeps the existing manifest, provenance, path, symlink, checksum, extracted-tree and health checks; it is not installed until the owner completes the separate upgrade. `2.0.0` is still a
 *known* build (so the upgrade tool will replace it), but it certifies a release from a readiness
 check alone: it accepts a green
 `/health/ready` from the process that answered, it probes `${CMEC_HEALTH_BASE_URL}/health/ready` by
