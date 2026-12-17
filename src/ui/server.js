@@ -4,7 +4,8 @@
  * This screen is deliberately separate from the local demonstration workspace.
  * It never falls back to local auth silently: if the API is unreachable the
  * user sees an explicit connection message, and the local demo is an opt-in
- * button that says it is a demonstration.
+ * button that says it is a demonstration. The served sign-in form itself offers
+ * no demonstration entry; only the offline screen (no server answering) does.
  */
 (function (root) {
   'use strict';
@@ -294,7 +295,15 @@
         try {
           await fn();
         } catch (error) {
-          fail((error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.');
+          // A 403 on teacher sign-in is the server refusing a `pending`
+          // account: the message already says approval is needed, and the
+          // note names the state so the person knows it is not a bad password.
+          const pending = !isStudent && error && error.status === 403;
+          errorHost.show(
+            (error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.',
+            pending ? 'وضعیت حساب شما «در انتظار تأیید» است؛ پس از تأیید مدیر سامانه می‌توانید وارد شوید.' : null
+          );
+          (fields || []).forEach((field) => field.setAttribute('aria-invalid', 'true'));
         }
       });
     }
@@ -342,7 +351,7 @@
         },
         isRegister ? A.field('نام معلم', name, { icon: 'users' }) : null,
         A.field('ایمیل', email, { icon: 'mail' }),
-        A.field('گذرواژه', A.passwordReveal(password), {
+        A.field('رمز عبور', A.passwordReveal(password), {
           icon: 'lock',
           hint: isRegister ? 'حداقل ۸ نویسه؛ ترکیبی از حرف و رقم.' : null
         }),
@@ -363,7 +372,7 @@
         dir: 'ltr'
       });
       const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
-      const button = A.submitButton('ورود به ایکس درس');
+      const button = A.submitButton('ورود دانش‌آموز');
       fields.push(nationalCode, password);
       return h(
         'form',
@@ -402,51 +411,54 @@
       'نقش کاربر'
     );
 
+    // The teacher access request is a sentence with one button in it: the
+    // account it creates is still `pending` until the platform administrator
+    // approves it, so the wording promises a request, never instant access.
     const modeSwitch = isStudent
       ? null
-      : A.segmented(
-          [
-            { id: 'teacher-login', label: 'ورود' },
-            { id: 'teacher-register', label: 'ثبت‌نام' }
-          ],
-          active,
-          go,
-          'auth-seg',
-          'ورود یا ثبت‌نام'
-        );
+      : isRegister
+        ? A.switchLink('حساب معلم دارید؟', 'ورود', () => go('teacher-login'))
+        : A.switchLink(
+            'برای دریافت دسترسی معلم،',
+            'درخواست خود را ثبت کنید',
+            () => go('teacher-register'),
+            'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+          );
 
     const foot = isStudent
       ? h(
           'div',
           { class: 'auth-form-foot' },
-          h('p', { text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
-          h('p', { text: 'اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
+          h('p', { text: 'رمز عبور را از معلم خود بگیرید.' }),
+          h('p', { text: 'اگر کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
         )
       : h(
           'div',
           { class: 'auth-form-foot' },
-          h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
-          isRegister
-            ? null
-            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          localDemo('signInLink')
+          modeSwitch,
+          h(
+            'p',
+            { class: 'auth-foot-secure' },
+            D.icon('lock', 13),
+            h('span', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
+          )
         );
 
     setView(
       app(),
       A.shell({
+        role: isStudent ? 'student' : 'teacher',
         content: [
           A.head(
-            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'ساخت حساب معلم' : 'ورود به حساب',
+            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'درخواست دسترسی معلم' : 'ورود به حساب',
             isStudent
-              ? 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.'
+              ? 'کد ملی و رمز عبور خود را وارد کنید.'
               : isRegister
-                ? 'حساب معلم بسازید و فضای کاری آموزشگاه را راه بیندازید.'
-                : 'برای ادامه، وارد حساب معلم خود شوید.',
+                ? 'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+                : 'با ایمیل و رمز عبور خود وارد شوید.',
             isStudent ? 'پنل دانش‌آموز' : 'پنل معلم'
           ),
           roleSwitch,
-          modeSwitch,
           isStudent ? studentForm() : teacherForm(),
           foot
         ]

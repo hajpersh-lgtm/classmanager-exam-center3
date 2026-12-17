@@ -3,9 +3,10 @@
  *
  * Nothing in this module talks to the API, keeps a session or decides who may
  * sign in: server.js owns every request, error message and the enterSession
- * hand-off. These helpers only assemble the two-column brand/form shell, the
- * labelled fields, the password reveal control, the role switch and the submit
- * button, so both sign-in paths share one visual language.
+ * hand-off. These helpers only assemble the light two-column stage — the
+ * introduction column and the form column — the labelled fields, the password
+ * reveal control, the role choice and the submit button, so both sign-in paths
+ * share one visual language.
  */
 (function (root) {
   'use strict';
@@ -13,54 +14,138 @@
   const D = CM.dom;
   const h = D.h;
 
-  const POINTS = [
-    { icon: 'shield', text: 'نشست امن؛ رمزها فقط هش‌شده روی سرور نگهداری می‌شوند' },
-    { icon: 'users', text: 'فضای کاری جداگانه برای معلم و دانش‌آموز' },
-    { icon: 'chart', text: 'طراحی آزمون، اجرا، تصحیح و گزارش در یک جا' }
-  ];
+  /**
+   * The introduction column is the one part of the screen that changes with the
+   * chosen role: a teacher sees an exam under construction and the result of a
+   * class, a student sees one question being answered. Both are the same
+   * drawing, so the two roles feel like one product, not two products.
+   */
+  const ROLE_COPY = {
+    teacher: {
+      eyebrow: 'پنل معلم',
+      text: 'آزمون بسازید، کلاس را مدیریت کنید و نتیجه هر دانش‌آموز را یک‌جا ببینید.',
+      tag: 'ساخت آزمون',
+      footNote: 'نشست امن روی سرور'
+    },
+    student: {
+      eyebrow: 'پنل دانش‌آموز',
+      text: 'وارد آزمون شوید، با تمرکز پاسخ بدهید و نتیجه خود را همان‌جا ببینید.',
+      tag: 'آزمون ریاضی',
+      footNote: 'نشست امن روی سرور'
+    }
+  };
 
-  function brandPanel(options) {
+  /** One answer bubble; `is-on` is the chosen answer. */
+  function bubble(on) {
+    return h('span', { class: 'auth-illus-dot' + (on ? ' is-on' : '') });
+  }
+
+  /** Teacher sheet: one question line with its four answer bubbles. */
+  function answerRow(marked) {
+    const dots = [];
+    for (let i = 0; i < 4; i += 1) dots.push(bubble(i === marked));
+    return h(
+      'span',
+      { class: 'auth-illus-row' },
+      h('span', { class: 'auth-illus-line' }),
+      h('span', { class: 'auth-illus-dots' }, dots)
+    );
+  }
+
+  /** Student sheet: one answer option, its bubble first in reading order. */
+  function optionRow(on, short) {
+    return h(
+      'span',
+      { class: 'auth-illus-opt' + (on ? ' is-on' : '') },
+      bubble(on),
+      h('span', { class: 'auth-illus-line' + (short ? ' is-short' : '') })
+    );
+  }
+
+  function illustration(role) {
+    const teacher = role !== 'student';
+    const copy = ROLE_COPY[teacher ? 'teacher' : 'student'];
+    const bars = [];
+    for (let i = 0; i < 4; i += 1) bars.push(h('span', { class: 'auth-illus-bar' }));
+    return h(
+      'div',
+      { class: 'auth-illus is-' + (teacher ? 'teacher' : 'student'), 'aria-hidden': 'true' },
+      h('span', { class: 'auth-illus-glow' }),
+      h('span', { class: 'auth-illus-grid' }),
+      h('span', { class: 'auth-illus-orbit auth-illus-orbit-a' }),
+      h('span', { class: 'auth-illus-orbit auth-illus-orbit-b' }),
+      h(
+        'span',
+        { class: 'auth-illus-sheet' },
+        h(
+          'span',
+          { class: 'auth-illus-sheet-top' },
+          h('span', { class: 'auth-illus-tag' }, D.icon(teacher ? 'builder' : 'exam', 12), h('span', { text: copy.tag })),
+          h('span', { class: 'auth-illus-pips' }, h('span'), h('span'), h('span'))
+        ),
+        teacher
+          ? h('span', { class: 'auth-illus-body' }, answerRow(1), answerRow(2), answerRow(0))
+          : h(
+              'span',
+              { class: 'auth-illus-body' },
+              h(
+                'span',
+                { class: 'auth-illus-question' },
+                h('span', { class: 'auth-illus-line' }),
+                h('span', { class: 'auth-illus-line is-short' })
+              ),
+              optionRow(true),
+              optionRow(false),
+              optionRow(false, true)
+            ),
+        h('span', { class: 'auth-illus-progress' }, h('span', { class: 'auth-illus-progress-fill' }))
+      ),
+      teacher
+        ? h(
+            'span',
+            { class: 'auth-illus-float is-results' },
+            h('span', { class: 'auth-illus-float-head' }, D.icon('chart', 12), h('span', { text: 'نتایج کلاس' })),
+            h('span', { class: 'auth-illus-bars' }, bars)
+          )
+        : h(
+            'span',
+            { class: 'auth-illus-float is-timer' },
+            h('span', { class: 'auth-illus-float-head' }, D.icon('clock', 12), h('span', { text: 'زمان آزمون' })),
+            h('span', { class: 'auth-illus-time', text: '۲۳:۵۹' })
+          ),
+      h('span', { class: 'auth-illus-badge' }, D.icon('check', 18))
+    );
+  }
+
+  /**
+   * The introduction column: the real logo, the product's name and one line
+   * about this screen — plus the drawing of the chosen role. The sign-in page
+   * is not the place for a feature list, so the copy stays a description of the
+   * product, never a pitch.
+   */
+  function brandPanel(options, role) {
     const o = options || {};
-    const points = o.points === false ? [] : o.points || POINTS;
+    const copy = ROLE_COPY[role === 'student' ? 'student' : 'teacher'];
     return h(
       'aside',
-      { class: 'auth-brand-panel' },
-      h('span', { class: 'auth-shape auth-shape-a', 'aria-hidden': 'true' }),
-      h('span', { class: 'auth-shape auth-shape-b', 'aria-hidden': 'true' }),
-      h('span', { class: 'auth-shape auth-shape-c', 'aria-hidden': 'true' }),
+      { class: 'auth-brand-panel is-' + (role === 'student' ? 'student' : 'teacher') },
       h(
         'div',
         { class: 'auth-brand-inner' },
-        h('div', { class: 'auth-brand-logo' }, D.logo('auth-brand-img', 36)),
+        h('div', { class: 'auth-brand-logo' }, D.logo('auth-brand-img', 38)),
         h(
           'div',
           { class: 'auth-brand-copy' },
-          h('p', { class: 'auth-eyebrow', text: o.eyebrow || 'سامانه آزمون هوشمند' }),
-          h('h1', { class: 'auth-brand-title', text: o.title || 'ایکس درس' }),
-          h('p', {
-            class: 'auth-brand-text',
-            text: o.text || 'آزمون‌ها را طراحی کنید، به کلاس تخصیص دهید و نتیجه را همان‌جا ببینید — با یک ورود ساده و امن.'
-          })
+          h('p', { class: 'auth-eyebrow', text: o.eyebrow || copy.eyebrow }),
+          h('p', { class: 'auth-brand-title', text: o.title || 'ایکس‌درس' }),
+          h('p', { class: 'auth-brand-text', text: o.text || copy.text })
         ),
-        points.length
-          ? h(
-              'ul',
-              { class: 'auth-points' },
-              points.map((point) =>
-                h(
-                  'li',
-                  null,
-                  h('span', { class: 'auth-point-ico', 'aria-hidden': 'true' }, D.icon(point.icon, 16)),
-                  h('span', { text: point.text })
-                )
-              )
-            )
-          : null,
+        illustration(role),
         h(
-          'div',
+          'p',
           { class: 'auth-brand-foot' },
           D.icon('lock', 14),
-          h('span', { text: 'دسترسی امن با نشست سروری' })
+          h('span', { text: o.footNote || copy.footNote })
         )
       )
     );
@@ -68,21 +153,24 @@
 
   /**
    * The full screen: brand panel beside the form panel, one column on phones.
-   * `compact: true` drops the brand panel and sizes one narrow card to its own
-   * content — the shape a single short form (the password-recovery page) needs,
-   * instead of the wide two-column sign-in stage.
+   * `role` drives the introduction column's drawing and copy, so switching the
+   * role changes the whole stage, not only the form. `compact: true` drops the
+   * brand panel and sizes one narrow card to its own content — the shape a
+   * single short form (the password-recovery page) needs, instead of the wide
+   * two-column sign-in stage.
    */
   function shell(options) {
     const o = options || {};
     const compact = o.compact === true;
+    const role = o.role === 'student' ? 'student' : 'teacher';
     const brand = o.brand || {};
     return h(
       'div',
-      { class: 'auth-shell' + (compact ? ' auth-shell-compact' : '') },
+      { class: 'auth-shell' + (compact ? ' auth-shell-compact' : '') + ' is-' + role },
       h(
         'div',
-        { class: 'auth-stage' },
-        compact ? null : brandPanel(o.brand),
+        { class: 'auth-stage is-' + role },
+        compact ? null : brandPanel(o.brand, role),
         h(
           'section',
           { class: 'auth-form-panel' },
@@ -94,7 +182,7 @@
                   'div',
                   { class: 'auth-compact-brand' },
                   D.logo('auth-compact-logo', 26),
-                  h('span', { class: 'auth-compact-name', text: brand.title || 'ایکس درس' })
+                  h('span', { class: 'auth-compact-name', text: brand.title || 'ایکس‌درس' })
                 )
               : null,
             o.content
@@ -196,12 +284,12 @@
   }
 
   /**
-   * Segmented switch used for the teacher/student role and the login/register
-   * mode. It re-renders the whole screen, so it is a group of toggle buttons
-   * (`aria-pressed`), never an ARIA tablist: tabs would promise a tabpanel and
-   * arrow-key navigation that do not exist, and every control here is already a
-   * real, tabbable button. The group carries a name, because a bare "group" in a
-   * screen reader says nothing about what the two buttons choose between.
+   * Segmented switch used for the teacher/student role. It re-renders the whole
+   * screen, so it is a group of toggle buttons (`aria-pressed`), never an ARIA
+   * tablist: tabs would promise a tabpanel and arrow-key navigation that do not
+   * exist, and every control here is already a real, tabbable button. The group
+   * carries a name, because a bare "group" in a screen reader says nothing
+   * about what the two buttons choose between.
    */
   function segmented(items, activeId, onChange, className, label) {
     const wrap = h('div', { class: className || 'auth-seg', role: 'group', 'aria-label': label || null });
@@ -227,6 +315,28 @@
   }
 
   /**
+   * One sentence that switches between two screens of the same form ("برای
+   * دریافت دسترسی معلم، درخواست خود را ثبت کنید."). It is a real button inside
+   * the sentence, so it is reachable by keyboard and announced as an action,
+   * while the sentence around it explains what the action leads to — the
+   * teacher access request that the platform administrator still has to
+   * approve. `note` is the optional line under it saying what happens next.
+   */
+  function switchLink(promptText, actionLabel, onClick, note) {
+    return h(
+      'div',
+      { class: 'auth-switch' },
+      h(
+        'p',
+        { class: 'auth-switch-line' },
+        h('span', { class: 'auth-switch-prompt', text: promptText }),
+        h('button', { type: 'button', class: 'auth-switch-btn', onclick: onClick }, h('span', { text: actionLabel }), D.icon('arrowLeft', 14))
+      ),
+      note ? h('p', { class: 'auth-switch-note', text: note }) : null
+    );
+  }
+
+  /**
    * The screen a teacher sees right after registering. Public registration
    * creates a `pending` account and issues no session, so there is nothing to
    * enter: this confirms the request, names the address it was made with and
@@ -238,7 +348,7 @@
     const SUPPORT_ID = '@xdars_ir';
     const SUPPORT_URL = 'https://t.me/xdars_ir';
     return shell({
-      brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+      brand: { eyebrow: 'پنل معلم', title: 'ایکس‌درس' },
       content: [
         head('حساب شما در انتظار تأیید است', 'درخواست شما ثبت شده و منتظر تأیید مدیر است.', 'پنل معلم'),
         h(
@@ -293,15 +403,26 @@
     });
   }
 
-  /** Form-level message slot: the server's own text, announced immediately. */
+  /**
+   * Form-level message slot: the server's own text, announced immediately.
+   * `note` is an optional second line for state the message alone does not name
+   * (a teacher account that still waits for approval).
+   */
   function errorSlot() {
     // `role="alert"` is already assertive; an extra `aria-live="polite"` here
     // would contradict it and can make the same message announced twice.
     const el = h('div', { class: 'auth-error', role: 'alert' });
-    el.show = function (message) {
+    el.show = function (message, note) {
       el.textContent = '';
       el.appendChild(D.icon('warning', 16));
-      el.appendChild(h('span', { text: message }));
+      el.appendChild(
+        h(
+          'span',
+          { class: 'auth-error-body' },
+          h('span', { class: 'auth-error-msg', text: message }),
+          note ? h('span', { class: 'auth-error-note', text: note }) : null
+        )
+      );
       el.classList.add('is-visible');
     };
     el.clear = function () {
@@ -320,6 +441,7 @@
     passwordReveal: passwordReveal,
     submitButton: submitButton,
     segmented: segmented,
+    switchLink: switchLink,
     errorSlot: errorSlot
   };
 })(typeof window !== 'undefined' ? window : globalThis);
