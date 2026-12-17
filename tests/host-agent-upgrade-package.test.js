@@ -700,6 +700,7 @@ test('the installed 2.1.0 build is recognised as a safe upgrade source', async (
   const tool = await loadTool();
   const host = makeHost();
   installLegacy(host);
+  uploadCandidate(host);
   const { spawn } = fakeSpawn();
   const knownBuilds = { ...knownBuildsFor(), [LEGACY_SHA256]: '2.1.0' };
   const report = tool.upgradeReport({ ...options(host, { knownBuilds }), spawn, processScan: quietScan });
@@ -712,6 +713,7 @@ test('the installed 2.2.0 build is recognised as the current pinned build', asyn
   const tool = await loadTool();
   const host = makeHost();
   installLegacy(host, { bytes: fs.readFileSync(AGENT) });
+  uploadCandidate(host);
   const { spawn } = fakeSpawn();
   const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(report.ok, true, report.problems.join('; '));
