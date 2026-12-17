@@ -1102,7 +1102,7 @@ test('every digest an operator compares on the host is the full, canonical 2.2.0
   assert.equal(canonical, sha256(fs.readFileSync(AGENT)), 'the pinned 2.2.0 digest is the agent in this repository');
 
   // Every build these documents may legitimately name.
-  const known = new Set([LEGACY_SHA256, tool.AGENT_1_0_0_SHA256, tool.AGENT_2_0_0_SHA256, canonical]);
+  const known = new Set([LEGACY_SHA256, tool.AGENT_1_0_0_SHA256, tool.AGENT_2_0_0_SHA256, tool.AGENT_2_1_0_SHA256, canonical]);
 
   for (const file of ['docs/HOST-AGENT-UPGRADE-CHECKLIST.md', RUNBOOK]) {
     const text = read(file);
