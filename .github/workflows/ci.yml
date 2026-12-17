@@ -18,6 +18,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+      # The suite is dependency-free except for one declared devDependency:
+      # `tests/production-bundle.test.js` minifies with `terser`, exactly as
+      # tools/build-frontend.mjs does. Without this step the file cannot load
+      # ("Cannot find module 'terser'") and the job fails for a reason that is
+      # not a product defect — the same install `deploy/cpanel/build.sh` runs.
+      - name: Install the build-only dev dependency
+        run: npm ci --include=dev --no-audit --no-fund
       - name: Run frontend tests
         run: node --test tests/*.test.js
 

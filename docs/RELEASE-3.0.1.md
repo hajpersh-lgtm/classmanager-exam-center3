@@ -101,6 +101,11 @@ is the photo upload body (below), which the server keeps compatible with the old
   `tests/release-hashes-3.0.1.test.js` pins the rule.
 - `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
   owner-approved step and this release does not add itself to that gate.
+- The frontend CI job installs the root devDependency before running the suite.
+  `tests/production-bundle.test.js` minifies with `terser` — the same package `tools/build-frontend.mjs`
+  uses — and the job never installed it, so in a clean checkout the file failed to load
+  (`Cannot find module 'terser'`) and the check reported a failure that was not a product defect.
+  The job now runs `npm ci --include=dev`, exactly the install `deploy/cpanel/build.sh` performs.
 - `deploy/cpanel/build.sh` pins `umask 022` for its installs and runs
   `deploy/cpanel/verify-sharp-native.js` after the prune, so the sharp native binding cannot be
   installed without its read bits and a host that cannot load it fails the build (§16 of
