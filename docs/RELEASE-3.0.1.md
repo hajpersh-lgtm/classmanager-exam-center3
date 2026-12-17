@@ -85,13 +85,17 @@ is the photo upload body (below), which the server keeps compatible with the old
   `tests/release-hashes-3.0.1.test.js` pins the rule.
 - `tools/github-release.mjs` still lists only 3.0.0: publishing a GitHub Release is a separate,
   owner-approved step and this release does not add itself to that gate.
+- `deploy/cpanel/build.sh` pins `umask 022` for its installs and runs
+  `deploy/cpanel/verify-sharp-native.js` after the prune, so the sharp native binding cannot be
+  installed without its read bits and a host that cannot load it fails the build (§16 of
+  `docs/DEPLOYMENT-CPANEL.md`). No runtime code changed.
 
 ## Artifacts
 
 | Artifact | Size | Built from |
 | --- | --- | --- |
 | `dist/Xdars_v3.0.1.html` | 2917 KB, 88 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.1.zip` | 590 files | `node tools/package-release.mjs` on this commit |
+| `dist/xdars-3.0.1.zip` | 4312 KB, 595 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and rebuilt together after the last code change, so the
 ZIP carries the same standalone HTML as `dist/`. The archive was rebuilt once more on the merged
@@ -138,14 +142,83 @@ The published 3.0.0 pair stays valid independently:
 sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
 ```
 
+## Additional audit before merge (this revision)
+
+Three open items were closed on the release branch. No runtime code changed, and the published
+3.0.0 artifacts were not touched.
+
+### The sharp native binding on the host — not a missing exec bit
+
+The host test reported that sharp 0.35.6 (Node.js 24.24.0, libvips 8.18.8) loaded only after the
+`.node` binding was changed from `644` to `755`. Reproduced on the release toolchain:
+
+| Observation | Result |
+| --- | --- |
+| Mode the published `@img/sharp-linux-x64` tarball stores | `0644` (`tar -tvzf`) |
+| `npm ci` with umask `022` | binding installed `0644` |
+| `npm ci` with umask `077` | binding installed `0600` |
+| Load as another user, mode `0644` | loads (sharp 0.35.6, libvips 8.18.8) |
+| Load as another user, mode `0600` | `ERR_DLOPEN_FAILED … Permission denied` |
+| Load as another user, mode `0755` | loads, exactly like `0644` |
+
+npm extracts every tarball entry with its stored mode masked by the installing process's umask, so
+the mode is decided by the umask, not by sharp. `dlopen` needs **read** permission, never execute:
+`0644` is the correct mode, `0755` adds nothing, and the host symptom is a binding that lost its
+read bits — a hardened umask, or an install owned by another user. The permanent, repeatable fix:
+
+- `deploy/cpanel/build.sh` pins `umask 022`, so its `npm ci` cannot install a `0600` binding;
+- `deploy/cpanel/verify-sharp-native.js` runs after the prune, adds the read bits to the binding
+  files sharp ships (no exec bit, no write bit, never recursive), then loads sharp and encodes a
+  1×1 WebP, and fails the build with the file, its mode, its owner and the directory modes when the
+  host still cannot use it.
+
+It works with cPanel/Passenger because it is plain Node.js run by the same node binary `build.sh`
+already resolves (no shims, no new dependency), and it is exercised on Linux/Node.js 24 by CI: the
+*cPanel build* job runs `build.sh` itself, and `backend/src/test/sharp-native.test.ts` asserts the
+installed binding's read bits and a real encode in both *Backend tests* jobs. The host's
+glibc/CPU requirement (2.28+, SSE4.2) is unchanged and still needs the one manual pass listed at the
+end of this file.
+
+### The photo path — audited, no defect found
+
+| Requirement | Where it is enforced | Evidence |
+| --- | --- | --- |
+| Upload only by a manager of the student's workspace | `studentMembership` → `access.requireManager` | `tests/student-photo.test.ts`: 401 anonymous, 403 foreign workspace |
+| Read only by a session with a valid workspace membership | `SessionGuard` + `studentReadMembership` → `requireMember` | same suite; no public URL exists for either stored copy |
+| Delete and replace are manager-only | `studentMembership` on both routes | same suite |
+| Real format, size and dimensions checked before any decode | `student-photo.ts` (PNG CRC/IEND, JPEG SOF/EOI, WebP RIFF) | corrupt, fake, oversized, 20000×20000 and header-only files all refused with 422 |
+| Metadata dropped, orientation applied | `student-photo-codec.ts`: `sharp` is never given `withMetadata()`, and `rotate()` applies the orientation first | stored copies report no EXIF and are WebP 512×512 / ≤1600 px (test-asserted) |
+| Nothing stored when conversion fails | `optimizeStudentPhoto` throws before `upsert` | a refused upload leaves the previous photo byte-identical |
+| No internal detail in API errors | `ApiExceptionFilter`: generic message, internals logged only | an upload failure returns a Persian validation message, never a decoder message |
+| Body limit scoped to the route | `common/body-parsers.ts`: `PHOTO_BODY_LIMIT` 14 MB on that path only | the global JSON limit stays 8 MB |
+
+### The ZIP is reconciled with the Git tree
+
+`tests/release-tree-3.0.1.test.js` reads the tracked tree through Git and compares every path and
+every byte with `dist/xdars-3.0.1.zip`: an entry the tree does not have, a tracked file the archive
+lost, and a single changed byte all fail; the standalone HTML must equal `dist/Xdars_v3.0.1.html`;
+the manifest that names the ZIP may not travel inside it; nothing under a skipped directory or
+matching a secret/local-artifact rule may appear; and only the two explicit rules (skipped build
+output, the current manifest) may exclude a tracked file. The comparison itself is tested against
+synthetic archives, so each failure mode is proven rather than assumed. It caught a stale
+`deploy/cpanel/build.sh` in this revision before the ZIP was repacked.
+
+Consequence, recorded deliberately: while the 3.0.1 artifacts stay committed, any later change to a
+tracked file must be followed by `node tools/package-release.mjs` and a refreshed
+`docs/RELEASE-3.0.1-SHA256SUMS`, or the guard fails. That is the cost of keeping a reproducible
+archive in the tree; if the artifacts are later removed from the repository, this test goes with
+them.
+
 ## Verification actually executed
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **977 passed, 1 skipped, 0 failed** (978 tests) |
-| Backend unit + integration on PostgreSQL 16 | `npm test` in `backend/` against a fresh `cmec_test` database | **727 passed, 0 failed** |
-| Backend unit + integration on PostgreSQL 18 | same suite, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **727 passed, 0 failed** (serial, 362 s) |
-| cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean container | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, and `backend/node_modules/typescript` is pruned as the script requires |
+| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` | **997 passed, 1 skipped, 0 failed** (998 tests) |
+| Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **12 passed, 0 failed**: the committed ZIP reconciles with every tracked path and byte, and each synthetic failure mode (extra, missing, one changed byte, escape) is rejected |
+| sharp binding on Linux | `node deploy/cpanel/verify-sharp-native.js backend` and `backend/src/test/sharp-native.test.ts` | binding `0644`, sharp 0.35.6 / libvips 8.18.8 loads and encodes; a `0600` install is repaired to `0644` by read bits only and loads |
+| Backend unit + integration on PostgreSQL 16 | `npm test` in `backend/` against a fresh `cmec_test` database | **730 passed, 0 failed** |
+| Backend unit + integration on PostgreSQL 18 | same suite, `--test-concurrency=1` (the parallel runner exhausts the connection limit on 18) | **730 passed, 0 failed** (serial, 404 s) |
+| cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean container | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, `backend/node_modules/typescript` is pruned as the script requires, and the new binding step loads sharp 0.35.6 / libvips 8.18.8 from the installed binding |
 | Artifact integrity | `sha256sum -c docs/RELEASE-3.0.1-SHA256SUMS`, `tests/release-hashes-3.0.1.test.js` | both artifacts match; the ZIP carries the standalone HTML byte for byte; both published 3.0.0 files still match their own manifest |
 | Standalone artifact inspection | read of the built `dist/Xdars_v3.0.1.html` | its `<html>` element carries no `data-runtime="server"`, so the offline workspace keeps its entry points, and no `NATIONAL_CODE_` key name appears in the file |
 
@@ -168,9 +241,10 @@ sha256sum -c docs/RELEASE-3.0.0-SHA256SUMS
 - **The signed-in teacher profile screen on a real deployment.** The preview browser is an
   anonymous visitor, so the photo and profile dialogs were not exercised end to end here; they
   are covered by the frontend and backend suites and need one manual pass after the deploy.
-- **PostgreSQL 18 and the cPanel build in this session.** Both are recorded in the verification
-  table with their actual outcome; a failure there is not a pass, and the base commit's green CI
-  ran the same suites.
+- **A real cPanel/LiteSpeed/Passenger host.** PostgreSQL 18 and `deploy/cpanel/build.sh` were both
+  run in this revision and are recorded in the verification table with their actual outcome, but no
+  cPanel or LiteSpeed instance exists here. The sharp binding's host requirement (glibc 2.28+,
+  SSE4.2) and the Passenger socket handoff still need the one manual pass on the host.
 - **Real photo files from production.** The codec is tested with generated fixtures (including a
   24-megapixel frame and an EXIF-rotated one), not with an operator's real upload.
 - **A production migration run.** This release adds no migration; the 3.0.0 migrations are
