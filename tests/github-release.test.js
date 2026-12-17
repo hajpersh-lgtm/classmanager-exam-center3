@@ -681,42 +681,32 @@ test('the gate reads the artifacts from the directory it is given', () => {
 
 
 /* ---------------------------------------------- approved 3.0.1 record */
-const HTML_SHA = '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52';
-const ZIP_SHA = 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb';
 
 test('3.0.1 is approved only for the merged, reviewed main commit and its committed artifacts', async () => {
-  const gate = await import(pathToFileURL(TOOL).href);
-  const record = gate.APPROVED_RELEASES['3.0.1'];
+  const { createHash } = require('node:crypto');
+  const { APPROVED_RELEASES, validateManifest, validateCommit, tagFor, releaseNotes } = await load();
+  const commit = 'e4dde1b43dd89c80c359738a002eb44455cb4857';
+  const record = APPROVED_RELEASES['3.0.1'];
   assert.ok(record);
-  assert.equal(record.commit, COMMIT);
+  assert.equal(record.commit, commit);
   assert.equal(record.manifest, 'docs/RELEASE-3.0.1-SHA256SUMS');
   assert.deepEqual(record.artifacts.map(({ path, sha256 }) => [path, sha256]), [
-    [HTML, HTML_SHA],
-    [ZIP, ZIP_SHA],
+    ['dist/Xdars_v3.0.1.html', '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
+    ['dist/xdars-3.0.1.zip', 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
   ]);
-
-  const actual = record.artifacts.map(({ path: file }) => ({
-    path: file,
-    exists: fs.existsSync(path.join(root, file)),
-    sha256: createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex'),
-  }));
-  assert.deepEqual(actual, [
-    { path: HTML, exists: true, sha256: HTML_SHA },
-    { path: ZIP, exists: true, sha256: ZIP_SHA },
-  ]);
-
+  for (const artifact of record.artifacts) {
+    const bytes = fs.readFileSync(path.join(root, artifact.path));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256, artifact.path);
+  }
   const manifest = fs.readFileSync(path.join(root, record.manifest), 'utf8');
-  assert.deepEqual(gate.validateManifest({ version: '3.0.1', manifestText: manifest }), []);
-  assert.deepEqual(gate.validateCommit({
-    version: '3.0.1', expectedCommitSha: COMMIT, headSha: COMMIT,
-  }), []);
-  assert.equal(gate.tagFor('3.0.1'), 'v3.0.1');
-  assert.match(gate.releaseNotes({ version: '3.0.1' }), new RegExp(COMMIT));
+  assert.deepEqual(validateManifest({ version: '3.0.1', manifestText: manifest }), []);
+  assert.deepEqual(validateCommit({ version: '3.0.1', expectedCommitSha: commit, headSha: commit }), []);
+  assert.equal(tagFor('3.0.1'), 'v3.0.1');
+  assert.match(releaseNotes({ version: '3.0.1' }), new RegExp(commit));
 });
 
 test('3.0.0 release record remains immutable when 3.0.1 is approved', async () => {
-  const gate = await import(pathToFileURL(TOOL).href);
-  assert.equal(gate.APPROVED_RELEASES['3.0.0'].commit, '68c062562459320064ebd8e56a9f20ceada70660');
-  assert.equal(gate.APPROVED_RELEASES['3.0.0'].manifest, 'docs/RELEASE-3.0.0-SHA256SUMS');
+  const { APPROVED_RELEASES } = await load();
+  assert.equal(APPROVED_RELEASES['3.0.0'].commit, '68c062562459320064ebd8e56a9f20ceada70660');
+  assert.equal(APPROVED_RELEASES['3.0.0'].manifest, 'docs/RELEASE-3.0.0-SHA256SUMS');
 });
-
