@@ -28,6 +28,9 @@ COPY tools/build-frontend.mjs ./tools/build-frontend.mjs
 # needs, so the import has to be named here as well.
 COPY tools/production-bundle.mjs ./tools/production-bundle.mjs
 COPY deploy/csp.js ./deploy/csp.js
+# The build publishes deploy/robots.txt as public/robots.txt and refuses to
+# produce a page without it, so the source file has to be in this stage too.
+COPY deploy/robots.txt ./deploy/robots.txt
 RUN node tools/build-frontend.mjs
 
 FROM node:24-bookworm-slim AS runtime
