@@ -683,7 +683,6 @@ test('the gate reads the artifacts from the directory it is given', () => {
 /* ---------------------------------------------- approved 3.0.1 record */
 
 test('3.0.1 is approved only for the merged, reviewed main commit and its committed artifacts', async () => {
-  const { createHash } = require('node:crypto');
   const { APPROVED_RELEASES, validateManifest, validateCommit, tagFor, releaseNotes } = await load();
   const commit = 'e4dde1b43dd89c80c359738a002eb44455cb4857';
   const record = APPROVED_RELEASES['3.0.1'];
@@ -694,10 +693,13 @@ test('3.0.1 is approved only for the merged, reviewed main commit and its commit
     ['dist/Xdars_v3.0.1.html', '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
     ['dist/xdars-3.0.1.zip', 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
   ]);
-  for (const artifact of record.artifacts) {
-    const bytes = fs.readFileSync(path.join(root, artifact.path));
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256, artifact.path);
-  }
+  assert.deepEqual(
+    gate.hashArtifacts(root, '3.0.1').map(({ path, exists, sha256 }) => [path, exists, sha256]),
+    [
+      ['dist/Xdars_v3.0.1.html', true, '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
+      ['dist/xdars-3.0.1.zip', true, 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
+    ],
+  );
   const manifest = fs.readFileSync(path.join(root, record.manifest), 'utf8');
   assert.deepEqual(validateManifest({ version: '3.0.1', manifestText: manifest }), []);
   assert.deepEqual(validateCommit({ version: '3.0.1', expectedCommitSha: commit, headSha: commit }), []);
