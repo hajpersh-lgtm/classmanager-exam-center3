@@ -2,39 +2,28 @@
  * Bootstraps storage, auth, the server connection and the router.
  *
  * When the API answers, the app opens the secure server workspace (login is
- * required). When it does not, the local demonstration workspace is available
- * explicitly — never as a silent fallback for authentication.
+ * required). When it does not, the standalone offline build may open the local
+ * demonstration workspace — explicitly, never as a silent fallback for
+ * authentication. That workspace is not part of the production bundle at all:
+ * `src/ui/local-preview.js` is marked `data-local-preview` in index.html and
+ * `tools/build-frontend.mjs` leaves every marked module out of the published
+ * bundle, so the deployed page carries no local-workspace code, no global that
+ * exposes it and no callback that reaches it.
  */
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
 
-  function startLocal() {
-    const diagnostics = CM.store.getDiagnostics();
-    CM.shell.init();
-    // The standalone file has no API: say which capabilities therefore do not
-    // exist here, instead of showing server controls that cannot work.
-    CM.shell.addNotice(
-      'این نسخه آفلاین است و همه داده‌ها فقط در همین مرورگر ذخیره می‌شوند. ورود دانش‌آموز با کد ملی و رمز، دعوت به فضای کاری، تأیید معلم توسط مدیر کل، پنل سوپرادمین و بانک سؤال مشترک فقط با اتصال به سرور در دسترس‌اند.',
-      'info'
-    );
-    if (!diagnostics.available) {
-      CM.shell.addNotice('ذخیره‌سازی محلی مرورگر در دسترس نیست. می‌توانید صفحات را ببینید، اما هیچ تغییری ذخیره نمی‌شود.', 'error');
-    }
-    if (diagnostics.loadError) {
-      CM.shell.addNotice(diagnostics.loadError.message, 'error');
-    }
-    if (diagnostics.notes && diagnostics.notes.length) {
-      CM.shell.addNotice(diagnostics.notes.join(' '), 'info');
-    }
-    CM.diagnostics = diagnostics;
-    // Multi-tab safety: when another tab writes the document, adopt its state
-    // instead of overwriting it on the next edit — but never while the user is
-    // in the middle of an unsaved draft (the shell defers until it is finished).
-    root.addEventListener('storage', (event) => {
-      if (!event || event.key !== CM.schema.STORAGE_KEY) return;
-      CM.shell.handleExternalChange();
-    });
+  /**
+   * The local workspace starter, when this build ships it (the standalone
+   * artifact and the development page): `src/ui/local-preview.js` registers it
+   * on `CM.app` before this module loads. The production bundle carries no such
+   * module and no such assignment, so this is null there — a missing capability,
+   * not a check that can be flipped from the console or the DOM.
+   */
+  function localPreview() {
+    const start = CM.app && CM.app.startLocal;
+    return typeof start === 'function' ? start : null;
   }
 
   function boot() {
@@ -56,14 +45,20 @@
       CM.teacherRecovery.render(recovery.token());
       return;
     }
-    CM.auth = CM.createAuth(root);
-    CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
-    CM.store.init();
-    if (CM.server) CM.server.start({ onDemo: startLocal });
-    else startLocal();
+    if (CM.server) {
+      // The server screens ask CM.localDemo for the local workspace's entry
+      // points; the published bundle carries neither module.
+      CM.server.start();
+      return;
+    }
+    const local = localPreview();
+    if (local) local();
   }
 
-  CM.app = { boot: boot, startLocal: startLocal };
+  // `CM.app` may already exist: the local-preview module (present only in builds
+  // that carry it) registers its starter here before this module loads.
+  CM.app = CM.app || {};
+  CM.app.boot = boot;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

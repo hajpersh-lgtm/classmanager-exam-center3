@@ -31,6 +31,17 @@ const distDir = path.join(root, 'dist');
 const standalone = path.join(distDir, htmlName);
 
 const legacyPattern = /^(?:Xdars|ClassManager_Exam_Center)_v.*\.html$/i;
+
+/*
+ * The current release's SHA-256 manifest names the ZIP itself, so it can never
+ * travel inside that ZIP: the archive would have to contain its own final hash,
+ * and any manifest written before the last byte of the archive is stale by
+ * construction. It therefore stays outside the package, beside the archive, as
+ * the authoritative record of both artifact hashes. An older release's manifest
+ * keeps shipping — its hashes refer to files that are not in this package and
+ * cannot go stale here.
+ */
+const currentManifest = 'docs/RELEASE-' + version + '-SHA256SUMS';
 const realRoot = fs.realpathSync(root);
 
 /* ------------------------------------------------------ what may never ship */
@@ -47,8 +58,13 @@ const realRoot = fs.realpathSync(root);
 
 // Directories that are never source: the repository itself, installed
 // dependencies, build output, editor/tool caches and local runtime folders.
+// `public/` is generated build output: `tools/build-frontend.mjs` writes the
+// minified production bundle there and the cPanel deploy builds it on the host,
+// so a developer who ran that build before packaging used to ship a second,
+// stale copy of the frontend inside the release ZIP. It is `.gitignore`d and no
+// tracked file lives under it; the release carries the source it is built from.
 const SKIP_DIRS = new Set([
-  '.git', 'node_modules', 'dist',
+  '.git', 'node_modules', 'dist', 'public',
   '.vscode', '.idea', '.cache', '.venv', 'venv',
   'coverage', '.nyc_output', 'tmp', '.tmp', 'logs', 'backups',
 ]);
@@ -150,6 +166,11 @@ function collect(dir, prefix, out, skipped) {
       if (SKIP_DIRS.has(entry.name)) return;
       if (entry.isDirectory()) {
         collect(full, rel, out, skipped);
+        return;
+      }
+      // The manifest that names this ZIP never ships inside it (see above).
+      if (rel === currentManifest) {
+        skipped.push(rel + ' (the release manifest names the ZIP itself; it ships beside the archive)');
         return;
       }
       const reason = exclusionReason(entry.name);

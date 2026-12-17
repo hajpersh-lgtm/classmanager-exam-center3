@@ -32,7 +32,11 @@ html = html.replace(/<link rel="stylesheet" href="([^"]+)">/g, (match, href) => 
   return '<style>\n' + css + '\n</style>';
 });
 
-const scriptPattern = /<script src="([^"]+)"><\/script>/g;
+// Attributes are allowed: index.html marks its local-preview-only modules with
+// `data-local-preview`, and this artifact keeps every one of them — the local
+// workspace is the product of the standalone file. The production build is the
+// one that leaves them out (tools/production-bundle.mjs).
+const scriptPattern = /<script src="([^"]+)"[^>]*><\/script>/g;
 const scripts = [];
 html = html.replace(scriptPattern, (match, src) => {
   scripts.push(src);
@@ -42,6 +46,12 @@ html = html.replace(scriptPattern, (match, src) => {
 });
 
 if (!scripts.length) throw new Error('No scripts found to inline.');
+// The offline artifact is where the local workspace belongs, so the module that
+// starts it must be inlined here — the mirror image of the production build
+// leaving every marked module out.
+if (!scripts.includes('/src/ui/local-preview.js')) {
+  throw new Error('The standalone build must keep src/ui/local-preview.js');
+}
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 const out = path.join(root, 'dist', 'Xdars_v' + version + '.html');

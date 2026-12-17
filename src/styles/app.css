@@ -251,6 +251,33 @@ svg { flex-shrink: 0; }
 .photo-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .photo-preview-empty { color: var(--muted); font-size: 12px; }
 .photo-side { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 10px; }
+/* The photo block: the square the server stores, its state line and the upload
+   controls. Every state (empty, loading, chosen, failed) is reported in the
+   same place, so the dialog never looks frozen and a failure never hides. */
+.photo-figure { display: flex; flex-direction: column; gap: 8px; align-items: center; flex: 0 0 auto; }
+.photo-state { margin: 0; max-width: 168px; text-align: center; line-height: 1.8; }
+.photo-state-ready { color: var(--brand-700); }
+.photo-state-error { color: var(--red); }
+.photo-preview { position: relative; }
+.photo-preview.is-empty { border-style: dashed; }
+.photo-preview.is-loading {
+  background: linear-gradient(90deg, #f1ecfa 25%, #faf7ff 37%, #f1ecfa 63%);
+  background-size: 400% 100%; animation: cm-shimmer 1.4s ease infinite;
+}
+.photo-preview img { aspect-ratio: 1 / 1; }
+.skeleton-line { display: block; height: 12px; width: 100%; }
+.skeleton-title { height: 18px; width: 55%; }
+.skeleton-short { width: 35%; }
+.profile-loading .photo-side { gap: 12px; padding-top: 6px; }
+@media (min-width: 768px) {
+  .photo-preview { width: 156px; height: 156px; }
+}
+@media (max-width: 640px) {
+  .photo-row { flex-direction: column; align-items: center; text-align: center; }
+  .photo-side { min-width: 0; width: 100%; }
+  .photo-preview { width: 116px; height: 116px; }
+  .photo-state { max-width: 240px; }
+}
 .check-row { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.9; color: var(--muted); }
 .check-row input { margin-top: 5px; flex-shrink: 0; }
 .view { padding: 22px 24px 56px; max-width: 1440px; width: 100%; margin: 0 auto; flex: 1; }

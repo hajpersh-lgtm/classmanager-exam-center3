@@ -15,6 +15,13 @@
 # failures this script exists to avoid (see docs/DEPLOYMENT-CPANEL.md §4).
 set -eu
 
+# npm extracts every dependency file with the mode stored in its tarball masked
+# by this process's umask. sharp's native binding ships as 0644, so a hardened
+# umask 077 installs it 0600, and a Passenger process owned by another user then
+# cannot dlopen it ("Permission denied"). 022 is the mode the published package
+# expects; the check after the prune proves the binding really loads.
+umask 022
+
 APP_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || {
   echo "cannot resolve the project root from $0" >&2
   exit 1
@@ -126,6 +133,13 @@ run_npm "$BACKEND_DIR" run build
 
 say "removing the API's development dependencies"
 run_npm "$BACKEND_DIR" prune --omit=dev
+
+# sharp's native binding is a .node file loaded with dlopen: it needs read
+# permission, never an exec bit. This loads it and encodes a real image on this
+# host, and repairs only that file's read bits if the install lost them, so a
+# broken binding fails the build here instead of the first photo upload.
+say "checking the sharp native binding"
+"$NODE_BIN" "$APP_ROOT/deploy/cpanel/verify-sharp-native.js" "$BACKEND_DIR"
 
 # ---------------------------------------------------------------------------
 # The runtime tree. src/core/* and deploy/csp.js are loaded at run time by

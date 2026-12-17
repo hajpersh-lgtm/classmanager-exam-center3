@@ -1,0 +1,129 @@
+npm audit --omit=dev — backend (Xdars 3.0.1)
+=============================================
+
+Saved output of `npm audit --omit=dev` in `backend/`, captured on Node v22.23.5
+against `backend/package-lock.json`. The summary document is
+`docs/SECURITY-3.0.1.md` (§۳).
+
+BEFORE — base commit 89e128ad9c1dc82d1fa4840f74a3044e396b42e8
+-------------------------------------------------------------
+
+Summary: {"info":0,"low":0,"moderate":5,"high":0,"critical":0,"total":5}
+
+### @nestjs/common — moderate
+
+- affected range: 10.4.16 - 10.4.22 || 11.0.16 - 11.1.16 || 12.0.0-alpha.0 - 12.0.0-alpha.7
+- dependency path: node_modules/@nestjs/common
+- fix available: true
+- via: file-type
+
+### @nestjs/core — moderate
+
+- affected range: <=11.1.17
+- dependency path: node_modules/@nestjs/core
+- fix available: {"name":"@nestjs/core","version":"12.7.2","isSemVerMajor":true}
+- via: @nestjs/platform-express
+- advisory: @nestjs/core Improperly Neutralizes Special Elements in Output Used by a Downstream Component ('Injection')
+  - https://github.com/advisories/GHSA-36xv-jgw5-4q75
+  - range: <=11.1.17, severity: moderate
+
+### @nestjs/platform-express — moderate
+
+- affected range: <=11.0.0-next.4
+- dependency path: node_modules/@nestjs/platform-express
+- fix available: {"name":"@nestjs/platform-express","version":"12.7.2","isSemVerMajor":true}
+- via: @nestjs/core
+
+### @nestjs/typeorm — moderate
+
+- affected range: 5.1.0 - 10.0.2
+- dependency path: node_modules/@nestjs/typeorm
+- fix available: {"name":"@nestjs/typeorm","version":"12.0.3","isSemVerMajor":true}
+- via: @nestjs/core
+
+### file-type — moderate
+
+- affected range: 13.0.0 - 21.3.1
+- dependency path: node_modules/file-type
+- fix available: true
+- advisory: file-type affected by infinite loop in ASF parser on malformed input with zero-size sub-header
+  - https://github.com/advisories/GHSA-5v7r-6r5c-r473
+  - range: >=13.0.0 <21.3.1, severity: moderate
+- advisory: file-type: ZIP Decompression Bomb DoS via [Content_Types].xml entry
+  - https://github.com/advisories/GHSA-j47w-4g3g-c36v
+  - range: >=20.0.0 <=21.3.1, severity: moderate
+
+BEFORE — npm audit text output
+------------------------------
+
+```
+# npm audit report
+
+file-type  <=21.3.1
+Severity: moderate
+file-type affected by infinite loop in ASF parser on malformed input with zero-size sub-header - https://github.com/advisories/GHSA-5v7r-6r5c-r473
+file-type: ZIP Decompression Bomb DoS via [Content_Types].xml entry - https://github.com/advisories/GHSA-j47w-4g3g-c36v
+fix available via `npm audit fix`
+node_modules/file-type
+  @nestjs/common  10.4.16 - 10.4.22 || 11.0.16 - 11.1.16 || 12.0.0-alpha.0 - 12.0.0-alpha.7
+  Depends on vulnerable versions of file-type
+  node_modules/@nestjs/common
+
+@nestjs/core  <=11.1.17
+Severity: moderate
+Depends on vulnerable versions of @nestjs/platform-express
+@nestjs/core Improperly Neutralizes Special Elements in Output Used by a Downstream Component ('Injection') - https://github.com/advisories/GHSA-36xv-jgw5-4q75
+fix available via `npm audit fix --force`
+Will install @nestjs/core@12.7.2, which is a breaking change
+node_modules/@nestjs/core
+  @nestjs/platform-express  <=11.0.0-next.4
+  Depends on vulnerable versions of @nestjs/core
+  node_modules/@nestjs/platform-express
+  @nestjs/typeorm  5.1.0 - 10.0.2
+  Depends on vulnerable versions of @nestjs/core
+  node_modules/@nestjs/typeorm
+
+5 moderate severity vulnerabilities
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+```
+
+AFTER — same command, same lockfile workflow, `overrides.file-type: ^21.3.4`
+-----------------------------------------------------------------------------
+
+Summary: {"info":0,"low":0,"moderate":3,"high":0,"critical":0,"total":3}
+
+```
+# npm audit report
+
+@nestjs/core  <=11.1.17
+Severity: moderate
+Depends on vulnerable versions of @nestjs/platform-express
+@nestjs/core Improperly Neutralizes Special Elements in Output Used by a Downstream Component ('Injection') - https://github.com/advisories/GHSA-36xv-jgw5-4q75
+fix available via `npm audit fix --force`
+Will install @nestjs/core@12.7.2, which is a breaking change
+node_modules/@nestjs/core
+  @nestjs/platform-express  <=11.0.0-next.4
+  Depends on vulnerable versions of @nestjs/core
+  node_modules/@nestjs/platform-express
+  @nestjs/typeorm  5.1.0 - 10.0.2
+  Depends on vulnerable versions of @nestjs/core
+  node_modules/@nestjs/typeorm
+
+3 moderate severity vulnerabilities
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+```
+
+Notes
+-----
+
+- `npm audit fix --force` was never run: it would install `@nestjs/core@12.7.2`
+  (a major framework upgrade) and `@nestjs/typeorm@12`.
+- `npm install --package-lock-only` refreshed the lock; `npm ci --dry-run` on the
+  same lock succeeds, so the lockfile stays installable in CI and in the image.
+- The three remaining entries are one advisory (`@nestjs/core`'s SSE stream) plus
+  its two dependency-chain entries; see `docs/SECURITY-3.0.1.md` §۳ for the
+  reachability analysis.

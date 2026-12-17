@@ -80,8 +80,11 @@ export function installBodyParsers(app: INestApplication): void {
     type: ['application/zip', 'application/x-zip-compressed', 'text/html', 'application/octet-stream'],
     limit: RAW_UPLOAD_LIMIT
   });
+  // The large route limits are mounted for the upload method only: a read of the
+  // same path carries no body, and it must not become a way to reach the big
+  // parser past the ingress guard, which is scoped to POST too.
   app.use((req: any, res: any, next: any) => {
-    if (isGamePackageUpload(req.path)) return rawUpload(req, res, next);
+    if (req.method === 'POST' && isGamePackageUpload(req.path)) return rawUpload(req, res, next);
     return next();
   });
   // The avatar route carries one image; mount it before the small auth cap so
@@ -104,7 +107,7 @@ export function installBodyParsers(app: INestApplication): void {
   // JSON route keeps the general limit.
   const supportJson = express.json({ limit: SUPPORT_BODY_LIMIT });
   app.use((req: any, res: any, next: any) => {
-    if (isSupportUpload(req.path)) return supportJson(req, res, next);
+    if (req.method === 'POST' && isSupportUpload(req.path)) return supportJson(req, res, next);
     return next();
   });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));

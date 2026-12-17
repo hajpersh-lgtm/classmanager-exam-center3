@@ -52,8 +52,8 @@ Login responses are rate limited (`429 RATE_LIMITED`) after N failures per accou
 | PATCH | `/students/{id}` | Partial: `fullName, classId?, username?, nationalCode?, status?`. `classId` can never be cleared; `status` is `active`/`inactive`; a national-code change is refused for a shared identity unless the caller owns it. |
 | DELETE | `/students/{id}` | Removes only this membership (`removed`); the global account, attempts, answers, grades and games stay. |
 | POST | `/students/{id}/credentials/reset` | `{ password }`. Only the workspace that owns the identity; revokes every open student session. |
-| PUT | `/students/{id}/photo` | Manager only; `{ data: <base64> }`, re-validated from the bytes, stored privately as a square copy. |
-| GET | `/students/{id}/photo` | Any active member of the workspace; image bytes with `Cache-Control: private, no-store`. No public URL. |
+| PUT | `/students/{id}/photo` | Manager only; `{ original: { data: <base64 or data URL> } }`. The bytes are validated from the container structure, then decoded and re-encoded on the server into a 512×512 WebP profile copy and a bounded (≤1600 px) full-frame reference copy; EXIF/GPS and every other metadata block is dropped. A `standardized` part from an older client is ignored. Refused with 422 when the bytes are not a real JPEG/PNG/WebP image, are corrupt, exceed the size or pixel limits, or cannot be decoded — nothing is stored in that case. |
+| GET | `/students/{id}/photo` | Any active member of the workspace; `?variant=standardized` (default) or `?variant=original` (the bounded reference copy); `image/webp`, `Cache-Control: private, no-store`. No public URL. |
 | DELETE | `/students/{id}/photo` | Manager only; removes the stored image. |
 | GET | `/students/{id}/profile` | Any active member: the student shape plus `className, workspaceName` and `academic: { attempts, submitted, graded, averagePercent, lastAttemptAt }`. |
 | GET | `/classes/{id}/students` | Roster for one class. |

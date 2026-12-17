@@ -50,6 +50,32 @@ test('student photo — the standardized copy is a centre-cropped square', () =>
   assert.deepEqual(square, { sx: 0, sy: 0, side: 512, outputSize: 512 });
 });
 
+test('student photo — a file size is shown in the interface language', () => {
+  const P = CM.studentPhoto;
+  assert.equal(P.formatBytes(0), '۰ بایت');
+  assert.equal(P.formatBytes(900), '۹۰۰ بایت');
+  assert.equal(P.formatBytes(1536), '۲ کیلوبایت');
+  assert.equal(P.formatBytes(3 * 1024 * 1024), '۳٫۰ مگابایت');
+  // Persian digits only: no ASCII digit may reach the interface.
+  assert.ok(!/[0-9]/.test(P.formatBytes(2.5 * 1024 * 1024)));
+});
+
+test('student photo — the upload sends the file and lets the server build both copies', () => {
+  // The browser used to fabricate a "standardized" copy with a canvas and post
+  // it next to the upload. The server now re-encodes the upload itself, so the
+  // client must not claim what is stored: no canvas copy, no `standardized` part.
+  const source = require('node:fs').readFileSync(
+    path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'),
+    'utf8'
+  );
+  const photoSection = source.slice(source.indexOf('function preparePhotoFile'), source.indexOf('function openStudentProfile'));
+  assert.ok(photoSection.includes('preparePhotoFile'), 'the file is read locally');
+  assert.ok(photoSection.includes('original: { data:'), 'the upload travels as the original part');
+  assert.equal(photoSection.includes('toDataURL'), false, 'no client-side re-encode');
+  assert.equal(photoSection.includes('standardized:'), false, 'no client-made copy is posted');
+  assert.equal(photoSection.includes('canvas'), false, 'no canvas copy');
+});
+
 test('student photo — consent and standardization prompt are present and never call AI', () => {
   const P = CM.studentPhoto;
   assert.match(P.CONSENT_TEXT, /رضایت/);

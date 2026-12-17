@@ -551,12 +551,35 @@ The following were **not** executed in this environment and are not claimed as w
 
 ## 16. Troubleshooting
 
+### The sharp native binding (student photos)
+
+sharp ships its native binding as a prebuilt `.node` file inside
+`@img/sharp-linux-x64`, and the API loads it with `dlopen`. Measured on the release
+toolchain (Node.js 24.24.0, sharp 0.35.6, libvips 8.18.8, linux-x64):
+
+- the published tarball stores the binding as `0644`, and npm extracts every tarball entry
+  with its stored mode masked by the installing process's umask — `npm ci` produces `0644`
+  under umask `022` and `0600` under a hardened umask `077`;
+- `dlopen` needs **read** permission only: `0644` loads for any user, `0600` fails with
+  `ERR_DLOPEN_FAILED … Permission denied`, and `0755` loads exactly like `0644` — the exec
+  bit is never what makes the difference;
+- a `chmod 755` on the binding therefore only ever helps by restoring the read bits, and a
+  recursive `chmod -R` is never needed.
+
+`deploy/cpanel/build.sh` pins `umask 022` for its installs, then runs
+`deploy/cpanel/verify-sharp-native.js`, which adds the read bits to the binding files sharp
+actually ships (never an exec or write bit, never recursively), loads sharp and encodes a
+1×1 WebP. A host that cannot use the binding fails the build with the file, its mode, its
+owner and the directory modes, instead of failing at the first photo upload.
+
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `ENOENT … /nodevenv/<app>/<version>/lib/package.json` | npm was run by hand inside the cPanel nodevenv | run `deploy/cpanel/build.sh`; never run `npm install` in a cPanel Terminal (§4) |
 | `EUSAGE: npm ci can only install with an existing package-lock.json` | npm ran outside the project directory | run `deploy/cpanel/build.sh` (§4) |
 | `ECIGLOBAL: npm ci does not work for global packages` | `npm_config_global` exported by the nodevenv | run `deploy/cpanel/build.sh`; it drops the setting (§4) |
 | `build failed: … the build did not produce: …` | a step did not run or `src/core`/`deploy/` is missing | read the line above; rebuild from a complete checkout |
+| `Could not load the "sharp" module … ERR_DLOPEN_FAILED … Permission denied` | npm extracted sharp's `.node` binding without its read bits — an install under a hardened umask (e.g. `077`), or by a user other than the one running the app | run `deploy/cpanel/build.sh`; it pins `umask 022`, and the binding check repairs only that file (§16) |
+| `sharp native binding check failed: … this is not a mode problem …` | the binding is readable but the host cannot load it (glibc below 2.28, missing SSE4.2, wrong architecture) | use a supported host and Node.js version; no permission change fixes this |
 | `Shared exam engine not found (src/core/grading.js)` | `CMEC_REPO_ROOT` wrong, or `src/` not uploaded | point it at the application root |
 | `CMEC_STATIC_ROOT does not contain index.html` | the page was not built | run `deploy/cpanel/build.sh` |
 | `DATABASE_URL is not configured` | environment not set for the application | add it in cPanel and restart |

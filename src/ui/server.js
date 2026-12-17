@@ -28,12 +28,24 @@
     studentTab: 'exams',
     studentSeq: 0,
     studentWorkspaceId: '',
-    timer: null,
-    onDemo: null
+    timer: null
   };
 
   function app() {
     return root.document.getElementById('app');
+  }
+
+  /**
+   * The local demonstration workspace owns its own entry points and wording
+   * (src/ui/local-preview.js, which index.html marks `data-local-preview`). This
+   * module only asks that handle for a control: the published bundle carries no
+   * local-preview module, so every call below returns null and the served page
+   * renders no demo control at all. It is never a fallback for a failed sign-in.
+   */
+  function localDemo(part) {
+    const demo = CM.localDemo;
+    if (!demo || typeof demo[part] !== 'function') return null;
+    return demo[part]() || null;
   }
 
   /**
@@ -150,8 +162,7 @@
 
   // ------------------------------------------------------------------ boot
 
-  async function start(options) {
-    state.onDemo = options && options.onDemo;
+  async function start() {
     state.client = CM.api.createClient();
     state.client.on((event) => {
       if (event.type === 'unauthorized' && state.session) {
@@ -217,32 +228,11 @@
                 }
               })
             }),
-            D.button('ورود به نسخه نمایشی محلی', {
-              variant: 'ghost',
-              onclick: () => confirmDemo()
-            })
+            localDemo('offlineButton')
           ),
-          h('p', { class: 'auth-form-foot', text: 'نسخه نمایشی محلی داده‌ها را فقط در همین مرورگر ذخیره می‌کند و احراز هویت واقعی ندارد.' })
+          localDemo('offlineNote') ||
+            h('p', { class: 'auth-form-foot', text: 'تا زمانی که سرور در دسترس نباشد، ورود و کار با فضای کاری ممکن نیست.' })
         ]
-      })
-    );
-  }
-
-  function confirmDemo() {
-    const modal = D.modal({ title: 'حالت نمایشی محلی', size: 'sm' });
-    modal.body.appendChild(
-      h('p', {
-        text:
-          'در حالت نمایشی، داده‌ها فقط در همین مرورگر می‌مانند و هیچ رمز یا نشست واقعی وجود ندارد. برای استفاده چندکاربره و امن، سرور را متصل کنید.'
-      })
-    );
-    modal.footer.appendChild(
-      D.button('فهمیدم؛ ورود نمایشی', {
-        variant: 'secondary',
-        onclick: () => {
-          modal.close();
-          if (state.onDemo) state.onDemo();
-        }
       })
     );
   }
@@ -439,7 +429,7 @@
           isRegister
             ? null
             : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          h('button', { type: 'button', class: 'auth-link', onclick: () => confirmDemo() }, 'نسخه نمایشی محلی')
+          localDemo('signInLink')
         );
 
     setView(

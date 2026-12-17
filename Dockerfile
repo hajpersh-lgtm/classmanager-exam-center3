@@ -24,6 +24,9 @@ WORKDIR /app
 COPY index.html ./index.html
 COPY src ./src
 COPY tools/build-frontend.mjs ./tools/build-frontend.mjs
+# build-frontend.mjs imports this module; the build stage copies only what it
+# needs, so the import has to be named here as well.
+COPY tools/production-bundle.mjs ./tools/production-bundle.mjs
 COPY deploy/csp.js ./deploy/csp.js
 RUN node tools/build-frontend.mjs
 

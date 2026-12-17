@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { minify } from 'terser';
+import { assignsLocalPreviewStarter, findLocalPreviewLeaks, selectProductionSources } from './production-bundle.mjs';
 
 // One resolver for the page base and the CSP: a CMEC_API_BASE whose origin is
 // not listed in CMEC_API_ORIGIN fails the build instead of shipping a page
@@ -25,8 +26,14 @@ const apiBaseAttribute = buildApiBaseAttribute(process.env);
 // into the bundle that runs at the end of <body>.
 const earlySources = [...html.matchAll(/<script src="([^"]+)" data-early-recovery><\/script>/g)].map((match) => match[1]);
 const bundledHtml = html.replace(/<script src="[^"]+" data-early-recovery><\/script>\s*/g, '');
-const sources = [...bundledHtml.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]);
+// Every module index.html marks `data-local-preview` is left out of the bundle:
+// the client-only demonstration workspace and its browser-local data layer are
+// not published at all, so no DOM attribute or console call can re-open them.
+const { selected: sources, excluded: localPreviewSources } = selectProductionSources(bundledHtml);
 if (!sources.length) throw new Error('No frontend scripts found in index.html');
+if (!localPreviewSources.length) {
+  throw new Error('index.html marks no data-local-preview module; the production separation would silently disappear');
+}
 const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
 fs.rmSync(outputDir, { recursive: true, force: true });
@@ -53,6 +60,15 @@ const minified = await minify(bundle, {
   sourceMap: false
 });
 if (!minified.code) throw new Error('Terser produced no output for public/assets/app.js');
+// The published asset is checked, not assumed: a marked module that leaked back
+// into the bundle brings its API names with it, and the build refuses to ship.
+const leakedMarkers = findLocalPreviewLeaks(minified.code);
+if (leakedMarkers.length) {
+  throw new Error('The production bundle still carries local-preview code: ' + leakedMarkers.join(', '));
+}
+if (assignsLocalPreviewStarter(minified.code)) {
+  throw new Error('The production bundle assigns the local-preview starter');
+}
 fs.writeFileSync(path.join(assetDir, 'app.js'), minified.code, 'utf8');
 const earlyAssets = [];
 for (const source of earlySources) {
@@ -73,17 +89,36 @@ for (const source of earlySources) {
 }
 // The public page references only the combined asset, never the source modules.
 // `data-api-base` is added only when the build targets a separate API origin.
+//
+// `data-runtime="server"` is always added: it is what closes the client-only
+// demonstration workspace ("local offline preview") on the deployed site. The
+// standalone single-file build (build.mjs) never carries it, so the offline
+// artifact keeps that workspace. See src/core/runtime.js.
+// Every source tag goes, marked or not; the early-recovery tag stays because it
+// is rewritten below to its own published asset.
 let publicHtml = html
-  .replace(/<script src="[^"]+"><\/script>\s*/g, '')
+  .replace(/<script src="([^"]+)"([^>]*)><\/script>\s*/g, (tag, _source, attributes) =>
+    String(attributes).includes('data-early-recovery') ? tag : ''
+  )
   // Root-absolute so a nested route (/c/<slug>) still resolves the bundle.
   .replace('</body>', '<script src="/assets/app.js"></script>\n</body>')
-  .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + apiBaseAttribute + '>');
+  .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + ' data-runtime="server"' + apiBaseAttribute + '>');
 // The early asset keeps its own tag in <head>, ahead of every other resource.
 for (const asset of earlyAssets) {
   publicHtml = publicHtml.replace(
     '<script src="' + asset.source + '" data-early-recovery></script>',
     '<script src="/assets/' + asset.name + '"></script>'
   );
+}
+// A served page without the flag would silently re-open the client-only
+// workspace, so the build refuses to emit one.
+if (!/data-runtime="server"/.test(publicHtml)) {
+  throw new Error('the production page is missing data-runtime="server"');
+}
+// The published page must not load a local-preview module either (the page
+// comment that documents the marker is not a script tag and stays).
+if (/<script[^>]*data-local-preview/.test(publicHtml)) {
+  throw new Error('the production page still loads a data-local-preview module');
 }
 fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
 const publicSourceDir = path.join(outputDir, 'src');
