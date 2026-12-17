@@ -350,11 +350,12 @@ The upgrade touches only the agent directory: it installs no release, runs no mi
 nothing in the application root. It needs no publish window: `--version` and `--preflight` take no
 lock, and the enabled cron competes only with the `--dry-run` in step 8, which is timed between ticks.
 
-**Done on this host:** steps 1, 4, 5, 6 and 7 — the program is `2.1.0`, its digest was checked, and
-`--version` / `--preflight` were reported passing. **Remaining:** step 3 (the release-key identity is
-not recorded in this repository), step 8 (`--dry-run`) and step 10 (the owner's first publish).
-**Do not repeat steps 4–7**: re-installing a working agent buys nothing, and a re-generated key
-would invalidate every package signed with the old one.
+**Historical host checks:** Agent `2.1.0` was installed and its digest, `--version` and `--preflight`
+were verified. That agent then failed to extract the latest package because GNU tar could not fork
+its gzip child; the report records zero files applied. The host still runs application `3.0.0` and
+cron remains enabled. **Current remaining work:** review/merge PR #114, install and verify Agent
+`2.2.0` through the separate maintenance-window upgrade, restore cron unchanged, then dispatch a
+new Production Publish. Do not delete the terminal report or edit signed state to retry the old run.
 
 1. **Keep the existing backup; do not overwrite it.** `apply-release.mjs.backup-20261214` is already
    byte-identical to the replaced 1.0.0 build (`64e86325…84b4`), so it *is* the rollback artifact
