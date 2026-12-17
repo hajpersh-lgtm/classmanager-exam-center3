@@ -295,7 +295,15 @@
         try {
           await fn();
         } catch (error) {
-          fail((error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.');
+          // A 403 on teacher sign-in is the server refusing a `pending`
+          // account: the message already says approval is needed, and the
+          // note names the state so the person knows it is not a bad password.
+          const pending = !isStudent && error && error.status === 403;
+          errorHost.show(
+            (error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.',
+            pending ? 'وضعیت حساب شما «در انتظار تأیید» است؛ پس از تأیید مدیر سامانه می‌توانید وارد شوید.' : null
+          );
+          (fields || []).forEach((field) => field.setAttribute('aria-invalid', 'true'));
         }
       });
     }
@@ -410,7 +418,12 @@
       ? null
       : isRegister
         ? A.switchLink('حساب معلم دارید؟', 'ورود', () => go('teacher-login'))
-        : A.switchLink('حساب معلم ندارید؟', 'ثبت‌نام', () => go('teacher-register'));
+        : A.switchLink(
+            'برای دریافت دسترسی معلم،',
+            'درخواست خود را ثبت کنید',
+            () => go('teacher-register'),
+            'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+          );
 
     const foot = isStudent
       ? h(
@@ -423,12 +436,18 @@
           'div',
           { class: 'auth-form-foot' },
           modeSwitch,
-          h('p', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
+          h(
+            'p',
+            { class: 'auth-foot-secure' },
+            D.icon('lock', 13),
+            h('span', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
+          )
         );
 
     setView(
       app(),
       A.shell({
+        role: isStudent ? 'student' : 'teacher',
         content: [
           A.head(
             isStudent ? 'ورود دانش‌آموز' : isRegister ? 'درخواست دسترسی معلم' : 'ورود به حساب',

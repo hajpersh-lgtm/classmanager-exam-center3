@@ -1481,9 +1481,11 @@ input.runner-answer { min-height: 48px; }
 
 /* ------------------------------------------------------------------ auth */
 /* Sign-in: one light stage on a lilac canvas. The introduction column carries
-   the logo, the product name and one line about this screen; the form column
-   carries the role choice, the fields and the primary action. Below 900px the
-   stage becomes a single column and the introduction folds into a brand band. */
+   the logo, the product name, one line about this screen and a drawing of the
+   chosen role; the form column carries the role choice, the fields and the
+   primary action. Below 900px the stage becomes a single column and the
+   introduction folds into a brand band. Everything here is paint: the requests,
+   the session and the hand-off after sign-in live in server.js. */
 .auth-shell {
   position: relative;
   min-height: 100vh;
@@ -1491,41 +1493,59 @@ input.runner-answer { min-height: 48px; }
   place-items: center;
   padding: clamp(16px, 3.4vw, 46px);
   overflow: hidden;
+  isolation: isolate;
   background:
-    radial-gradient(60% 52% at 92% -10%, rgba(139, 92, 246, 0.2) 0%, transparent 68%),
-    radial-gradient(55% 48% at 4% 104%, rgba(230, 74, 141, 0.13) 0%, transparent 68%),
-    linear-gradient(180deg, #fdfcff 0%, #f7f4fd 52%, #f2ecfd 100%);
+    radial-gradient(46% 42% at 86% -8%, rgba(139, 92, 246, 0.26) 0%, transparent 70%),
+    radial-gradient(40% 40% at 2% 102%, rgba(230, 74, 141, 0.16) 0%, transparent 70%),
+    radial-gradient(64% 52% at 50% 118%, rgba(109, 59, 245, 0.16) 0%, transparent 72%),
+    linear-gradient(180deg, #fdfcff 0%, #f8f5fe 46%, #eee7fc 100%);
 }
-/* A fine dotted field, faded out at the edges: texture without noise. */
-.auth-shell::before {
+/* Two halos behind the stage and a fine dotted field on top of them: depth and
+   texture without a single image request. */
+.auth-shell::before,
+.auth-shell::after {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(rgba(109, 59, 245, 0.16) 1px, transparent 1px);
-  background-size: 26px 26px;
-  -webkit-mask-image: radial-gradient(72% 62% at 50% 42%, #000 0%, transparent 78%);
-  mask-image: radial-gradient(72% 62% at 50% 42%, #000 0%, transparent 78%);
-  opacity: 0.55;
+  z-index: 0;
 }
+.auth-shell::before {
+  background:
+    radial-gradient(34% 32% at 92% 6%, rgba(163, 64, 224, 0.26) 0%, transparent 68%),
+    radial-gradient(32% 30% at 4% 96%, rgba(230, 74, 141, 0.2) 0%, transparent 70%);
+  filter: blur(4px);
+}
+.auth-shell.is-student::before {
+  background:
+    radial-gradient(34% 32% at 92% 6%, rgba(230, 74, 141, 0.22) 0%, transparent 68%),
+    radial-gradient(32% 30% at 4% 96%, rgba(139, 92, 246, 0.22) 0%, transparent 70%);
+}
+.auth-shell::after {
+  background-image: radial-gradient(rgba(109, 59, 245, 0.16) 1px, transparent 1.2px);
+  background-size: 26px 26px;
+  -webkit-mask-image: radial-gradient(74% 64% at 50% 44%, #000 0%, transparent 80%);
+  mask-image: radial-gradient(74% 64% at 50% 44%, #000 0%, transparent 80%);
+  opacity: 0.5;
+}
+/* The stage is glass, but only just: a translucent surface over the halos with
+   a light top edge and a layered shadow that lifts it off the canvas. */
 .auth-stage {
   position: relative;
   z-index: 1;
-  width: min(1060px, 100%);
+  width: min(1080px, 100%);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
-  background: var(--surface);
-  border: 1px solid #efe8fb;
-  border-radius: 30px;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  background: rgba(255, 255, 255, 0.84);
+  -webkit-backdrop-filter: blur(22px) saturate(1.12);
+  backdrop-filter: blur(22px) saturate(1.12);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 32px;
   box-shadow:
-    0 44px 90px -46px rgba(44, 23, 96, 0.45),
-    0 18px 40px -34px rgba(44, 23, 96, 0.3);
+    0 1px 0 rgba(255, 255, 255, 0.95) inset,
+    0 62px 110px -52px rgba(44, 23, 96, 0.55),
+    0 26px 52px -40px rgba(44, 23, 96, 0.42);
   overflow: hidden;
-  animation: auth-rise 0.5s cubic-bezier(0.2, 0.7, 0.3, 1) both;
-}
-@keyframes auth-rise {
-  from { opacity: 0; transform: translateY(16px); }
-  to { opacity: 1; transform: none; }
 }
 
 /* ---- introduction column ---- */
@@ -1535,12 +1555,31 @@ input.runner-answer { min-height: 48px; }
   isolation: isolate;
   display: grid;
   align-items: center;
-  padding: clamp(26px, 3vw, 44px);
-  border-inline-end: 1px solid #f1eafc;
+  padding: clamp(28px, 3.2vw, 48px);
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.75);
   background:
-    radial-gradient(120% 90% at 100% 0%, #ffffff 0%, rgba(255, 255, 255, 0) 62%),
-    linear-gradient(158deg, #f9f6ff 0%, #f1e9ff 46%, #fdf0f8 100%);
+    radial-gradient(120% 88% at 100% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(158deg, #f8f3ff 0%, #eee3ff 44%, #fdeef7 100%);
 }
+.auth-brand-panel.is-student {
+  background:
+    radial-gradient(120% 88% at 100% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(158deg, #fdf3fa 0%, #f2e7ff 46%, #f8f3ff 100%);
+}
+.auth-brand-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(109, 59, 245, 0.15) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(78% 70% at 68% 32%, #000 0%, transparent 78%);
+  mask-image: radial-gradient(78% 70% at 68% 32%, #000 0%, transparent 78%);
+  opacity: 0.65;
+}
+/* The role switch re-renders the screen, so this short rise is what makes the
+   change read as one panel turning into another instead of a page jump. */
 .auth-brand-inner {
   position: relative;
   z-index: 1;
@@ -1548,94 +1587,268 @@ input.runner-answer { min-height: 48px; }
   flex-direction: column;
   align-items: flex-start;
   width: 100%;
-  max-width: 380px;
+  max-width: 392px;
+  animation: auth-panel-in 0.3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes auth-panel-in {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
 }
 .auth-brand-logo { display: inline-flex; align-items: center; }
-.auth-brand-img { display: block; width: auto; max-width: 100%; }
-.auth-brand-copy { margin-top: 26px; }
+.auth-brand-img { display: block; width: auto; max-width: 100%; filter: drop-shadow(0 8px 16px rgba(67, 32, 159, 0.16)); }
+.auth-brand-copy { margin-top: 28px; }
 .auth-eyebrow {
-  font-size: 11px; font-weight: var(--weight-bold);
-  letter-spacing: 0.12em; color: var(--brand-600); margin-bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--brand-700);
+  margin-bottom: 12px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(201, 178, 251, 0.7);
 }
 .auth-brand-title {
-  font-size: clamp(24px, 2.6vw, 32px); font-weight: var(--weight-bold);
-  color: var(--brand-900); line-height: 1.3; letter-spacing: -0.3px;
+  font-size: clamp(27px, 2.8vw, 36px);
+  font-weight: 800;
+  color: var(--brand-900);
+  line-height: 1.26;
+  letter-spacing: -0.6px;
 }
 .auth-brand-text {
-  margin-top: 10px; max-width: 30ch;
-  font-size: 12.5px; line-height: 2; color: var(--ink-2);
+  margin-top: 12px;
+  max-width: 32ch;
+  font-size: 13px;
+  line-height: 2.05;
+  color: var(--ink-2);
 }
 .auth-brand-foot {
-  display: inline-flex; align-items: center; gap: 7px;
-  margin-top: 22px; font-size: 11px; color: var(--brand-800);
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid #e6dafb;
-  border-radius: 999px; padding: 7px 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 22px;
+  padding: 7px 13px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--brand-800);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(226, 214, 254, 0.9);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
 }
 
-/* The decorative answer sheet: a tilted card of answer bubbles with a checked
-   badge. It is aria-hidden, built from spans and costs no image request. */
-.auth-motif {
+/* ---- the role drawing ----
+   One drawing in two readings: a teacher sees an exam being built and the
+   result of the class, a student sees one question being answered with the
+   remaining time. Answer sheet, floating cards, orbits and a dot grid, all
+   drawn with spans and the shared icons — no image, no dependency. */
+.auth-illus {
   position: relative;
-  z-index: 0;
-  display: block;
-  width: 232px;
-  height: 140px;
-  margin: 30px 0 2px;
+  width: 100%;
+  height: 216px;
+  margin: 26px 0 2px;
   pointer-events: none;
 }
-.auth-motif-sheet {
+.auth-illus-glow {
   position: absolute;
-  inset-inline-start: 4px;
-  top: 2px;
-  width: 210px;
-  padding: 20px 22px;
-  display: grid;
-  gap: 13px;
-  border-radius: 18px;
-  background: #fff;
-  border: 1px solid #ece2fb;
-  box-shadow: 0 26px 46px -28px rgba(67, 32, 159, 0.55);
-  transform: rotate(-4deg);
-}
-.auth-motif-row { display: flex; align-items: center; gap: 10px; }
-.auth-motif-dot {
-  width: 13px; height: 13px; border-radius: 50%;
-  border: 1.5px solid #ded1f7; background: #fbf8ff;
-}
-.auth-motif-dot.is-on {
-  border-color: transparent; background: var(--grad-brand);
-  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12);
-}
-.auth-motif-badge {
-  position: absolute;
-  inset-inline-end: 0;
-  bottom: 2px;
-  width: 46px; height: 46px;
-  display: grid; place-items: center;
-  border-radius: 16px; color: #fff;
-  background: var(--grad-brand);
-  box-shadow: 0 18px 30px -14px rgba(109, 59, 245, 0.72);
-  transform: rotate(6deg);
-}
-.auth-motif-ring {
-  position: absolute;
+  inset-inline-start: 4%;
+  top: 2%;
+  width: 76%;
+  aspect-ratio: 1;
   border-radius: 50%;
-  border: 1px dashed rgba(139, 92, 246, 0.32);
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.3) 0%, transparent 68%);
+  filter: blur(10px);
 }
-.auth-motif-ring-a { width: 108px; height: 108px; inset-inline-end: 6px; top: -20px; }
-.auth-motif-ring-b {
-  width: 56px; height: 56px; inset-inline-end: 70px; bottom: -6px;
-  border-style: solid; border-color: rgba(230, 74, 141, 0.22);
+.auth-illus.is-student .auth-illus-glow {
+  background: radial-gradient(circle, rgba(230, 74, 141, 0.26) 0%, transparent 68%);
+}
+.auth-illus-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(109, 59, 245, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(109, 59, 245, 0.09) 1px, transparent 1px);
+  background-size: 30px 30px;
+  -webkit-mask-image: radial-gradient(72% 72% at 50% 50%, #000 0%, transparent 80%);
+  mask-image: radial-gradient(72% 72% at 50% 50%, #000 0%, transparent 80%);
+}
+.auth-illus-orbit { position: absolute; border-radius: 50%; }
+.auth-illus-orbit-a {
+  width: 136px;
+  height: 136px;
+  inset-inline-end: -10px;
+  top: -20px;
+  border: 1px dashed rgba(139, 92, 246, 0.34);
+}
+.auth-illus-orbit-b {
+  width: 64px;
+  height: 64px;
+  inset-inline-end: 78px;
+  bottom: -2px;
+  border: 1px solid rgba(230, 74, 141, 0.26);
+}
+.auth-illus-sheet {
+  position: absolute;
+  inset-inline-start: 2px;
+  top: 8px;
+  width: 204px;
+  padding: 14px 15px 13px;
+  display: grid;
+  gap: 10px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #fdfbff 100%);
+  border: 1px solid #ece2fb;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.95) inset,
+    0 30px 54px -30px rgba(67, 32, 159, 0.6);
+  transform: rotate(-3.5deg);
+  animation: auth-illus-in 0.42s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes auth-illus-in {
+  from { opacity: 0; transform: rotate(-3.5deg) translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: rotate(-3.5deg) none; }
+}
+.auth-illus-sheet-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.auth-illus-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--brand-700);
+  background: var(--brand-50);
+  border: 1px solid var(--brand-100);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.auth-illus-pips { display: inline-flex; gap: 3px; }
+.auth-illus-pips span { width: 4px; height: 4px; border-radius: 50%; background: #d9cdf3; }
+.auth-illus-body { display: grid; gap: 9px; }
+.auth-illus-row { display: flex; align-items: center; gap: 8px; }
+.auth-illus-line {
+  height: 6px;
+  flex: 1;
+  min-width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #efe7fd, #f8f3ff);
+}
+.auth-illus-line.is-short { max-width: 62%; }
+.auth-illus-dots { display: inline-flex; gap: 4px; }
+.auth-illus-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.4px solid #ded1f7;
+  background: #fbf8ff;
+}
+.auth-illus-dot.is-on {
+  border-color: transparent;
+  background: var(--grad-brand);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.14);
+}
+.auth-illus-question { display: grid; gap: 5px; margin-bottom: 1px; }
+.auth-illus-question .auth-illus-line { height: 7px; background: linear-gradient(90deg, #e6d9fb, #f4edff); }
+.auth-illus-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  border: 1px solid #f1eafc;
+  background: #fff;
+}
+.auth-illus-opt.is-on { border-color: var(--brand-200); background: var(--brand-50); }
+.auth-illus-opt .auth-illus-line { height: 5px; }
+.auth-illus-progress { height: 5px; border-radius: 999px; background: #f1ebfb; overflow: hidden; }
+.auth-illus-progress-fill {
+  display: block;
+  height: 100%;
+  width: 56%;
+  border-radius: 999px;
+  background: var(--grad-brand);
+}
+.auth-illus.is-student .auth-illus-progress-fill { width: 74%; }
+/* The floating card: the class result for a teacher, the clock for a student. */
+.auth-illus-float {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: 8px;
+  display: grid;
+  gap: 7px;
+  min-width: 122px;
+  padding: 10px 12px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 22px 38px -24px rgba(44, 23, 96, 0.62);
+  transform: rotate(3deg);
+  animation: auth-float-in 0.46s 0.05s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes auth-float-in {
+  from { opacity: 0; transform: rotate(3deg) translateY(10px); }
+  to { opacity: 1; transform: rotate(3deg) none; }
+}
+.auth-illus-float-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--brand-800);
+}
+.auth-illus-bars { display: flex; align-items: flex-end; gap: 4px; height: 28px; }
+.auth-illus-bar {
+  width: 9px;
+  border-radius: 3px 3px 2px 2px;
+  background: linear-gradient(180deg, #a340e0 0%, #6d3bf5 100%);
+}
+.auth-illus-bar:nth-child(1) { height: 46%; opacity: 0.55; }
+.auth-illus-bar:nth-child(2) { height: 72%; opacity: 0.75; }
+.auth-illus-bar:nth-child(3) { height: 58%; opacity: 0.65; }
+.auth-illus-bar:nth-child(4) { height: 100%; }
+.auth-illus-time {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--brand-900);
+  font-variant-numeric: tabular-nums;
+}
+.auth-illus-badge {
+  position: absolute;
+  inset-inline-start: 158px;
+  top: 146px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 15px;
+  color: #fff;
+  background: var(--grad-brand);
+  box-shadow: 0 18px 30px -14px rgba(109, 59, 245, 0.75);
+  transform: rotate(6deg);
 }
 
 /* ---- form column ---- */
 .auth-form-panel {
-  padding: clamp(24px, 3vw, 44px) clamp(22px, 3vw, 42px);
-  display: grid; align-content: center;
-  background: var(--surface);
+  padding: clamp(26px, 3.2vw, 46px) clamp(22px, 3vw, 44px);
+  display: grid;
+  align-content: center;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.99) 100%);
 }
-.auth-form-inner { width: 100%; max-width: 392px; margin: 0 auto; }
+.auth-form-inner {
+  width: 100%;
+  max-width: 392px;
+  margin: 0 auto;
+  animation: auth-panel-in 0.3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
 
 /* Compact one-card variant, used by the public password-recovery page: the card
    is as wide as its own form instead of the wide two-column sign-in stage, so
@@ -1646,10 +1859,12 @@ input.runner-answer { min-height: 48px; }
 .auth-compact-brand { display: inline-flex; align-items: center; gap: 9px; margin-bottom: 18px; }
 .auth-compact-logo { display: block; height: 28px; width: auto; }
 .auth-compact-name { font-size: 13px; font-weight: var(--weight-bold); color: var(--brand-800); }
-.auth-form-head { animation: auth-fade 0.4s 0.06s both; }
+.auth-form-head { animation: auth-fade 0.4s 0.04s both; }
 .auth-form-eyebrow {
-  font-size: 10.5px; font-weight: var(--weight-bold);
-  letter-spacing: 0.12em; color: var(--brand-600);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--brand-600);
 }
 .auth-form-title { font-size: clamp(21px, 2vw, 26px); margin: 8px 0 7px; letter-spacing: -0.3px; }
 .auth-form-sub { color: var(--muted); font-size: 12.5px; line-height: 1.95; }
@@ -1657,85 +1872,170 @@ input.runner-answer { min-height: 48px; }
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-
-/* account type (معلم / دانش‌آموز): two full-width choices, not a tab strip */
+/* Role choice: a padded track with one raised, white selected segment. */
 .auth-role-switch {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
   margin: 20px 0 18px;
+  border-radius: 15px;
+  background: #f5f1fd;
+  border: 1px solid #ece4fa;
+  box-shadow: 0 1px 2px rgba(44, 23, 96, 0.05) inset;
 }
 .auth-role-switch .auth-seg-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-height: 56px; padding: 10px 8px;
-  border: 1px solid var(--line-strong); border-radius: 16px;
-  background: #fcfbff; color: var(--ink-2);
-  font-size: 13px; font-weight: var(--weight-semibold);
-  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.16s, background 0.16s, box-shadow 0.16s;
 }
-.auth-role-switch .auth-seg-btn:hover { border-color: var(--brand-300); color: var(--brand-700); background: #fbf8ff; }
+.auth-role-switch .auth-seg-btn:hover { color: var(--brand-700); background: rgba(255, 255, 255, 0.7); }
 .auth-role-switch .auth-seg-btn.is-active {
-  border-color: var(--brand-300); color: var(--brand-800);
-  background: linear-gradient(150deg, #f8f3ff 0%, #fdf2f8 100%);
-  box-shadow: inset 0 0 0 1px rgba(139, 92, 246, 0.16), 0 10px 22px -18px rgba(109, 59, 245, 0.9);
+  color: var(--brand-800);
+  background: #fff;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 10px 20px -14px rgba(67, 32, 159, 0.65),
+    0 0 0 1px rgba(226, 214, 254, 0.9);
 }
 .auth-role-switch .auth-seg-btn.is-active svg { color: var(--brand-600); }
-
-/* sign-in / access-request switch: one sentence with a real button in it */
-.auth-switch {
-  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
-  gap: 6px; margin-bottom: 10px;
-  font-size: 12px; color: var(--muted);
+.auth-role-switch .auth-seg-btn:focus-visible { outline: 3px solid #c4b0fb; outline-offset: 1px; }
+.auth-switch { margin: 0; text-align: center; }
+.auth-switch-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.9;
+  color: var(--muted);
 }
+.auth-switch-prompt { color: var(--ink-2); }
 .auth-switch-btn {
-  border: 0; background: transparent; padding: 3px 5px; margin: 0;
-  font: inherit; font-weight: var(--weight-bold); color: var(--brand-700);
-  border-radius: 8px; text-decoration: underline; text-underline-offset: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  color: var(--brand-700);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
   transition: color 0.15s, background 0.15s;
 }
 .auth-switch-btn:hover { color: var(--brand-900); background: var(--brand-50); }
+.auth-switch-btn svg { transition: transform 0.16s; }
+.auth-switch-btn:hover svg { transform: translateX(-3px); }
+.auth-switch-note { margin: 4px 0 0; font-size: 10.5px; line-height: 1.9; color: var(--muted-2); }
 
-/* fields */
+/* Fields: one calm surface that lights up on focus. */
 .auth-field { display: block; margin-bottom: 15px; }
 .auth-field-label {
-  display: block; margin-bottom: 8px;
-  font-size: 12px; font-weight: var(--weight-semibold); color: var(--ink-2);
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
 }
 .auth-input { position: relative; display: flex; align-items: center; }
 .auth-input .input {
-  height: 50px; padding: 0 15px; border-radius: 14px;
-  font-size: 13.5px; background: #fbfaff; border-color: var(--line-strong);
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid #e8e0f7;
+  background: #fbf9ff;
+  font-size: 13px;
+  color: var(--ink);
+  transition: border-color 0.16s, box-shadow 0.16s, background 0.16s;
 }
-.auth-input.has-icon .input { padding-inline-start: 44px; }
+.auth-input.has-icon .input { padding-inline-start: 46px; }
 .auth-input-icon {
-  position: absolute; inset-inline-start: 15px; top: 50%; transform: translateY(-50%);
-  display: grid; place-items: center; color: var(--muted-2); pointer-events: none;
-  transition: color 0.15s;
+  position: absolute;
+  inset-inline-start: 15px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  color: #a99bc9;
+  pointer-events: none;
+  transition: color 0.16s;
 }
+.auth-input:hover .input { border-color: var(--brand-200); }
 .auth-input:focus-within .auth-input-icon { color: var(--brand-600); }
-.auth-input .input:focus { background: #fff; }
-.auth-field-hint { display: block; margin-top: 7px; font-size: 11px; color: var(--muted-2); }
+.auth-input .input:focus {
+  background: #fff;
+  border-color: var(--brand-400);
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.14);
+}
+.auth-input .input[aria-invalid="true"] {
+  border-color: #f2a9b8;
+  background: #fff8f9;
+  box-shadow: 0 0 0 3px rgba(209, 67, 91, 0.1);
+}
+.auth-field-hint { display: block; margin-top: 6px; font-size: 10.5px; color: var(--muted-2); }
 
 /* password reveal */
 .auth-pw { position: relative; display: flex; width: 100%; min-width: 0; }
-.auth-pw .input { width: 100%; min-width: 0; padding-inline-end: 50px; }
+.auth-pw .input { width: 100%; min-width: 0; padding-inline-end: 52px; }
 .auth-pw-btn {
-  position: absolute; inset-inline-end: 6px; top: 50%; transform: translateY(-50%);
-  width: 38px; height: 38px; display: grid; place-items: center;
-  border: 0; border-radius: 11px; background: transparent; color: var(--muted);
+  position: absolute;
+  inset-inline-end: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 .auth-pw-btn:hover, .auth-pw-btn.is-on { background: var(--brand-50); color: var(--brand-700); }
+.auth-pw-btn:focus-visible { outline: 3px solid #c4b0fb; outline-offset: -2px; }
 
 /* form message + actions */
 .auth-error {
-  display: none; align-items: flex-start; gap: 8px;
-  margin-bottom: 14px; padding: 11px 13px; border-radius: 14px;
-  background: var(--red-soft); border: 1px solid #ffd3db;
+  display: none;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fff6f8 0%, #ffeff2 100%);
+  border: 1px solid #ffd3db;
   border-inline-start: 3px solid var(--red);
-  color: #9c2438; font-size: 12px; line-height: 1.9;
+  color: #9c2438;
+  font-size: 12px;
+  line-height: 1.85;
   animation: auth-shake 0.32s ease;
 }
 .auth-error.is-visible { display: flex; }
-.auth-error svg { color: var(--red); margin-top: 2px; }
+.auth-error svg { color: var(--red); margin-top: 2px; flex-shrink: 0; }
+.auth-error-body { display: grid; gap: 4px; }
+.auth-error-msg { display: block; }
+.auth-error-note { display: block; font-size: 10.5px; line-height: 1.85; color: #a44456; }
 @keyframes auth-shake {
   25% { transform: translateX(4px); }
   60% { transform: translateX(-3px); }
@@ -1748,36 +2048,85 @@ input.runner-answer { min-height: 48px; }
 .recovery-form .auth-field { margin-bottom: 16px; }
 .recovery-form .auth-error { margin-bottom: 14px; }
 .auth-submit {
-  width: 100%; height: 50px; margin-top: 6px; border-radius: 14px;
-  font-size: 14px; letter-spacing: 0;
+  position: relative;
+  width: 100%;
+  height: 52px;
+  margin-top: 6px;
+  border-radius: 15px;
+  overflow: hidden;
+  font-size: 14px;
+  letter-spacing: 0;
   background: var(--grad-brand);
-  box-shadow: 0 18px 34px -18px rgba(109, 59, 245, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.32) inset,
+    0 22px 38px -20px rgba(109, 59, 245, 0.85);
 }
+/* A single light sweep on hover: enough to feel alive, never a loop. */
+.auth-submit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 32%, rgba(255, 255, 255, 0.3) 50%, transparent 68%);
+  transform: translateX(-130%);
+  transition: transform 0.6s ease;
+}
+.auth-submit:hover:not(:disabled)::after { transform: translateX(130%); }
 .auth-submit:hover:not(:disabled) {
-  background: var(--grad-brand); filter: brightness(1.04);
-  box-shadow: 0 20px 38px -18px rgba(109, 59, 245, 0.9);
+  background: var(--grad-brand);
+  filter: brightness(1.04);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.32) inset,
+    0 26px 42px -20px rgba(109, 59, 245, 0.92);
 }
 .auth-submit.is-busy::before {
-  content: ""; width: 15px; height: 15px; border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.45); border-top-color: #fff;
+  content: "";
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
   animation: cm-spin 0.7s linear infinite;
 }
 .auth-actions { display: grid; gap: 8px; margin-top: 16px; }
 .auth-actions .btn { width: 100%; height: 46px; border-radius: 12px; }
 .auth-form-foot {
-  margin-top: 18px; text-align: center;
-  font-size: 11.5px; line-height: 1.95; color: var(--muted);
+  margin-top: 18px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.95;
+  color: var(--muted);
 }
 .auth-form-foot p { margin: 0; }
+.auth-form-foot .auth-foot-secure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
 /* post-registration: the account exists but waits for the platform admin */
 .auth-pending {
-  display: grid; gap: 10px; justify-items: center; text-align: center;
-  margin-bottom: 14px; padding: 18px 16px; border-radius: 14px;
-  background: var(--grad-brand-soft); border: 1px solid var(--brand-200);
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  text-align: center;
+  margin-bottom: 14px;
+  padding: 18px 16px;
+  border-radius: 16px;
+  background: var(--grad-brand-soft);
+  border: 1px solid var(--brand-200);
 }
 .auth-pending-ico {
-  width: 42px; height: 42px; display: grid; place-items: center;
-  border-radius: 50%; background: #fff; color: var(--brand-700);
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--brand-700);
 }
 .auth-pending-msg { margin: 0; font-size: 12px; line-height: 1.95; color: var(--brand-900); }
 .auth-pending-email { margin: 0; font-size: 11.5px; color: var(--navy); word-break: break-all; }
@@ -1786,42 +2135,72 @@ input.runner-answer { min-height: 48px; }
 /* Telegram support block on the pending-approval screen: the id and the link
    are real links, so they are tappable on a phone and readable on desktop. */
 .auth-pending-support {
-  display: grid; gap: 2px; justify-items: center; width: 100%;
-  padding: 10px 12px; border-radius: 12px; background: #fff;
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fff;
   border: 1px solid var(--brand-200);
 }
 .auth-pending-support-label { font-size: 10.5px; color: var(--muted); }
 .auth-pending-link {
-  font-weight: var(--weight-semibold); color: var(--brand-700);
-  text-decoration: underline; text-underline-offset: 3px;
-  font-size: 13px; line-height: 1.8;
+  font-weight: var(--weight-semibold);
+  color: var(--brand-700);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 13px;
+  line-height: 1.8;
 }
 .auth-pending-link-url { font-size: 10.5px; font-weight: var(--weight-regular); color: var(--navy); word-break: break-all; }
 .auth-pending-link:hover { color: var(--brand-900); }
 .auth-link {
-  border: 0; background: transparent; padding: 3px 5px; margin-top: 6px;
-  font: inherit; font-weight: var(--weight-bold); color: var(--brand-700);
-  border-radius: 8px; text-decoration: underline; text-underline-offset: 4px;
+  border: 0;
+  background: transparent;
+  padding: 3px 5px;
+  margin-top: 6px;
+  font: inherit;
+  font-weight: var(--weight-bold);
+  color: var(--brand-700);
+  border-radius: 8px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
   transition: color 0.15s, background 0.15s;
 }
 .auth-link:hover { color: var(--brand-900); background: var(--brand-50); }
 
 /* connection check */
 .auth-boot {
-  min-height: 100vh; display: grid; place-items: center; padding: 24px;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
   background:
-    radial-gradient(60% 52% at 92% -10%, rgba(139, 92, 246, 0.18) 0%, transparent 68%),
+    radial-gradient(46% 42% at 86% -8%, rgba(139, 92, 246, 0.26) 0%, transparent 70%),
+    radial-gradient(40% 40% at 2% 102%, rgba(230, 74, 141, 0.16) 0%, transparent 70%),
     linear-gradient(180deg, #fdfcff 0%, #f2ecfd 100%);
 }
 .auth-boot-card {
-  display: grid; justify-items: center; gap: 14px; text-align: center;
-  background: var(--surface); border: 1px solid var(--line);
-  border-radius: 22px; padding: 28px 34px; box-shadow: var(--shadow);
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 22px;
+  padding: 28px 34px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 34px 64px -34px rgba(44, 23, 96, 0.5);
 }
 .auth-boot-logo { display: block; width: auto; }
 .auth-boot-spinner {
-  width: 24px; height: 24px; border-radius: 50%;
-  border: 3px solid var(--brand-200); border-top-color: var(--brand-600);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid var(--brand-200);
+  border-top-color: var(--brand-600);
   animation: cm-spin 0.8s linear infinite;
 }
 .auth-boot-card p { color: var(--muted); font-size: 12.5px; }
@@ -1829,22 +2208,30 @@ input.runner-answer { min-height: 48px; }
 /* Tablet: one column, the introduction folds into a compact brand band. */
 @media (max-width: 900px) {
   .auth-shell { place-items: start center; padding: 18px; }
-  .auth-stage { grid-template-columns: minmax(0, 1fr); width: min(520px, 100%); border-radius: 24px; }
+  .auth-stage { grid-template-columns: minmax(0, 1fr); width: min(540px, 100%); border-radius: 26px; }
   .auth-brand-panel {
-    display: flex; align-items: center; gap: 14px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
     padding: 20px 22px;
-    border-inline-end: 0; border-bottom: 1px solid #f1eafc;
-    background: linear-gradient(150deg, #f9f6ff 0%, #f2eaff 58%, #fdf1f8 100%);
+    border-inline-end: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.8);
   }
-  .auth-motif { display: none; }
+  .auth-illus { display: none; }
   .auth-brand-inner { flex-direction: row; align-items: center; gap: 14px; max-width: none; }
   .auth-brand-logo { flex-shrink: 0; }
   .auth-brand-copy { margin-top: 0; min-width: 0; }
   .auth-eyebrow, .auth-brand-foot { display: none; }
-  .auth-brand-title { font-size: 17px; }
+  .auth-brand-title { font-size: 17px; letter-spacing: -0.2px; }
   .auth-brand-text {
-    margin-top: 2px; font-size: 11px; line-height: 1.8; max-width: none;
-    display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+    margin-top: 2px;
+    max-width: none;
+    font-size: 11px;
+    line-height: 1.8;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .auth-form-panel { padding: 24px 22px 28px; }
   .auth-form-inner { max-width: none; }
@@ -1853,13 +2240,18 @@ input.runner-answer { min-height: 48px; }
 @media (max-width: 480px) {
   .auth-shell { padding: 0; place-items: stretch; }
   .auth-stage {
-    width: 100%; min-height: 100vh; min-height: 100dvh;
-    border: 0; border-radius: 0; box-shadow: none;
+    width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
   .auth-brand-panel { padding: 18px 18px 16px; }
   .auth-form-panel { padding: 22px 18px 30px; }
   .auth-role-switch { margin: 18px 0 16px; }
   .auth-role-switch .auth-seg-btn { min-height: 52px; font-size: 12.5px; }
+  .auth-submit { height: 54px; }
 }
 
 /* ------------------------------------------------- loading & skeleton states */
@@ -43051,28 +43443,120 @@ input.runner-answer { min-height: 48px; }
   const h = D.h;
 
   /**
-   * One line of the decorative answer sheet: four bubbles, one marked. It is
-   * pure decoration (`aria-hidden` on its container) drawn from spans, so the
-   * sign-in screen ships no image beyond the real Xdars logo.
+   * The introduction column is the one part of the screen that changes with the
+   * chosen role: a teacher sees an exam under construction and the result of a
+   * class, a student sees one question being answered. Both are the same
+   * drawing, so the two roles feel like one product, not two products.
    */
-  function motifRow(marked) {
-    const dots = [];
-    for (let i = 0; i < 4; i += 1) {
-      dots.push(h('span', { class: 'auth-motif-dot' + (i === marked ? ' is-on' : '') }));
+  const ROLE_COPY = {
+    teacher: {
+      eyebrow: 'پنل معلم',
+      text: 'آزمون بسازید، کلاس را مدیریت کنید و نتیجه هر دانش‌آموز را یک‌جا ببینید.',
+      tag: 'ساخت آزمون',
+      footNote: 'نشست امن روی سرور'
+    },
+    student: {
+      eyebrow: 'پنل دانش‌آموز',
+      text: 'وارد آزمون شوید، با تمرکز پاسخ بدهید و نتیجه خود را همان‌جا ببینید.',
+      tag: 'آزمون ریاضی',
+      footNote: 'نشست امن روی سرور'
     }
-    return h('span', { class: 'auth-motif-row' }, dots);
+  };
+
+  /** One answer bubble; `is-on` is the chosen answer. */
+  function bubble(on) {
+    return h('span', { class: 'auth-illus-dot' + (on ? ' is-on' : '') });
+  }
+
+  /** Teacher sheet: one question line with its four answer bubbles. */
+  function answerRow(marked) {
+    const dots = [];
+    for (let i = 0; i < 4; i += 1) dots.push(bubble(i === marked));
+    return h(
+      'span',
+      { class: 'auth-illus-row' },
+      h('span', { class: 'auth-illus-line' }),
+      h('span', { class: 'auth-illus-dots' }, dots)
+    );
+  }
+
+  /** Student sheet: one answer option, its bubble first in reading order. */
+  function optionRow(on, short) {
+    return h(
+      'span',
+      { class: 'auth-illus-opt' + (on ? ' is-on' : '') },
+      bubble(on),
+      h('span', { class: 'auth-illus-line' + (short ? ' is-short' : '') })
+    );
+  }
+
+  function illustration(role) {
+    const teacher = role !== 'student';
+    const copy = ROLE_COPY[teacher ? 'teacher' : 'student'];
+    const bars = [];
+    for (let i = 0; i < 4; i += 1) bars.push(h('span', { class: 'auth-illus-bar' }));
+    return h(
+      'div',
+      { class: 'auth-illus is-' + (teacher ? 'teacher' : 'student'), 'aria-hidden': 'true' },
+      h('span', { class: 'auth-illus-glow' }),
+      h('span', { class: 'auth-illus-grid' }),
+      h('span', { class: 'auth-illus-orbit auth-illus-orbit-a' }),
+      h('span', { class: 'auth-illus-orbit auth-illus-orbit-b' }),
+      h(
+        'span',
+        { class: 'auth-illus-sheet' },
+        h(
+          'span',
+          { class: 'auth-illus-sheet-top' },
+          h('span', { class: 'auth-illus-tag' }, D.icon(teacher ? 'builder' : 'exam', 12), h('span', { text: copy.tag })),
+          h('span', { class: 'auth-illus-pips' }, h('span'), h('span'), h('span'))
+        ),
+        teacher
+          ? h('span', { class: 'auth-illus-body' }, answerRow(1), answerRow(2), answerRow(0))
+          : h(
+              'span',
+              { class: 'auth-illus-body' },
+              h(
+                'span',
+                { class: 'auth-illus-question' },
+                h('span', { class: 'auth-illus-line' }),
+                h('span', { class: 'auth-illus-line is-short' })
+              ),
+              optionRow(true),
+              optionRow(false),
+              optionRow(false, true)
+            ),
+        h('span', { class: 'auth-illus-progress' }, h('span', { class: 'auth-illus-progress-fill' }))
+      ),
+      teacher
+        ? h(
+            'span',
+            { class: 'auth-illus-float is-results' },
+            h('span', { class: 'auth-illus-float-head' }, D.icon('chart', 12), h('span', { text: 'نتایج کلاس' })),
+            h('span', { class: 'auth-illus-bars' }, bars)
+          )
+        : h(
+            'span',
+            { class: 'auth-illus-float is-timer' },
+            h('span', { class: 'auth-illus-float-head' }, D.icon('clock', 12), h('span', { text: 'زمان آزمون' })),
+            h('span', { class: 'auth-illus-time', text: '۲۳:۵۹' })
+          ),
+      h('span', { class: 'auth-illus-badge' }, D.icon('check', 18))
+    );
   }
 
   /**
    * The introduction column: the real logo, the product's name and one line
-   * about this screen. The sign-in page is not the place for a feature list,
-   * so the copy stays a description of the product, never a pitch.
+   * about this screen — plus the drawing of the chosen role. The sign-in page
+   * is not the place for a feature list, so the copy stays a description of the
+   * product, never a pitch.
    */
-  function brandPanel(options) {
+  function brandPanel(options, role) {
     const o = options || {};
+    const copy = ROLE_COPY[role === 'student' ? 'student' : 'teacher'];
     return h(
       'aside',
-      { class: 'auth-brand-panel' },
+      { class: 'auth-brand-panel is-' + (role === 'student' ? 'student' : 'teacher') },
       h(
         'div',
         { class: 'auth-brand-inner' },
@@ -43080,23 +43564,16 @@ input.runner-answer { min-height: 48px; }
         h(
           'div',
           { class: 'auth-brand-copy' },
-          h('p', { class: 'auth-eyebrow', text: o.eyebrow || 'سامانه آزمون' }),
+          h('p', { class: 'auth-eyebrow', text: o.eyebrow || copy.eyebrow }),
           h('p', { class: 'auth-brand-title', text: o.title || 'ایکس‌درس' }),
-          h('p', { class: 'auth-brand-text', text: o.text || 'ورود معلمان و دانش‌آموزان به فضای آزمون.' })
+          h('p', { class: 'auth-brand-text', text: o.text || copy.text })
         ),
-        h(
-          'span',
-          { class: 'auth-motif', 'aria-hidden': 'true' },
-          h('span', { class: 'auth-motif-ring auth-motif-ring-a' }),
-          h('span', { class: 'auth-motif-ring auth-motif-ring-b' }),
-          h('span', { class: 'auth-motif-sheet' }, motifRow(1), motifRow(2), motifRow(0)),
-          h('span', { class: 'auth-motif-badge' }, D.icon('check', 18))
-        ),
+        illustration(role),
         h(
           'p',
           { class: 'auth-brand-foot' },
           D.icon('lock', 14),
-          h('span', { text: o.footNote || 'نشست امن روی سرور' })
+          h('span', { text: o.footNote || copy.footNote })
         )
       )
     );
@@ -43104,21 +43581,24 @@ input.runner-answer { min-height: 48px; }
 
   /**
    * The full screen: brand panel beside the form panel, one column on phones.
-   * `compact: true` drops the brand panel and sizes one narrow card to its own
-   * content — the shape a single short form (the password-recovery page) needs,
-   * instead of the wide two-column sign-in stage.
+   * `role` drives the introduction column's drawing and copy, so switching the
+   * role changes the whole stage, not only the form. `compact: true` drops the
+   * brand panel and sizes one narrow card to its own content — the shape a
+   * single short form (the password-recovery page) needs, instead of the wide
+   * two-column sign-in stage.
    */
   function shell(options) {
     const o = options || {};
     const compact = o.compact === true;
+    const role = o.role === 'student' ? 'student' : 'teacher';
     const brand = o.brand || {};
     return h(
       'div',
-      { class: 'auth-shell' + (compact ? ' auth-shell-compact' : '') },
+      { class: 'auth-shell' + (compact ? ' auth-shell-compact' : '') + ' is-' + role },
       h(
         'div',
-        { class: 'auth-stage' },
-        compact ? null : brandPanel(o.brand),
+        { class: 'auth-stage is-' + role },
+        compact ? null : brandPanel(o.brand, role),
         h(
           'section',
           { class: 'auth-form-panel' },
@@ -43263,18 +43743,24 @@ input.runner-answer { min-height: 48px; }
   }
 
   /**
-   * A one-line switch between two screens of the same form ("حساب معلم
-   * ندارید؟ ثبت‌نام"). It is a real button inside the sentence, so it is
-   * reachable by keyboard and announced as an action, while the sentence around
-   * it explains what the action leads to — the teacher access request that the
-   * platform administrator still has to approve.
+   * One sentence that switches between two screens of the same form ("برای
+   * دریافت دسترسی معلم، درخواست خود را ثبت کنید."). It is a real button inside
+   * the sentence, so it is reachable by keyboard and announced as an action,
+   * while the sentence around it explains what the action leads to — the
+   * teacher access request that the platform administrator still has to
+   * approve. `note` is the optional line under it saying what happens next.
    */
-  function switchLink(promptText, actionLabel, onClick) {
+  function switchLink(promptText, actionLabel, onClick, note) {
     return h(
-      'p',
+      'div',
       { class: 'auth-switch' },
-      h('span', { class: 'auth-switch-prompt', text: promptText }),
-      h('button', { type: 'button', class: 'auth-switch-btn', onclick: onClick }, actionLabel)
+      h(
+        'p',
+        { class: 'auth-switch-line' },
+        h('span', { class: 'auth-switch-prompt', text: promptText }),
+        h('button', { type: 'button', class: 'auth-switch-btn', onclick: onClick }, h('span', { text: actionLabel }), D.icon('arrowLeft', 14))
+      ),
+      note ? h('p', { class: 'auth-switch-note', text: note }) : null
     );
   }
 
@@ -43345,15 +43831,26 @@ input.runner-answer { min-height: 48px; }
     });
   }
 
-  /** Form-level message slot: the server's own text, announced immediately. */
+  /**
+   * Form-level message slot: the server's own text, announced immediately.
+   * `note` is an optional second line for state the message alone does not name
+   * (a teacher account that still waits for approval).
+   */
   function errorSlot() {
     // `role="alert"` is already assertive; an extra `aria-live="polite"` here
     // would contradict it and can make the same message announced twice.
     const el = h('div', { class: 'auth-error', role: 'alert' });
-    el.show = function (message) {
+    el.show = function (message, note) {
       el.textContent = '';
       el.appendChild(D.icon('warning', 16));
-      el.appendChild(h('span', { text: message }));
+      el.appendChild(
+        h(
+          'span',
+          { class: 'auth-error-body' },
+          h('span', { class: 'auth-error-msg', text: message }),
+          note ? h('span', { class: 'auth-error-note', text: note }) : null
+        )
+      );
       el.classList.add('is-visible');
     };
     el.clear = function () {
@@ -44924,7 +45421,15 @@ input.runner-answer { min-height: 48px; }
         try {
           await fn();
         } catch (error) {
-          fail((error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.');
+          // A 403 on teacher sign-in is the server refusing a `pending`
+          // account: the message already says approval is needed, and the
+          // note names the state so the person knows it is not a bad password.
+          const pending = !isStudent && error && error.status === 403;
+          errorHost.show(
+            (error && error.message) || 'درخواست انجام نشد. دوباره تلاش کنید.',
+            pending ? 'وضعیت حساب شما «در انتظار تأیید» است؛ پس از تأیید مدیر سامانه می‌توانید وارد شوید.' : null
+          );
+          (fields || []).forEach((field) => field.setAttribute('aria-invalid', 'true'));
         }
       });
     }
@@ -45039,7 +45544,12 @@ input.runner-answer { min-height: 48px; }
       ? null
       : isRegister
         ? A.switchLink('حساب معلم دارید؟', 'ورود', () => go('teacher-login'))
-        : A.switchLink('حساب معلم ندارید؟', 'ثبت‌نام', () => go('teacher-register'));
+        : A.switchLink(
+            'برای دریافت دسترسی معلم،',
+            'درخواست خود را ثبت کنید',
+            () => go('teacher-register'),
+            'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+          );
 
     const foot = isStudent
       ? h(
@@ -45052,12 +45562,18 @@ input.runner-answer { min-height: 48px; }
           'div',
           { class: 'auth-form-foot' },
           modeSwitch,
-          h('p', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
+          h(
+            'p',
+            { class: 'auth-foot-secure' },
+            D.icon('lock', 13),
+            h('span', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
+          )
         );
 
     setView(
       app(),
       A.shell({
+        role: isStudent ? 'student' : 'teacher',
         content: [
           A.head(
             isStudent ? 'ورود دانش‌آموز' : isRegister ? 'درخواست دسترسی معلم' : 'ورود به حساب',

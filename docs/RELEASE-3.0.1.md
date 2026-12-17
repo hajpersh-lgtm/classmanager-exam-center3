@@ -130,8 +130,8 @@ is the photo upload body (below), which the server keeps compatible with the old
 
 | Artifact | Size | Built from |
 | --- | --- | --- |
-| `dist/Xdars_v3.0.1.html` | 2923 KB, 90 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.1.zip` | 4343 KB, 602 files | `node tools/package-release.mjs` on this commit |
+| `dist/Xdars_v3.0.1.html` | 2957 KB, 91 inlined modules | `node build.mjs` on this commit |
+| `dist/xdars-3.0.1.zip` | 4382 KB, 608 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and rebuilt together after the last code change, so the
 ZIP carries the same standalone HTML as `dist/`. The archive was rebuilt once more on the merged
@@ -148,10 +148,16 @@ that directory, and the archive therefore carried 31 generated files plus a stal
 file. The commit-based tree check reported it as "the archive carries a file the tree does not
 have". `tools/package-release.mjs` now skips `public/` by explicit rule, exactly like `dist/`, and
 `tests/package-release-security.test.js` proves that a build directory present in the working tree
-never reaches the archive — which is why the file count dropped from 633 to 602. `build.mjs` and
+never reaches the archive — which is why the file count dropped from 633 to 608 (every tracked file
+the release rules ship, plus the standalone build). `build.mjs` and
 `package-release.mjs` refuse to run when `package.json` and `src/core/version.js` disagree;
 `tests/version.test.js` enforces the remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is
 not the current version.
+
+Both artifacts were rebuilt once more after the sign-in screen's visual round. That round changed
+`src/ui/auth-screen.js`, `src/ui/server.js` and `src/styles/app.css`, all three of which are inputs
+to `build.mjs`, so the standalone HTML and the ZIP were regenerated together and the SHA-256
+manifest re-hashed; the module count is unchanged at 91 because no module was added or removed.
 
 Checks on the package:
 

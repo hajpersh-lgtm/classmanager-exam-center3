@@ -183,14 +183,47 @@ test('the segmented switch is a group of pressed toggles, not a tablist', () => 
 
 test('the access-request switch is a sentence with a real button in it', () => {
   const seen = [];
-  const line = A.switchLink('حساب معلم ندارید؟', 'ثبت‌نام', () => seen.push('register'));
+  const line = A.switchLink(
+    'برای دریافت دسترسی معلم،',
+    'درخواست خود را ثبت کنید',
+    () => seen.push('register'),
+    'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+  );
   assert.ok(line.classList.contains('auth-switch'));
-  assert.match(line.textContent, /حساب معلم ندارید؟/);
+  assert.match(line.textContent, /برای دریافت دسترسی معلم،/);
+  assert.match(line.textContent, /پس از تأیید مدیر سامانه، حساب شما فعال می‌شود\./);
   const button = findAll(line, (node) => node.tagName === 'BUTTON')[0];
   assert.equal(button.getAttribute('type'), 'button', 'the switch must never submit the form');
-  assert.equal(button.textContent.trim(), 'ثبت‌نام');
+  assert.equal(button.textContent.trim(), 'درخواست خود را ثبت کنید');
   button.click();
   assert.deepEqual(seen, ['register']);
+});
+
+test('the introduction column changes its drawing and copy with the role', () => {
+  const teacher = A.shell({ role: 'teacher', content: CM.dom.h('div') });
+  const student = A.shell({ role: 'student', content: CM.dom.h('div') });
+
+  const teacherPanel = byClass(teacher, 'auth-brand-panel')[0];
+  const studentPanel = byClass(student, 'auth-brand-panel')[0];
+  assert.ok(teacherPanel.classList.contains('is-teacher'));
+  assert.ok(studentPanel.classList.contains('is-student'));
+  assert.ok(byClass(teacher, 'auth-stage')[0].classList.contains('is-teacher'));
+
+  // One drawing, two readings: the teacher sheet builds the exam and shows the
+  // class result, the student sheet answers one question against the clock.
+  const teacherIllus = byClass(teacherPanel, 'auth-illus')[0];
+  const studentIllus = byClass(studentPanel, 'auth-illus')[0];
+  assert.ok(teacherIllus.classList.contains('is-teacher'));
+  assert.ok(studentIllus.classList.contains('is-student'));
+  assert.ok(byClass(teacherIllus, 'auth-illus-bars').length === 1, 'teacher sees the class result');
+  assert.ok(byClass(studentIllus, 'auth-illus-time').length === 1, 'student sees the remaining time');
+  assert.ok(byClass(studentIllus, 'auth-illus-opt').length === 3, 'student sees the answer options');
+  assert.ok(byClass(teacherIllus, 'auth-illus-row').length === 3, 'teacher sees the answer key rows');
+
+  assert.match(teacherPanel.textContent, /آزمون بسازید/);
+  assert.match(studentPanel.textContent, /وارد آزمون شوید/);
+  assert.match(teacherPanel.textContent, /پنل معلم/);
+  assert.match(studentPanel.textContent, /پنل دانش‌آموز/);
 });
 
 test('the shell keeps the brand panel beside the form panel', () => {
@@ -248,7 +281,10 @@ test('the role switch is a named group and the access request is a sentence', ()
   // between. The teacher access request is not a second tab strip any more — it
   // is one sentence with a real button, so it needs no group name.
   assert.match(serverSource, /'auth-role-switch',\s*'نقش کاربر'/);
-  assert.match(serverSource, /A\.switchLink\('حساب معلم ندارید؟', 'ثبت‌نام'/);
+  assert.match(serverSource, /A\.switchLink\(\s*'برای دریافت دسترسی معلم،',\s*'درخواست خود را ثبت کنید'/);
+  // The old "don't have a teacher account? sign up" line must not come back:
+  // the only entry is the access request the platform admin still approves.
+  assert.doesNotMatch(serverSource, /حساب معلم ندارید/);
 });
 
 test('the sign-in module builds no markup from strings and sets no inline handlers', () => {
@@ -356,7 +392,7 @@ test('a pending registration never reads a session and lands on the approval scr
         : undefined
   });
 
-  buttons('ثبت‌نام')[0].click();
+  buttons('درخواست خود را ثبت کنید')[0].click();
   field('نام و نام خانوادگی').value = 'معلم نمونه';
   field('you@example.com').value = 'teacher@example.com';
   field('حداقل ۸ نویسه').value = 'Secret12345';
@@ -391,12 +427,38 @@ test('teacher sign-in still reads the session after a successful login', async (
   assert.equal(client.calls[1][2].email, 'teacher@example.com');
 });
 
+test('a teacher account that waits for approval is named as pending, not as a bad password', async () => {
+  const client = await openSignIn({
+    post: (path) =>
+      path === '/auth/teacher/login'
+        ? () => {
+            throw Object.assign(new Error('حساب شما در انتظار تأیید مدیر است.'), { status: 403, code: 'FORBIDDEN' });
+          }
+        : undefined
+  });
+
+  field('you@example.com').value = 'teacher@example.com';
+  field('حداقل ۸ نویسه').value = 'Secret12345';
+  await submitForm();
+
+  const error = byClass(appHost, 'auth-error')[0];
+  assert.equal(error.classList.contains('is-visible'), true, 'the refusal is shown, not swallowed');
+  assert.match(error.textContent, /در انتظار تأیید مدیر/);
+  assert.match(byClass(error, 'auth-error-note')[0].textContent, /وضعیت حساب شما «در انتظار تأیید» است/);
+  assert.equal(field('you@example.com').getAttribute('aria-invalid'), 'true');
+  assert.deepEqual(requestLog(), ['GET /auth/me', 'POST /auth/teacher/login'], 'a refused sign-in reads no session');
+  void client;
+});
+
 test('student sign-in keeps its endpoint, its normalised code and its session read', async () => {
   const client = await openSignIn({
     post: (path) => (path === '/auth/student/login' ? () => ({ student: { id: 's1' } }) : undefined)
   });
 
+  assert.ok(byClass(appHost, 'auth-brand-panel')[0].classList.contains('is-teacher'), 'teacher is the default panel');
   buttons('دانش‌آموز')[0].click();
+  assert.ok(byClass(appHost, 'auth-brand-panel')[0].classList.contains('is-student'), 'the panel follows the role');
+  assert.match(byClass(appHost, 'auth-brand-panel')[0].textContent, /وارد آزمون شوید/);
   field('کد ملی ۱۰ رقمی').value = '۰۰۱۲۳۴۵۶۷۸';
   field('رمز عبور').value = 'Secret12345';
   await submitForm();
