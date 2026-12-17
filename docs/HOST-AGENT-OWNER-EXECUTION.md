@@ -19,6 +19,30 @@ FTP or TNTcloud connection was made to write them, and no secret, key, cron entr
 publish was changed here. Every command is an **owner action** — the repository cannot run any of
 them — and the status recorded in each step is what the owner reported, not something CI observed.
 
+
+## Current candidate: Host Agent 2.2.0 (not installed)
+
+The host remains on **2.1.0** (`02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`). This PR prepares **2.2.0** (`edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7`). The candidate removes GNU tar's gzip-child dependency; it does not change the application, database, keys, cron schedule or deployment workflow.
+
+After this PR is reviewed and merged, the owner-approved upgrade is separate from application publishing:
+
+1. Put the merged `deploy/cpanel/agent/apply-release.mjs` in the agent root as `apply-release-new.mjs`, and put the merged `tools/upgrade-host-agent.mjs` beside it. Never overwrite the live `apply-release.mjs` manually.
+2. Run the read-only check with the same Node binary and production environment as cron:
+
+   ```sh
+   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+     /opt/alt/alt-nodejs24/root/usr/bin/node \
+     /home/xdars/xdars-deploy-agent/upgrade-host-agent.mjs --check
+   ```
+
+   It must identify candidate `2.2.0`, installed `2.1.0`, pass candidate `--preflight`, and report no blocking problem. `--check` changes no host state.
+3. Only in a separately declared maintenance window: stop the existing cron, set `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`, and run the same command with `--apply`. The tool verifies the pinned candidate digest, confirms no agent process is running, backs up the old program, installs the candidate, then verifies its digest, `--version` and `--preflight`. It never edits release state or touches the application root.
+4. Confirm the installed digest is the 2.2.0 value above, then restore the existing cron exactly as it was. Do not change its schedule or Node path.
+5. Only after the agent upgrade is verified, request a **new** approved Production Publish run. The old failed run's terminal report is intentionally not retried by the normal agent scan; do not delete reports or edit state to force a retry.
+
+No agent upgrade or Production publish is performed by this PR. The numbered 2.1.0 installation record below is retained as historical evidence; use this 2.2.0 procedure for the candidate in this PR.
+
+---
 Read together with [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) (the
 contract in detail: digest table §2.1, preflight checks §2.4, rollback §6),
 [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists, the cron command) and
