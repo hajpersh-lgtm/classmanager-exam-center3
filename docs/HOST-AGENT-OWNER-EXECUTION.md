@@ -1,14 +1,14 @@
 # Owner execution package: host agent `2.1.0` → `2.2.0`
 
-**Where this stands.** The previously completed upgrade remains in place on the TNTcloud host: the installed agent is
-**`2.1.0`** with **`manifestFormat: 2`**, and its read-only `--preflight` was reported passing. This PR prepares candidate **`2.2.0`**; it is not installed by CI or by opening this PR. The
-release **cron is enabled** (`*/5 * * * *`), so a package the workflow uploads is applied on the next
-tick, within about five minutes — a normal release needs no manual agent run and no FTP upload by the
-operator. What is **not** recorded in this
-repository is the key material — which `release-signing.pub` is installed, whether the
-`RELEASE_PROVENANCE_KEY` secret exists, and whether `STATE_SIGNING_PUBLIC_KEY` matches the host's
-state key — and the `--dry-run` has not been recorded as run. Those, and the owner's dispatch, are
-what remain.
+**Where this stands.** Production still runs application `3.0.0` with Host Agent `2.1.0`. The
+latest application package reached FTPS staging, but the host failed before extracting any files:
+GNU tar could not start its gzip child process (`Cannot fork: Resource temporarily unavailable`).
+This PR prepares Agent `2.2.0`, which streams gzip decompression through Node.js zlib and gives plain
+tar an uncompressed archive. It is **not installed** by CI or by opening this PR. The existing
+five-minute cron remains enabled. Do not dispatch another application release until Agent `2.2.0`
+has been separately installed, its digest verified, and its read-only `--version` and `--preflight`
+have passed. After that, a **new** Production Publish run is required; the previous failed report is
+terminal and must not be deleted or edited to force a retry.
 
 **What this is.** The runnable half of the upgrade: the exact order of commands an operator runs on
 the cPanel host, and for each one what must be true before it, what a correct result looks like,
