@@ -90,6 +90,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { Transform } from 'node:stream';
+import { createGunzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -146,7 +149,7 @@ export const PRODUCTION_WORKFLOW = '.github/workflows/publish.yml';
  *   - `--diagnose` answers, read-only, whether the process answering the health
  *     URL is the tree in the application root.
  */
-export const AGENT_VERSION = '2.1.0';
+export const AGENT_VERSION = '2.2.0';
 export const PROVENANCE_FORMAT = 1;
 export const PROVENANCE_SCHEMA = 'cmec-release-provenance/1';
 export const PROVENANCE_ALGORITHM = 'ed25519';
@@ -1250,6 +1253,46 @@ export function validateManifest(manifest, directoryName, options = {}) {
 
 /* ---------------------------------------------------------- archive checks */
 
+const MAX_EXPANDED_ARCHIVE_BYTES = 1024 * 1024 * 1024;
+
+export async function gunzipArchive(gzipFile, tarFile, maxExpandedBytes = MAX_EXPANDED_ARCHIVE_BYTES) {
+  if (!Number.isSafeInteger(maxExpandedBytes) || maxExpandedBytes <= 0 || maxExpandedBytes > MAX_EXPANDED_ARCHIVE_BYTES) {
+    throw new Error('the decompressed archive limit is invalid');
+  }
+  let expandedBytes = 0;
+  const limit = new Transform({
+    transform(chunk, encoding, callback) {
+      expandedBytes += chunk.length;
+      if (expandedBytes > maxExpandedBytes) {
+        callback(new Error(`decompressed archive exceeds the ${maxExpandedBytes}-byte safety limit`));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(
+      fs.createReadStream(gzipFile),
+      createGunzip(),
+      limit,
+      fs.createWriteStream(tarFile, { flags: 'wx', mode: 0o600 }),
+    );
+  } catch (error) {
+    fs.rmSync(tarFile, { force: true });
+    throw new Error(`gzip decompression failed: ${error.message}`);
+  }
+  return expandedBytes;
+}
+
+function archiveExpansionLimit(manifest) {
+  const declaredBytes = manifest.files.reduce((total, entry) => total + entry.size, 0);
+  if (!Number.isSafeInteger(declaredBytes) || declaredBytes > MAX_EXPANDED_ARCHIVE_BYTES) {
+    throw new Error('declared release content exceeds the archive safety limit');
+  }
+  const metadataAllowance = Math.min(64 * 1024 * 1024, Math.max(16 * 1024 * 1024, manifest.files.length * 1024));
+  return Math.min(MAX_EXPANDED_ARCHIVE_BYTES, declaredBytes + metadataAllowance);
+}
+
 function runTar(tarBin, args) {
   const result = spawnSync(tarBin, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (result.error) throw new Error(`tar could not run: ${result.error.message}`);
@@ -1257,21 +1300,10 @@ function runTar(tarBin, args) {
   return result.stdout;
 }
 
-/**
- * Lists an archive and refuses anything that is not a plain file or directory.
- * The archive is read twice (names, then types) but never modified, so the
- * validated listing and the extracted tree are the same bytes.
- */
 export function inspectArchive(tarFile, tarBin = 'tar') {
-  const names = runTar(tarBin, ['-tzf', tarFile])
-    .split('\n')
-    .filter((line) => line !== '');
-  const verbose = runTar(tarBin, ['-tvzf', tarFile])
-    .split('\n')
-    .filter((line) => line !== '');
-  if (names.length !== verbose.length) {
-    throw new Error('archive listing is inconsistent');
-  }
+  const names = runTar(tarBin, ['-tf', tarFile]).split('\n').filter((line) => line !== '');
+  const verbose = runTar(tarBin, ['-tvf', tarFile]).split('\n').filter((line) => line !== '');
+  if (names.length !== verbose.length) throw new Error('archive listing is inconsistent');
   const entries = [];
   for (let index = 0; index < names.length; index += 1) {
     const name = names[index];
@@ -2674,14 +2706,16 @@ async function processOne(ctx, release) {
       return writeReport(ctx, release, { result: 'rejected', commit: manifest.commit, errors: ['archive checksum does not match the manifest'] });
     }
 
-    const entries = inspectArchive(archiveCopy, ctx.tarBin);
+    const tarCopy = path.join(workDir, 'release.tar');
+    await gunzipArchive(archiveCopy, tarCopy, archiveExpansionLimit(manifest));
+    const entries = inspectArchive(tarCopy, ctx.tarBin);
     const expected = manifest.files.map((entry) => entry.path).sort();
     if (entries.length !== expected.length || entries.slice().sort().join('\n') !== expected.join('\n')) {
       const extra = entries.filter((entry) => !expected.includes(entry));
       const missing = expected.filter((entry) => !entries.includes(entry));
       throw new Error(`archive does not match the manifest (extra: ${extra.slice(0, 3).join(', ') || 'none'}; missing: ${missing.slice(0, 3).join(', ') || 'none'})`);
     }
-    runTar(ctx.tarBin, ['-xzf', archiveCopy, '-C', treeDir, '--no-same-owner', '--no-same-permissions']);
+    runTar(ctx.tarBin, ['-xf', tarCopy, '-C', treeDir, '--no-same-owner', '--no-same-permissions']);
     const extracted = walkExtracted(treeDir);
     if (extracted.join('\n') !== expected.join('\n')) {
       throw new Error('the extracted tree does not match the manifest file list');

@@ -1,15 +1,14 @@
 # Host agent upgrade checklist (manifest format 2)
 
-- **Agent version this document describes:** `2.1.0` (the installed build)
+- **Installed host agent:** `2.1.0` (still installed; no host change is part of this PR)
+- **Repository candidate:** `2.2.0` (fork-free gzip extraction; pending review and owner-approved host upgrade)
 - **Manifest format:** `2` (release provenance) · **State format:** `2` (signed deployment state)
 - **Applies to:** `/home/xdars/xdars-deploy-agent/apply-release.mjs` on the cPanel host
-- **Status of the host:** **upgraded.** The installed build is agent `2.1.0`
-  (SHA-256 `02723bae…adb3b`), `MANIFEST_FORMAT = 2`, and its read-only `--preflight` was reported
-  passing. The release cron is **enabled** (`*/5 * * * *`), so a package the workflow uploads is
-  applied on the next tick, within about five minutes. §2.1 and §5 keep the 1.0.0 history because a rollback
-  and a not-yet-upgraded host both still need it — not because that build is running. Nothing in
-  this repository executes anything on the host: every host step below is an owner action, and the
-  status recorded here is what the owner reported.
+- **Production host:** agent `2.1.0` is installed (SHA-256 `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`); candidate `2.2.0` is **not installed**.
+- **Application:** Production remains on Xdars `3.0.0`; the failed publish of commit `12684d1d08a3e150638f0566b7369648b168aa86` did not apply any files.
+- **Current release blocker:** GNU tar attempted to start a gzip child process and cPanel refused the fork. Agent `2.2.0` removes that dependency by decompressing with Node.js zlib before invoking plain tar.
+- **Cron:** still enabled (`*/5 * * * *`). Do not upload a new application release until the separately approved Agent `2.2.0` upgrade has passed `--version` and `--preflight`.
+- This document distinguishes repository checks from host actions; CI never installs an agent or publishes to Production.
 
 Read this together with [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists and
 how a release flows) and [`PRODUCTION-RELEASE-READINESS.md`](PRODUCTION-RELEASE-READINESS.md) (what
@@ -49,9 +48,11 @@ key, and cannot install, run or dispatch anything.
 | `--version` | not implemented — the flag is **ignored** and the run continues into `main()` (§2.1) | prints the contract as JSON, before any configuration is read |
 
 The direction of the change matters: an **old agent refuses a new package** (`rejected`,
-`unsupported manifest format 2`). Publishing stops; nothing is applied. That is the safe failure —
-and it is now history on this host, which runs `2.1.0`. What still blocks a publish is the key
-identity that has not been recorded (§3, §7 row 2) and the owner's dispatch, not the agent version.
+`unsupported manifest format 2`). Publishing stops; nothing is applied. The host now runs `2.1.0`,
+but the latest publish failed before extraction completed (`tar: child process: Cannot fork`).
+Agent `2.2.0` addresses that specific failure; it must be installed and verified before a new
+Production Publish is dispatched. The migration gate, signed provenance checks, human approval
+and post-deploy health proof remain mandatory.
 
 `AGENT_VERSION` lives in `deploy/cpanel/agent/apply-release.mjs`; it is bumped whenever the
 validation contract changes, and `tests/release-readiness.test.js` keeps this document and the
@@ -153,9 +154,10 @@ installed file can be named by commit without executing it:
 | --- | --- | --- |
 | `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` | `732a546` — the original pipeline agent | `1` |
 | `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` | `36c7749` — agent `2.0.0` (`main`, after PR #91) | `2` |
-| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **the build installed on this host.** The probe and recovery fix (`main`): normalised probe URL, both health routes probed before apply (a readiness route that is not the API fails the run with `files: 0`), commit-proof required, rollback proves the previous commit is serving again, a rollback that failed or could not prove that is critical and keeps its backup, and a no-op needs the tree to match the manifest | `2` |
+| `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` | agent `2.1.0` — **currently installed on this host** | `2` |
+| `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` | agent `2.2.0` — repository candidate: in-process Node zlib decompression and plain-tar inspection/extraction; **not installed on the host** | `2` |
 
-Agent `2.1.0` is the build a publish needs, and it is what this host runs. `2.0.0` is still a
+Agent `2.1.0` is what this host currently runs. Candidate `2.2.0` removes the GNU tar `-z` dependency by streaming gzip through Node's built-in zlib, then listing and extracting the private uncompressed tar with plain GNU tar. It keeps the existing manifest, provenance, path, symlink, checksum, extracted-tree and health checks; it is not installed until the owner completes the separate upgrade. `2.0.0` is still a
 *known* build (so the upgrade tool will replace it), but it certifies a release from a readiness
 check alone: it accepts a green
 `/health/ready` from the process that answered, it probes `${CMEC_HEALTH_BASE_URL}/health/ready` by
@@ -165,10 +167,10 @@ it never asks that route before it starts replacing files. Those defects can eac
 unproven — the old report recorded nothing but the status code. A host running `2.0.0` can roll back
 a healthy release; upgrade it before the next publish.
 
-A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
+A digest that matches none of the pinned rows is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
-The `2.1.0` row is the build on `main`; the `2.0.0` row is the build it replaces. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
+The `2.2.0` row is the current repository candidate; the `2.1.0` row is the build still installed on this host. The `2.0.0` row is the earlier build that `2.1.0` replaced. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
 `85950fdf…92a12`) predates the strict argument handling and the read-only `--preflight` report
 (§2.3) and is **superseded**: do not install it, and never compare an installed file against a
 digest copied from an older revision of this document. `tests/release-readiness.test.js` pins the
@@ -344,15 +346,19 @@ node tools/release-key-id.mjs release-signing.pub
 
 ## 5. Upgrade procedure — and what of it is already done
 
-The upgrade touches only the agent directory: it installs no release, runs no migration and changes
-nothing in the application root. It needs no publish window: `--version` and `--preflight` take no
-lock, and the enabled cron competes only with the `--dry-run` in step 8, which is timed between ticks.
+The Agent `2.2.0` upgrade touches only the agent directory: it installs no application release,
+runs no migration and changes nothing in the application root. Its `--check` is read-only, but
+`--apply` requires a separately declared maintenance window: stop the enabled cron, verify no agent
+process is running, set `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`, and let the upgrade tool re-check the
+lock and process table immediately before the atomic replacement. Restore the existing cron only
+after the installed digest, `--version` and `--preflight` are verified.
 
-**Done on this host:** steps 1, 4, 5, 6 and 7 — the program is `2.1.0`, its digest was checked, and
-`--version` / `--preflight` were reported passing. **Remaining:** step 3 (the release-key identity is
-not recorded in this repository), step 8 (`--dry-run`) and step 10 (the owner's first publish).
-**Do not repeat steps 4–7**: re-installing a working agent buys nothing, and a re-generated key
-would invalidate every package signed with the old one.
+**Historical host checks:** Agent `2.1.0` was installed and its digest, `--version` and `--preflight`
+were verified. That agent then failed to extract the latest package because GNU tar could not fork
+its gzip child; the report records zero files applied. The host still runs application `3.0.0` and
+cron remains enabled. **Current remaining work:** review/merge PR #114, install and verify Agent
+`2.2.0` through the separate maintenance-window upgrade, restore cron unchanged, then dispatch a
+new Production Publish. Do not delete the terminal report or edit signed state to retry the old run.
 
 1. **Keep the existing backup; do not overwrite it.** `apply-release.mjs.backup-20261214` is already
    byte-identical to the replaced 1.0.0 build (`64e86325…84b4`), so it *is* the rollback artifact
@@ -507,13 +513,15 @@ format-2 packages. The application keeps serving the commit it already has; noth
 
 | # | Action | State |
 | --- | --- | --- |
-| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | **(done)** `2.1.0`, `MANIFEST_FORMAT = 2`; the 1.0.0 build it replaced was `732a546`, `MANIFEST_FORMAT = 1` |
-| 2 | Confirm the installed `release-signing.pub` — `644`, outside the FTP chroot — and that its `keyId`/fingerprint is the public half of the repository secret `RELEASE_PROVENANCE_KEY` (§3, §4) | **not recorded here.** Which key is installed is unverified in this repository; confirm it, never re-generate it |
-| 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret exists and holds that private half | **not recorded here.** The repository cannot read its own secrets |
-| 4 | Confirm `state-signing.key` on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) and that `STATE_SIGNING_PUBLIC_KEY` matches its public half (§3) | **unconfirmed** in this repository — the agent's own preflight accepted the key, but the public half is not recorded here |
-| 5 | Replace the installed agent and confirm the contract (§5 steps 4–7) | **(done)** `2.1.0` installed, `--version` and `--preflight` reported passing |
-| 6 | `--dry-run` on the installed build (§5 step 8) | **remaining** — it takes the lock, and the enabled cron takes it every five minutes, so it needs a moment between ticks |
-| 7 | Dispatch the first publish | **remaining** and owner-gated by design (`publish.yml`); nothing publishes without it |
+| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | **(done)** `2.1.0`, `MANIFEST_FORMAT = 2` |
+| 2 | Confirm the installed `release-signing.pub` against the repository secret (§3, §4) | **Functionally verified**: the latest publish run validated the signed package provenance before extraction; the public-key fingerprint is recorded in the deployment handover. |
+| 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret | **Functionally verified**: the latest publish run signed the manifest and passed the agent's provenance validation. |
+| 4 | Confirm the host state-signing key and `STATE_SIGNING_PUBLIC_KEY` (§3) | **Functionally verified**: the latest publish run authenticated the signed deployed baseline and passed the migration gate. |
+| 5 | Replace the installed agent and confirm the contract | **remaining** — upgrade `2.1.0` to candidate `2.2.0` using the maintenance-window procedure in the owner execution runbook. |
+| 6 | Restore the existing cron after verifying the installed `2.2.0` digest, `--version` and `--preflight` | **remaining** — keep the schedule and Node binary unchanged. |
+| 7 | Dispatch a new Production Publish for the intended application commit | **remaining** and owner-gated by design (`publish.yml`); the failed run's terminal report is not retried. |
 
-Until rows 2–4 are confirmed and row 7 is dispatched, treat production publishing as
-**unavailable**, not as "probably fine". Rows 1 and 5 are done: do not redo them.
+The previous publish attempt was not a successful release: the host agent failed before extraction
+and applied zero files. Production remains on application `3.0.0`. Do not repeat the `2.1.0`
+installation, delete the failed report, edit signed state, or bypass any gate. The new publish must
+recompute the authenticated baseline, migration gate, risk classification and post-deploy health proof.

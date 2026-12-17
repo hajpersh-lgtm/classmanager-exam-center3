@@ -520,43 +520,51 @@ function writeHostileArchive(file, entries) {
 }
 
 test('the archive is refused when it carries a link, a traversal or a host file', tarTest, async () => {
-  const { inspectArchive } = await loadAgent();
+  const { gunzipArchive, inspectArchive } = await loadAgent();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-archive-'));
-
   const hostile = (name, entries) => {
     const file = path.join(dir, `${name}.tar.gz`);
     writeHostileArchive(file, entries);
     return file;
   };
+  const inspectGzip = async (name, entries) => {
+    const compressed = hostile(name, entries);
+    const tar = path.join(dir, `${name}.tar`);
+    await gunzipArchive(compressed, tar, 1024 * 1024);
+    return inspectArchive(tar);
+  };
+  try {
+    await assert.rejects(() => inspectGzip('link', [{ name: './public/index.html', content: 'x' }, { name: './public/link', type: '2', linkname: '/etc/passwd' }]), /symbolic link/);
+    await assert.rejects(() => inspectGzip('hardlink', [{ name: './public/index.html', content: 'x' }, { name: './public/hard', type: '1', linkname: './public/index.html' }]), /special file|symbolic link/);
+    await assert.rejects(() => inspectGzip('traversal', [{ name: '../outside.txt', content: 'x' }]), /traversal|outside the release paths/);
+    await assert.rejects(() => inspectGzip('absolute', [{ name: '/etc/passwd', content: 'x' }]), /absolute/);
+    await assert.rejects(() => inspectGzip('dotenv', [{ name: './.env', content: 'SECRET=1' }]), /host configuration file/);
+    await assert.rejects(() => inspectGzip('ui', [{ name: './src/ui/settings.js', content: 'x' }]), /outside the release paths/);
+    assert.deepEqual(await inspectGzip('clean', [{ name: './public/index.html', content: 'page' }, { name: './public/assets/', type: '5' }]), ['public/index.html']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-  assert.throws(
-    () => inspectArchive(hostile('link', [{ name: './public/index.html', content: 'x' }, { name: './public/link', type: '2', linkname: '/etc/passwd' }])),
-    /symbolic link/,
-  );
-  assert.throws(
-    () => inspectArchive(hostile('hardlink', [{ name: './public/index.html', content: 'x' }, { name: './public/hard', type: '1', linkname: './public/index.html' }])),
-    /special file|symbolic link/,
-  );
-  assert.throws(
-    () => inspectArchive(hostile('traversal', [{ name: '../outside.txt', content: 'x' }])),
-    /traversal|outside the release paths/,
-  );
-  assert.throws(
-    () => inspectArchive(hostile('absolute', [{ name: '/etc/passwd', content: 'x' }])),
-    /absolute/,
-  );
-  assert.throws(
-    () => inspectArchive(hostile('dotenv', [{ name: './.env', content: 'SECRET=1' }])),
-    /host configuration file/,
-  );
-  assert.throws(
-    () => inspectArchive(hostile('ui', [{ name: './src/ui/settings.js', content: 'x' }])),
-    /outside the release paths/,
-  );
-
-  const clean = hostile('clean', [{ name: './public/index.html', content: 'page' }, { name: './public/assets/', type: '5' }]);
-  assert.deepEqual(inspectArchive(clean), ['public/index.html']);
-  fs.rmSync(dir, { recursive: true, force: true });
+test('gzip expansion is bounded and tar inspection uses no gzip subprocess option', tarTest, async () => {
+  const { gunzipArchive, inspectArchive } = await loadAgent();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-gzip-limit-'));
+  try {
+    const bomb = path.join(dir, 'expanded.gz');
+    fs.writeFileSync(bomb, zlib.gzipSync(Buffer.alloc(2 * 1024 * 1024, 0x41)));
+    await assert.rejects(() => gunzipArchive(bomb, path.join(dir, 'expanded.tar'), 1024 * 1024), /exceeds the 1048576-byte safety limit/);
+    const tree = path.join(dir, 'tree');
+    writeFile(tree, 'public/index.html', 'page\\n');
+    const plainTar = path.join(dir, 'plain.tar');
+    const built = spawnSync('tar', ['-cf', plainTar, '-C', tree, '.'], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr);
+    const wrapper = path.join(dir, 'tar-without-gzip.sh');
+    fs.writeFileSync(wrapper, ['#!/bin/sh', 'case "$1" in *z*) echo "gzip option forbidden" >&2; exit 99;; esac', 'exec tar "$@"', ''].join('\n'));
+    fs.chmodSync(wrapper, 0o700);
+    assert.deepEqual(inspectArchive(plainTar, wrapper), ['public/index.html']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /* ------------------------------------------------------------- applying */
@@ -3279,20 +3287,18 @@ test('an archive that is not a regular file is refused', tarTest, async () => {
   }
 });
 
-test('a truncated archive is refused instead of unpacked', tarTest, async () => {
-  const { inspectArchive } = await loadAgent();
+test('a truncated gzip archive is refused instead of unpacked', tarTest, async () => {
+  const { gunzipArchive } = await loadAgent();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-truncated-'));
   try {
     const tree = path.join(dir, 'tree');
-    writeFile(tree, 'public/index.html', 'page\n');
+    writeFile(tree, 'public/index.html', 'page\\n');
     const full = path.join(dir, 'full.tar.gz');
     const built = spawnSync('tar', ['-czf', full, '-C', tree, '.'], { encoding: 'utf8' });
     assert.equal(built.status, 0, built.stderr);
-    // Cut the stream mid-archive: the listing cannot be trusted, so it throws
-    // instead of returning the members it managed to read.
     const truncated = path.join(dir, 'truncated.tar.gz');
     fs.writeFileSync(truncated, fs.readFileSync(full).subarray(0, 120));
-    assert.throws(() => inspectArchive(truncated), /tar failed/);
+    await assert.rejects(() => gunzipArchive(truncated, path.join(dir, 'truncated.tar'), 1024 * 1024), /gzip decompression failed/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

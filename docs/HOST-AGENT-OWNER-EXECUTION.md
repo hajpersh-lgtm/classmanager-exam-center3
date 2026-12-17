@@ -1,14 +1,14 @@
-# Owner execution package: host agent `1.0.0` → `2.1.0`
+# Owner execution package: host agent `2.1.0` → `2.2.0`
 
-**Where this stands.** The upgrade has been carried out on the TNTcloud host: the installed agent is
-**`2.1.0`** with **`manifestFormat: 2`**, and its read-only `--preflight` was reported passing. The
-release **cron is enabled** (`*/5 * * * *`), so a package the workflow uploads is applied on the next
-tick, within about five minutes — a normal release needs no manual agent run and no FTP upload by the
-operator. What is **not** recorded in this
-repository is the key material — which `release-signing.pub` is installed, whether the
-`RELEASE_PROVENANCE_KEY` secret exists, and whether `STATE_SIGNING_PUBLIC_KEY` matches the host's
-state key — and the `--dry-run` has not been recorded as run. Those, and the owner's dispatch, are
-what remain.
+**Where this stands.** Production still runs application `3.0.0` with Host Agent `2.1.0`. The
+latest application package reached FTPS staging, but the host failed before extracting any files:
+GNU tar could not start its gzip child process (`Cannot fork: Resource temporarily unavailable`).
+This PR prepares Agent `2.2.0`, which streams gzip decompression through Node.js zlib and gives plain
+tar an uncompressed archive. It is **not installed** by CI or by opening this PR. The existing
+five-minute cron remains enabled. Do not dispatch another application release until Agent `2.2.0`
+has been separately installed, its digest verified, and its read-only `--version` and `--preflight`
+have passed. After that, a **new** Production Publish run is required; the previous failed report is
+terminal and must not be deleted or edited to force a retry.
 
 **What this is.** The runnable half of the upgrade: the exact order of commands an operator runs on
 the cPanel host, and for each one what must be true before it, what a correct result looks like,
@@ -19,6 +19,30 @@ FTP or TNTcloud connection was made to write them, and no secret, key, cron entr
 publish was changed here. Every command is an **owner action** — the repository cannot run any of
 them — and the status recorded in each step is what the owner reported, not something CI observed.
 
+
+## Current candidate: Host Agent 2.2.0 (not installed)
+
+The host remains on **2.1.0** (`02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`). This PR prepares **2.2.0** (`edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7`). The candidate removes GNU tar's gzip-child dependency; it does not change the application, database, keys, cron schedule or deployment workflow.
+
+After this PR is reviewed and merged, the owner-approved upgrade is separate from application publishing:
+
+1. Put the merged `deploy/cpanel/agent/apply-release.mjs` in the agent root as `apply-release-new.mjs`, and put the merged `tools/upgrade-host-agent.mjs` beside it. Never overwrite the live `apply-release.mjs` manually.
+2. Run the read-only check with the same Node binary and production environment as cron:
+
+   ```sh
+   CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 \
+     /opt/alt/alt-nodejs24/root/usr/bin/node \
+     /home/xdars/xdars-deploy-agent/upgrade-host-agent.mjs --check
+   ```
+
+   It must identify candidate `2.2.0`, installed `2.1.0`, pass candidate `--preflight`, and report no blocking problem. `--check` changes no host state.
+3. Only in a separately declared maintenance window: stop the existing cron, set `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`, and run the same command with `--apply`. The tool verifies the pinned candidate digest, confirms no agent process is running, backs up the old program, installs the candidate, then verifies its digest, `--version` and `--preflight`. It never edits release state or touches the application root.
+4. Confirm the installed digest is the 2.2.0 value above, then restore the existing cron exactly as it was. Do not change its schedule or Node path.
+5. Only after the agent upgrade is verified, request a **new** approved Production Publish run. The old failed run's terminal report is intentionally not retried by the normal agent scan; do not delete reports or edit state to force a retry.
+
+No agent upgrade or Production publish is performed by this PR. The numbered 2.1.0 installation record below is retained as historical evidence; use this 2.2.0 procedure for the candidate in this PR.
+
+---
 Read together with [`HOST-AGENT-UPGRADE-CHECKLIST.md`](HOST-AGENT-UPGRADE-CHECKLIST.md) (the
 contract in detail: digest table §2.1, preflight checks §2.4, rollback §6),
 [`FTPS-CRON-RELEASE.md`](FTPS-CRON-RELEASE.md) (why the agent exists, the cron command) and
@@ -49,7 +73,7 @@ and is not the interpreter the agent is documented, tested or supported under. C
 
 **Shortcut, and the recommended path.** [`tools/upgrade-host-agent.mjs`](../tools/upgrade-host-agent.mjs)
 does steps 5–8 as one gated command on the host — it refuses to start any file whose sha256 is not
-the pinned `2.1.0` digest, backs the old build up, installs the verified build, then runs `--version`
+the pinned `2.2.0` digest, backs the installed `2.1.0` build up, installs the verified build, then runs `--version`
 and `--preflight` on it — and reports steps 1–3 as checks. `--apply` runs inside an owner-declared
 maintenance window (cron stopped, `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`) because the `1.0.0` lock
 cannot be claimed atomically from outside the agent. See §7. Steps 4, 9, 10 and 11 stay owner
@@ -105,8 +129,8 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Shell access to the host as the account that owns `/home/xdars/xdars-deploy-agent/`. No cron run in progress (`pgrep -af apply-release.mjs` prints nothing). |
 | **Command** | `sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>`grep -n 'MANIFEST_FORMAT =' /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` with `MANIFEST_FORMAT = 2` — agent `2.1.0`, which is what this host prints now. |
-| **Status on this host** | **done** — the second value is the installed one. This step is a confirmation now, not a prerequisite. |
+| **Expected output** | On a host that has not been upgraded: digest `64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4` with `MANIFEST_FORMAT = 1` → the original pipeline agent (`732a546`), i.e. `1.0.0`. After step 6 the same command must print for the 2.2.0 upgrade `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` with `MANIFEST_FORMAT = 2` — agent `2.2.0`. Until that separately approved upgrade, this host still prints the 2.1.0 digest `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
+| **Status on this host** | **done** — the current host matches the 2.1.0 digest stated in the paragraph above; 2.2.0 remains a candidate until the separately approved upgrade. |
 | **Stop if** | The digest matches neither row — an unknown build. Do not run it, do not interrogate it: replace it from a named commit. Also stop if `apply-release.mjs` is a symlink or not a regular file. |
 | **Safe recovery** | Nothing was changed. Re-read the file; if it is unknown, restore a known build from the repository (`git show <commit>:deploy/cpanel/agent/apply-release.mjs`) and re-run this step. |
 
@@ -160,7 +184,7 @@ so no cron tick may overlap it.
 | --- | --- |
 | **Precondition** | Step 5 done: a verified `1.0.0` backup exists. No cron run in progress. |
 | **Command** | Copy `deploy/cpanel/agent/apply-release.mjs` from `main` to `/home/xdars/xdars-deploy-agent/apply-release.mjs` (File Manager upload or terminal), then `chmod 700` it.<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs`<br>Compare with `git show <commit>:deploy/cpanel/agent/apply-release.mjs \| sha256sum` computed on a trusted machine. |
-| **Expected output** | `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` for `main` (agent `2.1.0`). `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` is the older `2.0.0` build for commit `36c7749` — a build the upgrade tool still recognises, never the value you computed for the commit you install here. |
+| **Expected output** | `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` for `main` (agent `2.2.0`). `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b` is the previous 2.1.0 build and remains recognised for safe upgrades. `fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2` is the older `2.0.0` build for commit `36c7749` — a build the upgrade tool still recognises, never the value you computed for the commit you install here. |
 | **Status on this host** | **done** — `2.1.0` is installed with the pinned digest. Do not repeat the copy; re-read `sha256sum` to confirm it. |
 | **Stop if** | The digests differ (a truncated or partial copy), or the file is not executable by its owner only (`700`). Do not run it. |
 | **Safe recovery** | Copy the file again from the same commit and re-check the digest. If the copy keeps failing, restore the `1.0.0` backup (checklist §6) and stop — a rollback costs publishing, not the running application. |
@@ -231,7 +255,7 @@ Install it exactly as in step 6
 | --- | --- |
 | **Precondition** | Step 9 done. |
 | **Command** | `ls -l /home/xdars/xdars/.deployed-sha`<br>`sha256sum /home/xdars/xdars-deploy-agent/apply-release.mjs` |
-| **Expected output** | A host that has never applied a release has **no** `.deployed-sha` — it is written by the first applied release, not by the upgrade. The agent digest is still `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
+| **Expected output** | A host that has never applied a release has **no** `.deployed-sha` — it is written by the first applied release, not by the upgrade. The agent digest is still `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7` for the 2.2.0 candidate; the host currently has the previous 2.1.0 digest `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
 | **Status on this host** | **remaining**, with step 9. It also says what `state.json` must look like afterwards: untouched by hand. |
 | **Stop if** | `.deployed-sha` appeared, `state.json` changed, or the digest changed: something ran as a release. Do not publish; investigate with the owner. |
 | **Safe recovery** | The application still serves its current commit either way. Record what changed, and follow checklist §6 (rollback, static checks only) if the agent itself must go back. |
@@ -315,20 +339,29 @@ the agent itself is the problem follow checklist §6.
 
 ## 6. What remains owner-only
 
-**Done, and not to be repeated:** the agent install, `--version` and `--preflight` (steps 6–8).
+**Already established:** Production serves application `3.0.0`; Host Agent `2.1.0` is installed;
+its `--version` and `--preflight` previously passed. The latest publish run authenticated the
+signed deployed baseline, passed the migration gate with no migration changes, signed and uploaded
+the package, then failed in the host agent before extraction because GNU tar could not fork gzip.
+No application files were applied. The cron is currently enabled.
 
-What is left:
+**Remaining, in order:**
 
-1. Confirm the release key: the installed `release-signing.pub`'s `keyId`/fingerprint against the
-   trusted machine's public half (step 3) — **not recorded here**.
-2. Confirm `RELEASE_PROVENANCE_KEY` and `STATE_SIGNING_PUBLIC_KEY` in the repository settings
-   (step 4) — **not recorded here**; the repository cannot read its own secrets and variables.
-3. Run `--dry-run` on the installed build (step 9) and confirm nothing was touched (step 10). Cron is
-   disabled, so the lock is free.
-4. Dispatch the first publish with the migration attestation (step 11 / §4). Nothing publishes
-   without it.
+1. Complete review and obtain the owner's explicit decision to merge PR #114. Its High Risk result
+   is expected for deployment code and must not be bypassed.
+2. After merge, upload the pinned Agent `2.2.0` candidate and upgrade tool to the agent directory;
+   run `--check`, then stop cron in a declared maintenance window and run `--apply` as documented
+   in §7. The tool must verify the candidate digest, backup, install, `--version` and `--preflight`.
+3. Restore the existing cron unchanged and verify the installed digest is the pinned `2.2.0` value.
+4. Dispatch a **new** Production Publish for the intended application commit. The failed run's
+   terminal report is not retried by the normal agent scan: do not delete or edit it, and do not
+   modify `state.json` or `deployed.json` to force a retry.
 
-Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
+The previous run's migration gate passed with an authenticated baseline and no migration changes.
+The new publish must recompute every gate; keep `migration_preapproved` false unless a new release
+actually changes migrations and the required backup/manual migration has genuinely been completed.
+Production is not considered updated until the new workflow reports `applied` (or `noop`) and the
+API proves the exact deployed commit.
 
 ---
 
@@ -339,17 +372,18 @@ alongside the build you are installing. It runs on the host, imports only node b
 takes the lock, never touches `incoming/`, never writes a state, never reaches the network and never
 installs a key.
 
-**Not needed on this host.** The upgrade is already installed (`2.1.0`, preflight reported passing),
-and the tool's `--apply` refuses a file that is already the pinned build. Keep this section for a
-host that still has to be upgraded; here it is a description, not a step.
+**Required before the next Production Publish on this host.** The installed agent is `2.1.0`;
+candidate `2.2.0` is not installed. Use this tool to perform the separately approved upgrade.
+Do not dispatch the application release until `--apply` has completed and the installed digest,
+`--version` and `--preflight` have all been verified.
 
 | | |
 | --- | --- |
-| **Precondition** | The `2.1.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
+| **Precondition** | The `2.2.0` build from the reviewed commit is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
 | **Command** | `cd /home/xdars/xdars-deploy-agent`<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node upgrade-host-agent.mjs --check`<br>then, inside the window:<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 CMEC_UPGRADE_MAINTENANCE_WINDOW=1 /opt/alt/alt-nodejs24/root/usr/bin/node upgrade-host-agent.mjs --apply` |
 | **Why the window is required** | The `1.0.0` lock cannot be claimed atomically from outside the agent, and a cron tick can take it in the instant between any check and the `rename` that installs the file. Reading the lock twice does not close that gap, and this tool must not take the lock itself. So `--apply` refuses without the window, and re-checks the lock **and** the process table immediately before the swap; if either is not quiet, it aborts with nothing written. Stop cron first: the window is the guarantee, the scan only proves the moment. |
-| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.1.0"`, `installed.build` `"1.0.0"` (or `"2.0.0"`), a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b`. |
-| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0` digest nor the pinned `2.0.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
+| **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.2.0"`, `installed.build` `"2.1.0"` (the current host), or a recognised older `"1.0.0"` / `"2.0.0"` build, a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7`. |
+| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0`, `2.0.0`, `2.1.0` nor `2.2.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
 | **Safe recovery** | `--check` writes nothing at all. A failed `--apply` either restored the backup it names — the result says `"restored": true` only when the restored file's digest **and** permissions were verified — or wrote nothing. If the result says the rollback could not be verified, it names the `backup` path: put that file back by hand before anything runs. `sha256sum apply-release.mjs` says which build is live. Nothing in the application root was touched either way. |
 
 What the tool does not do, on purpose: install `release-signing.pub` (step 3), set the repository
@@ -358,7 +392,7 @@ secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), co
 
 ### How the tool guarantees the bytes it runs
 
-Nothing is executed until its sha256 equals the pinned `2.1.0` digest, and the executed bytes are
+Nothing is executed until its sha256 equals the pinned `2.2.0` digest, and the executed bytes are
 the verified bytes: the tool reads the file once, hashes those bytes, writes them to a private
 `0700`/`0500` copy inside the agent root, hashes that copy **through the descriptor it hands to the
 child**, and starts `node --preserve-symlinks-main /proc/self/fd/3` with that descriptor inherited.

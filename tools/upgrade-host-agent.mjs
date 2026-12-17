@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Host agent upgrade package: `2.0.0` -> `2.1.0`, in two commands.
+ * Host agent upgrade package: `2.1.0` -> `2.2.0`, in two commands.
  *
  * What this replaces
  * ------------------
@@ -17,7 +17,7 @@
  *   node upgrade-host-agent.mjs --apply    # verify, back up, install, verify
  *
  * The single rule that makes it safe: **nothing is ever executed until its
- * sha256 equals the pinned `2.1.0` digest, and the bytes that are executed are
+ * sha256 equals the pinned `2.2.0` digest, and the bytes that are executed are
  * the bytes that were hashed.** A path is not a stable identity — between
  * `hash(path)` and `spawn(node, [path])` the file can be replaced — so the
  * candidate path and the installed path are never the executed path. Each run
@@ -59,7 +59,7 @@
  * candidate build is executed with `--preflight` (read-only: no lock, no write,
  * no network) and its JSON report is what decides. This tool adds only what
  * cannot be delegated — the artifact digest, the build identity, containment of
- * the agent root, the lock, and the two environment values `2.1.0` has no
+ * the agent root, the lock, and the two environment values `2.2.0` has no
  * default for.
  *
  * What it never does: run an agent mode that can apply a release (`--dry-run`
@@ -130,23 +130,25 @@ export const TAKEOVER_FILE = 'lock.takeover';
 
 /**
  * The builds this package knows by digest. `1.0.0` is the original pipeline
- * agent (commit `732a546`); `2.0.0` is the provenance-aware build that is on the
- * host today; `2.1.0` is the program in this repository, which fixes how a
- * release is proven live. Both older builds stay pinned: the tool refuses to
- * replace a build it cannot identify, and a host that already runs `2.0.0` must
- * still be upgradable. `tests/host-agent-upgrade-package.test.js` fails if the
- * pinned `2.1.0` digest stops being the agent on `main`, so the constant cannot
+ * agent (commit `732a546`); `2.0.0` is the provenance-aware predecessor and
+ * `2.1.0` is the probe-and-recovery build currently installed on this host.
+ * `2.2.0` is the candidate in this repository, which removes GNU tar's gzip
+ * child-process dependency. All older builds stay pinned: the tool refuses to
+ * replace a build it cannot identify, and the installed `2.1.0` must remain
+ * upgradable. `tests/host-agent-upgrade-package.test.js` fails if the
+ * pinned `2.2.0` digest stops being the agent on `main`, so the constant cannot
  * drift away from the file it describes.
  */
 export const AGENT_1_0_0_SHA256 = '64e863255d3da8bef20b0bf29db49fcb0b268069234010475e63cfe76a0584b4';
 export const AGENT_2_0_0_SHA256 = 'fe368e4cb9427a829f2b1919d06e940f32d69344a1367839d945274d19b607b2';
 export const AGENT_2_1_0_SHA256 = '02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b';
+export const AGENT_2_2_0_SHA256 = 'edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7';
 
 /** The contract the installed build must report, checked on `--version`. */
-export const AGENT_2_1_0_VERSION = '2.1.0';
-export const AGENT_2_1_0_MANIFEST_FORMAT = 2;
+export const AGENT_2_2_0_VERSION = '2.2.0';
+export const AGENT_2_2_0_MANIFEST_FORMAT = 2;
 
-/** `2.1.0` has no default for either value; the upgrade states both. */
+/** `2.2.0` has no default for either value; the upgrade states both. */
 export const PRODUCTION_ENVIRONMENT = 'production';
 export const PRODUCTION_HEALTH_BASE_URL = 'https://exam.xdars.ir/api/v1';
 
@@ -175,11 +177,12 @@ const BUILD_BY_DIGEST = {
   [AGENT_1_0_0_SHA256]: '1.0.0',
   [AGENT_2_0_0_SHA256]: '2.0.0',
   [AGENT_2_1_0_SHA256]: '2.1.0',
+  [AGENT_2_2_0_SHA256]: '2.2.0',
 };
 
 export const USAGE = `usage:
-  node upgrade-host-agent.mjs --check    report whether this host is ready for 2.1.0; changes no host state
-  node upgrade-host-agent.mjs --apply    run --check, then back up and install 2.1.0, then re-verify
+  node upgrade-host-agent.mjs --check    report whether this host is ready for 2.2.0; changes no host state
+  node upgrade-host-agent.mjs --apply    run --check, then back up and install 2.2.0, then re-verify
   node upgrade-host-agent.mjs --help
 
 Both modes need, in the environment:
@@ -200,15 +203,15 @@ same defaults the agent uses. The new build must already be uploaded as
 
 The tool never runs an agent mode that can apply a release, never takes the
 lock, never touches incoming/ and never writes a state. It refuses to start any
-file whose sha256 is not the pinned 2.1.0 digest
-(${AGENT_2_1_0_SHA256}).
+file whose sha256 is not the pinned 2.2.0 digest
+(${AGENT_2_2_0_SHA256}).
 `;
 
 /* ------------------------------------------------------------- primitives */
 
 /**
  * The build a digest identifies, or `unknown` — the only identity this tool
- * trusts. `knownBuilds` defaults to the two pinned digests and exists only so
+ * trusts. `knownBuilds` defaults to the pinned production builds and exists only so
  * the test suite can stand in for the shipped `1.0.0` bytes, which are not in
  * this repository; the CLI never passes it.
  */
@@ -810,7 +813,7 @@ export function upgradeReport(options = {}) {
   const agentRoot = options.agentRoot ?? defaults.agentRoot;
   const candidateFile = options.candidateFile ?? path.join(agentRoot, CANDIDATE_FILE);
   const installedFile = options.installedFile ?? path.join(agentRoot, AGENT_FILE);
-  const expectedSha256 = options.expectedSha256 ?? AGENT_2_1_0_SHA256;
+  const expectedSha256 = options.expectedSha256 ?? AGENT_2_2_0_SHA256;
   const environment = String(options.environment ?? process.env.CMEC_ENV ?? '').trim().toLowerCase();
   const healthBaseUrl = String(options.healthBaseUrl ?? process.env.CMEC_HEALTH_BASE_URL ?? '').trim();
   const now = options.now ?? Date.now();
@@ -858,7 +861,7 @@ export function upgradeReport(options = {}) {
     add(
       'candidate-file',
       false,
-      `${candidateFile} is missing; upload the 2.1.0 build from main as ${CANDIDATE_FILE} (never over ${AGENT_FILE})`,
+      `${candidateFile} is missing; upload the 2.2.0 build from main as ${CANDIDATE_FILE} (never over ${AGENT_FILE})`,
     );
   } else if (candidateStat.isSymbolicLink()) {
     add('candidate-file', false, `${candidateFile} is a symbolic link; upload a regular file instead`);
@@ -874,7 +877,7 @@ export function upgradeReport(options = {}) {
     }
   }
 
-  /* 2. the candidate is the pinned 2.1.0 build — the gate everything else hangs on */
+  /* 2. the candidate is the pinned 2.2.0 build — the gate everything else hangs on */
   const candidateBuild = candidateSha256 ? identifyBuild(candidateSha256, knownBuilds) : null;
   const candidateIsPinned = candidateSha256 !== null && candidateSha256 === expectedSha256;
   add(
@@ -883,8 +886,8 @@ export function upgradeReport(options = {}) {
     candidateSha256 === null
       ? 'the candidate could not be hashed, so it cannot be installed'
       : candidateIsPinned
-        ? `${candidateFile} is sha256 ${candidateSha256} (2.1.0)`
-        : `${candidateFile} is sha256 ${candidateSha256} (${candidateBuild}), not the pinned 2.1.0 digest ${expectedSha256}; re-upload the build from the commit you mean to install`,
+        ? `${candidateFile} is sha256 ${candidateSha256} (2.2.0)`
+        : `${candidateFile} is sha256 ${candidateSha256} (${candidateBuild}), not the pinned 2.2.0 digest ${expectedSha256}; re-upload the build from the commit you mean to install`,
   );
 
   /* 3. what is installed now — read, hashed, never executed */
@@ -935,8 +938,8 @@ export function upgradeReport(options = {}) {
       `${installedFile} is not a regular file, so it is not the agent; nothing is replaced until the owner inspects it`,
     );
   } else if (alreadyUpgraded) {
-    add('installed-build', true, `${installedFile} is already sha256 ${installedSha256} (2.1.0)`);
-  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0') {
+    add('installed-build', true, `${installedFile} is already sha256 ${installedSha256} (2.2.0)`);
+  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0' || installedBuild === '2.1.0' || installedBuild === '2.2.0') {
     add(
       'installed-build',
       true,
@@ -949,7 +952,7 @@ export function upgradeReport(options = {}) {
     add(
       'installed-build',
       false,
-      `${installedFile} is sha256 ${installedSha256}, which is none of the pinned 1.0.0, 2.0.0 or 2.1.0 digests; the file is left byte for byte as it is — the owner must investigate it first (sha256sum, and where those bytes came from) before any upgrade`,
+      `${installedFile} is sha256 ${installedSha256}, which is none of the pinned 1.0.0, 2.0.0, 2.1.0 or 2.2.0 digests; the file is left byte for byte as it is — the owner must investigate it first (sha256sum, and where those bytes came from) before any upgrade`,
     );
   }
 
@@ -1016,14 +1019,14 @@ export function upgradeReport(options = {}) {
   });
   add('coordination', coordination.ok, coordination.detail);
 
-  /* 7. the two values 2.1.0 has no default for, stated exactly */
+  /* 7. the two values 2.2.0 has no default for, stated exactly */
   const environmentOk = environment === PRODUCTION_ENVIRONMENT;
   add(
     'environment',
     environmentOk,
     environmentOk
       ? `CMEC_ENV=${environment}`
-      : `CMEC_ENV is ${environment ? JSON.stringify(environment) : 'not set'}; 2.1.0 has no default — set CMEC_ENV=${PRODUCTION_ENVIRONMENT}`,
+      : `CMEC_ENV is ${environment ? JSON.stringify(environment) : 'not set'}; 2.2.0 has no default — set CMEC_ENV=${PRODUCTION_ENVIRONMENT}`,
   );
 
   const healthOk = healthBaseUrl === PRODUCTION_HEALTH_BASE_URL;
@@ -1032,7 +1035,7 @@ export function upgradeReport(options = {}) {
     healthOk,
     healthOk
       ? `CMEC_HEALTH_BASE_URL=${healthBaseUrl}`
-      : `CMEC_HEALTH_BASE_URL is ${healthBaseUrl ? JSON.stringify(healthBaseUrl) : 'not set'}; 2.1.0 has no default — set CMEC_HEALTH_BASE_URL=${PRODUCTION_HEALTH_BASE_URL}`,
+      : `CMEC_HEALTH_BASE_URL is ${healthBaseUrl ? JSON.stringify(healthBaseUrl) : 'not set'}; 2.2.0 has no default — set CMEC_HEALTH_BASE_URL=${PRODUCTION_HEALTH_BASE_URL}`,
   );
 
   /* 8. the candidate's own readiness, from the candidate itself */
@@ -1058,14 +1061,14 @@ export function upgradeReport(options = {}) {
       identity = version.status === 0 ? parseAgentJson(version) : null;
       const versionOk =
         identity !== null &&
-        identity.version === AGENT_2_1_0_VERSION &&
-        identity.manifestFormat === AGENT_2_1_0_MANIFEST_FORMAT;
+        identity.version === AGENT_2_2_0_VERSION &&
+        identity.manifestFormat === AGENT_2_2_0_MANIFEST_FORMAT;
       add(
         'candidate-version',
         versionOk,
         versionOk
           ? `the candidate reports version ${identity.version}, manifest format ${identity.manifestFormat}`
-          : `the candidate did not report version ${AGENT_2_1_0_VERSION} with manifest format ${AGENT_2_1_0_MANIFEST_FORMAT} (exit ${version.status}${version.error ? `, ${version.error}` : ''}${version.stderr.trim() ? `: ${version.stderr.trim().split('\n')[0]}` : ''}); it is not the build this package expects`,
+          : `the candidate did not report version ${AGENT_2_2_0_VERSION} with manifest format ${AGENT_2_2_0_MANIFEST_FORMAT} (exit ${version.status}${version.error ? `, ${version.error}` : ''}${version.stderr.trim() ? `: ${version.stderr.trim().split('\n')[0]}` : ''}); it is not the build this package expects`,
       );
     } catch (error) {
       add('candidate-version', false, `the candidate could not be run read-only: ${error.message}`);
@@ -1094,7 +1097,7 @@ export function upgradeReport(options = {}) {
   } else {
     const reason = candidateIsPinned
       ? 'skipped: an earlier check failed, so the candidate was not executed at all — fix the checks above and re-run'
-      : 'skipped: the candidate digest is not the pinned 2.1.0 digest, so it is never executed';
+      : 'skipped: the candidate digest is not the pinned 2.2.0 digest, so it is never executed';
     add('candidate-version', false, reason, false);
     add('candidate-preflight', false, reason, false);
   }
@@ -1267,7 +1270,7 @@ export function applyUpgrade(options = {}) {
   }
   if (!report.ok) return result;
 
-  const expectedSha256 = options.expectedSha256 ?? AGENT_2_1_0_SHA256;
+  const expectedSha256 = options.expectedSha256 ?? AGENT_2_2_0_SHA256;
   const now = options.now ?? Date.now();
 
   /**
@@ -1462,14 +1465,14 @@ export function applyUpgrade(options = {}) {
     const identity = version.status === 0 ? parseAgentJson(version) : null;
     const versionOk =
       identity !== null &&
-      identity.version === AGENT_2_1_0_VERSION &&
-      identity.manifestFormat === AGENT_2_1_0_MANIFEST_FORMAT;
+      identity.version === AGENT_2_2_0_VERSION &&
+      identity.manifestFormat === AGENT_2_2_0_MANIFEST_FORMAT;
     if (!versionOk) {
       result.applied = false;
       result.problems.push(
-        `version: the installed build reported ${identity ? JSON.stringify(identity) : `exit ${version.status}`}, not version ${AGENT_2_1_0_VERSION} with manifest format ${AGENT_2_1_0_MANIFEST_FORMAT}`,
+        `version: the installed build reported ${identity ? JSON.stringify(identity) : `exit ${version.status}`}, not version ${AGENT_2_2_0_VERSION} with manifest format ${AGENT_2_2_0_MANIFEST_FORMAT}`,
       );
-      return rollbackToPrevious('the installed build did not report the 2.1.0 contract');
+      return rollbackToPrevious('the installed build did not report the 2.2.0 contract');
     }
     result.identity = identity;
   } catch (error) {
@@ -1490,7 +1493,7 @@ export function applyUpgrade(options = {}) {
           ? preflight.problems
           : [`the installed build's preflight exited ${run.status}${run.stderr.trim() ? `: ${run.stderr.trim().split('\n')[0]}` : ''}`];
       result.problems.push(
-        `preflight: the verified 2.1.0 build is installed but this host is not ready — ${detail.join('; ')}`,
+        `preflight: the verified 2.2.0 build is installed but this host is not ready — ${detail.join('; ')}`,
       );
     }
   } catch (error) {

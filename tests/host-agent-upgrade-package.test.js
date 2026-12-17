@@ -4,7 +4,7 @@
  *
  * What this suite proves, without a host:
  *   - the artifact gate is the only thing that authorises execution: a file
- *     whose sha256 is not the pinned 2.1.0 digest is never started, and the
+ *     whose sha256 is not the pinned 2.2.0 digest is never started, and the
  *     installed build is only ever read before the upgrade — so the 1.0.0
  *     program, which ignores its arguments and would fall through into a real
  *     release, cannot be invoked by this tool in any mode;
@@ -83,7 +83,7 @@ function makeHost() {
   return { dir, appRoot, stagingRoot, agentRoot };
 }
 
-/** The 2.1.0 build, uploaded beside the live file exactly as the owner would. */
+/** The 2.2.0 build, uploaded beside the live file exactly as the owner would. */
 function uploadCandidate(host) {
   const candidate = path.join(host.agentRoot, 'apply-release-new.mjs');
   fs.copyFileSync(AGENT, candidate);
@@ -96,7 +96,7 @@ function uploadCandidate(host) {
  * purpose: the tool must never execute it, so its content only has to be
  * recognisable in a backup. The shipped `1.0.0` bytes are not in this repository,
  * so `knownBuildsFor()` registers this digest as the 1.0.0 stand-in — the tool's
- * own default still knows exactly two digests.
+ * own default recognises the published 1.0.0, 2.0.0, 2.1.0 and 2.2.0 builds.
  */
 const LEGACY_BYTES = '// the 1.0.0 build: no argument parsing, falls through into a release run\n';
 const LEGACY_SHA256 = sha256(LEGACY_BYTES);
@@ -109,13 +109,14 @@ function installLegacy(host, { bytes = LEGACY_BYTES, mode = 0o700 } = {}) {
 }
 
 /**
- * The digest map every report in this suite is given: the two pinned builds plus
+ * The digest map every report in this suite is given: the pinned production builds plus
  * the stand-in above. Production passes nothing and gets only the two pins.
  */
 const knownBuildsFor = () => ({
   [toolModule.AGENT_1_0_0_SHA256]: '1.0.0',
   [toolModule.AGENT_2_0_0_SHA256]: '2.0.0',
   [toolModule.AGENT_2_1_0_SHA256]: '2.1.0',
+  [toolModule.AGENT_2_2_0_SHA256]: '2.2.0',
   [LEGACY_SHA256]: '1.0.0',
 });
 
@@ -132,7 +133,7 @@ const options = (host, overrides = {}) => ({
 
 const VERSION_JSON = JSON.stringify({
   agent: 'cmec-release-agent',
-  version: '2.1.0',
+  version: '2.2.0',
   manifestFormat: 2,
   stateFormat: 2,
   provenanceSchema: 'cmec-release-provenance/1',
@@ -231,16 +232,17 @@ const cleanEnv = (overrides = {}) => {
 
 /* ------------------------------------------------------ the pinned artifact */
 
-test('the pinned 2.1.0 digest is the agent in this repository, and the older builds are named', async () => {
+test('the pinned 2.2.0 digest is the agent in this repository, and the older builds are named', async () => {
   const tool = await loadTool();
-  assert.equal(sha256(fs.readFileSync(AGENT)), tool.AGENT_2_1_0_SHA256, 'the pin describes the agent on main');
-  assert.equal(tool.identifyBuild(tool.AGENT_2_1_0_SHA256), '2.1.0');
-  assert.equal(tool.identifyBuild(tool.AGENT_2_0_0_SHA256), '2.0.0', 'the build on the host today stays identifiable');
+  assert.equal(sha256(fs.readFileSync(AGENT)), tool.AGENT_2_2_0_SHA256, 'the pin describes the agent on main');
+  assert.equal(tool.identifyBuild(tool.AGENT_2_2_0_SHA256), '2.2.0');
+  assert.equal(tool.identifyBuild(tool.AGENT_2_1_0_SHA256), '2.1.0', 'the build currently installed on the host stays identifiable');
+  assert.equal(tool.identifyBuild(tool.AGENT_2_0_0_SHA256), '2.0.0', 'the older supported build stays identifiable');
   assert.equal(tool.identifyBuild(tool.AGENT_1_0_0_SHA256), '1.0.0');
   assert.equal(tool.identifyBuild('0'.repeat(64)), 'unknown');
   assert.equal(tool.identifyBuild(''), 'unknown');
   assert.equal(tool.identifyBuild(null), 'unknown');
-  assert.equal(tool.identifyBuild(LEGACY_SHA256), 'unknown', 'the default map knows only the three pins');
+  assert.equal(tool.identifyBuild(LEGACY_SHA256), 'unknown', 'the default map knows only the four pins');
   assert.equal(tool.identifyBuild(LEGACY_SHA256, knownBuildsFor()), '1.0.0', 'a caller may supply its own map');
 });
 
@@ -272,10 +274,10 @@ test('no file is executed unless its digest is the verified one', async () => {
   assert.equal(calls.length, 0, 'nothing was spawned');
 
   // The real digest runs, and the call records what actually ran.
-  const run = tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_1_0_SHA256, spawn });
+  const run = tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_2_0_SHA256, spawn });
   assert.equal(run.status, 0);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].digest, tool.AGENT_2_1_0_SHA256, 'the bytes that ran are the verified bytes');
+  assert.equal(calls[0].digest, tool.AGENT_2_2_0_SHA256, 'the bytes that ran are the verified bytes');
 });
 
 test('the agent is never spawned with a mode outside the read-only pair', async () => {
@@ -285,7 +287,7 @@ test('the agent is never spawned with a mode outside the read-only pair', async 
   const { spawn, calls } = fakeSpawn();
   for (const mode of ['--dry-run', '--apply', '--help', '--version --preflight', '', null, undefined]) {
     assert.throws(
-      () => tool.runAgent(candidate, mode, { expectedSha256: tool.AGENT_2_1_0_SHA256, spawn }),
+      () => tool.runAgent(candidate, mode, { expectedSha256: tool.AGENT_2_2_0_SHA256, spawn }),
       /refusing to run the agent/,
       `${JSON.stringify(mode)} must be refused`,
     );
@@ -322,7 +324,7 @@ test('the program is handed to the child by descriptor, never by path', async ()
   const candidate = uploadCandidate(host);
   const { spawn, calls } = fakeSpawn();
 
-  const run = tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_1_0_SHA256, spawn });
+  const run = tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_2_0_SHA256, spawn });
   assert.deepEqual(calls[0].args.slice(0, 2), ['--preserve-symlinks-main', '/proc/self/fd/3'], 'the child gets a descriptor path');
   assert.equal(run.executed, '/proc/self/fd/3', 'what ran is a descriptor, not a name');
   assert.equal(run.source, calls[0].source, 'and the descriptor holds the staged copy');
@@ -332,7 +334,7 @@ test('the program is handed to the child by descriptor, never by path', async ()
   // back to executing a path, which is the race this design exists to close.
   const noProc = fsWith({ existsSync: () => false });
   assert.throws(
-    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_1_0_SHA256, spawn, fsModule: noProc }),
+    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_2_0_SHA256, spawn, fsModule: noProc }),
     /refusing to execute it by path/,
   );
 });
@@ -350,13 +352,13 @@ test('the candidate is replaced after its digest was verified and the substitute
   };
 
   const run = tool.runAgent(candidate, '--version', {
-    expectedSha256: tool.AGENT_2_1_0_SHA256,
+    expectedSha256: tool.AGENT_2_2_0_SHA256,
     spawn: swappingSpawn,
   });
   assert.equal(fs.readFileSync(candidate, 'utf8'), EVIL_FIXTURE, 'the candidate really was replaced');
   assert.equal(run.status, 0);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].digest, tool.AGENT_2_1_0_SHA256, 'the verified bytes ran, not the substitute');
+  assert.equal(calls[0].digest, tool.AGENT_2_2_0_SHA256, 'the verified bytes ran, not the substitute');
   assert.notEqual(calls[0].source, candidate, 'the substitute path was never the executed program');
 });
 
@@ -379,9 +381,9 @@ test('the installed agent is replaced after its digest was verified and the subs
 
   const result = tool.applyUpgrade({ ...options(host), spawn: swappingSpawn, processScan: quietScan });
   assert.equal(swapped, true, 'the live path was replaced during the upgrade');
-  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_1_0_SHA256, `${call.mode} ran unverified bytes`);
+  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_2_0_SHA256, `${call.mode} ran unverified bytes`);
   for (const call of calls) assert.notEqual(call.source, installed, 'the live path was never the executed program');
-  assert.equal(result.installed.sha256, tool.AGENT_2_1_0_SHA256, 'the verified build was what the tool installed and checked');
+  assert.equal(result.installed.sha256, tool.AGENT_2_2_0_SHA256, 'the verified build was what the tool installed and checked');
   assert.match(result.problems.join('; '), /preflight: .*refusing to run it/, 'the swapped live path is refused, not run');
   assert.equal(result.ok, false, 'a host that lost its verified build is not reported ready');
 });
@@ -429,7 +431,7 @@ test('an in-place rewrite of the staged program is detected and the run is disca
   };
 
   assert.throws(
-    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_1_0_SHA256, spawn: rewritingSpawn }),
+    () => tool.runAgent(candidate, '--version', { expectedSha256: tool.AGENT_2_2_0_SHA256, spawn: rewritingSpawn }),
     /changed while it ran .*not trusted/,
     'a run whose program moved is never reported as an answer',
   );
@@ -444,7 +446,7 @@ test('a staged copy that does not hold the verified bytes is never executed', as
   const tool = await loadTool();
   const dir = tempDir('cmec-staged-');
   assert.throws(
-    () => tool.stageVerifiedProgram(Buffer.from('// not the build\n'), tool.AGENT_2_1_0_SHA256, { dir }),
+    () => tool.stageVerifiedProgram(Buffer.from('// not the build\n'), tool.AGENT_2_2_0_SHA256, { dir }),
     /refusing to run it/,
   );
   assert.deepEqual(listing(dir), [], 'the staging directory is removed when the copy does not verify');
@@ -613,14 +615,14 @@ test('a ready host passes, and the readiness comes from the candidate itself', a
 
   const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(report.ok, true, report.problems.join('; '));
-  assert.equal(report.candidate.build, '2.1.0');
+  assert.equal(report.candidate.build, '2.2.0');
   assert.equal(report.installed.build, '1.0.0', 'the stand-in 1.0.0 bytes are recognised by the supplied map');
   assert.deepEqual(
     calls.map((call) => call.mode),
     ['--version', '--preflight'],
     'the candidate is asked for its contract and then for its own preflight',
   );
-  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_1_0_SHA256);
+  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_2_0_SHA256);
   assert.equal(calls[0].env.CMEC_ENV, 'production');
   assert.equal(calls[0].env.CMEC_HEALTH_BASE_URL, HEALTH_URL);
   assert.equal(calls[0].env.CMEC_AGENT_ROOT, host.agentRoot, 'the agent inspects the same roots the report names');
@@ -631,7 +633,7 @@ test('the candidate preflight is the real one, not a re-implementation', async (
   const host = makeHost();
   uploadCandidate(host);
 
-  // No spawn injected: the tool runs the actual 2.1.0 build against this fixture.
+  // No spawn injected: the tool runs the actual 2.2.0 build against this fixture.
   const report = tool.upgradeReport({ ...options(host), processScan: quietScan });
   assert.equal(report.ok, true, report.problems.join('; '));
   const delegated = report.checks.find((check) => check.id === 'candidate-preflight');
@@ -661,13 +663,13 @@ test('every stop condition is reported with the fix, and nothing is executed on 
   fs.writeFileSync(candidate, '// not the build you think\n');
   const tampered = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
   assert.equal(tampered.ok, false);
-  assert.match(tampered.problems.join('; '), /candidate-digest: .*not the pinned 2\.1\.0 digest/);
+  assert.match(tampered.problems.join('; '), /candidate-digest: .*not the pinned 2\.2\.0 digest/);
   assert.equal(calls.length, 0, 'an unverified candidate is never executed');
 
   // A missing candidate names the upload the owner has to do.
   fs.rmSync(candidate);
   const missing = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
-  assert.match(missing.problems.join('; '), /candidate-file: .*upload the 2\.1\.0 build/);
+  assert.match(missing.problems.join('; '), /candidate-file: .*upload the 2\.2\.0 build/);
 });
 
 test('a held lock stops the upgrade and a dead one does not', async () => {
@@ -695,6 +697,31 @@ test('a held lock stops the upgrade and a dead one does not', async () => {
 
 /* ------------------------------------------------- unknown installed builds */
 
+test('the installed 2.1.0 build is recognised as a safe upgrade source', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  installLegacy(host);
+  uploadCandidate(host);
+  const { spawn } = fakeSpawn();
+  const knownBuilds = { ...knownBuildsFor(), [LEGACY_SHA256]: '2.1.0' };
+  const report = tool.upgradeReport({ ...options(host, { knownBuilds }), spawn, processScan: quietScan });
+  assert.equal(report.ok, true, report.problems.join('; '));
+  assert.equal(report.installed.build, '2.1.0');
+  assert.equal(report.checks.find((entry) => entry.id === 'installed-build').ok, true);
+});
+
+test('the installed 2.2.0 build is recognised as the current pinned build', async () => {
+  const tool = await loadTool();
+  const host = makeHost();
+  installLegacy(host, { bytes: fs.readFileSync(AGENT) });
+  uploadCandidate(host);
+  const { spawn } = fakeSpawn();
+  const report = tool.upgradeReport({ ...options(host), spawn, processScan: quietScan });
+  assert.equal(report.ok, true, report.problems.join('; '));
+  assert.equal(report.installed.build, '2.2.0');
+  assert.equal(report.checks.find((entry) => entry.id === 'installed-build').ok, true);
+});
+
 test('an installed build that is neither pinned digest is blocking, never advisory', async () => {
   const tool = await loadTool();
   const host = makeHost();
@@ -708,7 +735,7 @@ test('an installed build that is neither pinned digest is blocking, never adviso
   assert.equal(report.installed.build, 'unknown');
   const check = report.checks.find((entry) => entry.id === 'installed-build');
   assert.equal(check.ok, false);
-  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0 or 2\.1\.0 digests/);
+  assert.match(report.problems.join('; '), /installed-build: .*none of the pinned 1\.0\.0, 2\.0\.0, 2\.1\.0 or 2\.2\.0 digests/);
   assert.match(report.problems.join('; '), /owner must investigate/);
   assert.equal(calls.length, 0, 'nothing is executed while the installed build is unknown');
 
@@ -808,7 +835,7 @@ test('a release that starts between the check and the swap aborts the install', 
   assert.equal(result.backup, null);
 });
 
-test('apply is a no-op when 2.1.0 is already installed, even outside a window', async () => {
+test('apply is a no-op when 2.2.0 is already installed, even outside a window', async () => {
   const tool = await loadTool();
   const host = makeHost();
   uploadCandidate(host);
@@ -859,8 +886,8 @@ test('apply backs up, installs the verified build and re-verifies it', async () 
   assert.equal(result.ok, true, result.problems.join('; '));
   assert.equal(result.applied, true);
   assert.equal(result.ready, true);
-  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_1_0_SHA256, 'the verified build is installed');
-  assert.equal(result.installed.build, '2.1.0', 'the result says what is installed now');
+  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_2_0_SHA256, 'the verified build is installed');
+  assert.equal(result.installed.build, '2.2.0', 'the result says what is installed now');
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700, 'owner-only, as the runbook requires');
 
   assert.ok(result.backup && result.backup.includes('.backup-'), 'a rollback artifact was written');
@@ -869,7 +896,7 @@ test('apply backs up, installs the verified build and re-verifies it', async () 
 
   // Every execution — before and after the install — was the verified build.
   for (const call of calls) {
-    assert.equal(call.digest, tool.AGENT_2_1_0_SHA256, `${call.mode} ran an unverified file`);
+    assert.equal(call.digest, tool.AGENT_2_2_0_SHA256, `${call.mode} ran an unverified file`);
     assert.ok(['--version', '--preflight'].includes(call.mode));
   }
   assert.ok(calls.some((call) => call.mode === '--preflight'), 'the installed build was asked for its preflight');
@@ -907,7 +934,7 @@ test('an install that does not verify is rolled back from the backup', async () 
   // Run 1 and 2 are the candidate's `--version` and `--preflight`; runs 3 and 4
   // are the installed build's. The bytes are the verified ones in all four — the
   // descriptor pin guarantees that — so what fails here is the installed build's
-  // own self-report: it does not claim the 2.1.0 contract. That is a rollback.
+  // own self-report: it does not claim the 2.2.0 contract. That is a rollback.
   const { spawn, calls } = fakeSpawn({
     '3:--version': { status: 0, stdout: JSON.stringify({ version: '1.0.0', manifestFormat: 1 }) },
   });
@@ -919,9 +946,9 @@ test('an install that does not verify is rolled back from the backup', async () 
   assert.equal(result.rollback.verified, true);
   assert.equal(fs.readFileSync(installed, 'utf8'), LEGACY_BYTES, 'the live file is the build that was there before');
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
-  assert.match(result.problems.join('; '), /version: .*not version 2\.1\.0/);
+  assert.match(result.problems.join('; '), /version: .*not version 2\.2\.0/);
   assert.equal(calls.length, 3, 'the preflight is not asked of a build that failed its contract');
-  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_1_0_SHA256, `${call.mode} ran unverified bytes`);
+  for (const call of calls) assert.equal(call.digest, tool.AGENT_2_2_0_SHA256, `${call.mode} ran unverified bytes`);
 });
 
 test('a failing preflight keeps the verified build instead of restoring a program that ignores arguments', async () => {
@@ -940,7 +967,7 @@ test('a failing preflight keeps the verified build instead of restoring a progra
   assert.equal(result.ready, false);
   assert.equal(result.ok, false);
   assert.equal(result.restored, false, 'a configuration problem is not a reason to run 1.0.0 again');
-  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_1_0_SHA256);
+  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_2_0_SHA256);
   assert.match(result.problems.join('; '), /preflight: .*state-key: missing/);
 });
 
@@ -1120,7 +1147,7 @@ test('--check reports and writes nothing; --apply needs the window; an unknown f
   assert.equal(check.status, 0, `${check.stdout}\n${check.stderr}`);
   const report = JSON.parse(check.stdout);
   assert.equal(report.ok, true, report.problems.join('; '));
-  assert.equal(report.candidate.build, '2.1.0');
+  assert.equal(report.candidate.build, '2.2.0');
   assert.equal(report.installed.sha256, null, 'nothing is installed on this host yet');
   assert.equal(report.tool.version, (await loadToolVersion()));
   assert.equal(report.maintenanceWindow, false, 'no window was declared for this check');
@@ -1167,7 +1194,7 @@ test('the window, end to end: --apply installs only with it declared and no proc
   const result = JSON.parse(applied.stdout);
   assert.equal(result.applied, true, result.problems.join('; '));
   assert.equal(result.ready, true, result.problems.join('; '));
-  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_1_0_SHA256);
+  assert.equal(sha256(fs.readFileSync(installed)), tool.AGENT_2_2_0_SHA256);
   assert.equal(fs.statSync(installed).mode & 0o777, 0o700);
   assert.equal(result.backup, null, 'there was no previous build to back up');
 });
