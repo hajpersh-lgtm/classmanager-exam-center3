@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Host agent upgrade package: `2.0.0` -> `2.2.0`, in two commands.
+ * Host agent upgrade package: `2.1.0` -> `2.2.0`, in two commands.
  *
  * What this replaces
  * ------------------
@@ -130,11 +130,12 @@ export const TAKEOVER_FILE = 'lock.takeover';
 
 /**
  * The builds this package knows by digest. `1.0.0` is the original pipeline
- * agent (commit `732a546`); `2.0.0` is the provenance-aware build that is on the
- * host today; `2.2.0` is the program in this repository, which fixes how a
- * release is proven live. Both older builds stay pinned: the tool refuses to
- * replace a build it cannot identify, and a host that already runs `2.1.0` must
- * still be upgradable. `tests/host-agent-upgrade-package.test.js` fails if the
+ * agent (commit `732a546`); `2.0.0` is the provenance-aware predecessor and
+ * `2.1.0` is the probe-and-recovery build currently installed on this host.
+ * `2.2.0` is the candidate in this repository, which removes GNU tar's gzip
+ * child-process dependency. All older builds stay pinned: the tool refuses to
+ * replace a build it cannot identify, and the installed `2.1.0` must remain
+ * upgradable. `tests/host-agent-upgrade-package.test.js` fails if the
  * pinned `2.2.0` digest stops being the agent on `main`, so the constant cannot
  * drift away from the file it describes.
  */
