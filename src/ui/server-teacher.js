@@ -743,64 +743,125 @@
     });
     const consent = D.input({ type: 'checkbox', 'aria-label': 'تأیید رضایت برای بارگذاری عکس' });
     const prompt = D.textarea({ rows: 4, readonly: 'readonly', dir: 'auto', value: rules.STANDARD_PROMPT });
-    const saveButton = readOnly
-      ? null
-      : D.button(student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس', {
-          disabled: 'disabled',
-          onclick: () => {
-            if (!prepared) {
-              D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
-              return;
-            }
-            if (!consent.checked) {
-              D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
-              consent.focus();
-              return;
-            }
-            ctx().withBusy(null, async () => {
-              try {
-                await client().put('/students/' + student.id + '/photo', prepared.payload);
-                D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
-                if (previewUrl && root.URL && root.URL.revokeObjectURL) root.URL.revokeObjectURL(previewUrl);
+    // ------------------------------------------------------ upload progress
+    // The strip reports the bytes the browser really sent (see
+    // src/core/photo-upload.js and the XHR path in src/core/api.js). It stays
+    // hidden until a photo is chosen, so the dialog looks unchanged when idle.
+    const progressFill = h('span', { class: 'photo-upload-fill' });
+    const progressPercent = h('span', { class: 'photo-upload-percent' });
+    const progressSizes = h('span', { class: 'photo-upload-sizes' });
+    const progressStatus = h('p', { class: 'photo-upload-status', role: 'status', 'aria-live': 'polite' });
+    const progressTrack = h(
+      'div',
+      {
+        class: 'photo-upload-track',
+        role: 'progressbar',
+        'aria-label': 'پیشرفت بارگذاری عکس',
+        'aria-valuemin': '0',
+        'aria-valuemax': '100'
+      },
+      progressFill
+    );
+    const cancelButton = D.button('لغو بارگذاری', { variant: 'ghost', small: true, onclick: () => upload.cancel() });
+    const progressBox = h(
+      'div',
+      { class: 'photo-upload', hidden: 'hidden' },
+      h('div', { class: 'photo-upload-head' }, progressStatus, h('span', { class: 'photo-upload-meta' }, progressPercent, progressSizes)),
+      progressTrack,
+      h('div', { class: 'photo-upload-foot' }, cancelButton)
+    );
+    const renderProgress = (state) => {
+      const view = CM.photoUpload.describe(state);
+      const phase = (state && state.phase) || 'idle';
+      progressBox.hidden = phase === 'idle';
+      progressBox.className = 'photo-upload is-' + phase;
+      progressFill.style.width = view.width + '%';
+      progressPercent.textContent = view.percentText;
+      progressSizes.textContent = view.sizeText;
+      progressStatus.textContent = view.message;
+      if (view.percentText) progressTrack.setAttribute('aria-valuenow', String(view.width));
+      else progressTrack.removeAttribute('aria-valuenow');
+      cancelButton.hidden = !(phase === 'uploading' || phase === 'sent');
+    };
+    // One upload at a time: the controller hands back the running promise, so a
+    // repeated click can never start a second request.
+    const upload = CM.photoUpload.create({
+      onChange: renderProgress,
+      send: (hooks) => client().putWithProgress('/students/' + student.id + '/photo', prepared.payload, hooks)
+    });
+
+    const saveLabel = student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس';
+    const saveButton = readOnly ? null : D.button(saveLabel, { disabled: 'disabled', onclick: () => startUpload() });
+    const setButtonLabel = (text) => {
+      const span = saveButton && saveButton.querySelector ? saveButton.querySelector('span') : null;
+      if (span) span.textContent = text;
+      else if (saveButton) saveButton.textContent = text;
+    };
+    // The whole form is locked while the photo travels: a second upload or a
+    // delete cannot start behind it, and the button says what is happening.
+    const setFormBusy = (busy) => {
+      if (saveButton) D.setBusy(saveButton, busy || !prepared);
+      setButtonLabel(busy ? 'در حال بارگذاری...' : saveLabel);
+      file.disabled = busy;
+      consent.disabled = busy;
+      if (deleteButton) deleteButton.disabled = busy;
+    };
+
+    function startUpload() {
+      if (!prepared) {
+        D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
+        return;
+      }
+      if (!consent.checked) {
+        D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
+        consent.focus();
+        return;
+      }
+      if (upload.busy()) return;
+      setFormBusy(true);
+      upload
+        .start({ size: prepared.size })
+        .then(() => {
+          D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
+          if (previewUrl && root.URL && root.URL.revokeObjectURL) root.URL.revokeObjectURL(previewUrl);
+          m.close();
+          refresh('students');
+        })
+        .catch((error) => {
+          // The dialog stays open with the chosen image, so the teacher can
+          // retry or pick another file instead of starting over.
+          setPhotoState((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
+          D.toast((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
+        })
+        .finally(() => setFormBusy(false));
+    }
+
+    const deleteButton =
+      !readOnly && student.hasPhoto
+        ? D.button('حذف عکس', {
+            variant: 'ghost',
+            onclick: async () => {
+              const ok = await D.confirmDialog({
+                title: 'حذف عکس دانش‌آموز',
+                message: 'عکس «' + student.fullName + '» حذف شود؟ هر دو نسخهٔ ذخیره‌شده (مربعی و مرجع) پاک می‌شوند.',
+                confirmText: 'حذف عکس',
+                danger: true
+              });
+              if (!ok) return;
+              ctx().withBusy(null, async () => {
+                await client().del('/students/' + student.id + '/photo');
+                D.toast('عکس دانش‌آموز حذف شد.', 'success');
                 m.close();
                 refresh('students');
-              } catch (error) {
-                // The dialog stays open with the chosen image, so the teacher can
-                // retry or pick another file instead of starting over.
-                setPhotoState((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
-                D.toast((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
-              }
-            })();
-          }
-        });
+              })();
+            }
+          })
+        : null;
 
     const m = D.modal({
       title: 'عکس دانش‌آموز — ' + student.fullName,
       subtitle: 'عکس خصوصی است و فقط برای معلمان همین فضای کاری نمایش داده می‌شود؛ نشانی عمومی ندارد.',
-      footer: [
-        D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
-        !readOnly && student.hasPhoto
-          ? D.button('حذف عکس', {
-              variant: 'ghost',
-              onclick: async () => {
-                const ok = await D.confirmDialog({
-                  title: 'حذف عکس دانش‌آموز',
-                  message: 'عکس «' + student.fullName + '» حذف شود؟ هر دو نسخهٔ ذخیره‌شده (مربعی و مرجع) پاک می‌شوند.',
-                  confirmText: 'حذف عکس',
-                  danger: true
-                });
-                if (!ok) return;
-                ctx().withBusy(null, async () => {
-                  await client().del('/students/' + student.id + '/photo');
-                  D.toast('عکس دانش‌آموز حذف شد.', 'success');
-                  m.close();
-                  refresh('students');
-                })();
-              }
-            })
-          : null,
-        saveButton
-      ].filter(Boolean)
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() }), deleteButton, saveButton].filter(Boolean)
     });
 
     file.addEventListener('change', () => {
@@ -808,6 +869,7 @@
       if (!chosen) return;
       const check = rules.validateFile(chosen);
       prepared = null;
+      renderProgress({ phase: 'idle' });
       if (saveButton) saveButton.disabled = true;
       if (!check.ok) {
         setPhotoState(check.message, 'error');
@@ -827,6 +889,7 @@
           previewUrl = result.url;
           prepared = result;
           showPreview(result.url);
+          renderProgress({ phase: 'ready', size: result.size });
           setPhotoState(
             'آمادهٔ ذخیره: ' +
               rules.formatBytes(result.size) +
@@ -836,6 +899,7 @@
         })
         .catch((error) => {
           prepared = null;
+          renderProgress({ phase: 'idle' });
           preview.className = 'photo-preview' + (student.hasPhoto ? '' : ' is-empty');
           setPhotoState((error && error.message) || 'خواندن تصویر ممکن نشد.', 'error');
           D.toast((error && error.message) || 'خواندن تصویر ممکن نشد.', 'error');
@@ -863,6 +927,7 @@
               ]
         )
       ),
+      progressBox,
       h('div', { class: 'card-head' }, h('h3', { text: 'پرامپت استانداردسازی عکس' }),
         D.button('کپی پرامپت', {
           variant: 'ghost',
