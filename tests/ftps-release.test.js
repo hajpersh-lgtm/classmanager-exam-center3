@@ -2140,7 +2140,7 @@ function makeGateRepo() {
 }
 
 /** Run the shipped gate block against that repository. */
-function runMigrationGate(repo, { sha, preapproved = false, pathPrefix }) {
+function runMigrationGate(repo, { sha, preapproved = false, pathPrefix, problem = '' }) {
   const runner = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-runner-'));
   fs.mkdirSync(path.join(runner, 'release'));
   fs.writeFileSync(
@@ -2168,7 +2168,7 @@ function runMigrationGate(repo, { sha, preapproved = false, pathPrefix }) {
       GITHUB_STEP_SUMMARY: summaryFile,
       GITHUB_SHA: sha,
       PREVIOUS_SHA: repo.baseline,
-      BASELINE_PROBLEM: '',
+      BASELINE_PROBLEM: problem,
       MIGRATION_PREAPPROVED: preapproved ? 'true' : 'false',
     },
   });
@@ -2202,6 +2202,23 @@ test('a release that changes no migration file passes the gate without attestati
   assert.match(clean.envFile, /^MIGRATIONS_CHANGED=0$/m);
   assert.match(clean.envFile, /^BASELINE_UNKNOWN=0$/m);
   assert.match(clean.summary, /No migration file changed since the deployed commit\./);
+});
+
+test('a whitespace-only BASELINE_PROBLEM does not hide an authenticated baseline', () => {
+  const repo = makeGateRepo();
+  writeFile(repo.dir, 'src/app.js', 'console.log(2);\n');
+  repo.git('commit', '-qam', 'no migration change');
+  const sha = repo.git('rev-parse', 'HEAD');
+
+  // Run 50107851916: the verifier authenticated the baseline and its empty
+  // problem reached this step as one space through `tr '\n' ' '`. The gate read
+  // that space as a problem and reported "the deployed baseline is unknown ( )".
+  const clean = runMigrationGate(repo, { sha, problem: ' ' });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.envFile, /^BASELINE_UNKNOWN=0$/m, 'the authenticated baseline is used');
+  assert.match(clean.envFile, /^MIGRATIONS_CHANGED=0$/m);
+  assert.match(clean.envFile, /^BASELINE_PROBLEM=$/m, 'a whitespace problem is not passed on as one');
+  assert.doesNotMatch(clean.stdout + clean.stderr, /\(\s*\)/, 'no message renders an empty reason');
 });
 
 test('a migration change since the deployed commit needs the operator attestation', () => {

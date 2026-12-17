@@ -354,10 +354,13 @@ test('production publishing is manual, CI-gated, FTPS-only, and never runs migra
   assert.match(workflow, /group: xdars-production-publish/, 'one publish at a time');
 
   // The migration gate is a diff of the migration files against the deployed
-  // commit, never a count of every migration the package happens to carry.
-  assert.match(workflow, /backend\/src\/database\/migrations/, 'the migration gate diffs the migration files');
+  // commit, never a count of every migration the package happens to carry. The
+  // diff, the ancestry check and the fetch live in the tested baseline resolver.
+  const baselineTool = read('tools/resolve-migration-baseline.mjs');
+  assert.match(workflow, /node tools\/resolve-migration-baseline\.mjs/, 'the gate uses the tested baseline resolver');
+  assert.match(baselineTool, /backend\/src\/database\/migrations/, 'the migration gate diffs the migration files');
   assert.match(workflow, /BASELINE_UNKNOWN/, 'an unknown baseline is reported and treated as High Risk');
-  assert.match(workflow, /git merge-base --is-ancestor/, 'the baseline must be an ancestor of the published commit');
+  assert.match(baselineTool, /--is-ancestor/, 'the baseline must be an ancestor of the published commit');
   assert.equal(
     /manifest\.migrations\s*[!=]==?\s*["']?0/.test(workflow),
     false,

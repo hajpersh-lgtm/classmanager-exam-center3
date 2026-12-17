@@ -258,14 +258,20 @@ jobs:
             --current-run "$CURRENT_RUN_ID" \
             --environment production > "$RUNNER_TEMP/baseline.json" || true
 
-          baseline="$(node -p 'const v = require(process.argv[1]); v.baseline || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
-          problem="$( { node -p 'const v = require(process.argv[1]); v.problem || ""' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo ""; } | tr '\n' ' ')"
-          echo "BASELINE_PROBLEM=$problem" >> "$GITHUB_ENV"
+          baseline="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.baseline||"").trim())' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
           if [ -n "$baseline" ]; then
             echo "PREVIOUS_SHA=$baseline" >> "$GITHUB_ENV"
             echo "The host signed state authenticates deployed commit $baseline."
           else
-            echo "No authenticated deployed baseline (${problem:-unknown reason}); the release is treated as High Risk."
+            # Only an unauthenticated baseline states a problem. The value is
+            # written on one line: a bare newline from an empty expansion used to
+            # reach the gate as a single space through a newline-to-space pass, and
+            # read that space as a problem, so an authenticated baseline became
+            # "unknown ( )" in run 50107851916.
+            problem="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.problem||"").replace(/\s+/g," ").trim())' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
+            problem="${problem:-no authenticated deployed baseline is known}"
+            echo "BASELINE_PROBLEM=$problem" >> "$GITHUB_ENV"
+            echo "No authenticated deployed baseline ($problem); the release is treated as High Risk."
           fi
 
       - name: Build the cPanel release
@@ -335,35 +341,35 @@ jobs:
           migrations_changed=0
           migration_diff=""
 
-          if [ -z "$baseline" ]; then
+          # One tested tool decides the baseline: the SHA shape, the object in
+          # this checkout (fetched from origin when it is missing), ancestry of
+          # this release, and the migration diff. Keeping that decision in shell
+          # is what let a successful verification read as an unknown baseline.
+          node tools/resolve-migration-baseline.mjs \
+            --baseline "$baseline" \
+            --problem "$baseline_problem" \
+            --release-sha "$GITHUB_SHA" > "$RUNNER_TEMP/migration-baseline.json" || true
+
+          baseline="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.baseline||"").trim())' "$RUNNER_TEMP/migration-baseline.json" 2>/dev/null || echo "")"
+          baseline_problem="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.problem||"").replace(/\s+/g," ").trim())' "$RUNNER_TEMP/migration-baseline.json" 2>/dev/null || echo "")"
+          baseline_unknown="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(v.baselineKnown===true?"0":"1")' "$RUNNER_TEMP/migration-baseline.json" 2>/dev/null || echo "")"
+          migrations_changed="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(v.migrationsChanged===true?"1":"0")' "$RUNNER_TEMP/migration-baseline.json" 2>/dev/null || echo "")"
+          migration_diff="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.migrationDiff||""))' "$RUNNER_TEMP/migration-baseline.json" 2>/dev/null || echo "")"
+
+          # Fail closed: a verdict that could not be read is "no baseline", never
+          # "no migration changed".
+          if [ "$baseline_unknown" != "0" ]; then
             baseline_unknown=1
+            baseline=""
+            migrations_changed=0
+            migration_diff=""
             baseline_problem="${baseline_problem:-no authenticated deployed baseline is known}"
-          else
-            if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
-              git fetch --no-tags origin "$baseline" >/dev/null 2>&1 || true
-            fi
-            if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
-              baseline_unknown=1
-              baseline_problem="the signed baseline $baseline is not present in this checkout"
-            elif ! git merge-base --is-ancestor "$baseline" "$GITHUB_SHA" 2>/dev/null; then
-              echo "::warning::The recorded baseline $baseline is not an ancestor of $GITHUB_SHA; treating the release as High Risk."
-              baseline_unknown=1
-              baseline_problem="the signed baseline $baseline is not an ancestor of $GITHUB_SHA"
-            else
-              if migration_diff="$(git diff --no-color --no-ext-diff --find-renames --name-status "$baseline..$GITHUB_SHA" -- backend/src/database/migrations backend/dist/database/migrations)"; then
-                if [ -n "$migration_diff" ]; then
-                  migrations_changed=1
-                fi
-              else
-                echo "::error::The migration diff against $baseline failed, so the change set is unknown; the release is treated as High Risk."
-                migration_diff=""
-                baseline_unknown=1
-                baseline_problem="the migration diff against the signed baseline $baseline could not be computed, so the change set is unknown"
-              fi
+            if [ -n "${PREVIOUS_SHA:-}" ]; then
+              echo "::warning::The recorded baseline $PREVIOUS_SHA cannot be used: $baseline_problem"
             fi
           fi
-          if [ "$baseline_unknown" = "1" ]; then
-            baseline=""
+          if [ "$migrations_changed" != "1" ]; then
+            migrations_changed=0
           fi
 
           {

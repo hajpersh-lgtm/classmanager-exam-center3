@@ -48,6 +48,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifySignedState } from '../deploy/cpanel/agent/apply-release.mjs';
+import { normalizeProblem } from './resolve-migration-baseline.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 
@@ -243,10 +244,17 @@ export function evaluateGate({ baseline, problem, migrationsChanged, migrationPr
       };
     }
   }
-  const baselineKnown = typeof baseline === 'string' && SHA_RE.test(baseline) && !problem;
+  // Both inputs arrive through shell variables. A successful verification
+  // leaves `problem` empty, and an empty shell variable written with `tr '\n' ' '`
+  // arrives as a single space — which must not be read as a problem. Only a
+  // stated, non-whitespace reason closes the gate, and a stated reason is
+  // always printed, so the message can never be "unknown ( )".
+  const statedProblem = normalizeProblem(problem);
+  const baselineSha = typeof baseline === 'string' ? baseline.trim() : '';
+  const baselineKnown = SHA_RE.test(baselineSha) && statedProblem === '';
   const preapproved = migrationPreapproved === true || migrationPreapproved === 'true';
   if (baselineKnown && !migrationsChanged) {
-    return { allowed: true, highRisk: false, reason: `no migration file changed since the authenticated deployed commit ${baseline}` };
+    return { allowed: true, highRisk: false, reason: `no migration file changed since the authenticated deployed commit ${baselineSha}` };
   }
   if (preapproved) {
     return {
@@ -254,20 +262,20 @@ export function evaluateGate({ baseline, problem, migrationsChanged, migrationPr
       highRisk: true,
       reason: migrationsChanged
         ? 'migration files changed since the deployed commit; the operator attested that production was backed up and migrated by hand'
-        : `the deployed baseline is unknown (${problem || 'no authenticated baseline'}); the operator attested that production was backed up and migrated by hand`,
+        : `the deployed baseline is unknown (${statedProblem || 'no authenticated baseline'}); the operator attested that production was backed up and migrated by hand`,
     };
   }
   if (!baselineKnown) {
     return {
       allowed: false,
       highRisk: true,
-      reason: `the deployed baseline is unknown (${problem || 'no authenticated baseline'}), so this release cannot be shown to be migration-free. Verify migrations by hand, then rerun with migration_preapproved checked.`,
+      reason: `the deployed baseline is unknown (${statedProblem || 'no authenticated baseline'}), so this release cannot be shown to be migration-free. Verify migrations by hand, then rerun with migration_preapproved checked.`,
     };
   }
   return {
     allowed: false,
     highRisk: true,
-    reason: `this release changes database migration files since deployed commit ${baseline}. Back up production, apply them by hand, then rerun with migration_preapproved checked.`,
+    reason: `this release changes database migration files since deployed commit ${baselineSha}. Back up production, apply them by hand, then rerun with migration_preapproved checked.`,
   };
 }
 

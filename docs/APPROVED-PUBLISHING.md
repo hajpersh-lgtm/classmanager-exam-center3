@@ -165,8 +165,11 @@ created or touched.
 - The repository owner must run the workflow by hand on `main`, provide the exact selected commit SHA, and check the production confirmation.
 - Migrations are detected by diffing the migration files between the deployed commit and the new
   one. An unknown baseline counts as High Risk, and so does a migration diff that fails to run: a
-  broken comparison is never read as "no migration changed". This workflow never applies migrations;
-  the separate backup and migration runbook stays mandatory.
+  broken comparison is never read as "no migration changed". That decision — the SHA shape, the
+  baseline object in the checkout (fetched from origin when it is missing), ancestry of the release
+  commit and the migration diff — is made by `tools/resolve-migration-baseline.mjs`, so it is
+  covered by tests, and a reason that is only whitespace is not a reason. This workflow never applies
+  migrations; the separate backup and migration runbook stays mandatory.
 - The deployed baseline is read over FTP, from a file the FTP account can rewrite, so it is only
   used when the agent's Ed25519 signature over it verifies with the trusted public key **and** the
   state names the newest publish run in which the publish **job** itself ran and succeeded, as
