@@ -346,9 +346,12 @@ node tools/release-key-id.mjs release-signing.pub
 
 ## 5. Upgrade procedure — and what of it is already done
 
-The upgrade touches only the agent directory: it installs no release, runs no migration and changes
-nothing in the application root. It needs no publish window: `--version` and `--preflight` take no
-lock, and the enabled cron competes only with the `--dry-run` in step 8, which is timed between ticks.
+The Agent `2.2.0` upgrade touches only the agent directory: it installs no application release,
+runs no migration and changes nothing in the application root. Its `--check` is read-only, but
+`--apply` requires a separately declared maintenance window: stop the enabled cron, verify no agent
+process is running, set `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`, and let the upgrade tool re-check the
+lock and process table immediately before the atomic replacement. Restore the existing cron only
+after the installed digest, `--version` and `--preflight` are verified.
 
 **Historical host checks:** Agent `2.1.0` was installed and its digest, `--version` and `--preflight`
 were verified. That agent then failed to extract the latest package because GNU tar could not fork
@@ -510,13 +513,15 @@ format-2 packages. The application keeps serving the commit it already has; noth
 
 | # | Action | State |
 | --- | --- | --- |
-| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | **(done)** `2.1.0`, `MANIFEST_FORMAT = 2`; the 1.0.0 build it replaced was `732a546`, `MANIFEST_FORMAT = 1` |
-| 2 | Confirm the installed `release-signing.pub` — `644`, outside the FTP chroot — and that its `keyId`/fingerprint is the public half of the repository secret `RELEASE_PROVENANCE_KEY` (§3, §4) | **not recorded here.** Which key is installed is unverified in this repository; confirm it, never re-generate it |
-| 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret exists and holds that private half | **not recorded here.** The repository cannot read its own secrets |
-| 4 | Confirm `state-signing.key` on the host (read-only `ls -l`, mode `600`, outside the FTP chroot) and that `STATE_SIGNING_PUBLIC_KEY` matches its public half (§3) | **unconfirmed** in this repository — the agent's own preflight accepted the key, but the public half is not recorded here |
-| 5 | Replace the installed agent and confirm the contract (§5 steps 4–7) | **(done)** `2.1.0` installed, `--version` and `--preflight` reported passing |
-| 6 | `--dry-run` on the installed build (§5 step 8) | **remaining** — it takes the lock, and the enabled cron takes it every five minutes, so it needs a moment between ticks |
-| 7 | Dispatch the first publish | **remaining** and owner-gated by design (`publish.yml`); nothing publishes without it |
+| 1 | Identify the installed build from its SHA-256 and `MANIFEST_FORMAT`, not by running it (§2.1) | **(done)** `2.1.0`, `MANIFEST_FORMAT = 2` |
+| 2 | Confirm the installed `release-signing.pub` against the repository secret (§3, §4) | **Functionally verified**: the latest publish run validated the signed package provenance before extraction; the public-key fingerprint is recorded in the deployment handover. |
+| 3 | Confirm the `RELEASE_PROVENANCE_KEY` repository secret | **Functionally verified**: the latest publish run signed the manifest and passed the agent's provenance validation. |
+| 4 | Confirm the host state-signing key and `STATE_SIGNING_PUBLIC_KEY` (§3) | **Functionally verified**: the latest publish run authenticated the signed deployed baseline and passed the migration gate. |
+| 5 | Replace the installed agent and confirm the contract | **remaining** — upgrade `2.1.0` to candidate `2.2.0` using the maintenance-window procedure in the owner execution runbook. |
+| 6 | Restore the existing cron after verifying the installed `2.2.0` digest, `--version` and `--preflight` | **remaining** — keep the schedule and Node binary unchanged. |
+| 7 | Dispatch a new Production Publish for the intended application commit | **remaining** and owner-gated by design (`publish.yml`); the failed run's terminal report is not retried. |
 
-Until rows 2–4 are confirmed and row 7 is dispatched, treat production publishing as
-**unavailable**, not as "probably fine". Rows 1 and 5 are done: do not redo them.
+The previous publish attempt was not a successful release: the host agent failed before extraction
+and applied zero files. Production remains on application `3.0.0`. Do not repeat the `2.1.0`
+installation, delete the failed report, edit signed state, or bypass any gate. The new publish must
+recompute the authenticated baseline, migration gate, risk classification and post-deploy health proof.
