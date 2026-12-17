@@ -258,6 +258,36 @@ svg { flex-shrink: 0; }
 .photo-state { margin: 0; max-width: 168px; text-align: center; line-height: 1.8; }
 .photo-state-ready { color: var(--brand-700); }
 .photo-state-error { color: var(--red); }
+/* Upload progress: the bytes the browser really sent, never a simulated
+   percentage. White surface, violet bar; pink only marks the completed edge. */
+.photo-upload {
+  display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;
+  padding: 12px 14px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.photo-upload[hidden] { display: none; }
+.photo-upload-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.photo-upload-status { margin: 0; font-size: 12.5px; line-height: 1.9; color: var(--ink-2); }
+.photo-upload-meta { display: inline-flex; align-items: baseline; gap: 8px; }
+.photo-upload-percent { font-size: 13px; font-weight: 700; color: var(--brand-700); font-variant-numeric: tabular-nums; }
+.photo-upload-sizes { font-size: 11.5px; color: var(--muted); }
+.photo-upload-track { height: 8px; border-radius: 999px; background: var(--brand-100); overflow: hidden; }
+.photo-upload-fill {
+  display: block; height: 100%; width: 0; border-radius: 999px;
+  background: linear-gradient(90deg, var(--brand-600), var(--brand-400));
+  transition: width .22s ease;
+}
+.photo-upload.is-sent .photo-upload-fill,
+.photo-upload.is-success .photo-upload-fill { background: linear-gradient(90deg, var(--brand-600), var(--pink-500)); }
+.photo-upload.is-error .photo-upload-fill { background: var(--red); }
+.photo-upload.is-error .photo-upload-status { color: var(--red); }
+.photo-upload.is-success .photo-upload-status { color: var(--green); }
+.photo-upload-foot { display: flex; align-items: center; justify-content: flex-start; }
+.photo-upload-foot .btn[hidden] { display: none; }
+@media (max-width: 640px) {
+  .photo-upload { padding: 11px 12px; }
+  .photo-upload-head { flex-direction: column; align-items: flex-start; gap: 2px; }
+}
 .photo-preview { position: relative; }
 .photo-preview.is-empty { border-style: dashed; }
 .photo-preview.is-loading {

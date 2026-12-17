@@ -88,6 +88,31 @@
       }
     }
 
+    /**
+     * One error shape for every path: the API's code and message, the status,
+     * its details, and the notices the shell reacts to (sign-out, incomplete
+     * profile). A caller can then treat a fetch and an upload identically.
+     */
+    function apiFailure(status, payload, fallback) {
+      const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
+      const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || fallback || 'درخواست انجام نشد.';
+      const error = new Error(message);
+      error.code = code;
+      error.status = status;
+      error.details = payload && payload.error ? payload.error.details : undefined;
+      if (status === 401) notify({ type: 'unauthorized' });
+      // The API refuses workspace routes until the teacher profile is
+      // complete; the shell answers by showing the completion form.
+      if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
+      return error;
+    }
+
+    function networkError() {
+      const error = new Error(MESSAGES.NETWORK);
+      error.code = 'NETWORK';
+      return error;
+    }
+
     async function request(method, path, body, options) {
       if (!fetchImpl) throw new Error(MESSAGES.NETWORK);
       const headers = Object.assign({ Accept: 'application/json' }, (options && options.headers) || {});
@@ -136,19 +161,112 @@
           }
           if (await refreshing) return request(method, path, body, Object.assign({}, options, { retried: true }));
         }
-        const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
-        const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || 'درخواست انجام نشد.';
-        const error = new Error(message);
-        error.code = code;
-        error.status = response.status;
-        error.details = payload && payload.error ? payload.error.details : undefined;
-        if (response.status === 401) notify({ type: 'unauthorized' });
-        // The API refuses workspace routes until the teacher profile is
-        // complete; the shell answers by showing the completion form.
-        if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
-        throw error;
+        throw apiFailure(response.status, payload);
       }
       return payload;
+    }
+
+    /**
+     * Sends a JSON body and reports the bytes the browser really transferred.
+     *
+     * `fetch` cannot report upload progress, so this path uses XMLHttpRequest
+     * and its `upload.onprogress` event — the only source of a real percentage.
+     * Everything that makes the request safe and recoverable is identical to
+     * `request()`: cookies travel with it, the CSRF cookie is echoed, an expired
+     * access token is renewed once and the body replayed, and a failure becomes
+     * the same Error (code, status, details). The promise settles only after the
+     * server answered: reaching 100% is not success.
+     */
+    function upload(method, path, body, options) {
+      const opts = options || {};
+      const Xhr = opts.XMLHttpRequest || root.XMLHttpRequest;
+      const control = { aborted: false, xhr: null };
+      const aborted = () => {
+        const error = new Error('بارگذاری لغو شد.');
+        error.code = 'ABORTED';
+        return error;
+      };
+      const abort = () => {
+        control.aborted = true;
+        if (control.xhr && typeof control.xhr.abort === 'function') control.xhr.abort();
+      };
+
+      /** One request; resolves with the status and the parsed body. */
+      const once = () =>
+        new Promise((resolve, reject) => {
+          if (!Xhr) {
+            reject(networkError());
+            return;
+          }
+          let xhr;
+          try {
+            xhr = new Xhr();
+          } catch (err) {
+            reject(networkError());
+            return;
+          }
+          control.xhr = xhr;
+          xhr.open(method, base + path, true);
+          xhr.withCredentials = true;
+          if (xhr.setRequestHeader) {
+            xhr.setRequestHeader('Accept', 'application/json');
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            const csrf = readCookie('cmec_csrf') || csrfToken;
+            if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
+          }
+          const sender = xhr.upload || xhr;
+          sender.onprogress = (event) => {
+            if (typeof opts.onProgress !== 'function' || !event) return;
+            opts.onProgress({
+              loaded: Number(event.loaded) || 0,
+              total: Number(event.total) || 0,
+              lengthComputable: event.lengthComputable !== false
+            });
+          };
+          sender.onload = () => {
+            if (typeof opts.onUploadComplete === 'function') opts.onUploadComplete();
+          };
+          xhr.onerror = () => reject(networkError());
+          xhr.ontimeout = () => reject(networkError());
+          xhr.onabort = () => reject(aborted());
+          xhr.onload = () => {
+            let payload = null;
+            const text = xhr.responseText || '';
+            if (text) {
+              try {
+                payload = JSON.parse(text);
+              } catch (err) {
+                payload = null;
+              }
+            }
+            resolve({ status: Number(xhr.status) || 0, payload: payload });
+          };
+          try {
+            xhr.send(JSON.stringify(body));
+          } catch (err) {
+            reject(networkError());
+          }
+        });
+
+      const settle = async (retried) => {
+        if (control.aborted) throw aborted();
+        const result = await once();
+        if (result.status === 401 && !retried && !isSignInPath(path)) {
+          if (!refreshing) {
+            refreshing = refreshSession().finally(() => {
+              refreshing = null;
+            });
+          }
+          if (await refreshing) return settle(true);
+        }
+        if (result.status >= 200 && result.status < 300) return result.payload;
+        throw apiFailure(result.status, result.payload, 'بارگذاری انجام نشد.');
+      };
+
+      const promise = settle(false);
+      // The caller may cancel an upload in flight (a 5 MB photo on a slow link).
+      promise.abort = abort;
+      return promise;
     }
 
     return {
@@ -156,6 +274,8 @@
       get: (path, options) => request('GET', path, undefined, options),
       post: (path, body, options) => request('POST', path, body === undefined ? {} : body, options),
       put: (path, body, options) => request('PUT', path, body, options),
+      /** `put` with real upload progress; the returned promise has `.abort()`. */
+      putWithProgress: (path, body, options) => upload('PUT', path, body, options),
       patch: (path, body, options) => request('PATCH', path, body, options),
       // A destructive admin action may carry a required reason in the body;
       // the third argument keeps existing `del(path, options)` calls intact.
