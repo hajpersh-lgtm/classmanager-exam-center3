@@ -133,7 +133,7 @@ export const TAKEOVER_FILE = 'lock.takeover';
  * agent (commit `732a546`); `2.0.0` is the provenance-aware build that is on the
  * host today; `2.2.0` is the program in this repository, which fixes how a
  * release is proven live. Both older builds stay pinned: the tool refuses to
- * replace a build it cannot identify, and a host that already runs `2.0.0` must
+ * replace a build it cannot identify, and a host that already runs `2.1.0` must
  * still be upgradable. `tests/host-agent-upgrade-package.test.js` fails if the
  * pinned `2.2.0` digest stops being the agent on `main`, so the constant cannot
  * drift away from the file it describes.
@@ -210,7 +210,7 @@ file whose sha256 is not the pinned 2.2.0 digest
 
 /**
  * The build a digest identifies, or `unknown` — the only identity this tool
- * trusts. `knownBuilds` defaults to the two pinned digests and exists only so
+ * trusts. `knownBuilds` defaults to the pinned production builds and exists only so
  * the test suite can stand in for the shipped `1.0.0` bytes, which are not in
  * this repository; the CLI never passes it.
  */
@@ -938,7 +938,7 @@ export function upgradeReport(options = {}) {
     );
   } else if (alreadyUpgraded) {
     add('installed-build', true, `${installedFile} is already sha256 ${installedSha256} (2.2.0)`);
-  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0') {
+  } else if (installedBuild === '1.0.0' || installedBuild === '2.0.0' || installedBuild === '2.1.0') {
     add(
       'installed-build',
       true,
@@ -951,7 +951,7 @@ export function upgradeReport(options = {}) {
     add(
       'installed-build',
       false,
-      `${installedFile} is sha256 ${installedSha256}, which is none of the pinned 1.0.0, 2.0.0 or 2.2.0 digests; the file is left byte for byte as it is — the owner must investigate it first (sha256sum, and where those bytes came from) before any upgrade`,
+      `${installedFile} is sha256 ${installedSha256}, which is none of the pinned 1.0.0, 2.0.0, 2.1.0 or 2.2.0 digests; the file is left byte for byte as it is — the owner must investigate it first (sha256sum, and where those bytes came from) before any upgrade`,
     );
   }
 
