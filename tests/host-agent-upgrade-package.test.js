@@ -236,12 +236,13 @@ test('the pinned 2.2.0 digest is the agent in this repository, and the older bui
   const tool = await loadTool();
   assert.equal(sha256(fs.readFileSync(AGENT)), tool.AGENT_2_2_0_SHA256, 'the pin describes the agent on main');
   assert.equal(tool.identifyBuild(tool.AGENT_2_2_0_SHA256), '2.2.0');
-  assert.equal(tool.identifyBuild(tool.AGENT_2_0_0_SHA256), '2.0.0', 'the build on the host today stays identifiable');
+  assert.equal(tool.identifyBuild(tool.AGENT_2_1_0_SHA256), '2.1.0', 'the build currently installed on the host stays identifiable');
+  assert.equal(tool.identifyBuild(tool.AGENT_2_0_0_SHA256), '2.0.0', 'the older supported build stays identifiable');
   assert.equal(tool.identifyBuild(tool.AGENT_1_0_0_SHA256), '1.0.0');
   assert.equal(tool.identifyBuild('0'.repeat(64)), 'unknown');
   assert.equal(tool.identifyBuild(''), 'unknown');
   assert.equal(tool.identifyBuild(null), 'unknown');
-  assert.equal(tool.identifyBuild(LEGACY_SHA256), 'unknown', 'the default map knows only the three pins');
+  assert.equal(tool.identifyBuild(LEGACY_SHA256), 'unknown', 'the default map knows only the four pins');
   assert.equal(tool.identifyBuild(LEGACY_SHA256, knownBuildsFor()), '1.0.0', 'a caller may supply its own map');
 });
 
