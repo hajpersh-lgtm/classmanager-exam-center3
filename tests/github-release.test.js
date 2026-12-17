@@ -20,7 +20,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -683,7 +682,7 @@ test('the gate reads the artifacts from the directory it is given', () => {
 /* ---------------------------------------------- approved 3.0.1 record */
 
 test('3.0.1 is approved only for the merged, reviewed main commit and its committed artifacts', async () => {
-  const { APPROVED_RELEASES, validateManifest, validateCommit, tagFor, releaseNotes } = await load();
+  const { APPROVED_RELEASES, hashArtifacts, validateManifest, validateCommit, tagFor, releaseNotes } = await load();
   const commit = 'e4dde1b43dd89c80c359738a002eb44455cb4857';
   const record = APPROVED_RELEASES['3.0.1'];
   assert.ok(record);
@@ -694,7 +693,7 @@ test('3.0.1 is approved only for the merged, reviewed main commit and its commit
     ['dist/xdars-3.0.1.zip', 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
   ]);
   assert.deepEqual(
-    gate.hashArtifacts(root, '3.0.1').map(({ path, exists, sha256 }) => [path, exists, sha256]),
+    hashArtifacts(root, '3.0.1').map(({ path, exists, sha256 }) => [path, exists, sha256]),
     [
       ['dist/Xdars_v3.0.1.html', true, '241829be1a607f54e885558ea521f9eb62090f16af02b0e03b26211c241e3b52'],
       ['dist/xdars-3.0.1.zip', true, 'ca9504c0c83357a04d68e002002a9459fc87402a5cf51a63aa3d67cfc71787eb'],
