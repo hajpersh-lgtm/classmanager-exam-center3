@@ -258,6 +258,15 @@ svg { flex-shrink: 0; }
 .photo-state { margin: 0; max-width: 168px; text-align: center; line-height: 1.8; }
 .photo-state-ready { color: var(--brand-700); }
 .photo-state-error { color: var(--red); }
+/* The consent row of the photo dialog: the checkbox keeps its own size and the
+   sentence takes the rest of the row, so Persian text wraps at its spaces
+   instead of collapsing into a one-letter column. */
+.photo-consent {
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12.5px; line-height: 1.9; color: var(--muted); text-align: start;
+}
+.photo-consent-box { flex: 0 0 auto; width: 17px; height: 17px; margin: 4px 0 0; accent-color: var(--brand-600); }
+.photo-consent span { flex: 1; min-width: 0; }
 /* Upload progress: the bytes the browser really sent, never a simulated
    percentage. White surface, violet bar; pink only marks the completed edge. */
 .photo-upload {

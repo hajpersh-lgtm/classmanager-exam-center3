@@ -741,7 +741,14 @@
       accept: rules.ACCEPTED_MIME.join(','),
       'aria-label': 'انتخاب تصویر دانش‌آموز'
     });
-    const consent = D.input({ type: 'checkbox', 'aria-label': 'تأیید رضایت برای بارگذاری عکس' });
+    // A checkbox is not a text field: it must not carry the `.input` class,
+    // which stretches it to the whole row and squeezes the consent sentence
+    // into a one-letter column that also overflows the dialog sideways.
+    const consent = h('input', {
+      type: 'checkbox',
+      class: 'photo-consent-box',
+      'aria-label': 'تأیید رضایت برای بارگذاری عکس'
+    });
     const prompt = D.textarea({ rows: 4, readonly: 'readonly', dir: 'auto', value: rules.STANDARD_PROMPT });
     // ------------------------------------------------------ upload progress
     // The strip reports the bytes the browser really sent (see
@@ -923,7 +930,7 @@
                   file,
                   'تصویر پیش از ذخیره در سرور فشرده می‌شود: نسخهٔ مربعی ۵۱۲ پیکسلی برای پروفایل و یک نسخهٔ مرجع کوچک‌شده؛ متادیتا و اطلاعات مکانی حذف می‌شوند.'
                 ),
-                h('label', { class: 'check-row' }, consent, h('span', { text: rules.CONSENT_TEXT }))
+                h('label', { class: 'photo-consent' }, consent, h('span', { text: rules.CONSENT_TEXT }))
               ]
         )
       ),
