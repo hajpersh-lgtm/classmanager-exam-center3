@@ -28,6 +28,17 @@ versioning.
   chroot، روش بررسی fingerprint، ارتقا و بازگشت) و `docs/DISASTER-RECOVERY-REHEARSAL.md`
   (تمرین بازیابی روی کپی ایزوله و روش اندازه‌گیری RTO با برگهٔ ثبت).
 
+### Fixed
+
+- **Migration Gate دیگر baseline معتبر را «ناشناخته» نمی‌خواند.** مرحلهٔ «Read and verify the
+  deployed baseline» مقدار `BASELINE_PROBLEM` را با تبدیل newline به فاصله می‌ساخت، پس یک
+  verification موفق (problem خالی) به‌صورت یک فاصله به گیت می‌رسید و `evaluateGate` آن را
+  truthy می‌دید؛ نتیجه، پیام `the deployed baseline is unknown ( )` و مسدودشدن یک انتشار
+  migration‌ناپذیر بود (اجرای `50107851916`). تصمیم baseline (شکل SHA، وجود object، fetch از
+  origin، ancestor بودن و diff مسیرهای migration) به `tools/resolve-migration-baseline.mjs`
+  منتقل شد؛ گیت هر دو ورودی را trim می‌کند، فاصله تنها «مشکل» نیست و هیچ پیامی با دلیل خالی
+  ساخته نمی‌شود. شکست واقعی fetch یا diff همچنان گیت را با علت دقیق می‌بندد.
+
 ### Changed
 
 - **مرحلهٔ ارتقای عامل میزبان در runbook به چک‌لیست مستقل ارجاع می‌دهد** و بخش‌های بازیابی
