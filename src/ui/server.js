@@ -343,7 +343,7 @@
         },
         isRegister ? A.field('نام معلم', name, { icon: 'users' }) : null,
         A.field('ایمیل', email, { icon: 'mail' }),
-        A.field('گذرواژه', A.passwordReveal(password), {
+        A.field('رمز عبور', A.passwordReveal(password), {
           icon: 'lock',
           hint: isRegister ? 'حداقل ۸ نویسه؛ ترکیبی از حرف و رقم.' : null
         }),
@@ -364,7 +364,7 @@
         dir: 'ltr'
       });
       const password = D.input({ type: 'password', placeholder: 'رمز عبور', autocomplete: 'current-password', dir: 'ltr' });
-      const button = A.submitButton('ورود به ایکس درس');
+      const button = A.submitButton('ورود دانش‌آموز');
       fields.push(nationalCode, password);
       return h(
         'form',
@@ -403,33 +403,27 @@
       'نقش کاربر'
     );
 
+    // The teacher access request is a sentence with one button in it: the
+    // account it creates is still `pending` until the platform administrator
+    // approves it, so the wording promises a request, never instant access.
     const modeSwitch = isStudent
       ? null
-      : A.segmented(
-          [
-            { id: 'teacher-login', label: 'ورود' },
-            { id: 'teacher-register', label: 'ثبت‌نام' }
-          ],
-          active,
-          go,
-          'auth-seg',
-          'ورود یا ثبت‌نام'
-        );
+      : isRegister
+        ? A.switchLink('حساب معلم دارید؟', 'ورود', () => go('teacher-login'))
+        : A.switchLink('حساب معلم ندارید؟', 'ثبت‌نام', () => go('teacher-register'));
 
     const foot = isStudent
       ? h(
           'div',
           { class: 'auth-form-foot' },
-          h('p', { text: 'رمز خود را فراموش کرده‌اید؟ از معلم بخواهید آن را بازنشانی کند.' }),
-          h('p', { text: 'اگر هنوز کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
+          h('p', { text: 'رمز عبور را از معلم خود بگیرید.' }),
+          h('p', { text: 'اگر کد ملی روی حساب شما ثبت نشده، از معلم بخواهید آن را ثبت کند.' })
         )
       : h(
           'div',
           { class: 'auth-form-foot' },
-          h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
-          isRegister
-            ? null
-            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' })
+          modeSwitch,
+          h('p', { text: 'رمزها هش‌شده روی سرور نگهداری می‌شوند.' })
         );
 
     setView(
@@ -437,16 +431,15 @@
       A.shell({
         content: [
           A.head(
-            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'ساخت حساب معلم' : 'ورود به حساب',
+            isStudent ? 'ورود دانش‌آموز' : isRegister ? 'درخواست دسترسی معلم' : 'ورود به حساب',
             isStudent
-              ? 'کد ملی و رمز عبوری که معلم شما تعیین کرده است را وارد کنید.'
+              ? 'کد ملی و رمز عبور خود را وارد کنید.'
               : isRegister
-                ? 'حساب معلم بسازید و فضای کاری آموزشگاه را راه بیندازید.'
-                : 'برای ادامه، وارد حساب معلم خود شوید.',
+                ? 'پس از تأیید مدیر سامانه، حساب شما فعال می‌شود.'
+                : 'با ایمیل و رمز عبور خود وارد شوید.',
             isStudent ? 'پنل دانش‌آموز' : 'پنل معلم'
           ),
           roleSwitch,
-          modeSwitch,
           isStudent ? studentForm() : teacherForm(),
           foot
         ]

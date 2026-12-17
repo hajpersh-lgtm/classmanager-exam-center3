@@ -3,9 +3,10 @@
  *
  * Nothing in this module talks to the API, keeps a session or decides who may
  * sign in: server.js owns every request, error message and the enterSession
- * hand-off. These helpers only assemble the two-column brand/form shell, the
- * labelled fields, the password reveal control, the role switch and the submit
- * button, so both sign-in paths share one visual language.
+ * hand-off. These helpers only assemble the light two-column stage — the
+ * introduction column and the form column — the labelled fields, the password
+ * reveal control, the role choice and the submit button, so both sign-in paths
+ * share one visual language.
  */
 (function (root) {
   'use strict';
@@ -13,54 +14,53 @@
   const D = CM.dom;
   const h = D.h;
 
-  const POINTS = [
-    { icon: 'shield', text: 'نشست امن؛ رمزها فقط هش‌شده روی سرور نگهداری می‌شوند' },
-    { icon: 'users', text: 'فضای کاری جداگانه برای معلم و دانش‌آموز' },
-    { icon: 'chart', text: 'طراحی آزمون، اجرا، تصحیح و گزارش در یک جا' }
-  ];
+  /**
+   * One line of the decorative answer sheet: four bubbles, one marked. It is
+   * pure decoration (`aria-hidden` on its container) drawn from spans, so the
+   * sign-in screen ships no image beyond the real Xdars logo.
+   */
+  function motifRow(marked) {
+    const dots = [];
+    for (let i = 0; i < 4; i += 1) {
+      dots.push(h('span', { class: 'auth-motif-dot' + (i === marked ? ' is-on' : '') }));
+    }
+    return h('span', { class: 'auth-motif-row' }, dots);
+  }
 
+  /**
+   * The introduction column: the real logo, the product's name and one line
+   * about this screen. The sign-in page is not the place for a feature list,
+   * so the copy stays a description of the product, never a pitch.
+   */
   function brandPanel(options) {
     const o = options || {};
-    const points = o.points === false ? [] : o.points || POINTS;
     return h(
       'aside',
       { class: 'auth-brand-panel' },
-      h('span', { class: 'auth-shape auth-shape-a', 'aria-hidden': 'true' }),
-      h('span', { class: 'auth-shape auth-shape-b', 'aria-hidden': 'true' }),
-      h('span', { class: 'auth-shape auth-shape-c', 'aria-hidden': 'true' }),
       h(
         'div',
         { class: 'auth-brand-inner' },
-        h('div', { class: 'auth-brand-logo' }, D.logo('auth-brand-img', 36)),
+        h('div', { class: 'auth-brand-logo' }, D.logo('auth-brand-img', 38)),
         h(
           'div',
           { class: 'auth-brand-copy' },
-          h('p', { class: 'auth-eyebrow', text: o.eyebrow || 'سامانه آزمون هوشمند' }),
-          h('h1', { class: 'auth-brand-title', text: o.title || 'ایکس درس' }),
-          h('p', {
-            class: 'auth-brand-text',
-            text: o.text || 'آزمون‌ها را طراحی کنید، به کلاس تخصیص دهید و نتیجه را همان‌جا ببینید — با یک ورود ساده و امن.'
-          })
+          h('p', { class: 'auth-eyebrow', text: o.eyebrow || 'سامانه آزمون' }),
+          h('p', { class: 'auth-brand-title', text: o.title || 'ایکس‌درس' }),
+          h('p', { class: 'auth-brand-text', text: o.text || 'ورود معلمان و دانش‌آموزان به فضای آزمون.' })
         ),
-        points.length
-          ? h(
-              'ul',
-              { class: 'auth-points' },
-              points.map((point) =>
-                h(
-                  'li',
-                  null,
-                  h('span', { class: 'auth-point-ico', 'aria-hidden': 'true' }, D.icon(point.icon, 16)),
-                  h('span', { text: point.text })
-                )
-              )
-            )
-          : null,
         h(
-          'div',
+          'span',
+          { class: 'auth-motif', 'aria-hidden': 'true' },
+          h('span', { class: 'auth-motif-ring auth-motif-ring-a' }),
+          h('span', { class: 'auth-motif-ring auth-motif-ring-b' }),
+          h('span', { class: 'auth-motif-sheet' }, motifRow(1), motifRow(2), motifRow(0)),
+          h('span', { class: 'auth-motif-badge' }, D.icon('check', 18))
+        ),
+        h(
+          'p',
           { class: 'auth-brand-foot' },
           D.icon('lock', 14),
-          h('span', { text: 'دسترسی امن با نشست سروری' })
+          h('span', { text: o.footNote || 'نشست امن روی سرور' })
         )
       )
     );
@@ -94,7 +94,7 @@
                   'div',
                   { class: 'auth-compact-brand' },
                   D.logo('auth-compact-logo', 26),
-                  h('span', { class: 'auth-compact-name', text: brand.title || 'ایکس درس' })
+                  h('span', { class: 'auth-compact-name', text: brand.title || 'ایکس‌درس' })
                 )
               : null,
             o.content
@@ -196,12 +196,12 @@
   }
 
   /**
-   * Segmented switch used for the teacher/student role and the login/register
-   * mode. It re-renders the whole screen, so it is a group of toggle buttons
-   * (`aria-pressed`), never an ARIA tablist: tabs would promise a tabpanel and
-   * arrow-key navigation that do not exist, and every control here is already a
-   * real, tabbable button. The group carries a name, because a bare "group" in a
-   * screen reader says nothing about what the two buttons choose between.
+   * Segmented switch used for the teacher/student role. It re-renders the whole
+   * screen, so it is a group of toggle buttons (`aria-pressed`), never an ARIA
+   * tablist: tabs would promise a tabpanel and arrow-key navigation that do not
+   * exist, and every control here is already a real, tabbable button. The group
+   * carries a name, because a bare "group" in a screen reader says nothing
+   * about what the two buttons choose between.
    */
   function segmented(items, activeId, onChange, className, label) {
     const wrap = h('div', { class: className || 'auth-seg', role: 'group', 'aria-label': label || null });
@@ -227,6 +227,22 @@
   }
 
   /**
+   * A one-line switch between two screens of the same form ("حساب معلم
+   * ندارید؟ ثبت‌نام"). It is a real button inside the sentence, so it is
+   * reachable by keyboard and announced as an action, while the sentence around
+   * it explains what the action leads to — the teacher access request that the
+   * platform administrator still has to approve.
+   */
+  function switchLink(promptText, actionLabel, onClick) {
+    return h(
+      'p',
+      { class: 'auth-switch' },
+      h('span', { class: 'auth-switch-prompt', text: promptText }),
+      h('button', { type: 'button', class: 'auth-switch-btn', onclick: onClick }, actionLabel)
+    );
+  }
+
+  /**
    * The screen a teacher sees right after registering. Public registration
    * creates a `pending` account and issues no session, so there is nothing to
    * enter: this confirms the request, names the address it was made with and
@@ -238,7 +254,7 @@
     const SUPPORT_ID = '@xdars_ir';
     const SUPPORT_URL = 'https://t.me/xdars_ir';
     return shell({
-      brand: { eyebrow: 'پنل معلم', title: 'ایکس درس' },
+      brand: { eyebrow: 'پنل معلم', title: 'ایکس‌درس' },
       content: [
         head('حساب شما در انتظار تأیید است', 'درخواست شما ثبت شده و منتظر تأیید مدیر است.', 'پنل معلم'),
         h(
@@ -320,6 +336,7 @@
     passwordReveal: passwordReveal,
     submitButton: submitButton,
     segmented: segmented,
+    switchLink: switchLink,
     errorSlot: errorSlot
   };
 })(typeof window !== 'undefined' ? window : globalThis);

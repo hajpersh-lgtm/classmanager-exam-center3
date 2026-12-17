@@ -181,6 +181,18 @@ test('the segmented switch is a group of pressed toggles, not a tablist', () => 
   assert.deepEqual(seen, ['student-login'], 'an inactive item reports the new mode');
 });
 
+test('the access-request switch is a sentence with a real button in it', () => {
+  const seen = [];
+  const line = A.switchLink('حساب معلم ندارید؟', 'ثبت‌نام', () => seen.push('register'));
+  assert.ok(line.classList.contains('auth-switch'));
+  assert.match(line.textContent, /حساب معلم ندارید؟/);
+  const button = findAll(line, (node) => node.tagName === 'BUTTON')[0];
+  assert.equal(button.getAttribute('type'), 'button', 'the switch must never submit the form');
+  assert.equal(button.textContent.trim(), 'ثبت‌نام');
+  button.click();
+  assert.deepEqual(seen, ['register']);
+});
+
 test('the shell keeps the brand panel beside the form panel', () => {
   const content = CM.dom.h('div', { text: 'form' });
   const shell = A.shell({ content });
@@ -231,11 +243,12 @@ test('every sign-in path hands the session to the server, never to a local flag'
   assert.doesNotMatch(serverSource, /localStorage\.setItem\('cmec_(at|rt|csrf)'/);
 });
 
-test('both sign-in switches are named groups', () => {
-  // The role switch and the login/register switch are two mutually exclusive
-  // choices each; a screen reader must hear what they choose between.
+test('the role switch is a named group and the access request is a sentence', () => {
+  // Two mutually exclusive roles: a screen reader must hear what they choose
+  // between. The teacher access request is not a second tab strip any more — it
+  // is one sentence with a real button, so it needs no group name.
   assert.match(serverSource, /'auth-role-switch',\s*'نقش کاربر'/);
-  assert.match(serverSource, /'auth-seg',\s*'ورود یا ثبت‌نام'/);
+  assert.match(serverSource, /A\.switchLink\('حساب معلم ندارید؟', 'ثبت‌نام'/);
 });
 
 test('the sign-in module builds no markup from strings and sets no inline handlers', () => {
