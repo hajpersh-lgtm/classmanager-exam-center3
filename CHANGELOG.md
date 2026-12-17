@@ -30,6 +30,12 @@ versioning.
 
 ### Fixed
 
+- **پنجرهٔ «عکس دانش‌آموز» دیگر متن را حرف‌به‌حرف نمی‌شکند و اسکرول افقی ندارد.** چک‌باکس
+  رضایت با کمک‌تابع ورودیِ متنی ساخته می‌شد و کلاس `.input` می‌گرفت؛ در نتیجه تمام عرض ردیف را
+  برمی‌داشت و جملهٔ رضایت را به ستونی ۴۷ پیکسلی با ارتفاع ۸۳۱ پیکسل می‌فشرد و از لبهٔ مودال
+  بیرون می‌زد. چک‌باکس اکنون کلاس `photo-consent-box` دارد، جمله فضای باقی‌مانده را با
+  `flex: 1; min-width: 0` می‌گیرد و ردیف در موبایل راست‌چین می‌ماند.
+  (`src/ui/server-teacher.js`، `src/styles/app.css`، `tests/photo-dialog-layout.test.js`)
 - **Migration Gate دیگر baseline معتبر را «ناشناخته» نمی‌خواند.** مرحلهٔ «Read and verify the
   deployed baseline» مقدار `BASELINE_PROBLEM` را با تبدیل newline به فاصله می‌ساخت، پس یک
   verification موفق (problem خالی) به‌صورت یک فاصله به گیت می‌رسید و `evaluateGate` آن را
