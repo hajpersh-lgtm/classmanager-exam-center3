@@ -121,18 +121,13 @@ jobs:
           ref: ${{ inputs.expected_commit_sha }}
           fetch-depth: 0
 
-      - name: Require a successful CI run for this exact commit
+      - name: Wait for successful CI on this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          runs="$(gh run list --repo "$GH_REPO" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status)"
-          printf '%s\n' "$runs" | jq -e 'any(.[]; .status == "completed" and .conclusion == "success")' >/dev/null || {
-            echo "::error::This exact commit has no successful completed CI run. Publish is blocked."
-            exit 1
-          }
-          echo "Successful CI run found for $GITHUB_SHA."
+          CI_WAIT_TIMEOUT_SECONDS: 1200
+          CI_WAIT_POLL_SECONDS: 15
+        run: node tools/wait-for-successful-ci.mjs
 
       - name: Require the FTPS credentials
         env:

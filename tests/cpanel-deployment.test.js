@@ -348,7 +348,7 @@ test('production publishing is manual, CI-gated, FTPS-only, and never runs migra
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /confirm_production_deploy/);
   assert.match(workflow, /migration_preapproved/);
-  assert.match(workflow, /gh run list .*--workflow ci\.yml/);
+  assert.ok(workflow.includes('node tools/wait-for-successful-ci.mjs'), 'publish waits for exact-commit CI instead of failing on a timing race');
   assert.equal(/^\s+(push|pull_request):/m.test(workflow), false, 'production must never deploy on push or pull request');
   assert.equal(/run-migrations\.js|migrate\.sh/.test(workflow), false, 'the publish workflow must never execute migrations');
   assert.match(workflow, /group: xdars-production-publish/, 'one publish at a time');
