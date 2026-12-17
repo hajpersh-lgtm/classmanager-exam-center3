@@ -355,6 +355,36 @@ svg { flex-shrink: 0; }
 .photo-state { margin: 0; max-width: 168px; text-align: center; line-height: 1.8; }
 .photo-state-ready { color: var(--brand-700); }
 .photo-state-error { color: var(--red); }
+/* Upload progress: the bytes the browser really sent, never a simulated
+   percentage. White surface, violet bar; pink only marks the completed edge. */
+.photo-upload {
+  display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;
+  padding: 12px 14px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.photo-upload[hidden] { display: none; }
+.photo-upload-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.photo-upload-status { margin: 0; font-size: 12.5px; line-height: 1.9; color: var(--ink-2); }
+.photo-upload-meta { display: inline-flex; align-items: baseline; gap: 8px; }
+.photo-upload-percent { font-size: 13px; font-weight: 700; color: var(--brand-700); font-variant-numeric: tabular-nums; }
+.photo-upload-sizes { font-size: 11.5px; color: var(--muted); }
+.photo-upload-track { height: 8px; border-radius: 999px; background: var(--brand-100); overflow: hidden; }
+.photo-upload-fill {
+  display: block; height: 100%; width: 0; border-radius: 999px;
+  background: linear-gradient(90deg, var(--brand-600), var(--brand-400));
+  transition: width .22s ease;
+}
+.photo-upload.is-sent .photo-upload-fill,
+.photo-upload.is-success .photo-upload-fill { background: linear-gradient(90deg, var(--brand-600), var(--pink-500)); }
+.photo-upload.is-error .photo-upload-fill { background: var(--red); }
+.photo-upload.is-error .photo-upload-status { color: var(--red); }
+.photo-upload.is-success .photo-upload-status { color: var(--green); }
+.photo-upload-foot { display: flex; align-items: center; justify-content: flex-start; }
+.photo-upload-foot .btn[hidden] { display: none; }
+@media (max-width: 640px) {
+  .photo-upload { padding: 11px 12px; }
+  .photo-upload-head { flex-direction: column; align-items: flex-start; gap: 2px; }
+}
 .photo-preview { position: relative; }
 .photo-preview.is-empty { border-style: dashed; }
 .photo-preview.is-loading {
@@ -13318,6 +13348,31 @@ input.runner-answer { min-height: 48px; }
       }
     }
 
+    /**
+     * One error shape for every path: the API's code and message, the status,
+     * its details, and the notices the shell reacts to (sign-out, incomplete
+     * profile). A caller can then treat a fetch and an upload identically.
+     */
+    function apiFailure(status, payload, fallback) {
+      const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
+      const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || fallback || 'درخواست انجام نشد.';
+      const error = new Error(message);
+      error.code = code;
+      error.status = status;
+      error.details = payload && payload.error ? payload.error.details : undefined;
+      if (status === 401) notify({ type: 'unauthorized' });
+      // The API refuses workspace routes until the teacher profile is
+      // complete; the shell answers by showing the completion form.
+      if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
+      return error;
+    }
+
+    function networkError() {
+      const error = new Error(MESSAGES.NETWORK);
+      error.code = 'NETWORK';
+      return error;
+    }
+
     async function request(method, path, body, options) {
       if (!fetchImpl) throw new Error(MESSAGES.NETWORK);
       const headers = Object.assign({ Accept: 'application/json' }, (options && options.headers) || {});
@@ -13366,19 +13421,112 @@ input.runner-answer { min-height: 48px; }
           }
           if (await refreshing) return request(method, path, body, Object.assign({}, options, { retried: true }));
         }
-        const code = (payload && payload.error && payload.error.code) || 'REQUEST_FAILED';
-        const message = (payload && payload.error && payload.error.message) || MESSAGES[code] || 'درخواست انجام نشد.';
-        const error = new Error(message);
-        error.code = code;
-        error.status = response.status;
-        error.details = payload && payload.error ? payload.error.details : undefined;
-        if (response.status === 401) notify({ type: 'unauthorized' });
-        // The API refuses workspace routes until the teacher profile is
-        // complete; the shell answers by showing the completion form.
-        if (code === 'PROFILE_INCOMPLETE') notify({ type: 'profile-incomplete', message: message });
-        throw error;
+        throw apiFailure(response.status, payload);
       }
       return payload;
+    }
+
+    /**
+     * Sends a JSON body and reports the bytes the browser really transferred.
+     *
+     * `fetch` cannot report upload progress, so this path uses XMLHttpRequest
+     * and its `upload.onprogress` event — the only source of a real percentage.
+     * Everything that makes the request safe and recoverable is identical to
+     * `request()`: cookies travel with it, the CSRF cookie is echoed, an expired
+     * access token is renewed once and the body replayed, and a failure becomes
+     * the same Error (code, status, details). The promise settles only after the
+     * server answered: reaching 100% is not success.
+     */
+    function upload(method, path, body, options) {
+      const opts = options || {};
+      const Xhr = opts.XMLHttpRequest || root.XMLHttpRequest;
+      const control = { aborted: false, xhr: null };
+      const aborted = () => {
+        const error = new Error('بارگذاری لغو شد.');
+        error.code = 'ABORTED';
+        return error;
+      };
+      const abort = () => {
+        control.aborted = true;
+        if (control.xhr && typeof control.xhr.abort === 'function') control.xhr.abort();
+      };
+
+      /** One request; resolves with the status and the parsed body. */
+      const once = () =>
+        new Promise((resolve, reject) => {
+          if (!Xhr) {
+            reject(networkError());
+            return;
+          }
+          let xhr;
+          try {
+            xhr = new Xhr();
+          } catch (err) {
+            reject(networkError());
+            return;
+          }
+          control.xhr = xhr;
+          xhr.open(method, base + path, true);
+          xhr.withCredentials = true;
+          if (xhr.setRequestHeader) {
+            xhr.setRequestHeader('Accept', 'application/json');
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            const csrf = readCookie('cmec_csrf') || csrfToken;
+            if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
+          }
+          const sender = xhr.upload || xhr;
+          sender.onprogress = (event) => {
+            if (typeof opts.onProgress !== 'function' || !event) return;
+            opts.onProgress({
+              loaded: Number(event.loaded) || 0,
+              total: Number(event.total) || 0,
+              lengthComputable: event.lengthComputable !== false
+            });
+          };
+          sender.onload = () => {
+            if (typeof opts.onUploadComplete === 'function') opts.onUploadComplete();
+          };
+          xhr.onerror = () => reject(networkError());
+          xhr.ontimeout = () => reject(networkError());
+          xhr.onabort = () => reject(aborted());
+          xhr.onload = () => {
+            let payload = null;
+            const text = xhr.responseText || '';
+            if (text) {
+              try {
+                payload = JSON.parse(text);
+              } catch (err) {
+                payload = null;
+              }
+            }
+            resolve({ status: Number(xhr.status) || 0, payload: payload });
+          };
+          try {
+            xhr.send(JSON.stringify(body));
+          } catch (err) {
+            reject(networkError());
+          }
+        });
+
+      const settle = async (retried) => {
+        if (control.aborted) throw aborted();
+        const result = await once();
+        if (result.status === 401 && !retried && !isSignInPath(path)) {
+          if (!refreshing) {
+            refreshing = refreshSession().finally(() => {
+              refreshing = null;
+            });
+          }
+          if (await refreshing) return settle(true);
+        }
+        if (result.status >= 200 && result.status < 300) return result.payload;
+        throw apiFailure(result.status, result.payload, 'بارگذاری انجام نشد.');
+      };
+
+      const promise = settle(false);
+      // The caller may cancel an upload in flight (a 5 MB photo on a slow link).
+      promise.abort = abort;
+      return promise;
     }
 
     return {
@@ -13386,6 +13534,8 @@ input.runner-answer { min-height: 48px; }
       get: (path, options) => request('GET', path, undefined, options),
       post: (path, body, options) => request('POST', path, body === undefined ? {} : body, options),
       put: (path, body, options) => request('PUT', path, body, options),
+      /** `put` with real upload progress; the returned promise has `.abort()`. */
+      putWithProgress: (path, body, options) => upload('PUT', path, body, options),
       patch: (path, body, options) => request('PATCH', path, body, options),
       // A destructive admin action may carry a required reason in the body;
       // the third argument keeps existing `del(path, options)` calls intact.
@@ -13736,6 +13886,242 @@ input.runner-answer { min-height: 48px; }
     squareCrop: squareCrop,
     withinPixelLimit: withinPixelLimit,
     formatBytes: formatBytes
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* ==== /src/core/photo-upload.js ==== */
+/*
+ * Xdars — student photo upload progress.
+ *
+ * The interface has to say what is really happening while a photo travels: how
+ * much of it the browser has actually sent, whether the bytes are complete but
+ * the server has not answered yet, and whether the photo was stored. This module
+ * owns that state machine and the wording, so the dialog only paints what it is
+ * given and the tests can drive every state without a browser.
+ *
+ * The percentage is never simulated. It comes from the request body's real byte
+ * count (`loaded / total`); when the browser cannot compute the total there is
+ * no percentage at all and the state stays "sending".
+ */
+(function (root) {
+  'use strict';
+  const CM = (root.CM = root.CM || {});
+
+  const MESSAGES = {
+    ready: 'آماده بارگذاری عکس',
+    idle: 'آماده بارگذاری عکس',
+    uploading: 'در حال بارگذاری عکس',
+    sent: 'ارسال فایل کامل شد؛ در حال ثبت عکس...',
+    success: 'عکس با موفقیت ثبت شد.',
+    error: 'بارگذاری عکس ناموفق بود. دوباره تلاش کنید.',
+    cancelled: 'بارگذاری عکس لغو شد.'
+  };
+
+  /** Persian digits, matching the rest of the interface. */
+  function faNum(value) {
+    if (CM.util && typeof CM.util.faNum === 'function') return CM.util.faNum(value);
+    return String(value).replace(/[0-9]/g, (digit) => String.fromCharCode(0x06f0 + Number(digit)));
+  }
+
+  function formatBytes(bytes) {
+    if (CM.studentPhoto && typeof CM.studentPhoto.formatBytes === 'function') {
+      return CM.studentPhoto.formatBytes(bytes);
+    }
+    return faNum(Math.round(Number(bytes) || 0)) + ' بایت';
+  }
+
+  /**
+   * The real share of the body the browser has handed to the network, or null
+   * when the browser does not know the total. A missing total is reported as
+   * "unknown", never as an invented number.
+   */
+  function percentOf(loaded, total) {
+    const sent = Number(loaded);
+    const size = Number(total);
+    if (!isFinite(sent) || !isFinite(size) || size <= 0 || sent < 0) return null;
+    return Math.max(0, Math.min(100, Math.round((sent / size) * 100)));
+  }
+
+  /**
+   * "۲٫۱ از ۵٫۰ مگابایت" — both sides in one unit, chosen from the file, so the
+   * pair never mixes kilobytes with megabytes as the upload advances.
+   */
+  function pairText(sent, total) {
+    const unit = total >= 1024 * 1024 ? 1024 * 1024 : total >= 1024 ? 1024 : 1;
+    const suffix = unit === 1 ? ' بایت' : unit === 1024 ? ' کیلوبایت' : ' مگابایت';
+    const one = (value) => {
+      if (unit === 1) return faNum(Math.round(value));
+      return faNum((Math.round((value / unit) * 10) / 10).toFixed(1)).replace('.', '٫');
+    };
+    return one(sent) + ' از ' + one(total) + suffix;
+  }
+
+  /**
+   * The same ratio applied to the file the teacher chose. The body is the file's
+   * base64 plus a small JSON envelope, so the two grow together; naming the file
+   * is what the teacher can recognise (۵ مگابایت, not ۶٫۷ مگابایت of envelope).
+   */
+  function sentBytes(loaded, total, size) {
+    const bytes = Number(size) || 0;
+    const sent = Number(loaded);
+    const whole = Number(total);
+    if (!bytes || !isFinite(sent) || !isFinite(whole) || whole <= 0) return null;
+    return Math.max(0, Math.min(bytes, Math.round((bytes * sent) / whole)));
+  }
+
+  /**
+   * Everything the progress strip shows, derived from one state snapshot:
+   * the status line, the percentage, the "sent of total" line and the bar width.
+   */
+  function describe(state) {
+    const current = state || {};
+    const phase = current.phase || 'idle';
+    const percent = current.percent == null ? null : Number(current.percent);
+    const view = {
+      phase: phase,
+      message: MESSAGES[phase] || MESSAGES.idle,
+      percentText: '',
+      sizeText: '',
+      width: 0,
+      done: false
+    };
+    const size = Number(current.size) || 0;
+
+    if (phase === 'ready') {
+      view.sizeText = size ? formatBytes(size) : '';
+      return view;
+    }
+    if (phase === 'sent' || phase === 'success') {
+      view.width = 100;
+      view.done = true;
+      view.percentText = faNum(100) + '٪';
+      view.sizeText = size ? pairText(size, size) : '';
+      return view;
+    }
+    if (phase === 'uploading') {
+      if (percent === null) {
+        // No total: the state says "sending" and shows no number at all.
+        view.width = 0;
+        return view;
+      }
+      view.width = percent;
+      view.percentText = faNum(percent) + '٪';
+      const sent = sentBytes(current.loaded, current.total, size);
+      if (sent !== null) view.sizeText = pairText(sent, size);
+      return view;
+    }
+    if (phase === 'error' || phase === 'cancelled') {
+      // How far it got, so a failure is not a silent reset.
+      if (percent !== null) {
+        view.width = percent;
+        view.percentText = faNum(percent) + '٪';
+      }
+      return view;
+    }
+    return view;
+  }
+
+  /**
+   * Creates one upload at a time.
+   *
+   * `send(hooks)` performs the request and must resolve only after the server
+   * answered; `hooks.onProgress({loaded, total})` is the browser's own upload
+   * event and `hooks.onUploadComplete()` fires when the last byte is sent.
+   * A second `start()` while one is running returns the same promise, so a
+   * repeated click can never open a second upload.
+   */
+  function create(options) {
+    const opts = options || {};
+    const send = opts.send;
+    const onChange = typeof opts.onChange === 'function' ? opts.onChange : function () {};
+    let state = { phase: 'idle', percent: null, loaded: 0, total: 0, size: 0 };
+    let inFlight = null;
+    let cancelled = false;
+    let handle = null;
+
+    function emit() {
+      try {
+        onChange(state, describe(state));
+      } catch (err) {
+        /* a paint error never breaks the upload */
+      }
+    }
+
+    function move(patch) {
+      state = Object.assign({}, state, patch);
+      emit();
+    }
+
+    function busy() {
+      return state.phase === 'uploading' || state.phase === 'sent';
+    }
+
+    function start(startOptions) {
+      if (inFlight) return inFlight;
+      const size = Number(startOptions && startOptions.size) || Number(opts.size) || 0;
+      cancelled = false;
+      move({ phase: 'uploading', percent: 0, loaded: 0, total: 0, size: size });
+      inFlight = Promise.resolve()
+        .then(() => {
+          if (typeof send !== 'function') throw new Error(MESSAGES.error);
+          const pending = send({
+            onProgress: (event) => {
+              const loaded = Number(event && event.loaded) || 0;
+              const total = Number(event && event.total) || 0;
+              move({ phase: 'uploading', loaded: loaded, total: total, percent: percentOf(loaded, total) });
+            },
+            onUploadComplete: () => {
+              // 100% means the bytes left the browser; the photo is not stored
+              // until the promise resolves.
+              const total = state.total || state.loaded;
+              move({ phase: 'sent', percent: 100, loaded: total, total: total });
+            }
+          });
+          // A sender may expose `abort()` (the XHR client does).
+          handle = pending;
+          return pending;
+        })
+        .then(
+          (result) => {
+            move({ phase: 'success', percent: 100 });
+            return result;
+          },
+          (error) => {
+            move({ phase: cancelled || (error && error.code === 'ABORTED') ? 'cancelled' : 'error' });
+            throw error;
+          }
+        )
+        .finally(() => {
+          handle = null;
+          inFlight = null;
+        });
+      return inFlight;
+    }
+
+    function cancel() {
+      if (!busy()) return false;
+      cancelled = true;
+      if (handle && typeof handle.abort === 'function') handle.abort();
+      return true;
+    }
+
+    return {
+      start: start,
+      cancel: cancel,
+      busy: busy,
+      snapshot: () => state,
+      describe: () => describe(state)
+    };
+  }
+
+  CM.photoUpload = {
+    MESSAGES: MESSAGES,
+    percentOf: percentOf,
+    sentBytes: sentBytes,
+    describe: describe,
+    create: create
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -29084,64 +29470,125 @@ input.runner-answer { min-height: 48px; }
     });
     const consent = D.input({ type: 'checkbox', 'aria-label': 'تأیید رضایت برای بارگذاری عکس' });
     const prompt = D.textarea({ rows: 4, readonly: 'readonly', dir: 'auto', value: rules.STANDARD_PROMPT });
-    const saveButton = readOnly
-      ? null
-      : D.button(student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس', {
-          disabled: 'disabled',
-          onclick: () => {
-            if (!prepared) {
-              D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
-              return;
-            }
-            if (!consent.checked) {
-              D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
-              consent.focus();
-              return;
-            }
-            ctx().withBusy(null, async () => {
-              try {
-                await client().put('/students/' + student.id + '/photo', prepared.payload);
-                D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
-                if (previewUrl && root.URL && root.URL.revokeObjectURL) root.URL.revokeObjectURL(previewUrl);
+    // ------------------------------------------------------ upload progress
+    // The strip reports the bytes the browser really sent (see
+    // src/core/photo-upload.js and the XHR path in src/core/api.js). It stays
+    // hidden until a photo is chosen, so the dialog looks unchanged when idle.
+    const progressFill = h('span', { class: 'photo-upload-fill' });
+    const progressPercent = h('span', { class: 'photo-upload-percent' });
+    const progressSizes = h('span', { class: 'photo-upload-sizes' });
+    const progressStatus = h('p', { class: 'photo-upload-status', role: 'status', 'aria-live': 'polite' });
+    const progressTrack = h(
+      'div',
+      {
+        class: 'photo-upload-track',
+        role: 'progressbar',
+        'aria-label': 'پیشرفت بارگذاری عکس',
+        'aria-valuemin': '0',
+        'aria-valuemax': '100'
+      },
+      progressFill
+    );
+    const cancelButton = D.button('لغو بارگذاری', { variant: 'ghost', small: true, onclick: () => upload.cancel() });
+    const progressBox = h(
+      'div',
+      { class: 'photo-upload', hidden: 'hidden' },
+      h('div', { class: 'photo-upload-head' }, progressStatus, h('span', { class: 'photo-upload-meta' }, progressPercent, progressSizes)),
+      progressTrack,
+      h('div', { class: 'photo-upload-foot' }, cancelButton)
+    );
+    const renderProgress = (state) => {
+      const view = CM.photoUpload.describe(state);
+      const phase = (state && state.phase) || 'idle';
+      progressBox.hidden = phase === 'idle';
+      progressBox.className = 'photo-upload is-' + phase;
+      progressFill.style.width = view.width + '%';
+      progressPercent.textContent = view.percentText;
+      progressSizes.textContent = view.sizeText;
+      progressStatus.textContent = view.message;
+      if (view.percentText) progressTrack.setAttribute('aria-valuenow', String(view.width));
+      else progressTrack.removeAttribute('aria-valuenow');
+      cancelButton.hidden = !(phase === 'uploading' || phase === 'sent');
+    };
+    // One upload at a time: the controller hands back the running promise, so a
+    // repeated click can never start a second request.
+    const upload = CM.photoUpload.create({
+      onChange: renderProgress,
+      send: (hooks) => client().putWithProgress('/students/' + student.id + '/photo', prepared.payload, hooks)
+    });
+
+    const saveLabel = student.hasPhoto ? 'جایگزینی عکس' : 'ذخیره عکس';
+    const saveButton = readOnly ? null : D.button(saveLabel, { disabled: 'disabled', onclick: () => startUpload() });
+    const setButtonLabel = (text) => {
+      const span = saveButton && saveButton.querySelector ? saveButton.querySelector('span') : null;
+      if (span) span.textContent = text;
+      else if (saveButton) saveButton.textContent = text;
+    };
+    // The whole form is locked while the photo travels: a second upload or a
+    // delete cannot start behind it, and the button says what is happening.
+    const setFormBusy = (busy) => {
+      if (saveButton) D.setBusy(saveButton, busy || !prepared);
+      setButtonLabel(busy ? 'در حال بارگذاری...' : saveLabel);
+      file.disabled = busy;
+      consent.disabled = busy;
+      if (deleteButton) deleteButton.disabled = busy;
+    };
+
+    function startUpload() {
+      if (!prepared) {
+        D.toast('ابتدا یک تصویر انتخاب کنید.', 'error');
+        return;
+      }
+      if (!consent.checked) {
+        D.toast('برای بارگذاری عکس، تأیید رضایت را علامت بزنید.', 'error');
+        consent.focus();
+        return;
+      }
+      if (upload.busy()) return;
+      setFormBusy(true);
+      upload
+        .start({ size: prepared.size })
+        .then(() => {
+          D.toast(student.hasPhoto ? 'عکس دانش‌آموز جایگزین شد.' : 'عکس دانش‌آموز ذخیره شد.', 'success');
+          if (previewUrl && root.URL && root.URL.revokeObjectURL) root.URL.revokeObjectURL(previewUrl);
+          m.close();
+          refresh('students');
+        })
+        .catch((error) => {
+          // The dialog stays open with the chosen image, so the teacher can
+          // retry or pick another file instead of starting over.
+          setPhotoState((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
+          D.toast((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
+        })
+        .finally(() => setFormBusy(false));
+    }
+
+    const deleteButton =
+      !readOnly && student.hasPhoto
+        ? D.button('حذف عکس', {
+            variant: 'ghost',
+            onclick: async () => {
+              const ok = await D.confirmDialog({
+                title: 'حذف عکس دانش‌آموز',
+                message: 'عکس «' + student.fullName + '» حذف شود؟ هر دو نسخهٔ ذخیره‌شده (مربعی و مرجع) پاک می‌شوند.',
+                confirmText: 'حذف عکس',
+                danger: true
+              });
+              if (!ok) return;
+              ctx().withBusy(null, async () => {
+                await client().del('/students/' + student.id + '/photo');
+                D.toast('عکس دانش‌آموز حذف شد.', 'success');
                 m.close();
                 refresh('students');
-              } catch (error) {
-                // The dialog stays open with the chosen image, so the teacher can
-                // retry or pick another file instead of starting over.
-                setPhotoState((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
-                D.toast((error && error.message) || 'ذخیرهٔ عکس ممکن نشد.', 'error');
-              }
-            })();
-          }
-        });
+              })();
+            }
+          })
+        : null;
 
     const m = D.modal({
       title: 'عکس دانش‌آموز — ' + student.fullName,
       subtitle: 'عکس خصوصی است و فقط برای معلمان همین فضای کاری نمایش داده می‌شود؛ نشانی عمومی ندارد.',
-      footer: [
-        D.button('بستن', { variant: 'ghost', onclick: () => m.close() }),
-        !readOnly && student.hasPhoto
-          ? D.button('حذف عکس', {
-              variant: 'ghost',
-              onclick: async () => {
-                const ok = await D.confirmDialog({
-                  title: 'حذف عکس دانش‌آموز',
-                  message: 'عکس «' + student.fullName + '» حذف شود؟ هر دو نسخهٔ ذخیره‌شده (مربعی و مرجع) پاک می‌شوند.',
-                  confirmText: 'حذف عکس',
-                  danger: true
-                });
-                if (!ok) return;
-                ctx().withBusy(null, async () => {
-                  await client().del('/students/' + student.id + '/photo');
-                  D.toast('عکس دانش‌آموز حذف شد.', 'success');
-                  m.close();
-                  refresh('students');
-                })();
-              }
-            })
-          : null,
-        saveButton
-      ].filter(Boolean)
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() }), deleteButton, saveButton].filter(Boolean)
     });
 
     file.addEventListener('change', () => {
@@ -29149,6 +29596,7 @@ input.runner-answer { min-height: 48px; }
       if (!chosen) return;
       const check = rules.validateFile(chosen);
       prepared = null;
+      renderProgress({ phase: 'idle' });
       if (saveButton) saveButton.disabled = true;
       if (!check.ok) {
         setPhotoState(check.message, 'error');
@@ -29168,6 +29616,7 @@ input.runner-answer { min-height: 48px; }
           previewUrl = result.url;
           prepared = result;
           showPreview(result.url);
+          renderProgress({ phase: 'ready', size: result.size });
           setPhotoState(
             'آمادهٔ ذخیره: ' +
               rules.formatBytes(result.size) +
@@ -29177,6 +29626,7 @@ input.runner-answer { min-height: 48px; }
         })
         .catch((error) => {
           prepared = null;
+          renderProgress({ phase: 'idle' });
           preview.className = 'photo-preview' + (student.hasPhoto ? '' : ' is-empty');
           setPhotoState((error && error.message) || 'خواندن تصویر ممکن نشد.', 'error');
           D.toast((error && error.message) || 'خواندن تصویر ممکن نشد.', 'error');
@@ -29204,6 +29654,7 @@ input.runner-answer { min-height: 48px; }
               ]
         )
       ),
+      progressBox,
       h('div', { class: 'card-head' }, h('h3', { text: 'پرامپت استانداردسازی عکس' }),
         D.button('کپی پرامپت', {
           variant: 'ghost',
