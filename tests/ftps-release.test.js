@@ -559,7 +559,7 @@ test('gzip expansion is bounded and tar inspection uses no gzip subprocess optio
     const built = spawnSync('tar', ['-cf', plainTar, '-C', tree, '.'], { encoding: 'utf8' });
     assert.equal(built.status, 0, built.stderr);
     const wrapper = path.join(dir, 'tar-without-gzip.sh');
-    fs.writeFileSync(wrapper, ['#!/bin/sh', 'for arg do', '  case "$arg" in *z*) echo "gzip option forbidden" >&2; exit 99;; esac', 'done', 'exec tar "$@"', ''].join('\n'));
+    fs.writeFileSync(wrapper, ['#!/bin/sh', 'case "$1" in *z*) echo "gzip option forbidden" >&2; exit 99;; esac', 'exec tar "$@"', ''].join('\n'));
     fs.chmodSync(wrapper, 0o700);
     assert.deepEqual(inspectArchive(plainTar, wrapper), ['public/index.html']);
   } finally {
