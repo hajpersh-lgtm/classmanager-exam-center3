@@ -11,8 +11,10 @@
  *    local-workspace code at all: no starter, no demo control, no wording.
  *
  * This module therefore owns everything about the local workspace, including the
- * two places it can be entered from the server screens (`CM.localDemo`, read by
- * src/ui/server.js). Nothing else in the page knows how to open it.
+ * single place it can be entered from the server screens (`CM.localDemo`, read
+ * by src/ui/server.js): the offline screen, when no server answers. The served
+ * sign-in form deliberately offers no demonstration entry. Nothing else in the
+ * page knows how to open it.
  *
  * The `data-runtime="server"` flag (src/core/runtime.js) stays as defence in
  * depth for the builds that do carry this module: even there, a direct call
@@ -98,19 +100,12 @@
     });
   }
 
-  /** The quiet link under the sign-in form. */
-  function signInLink() {
-    if (!available()) return null;
-    return h('button', { type: 'button', class: 'auth-link', onclick: () => confirm() }, 'نسخه نمایشی محلی');
-  }
-
   // Read by src/ui/server.js: one handle name, no wording and no control of its
   // own. The published bundle carries neither this module nor these renderers.
   CM.localDemo = {
     start: start,
     offlineButton: offlineButton,
-    offlineNote: offlineNote,
-    signInLink: signInLink
+    offlineNote: offlineNote
   };
   // The bootstrapper (src/ui/app.js) reads this handle when no server module is
   // part of the build. The published bundle never assigns it.

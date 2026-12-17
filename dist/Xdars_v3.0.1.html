@@ -44547,7 +44547,8 @@ input.runner-answer { min-height: 48px; }
  * This screen is deliberately separate from the local demonstration workspace.
  * It never falls back to local auth silently: if the API is unreachable the
  * user sees an explicit connection message, and the local demo is an opt-in
- * button that says it is a demonstration.
+ * button that says it is a demonstration. The served sign-in form itself offers
+ * no demonstration entry; only the offline screen (no server answering) does.
  */
 (function (root) {
   'use strict';
@@ -44971,8 +44972,7 @@ input.runner-answer { min-height: 48px; }
           h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
           isRegister
             ? null
-            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          localDemo('signInLink')
+            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' })
         );
 
     setView(
@@ -45626,8 +45626,10 @@ input.runner-answer { min-height: 48px; }
  *    local-workspace code at all: no starter, no demo control, no wording.
  *
  * This module therefore owns everything about the local workspace, including the
- * two places it can be entered from the server screens (`CM.localDemo`, read by
- * src/ui/server.js). Nothing else in the page knows how to open it.
+ * single place it can be entered from the server screens (`CM.localDemo`, read
+ * by src/ui/server.js): the offline screen, when no server answers. The served
+ * sign-in form deliberately offers no demonstration entry. Nothing else in the
+ * page knows how to open it.
  *
  * The `data-runtime="server"` flag (src/core/runtime.js) stays as defence in
  * depth for the builds that do carry this module: even there, a direct call
@@ -45713,19 +45715,12 @@ input.runner-answer { min-height: 48px; }
     });
   }
 
-  /** The quiet link under the sign-in form. */
-  function signInLink() {
-    if (!available()) return null;
-    return h('button', { type: 'button', class: 'auth-link', onclick: () => confirm() }, 'نسخه نمایشی محلی');
-  }
-
   // Read by src/ui/server.js: one handle name, no wording and no control of its
   // own. The published bundle carries neither this module nor these renderers.
   CM.localDemo = {
     start: start,
     offlineButton: offlineButton,
-    offlineNote: offlineNote,
-    signInLink: signInLink
+    offlineNote: offlineNote
   };
   // The bootstrapper (src/ui/app.js) reads this handle when no server module is
   // part of the build. The published bundle never assigns it.

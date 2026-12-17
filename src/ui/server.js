@@ -4,7 +4,8 @@
  * This screen is deliberately separate from the local demonstration workspace.
  * It never falls back to local auth silently: if the API is unreachable the
  * user sees an explicit connection message, and the local demo is an opt-in
- * button that says it is a demonstration.
+ * button that says it is a demonstration. The served sign-in form itself offers
+ * no demonstration entry; only the offline screen (no server answering) does.
  */
 (function (root) {
   'use strict';
@@ -428,8 +429,7 @@
           h('p', { text: 'رمزها فقط روی سرور و به‌صورت هش‌شده نگهداری می‌شوند.' }),
           isRegister
             ? null
-            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' }),
-          localDemo('signInLink')
+            : h('p', { text: 'حساب تازه‌ثبت‌شده پس از تأیید مدیر کل فعال می‌شود؛ تا آن زمان نیازی به ثبت‌نام دوباره نیست.' })
         );
 
     setView(

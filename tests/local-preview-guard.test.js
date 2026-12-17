@@ -204,7 +204,8 @@ test('the standalone offline build keeps its local workspace', () => {
   assert.equal(typeof CM.app.startLocal, 'function', 'the offline artifact can still open it');
   assert.equal(typeof CM.localDemo, 'object', 'the offline artifact keeps the entry points server.js asks for');
   assert.equal(typeof CM.localDemo.offlineButton, 'function', 'the offline screen can still offer it');
-  assert.equal(typeof CM.localDemo.signInLink, 'function');
+  assert.equal(typeof CM.localDemo.offlineNote, 'function', 'the offline note is still offered');
+  assert.equal(CM.localDemo.signInLink, undefined, 'the sign-in link is no longer part of the handle');
 });
 
 // ------------------------------------------------- the offline screen's UI
@@ -229,6 +230,32 @@ test('the production offline screen offers no way into the local workspace', asy
 test('the offline artifact still offers its local workspace', async () => {
   const { text } = await offlineScreen(STANDALONE, { withLocal: true });
   assert.match(text, /ورود به نسخه نمایشی محلی/, 'the offline artifact keeps the entry it exists for');
+});
+
+test('the development sign-in screen carries no local-preview link', async () => {
+  // The development page serves the local-preview module (index.html marks it
+  // `data-local-preview`), so this is the page that used to show the link.
+  const CM = load(STANDALONE, [ui('local-preview.js'), ui('server.js')]);
+  CM.api = {
+    createClient: () => ({
+      on() {},
+      health: async () => true,
+      get: async () => {
+        const error = new Error('unauthorized');
+        error.status = 401;
+        throw error;
+      }
+    })
+  };
+  await CM.server.start();
+  const text = textOf(globalThis.document.getElementById('app'));
+  assert.match(text, /ورود/, 'the sign-in form is rendered');
+  assert.equal(text.includes('نمایشی محلی'), false, 'the sign-in form has no local-preview link or button');
+  assert.equal(text.includes('نسخه نمایشی'), false, 'no demonstration wording is left on the sign-in form');
+
+  // The offline screen — the artifact's own product — still offers its entry.
+  const offline = await offlineScreen(STANDALONE, { withLocal: true });
+  assert.match(offline.text, /ورود به نسخه نمایشی محلی/, 'the offline artifact keeps its entry');
 });
 
 test('the sign-in screen of a served page carries no local-preview link', async () => {
