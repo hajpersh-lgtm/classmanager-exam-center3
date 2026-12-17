@@ -363,17 +363,18 @@ alongside the build you are installing. It runs on the host, imports only node b
 takes the lock, never touches `incoming/`, never writes a state, never reaches the network and never
 installs a key.
 
-**Not needed on this host.** The upgrade is already installed (`2.1.0`, preflight reported passing),
-and the tool's `--apply` refuses a file that is already the pinned build. Keep this section for a
-host that still has to be upgraded; here it is a description, not a step.
+**Required before the next Production Publish on this host.** The installed agent is `2.1.0`;
+candidate `2.2.0` is not installed. Use this tool to perform the separately approved upgrade.
+Do not dispatch the application release until `--apply` has completed and the installed digest,
+`--version` and `--preflight` have all been verified.
 
 | | |
 | --- | --- |
-| **Precondition** | The `2.1.0` build from the commit you mean to install is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
+| **Precondition** | The `2.2.0` build from the reviewed commit is uploaded as `/home/xdars/xdars-deploy-agent/apply-release-new.mjs` — **never** over `apply-release.mjs` — and `upgrade-host-agent.mjs` sits in the same directory. For `--apply`: an explicit maintenance window — **cron stopped** for this account and `CMEC_UPGRADE_MAINTENANCE_WINDOW=1` in the environment — with no agent process running (`pgrep -af apply-release.mjs` prints nothing). `--check` needs no window and is safe to run first. |
 | **Command** | `cd /home/xdars/xdars-deploy-agent`<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 /opt/alt/alt-nodejs24/root/usr/bin/node upgrade-host-agent.mjs --check`<br>then, inside the window:<br>`CMEC_ENV=production CMEC_HEALTH_BASE_URL=https://exam.xdars.ir/api/v1 CMEC_UPGRADE_MAINTENANCE_WINDOW=1 /opt/alt/alt-nodejs24/root/usr/bin/node upgrade-host-agent.mjs --apply` |
 | **Why the window is required** | The `1.0.0` lock cannot be claimed atomically from outside the agent, and a cron tick can take it in the instant between any check and the `rename` that installs the file. Reading the lock twice does not close that gap, and this tool must not take the lock itself. So `--apply` refuses without the window, and re-checks the lock **and** the process table immediately before the swap; if either is not quiet, it aborts with nothing written. Stop cron first: the window is the guarantee, the scan only proves the moment. |
 | **Expected output** | `--check`: exit `0` and `"ok": true`, with `candidate.build` `"2.2.0"`, `installed.build` `"1.0.0"` (or `"2.0.0"`), a `coordination` check that says the window is still required, and a passing `candidate-preflight` — that is the candidate's own `--preflight`, run read-only from the uploaded file, so the key, state and release-path checks are the agent's, not a copy of them. `--apply`: exit `0`, `"applied": true`, `"ready": true`, a `backup` path, and `installed.sha256` = `edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7`. |
-| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0` digest nor the pinned `2.0.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
+| **Stop if** | Either command exits `2`. Every entry in `problems` names the check and its fix. `candidate-digest` means the upload is not the build you think: re-upload it, do not run it. An `installed-build` line that is neither the pinned `1.0.0`, `2.0.0`, `2.1.0` nor `2.2.0` digest is a **stop**, not a warning: the file is left byte for byte as it is and you must identify it first (`sha256sum`, and where those bytes came from) — an unreadable installed file or lock stops the same way. `coordination` means the window is missing or something is running the agent. A `version` problem means the tool put the previous build back and verified it. |
 | **Safe recovery** | `--check` writes nothing at all. A failed `--apply` either restored the backup it names — the result says `"restored": true` only when the restored file's digest **and** permissions were verified — or wrote nothing. If the result says the rollback could not be verified, it names the `backup` path: put that file back by hand before anything runs. `sha256sum apply-release.mjs` says which build is live. Nothing in the application root was touched either way. |
 
 What the tool does not do, on purpose: install `release-signing.pub` (step 3), set the repository
@@ -382,7 +383,7 @@ secret and variable (step 4), run `--dry-run` (step 9 — it takes the lock), co
 
 ### How the tool guarantees the bytes it runs
 
-Nothing is executed until its sha256 equals the pinned `2.1.0` digest, and the executed bytes are
+Nothing is executed until its sha256 equals the pinned `2.2.0` digest, and the executed bytes are
 the verified bytes: the tool reads the file once, hashes those bytes, writes them to a private
 `0700`/`0500` copy inside the agent root, hashes that copy **through the descriptor it hands to the
 child**, and starts `node --preserve-symlinks-main /proc/self/fd/3` with that descriptor inherited.
