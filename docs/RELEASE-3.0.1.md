@@ -81,6 +81,17 @@ is the photo upload body (below), which the server keeps compatible with the old
   (session cookie or bearer), and a two-upload in-flight window (`PHOTO_INGRESS_CONCURRENT`) that
   also bounds Sharp's memory. An anonymous 15 MB upload is answered 401 without reading the body;
   an authenticated one still gets 413 at the route's own limit.
+- **Every other large-body route is guarded before its body is buffered too.** The shared guard
+  moved to `backend/src/common/ingress.ts`, and `backend/src/common/bulk-ingress.ts` mounts two
+  more instances ahead of the parsers: one for `POST /support/tickets`,
+  `POST /support/tickets/{id}/messages` and `POST /admin/support/tickets/{id}/messages` (24 MB
+  each; 60/min, three in flight, `SUPPORT_INGRESS_PER_MINUTE` / `SUPPORT_INGRESS_CONCURRENT`) and
+  one for `POST /workspaces/{id}/game-packages` (26 MB raw; 30/min, two in flight,
+  `GAME_INGRESS_PER_MINUTE` / `GAME_INGRESS_CONCURRENT`). Each family has its own budget, the
+  route limits themselves are unchanged, and both guards are scoped to `POST` so a read of the
+  same path neither needs a credential nor spends the upload budget. An anonymous oversized body
+  is answered 401 without being read; with a credential it still gets 413. The photo guard's
+  behaviour and tests are unchanged.
 - **`file-type` is overridden to a patched release.** `@nestjs/common@10.4.22` pins
   `file-type@20.4.1`, which carries two moderate advisories. `backend/package.json` now overrides
   `file-type` to `^21.3.4` and the lockfile was refreshed; `npm audit --omit=dev` drops from five
@@ -290,11 +301,13 @@ remaining-work list are in **`docs/SECURITY-3.0.1.md`** (with the raw `npm audit
 | Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **13 passed, 0 failed**: the expectations come from the commit's objects (`git ls-tree HEAD`), not the index or the working tree; the committed ZIP reconciles with every tracked path and byte, each synthetic failure mode (extra, missing, one changed byte, escape) is rejected, a new regression test proves a path present in the commit but absent on disk still resolves from the object, and a generated `public/` build directory present in the working tree is refused by rule (`tests/package-release-security.test.js`) |
 | sharp binding on Linux | `node deploy/cpanel/verify-sharp-native.js backend` and `backend/src/test/sharp-native.test.ts` | binding `0644`, sharp 0.35.6 / libvips 8.18.8 loads and encodes 44 bytes; a `0600` install is repaired to `0644` by read bits only and loads |
 | sharp binding under a hardened umask | `umask 077; npm ci` in a clean `node:24-bookworm-slim` container, then `verify-sharp-native.js` | `npm ci` installed the binding `0600`; the check repaired it to `0644` (read bits only) and then loaded sharp 0.35.6 / libvips 8.18.8 and encoded 44 bytes |
-| Backend unit + integration on PostgreSQL 16 | `npm test` in the API container against `db` (PostgreSQL 16.16) | **738 passed, 0 failed, 0 skipped** (parallel, 150 s; the eight new photo-ingress tests included) |
-| Backend unit + integration on PostgreSQL 18 | same suite on PostgreSQL 18.7 | **738 passed, 0 failed, 0 skipped** |
+| Backend unit + integration on PostgreSQL 16 | `npm test` in the API container against `db` (PostgreSQL 16.16) | **759 passed, 0 failed, 0 skipped** (parallel, 144 s; the eight photo-ingress tests and the twenty-one bulk-ingress tests included) |
+| Backend unit + integration on PostgreSQL 18 | same suite on PostgreSQL 18.7 | **759 passed, 0 failed, 0 skipped** (130 s) |
+| Support and game-package ingress | `backend/src/test/bulk-ingress.test.ts` | **21 passed**: an anonymous 25 MB ticket body answers 401 (not 413) on all three support routes and a 26 MB package answers 401 on the raw route; a forged bearer reaches `SessionGuard` and answers 401; the same oversized bodies with a credential still answer 413; a teacher creates a ticket, replies with an image and uploads a package (201), an admin replies with an image (201); the fifth upload from one address answers 429 while a read from the same address answers 200 and a package upload from it still answers 201 |
 | Student-photo ingress | `backend/src/test/photo-ingress.test.ts` | **8 passed**: an anonymous 15 MB upload answers 401 (a parser-first pipeline would answer 413), an authenticated one answers 413, the seventh upload from one address answers 429, and the unit cases cover rate, concurrency and slot release |
 | Dependency audit | `npm audit --omit=dev` in `backend/` | **3 moderate, 0 high, 0 critical** (was 5 moderate); `npm ci --dry-run` on the refreshed lock succeeds |
 | cPanel production build | `deploy/cpanel/build.sh` on a copy of this tree in a clean `node:24-bookworm-slim` container (x86_64, glibc 2.36) | **built** (exit 0): `public/index.html` carries `data-runtime="server"`, `backend/dist/main.js` is compiled, `backend/node_modules/typescript` is pruned as the script requires, and the new binding step loads sharp 0.35.6 / libvips 8.18.8 from the installed binding (mode `0644`, 44-byte WebP) |
+| Production Docker image | `docker build -t xdars:ci .` (the CI docker job's command) | **built** (exit 0): the build stage compiles the API from source and the runtime stage asserts Node.js 24 and installs nginx |
 | Artifact integrity | `sha256sum -c docs/RELEASE-3.0.1-SHA256SUMS`, `tests/release-hashes-3.0.1.test.js` | both artifacts match; the ZIP carries the standalone HTML byte for byte; both published 3.0.0 files still match their own manifest |
 | Standalone artifact inspection | read of the built `dist/Xdars_v3.0.1.html` | its `<html>` element carries no `data-runtime="server"`, so the offline workspace keeps its entry points, and no `NATIONAL_CODE_` key name appears in the file |
 

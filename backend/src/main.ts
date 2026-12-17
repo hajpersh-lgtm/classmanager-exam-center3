@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { installBodyParsers } from './common/body-parsers';
 import { photoIngress } from './common/photo-ingress';
+import { gamePackageIngress, supportIngress } from './common/bulk-ingress';
 import { installStaticFrontend } from './common/static-frontend';
 import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
@@ -28,6 +29,12 @@ async function bootstrap() {
   // ingress guard comes first: credential presence, per-address rate and a
   // concurrency window, all decided before a byte of the 14 MB body is read.
   app.use(photoIngress());
+  // Support tickets/replies (24 MB) and game package uploads (26 MB raw) have
+  // the same problem on their own paths: their parsers run before
+  // `SessionGuard`, so each family gets its own ingress guard here, ahead of the
+  // parsers, with separate budgets so one cannot exhaust the other.
+  app.use(supportIngress());
+  app.use(gamePackageIngress());
   // Raw uploads and the smaller auth-body cap live in one shared module, so the
   // test server enforces exactly the same limits as this one.
   installBodyParsers(app);
