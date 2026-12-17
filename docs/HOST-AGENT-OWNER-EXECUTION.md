@@ -73,7 +73,7 @@ and is not the interpreter the agent is documented, tested or supported under. C
 
 **Shortcut, and the recommended path.** [`tools/upgrade-host-agent.mjs`](../tools/upgrade-host-agent.mjs)
 does steps 5–8 as one gated command on the host — it refuses to start any file whose sha256 is not
-the pinned `2.1.0` digest, backs the old build up, installs the verified build, then runs `--version`
+the pinned `2.2.0` digest, backs the installed `2.1.0` build up, installs the verified build, then runs `--version`
 and `--preflight` on it — and reports steps 1–3 as checks. `--apply` runs inside an owner-declared
 maintenance window (cron stopped, `CMEC_UPGRADE_MAINTENANCE_WINDOW=1`) because the `1.0.0` lock
 cannot be claimed atomically from outside the agent. See §7. Steps 4, 9, 10 and 11 stay owner
@@ -339,20 +339,29 @@ the agent itself is the problem follow checklist §6.
 
 ## 6. What remains owner-only
 
-**Done, and not to be repeated:** the agent install, `--version` and `--preflight` (steps 6–8).
+**Already established:** Production serves application `3.0.0`; Host Agent `2.1.0` is installed;
+its `--version` and `--preflight` previously passed. The latest publish run authenticated the
+signed deployed baseline, passed the migration gate with no migration changes, signed and uploaded
+the package, then failed in the host agent before extraction because GNU tar could not fork gzip.
+No application files were applied. The cron is currently enabled.
 
-What is left:
+**Remaining, in order:**
 
-1. Confirm the release key: the installed `release-signing.pub`'s `keyId`/fingerprint against the
-   trusted machine's public half (step 3) — **not recorded here**.
-2. Confirm `RELEASE_PROVENANCE_KEY` and `STATE_SIGNING_PUBLIC_KEY` in the repository settings
-   (step 4) — **not recorded here**; the repository cannot read its own secrets and variables.
-3. Run `--dry-run` on the installed build (step 9) and confirm nothing was touched (step 10). Cron is
-   disabled, so the lock is free.
-4. Dispatch the first publish with the migration attestation (step 11 / §4). Nothing publishes
-   without it.
+1. Complete review and obtain the owner's explicit decision to merge PR #114. Its High Risk result
+   is expected for deployment code and must not be bypassed.
+2. After merge, upload the pinned Agent `2.2.0` candidate and upgrade tool to the agent directory;
+   run `--check`, then stop cron in a declared maintenance window and run `--apply` as documented
+   in §7. The tool must verify the candidate digest, backup, install, `--version` and `--preflight`.
+3. Restore the existing cron unchanged and verify the installed digest is the pinned `2.2.0` value.
+4. Dispatch a **new** Production Publish for the intended application commit. The failed run's
+   terminal report is not retried by the normal agent scan: do not delete or edit it, and do not
+   modify `state.json` or `deployed.json` to force a retry.
 
-Until 1–4 are done, production publishing is **unavailable** — not "probably fine".
+The previous run's migration gate passed with an authenticated baseline and no migration changes.
+The new publish must recompute every gate; keep `migration_preapproved` false unless a new release
+actually changes migrations and the required backup/manual migration has genuinely been completed.
+Production is not considered updated until the new workflow reports `applied` (or `noop`) and the
+API proves the exact deployed commit.
 
 ---
 
