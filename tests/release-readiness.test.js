@@ -192,8 +192,8 @@ test('a signed state written before the environment field is still a baseline', 
 /* --------------------------------------- upgrade and rollback documents */
 
 // The build on `main`. Pinned here so the checklist cannot drift back to a
-// superseded 2.1.0 digest: the document, the file and this constant are one fact.
-const MAIN_AGENT_SHA256 = '02723bae89babdedeff39d5cab53503e0f15cd2211bef1de289c31b9433adb3b';
+// superseded 2.2.0 digest: the document, the file and this constant are one fact.
+const MAIN_AGENT_SHA256 = 'edfadf14cb12fd27179fa4283f4fc8337b4bca68d565105aa0ce9dfd96aa22b7';
 
 test('the checklist pins the digest of the agent on main, and it is this file', () => {
   const checklist = read('docs/HOST-AGENT-UPGRADE-CHECKLIST.md');
@@ -1094,12 +1094,12 @@ let upgradeToolPromise;
 const loadUpgradeTool = () =>
   (upgradeToolPromise ??= import(pathToFileURL(path.join(root, 'tools/upgrade-host-agent.mjs')).href));
 
-test('every digest an operator compares on the host is the full, canonical 2.1.0 value', async () => {
+test('every digest an operator compares on the host is the full, canonical 2.2.0 value', async () => {
   const tool = await loadUpgradeTool();
-  const canonical = tool.AGENT_2_1_0_SHA256;
+  const canonical = tool.AGENT_2_2_0_SHA256;
   assert.match(canonical, /^[0-9a-f]{64}$/, 'the upgrade tool pins a whole digest, never an abbreviation');
-  assert.equal(tool.AGENT_2_1_0_VERSION, '2.1.0');
-  assert.equal(canonical, sha256(fs.readFileSync(AGENT)), 'the pinned 2.1.0 digest is the agent in this repository');
+  assert.equal(tool.AGENT_2_2_0_VERSION, '2.2.0');
+  assert.equal(canonical, sha256(fs.readFileSync(AGENT)), 'the pinned 2.2.0 digest is the agent in this repository');
 
   // Every build these documents may legitimately name.
   const known = new Set([LEGACY_SHA256, tool.AGENT_1_0_0_SHA256, tool.AGENT_2_0_0_SHA256, canonical]);
@@ -1127,12 +1127,12 @@ test('every digest an operator compares on the host is the full, canonical 2.1.0
     'After step 6 the same command must print',
     'The agent digest is still',
     '`installed.sha256` =',
-    'for `main` (agent `2.1.0`)',
+    'for `main` (agent `2.2.0`)',
   ]) {
     const row = lines.find((line) => line.includes(marker));
     assert.ok(row, `the runbook states what the host prints: ${marker}`);
-    assert.ok(row.includes(canonical), `${marker} names the canonical 2.1.0 digest`);
-    if (marker !== 'for `main` (agent `2.1.0`)') {
+    assert.ok(row.includes(canonical), `${marker} names the canonical 2.2.0 digest`);
+    if (marker !== 'for `main` (agent `2.2.0`)') {
       // The step 6 row keeps the 2.0.0 digest on purpose, as the older build it
       // replaces; the others must state the installed value and nothing older.
       assert.ok(!row.includes(tool.AGENT_2_0_0_SHA256), `${marker} no longer quotes the 2.0.0 digest as the expected value`);
