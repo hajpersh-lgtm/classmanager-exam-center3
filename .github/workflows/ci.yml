@@ -1,6 +1,13 @@
 name: CI
 
 # Least privilege: every CI job only reads the repository.
+#
+# Every third-party action is pinned to a full commit SHA, with the tag it was
+# pinned from in a trailing comment. A tag such as `@v4` is mutable: whoever
+# moves it changes the code that runs here with this repository's token, and a
+# SHA cannot move. Bumping a pin is then a reviewable diff, and
+# tests/release-trust-chain.test.js refuses any `uses:` that is not a
+# 40-character SHA.
 permissions:
   contents: read
 
@@ -16,10 +23,10 @@ jobs:
     steps:
       # Release-tree tests compare against the approved source commit, not just
       # the PR merge ref. Fetch history so that commit is present in the runner.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -68,8 +75,8 @@ jobs:
       NATIONAL_CODE_HMAC_KEY: ci-only-national-code-hmac-key-not-a-real-secret-0001
       NATIONAL_CODE_ENC_KEY: ci-only-national-code-enc-key-not-a-real-secret-0002
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -146,8 +153,8 @@ jobs:
       NATIONAL_CODE_HMAC_KEY: ci-only-national-code-hmac-key-not-a-real-secret-0001
       NATIONAL_CODE_ENC_KEY: ci-only-national-code-enc-key-not-a-real-secret-0002
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -192,10 +199,10 @@ jobs:
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Authenticate Docker Hub pulls
         if: env.DOCKERHUB_USERNAME != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}

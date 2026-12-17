@@ -58,6 +58,15 @@ async function bootstrap() {
       crossOriginResourcePolicy: { policy: 'cross-origin' }
     })
   );
+  // Nothing this process answers is a search result: the exam centre is an
+  // authenticated application (the rules are in deploy/robots.txt). Page
+  // responses carry the header from the static layer or from nginx; API and
+  // /health responses — JSON, but still fetchable URLs — carry it from here, so
+  // the rule holds on every deployment shape.
+  app.use((_req, res, next) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    next();
+  });
   // Authenticated JSON must never sit in a shared cache.
   app.use('/api/v1', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');

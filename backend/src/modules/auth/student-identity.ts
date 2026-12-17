@@ -52,6 +52,34 @@ export function contextFor(contexts: StudentContext[], workspaceId: string): Stu
 }
 
 /**
+ * The contexts a student may actually act in: a membership whose class is set
+ * and still `active` in that same workspace.
+ *
+ * Xdars decision 7 says a student without a valid class must not reach the
+ * operational exam paths. The create/update/import paths already refuse to
+ * produce a class-less account, but legacy rows and archived classes still
+ * exist in the database, and a direct `studentId` target reaches a membership
+ * whose class is null. This filter is the one place that boundary is decided,
+ * so every operational path answers the same way: an active membership alone is
+ * not enough, the class has to be valid too.
+ *
+ * Nothing here deletes or rewrites a row — an invalid context is only dropped
+ * from the operational view, so the data stays exactly as it was.
+ */
+export async function operationalContexts(
+  dataSource: DataSource,
+  contexts: StudentContext[]
+): Promise<StudentContext[]> {
+  const classIds = Array.from(new Set(contexts.map((context) => context.classId).filter((id): id is string => !!id)));
+  if (!classIds.length) return [];
+  const rows = await dataSource.getRepository(ClassRoom).find({ where: { id: In(classIds), status: 'active' } });
+  // A class counts only in the workspace that owns it, so a stale class id can
+  // never widen access across tenants.
+  const activeClassWorkspace = new Map(rows.map((row) => [row.id, row.workspaceId]));
+  return contexts.filter((context) => !!context.classId && activeClassWorkspace.get(context.classId) === context.workspaceId);
+}
+
+/**
  * An assignment/game is visible only inside a workspace the student belongs to,
  * and only when it targets the student directly or one of their classes.
  */

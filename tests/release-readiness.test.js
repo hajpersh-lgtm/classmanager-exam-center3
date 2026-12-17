@@ -879,7 +879,9 @@ test('the workflow reader sees the document the workflow actually is', () => {
   assert.deepEqual(workflow.jobs.docker.needs, ['frontend', 'backend']);
   assert.equal(workflow.jobs.cpanel.services.postgres.image, 'postgres:16');
   assert.deepEqual(workflow.jobs.backend.strategy.matrix.postgres, ['16', '18']);
-  assert.equal(workflow.jobs.cpanel.steps[0].uses, 'actions/checkout@v4');
+  // Actions are pinned to a full commit SHA: a tag is mutable, so `@v4` would
+  // let a moved tag change what runs in CI without any commit here.
+  assert.match(workflow.jobs.cpanel.steps[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
   // A block scalar keeps its lines; a folded one folds them.
   const assertStep = workflow.jobs.cpanel.steps.find((step) => step.name === 'Assert the release tree');
   assert.match(assertStep.run, /^set -eu\ntest -f public\/index\.html\n/, 'a `|` scalar keeps its lines');

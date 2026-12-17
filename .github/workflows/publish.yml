@@ -26,6 +26,13 @@ name: Approved production publish
 # included — cannot be signed, so the agent refuses it before reading the
 # archive.
 #
+# The report the agent writes back is read over that same FTP account, so it is
+# matched to this commit and this workflow run and then treated as a claim: the
+# release is only announced once the agent's *signed* state records this run,
+# this commit and this run's applied/noop result. A report written by anyone
+# holding the FTP credential, without the host having applied anything, cannot
+# produce that state, so it cannot make this workflow go green.
+#
 # The deployed baseline the migration gate diffs against is read from the same
 # FTP account, so it is never believed as-is: the agent signs its state with an
 # Ed25519 key kept outside the chroot, this workflow verifies that signature with
@@ -116,7 +123,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout the exact approved commit
-        uses: actions/checkout@v4
+        # Pinned to a full commit SHA (see the header of ci.yml): the one action
+        # in the job that holds the deployment secrets cannot be a moved tag.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.expected_commit_sha }}
           fetch-depth: 0
@@ -554,10 +563,10 @@ jobs:
           result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json")"
           case "$result" in
             applied)
-              echo "::notice::Commit $GITHUB_SHA was applied and passed its health check; it is live on exam.xdars.ir."
+              echo "The agent applied commit $GITHUB_SHA and it passed its health check. The run is not green until the next step proves that commit from the host's signed state."
               ;;
             noop)
-              echo "::notice::Commit $GITHUB_SHA was already deployed and healthy; the host changed nothing."
+              echo "The agent found commit $GITHUB_SHA already live and healthy and changed nothing. The run is not green until the next step proves that commit from the host's signed state."
               ;;
             dry_run)
               echo "::error::The host agent only validated the package (dry_run); nothing was published. Remove the dry-run report for this commit and run the workflow again."
@@ -576,3 +585,76 @@ jobs:
               exit 1
               ;;
           esac
+
+      # The report is a file inside the FTP staging root, so the FTP account —
+      # the very credential this workflow uploads with — could write one that
+      # says `applied` for a commit the host never took. Matching it to this
+      # commit and this run narrows that, but it is still an unauthenticated
+      # claim. The proof is the agent's signed state: it is written by the
+      # program that runs outside the chroot, signed with a key that never
+      # leaves the host, and this step announces the release only when that
+      # state names this run, this commit and this run's applied/noop result.
+      - name: Prove the published commit from the signed host state
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          STATE_SIGNING_PUBLIC_KEY: ${{ vars.STATE_SIGNING_PUBLIC_KEY }}
+          EXPECTED_WORKFLOW_RUN: ${{ github.run_id }}/${{ github.run_attempt }}
+          PROOF_TIMEOUT_SECONDS: 180
+          PROOF_POLL_SECONDS: 10
+        run: |
+          set -eu
+          result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json" 2>/dev/null || echo "")"
+          case "$result" in
+            applied|noop) ;;
+            *)
+              echo "::error::The host reported no publication (result: ${result:-unreadable}), so there is nothing to prove."
+              exit 1
+              ;;
+          esac
+
+          { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-proof.txt"
+          printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+
+          # The agent writes the report before it mirrors the signed state, so
+          # give the mirror a bounded moment to appear. A proof that never
+          # arrives fails the run; it is never assumed.
+          proved=0
+          deadline=$((SECONDS + PROOF_TIMEOUT_SECONDS))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            : > "$RUNNER_TEMP/proof-state.json"
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-proof.txt" > "$RUNNER_TEMP/proof-state.json" 2>/dev/null || true
+            if node tools/verify-deployed-state.mjs --published \
+                 --state "$RUNNER_TEMP/proof-state.json" \
+                 --public-key "$RUNNER_TEMP/state-public-key.pem" \
+                 --expected-commit "$GITHUB_SHA" \
+                 --expected-run "$EXPECTED_WORKFLOW_RUN" \
+                 --environment production > "$RUNNER_TEMP/proof.json"; then
+              proved=1
+              break
+            fi
+            sleep "$PROOF_POLL_SECONDS"
+          done
+
+          if [ "$proved" != "1" ]; then
+            problem="$(node -e 'const fs=require("node:fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(p.problem||"").replace(/\s+/g," ").trim())}catch{process.stdout.write("")}' "$RUNNER_TEMP/proof.json" 2>/dev/null || echo "")"
+            echo "::error::The host agent reported $result for commit $GITHUB_SHA, but its signed state does not prove it (${problem:-no authenticated proof could be read}). report.json lives in the FTP staging root, so it is a claim and not evidence. Do not announce this release: read the state on the host with apply-release.mjs --diagnose."
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const proof = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [
+              "### Publication proof",
+              "",
+              "- Verified with the host agent signing key: `" + String(proof.keyId || "").slice(0, 16) + "…`",
+              "- Deployed commit: `" + proof.deployedSha + "`",
+              "- Deployed by workflow run: `" + proof.deployedRun + "`",
+              "- Last release result: **" + String(proof.lastResult || "unknown").toUpperCase() + "**",
+              "- Signed state sequence: " + proof.sequence,
+              "",
+              "The host report is a file in the FTP staging root and proves nothing by itself; this proof is the Ed25519-signed state the host agent writes outside that chroot.",
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            process.stdout.write(lines.join("\n") + "\n");
+          ' "$RUNNER_TEMP/proof.json"
+          echo "::notice::Commit $GITHUB_SHA is proven live on exam.xdars.ir by the host's signed state (result: $result, run $EXPECTED_WORKFLOW_RUN)."

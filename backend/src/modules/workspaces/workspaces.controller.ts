@@ -24,6 +24,7 @@ import {
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { listResponse, parseListWindow, runListWindow } from '../../common/pagination';
 import { AuditService } from '../audit/audit.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { WorkspaceAccess } from './access.service';
@@ -328,14 +329,36 @@ export class WorkspacesController {
 
   // ------------------------------------------------------------- memberships
 
+  /**
+   * The workspace member list. Same contract as the other teacher lists: the
+   * bare array without `?page`/`?pageSize`, the paginated envelope with them,
+   * and a total order (`created_at ASC, id ASC`) so paging is stable.
+   */
   @Get('workspaces/:id/members')
-  async listMembers(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+  async listMembers(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Query() query?: Record<string, unknown>
+  ) {
     const userId = teacherOnly(principal);
     await this.access.requireMember(userId, id);
-    const rows = await this.memberships.find({ where: { workspaceId: id, status: 'active' } });
-    const users = rows.length ? await this.users.findByIds(rows.map((r) => r.userId)) : [];
+    const window = parseListWindow(query);
+    const qb = this.memberships
+      .createQueryBuilder('m')
+      .where('m.workspace_id = :id', { id })
+      .andWhere("m.status = 'active'")
+      .orderBy('m.created_at', 'ASC')
+      .addOrderBy('m.id', 'ASC');
+    const { rows, total } = await runListWindow<WorkspaceMembership>(qb, window);
+    return listResponse(await this.memberViews(rows), total, window);
+  }
+
+  private async memberViews(rows: WorkspaceMembership[]) {
+    if (!rows.length) return [];
+    const users = await this.users.find({ where: { id: In(Array.from(new Set(rows.map((row) => row.userId)))) } });
+    const byId = new Map(users.map((user) => [user.id, user]));
     return rows.map((row) => {
-      const user = users.find((u) => u.id === row.userId);
+      const user = byId.get(row.userId);
       return {
         id: row.id,
         userId: row.userId,
@@ -384,10 +407,27 @@ export class WorkspacesController {
 
   // ----------------------------------------------------------------- classes
 
+  /**
+   * The workspace class list. `?page`/`?pageSize` opt into the paginated
+   * envelope; without them the bare array is returned as before. `id` is the
+   * tiebreaker on top of `created_at`, so classes created in the same
+   * millisecond keep one fixed order across pages.
+   */
   @Get('workspaces/:id/classes')
-  async listClasses(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+  async listClasses(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Query() query?: Record<string, unknown>
+  ) {
     await this.access.requireMember(teacherOnly(principal), id);
-    return this.classes.find({ where: { workspaceId: id }, order: { createdAt: 'ASC' } });
+    const window = parseListWindow(query);
+    const qb = this.classes
+      .createQueryBuilder('c')
+      .where('c.workspace_id = :id', { id })
+      .orderBy('c.created_at', 'ASC')
+      .addOrderBy('c.id', 'ASC');
+    const { rows, total } = await runListWindow<ClassRoom>(qb, window);
+    return listResponse(rows, total, window);
   }
 
   @Post('workspaces/:id/classes')
@@ -436,28 +476,60 @@ export class WorkspacesController {
 
   // ---------------------------------------------------------------- students
 
+  /**
+   * The workspace roster: one membership row per student, ordered by name.
+   *
+   * The name order used to be produced in memory (`localeCompare`), which made
+   * the list unpaginable — a page cut out of an in-memory sort can repeat or
+   * drop a row — and scanned every membership on every open. The sort now runs
+   * in SQL with the enrollment id as a tiebreaker (a total order), so
+   * `?page`/`?pageSize` return a real slice and `?classId` filters in the same
+   * query instead of after the fact. The three batched lookups (students,
+   * photo metadata, and the page itself) are unchanged in shape.
+   */
   @Get('workspaces/:id/students')
-  async listStudents(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Query('classId') classId?: string) {
+  async listStudents(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Query('classId') classId?: string,
+    @Query() query?: Record<string, unknown>
+  ) {
     await this.access.requireMember(teacherOnly(principal), id);
     // A deactivated student keeps the membership and stays in the list so the
     // teacher can turn the account back on; only a removed membership is gone.
-    const where: any = { workspaceId: id, status: In(['active', 'inactive']) };
-    if (classId) where.classId = classId;
-    const enrollments = await this.enrollments.find({ where, order: { createdAt: 'ASC' } });
+    const qb = this.enrollments
+      .createQueryBuilder('e')
+      .where('e.workspace_id = :workspaceId', { workspaceId: id })
+      .andWhere('e.status IN (:...statuses)', { statuses: ['active', 'inactive'] })
+      // The name lives on the student row. It is read through a primary-key
+      // subquery rather than a join so the LIMIT/OFFSET applies to the
+      // membership rows themselves — a join here would force TypeORM to page
+      // through a DISTINCT id subquery and lose the ordering.
+      .orderBy('(SELECT s.full_name FROM students s WHERE s.id = e.student_id)', 'ASC')
+      .addOrderBy('e.id', 'ASC');
+    if (classId) qb.andWhere('e.class_id = :classId', { classId });
+    const window = parseListWindow(query);
+    const { rows, total } = await runListWindow<StudentEnrollment>(qb, window);
+    return listResponse(await this.studentViews(rows), total, window);
+  }
+
+  /** The list shape for a page of memberships in a fixed number of queries. */
+  private async studentViews(enrollments: StudentEnrollment[]) {
     if (!enrollments.length) return [];
     const ids = Array.from(new Set(enrollments.map((row) => row.studentId)));
-    const students = await this.students.findByIds(ids);
+    const [students, photoRows] = await Promise.all([
+      this.students.find({ where: { id: In(ids) } }),
+      // Only the metadata: the image bytes never travel with the list.
+      this.photos.find({ where: { studentId: In(ids) }, select: ['studentId', 'updatedAt'] })
+    ]);
     const byId = new Map(students.map((row) => [row.id, row]));
-    // Only the metadata: the image bytes never travel with the list.
-    const photoRows = await this.photos.find({ where: { studentId: In(ids) }, select: ['studentId', 'updatedAt'] });
     const photoById = new Map(photoRows.map((row) => [row.studentId, row]));
     return enrollments
       .map((enrollment) => {
         const student = byId.get(enrollment.studentId);
         return student ? this.publicStudent(student, enrollment, photoById.get(student.id)) : null;
       })
-      .filter(Boolean)
-      .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName), 'fa'));
+      .filter(Boolean);
   }
 
   @Post('workspaces/:id/students')

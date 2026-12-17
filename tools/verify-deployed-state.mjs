@@ -32,16 +32,29 @@
  * the migration gate then treats the release as High Risk. A bad file can never
  * make a release look low risk.
  *
+ * The same file is what proves a publish *happened*. The workflow's trigger is
+ * `<staging>/incoming/<commit>/report.json`, which sits in the same writable
+ * chroot, so it is matched to this commit and this run and then treated as a
+ * claim, never as evidence: `--published` accepts that claim only when the
+ * agent's signed state records this run's `applied`/`noop` result, this commit
+ * as the deployed one and this run as the run that deployed it. A report
+ * written by anyone with FTP access, without the host having applied anything,
+ * fails that proof and the publish is not announced.
+ *
  * Usage:
  *   node tools/verify-deployed-state.mjs --state deployed.json \
  *     --public-key state-public-key.pem --runs publish-runs.json \
  *     --current-run "$GITHUB_RUN_ID" --environment production
+ *   node tools/verify-deployed-state.mjs --published --state deployed.json \
+ *     --public-key state-public-key.pem --expected-commit "$GITHUB_SHA" \
+ *     --expected-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --environment production
  *   node tools/verify-deployed-state.mjs --gate --baseline "$sha" --problem "" \
  *     --migrations-changed 0 --migration-preapproved false --environment production
  *
- * Both modes print one JSON object on stdout. The verify mode exits 0 when a
- * baseline was authenticated and 1 otherwise; the gate mode exits 0 when the
- * release may proceed and 1 when it is blocked.
+ * Every mode prints one JSON object on stdout. The verify mode exits 0 when a
+ * baseline was authenticated and 1 otherwise; the published mode exits 0 only
+ * when the signed state proves this exact commit and run; the gate mode exits 0
+ * when the release may proceed and 1 when it is blocked.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -177,6 +190,126 @@ export function runHistoryProblem(payload, runs, currentRunId, contract = readPu
   return null;
 }
 
+/** The environments a release host may state, matching the agent's own list. */
+export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
+
+/** The report results that mean "this run published something". */
+export const PUBLISHED_RESULTS = ['applied', 'noop'];
+
+/** `<run id>/<attempt>`, the shape both the manifest and the state carry. */
+const RUN_PAIR_RE = /^\d+\/\d+$/;
+
+/** A state signed for another environment is not a proof for this one. */
+function environmentProblem(payload, expectedEnvironment) {
+  if (!expectedEnvironment) return null;
+  const expected = String(expectedEnvironment).trim().toLowerCase();
+  const actual = payload.environment ? String(payload.environment) : '';
+  if (actual !== expected) {
+    return `the host state belongs to "${actual || 'an unnamed environment'}", not "${expected}"`;
+  }
+  return null;
+}
+
+/**
+ * The publication proof: the verdict the publish workflow needs *after* the
+ * host agent's report says `applied`.
+ *
+ * `report.json` is written inside the FTP staging root, so the FTP account —
+ * the same account the workflow uploads through — could write a report that
+ * names this commit and this run without the host having applied anything.
+ * A report therefore starts the proof, it never finishes one. The only
+ * authenticated record of what the host published is the agent's signed state
+ * (`deployed.json`, mirrored with its Ed25519 signature; the key lives outside
+ * the FTP chroot), and this function accepts the report's claim only when that
+ * state:
+ *
+ *   1. verifies with the trusted public key (STATE_SIGNING_PUBLIC_KEY),
+ *   2. was written for the environment the workflow is publishing to,
+ *   3. records this exact run's result as `applied` or `noop`,
+ *   4. names this exact commit as the last release **and** as the deployed one,
+ *   5. names this exact workflow run as the run that deployed it.
+ *
+ * Anything else — no key, no state, a forged or replayed state, a state for
+ * another environment, another commit, or another run — is `ok: false` with a
+ * reason, and the workflow must fail the publish rather than announce it. This
+ * is deliberately stricter than `verifyBaseline`: that function decides what
+ * the *previous* release was, this one decides whether *this* release happened.
+ */
+export function verifyPublishedProof({
+  document,
+  publicKeyPem,
+  expectedCommit,
+  expectedRun,
+  expectedEnvironment = '',
+  now = Date.now(),
+} = {}) {
+  const empty = {
+    ok: false,
+    problem: null,
+    deployedSha: null,
+    deployedRun: null,
+    lastCommit: null,
+    lastResult: null,
+    sequence: null,
+    stateId: null,
+    keyId: null,
+  };
+  if (typeof expectedCommit !== 'string' || !SHA_RE.test(expectedCommit)) {
+    throw new TypeError(`expectedCommit must be a full 40-character lowercase commit SHA (got ${JSON.stringify(expectedCommit)})`);
+  }
+  if (typeof expectedRun !== 'string' || !RUN_PAIR_RE.test(expectedRun)) {
+    throw new TypeError(`expectedRun must be a "<run id>/<attempt>" pair (got ${JSON.stringify(expectedRun)})`);
+  }
+  const { key, problem } = loadPublicKey(publicKeyPem);
+  if (!key) return { ...empty, problem };
+  if (document === null || document === undefined) {
+    return { ...empty, problem: 'no signed deployment state was found on the host (deployed.json is missing, empty or not JSON)' };
+  }
+  const verified = verifySignedState(document, key, { now });
+  if (!verified.ok) return { ...empty, problem: `the signed host state is not authentic: ${verified.reason}` };
+  const payload = verified.payload;
+  const info = {
+    sequence: payload.sequence,
+    stateId: payload.stateId,
+    deployedSha: payload.deployedSha,
+    deployedRun: payload.deployedRun,
+    lastCommit: payload.lastCommit,
+    lastResult: payload.lastResult,
+    keyId: document.keyId,
+  };
+  const environment = environmentProblem(payload, expectedEnvironment);
+  if (environment) return { ...empty, ...info, problem: `the signed host state cannot prove this publish: ${environment}` };
+  if (!PUBLISHED_RESULTS.includes(payload.lastResult)) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state's last release result is "${payload.lastResult}", not a publish, so nothing proves this run applied ${expectedCommit}`,
+    };
+  }
+  if (payload.lastCommit !== expectedCommit) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state's last release was ${payload.lastCommit ?? 'not named'}, not ${expectedCommit}`,
+    };
+  }
+  if (payload.deployedSha !== expectedCommit) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state says ${payload.deployedSha ?? 'nothing'} is deployed, not ${expectedCommit}`,
+    };
+  }
+  if (payload.deployedRun !== expectedRun) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state names publish run ${payload.deployedRun ?? '(none)'} for ${expectedCommit}, not this run (${expectedRun})`,
+    };
+  }
+  return { ...empty, ...info, ok: true };
+}
+
 /**
  * The full verdict: signature, schema, chain and run-history binding.
  * `baseline` is the only value the workflow may use, and it is non-null only
@@ -218,9 +351,6 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
   if (history) return { ...empty, ...info, problem: `the host baseline cannot be trusted: ${history}` };
   return { ...empty, ...info, ok: true, baseline: verified.baseline };
 }
-
-/** The environments a release host may state, matching the agent's own list. */
-export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
 
 /**
  * The migration gate. A release may proceed without the migration attestation
@@ -332,6 +462,20 @@ if (invokedDirectly) {
       } catch {
         document = null;
       }
+    }
+    if (args.published) {
+      // The post-publish proof. Anything unstated is refused rather than
+      // guessed: an empty expected commit or run cannot prove anything.
+      const proof = verifyPublishedProof({
+        document,
+        publicKeyPem: readOrNull(args['public-key']) ?? '',
+        expectedCommit: typeof args['expected-commit'] === 'string' ? args['expected-commit'] : '',
+        expectedRun: typeof args['expected-run'] === 'string' ? args['expected-run'] : '',
+        expectedEnvironment: typeof args.environment === 'string' ? args.environment : '',
+        now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
+      });
+      process.stdout.write(`${JSON.stringify(proof)}\n`);
+      process.exit(proof.ok ? 0 : 1);
     }
     const runsText = readOrNull(args.runs);
     let runs = null;

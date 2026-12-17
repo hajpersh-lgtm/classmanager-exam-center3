@@ -183,6 +183,20 @@ created or touched.
 - The agent only writes the release paths, only removes files that a previous release manifest
   recorded, and refuses any archive member that is a link, an absolute path, a `..` traversal or a
   `.env` file.
+- **The workflow announces a release only when the host's signed state proves it.** The agent's
+  `report.json` is written into the FTP staging root, so the FTP credential could write a report
+  that claims `applied` for a commit the host never took. Matching it to this commit and this run
+  narrows that but does not authenticate it, so the report is treated as a claim: the final step
+  re-reads `deployed.json` and requires the Ed25519 signature to verify with
+  `STATE_SIGNING_PUBLIC_KEY` **and** the state to name this environment, this commit, this
+  `run_id`/`run_attempt` and an `applied`/`noop` result. `tools/verify-deployed-state.mjs
+  --published` fails closed on every other shape (unsigned, forged, replayed, wrong commit, wrong
+  run, dry-run, staging), and a proof that never arrives within its bounded poll fails the run. A
+  forged report therefore cannot make the workflow green; it can only make it fail with a message
+  pointing at the host's own diagnostic.
+- **Every third-party action is pinned to a full commit SHA.** A tag such as `@v4` is mutable, so a
+  moved tag could change what runs inside the job that holds the deployment secrets without any
+  commit here. `tests/release-trust-chain.test.js` fails if a mutable ref returns.
 - Before a backup, a write, a rename or a delete, the agent checks **every** component of the target
   path from the application root down. A symbolic link anywhere on that path stops the operation, so
   nothing can be written through a link out of `/home/xdars/xdars`. New directories are created one

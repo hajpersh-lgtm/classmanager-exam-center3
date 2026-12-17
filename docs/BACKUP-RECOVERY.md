@@ -108,11 +108,170 @@ in by national code, because the stored HMACs no longer match.
 Recommended cadence: a daily dump retained 14 days, plus a dump taken immediately before every
 deployment or migration.
 
+### What the repository proves, and what only the host can
+
+Nothing in this repository creates, schedules or uploads a dump. A dump exists only if an
+operator installed the job below on the host. This table is the honest boundary:
+
+| Question | Provable from the repository? |
+| --- | --- |
+| A restore procedure exists and is documented | **Yes** — this page |
+| The application's own encrypted snapshot works | **Yes** — `docs/SUPER_ADMIN_BACKUP.md`, `backend/src/modules/backup/` |
+| `pg_dump`/`pg_restore` produce and open a dump | **Yes** — the rehearsal below |
+| A daily dump actually runs on the host | **No** — requires the cPanel Cron Jobs page |
+| Dumps are stored off the web root and off the host | **No** — requires the destination |
+| Dumps are encrypted with a key kept elsewhere | **No** — requires the key custody decision |
+| Old dumps are pruned | **No** — requires the installed job |
+| A restore was ever rehearsed | **No** — requires a rehearsal log with a date |
+
+The host's own provider snapshot (TNTcloud/cPanel account backup) is **not** a substitute: it
+restores the whole account to a point the provider chose, it is not something this application
+can verify, and it does not let you restore one release's data onto a fresh database.
+
+### Design: an independent daily PostgreSQL dump
+
+The goal is a dump that (a) is taken by a program you control, (b) leaves the server encrypted,
+(c) can be restored onto an empty database by following one page, and (d) is pruned without a
+human remembering to do it.
+
+**Prerequisites on the host:** PostgreSQL 16 client tools (`pg_dump`, `pg_restore`), `openssl`,
+and a writable directory **outside** `public_html` (for example `$HOME/xdars-backups`). The
+database connection string is the one the API already uses.
+
+**1. The key (once, before the first dump).** Generate a backup passphrase on a machine that is
+not the host, store it in the operator's password manager, and put it on the host as a file
+readable only by the account that runs the job:
+
+```sh
+# on the host, once
+umask 077
+printf '%s' '<the long passphrase from your password manager>' > "$HOME/.xdars-backup.key"
+chmod 600 "$HOME/.xdars-backup.key"
+```
+
+**2. The job.** Save as `$HOME/bin/xdars-db-backup.sh` and `chmod 700` it. It writes one
+encrypted dump per run, keeps a rolling window, and refuses to leave an unreadable file behind:
+
+```sh
+#!/bin/sh
+# Independent PostgreSQL backup for Xdars. Installed by the operator; nothing in
+# the repository runs this.
+set -eu
+
+DATABASE_URL='postgres://<user>:<password>@<host>:5432/<database>'
+DEST="$HOME/xdars-backups"
+KEY_FILE="$HOME/.xdars-backup.key"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+KEEP_DAILY=14      # days of daily dumps
+KEEP_WEEKLY=8      # weeks of Sunday dumps
+KEEP_MONTHLY=12    # months of first-of-month dumps
+
+mkdir -p "$DEST/daily" "$DEST/weekly" "$DEST/monthly"
+umask 077
+
+# 1. Dump to a temporary file. -Fc is the compressed custom format pg_restore reads.
+TMP="$(mktemp "$DEST/.xdars-$STAMP.XXXXXX")"
+pg_dump -Fc --no-owner --no-privileges "$DATABASE_URL" > "$TMP"
+
+# 2. Prove the file opens before it is kept: an unreadable backup is worse than none.
+pg_restore --list "$TMP" > /dev/null
+
+# 3. Encrypt it. The passphrase never appears in the file or in the log.
+openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+  -pass "file:$KEY_FILE" -in "$TMP" -out "$DEST/daily/xdars-$STAMP.dump.enc"
+rm -f "$TMP"
+
+# 4. A checksum so a later restore can prove the file is the one that was written.
+sha256sum "$DEST/daily/xdars-$STAMP.dump.enc" > "$DEST/daily/xdars-$STAMP.dump.enc.sha256"
+
+# 5. Rotate: keep a daily window, plus one Sunday copy per week and one
+#    first-of-month copy per month, so a bad dump is noticed before every copy ages out.
+DAY="$(date -u +%u)"
+MONTHDAY="$(date -u +%d)"
+if [ "$DAY" = "7" ]; then cp "$DEST/daily/xdars-$STAMP.dump.enc" "$DEST/weekly/"; fi
+if [ "$MONTHDAY" = "01" ]; then cp "$DEST/daily/xdars-$STAMP.dump.enc" "$DEST/monthly/"; fi
+
+find "$DEST/daily"   -name 'xdars-*.dump.enc*' -mtime +"$KEEP_DAILY"   -delete
+find "$DEST/weekly"  -name 'xdars-*.dump.enc*' -mtime +$((KEEP_WEEKLY * 7))  -delete
+find "$DEST/monthly" -name 'xdars-*.dump.enc*' -mtime +$((KEEP_MONTHLY * 31)) -delete
+
+echo "backup ok: $DEST/daily/xdars-$STAMP.dump.enc"
+```
+
+**3. Schedule it.** cPanel → **Cron Jobs** → add a daily job at an hour with the least traffic
+(for example 03:10 server time):
+
+```cron
+10 3 * * * /bin/sh "$HOME/bin/xdars-db-backup.sh" >> "$HOME/xdars-backups/backup.log" 2>&1
+```
+
+Add a second job immediately before any planned deployment window, or run the same script by
+hand from the terminal — a deployment is exactly the moment a fresh dump is worth having.
+
+**4. Get it off the host.** A dump that only lives on the machine it protects does not survive
+the failure it exists for. Copy `$DEST/daily` to storage you control (an object-storage bucket,
+another server, or an encrypted archive downloaded to the operator's machine) at least weekly,
+and keep the copy encrypted — it already is.
+
+**5. Never inside the web root.** `$HOME/xdars-backups` is outside `public_html`. If you ever
+choose another directory, confirm `curl -s -o /dev/null -w '%{http_code}' https://exam.xdars.ir/<path>`
+answers 404 for it. A dump in `public_html` is a downloadable copy of every student's record.
+
+### Recovery objectives (state them, then measure them)
+
+- **RPO (how much data may be lost): one backup interval.** With the daily job above, a failure
+  at 03:00 can lose up to 24 hours of work. There is **no** write-ahead-log archiving and no
+  point-in-time recovery in this deployment: the database cannot be rolled back to an arbitrary
+  second, only to the last dump.
+- **RTO (how long recovery takes): the restore rehearsal time.** It is not a guess — the
+  rehearsal below records how long it actually took. Until a rehearsal has been run, RTO is
+  **unknown**, not "a few minutes".
+- If 24 hours of loss is unacceptable, the options are (a) a shorter interval, (b) WAL archiving
+  plus PITR, or (c) streaming replication. Each is a separate decision with its own host work;
+  none of them exists today.
+
+### Restore rehearsal — do this on a disposable database, quarterly
+
+A backup that has never been restored is an assumption. Rehearse against a throwaway database,
+never against the live one:
+
+```sh
+# 1. Pick the newest daily file and prove its checksum still matches.
+cd "$HOME/xdars-backups/daily"
+LATEST="$(ls -1t xdars-*.dump.enc | head -1)"
+sha256sum -c "$LATEST.sha256"
+
+# 2. Decrypt it to a temporary file.
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$HOME/.xdars-backup.key" \
+  -in "$LATEST" -out /tmp/rehearsal.dump
+pg_restore --list /tmp/rehearsal.dump | head      # the archive opens
+
+# 3. Restore it into a database that is not the live one.
+psql "postgres://<user>:<password>@<host>:5432/postgres" -c 'CREATE DATABASE xdars_rehearsal'
+pg_restore --no-owner --no-privileges -d "postgres://<user>:<password>@<host>:5432/xdars_rehearsal" /tmp/rehearsal.dump
+
+# 4. Start one API instance against the rehearsal database with the SAME
+#    NATIONAL_CODE_HMAC_KEY / NATIONAL_CODE_ENC_KEY the dump was taken with, then:
+curl -s http://127.0.0.1:4101/api/v1/health/ready
+# sign in as one teacher and one student by national code; open one released result.
+
+# 5. Record the result and the elapsed time (that number is the RTO), then drop it.
+psql "postgres://<user>:<password>@<host>:5432/postgres" -c 'DROP DATABASE xdars_rehearsal'
+rm -f /tmp/rehearsal.dump
+```
+
+Keep the rehearsal log in `docs/DISASTER-RECOVERY-REHEARSAL.md` with the date, the file used,
+the elapsed time and who signed in. A rehearsal that fails is a real finding: fix it before the
+next deployment.
+
 ## Restoring a full dump
 
 1. Stop the container.
-2. `pg_restore --clean --if-exists -d "$DATABASE_URL" xdars-<date>.dump`
-3. Start the container with the **same** environment keys the dump was taken with.
-4. Check `/api/v1/health/ready`, then sign in as a teacher and as one student.
-5. The `migrations` table came back with the dump; do not re-run migrations on a restored
+2. Decrypt first if the file is encrypted: `openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000
+   -pass "file:$HOME/.xdars-backup.key" -in xdars-<date>.dump.enc -out xdars-<date>.dump`.
+3. `pg_restore --clean --if-exists -d "$DATABASE_URL" xdars-<date>.dump`
+4. Start the container with the **same** environment keys the dump was taken with.
+5. Check `/api/v1/health/ready`, then sign in as a teacher and as one student.
+6. The `migrations` table came back with the dump; do not re-run migrations on a restored
    database that is already at the release's schema.
+7. Run the membership check above before announcing the restore as complete.

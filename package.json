@@ -5,6 +5,7 @@
   "description": "Xdars — standalone Persian examination platform",
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:e2e": "node --test tests/e2e/*.test.js",
     "build": "node build.mjs",
     "package": "node tools/package-release.mjs",
     "serve": "node tools/dev-server.mjs"

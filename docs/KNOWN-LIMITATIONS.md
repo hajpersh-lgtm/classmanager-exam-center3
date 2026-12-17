@@ -57,6 +57,14 @@ Xdars ships in two forms with different boundaries. Read the section that matche
 - **National-code keys cannot be rotated in place.** There is no re-keying tool: rotating
   `NATIONAL_CODE_HMAC_KEY` breaks every existing lookup, and replacing `NATIONAL_CODE_ENC_KEY`
   makes the stored ciphertext unreadable. See `docs/ENVIRONMENT-VARIABLES.md`.
+- **A student needs an active class, not just a membership.** The exam paths
+  (`GET /student/assignments`, `POST /student/assignments/:id/start`) refuse a membership whose
+  class is missing or archived with `CLASS_REQUIRED` (403), even when the assignment targets the
+  student directly. The create/update/import routes already refuse to produce a class-less
+  account; this rule covers the legacy rows and archived classes those routes cannot reach. An
+  attempt that is already running is left alone so no work is lost — the rule blocks new entries,
+  it never destroys a sheet in progress. A student in that state needs their teacher to move them
+  into an active class; nothing is deleted or rewritten by the server.
 - **Sign-in throttling is a fixed 15-minute window** (10 attempts) per client IP **and**
   identity. A shared school NAT can therefore throttle several students together, and a
   distributed attack from many IPs is bounded per IP, not globally.

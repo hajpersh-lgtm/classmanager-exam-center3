@@ -1,12 +1,13 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { Exam, ExamAttempt, ExamQuestion, Question } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
 import { shared } from '../../shared/engine';
+import { listResponse, parseListWindow, runListWindow } from '../../common/pagination';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
@@ -29,11 +30,30 @@ export class ExamsController {
     @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
   ) {}
 
+  /**
+   * The workspace exam list.
+   *
+   * `?page`/`?pageSize` opt into the shared paginated envelope; without them
+   * the route answers with the bare array it always did. Either way the rows
+   * are ordered by `created_at DESC, id DESC`: the id tiebreaker makes the
+   * order total, so two exams created in the same millisecond can never swap
+   * places between two pages and be shown twice (or skipped).
+   */
   @Get('workspaces/:workspaceId/exams')
-  async list(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
+  async list(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Query() query?: Record<string, unknown>
+  ) {
     await this.access.requireMember(actor(principal), workspaceId);
-    const rows = await this.exams.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
-    return Promise.all(rows.map((row) => this.view(row)));
+    const window = parseListWindow(query);
+    const qb = this.exams
+      .createQueryBuilder('exam')
+      .where('exam.workspace_id = :workspaceId', { workspaceId })
+      .orderBy('exam.created_at', 'DESC')
+      .addOrderBy('exam.id', 'DESC');
+    const { rows, total } = await runListWindow<Exam>(qb, window);
+    return listResponse(await this.views(rows), total, window);
   }
 
   @Post('workspaces/:workspaceId/exams')
@@ -278,9 +298,46 @@ export class ExamsController {
     };
   }
 
+  /**
+   * The list shape for a page of exams in a fixed number of queries. The old
+   * shape called `view()` once per row — a links query and an attempt count
+   * each — so a 60-exam page issued 121 round trips. Two batched lookups
+   * replace them: the page costs 3 queries, or 4 with the paging count.
+   */
+  private async views(rows: Exam[]) {
+    if (!rows.length) return [];
+    const ids = rows.map((row) => row.id);
+    const [links, attemptRows] = await Promise.all([
+      this.links.find({ where: { examId: In(ids) }, order: { position: 'ASC' } }),
+      this.attempts
+        .createQueryBuilder('attempt')
+        .select('attempt.exam_id', 'id')
+        .addSelect('COUNT(*)', 'count')
+        .where('attempt.exam_id IN (:...ids)', { ids })
+        .groupBy('attempt.exam_id')
+        .getRawMany()
+    ]);
+    // Rows of one exam keep their position order: the query is sorted by
+    // position globally, and one exam's positions are distinct.
+    const linksByExam = new Map<string, ExamQuestion[]>();
+    for (const link of links) {
+      const list = linksByExam.get(link.examId);
+      if (list) list.push(link);
+      else linksByExam.set(link.examId, [link]);
+    }
+    const countByExam = new Map<string, number>(attemptRows.map((row: any) => [String(row.id), Number(row.count)]));
+    return rows.map((row) => this.shape(row, linksByExam.get(row.id) || [], countByExam.get(row.id) || 0));
+  }
+
   private async view(exam: Exam, withQuestions = false) {
-    const links = await this.links.find({ where: { examId: exam.id }, order: { position: 'ASC' } });
-    const attempts = await this.attempts.count({ where: { examId: exam.id } });
+    const [links, attempts] = await Promise.all([
+      this.links.find({ where: { examId: exam.id }, order: { position: 'ASC' } }),
+      this.attempts.count({ where: { examId: exam.id } })
+    ]);
+    return this.shape(exam, links, attempts, withQuestions);
+  }
+
+  private shape(exam: Exam, links: ExamQuestion[], attempts: number, withQuestions = false) {
     const out: any = {
       id: exam.id,
       workspaceId: exam.workspaceId,

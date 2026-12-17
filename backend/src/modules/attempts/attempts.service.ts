@@ -16,7 +16,7 @@ import { errors } from '../../common/errors';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
-import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
+import { contextFor, eligibleFor, operationalContexts, studentContexts } from '../auth/student-identity';
 import {
   ExamSnapshot,
   correctAnswerText,
@@ -49,8 +49,10 @@ export class AttemptsService {
   async listStudentAssignments(studentId: string) {
     const student = await this.requireStudent(studentId);
     // A global student may belong to several teachers; every active membership
-    // is a source of assignments, and each one is checked separately.
-    const contexts = await studentContexts(this.dataSource, student.id);
+    // with a valid class is a source of assignments, and each one is checked
+    // separately. A membership whose class is missing or archived contributes
+    // nothing, so the list never offers an exam the student cannot start.
+    const contexts = await operationalContexts(this.dataSource, await studentContexts(this.dataSource, student.id));
     const workspaceIds = contexts.map((context) => context.workspaceId);
     if (!workspaceIds.length) return [];
     const rows = await this.assignments.find({ where: { workspaceId: In(workspaceIds), active: true } });
@@ -117,6 +119,13 @@ export class AttemptsService {
     const eligible = eligibleFor(assignment, student.id, contexts);
     if (!eligible) throw errors.forbidden('این آزمون برای شما تخصیص نیافته است.');
 
+    // The membership is real, but a class-less or archived-class membership is
+    // not a valid class for the operational paths (Xdars decision 7). This is
+    // the API boundary, not a hidden button: an assignment that targets the
+    // student directly still cannot be started from this state.
+    const operational = await operationalContexts(this.dataSource, [contextFor(contexts, assignment.workspaceId)!]);
+    if (!operational.length) throw errors.classRequired();
+
     const exam = await this.exams.findOne({ where: { id: assignment.examId } });
     if (!exam || exam.status !== 'published' || !exam.publishedSnapshot) throw errors.conflict('آزمون در دسترس نیست.');
     // A snapshot published before the right column had its own id is re-keyed
@@ -124,14 +133,7 @@ export class AttemptsService {
     const snapshot = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
-    if (existing) {
-      if (existing.status === 'in_progress') {
-        const state = await this.expireIfNeeded(existing);
-        if (state.expired) return { expired: true, attemptId: existing.id };
-        return { resumed: true, attempt: await this.attemptView(existing) };
-      }
-      throw errors.conflict('شما قبلاً در این آزمون شرکت کرده‌اید.', { attemptId: existing.id, status: existing.status });
-    }
+    if (existing) return this.answerForExistingAttempt(existing);
 
     const now = new Date();
     if (assignment.dueAt && now.getTime() >= assignment.dueAt.getTime()) {
@@ -143,18 +145,32 @@ export class AttemptsService {
     let expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
     if (assignment.dueAt && (!expiresAt || assignment.dueAt.getTime() < expiresAt.getTime())) expiresAt = assignment.dueAt;
 
-    const attempt = await this.attempts.save({
-      workspaceId: assignment.workspaceId,
-      assignmentId,
-      examId: exam.id,
-      studentId: student.id,
-      status: 'in_progress',
-      startedAt: now,
-      expiresAt,
-      lastSeenAt: now,
-      submittedAt: null,
-      snapshot: snapshot as any
-    });
+    let attempt: ExamAttempt;
+    try {
+      attempt = await this.attempts.save({
+        workspaceId: assignment.workspaceId,
+        assignmentId,
+        examId: exam.id,
+        studentId: student.id,
+        status: 'in_progress',
+        startedAt: now,
+        expiresAt,
+        lastSeenAt: now,
+        submittedAt: null,
+        snapshot: snapshot as any
+      });
+    } catch (error: any) {
+      // Two simultaneous starts race between the lookup above and this insert
+      // (a double tap, a retry after a slow response). The unique
+      // (assignment_id, student_id) key lets exactly one row win; the loser used
+      // to surface that violation as a generic 409 "database constraint" error,
+      // which told the student nothing and broke the panel. It now answers about
+      // the row that won, exactly like a request that arrived after it.
+      if (error?.code !== '23505') throw error;
+      const winner = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
+      if (!winner) throw error;
+      return this.answerForExistingAttempt(winner);
+    }
     await this.audit.record({
       workspaceId: assignment.workspaceId,
       actorStudentId: student.id,
@@ -163,6 +179,22 @@ export class AttemptsService {
       entityId: attempt.id
     });
     return { resumed: false, attempt: await this.attemptView(attempt) };
+  }
+
+  /**
+   * The single answer for a student who already has an attempt on this
+   * assignment: resume it while it runs, report an expired one, and refuse a
+   * second participation otherwise. `start` reaches this both from its own
+   * lookup and from the unique-violation path of a simultaneous start, so the
+   * two can never answer differently.
+   */
+  private async answerForExistingAttempt(existing: ExamAttempt): Promise<any> {
+    if (existing.status === 'in_progress') {
+      const state = await this.expireIfNeeded(existing);
+      if (state.expired) return { expired: true, attemptId: existing.id };
+      return { resumed: true, attempt: await this.attemptView(existing) };
+    }
+    throw errors.conflict('شما قبلاً در این آزمون شرکت کرده‌اید.', { attemptId: existing.id, status: existing.status });
   }
 
   async getAttempt(studentId: string, attemptId: string) {
@@ -305,11 +337,26 @@ export class AttemptsService {
   async listSubmissions(userId: string, examId: string) {
     const exam = await this.requireExam(userId, examId);
     const attempts = await this.attempts.find({ where: { examId: exam.id }, order: { startedAt: 'DESC' } });
+    if (!attempts.length) return [];
+    // Batched lookups: the previous shape ran a student, a grading and a result
+    // query per attempt, so a 60-student exam issued ~180 queries every time the
+    // teacher opened the results list (and `report()` reuses this list). Four
+    // queries total now, and the response is identical: same rows, same order,
+    // same fields.
+    const attemptIds = attempts.map((attempt) => attempt.id);
+    const [studentRows, recordRows, releasedRows] = await Promise.all([
+      this.students.find({ where: { id: In(Array.from(new Set(attempts.map((attempt) => attempt.studentId)))) } }),
+      this.grading.find({ where: { attemptId: In(attemptIds) } }),
+      this.results.find({ where: { attemptId: In(attemptIds), withdrawnAt: IsNull() } })
+    ]);
+    const studentById = new Map(studentRows.map((student) => [student.id, student]));
+    const recordByAttempt = new Map(recordRows.map((record) => [record.attemptId, record]));
+    const releasedByAttempt = new Map(releasedRows.map((row) => [row.attemptId, row]));
     const out: any[] = [];
     for (const attempt of attempts) {
-      const student = await this.students.findOne({ where: { id: attempt.studentId } });
-      const record = await this.grading.findOne({ where: { attemptId: attempt.id } });
-      const released = await this.activeResult(attempt.id);
+      const student = studentById.get(attempt.studentId);
+      const record = recordByAttempt.get(attempt.id);
+      const released = releasedByAttempt.get(attempt.id);
       out.push({
         attemptId: attempt.id,
         studentId: attempt.studentId,

@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { ClassRoom, Exam, ExamAssignment, ExamAttempt, Student } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { listResponse, parseListWindow, runListWindow } from '../../common/pagination';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { workspaceStudentIds } from '../auth/student-identity';
 import { AuditService } from '../audit/audit.service';
@@ -27,11 +28,27 @@ export class AssignmentsController {
     @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
   ) {}
 
+  /**
+   * The workspace assignment list. `?page`/`?pageSize` opt into the paginated
+   * envelope; without them the bare array is returned as before. The order is
+   * `created_at DESC, id DESC` so a page boundary can never repeat or skip an
+   * assignment that shares a timestamp with its neighbour.
+   */
   @Get('workspaces/:workspaceId/assignments')
-  async list(@CurrentPrincipal() principal: Principal, @Param('workspaceId') workspaceId: string) {
+  async list(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Query() query?: Record<string, unknown>
+  ) {
     await this.access.requireMember(actor(principal), workspaceId);
-    const rows = await this.assignments.find({ where: { workspaceId }, order: { createdAt: 'DESC' } });
-    return this.views(rows);
+    const window = parseListWindow(query);
+    const qb = this.assignments
+      .createQueryBuilder('assignment')
+      .where('assignment.workspace_id = :workspaceId', { workspaceId })
+      .orderBy('assignment.created_at', 'DESC')
+      .addOrderBy('assignment.id', 'DESC');
+    const { rows, total } = await runListWindow<ExamAssignment>(qb, window);
+    return listResponse(await this.views(rows), total, window);
   }
 
   @Post('workspaces/:workspaceId/assignments')

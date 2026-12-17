@@ -1,0 +1,290 @@
+# End-to-end tests (`tests/e2e`)
+
+These tests exercise the **real HTTP surface of a running server**: they register
+accounts through the application's own routes, create classes, students,
+questions, exams and assignments over HTTP, and then read back the responses and
+the rows the server wrote. Nothing in this directory asserts that a string
+appears in a source file.
+
+They are *API-level* end-to-end tests, not browser tests. §1 explains why, and
+§6 states the browser gap plainly.
+
+---
+
+## 1. Tooling: what already exists in this repository
+
+Checked before writing anything, because the rule is "do not add a new heavy
+tool if one exists":
+
+| Where | What was found |
+| --- | --- |
+| `package.json` | `devDependencies`: `terser` only. Scripts: `test`, `build`, `package`, `serve` (plus `test:e2e`, added with this suite). |
+| `backend/package.json` | `devDependencies`: TypeScript and type packages only. No test runner beyond `node --test`. |
+| `.github/workflows/ci.yml` | `actions/checkout`, `actions/setup-node`, `docker/login-action`. No browser job. |
+| repo-wide search for `playwright`, `puppeteer`, `cypress`, `selenium`, `webdriver`, `jsdom` | Two hits, both prose: `docs/MODERNIZATION.md:28` and `docs/UPGRADE-REPORT.md:161` describe Playwright as a *future* suggestion. No dependency, no config, no installed package. |
+
+**Conclusion:** there is no browser automation tool in this repository, and the
+task rule forbids adding Playwright. The suite therefore drives the API. A
+browser-level suite is still a genuine gap — see §6.
+
+The suite uses only `node:test`, `node:assert`, `fetch` (Node 24) and the
+backend's own `pg` dependency for the three fixture steps in §4. No new
+dependency was added anywhere.
+
+---
+
+## 2. What is covered
+
+### `tests/e2e/teacher-student-flow.test.js` — the happy path (23 tests)
+
+| Priority flow | Subtests |
+| --- | --- |
+| Teacher: registration → approval gate → login | 1–3 |
+| Teacher: dashboard/workspace (blocked until the profile is complete) | 4–5 |
+| Teacher: create class | 6 |
+| Teacher: register student (national code + password, masked on read) | 6 |
+| Teacher: create exam from the question bank → publish (frozen snapshot) | 7 |
+| Teacher: assign the exam to the class | 7 |
+| Student: login with national code + password | 8 |
+| Student: list the assignments they are allowed to see | 9 |
+| Student: start attempt (paper without the answer key) | 10 |
+| Student: save answers (multiple choice + essay) | 11 |
+| Student: resume after a reload (`GET /student/attempts/:id`) | 12 |
+| Student: submit → automatic grading, essay parked for the teacher | 13 |
+| Student: duplicate submit is idempotent (one grading record) | 14 |
+| Student: result hidden before the release | 15 |
+| Teacher: view submissions and the answer key (teacher-only route) | 16 |
+| Teacher: finalize refused while a manual score is missing | 17 |
+| Teacher: grade the essay | 18 |
+| Teacher: finalize → release | 19 |
+| Student: view the released result (score, feedback, key) | 20 |
+| Teacher: exam report aggregates the real submission | 21 |
+| Cleanup verified: every created row deleted, audit trigger restored | 22 |
+
+### `tests/e2e/negative-security.test.js` — boundaries and security (17 tests)
+
+| Requirement | Subtest |
+| --- | --- |
+| Cookie-session write without the CSRF token is refused (browser contract) | 1 |
+| Expired session is rejected (401) | 2 |
+| Student sees only their own workspace's assignments | 3 |
+| Student cannot start another workspace's assignment (404, no attempt created) | 4 |
+| Student cannot read/save/submit another student's attempt (403) | 5 |
+| Student cannot use another workspace's teacher routes (403) | 6 |
+| Teacher cannot reach another workspace's exam/roster/report/submissions (403) | 7 |
+| Student cannot fetch the answer key (preview, published snapshot, bank question) | 8 |
+| The student paper itself carries no `correct` / `correctAnswer` / `explanation` | 9 |
+| Student without a valid class can neither list nor start (403, no attempt created) | 10 |
+| Eight simultaneous starts create exactly one attempt | 11 |
+| Two simultaneous submits grade the sheet exactly once | 12 |
+| Disallowed upload type / MIME mismatch rejected (422), nothing stored | 13 |
+| A real image is stored, re-encoded to WebP, served `private, no-store`, owner-only | 14 |
+| The photo consent checkbox is **not** enforced by the API (documented gap) | 15 |
+| Cleanup verified | 16 |
+
+---
+
+## 3. Running the suite
+
+The API is not published on the host; the `api` service is only reachable inside
+the compose network. Run the suite **inside the api container**, where
+`DATABASE_URL` and the national-code keys are already set:
+
+```bash
+docker compose --project-name app --project-directory "$BASE44_PROJECT_ROOT" \
+  -f "$BASE44_CONFIG_ROOT/docker-compose.base44.yml" \
+  exec -T api sh -lc 'cd /workspace && node --test tests/e2e/*.test.js'
+```
+
+One file:
+
+```bash
+docker compose --project-name app --project-directory "$BASE44_PROJECT_ROOT" \
+  -f "$BASE44_CONFIG_ROOT/docker-compose.base44.yml" \
+  exec -T api sh -lc 'cd /workspace && node --test tests/e2e/negative-security.test.js'
+```
+
+Or the npm script (same thing, from inside the container):
+
+```bash
+docker compose ... exec -T api sh -lc 'cd /workspace && npm run test:e2e'
+```
+
+Environment variables the suite understands:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `E2E_BASE_URL` | `http://127.0.0.1:4000/api/v1` | Where the API listens. From the host, through the dev server, use `http://localhost:3000/api/v1`. |
+| `E2E_DATABASE_URL` | `DATABASE_URL` | The database the fixture steps and the cleanup use. |
+
+`npm test` at the repo root (`node --test tests/*.test.js`) does **not** pick
+these up on purpose: they need a live stack, a migrated database and the
+identity keys, so they must not run in the dependency-free frontend job.
+
+The suite fails fast if `GET /health/ready` is not 200. The dev stack rebuilds
+with `tsc --watch` + `node --watch`; wait for the container to settle after an
+edit, otherwise a restart in the middle of a request fails the run (loudly, which
+is correct).
+
+One budget to know about: `PUT/GET /students/:id/photo` sits behind the photo
+ingress guard, which allows **60 requests per minute per address** (and two in
+flight). The suite spends about seven of them per run, so a tight loop of more
+than ~8 runs inside one minute will get a real `429 RATE_LIMITED` on the photo
+subtests — that is the product's own limit working, not a defect. Wait out the
+minute, or run the suites one at a time while iterating.
+
+---
+
+## 4. Fixtures: the three SQL steps, and why each one exists
+
+Everything is created through the application's own HTTP routes. Direct SQL is
+used for exactly three fixture steps, each because no HTTP route may do it:
+
+1. **Approve the teacher.** `POST /auth/teacher/register` parks a new teacher as
+   `pending` (default `registration.policy` is `approval`) and refuses the
+   sign-in until a platform admin approves. A fresh installation has no admin, so
+   the suite approves only the account it just created:
+   ```sql
+   UPDATE users SET status = 'active', approved_at = now() WHERE id = $1;
+   UPDATE workspaces SET status = 'active' WHERE id = $1;
+   ```
+   The pending state itself is asserted first (subtests 1–2 of the flow file), so
+   the approval workflow is still covered; only the admin's click is simulated.
+
+2. **Expire a session.** "An expired session is rejected" would otherwise need a
+   real TTL wait. The suite moves the stored expiry into the past and then makes
+   the request the guard must refuse:
+   ```sql
+   UPDATE refresh_sessions SET expires_at = now() - interval '1 second'
+    WHERE access_hash = sha256(<access token>);
+   ```
+
+3. **Produce the legacy "membership without a class" row.** The create/update
+   routes refuse to write a student without a class, so the only way to test the
+   boundary is the state old data still carries:
+   ```sql
+   UPDATE students SET class_id = NULL WHERE id = $1;
+   UPDATE student_enrollments SET class_id = NULL WHERE student_id = $1;
+   ```
+
+Every other action — registration, login, profile, class, student, question,
+exam, publish, assignment, attempt, answers, submit, grading, release, photo
+upload/read/delete — is a real HTTP request to the running server.
+
+---
+
+## 5. Cleanup, and how to verify it
+
+Each suite deletes everything it created at the end of the run and then *counts
+the rows back* (`cleanup()` in `tests/e2e/helpers.js`). The final subtest fails
+if any of the following is non-zero: `users`, `workspaces`, `teacher_profiles`,
+`workspace_memberships`, `students`, `student_enrollments`,
+`student_credentials`, `student_photos`, `classes`, `questions`, `exams`,
+`exam_questions`, `exam_assignments`, `exam_attempts`, `exam_answers`,
+`grading_records`, `published_results`, `refresh_sessions`, `audit_events`,
+`auth_events`. It also asserts the sessions of the deleted accounts are refused
+afterwards (401), and that the append-only audit trigger is enabled again.
+
+Two details are worth knowing:
+
+* **`audit_events` is append-only** (migration 29 installs
+  `audit_events_no_mutation`), and its foreign keys to `workspaces`, `users` and
+  `students` are `NO ACTION`. Without removing the audit rows it wrote, the suite
+  could never delete the records it created. The cleanup therefore disables that
+  one trigger **inside a single transaction**, deletes only rows whose
+  `workspace_id` / `actor_user_id` / `actor_student_id` belong to this run, and
+  re-enables it before committing. Postgres DDL is transactional, so a failed
+  cleanup rolls the trigger back into place; the final subtest re-reads
+  `pg_trigger.tgenabled` to prove it.
+* **Authentication rate limits** live in `auth_rate_limits`. The suite clears the
+  two address-scoped buckets it charges (`register:<ip>`, `failed:<ip>`) before
+  the first request, so several runs in one 15-minute window are not throttled by
+  their own history, and again at the end, together with every key created during
+  the run. Per-identity buckets of other processes are left alone.
+
+Verify by hand after a run (all zeros):
+
+```bash
+docker compose --project-name app --project-directory "$BASE44_PROJECT_ROOT" \
+  -f "$BASE44_CONFIG_ROOT/docker-compose.base44.yml" exec -T db \
+  psql -U cmec -d cmec -c "select (select count(*) from users) users,
+    (select count(*) from workspaces) ws, (select count(*) from students) students,
+    (select count(*) from exams) exams, (select count(*) from audit_events) audit,
+    (select count(*) from auth_events) auth_events,
+    (select count(*) from auth_rate_limits) rate_limits;"
+```
+
+A crash mid-run is covered by a `t.after` safety net that runs the same cleanup.
+If a process is killed outright, the same function can be called from a one-off
+script; the statements are the `CLEANUP_STEPS` table in `helpers.js`.
+
+---
+
+## 6. The browser gap (stated plainly)
+
+**Not covered by this suite, because there is no browser:**
+
+* the SPA is never rendered: no route changes, no component state, no
+  `localStorage`/`sessionStorage`, no client-side validation messages;
+* the **photo consent checkbox** (`src/ui/server-teacher.js`, which refuses to
+  send the file until it is ticked) is *client-only*: subtest 15 of
+  `negative-security.test.js` proves the API accepts an upload with no consent
+  flag and even with `consent: false`. Nothing in this suite can click the box;
+* upload progress, drag-and-drop, the exam timer countdown and the auto-save
+  indicator are UI behaviour with no API surface;
+* keyboard navigation, focus handling, RTL layout, responsive breakpoints, the
+  page-level CSP as a browser enforces it, and the static frontend's own routes;
+* anything that would only fail in a real DOM (e.g. a broken `fetch` call in a
+  click handler).
+
+Partially compensating, in the existing suites: `tests/*.test.js` exercise the
+SPA's own modules without a DOM (for example `tests/auth-screen.test.js`,
+`tests/photo-upload.test.js`, `tests/api-client.test.js`), and the backend's
+in-process suites cover service-level behaviour. Neither replaces a browser.
+
+Closing the gap needs a decision the owner has to make (a new devDependency and
+a browser binary in CI): add Playwright, point it at the dev stack
+(`http://localhost:3000`), and drive the same flows through the UI with
+`data-testid` hooks. The API-level suite here would remain useful as the
+faster, database-verifying layer underneath it.
+
+---
+
+## 7. CI wiring (not done)
+
+`.github/workflows/ci.yml` is **not** modified by this change: the workflow's
+pinning is owned by another change, and wiring this suite in is more than a
+single added step. It also cannot run inside the existing `backend` job, which
+uses throwaway `DATABASE_URL_TEST` databases and an in-process server.
+
+What it would take, concretely, as a separate job:
+
+1. a PostgreSQL service (the `backend` job's pattern), then run the migrations
+   (`node dist/database/run-migrations.js`) with `NATIONAL_CODE_HMAC_KEY` and
+   `NATIONAL_CODE_ENC_KEY` set to the same public CI values the `backend` job
+   already uses;
+2. start the API in the background (`node dist/main.js`) with `PORT=4000` and the
+   same `DATABASE_URL`;
+3. poll `http://127.0.0.1:4000/api/v1/health/ready` until it answers 200;
+4. `E2E_BASE_URL=http://127.0.0.1:4000/api/v1 node --test tests/e2e/*.test.js`.
+
+The cleanup disables the audit trigger for the length of one transaction, which
+needs table ownership — the CI role is the PostgreSQL superuser, so it works, but
+a restricted deployment role would not be able to run the suite.
+
+---
+
+## 8. Observations recorded while writing the suite
+
+* **Photo consent is not a server-side rule.** See subtest 15 of
+  `negative-security.test.js`. If server-side consent enforcement is added, that
+  subtest must flip to expecting a refusal.
+* **The class-less refusal is a 403 with a moving error code.** The server that
+  this suite was written against answers `FORBIDDEN`; a dedicated
+  `CLASS_REQUIRED` code exists in `backend/src/common/errors.ts` and is expected
+  by `backend/src/test/attempt-start-race.test.ts`. The API-level suite asserts
+  the invariant that must hold either way — 403, and no attempt row created —
+  and accepts both codes, so it does not break while that change lands.
+* **Every flow in scope passed** on the stack used for development: 40 tests, 0
+  failures, 0 skips, repeatable back to back (each run leaves the database
+  empty).
