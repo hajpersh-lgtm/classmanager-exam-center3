@@ -22,7 +22,7 @@ const crypto = require('node:crypto');
 
 /** Directories that are never source, exactly as the packager skips them. */
 const SKIPPED_DIRS = new Set([
-  '.git', 'node_modules', 'dist',
+  '.git', 'node_modules', 'dist', 'public',
   '.vscode', '.idea', '.cache', '.venv', 'venv',
   'coverage', '.nyc_output', 'tmp', '.tmp', 'logs', 'backups',
 ]);

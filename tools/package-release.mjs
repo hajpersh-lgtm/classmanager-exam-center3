@@ -58,8 +58,13 @@ const realRoot = fs.realpathSync(root);
 
 // Directories that are never source: the repository itself, installed
 // dependencies, build output, editor/tool caches and local runtime folders.
+// `public/` is generated build output: `tools/build-frontend.mjs` writes the
+// minified production bundle there and the cPanel deploy builds it on the host,
+// so a developer who ran that build before packaging used to ship a second,
+// stale copy of the frontend inside the release ZIP. It is `.gitignore`d and no
+// tracked file lives under it; the release carries the source it is built from.
 const SKIP_DIRS = new Set([
-  '.git', 'node_modules', 'dist',
+  '.git', 'node_modules', 'dist', 'public',
   '.vscode', '.idea', '.cache', '.venv', 'venv',
   'coverage', '.nyc_output', 'tmp', '.tmp', 'logs', 'backups',
 ]);

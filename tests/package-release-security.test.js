@@ -315,3 +315,36 @@ test('a symlink is refused even when it stays inside the package root', () => {
     fs.rmSync(project.base, { recursive: true, force: true });
   }
 });
+
+/* `public/` is generated build output: `tools/build-frontend.mjs` writes the
+ * minified production bundle there and `deploy/cpanel/build.sh` builds it on the
+ * host. A developer who ran that build before packaging used to ship a second,
+ * stale copy of the frontend inside the release ZIP — and the ZIP then described
+ * the build directory instead of the commit. The packager skips it by rule. */
+test('generated public/ build output never ships, even when the build ran first', () => {
+  const project = makeFixture();
+  try {
+    write(project.root, 'public/index.html', '<!doctype html>\n<title>' + SECRET + '-built-page</title>\n');
+    write(project.root, 'public/assets/app.js', "console.log('" + SECRET + "-bundle');\n");
+    write(project.root, 'public/src/styles/app.css', 'body{color:red}\n');
+
+    const result = pack(project.root);
+    assert.equal(result.status, 0, 'the packager succeeds while a build directory is present: ' + result.stderr);
+
+    const entries = readZip(fs.readFileSync(project.zip));
+    const packaged = entries
+      .map((entry) => entry.name.slice(RELEASE.length + 1))
+      .filter((name) => name.split('/')[0] === 'public');
+    assert.deepEqual(packaged, [], 'no generated public/ file reaches the archive');
+
+    const names = entries.map((entry) => entry.name);
+    assert.equal(names.includes(RELEASE + '/src/app.js'), true, 'the source the bundle is built from still ships');
+    assert.equal(
+      (result.stdout + result.stderr).includes(SECRET),
+      false,
+      'the excluded build output is never read, so its content cannot reach the output'
+    );
+  } finally {
+    fs.rmSync(project.base, { recursive: true, force: true });
+  }
+});

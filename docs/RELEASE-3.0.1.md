@@ -111,7 +111,7 @@ is the photo upload body (below), which the server keeps compatible with the old
 | Artifact | Size | Built from |
 | --- | --- | --- |
 | `dist/Xdars_v3.0.1.html` | 2923 KB, 90 inlined modules | `node build.mjs` on this commit |
-| `dist/xdars-3.0.1.zip` | 5570 KB, 633 files | `node tools/package-release.mjs` on this commit |
+| `dist/xdars-3.0.1.zip` | 4343 KB, 602 files | `node tools/package-release.mjs` on this commit |
 
 Both are produced from the same checkout and rebuilt together after the last code change, so the
 ZIP carries the same standalone HTML as `dist/`. The archive was rebuilt once more on the merged
@@ -122,7 +122,13 @@ because the merge changed no input to it — `git diff affcfc8^1 affcfc8` touche
 files — and the packaged HTML still matches `dist/Xdars_v3.0.1.html` byte for byte. The archive was repacked
 once more after the second audit round (the commit-based release-tree check and the
 ownership-repair message); the standalone HTML was left untouched again, because neither change is
-an input to `build.mjs`. `build.mjs` and
+an input to `build.mjs`. One more repack followed the frontend-bundle work, and it fixed a real
+leak: `tools/build-frontend.mjs` writes the production bundle into `public/`, the packager walked
+that directory, and the archive therefore carried 31 generated files plus a stale copy of this
+file. The commit-based tree check reported it as "the archive carries a file the tree does not
+have". `tools/package-release.mjs` now skips `public/` by explicit rule, exactly like `dist/`, and
+`tests/package-release-security.test.js` proves that a build directory present in the working tree
+never reaches the archive — which is why the file count dropped from 633 to 602. `build.mjs` and
 `package-release.mjs` refuse to run when `package.json` and `src/core/version.js` disagree;
 `tests/version.test.js` enforces the remaining mirrors. The ZIP refuses any `Xdars_v*.html` that is
 not the current version.
@@ -132,8 +138,9 @@ Checks on the package:
 - the ZIP contains the current backend (`student-photo-codec.ts`, the matching changes, the
   membership fix) and every document of this release, including this file;
 - the ZIP does **not** contain the current release's manifest — it ships beside the archive;
-- no `.env` with a value, no key material (`*.pem`, `*.key`, `*.p12`), no `node_modules` and no
-  `.git` directory is included; the committed `*.example` templates carry placeholders only;
+- no `.env` with a value, no key material (`*.pem`, `*.key`, `*.p12`), no `node_modules`, no
+  `.git` directory and no generated `public/` build output is included; the committed
+  `*.example` templates carry placeholders only;
 - the packager refuses, by explicit rule rather than by `.gitignore`, every environment file
   except the `*.example` templates, private keys and credential stores, database dumps, backup
   archives, logs and temporary files, and every symlink — so a link can never pull a file from
@@ -270,8 +277,8 @@ remaining-work list are in **`docs/SECURITY-3.0.1.md`** (with the raw `npm audit
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` (Node.js 22.23.5) | **1004 passed, 1 skipped, 0 failed** (1005 tests; the new ones are the five production-bundle checks plus the commit-based tree regression and the ownership-repair message) |
-| Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **13 passed, 0 failed**: the expectations come from the commit's objects (`git ls-tree HEAD`), not the index or the working tree; the committed ZIP reconciles with every tracked path and byte, each synthetic failure mode (extra, missing, one changed byte, escape) is rejected, and a new regression test proves a path present in the commit but absent on disk still resolves from the object |
+| Frontend / shared engine / packaging rules | `node --test tests/*.test.js` (Node.js 22.23.5) | **1005 passed, 1 skipped, 0 failed** (1006 tests; the new ones are the five production-bundle checks, the commit-based tree regression, the ownership-repair message and the generated-`public/` packaging exclusion) |
+| Release ZIP against the Git tree | `node --test tests/release-tree-3.0.1.test.js` | **13 passed, 0 failed**: the expectations come from the commit's objects (`git ls-tree HEAD`), not the index or the working tree; the committed ZIP reconciles with every tracked path and byte, each synthetic failure mode (extra, missing, one changed byte, escape) is rejected, a new regression test proves a path present in the commit but absent on disk still resolves from the object, and a generated `public/` build directory present in the working tree is refused by rule (`tests/package-release-security.test.js`) |
 | sharp binding on Linux | `node deploy/cpanel/verify-sharp-native.js backend` and `backend/src/test/sharp-native.test.ts` | binding `0644`, sharp 0.35.6 / libvips 8.18.8 loads and encodes 44 bytes; a `0600` install is repaired to `0644` by read bits only and loads |
 | sharp binding under a hardened umask | `umask 077; npm ci` in a clean `node:24-bookworm-slim` container, then `verify-sharp-native.js` | `npm ci` installed the binding `0600`; the check repaired it to `0644` (read bits only) and then loaded sharp 0.35.6 / libvips 8.18.8 and encoded 44 bytes |
 | Backend unit + integration on PostgreSQL 16 | `npm test` in the API container against `db` (PostgreSQL 16.16) | **738 passed, 0 failed, 0 skipped** (parallel, 150 s; the eight new photo-ingress tests included) |
