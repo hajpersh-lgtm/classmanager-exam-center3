@@ -167,7 +167,7 @@ it never asks that route before it starts replacing files. Those defects can eac
 unproven — the old report recorded nothing but the status code. A host running `2.0.0` can roll back
 a healthy release; upgrade it before the next publish.
 
-A digest that matches neither row is an unknown build: treat it as untrusted, do not run it, and
+A digest that matches none of the pinned rows is an unknown build: treat it as untrusted, do not run it, and
 replace it from a known commit instead of interrogating it.
 
 The `2.2.0` row is the current repository candidate; the `2.1.0` row is the build still installed on this host. The `2.0.0` row is the earlier build that `2.1.0` replaced. An earlier `2.0.0` build (PR #88, `47ba55f`, SHA-256
