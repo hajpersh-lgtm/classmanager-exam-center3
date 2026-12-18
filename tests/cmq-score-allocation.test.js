@@ -185,7 +185,10 @@ test('the teacher states the exam total, and it outranks the package total', () 
   assert.equal(imports().totalScoreOf(imports().getBatch(batch.id)), 20);
 
   assert.throws(() => imports().setTotalScore(batch.id, 0), /بارم کل/);
+  assert.throws(() => imports().setTotalScore(batch.id, 0.1), /بارم کل/);
   assert.throws(() => imports().setTotalScore(batch.id, 'abc'), /بارم کل/);
+  assert.equal(scoring().readScore(0.25).state, 'ok');
+  assert.equal(scoring().readScore(0.1).state, 'invalid');
 
   // Clearing the teacher's value falls back to the package's own total.
   imports().setTotalScore(batch.id, '');
