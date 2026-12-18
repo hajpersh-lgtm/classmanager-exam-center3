@@ -1,60 +1,254 @@
-# Exam-cycle load testing (R12)
+# Exam-cycle load testing
 
-Reusable k6 harness that simulates real student exam activity against the API:
-sign-in, dashboard, assigned exams, opening an exam, repeated answer autosave,
-simultaneous saves from many students, submission, and result retrieval.
+A k6 harness that simulates real student exam activity against the Xdars API:
+sign-in, dashboard, assigned exams, opening an exam, repeated answer autosaves
+with think time, a single submission and reading the result.
 
-## Safety rules
+It exists to answer one question: **how many students can take an exam at the
+same time before the system stops behaving?** Everything here is built so that
+question can only ever be asked of a disposable environment.
 
-- Run it **only** against an isolated, disposable database — never production and
-  never the live TNTcloud database.
-- `seed.mjs` refuses non-local hosts unless `ALLOW_REMOTE=1` is set, and that
-  flag must only ever be used for a disposable environment.
-- Data is synthetic: fixture national codes are generated (valid checksum) and
-  every account uses the same test password. No real student data is involved.
-- A seeded environment is disposable: drop the database when the run is done.
+> **Status.** The harness, the target guard, the seeder and their tests are in
+> the repository. It has **not** been run against any real environment — no
+> staging host exists yet. See `docs/R12-LOAD-TESTING-PLAN.md` for what is still
+> missing (server-side metrics, a dedicated staging host, owner decisions).
 
-## Setup
+---
 
-1. Create a disposable database and apply migrations to it (the app's own
-   migration runner, no destructive migration against an existing database):
+## 1. Safety: the target guard
+
+`guard.js` is imported by both the k6 script and the seeder, and it runs **before
+the first request is built**. If it refuses the target, no HTTP is sent at all.
+
+| Target | Result |
+| --- | --- |
+| `xdars.ir` and **every** subdomain (`exam.xdars.ir`, `www`, `app`, …) | **Refused, always.** No flag can open it. |
+| `localhost`, `127.x.x.x`, `::1`, single-label names (`api`, `r12-api`) | Allowed, environment `local` |
+| Any other host | Allowed **only** with all three: `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1`, `CONFIRM_REMOTE_TARGET=<exact host>` |
+| `LOADTEST_ENV=production` | Refused, for every target |
+| Non-http(s) URL, credentials in the URL, malformed host/port | Refused |
+
+The production refusal is checked **before** any confirmation flag is read, so it
+has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
+today's hostnames: a staging site parked in the production zone is still
+production traffic.
+
+Reset/cleanup in the seeder additionally requires `RESET=1` **and**
+`CONFIRM_RESET=1`.
+
+Verifying the guard needs no server at all — it is covered by
+`tests/loadtest-guard.test.js`.
+
+---
+
+## 2. What one VU actually does
+
+The scenario is `per-vu-iterations` with `vus: VUS, iterations: 1`. One VU is one
+student, and it does the following exactly once per run:
+
+| Step | Request | Count per VU |
+| --- | --- | --- |
+| sign in | `POST /auth/student/login` | **1** (never retried) |
+| own account | `GET /auth/me` | 1 |
+| assigned exams | `GET /student/assignments` | 1 (and the fixture must be in the list) |
+| open the exam | `POST /student/assignments/:id/start` | **1** (never retried) |
+| answer saves | `PUT /student/attempts/:id/answers/:qid` | many, spread over `HOLD` |
+| submit | `POST /student/attempts/:id/submit` | **1** (never retried) |
+| result | `GET /student/attempts/:id/result` | 1 |
+
+The session token from the single sign-in is reused for every later request, so
+a VU never signs in twice and a run never doubles its login traffic.
+
+### The hold window
+
+`HOLD` is not a k6 stage: it is the length of the answer-saving loop **inside**
+the iteration. Each VU keeps answering until `HOLD` seconds have passed, then
+submits. That is why the VUs are genuinely busy during the hold instead of
+sitting idle after one cycle — the defect the audit found in the previous
+harness, where every VU ran one cycle and then did nothing.
+
+Between saves each VU waits a random `THINK_MIN`–`THINK_MAX` seconds (default
+**15–30 s**, i.e. a student reading a question), so a 60-second hold produces
+about two to four saves per student instead of a tight request loop. The last
+pause is clipped to the deadline.
+
+`RAMP` staggers the VUs' start times across the first `RAMP` seconds inside their
+own iteration — a ramp without a second iteration, so nobody signs in twice.
+
+### Controlled answers vs real errors
+
+| Response | Meaning | Reported as |
+| --- | --- | --- |
+| `201` + `duplicate: true` on submit | the real idempotency contract: this attempt was already submitted | `duplicate_submits` (a first submit that hits it is an integrity anomaly and fails `submit_success`) |
+| `409` / `410` / `423` | already submitted, expired, locked | `controlled_conflicts`, ends that VU's cycle, never retried |
+| `429` | rate limited | `rate_limited_responses` |
+| `5xx`, timeout, network error, unexpected `4xx` | infrastructure or contract failure | `real_error_rate` |
+
+`http_req_failed` is deliberately **not** used as the gate: it counts a
+controlled `409` as a failure, which is exactly the confusion this harness
+removes. The gates are the per-step metrics below.
+
+---
+
+## 3. Metrics and thresholds
+
+Every step has its own Trend, so a slow answer save can never hide behind a fast
+login.
+
+| Metric | Type | Gate |
+| --- | --- | --- |
+| `login_ms` | Trend | p95 < 1500, p99 < 3000 |
+| `me_ms` | Trend | p95 < 1200, p99 < 2500 |
+| `assignments_ms` | Trend | p95 < 1200, p99 < 2500 |
+| `start_ms` | Trend | p95 < 2000, p99 < 4000 |
+| `save_ms` | Trend | p95 < 800, p99 < 1600 |
+| `submit_ms` | Trend | p95 < 3000, p99 < 6000 |
+| `result_ms` | Trend | p95 < 1200, p99 < 2500 |
+| `login_success`, `assignments_success`, `start_success`, `save_success`, `submit_success`, `result_success`, `cycle_success` | Rate | **≥ 0.99** |
+| `real_error_rate` | Rate | < 0.01 |
+| `answers_saved`, `answer_save_failures`, `attempts_started`, `attempts_resumed`, `attempts_submitted`, `results_received`, `duplicate_submits`, `cycles_completed`, `controlled_conflicts`, `rate_limited_responses` | Counter | reported |
+
+> **These time values are provisional starting points, not an approved SLO.**
+> They are meant to be re-baselined on the real staging host, and only the owner
+> can adopt them as a target.
+
+The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
+
+---
+
+## 4. Setup
+
+1. Create a **disposable** database and migrate it with the app's own runner:
 
    ```sh
-   docker compose exec -T postgres psql -U cmec -d postgres -c "CREATE DATABASE r12_load"
+   docker compose exec -T db psql -U cmec -d postgres -c "CREATE DATABASE r12_load"
    docker compose run --rm --no-deps \
-     -e DATABASE_URL="postgres://cmec:<local-dev-password>@postgres:5432/r12_load" migrate
+     -e DATABASE_URL="postgres://cmec:<local-dev-password>@db:5432/r12_load" migrate
    ```
 
-2. Start an API instance pointed at that database (port 4100 keeps it separate
-   from the dev stack on 4000), then wait for `/api/v1/health/ready`.
+2. Start an API instance against that database on its own port (4100 keeps it
+   apart from the dev stack on 4000) and wait for
+   `GET /api/v1/health/ready` to answer `200`.
 
-3. Seed fixtures:
+3. Make sure the load teacher can be activated. Registration is `pending` by
+   default; on the disposable environment set the platform setting
+   `registration.policy` to `open` (so registration activates the account) or
+   approve the account through the admin surface
+   (`POST /admin/teachers/:id/approve`). The seeder reads that answer and stops
+   with instructions if the account is still pending — it never bypasses it.
+
+4. Seed fixtures:
 
    ```sh
    BASE=http://localhost:4100/api/v1 OUT_DIR=/tmp/r12 node tools/loadtest/seed.mjs
    ```
 
-   The teacher account is created as *pending*. Approve/activate it in the
-   disposable database, then re-run the seeder — it signs in and completes the
-   profile on the second pass.
+   The seeder writes `fixtures.json` (exam and assignment id per level) and
+   `students.json` (national code + password per student).
 
-## Running
+---
+
+## 5. Running
+
+The seeder and the harness must agree on the same fixtures, so mount the
+seeder's output directory at `/scripts`.
 
 ```sh
-docker run --rm --network app_default \
-  -v "$PWD/tools/loadtest:/lt:ro" -v /tmp/r12:/scripts \
-  -e BASE=http://api-r12:4100/api/v1 -e LEVEL=50 -e VUS=50 -e RAMP=20 -e HOLD=60 \
-  grafana/k6:0.54.0 run --summary-trend-stats "avg,min,med,max,p(90),p(95),p(99)" /lt/k6-exam-cycle.js
+docker run --rm --network host \
+  -v "$PWD/tools/loadtest:/lt:ro" -v /tmp/r12:/scripts:ro \
+  -e BASE=http://localhost:4100/api/v1 \
+  -e LEVEL=50 -e VUS=50 -e HOLD=60 \
+  grafana/k6:0.54.0 run /lt/k6-exam-cycle.js
 ```
 
-Each level has its own published exam and assignment (`LEVEL=50|100|200`), so a
-level never collides with attempts from another level. Use `OFFSET` when a small
-baseline run should reuse an exam without touching students used by a bigger run.
+`--network host` makes the API on the host's `localhost:4100` reachable. If k6
+runs on the same compose network instead, point it at the service name —
+`-e BASE=http://r12-api:4100/api/v1` — a single-label name is treated as local.
 
-`seed.mjs` prints the created ids; `fixtures.json` maps `exam_<level>` /
-`assignment_<level>` for the harness.
+### Exact local smoke command
 
-## Integrity checks after a run
+A smoke run is **5 VUs, one small level, a short hold, short think time**: it
+answers "does the whole cycle work end to end", not "how fast is it".
+
+```sh
+# 1. seed a tiny level for the smoke
+BASE=http://localhost:4100/api/v1 OUT_DIR=/tmp/r12 STUDENTS=5 LEVELS=5 QUESTIONS=5 \
+  node tools/loadtest/seed.mjs
+
+# 2. five students, 30-second hold, 5-10 second think time
+docker run --rm --network host \
+  -v "$PWD/tools/loadtest:/lt:ro" -v /tmp/r12:/scripts:ro \
+  -e BASE=http://localhost:4100/api/v1 \
+  -e LEVEL=5 -e VUS=5 -e HOLD=30 -e THINK_MIN=5 -e THINK_MAX=10 \
+  grafana/k6:0.54.0 run /lt/k6-exam-cycle.js
+```
+
+A smoke run passes when every success Rate is `1.00`, `duplicate_submits` is 0
+and `cycles_completed` equals the number of VUs.
+
+### Parameters
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BASE` | `http://localhost:4100/api/v1` | API root. Subject to the guard. |
+| `LOADTEST_ENV` | `local` | `local` or `staging` only. |
+| `LEVEL` | `50` | Which seeded level's exam/assignment to use. |
+| `VUS` | `LEVEL` | Number of students. |
+| `OFFSET` | `0` | Index into `students.json`, to pick a different cohort. |
+| `RAMP` | `0` | Seconds over which VU start times are staggered. |
+| `HOLD` | `60` | Seconds each VU keeps answering before submitting. |
+| `THINK_MIN` / `THINK_MAX` | `15` / `30` | Think time between saves, in seconds. |
+| `MAX_SAVES` | `200` | Upper bound on saves per VU. |
+| `SHARED_NAT_IP` | unset | **Opt-in only.** Send this one address as `X-Forwarded-For` for every VU, to simulate a school behind one NAT. |
+| `FIXTURES` / `STUDENTS` | `/scripts/…` | Where the seeder's output is mounted. |
+
+**No synthetic client address is sent by default.** The previous harness invented
+a distinct `X-Forwarded-For` per VU, which hid the real shared-IP behaviour (and
+with `TRUST_PROXY=1` it actually changed how the API keyed its rate limits). A
+shared-NAT run is now an explicit scenario you opt into.
+
+### Seeder parameters
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `STUDENTS` | `200` | Students to seed (max 2000), imported in batches of 500. |
+| `QUESTIONS` | `10` | MCQ questions (max 60). |
+| `LEVELS` | `50,100,200` | Levels to build an exam + assignment for. |
+| `RUN` | epoch ms | Run id. Every exam title carries it, so a rerun gets fresh exams instead of hitting finished attempts. |
+| `RESET` + `CONFIRM_RESET` | off | Archive/remove this seeder's own previous exams, assignments and questions first. |
+
+---
+
+## 6. Scenario taxonomy
+
+| Scenario | Shape | What it answers | Example |
+| --- | --- | --- | --- |
+| **Smoke** | 5 VUs, one small level, 30 s hold, think 5–10 s | Does the whole cycle work end to end? | §5 |
+| **Baseline** | VUS = the expected real cohort, `RAMP=0`, one hold | What does one realistic cohort look like on an idle system? The reference for every later comparison. | `VUS=50 HOLD=300` |
+| **Load** | Ramp to the expected peak over minutes, hold for the length of a real exam | Does the system stay inside its thresholds at expected peak? | `VUS=200 RAMP=120 HOLD=1800 THINK_MIN=15 THINK_MAX=30` |
+| **Stress** | Ramp past the expected peak until thresholds break | Where does it break, and what breaks first? | `VUS=400 RAMP=300 HOLD=1800` |
+| **Spike** | Sudden jump (short ramp) then hold | Does a burst of students arriving at once (exam start) degrade the system or recover? | `VUS=200 RAMP=10 HOLD=600` |
+| **Soak** | Moderate VUs for hours | Do memory, connections or pool usage drift over time? | `VUS=50 HOLD=14400` (4 h) |
+| **Breakpoint** | Step the level up between runs until a gate fails | The highest level that still passes, and the first metric to fail. | 50 → 100 → 200 → 300 … |
+| **Recovery** | Breakpoint run, then a smoke run immediately after | Does the system return to baseline once load stops? | breakpoint, then §5 |
+
+Rules that apply to all of them:
+
+- **HOLD must stay well below the seeded exam duration** (60 min). If an attempt
+  expires mid-run, saves start answering `410`, which is a controlled response
+  and correctly lowers `save_success`.
+- `RAMP` staggers start times but does not change the login count: still exactly
+  one per VU.
+- Every level has its own exam and assignment, so levels never collide; every
+  run has its own `RUN` id, so a rerun never reuses an exhausted exam.
+- Rate limits are real: sign-in is 10 attempts per 15 minutes per
+  (address + identity) and the address-wide failure budget only counts failed
+  sign-ins. One login per VU with correct credentials stays inside that; a
+  harness that retried a failed login would not.
+
+---
+
+## 7. Integrity checks after a run
 
 ```sql
 -- no student may have two attempts for the same assignment
@@ -69,12 +263,23 @@ SELECT count(*), min(c), max(c) FROM
 SELECT count(*) FROM (SELECT attempt_id, question_id FROM exam_answers
   GROUP BY 1,2 HAVING count(*)>1) d;
 
--- last-write value survived concurrent autosave (harness writes (2+position)%4)
+-- every saved answer is a valid option index for its own question snapshot
 SELECT count(*) FROM exam_answers a
-  JOIN exam_attempts t ON t.id=a.attempt_id
-  JOIN exam_questions q ON q.exam_id=t.exam_id AND q.question_id=a.question_id
-  WHERE (a.answer)::text::int <> (2 + q.position) % 4;
+  JOIN exam_attempts t ON t.id = a.attempt_id
+  JOIN LATERAL jsonb_array_elements(t.snapshot->'questions') q
+    ON (q->>'id') = a.question_id::text
+  WHERE jsonb_typeof(a.answer) = 'number'
+    AND (a.answer)::text::int >= jsonb_array_length(q->'options');
 ```
 
-A repeated submit must answer `{ "duplicate": true }` with the same attempt id,
-and another student's attempt must answer `403`.
+A repeated submit must answer `201` with `{ "duplicate": true }` — not `409`.
+
+---
+
+## 8. What this harness still cannot see
+
+Client-side latency is only half of a capacity answer. CPU, RAM, disk I/O,
+PostgreSQL connections, pool saturation, query latency and Passenger process
+memory are **not** collected by k6. The collection plan — including which of
+these cPanel/LiteSpeed/Passenger already expose and which need a separate tool —
+is in [`docs/R12-LOAD-TESTING-PLAN.md`](../../docs/R12-LOAD-TESTING-PLAN.md).

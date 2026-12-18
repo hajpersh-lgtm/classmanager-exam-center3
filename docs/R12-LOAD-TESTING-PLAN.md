@@ -1,0 +1,151 @@
+# R12 — Load-testing readiness: server-side metrics and staging plan
+
+**Status: plan only.** Nothing in this document has been executed. No staging
+host exists, no load test has been run against any environment, and no paid
+infrastructure has been created. It records what the harness can and cannot
+measure, how to collect the rest without buying anything, and what a dedicated
+test host would need.
+
+Related: [`tools/loadtest/README.md`](../tools/loadtest/README.md) (harness),
+[`docs/R11-PERFORMANCE-HARDENING.md`](R11-PERFORMANCE-HARDENING.md) (what the
+application already does about latency), [`docs/DEPLOYMENT-CPANEL.md`](DEPLOYMENT-CPANEL.md)
+(host topology).
+
+---
+
+## 1. What is measured today
+
+The k6 harness measures the **client's** view: per-step latency (login,
+assignments, start, answer save, submit, result), per-step success rates, the
+cycle completion rate, and the counters for saved answers, submitted attempts,
+received results, duplicate submits and controlled conflicts. See the README's
+metric table.
+
+That answers "how slow does the exam feel to a student". It does not answer "why",
+and it cannot tell a database bottleneck from a Passenger memory ceiling.
+
+## 2. What is missing, and where each number comes from
+
+| # | Metric | Why it matters | Source | Available from cPanel? | Effort |
+| --- | --- | --- | --- | --- | --- |
+| 1 | CPU usage (account / process) | first saturation signal | cPanel **Resource Usage / Metrics** (coarse, typically ~5-minute buckets and per-account) | Yes, coarse | none |
+| 2 | RAM usage (account / process) | Passenger restarts and OOM risk | same as above for the account; per-process RSS needs `ps` over SSH | Partly | none / SSH |
+| 3 | Disk I/O (IOPS, throughput) | the database and logs share the same disk | cPanel Resource Usage (if the host exposes I/O graphs); otherwise `iostat -x 5` | Partly | none / SSH |
+| 4 | PostgreSQL `active` / `idle` connections | the real concurrency the API is holding | `SELECT state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1;` | Only with SQL access (phpPgAdmin or `psql` over SSH) | low |
+| 5 | Pool connections in use vs `DB_POOL_MAX` | saturation starts long before errors | pool size is `DB_POOL_MAX` (default **10**, `idleTimeoutMillis` 30 s, `connectionTimeoutMillis` 10 s — `backend/src/config.ts`); in-use count ≈ active sessions from #4 | No | low (derive) |
+| 6 | Pool wait time | the number that predicts the first timeout | **not observable today.** A saturated pool surfaces only as a 10 s `connectionTimeoutMillis` wait or an error. Needs a small instrumentation change in the data source | No | **code change** |
+| 7 | Query latency (p95 per statement) | finds the one query that degrades under load | `pg_stat_statements` (needs `shared_preload_libraries` + restart) or `log_min_duration_statement` (log access needed) | Needs host permission | medium |
+| 8 | Passenger processes (count, RSS, age) | concurrency ceiling and memory drift | cPanel Node.js app settings for pool size; `ps -o pid,rss,etime -C node` or `passenger-status` over SSH | Partly | none / SSH |
+| 9 | Memory and response-time trend over a long run | the soak question: drift vs steady state | #2 sampled on a fixed interval + the k6 Trend series | Partly | low |
+
+Two application endpoints make correlation easy and cost nothing:
+`GET /api/v1/health/live` (liveness, no dependency touched) and
+`GET /api/v1/health/ready` (200 only while PostgreSQL answers, 503 otherwise).
+
+> Items marked "needs host permission" and "code change" are **not** part of this
+> change: they touch the production backend or the host, which is out of scope
+> for a repository-only readiness step. They are listed so the decision is
+> explicit rather than forgotten.
+
+## 3. Phase A — collect what already exists (no cost)
+
+Run these around any future run, on the host that runs the API. Nothing here
+installs anything.
+
+| Every | Command / query | Produces |
+| --- | --- | --- |
+| 30 s | `ps -o pid,rss,etime,pcpu -C node` | Passenger/Node RSS and age → #2, #8, #9 |
+| 30 s | `SELECT now(), state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1,2 ORDER BY 1;` | #4 → #5 |
+| 5 s | `iostat -x 5 1` (if available) | #3 |
+| once per run | k6 summary (Trends and Rates) | the client side |
+| once per run | `curl -s -o /dev/null -w '%{http_code} %{time_total}\n' https://<host>/api/v1/health/ready` | availability during the window |
+| once per run | cPanel Resource Usage export for the window | #1, #2 coarse |
+
+Practical rules:
+
+- Sample into a file on the host (or a mounted volume), not into the app's logs.
+- Keep the sampling interval at or above 5 s: a tighter loop becomes its own
+  load.
+- A capacity conclusion needs both sides — client Trends **and** these samples,
+  in the same time window. A k6 run without the server side is a latency
+  measurement, not a capacity measurement.
+
+## 4. Phase B — a dedicated test host (proposed, not created)
+
+The audit's hard rule stands: **never load-test on the production host.** k6 and
+the API would compete for the same CPU, and a saturated database would take the
+real exam down.
+
+Proposed topology:
+
+```
+operator ──ssh──> load-driver (small VPS: 2 vCPU / 4 GB)
+                     │  k6 + samplers + report files
+                     │
+                     └──private network──> sut (4 vCPU / 8 GB)
+                                            ├── API (same commit as the release under test)
+                                            ├── PostgreSQL (fresh disposable DB, seeded)
+                                            └── cPanel/Passenger not involved
+```
+
+Rules for the host:
+
+1. **Same commit** as the release being evaluated, built with the normal build.
+2. **Fresh disposable database**, migrated with the app's own runner and seeded
+   with `tools/loadtest/seed.mjs`. Never a production dump: real student national
+   codes must not travel to a test host.
+3. **No public DNS name.** Reachable only from the load driver, and
+   `CONFIRM_REMOTE_TARGET=<exact host>` must be set for every run — the guard
+   makes that non-optional.
+4. **The load driver is separate** from the system under test, otherwise k6's own
+   CPU use shows up as API latency.
+5. **Tear it down** after the campaign; nothing long-lived is needed.
+6. **One run at a time**, with the report saved per run (k6 summary + sampler
+   files + the commit hash).
+
+If a single VPS is the only option, run k6 on it and accept that the client-side
+latency numbers are pessimistic — say so in the report rather than presenting
+them as clean.
+
+## 5. Gates before any run
+
+Every item must be true; a missing gate means the run does not start.
+
+- [ ] `guard.js` authorizes the target (local, or staging with all three
+      confirmations) — proven by the unit tests, not by hope.
+- [ ] The database is disposable and known to be disposable (not "probably").
+- [ ] `GET /api/v1/health/ready` answers 200 before the run.
+- [ ] The seeder completed and its answer-key validation passed.
+- [ ] Samplers from §3 are running and writing to a file.
+- [ ] The run's `RUN` id and commit hash are recorded in the report.
+- [ ] A named owner is present and can stop the run.
+
+## 6. Remaining blockers (from the readiness audit)
+
+| # | Blocker | State after this change |
+| --- | --- | --- |
+| 1 | Harness cycle was one-shot; VUs idle during the hold | **Fixed** — hold is the save loop inside each VU's iteration |
+| 2 | Duplicate-submit metric contradicted the API contract | **Fixed** — read as `201` + `duplicate: true` |
+| 3 | Seed wrote `correctIndex`, so every answer key became option A | **Fixed** — `correct`, validated against the real schema after creation |
+| 4 | No target guard; a mistaken `BASE` could reach production | **Fixed** — production zone refused before the first request |
+| 5 | Controlled responses counted as infrastructure errors | **Fixed** — separate metrics |
+| 6 | **No staging environment** | **Open** — needs an owner decision and (likely) paid hosting |
+| 7 | **No server-side metric collection** | **Open** — Phase A is ready to run, Phase B needs the host |
+| 8 | **Pool wait time is unobservable** | **Open** — needs a small backend instrumentation change |
+| 9 | Thresholds are not an approved SLO | **Open** — owner must adopt or replace the provisional values |
+| 10 | The harness has never run against a real environment | **Open** — cannot be closed from the repository alone |
+
+## 7. Decisions the owner has to make
+
+1. **Staging host**: which provider, which size, and who pays for it. Without it,
+   blockers 6 and 10 cannot close.
+2. **Thresholds**: adopt the provisional p95/p99 values as the SLO, or supply
+   different ones.
+3. **Pool instrumentation**: is a small change to the data source (timing
+   `pool.connect()` and exposing it in the admin health centre) acceptable?
+   Without it, pool saturation can only be inferred.
+4. **Query latency**: may `pg_stat_statements` (or
+   `log_min_duration_statement`) be enabled on the host?
+5. **Shared-NAT scenario**: do real schools sit behind one address? If yes, that
+   scenario needs its own documented run, because it changes how the API keys its
+   rate limits.
