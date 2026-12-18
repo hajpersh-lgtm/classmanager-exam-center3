@@ -193,8 +193,10 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
    BASE=http://localhost:4100/api/v1 OUT_DIR=/tmp/r12 node tools/loadtest/seed.mjs
    ```
 
-   The seeder writes `fixtures.json` (exam and assignment id per level) and
-   `students.json` (national code + password per student).
+   The seeder writes `fixtures.json` (exam and assignment id per level),
+   `students.json` (national code + password per student) and
+   `students-manifest.json` (the workspace id and a SHA-256 of every national
+   code this `OUT_DIR` created — the proof of which accounts are its own).
 
 ---
 
@@ -268,8 +270,7 @@ shared-NAT run is now an explicit scenario you opt into.
 | `LEVELS` | `50,100,200` | Levels to build an exam + assignment for. |
 | `RUN` | epoch ms | Run id. Every exam title carries it, so a rerun gets fresh exams instead of hitting finished attempts. |
 | `RESET` + `CONFIRM_RESET` | off | Archive/remove this seeder's own previous exams, assignments and questions first. |
-| `VERIFY_LOGINS` | `3` | How many student sign-ins to verify before writing `students.json`: a count or `all`. |
-| `VERIFY_PAUSE_MS` | `500` | Pause between sign-in probes. A `429` is never retried past the limiter's window. |
+| `VERIFY_PAUSE_MS` | `500` | Pause between the per-student sign-in probes. Every emitted account is verified; a `429` is never retried. |
 
 ### Workspace ownership
 
@@ -289,19 +290,37 @@ seeding a different workspace. `RESET` runs only after this gate, and even then
 it deletes only exams, assignments and questions carrying the seeder's own
 prefixes — never a class, a student or a foreign row.
 
+### Fail-closed reads
+
+Every list the seeder decides from — classes, exams, questions, students,
+assignments — is read through one helper that stops the run on any network,
+permission or API error, naming the endpoint and the reason. A failed read is
+**never** read as an empty list: an ownership verdict or a reset computed from a
+list that could not be read would be a guess. `RESET` reads all three lists
+before its first delete, so a read failure leaves the workspace untouched.
+
 ### Student reconciliation and sign-in verification
 
-Students are matched on **name and national code**, not name alone (the roster
-only exposes the API's mask, `***1234`, by design). A row with the seeder's name
-but a different national code, two rows with the same name, or an existing
-student without a national code stops the seeder before anything is imported.
+The roster only exposes the API's mask, `***1234`, and a mask is the last four
+digits: two different national codes can share it, so a mask match is
+corroboration, never proof of identity. The proof is `students-manifest.json`,
+which the seeder writes into the same `OUT_DIR` and binds to one `workspaceId`:
+
+- an existing student counts as "ours" only when the manifest records **that
+  exact national code** (SHA-256) for this workspace; a mask match without that
+  entry stops the seeder as unproven;
+- a manifest from another `OUT_DIR`/workspace, or one that can not be read,
+  stops the seeder instead of being treated as empty;
+- a row with the seeder's name but a different national code, two rows with the
+  same name, or an existing student without a national code stops it as before.
 
 The authoritative check is a real sign-in probe, which the API keys by national
-code: the seeder signs in as `VERIFY_LOGINS` existing students **before** it
-imports anything, and as a sample of the freshly imported ones afterwards. A
-refused probe means the credentials do not belong to that account, and
-`students.json` is not written. A `429` stops the run with instructions to wait
-for the auth window — the seeder never works around the limiter.
+code, and it runs for **every** account written to `students.json` — existing
+students before the import, imported ones afterwards. `students.json` is only
+written when every row it carries was proven; there is no sample size that makes
+an unverified credential safe. A `429` stops the run with instructions to wait
+for the auth window: the seeder never retries past the limiter and never emits
+credentials it could not confirm.
 
 ---
 

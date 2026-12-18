@@ -10,13 +10,21 @@
  *
  * The roster endpoint only ever exposes `nationalCodeMasked` (the API's own
  * privacy rule: a national code is never handed out, not even to the workspace
- * that imported it). So the pre-flight comparison uses that mask, and the
- * authoritative check — "this national code with this password signs in" — is a
- * real sign-in probe in `seed.mjs`, which the API keys by national code.
+ * that imported it). That mask is the **last four digits only**, so it is
+ * corroboration, never proof: two different national codes can share it. The
+ * proof is the identity manifest this seeder wrote for the same `OUT_DIR` and
+ * the same workspace (`./manifest.js`), which records the exact national code
+ * hash of every account it created. A mask match without a manifest entry is an
+ * unproven row, and the seeder stops instead of emitting guessed credentials.
  *
- * Plain ECMAScript only: imported by the seeder and by the Node tests.
+ * The authoritative check stays a real sign-in probe in `seed.mjs`, keyed by
+ * national code, and it runs for every emitted account.
+ *
+ * Plain ECMAScript only apart from the manifest helper: imported by the seeder
+ * and by the Node tests.
  */
 import { fixtureNationalCode } from './fixtures.js';
+import { nationalCodeHash } from './manifest.js';
 
 /** The mask the API returns: `***` plus the last four digits. */
 export function maskNationalCode(code) {
@@ -27,19 +35,36 @@ export function maskNationalCode(code) {
 export const STUDENT_CONFLICTS = Object.freeze({
   DUPLICATE_NAME: 'duplicate_name',
   NATIONAL_CODE_MISMATCH: 'national_code_mismatch',
-  EXISTING_WITHOUT_NATIONAL_CODE: 'existing_without_national_code'
+  EXISTING_WITHOUT_NATIONAL_CODE: 'existing_without_national_code',
+  IDENTITY_UNPROVEN: 'identity_unproven'
 });
 
 /**
- * Splits the desired cohort into "already ours", "missing" and "conflict".
+ * Splits the desired cohort into "proven ours", "missing" and "conflict".
  *
- * @param {{desired: Array, roster: Array}} input
+ * A row only counts as "ours" when the roster shows its name and a matching
+ * mask **and** this OUT_DIR's manifest records that exact national code for the
+ * same workspace. Anything less is a conflict: the seeder can not prove which
+ * account it would be signing in as.
+ *
+ * @param {{desired: Array, roster: Array, manifest: object|null, workspaceId: string}} input
  * @returns {{owned: Array, missing: Array, conflicts: Array}}
  */
 export function reconcileStudents(input) {
   const source = input || {};
   const desired = Array.isArray(source.desired) ? source.desired : [];
   const roster = Array.isArray(source.roster) ? source.roster : [];
+  const workspaceId = String(source.workspaceId == null ? '' : source.workspaceId).trim();
+  const manifest = source.manifest;
+
+  // Only a manifest bound to this same workspace can prove anything. A manifest
+  // from another environment leaves every existing row unproven.
+  const proven = new Set();
+  if (manifest && workspaceId && manifest.workspaceId === workspaceId) {
+    for (const entry of Array.isArray(manifest.students) ? manifest.students : []) {
+      if (entry && typeof entry.fullName === 'string') proven.add(`${entry.fullName}\u0000${entry.nationalCodeHash}`);
+    }
+  }
 
   const byName = new Map();
   for (const row of roster) {
@@ -86,35 +111,23 @@ export function reconcileStudents(input) {
       });
       continue;
     }
+    // The mask matches, which only means the last four digits agree. The
+    // manifest is what proves this exact national code was created here; without
+    // it the row may be a different person with a colliding mask.
+    if (!proven.has(`${row.fullName}\u0000${nationalCodeHash(row.nationalCode)}`)) {
+      conflicts.push({
+        code: STUDENT_CONFLICTS.IDENTITY_UNPROVEN,
+        row: row,
+        message:
+          `"${row.fullName}" already exists and its mask ${existing.nationalCodeMasked} matches only the last four digits, ` +
+          'which two different national codes can share. The manifest in this OUT_DIR records no such account, so the seeder ' +
+          'can not prove the credentials belong to it and will not emit them'
+      });
+      continue;
+    }
     owned.push(row);
   }
   return { owned: owned, missing: missing, conflicts: conflicts };
-}
-
-/**
- * The rows whose sign-in is verified before the fixtures are written.
- *
- * `sampleSize` is a count, or `all`. The sample is spread deterministically over
- * the cohort (first, …, last) so a rerun checks the same students instead of a
- * different random subset.
- */
-export function selectLoginSample(rows, sampleSize) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (!list.length) return [];
-  if (String(sampleSize).trim().toLowerCase() === 'all') return list.slice();
-  const requested = Math.floor(Number(sampleSize) || 0);
-  if (requested < 1) return [];
-  if (requested >= list.length) return list.slice();
-
-  const picked = [];
-  const seen = new Set();
-  for (let i = 0; i < requested; i += 1) {
-    const index = requested === 1 ? 0 : Math.round((i * (list.length - 1)) / (requested - 1));
-    if (seen.has(index)) continue;
-    seen.add(index);
-    picked.push(list[index]);
-  }
-  return picked;
 }
 
 /** Rows the seeder can safely hand to the harness: name, national code, password. */

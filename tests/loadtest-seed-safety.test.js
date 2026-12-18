@@ -1,0 +1,465 @@
+'use strict';
+/*
+ * Seeder safety against a failing or hostile server.
+ *
+ * Two audit findings are pinned here:
+ *
+ *   1. an inventory read that failed was turned into an empty list, so a network,
+ *      permission or API error read as "this workspace holds nothing foreign" —
+ *      and the run then wrote, reset or imported;
+ *   2. student credentials were emitted for accounts whose identity was only
+ *      "the last four digits of the national code match", and only a sample of
+ *      them ever signed in.
+ *
+ * Every test stubs `fetch` and runs the real `tools/loadtest/seed.mjs` as a fresh
+ * module, so the assertions are about the seeder's own behaviour and not a copy
+ * of it. No request leaves the process.
+ */
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const SEED_URL = pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'seed.mjs')).href;
+const WS_PATH = '/workspaces/ws-1';
+
+let fixtures = null;
+let manifestModule = null;
+before(async () => {
+  fixtures = await import(pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'fixtures.js')).href);
+  manifestModule = await import(pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'manifest.js')).href);
+});
+
+// --------------------------------------------------------------- the stub
+
+const workspace = () => ({
+  id: 'ws-1',
+  slug: fixtures.WORKSPACE_SLUG,
+  name: fixtures.WORKSPACE_NAME,
+  ownerUserId: 'user-1',
+  role: 'owner'
+});
+
+const mask = (code) => `***${String(code).slice(-4)}`;
+const envelope = (items) => ({ items: items, page: 1, pageSize: 100, total: items.length, totalPages: 1 });
+
+function response(status, body) {
+  const text = body === undefined ? '' : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status: status,
+    headers: { getSetCookie: () => [] },
+    text: async () => text
+  };
+}
+
+const rosterRow = (row, index) => ({
+  id: `student-${index}`,
+  fullName: row.fullName,
+  nationalCodeMasked: mask(row.nationalCode),
+  hasNationalCode: true
+});
+
+/** A stand-in API: real routes, real envelopes, no socket. */
+function createServer(options, requests) {
+  const settings = options || {};
+  const state = {
+    classes: settings.classes || [{ id: 'class-1', name: fixtures.CLASS_NAME }],
+    roster: (settings.roster || []).slice(),
+    exams: (settings.exams || []).slice(),
+    assignments: (settings.assignments || []).slice(),
+    questions: (settings.questions || []).slice()
+  };
+
+  return async function fetchStub(input, init) {
+    const request = init || {};
+    const route = new URL(String(input)).pathname.replace(/^\/api\/v1/, '');
+    const method = String(request.method || 'GET').toUpperCase();
+    const body = request.body ? JSON.parse(request.body) : undefined;
+    const record = { method: method, route: route, url: String(input), body: body };
+    requests.push(record);
+
+    if (settings.fail) {
+      const failure = settings.fail(record, requests);
+      if (failure && failure.network) throw new Error(failure.network);
+      if (failure) return response(failure.status, failure.body);
+    }
+
+    if (method === 'POST' && route === '/auth/teacher/login') return response(200, { user: { id: 'teacher-1' } });
+    if (method === 'PATCH' && route === '/auth/me/profile') return response(200, {});
+    if (method === 'GET' && route === '/workspaces') return response(200, [workspace()]);
+
+    if (method === 'GET' && route === `${WS_PATH}/classes`) return response(200, envelope(state.classes));
+    if (method === 'GET' && route === `${WS_PATH}/exams`) return response(200, envelope(state.exams));
+    if (method === 'GET' && route === `${WS_PATH}/questions`) return response(200, envelope(state.questions));
+    if (method === 'GET' && route === `${WS_PATH}/students`) return response(200, envelope(state.roster));
+    if (method === 'GET' && route === `${WS_PATH}/assignments`) return response(200, envelope(state.assignments));
+
+    if (method === 'POST' && route === `${WS_PATH}/students/import`) {
+      const incoming = Array.isArray(body && body.students) ? body.students : [];
+      for (const row of incoming) state.roster.push(rosterRow(row, state.roster.length));
+      return response(200, { created: incoming.length, skipped: 0, errors: [] });
+    }
+
+    if (method === 'POST' && route === `${WS_PATH}/questions`) {
+      const question = Object.assign({ id: `question-${state.questions.length + 1}` }, body);
+      state.questions.push(question);
+      return response(201, question);
+    }
+
+    if (method === 'POST' && route === `${WS_PATH}/exams`) {
+      const exam = { id: `exam-${state.exams.length + 1}`, title: body.title, status: 'draft' };
+      state.exams.push(exam);
+      return response(201, exam);
+    }
+
+    if (method === 'POST' && /^\/exams\/[^/]+\/publish$/.test(route)) {
+      const id = route.split('/')[2];
+      const exam = state.exams.find((row) => row.id === id);
+      if (!exam) return response(404, { error: 'no such exam' });
+      exam.status = 'published';
+      return response(200, Object.assign({}, exam));
+    }
+
+    if (method === 'POST' && route === `${WS_PATH}/assignments`) {
+      const assignment = { id: `assignment-${state.assignments.length + 1}`, examId: body.examId, classId: body.classId };
+      state.assignments.push(assignment);
+      return response(201, assignment);
+    }
+
+    if (method === 'POST' && route === '/auth/student/login') {
+      if (settings.studentLogin) return settings.studentLogin(body, state);
+      return response(200, { user: { id: 'student-1' } });
+    }
+
+    if (method === 'DELETE') return response(200, { ok: true });
+
+    return response(404, { error: `unexpected ${method} ${route}` });
+  };
+}
+
+// --------------------------------------------------------------- the runner
+
+const ENV_KEYS = [
+  'BASE',
+  'LOADTEST_ENV',
+  'ALLOW_REMOTE',
+  'CONFIRM_REMOTE_TARGET',
+  'RESET',
+  'CONFIRM_RESET',
+  'OUT_DIR',
+  'STUDENTS',
+  'QUESTIONS',
+  'LEVELS',
+  'RUN',
+  'VERIFY_PAUSE_MS',
+  'TEACHER_EMAIL',
+  'TEACHER_PASSWORD',
+  'STUDENT_PASSWORD'
+];
+
+let caseId = 0;
+
+/** Runs the real seeder against the stub and returns what it did. */
+async function runSeed(options) {
+  const settings = options || {};
+  const dir = settings.dir || fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-seed-'));
+  if (settings.prepare) settings.prepare(dir);
+
+  const requests = [];
+  const saved = {};
+  for (const key of ENV_KEYS) saved[key] = process.env[key];
+  const savedFetch = globalThis.fetch;
+  const savedLog = console.log;
+
+  Object.assign(process.env, {
+    BASE: 'http://localhost:4100/api/v1',
+    OUT_DIR: dir,
+    STUDENTS: '3',
+    QUESTIONS: '2',
+    LEVELS: '5',
+    RUN: 'test-run',
+    VERIFY_PAUSE_MS: '0'
+  });
+  if (settings.env) Object.assign(process.env, settings.env);
+
+  globalThis.fetch = createServer(settings, requests);
+  console.log = () => {};
+  let error = null;
+  try {
+    await import(`${SEED_URL}?case=${++caseId}`);
+  } catch (thrown) {
+    error = thrown;
+  } finally {
+    globalThis.fetch = savedFetch;
+    console.log = savedLog;
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+  return { error: error, requests: requests, dir: dir };
+}
+
+const AUTH_ROUTES = new Set(['/auth/teacher/login', '/auth/teacher/register', '/auth/me/profile', '/auth/student/login']);
+/** Every request that would change data: writes, imports, resets. */
+const dataWrites = (requests) => requests.filter((row) => row.method !== 'GET' && !AUTH_ROUTES.has(row.route));
+const deletes = (requests) => requests.filter((row) => row.method === 'DELETE');
+const probes = (requests) => requests.filter((row) => row.route === '/auth/student/login');
+
+function writeManifest(dir, workspaceId, rows) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, manifestModule.STUDENT_MANIFEST_FILE),
+    JSON.stringify(
+      {
+        workspaceId: workspaceId,
+        students: rows.map((row) => ({
+          fullName: row.fullName,
+          nationalCodeHash: manifestModule.nationalCodeHash(row.nationalCode)
+        }))
+      },
+      null,
+      2
+    )
+  );
+}
+
+function writeMarker(dir, workspaceId) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fixtures.json'), JSON.stringify({ workspaceId: workspaceId }, null, 2));
+}
+
+const outputFile = (dir, name) => path.join(dir, name);
+const cleanup = (t, dir) => t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+// ------------------------------------------------- 1. fail-closed inventory
+
+for (const endpoint of ['classes', 'exams', 'questions', 'students']) {
+  test(`a failed ${endpoint} inventory read stops the seeder with zero writes`, async (t) => {
+    const run = await runSeed({
+      fail: (request) =>
+        request.method === 'GET' && request.route === `${WS_PATH}/${endpoint}`
+          ? { status: 500, body: { error: 'inventory unavailable' } }
+          : null
+    });
+    cleanup(t, run.dir);
+
+    assert.ok(run.error, `the seeder must stop when ${endpoint} can not be read`);
+    assert.match(run.error.message, new RegExp(`${WS_PATH}/${endpoint}`), 'the message names the endpoint');
+    assert.match(run.error.message, /could not read/);
+    assert.match(run.error.message, /500/, 'the message carries the reason');
+    assert.equal(dataWrites(run.requests).length, 0, 'no write, import or reset after a failed inventory read');
+    assert.equal(deletes(run.requests).length, 0);
+    assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+    assert.equal(fs.existsSync(outputFile(run.dir, 'fixtures.json')), false);
+    assert.equal(fs.existsSync(outputFile(run.dir, manifestModule.STUDENT_MANIFEST_FILE)), false);
+  });
+}
+
+test('a network failure on an inventory read is not an empty list', async (t) => {
+  const run = await runSeed({
+    fail: (request) =>
+      request.method === 'GET' && request.route === `${WS_PATH}/questions`
+        ? { network: 'connect ECONNREFUSED 127.0.0.1:4100' }
+        : null
+  });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /ECONNREFUSED/);
+  assert.match(run.error.message, new RegExp(`${WS_PATH}/questions`));
+  assert.equal(dataWrites(run.requests).length, 0);
+});
+
+test('a permission failure on the roster is not an empty roster', async (t) => {
+  const run = await runSeed({
+    fail: (request) =>
+      request.method === 'GET' && request.route === `${WS_PATH}/students`
+        ? { status: 403, body: { error: 'forbidden' } }
+        : null
+  });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /403/);
+  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+for (const endpoint of ['exams', 'assignments', 'questions']) {
+  test(`a failed ${endpoint} read in the reset path deletes nothing`, async (t) => {
+    let seen = 0;
+    const run = await runSeed({
+      env: { RESET: '1', CONFIRM_RESET: '1' },
+      fail: (request) => {
+        if (request.method !== 'GET' || request.route !== `${WS_PATH}/${endpoint}`) return null;
+        seen += 1;
+        // The ownership gate reads exams and questions once; the reset re-read fails.
+        const failAt = endpoint === 'assignments' ? 1 : 2;
+        return seen === failAt ? { status: 500, body: { error: 'reset list unavailable' } } : null;
+      }
+    });
+    cleanup(t, run.dir);
+
+    assert.ok(run.error, 'the reset must stop');
+    assert.match(run.error.message, new RegExp(endpoint));
+    assert.equal(deletes(run.requests).length, 0, 'not one delete after a failed reset read');
+    assert.equal(dataWrites(run.requests).length, 0);
+  });
+}
+
+test('a reset still deletes only its own rows when every read succeeds', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({
+    env: { RESET: '1', CONFIRM_RESET: '1' },
+    prepare: (dir) => {
+      writeMarker(dir, 'ws-1');
+      writeManifest(dir, 'ws-1', rows);
+    },
+    exams: [
+      { id: 'exam-ours', title: fixtures.examTitle(50, 'old-run') },
+      { id: 'exam-foreign', title: 'Final term exam' }
+    ],
+    assignments: [
+      { id: 'assignment-ours', examId: 'exam-ours', classId: 'class-1' },
+      { id: 'assignment-foreign', examId: 'exam-foreign', classId: 'class-1' }
+    ],
+    questions: [
+      Object.assign({ id: 'question-ours' }, fixtures.questionDraft(0)),
+      { id: 'question-foreign', text: 'What is a cell?' }
+    ],
+    roster: rows.map(rosterRow)
+  });
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  const deleted = deletes(run.requests).map((row) => row.route);
+  assert.deepEqual(deleted.sort(), ['/assignments/assignment-ours', '/exams/exam-ours', '/questions/question-ours']);
+});
+
+// ---------------------------------------- 2. student identity and credentials
+
+test('an existing mask-matching student without manifest proof stops the seeder', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({ roster: [rosterRow(rows[0], 0)] });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error, 'a mask match alone is not proof');
+  assert.match(run.error.message, /last four digits/);
+  assert.match(run.error.message, /can not prove the credentials belong to it/);
+  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(probes(run.requests).length, 0, 'no sign-in probe for a row it refuses');
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+test('an existing account whose password does not work stops the seeder', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({
+    prepare: (dir) => writeManifest(dir, 'ws-1', rows),
+    roster: rows.map(rosterRow),
+    studentLogin: () => response(401, { error: 'invalid credentials' })
+  });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /refused \(401\)/);
+  assert.match(run.error.message, /No students\.json was written/);
+  assert.equal(dataWrites(run.requests).length, 0, 'nothing is written after a refused password');
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+test('a manifest from another environment stops the seeder before any write', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({
+    prepare: (dir) => writeManifest(dir, 'ws-other', rows),
+    roster: rows.map(rosterRow)
+  });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /belongs to workspace ws-other, not ws-1/);
+  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(deletes(run.requests).length, 0);
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+test('a 429 stops the run, is never retried and emits nothing', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({
+    prepare: (dir) => writeManifest(dir, 'ws-1', rows),
+    roster: rows.map(rosterRow),
+    studentLogin: () => response(429, { error: 'too many attempts' })
+  });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /429/);
+  assert.match(run.error.message, /never retries past the limiter/);
+  assert.equal(probes(run.requests).length, 1, 'a 429 is never retried');
+  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+test('a 429 during the first import still writes no students.json', async (t) => {
+  const run = await runSeed({ studentLogin: () => response(429, { error: 'too many attempts' }) });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /429/);
+  assert.equal(probes(run.requests).length, 1);
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+  // The manifest records what this run created, so the next attempt can prove it.
+  const manifest = JSON.parse(fs.readFileSync(outputFile(run.dir, manifestModule.STUDENT_MANIFEST_FILE), 'utf8'));
+  assert.equal(manifest.workspaceId, 'ws-1');
+  assert.equal(manifest.students.length, 3);
+});
+
+test('a rerun proves existing accounts from the manifest and verifies every one', async (t) => {
+  const rows = fixtures.studentRows(3, 'Student123!');
+  const run = await runSeed({
+    prepare: (dir) => writeManifest(dir, 'ws-1', rows),
+    roster: rows.map(rosterRow)
+  });
+  cleanup(t, run.dir);
+
+  assert.equal(run.error, null, run.error && run.error.message);
+  assert.equal(
+    run.requests.filter((row) => row.route === `${WS_PATH}/students/import`).length,
+    0,
+    'nothing to import: the manifest proves the accounts'
+  );
+  assert.equal(probes(run.requests).length, 3, 'every emitted account signed in');
+  assert.equal(JSON.parse(fs.readFileSync(outputFile(run.dir, 'students.json'), 'utf8')).length, 3);
+});
+
+test('a successful run emits only proven accounts and records them in the manifest', async (t) => {
+  const run = await runSeed({});
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  const written = JSON.parse(fs.readFileSync(outputFile(run.dir, 'students.json'), 'utf8'));
+  assert.equal(written.length, 3);
+  const expected = fixtures.studentRows(3, 'Student123!');
+  assert.deepEqual(written.map((row) => row.fullName), expected.map((row) => row.fullName));
+
+  const manifest = JSON.parse(fs.readFileSync(outputFile(run.dir, manifestModule.STUDENT_MANIFEST_FILE), 'utf8'));
+  assert.equal(manifest.workspaceId, 'ws-1');
+  assert.deepEqual(
+    manifest.students.map((row) => row.nationalCodeHash),
+    expected.map((row) => manifestModule.nationalCodeHash(row.nationalCode))
+  );
+
+  const fixturesJson = JSON.parse(fs.readFileSync(outputFile(run.dir, 'fixtures.json'), 'utf8'));
+  assert.equal(fixturesJson.workspaceId, 'ws-1');
+  assert.ok(fixturesJson.exam_5);
+  assert.ok(fixturesJson.assignment_5);
+
+  assert.equal(probes(run.requests).length, 3, 'every emitted account was proven by sign-in, not a sample');
+  const imports = run.requests.filter((row) => row.route === `${WS_PATH}/students/import`);
+  assert.equal(imports.length, 1);
+  assert.equal(imports[0].body.students.length, 3);
+  assert.equal(deletes(run.requests).length, 0);
+});
