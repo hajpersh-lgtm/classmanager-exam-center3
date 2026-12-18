@@ -527,6 +527,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
     await locker.connect();
     let purgePromise = null;
     let removalPromise = null;
+    let unlocked = false;
     try {
       await locker.query('SELECT pg_advisory_lock($1)', [PURGE_PAUSE_KEY]);
       await context.db.query(`
@@ -583,6 +584,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
       assert.equal(removalBlocked, true, 'the removal must wait on the membership row lock');
 
       await locker.query('SELECT pg_advisory_unlock($1)', [PURGE_PAUSE_KEY]);
+      unlocked = true;
       const purged = expect(await purgePromise, 200, 'purge wins the race');
       assert.equal(purged.deleted, true);
       const removed = expect(await removalPromise, 200, 'removal proceeds after the purge commits');
@@ -603,7 +605,9 @@ test('permanent assignment deletion — over the running API', async (t) => {
         'the answers were purged too'
       );
     } finally {
-      await locker.query('SELECT pg_advisory_unlock($1)', [PURGE_PAUSE_KEY]).catch(() => {});
+      if (!unlocked) {
+        await locker.query('SELECT pg_advisory_unlock($1)', [PURGE_PAUSE_KEY]).catch(() => {});
+      }
       if (purgePromise) await purgePromise.catch(() => {});
       if (removalPromise) await removalPromise.catch(() => {});
       await context.db.query('DROP TRIGGER IF EXISTS e2e_pause_purge_audit ON audit_events');
@@ -635,6 +639,9 @@ test('permanent assignment deletion — over the running API', async (t) => {
       CREATE OR REPLACE FUNCTION e2e_block_purge_audit() RETURNS trigger AS $$
       BEGIN
         IF NEW.action = 'assignment.purged' THEN
+          -- Failure-injection only: keep the intentional rollback out of the
+          -- server error log (the setting is transaction-local).
+          PERFORM set_config('log_min_messages', 'fatal', true);
           RAISE EXCEPTION 'e2e: blocked purge audit' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
@@ -687,6 +694,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
     await context.db.query(`
       CREATE OR REPLACE FUNCTION e2e_block_attempt_delete() RETURNS trigger AS $$
       BEGIN
+        PERFORM set_config('log_min_messages', 'fatal', true);
         RAISE EXCEPTION 'e2e: blocked attempt delete' USING ERRCODE = '23514';
       END; $$ LANGUAGE plpgsql`);
     await context.db.query(
@@ -872,6 +880,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
 
     const locker = new Client({ connectionString: databaseUrl() });
     await locker.connect();
+    let rolledBack = false;
     try {
       await locker.query('BEGIN');
       const locked = await locker.query('SELECT id FROM exam_assignments WHERE id = $1 FOR UPDATE', [raced.id]);
@@ -882,6 +891,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
       const bothBlocked = await waitForBlockedPurges(context, 2);
       assert.equal(bothBlocked, true, 'both concurrent purges must be waiting on the assignment row lock');
       await locker.query('ROLLBACK');
+      rolledBack = true;
 
       const [firstResponse, secondResponse] = await Promise.all([firstPurge, secondPurge]);
       const statuses = [firstResponse.status, secondResponse.status].sort();
@@ -915,7 +925,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
         'exactly one audit event is recorded'
       );
     } finally {
-      await locker.query('ROLLBACK').catch(() => {});
+      if (!rolledBack) await locker.query('ROLLBACK').catch(() => {});
       await locker.end();
     }
   });
