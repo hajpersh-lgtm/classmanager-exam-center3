@@ -411,13 +411,19 @@ test('the seeder proves identity with the manifest and verifies every emitted ac
   assert.match(seed, /students were not proven by sign-in/);
 });
 
-test('the seeder’s reset only targets its own prefixes', () => {
+test('the seeder’s reset deletes only ids the record manifest proves', () => {
   const seed = read('tools/loadtest/seed.mjs');
-  assert.match(seed, /exam\.title\.startsWith\(EXAM_TITLE_PREFIX\)/);
-  assert.match(seed, /question\.text\.startsWith\(QUESTION_TEXT_PREFIX\)/);
-  assert.match(seed, /mineIds\.has\(assignment\.examId\)/);
+  assert.match(seed, /readSeedManifest\(OUT_DIR\)/);
+  assert.match(seed, /assessSeedManifest\(/);
+  assert.match(seed, /recordSeedRecords\(/);
+  assert.match(seed, /seedManifest\.examIds/);
+  assert.match(seed, /seedManifest\.questionIds/);
+  assert.match(seed, /seedManifest\.assignmentIds/);
   // Nothing in the reset path deletes a class or a student.
   const resetBlock = seed.slice(seed.indexOf('if (RESET) {'), seed.indexOf('// -------------------------------------------------------------------- class'));
   assert.equal(resetBlock.includes("DELETE', `/classes"), false);
   assert.equal(resetBlock.includes("DELETE', `/students"), false);
+  // A prefix is a label, never the delete decision.
+  assert.equal(resetBlock.includes('startsWith(EXAM_TITLE_PREFIX)'), false, 'an exam title prefix is not proof');
+  assert.equal(resetBlock.includes('startsWith(QUESTION_TEXT_PREFIX)'), false, 'a question text prefix is not proof');
 });

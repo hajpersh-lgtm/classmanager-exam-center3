@@ -293,6 +293,23 @@ CI job runs it: a single address pins the proven address, a multi-address entry 
 refused before the probe, and an off-list or mismatched probe answer stops the run.
 `STAGING_TARGETS` is still empty, and no VU was started.
 
+### Eighth round — RESET proved ownership by name
+
+An eighth review found that the delete decision still rested on a label.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | A prefix authorized a delete | `RESET` deleted every exam whose title started with `R12 Load Test Exam` and every question whose text started with `R12 question`, so a foreign row carrying that prefix could be removed | ownership is `seed-manifest.json` in `OUT_DIR`: the workspace id, run id, version and the exact ids the server returned. A prefix is a label, never a delete decision |
+| 2 | Ownership could be lost between a create and the output step | ids reached `fixtures.json` only at the end of the run, so an interruption left created rows with no record | every create's id is written to the manifest immediately and read back before the next create; a create without an id, or an unconfirmed write, stops the run |
+| 3 | A failed delete could read as a success | the reset counted attempts, and there was no manifest to prune | only a confirmed delete is counted and pruned; a refused delete is logged as kept, stays in the manifest and is never reported as removed |
+| 4 | A missing or foreign manifest had no fail-closed path | there was no manifest to fall back to, and the prefix stood in for it | a missing, corrupt, incomplete or unknown-version manifest, or one from another workspace, stops `RESET` before its first `DELETE` and says a safe reset needs a fresh environment |
+
+**Scope.** Only `tools/loadtest` and its tests and docs changed.
+`STAGING_TARGETS` is still empty, the production guard is unchanged, no product
+code, schema, database or release path was touched, and no load test was run. The
+new tests use fabricated fixtures and a stubbed API only
+(`tests/loadtest-record-ownership.test.js`).
+
 ## 8. Decisions the owner has to make
 
 1. **Staging host**: which provider, which size, and who pays for it. Without it,

@@ -23,8 +23,17 @@
 // the server to report the signed-in load-test teacher as the workspace *owner*,
 // the dedicated slug and name, and either a workspace id recorded by a previous
 // run (fixtures.json) or a workspace with no content the seeder did not create.
-// Otherwise it stops with zero writes. RESET and cleanup only ever touch rows
-// carrying this seeder's own prefixes. See tools/loadtest/workspace-ownership.js.
+// Otherwise it stops with zero writes. See tools/loadtest/workspace-ownership.js.
+//
+// RECORD OWNERSHIP — a prefix is not a proof either. Every id the server returns
+// to a create is written to seed-manifest.json in OUT_DIR before the next create
+// runs, with the workspace id, the run id and the manifest version; a manifest
+// write that can not be confirmed stops the run. RESET deletes a row only when
+// its id is listed in that manifest for the same workspace. An exam title or a
+// question text carrying an R12 prefix is a label, never ownership: a foreign
+// row with the prefix is left untouched, and a missing, malformed, incomplete or
+// unknown-version manifest makes RESET fail closed before its first delete. See
+// tools/loadtest/seed-manifest.js.
 //
 // NO PRE-CHECK WRITES — the teacher account is a prerequisite, not something this
 // script creates: the seeder only *signs in* (a session, not workspace data) and
@@ -62,9 +71,11 @@
 //                     loopback address literal only)
 //   LOADTEST_ENV      local (default) | staging
 //   OUT_DIR           where fixtures.json / students.json / students-manifest.json
-//                     are written (default /tmp/r12), owner-only; the manifest is
-//                     the proof of which accounts this OUT_DIR created. Must be a
-//                     filesystem that supports POSIX modes.
+//                     / seed-manifest.json are written (default /tmp/r12),
+//                     owner-only; students-manifest.json is the proof of which
+//                     accounts this OUT_DIR created, seed-manifest.json the proof
+//                     of which class, questions, exams and assignments it created.
+//                     Must be a filesystem that supports POSIX modes.
 //   STUDENTS          number of students to seed (default 200, max 2000)
 //   QUESTIONS         number of MCQ questions to seed (default 10, max 60)
 //   LEVELS            comma-separated load levels (default 50,100,200)
@@ -88,10 +99,8 @@ import {
   DEFAULT_LEVELS,
   DEFAULT_QUESTION_COUNT,
   DEFAULT_STUDENT_COUNT,
-  EXAM_TITLE_PREFIX,
   MAX_QUESTIONS,
   MAX_STUDENTS,
-  QUESTION_TEXT_PREFIX,
   WORKSPACE_SLUG,
   chunk,
   examTitle,
@@ -108,6 +117,15 @@ import {
   readStudentManifest,
   writeStudentManifest
 } from './manifest.js';
+import {
+  assessSeedManifest,
+  createdRecordId,
+  newSeedManifest,
+  readSeedManifest,
+  recordSeedRecords,
+  removeSeedRecords,
+  writeSeedManifest
+} from './seed-manifest.js';
 
 const env = process.env;
 
@@ -283,45 +301,94 @@ if (ownership.foreign.length) {
 }
 console.log('workspace', ws.id, markerWorkspaceId ? '(recorded marker)' : '(first run, no foreign content)');
 
+// ------------------------------------------------- record ownership manifest
+// The ids this OUT_DIR created, and the workspace they belong to. Read before
+// RESET can delete anything: an unknown version, a malformed or incomplete file
+// throws here, a manifest from another workspace is refused below, and RESET
+// additionally requires one to exist at all.
+let seedManifest = readSeedManifest(OUT_DIR);
+const seedManifestCheck = assessSeedManifest(seedManifest, ws.id, { requireManifest: RESET });
+if (!seedManifestCheck.usable) throw new Error(seedManifestCheck.message);
+
 // -------------------------------------------------------------- reset first
 if (RESET) {
+  // Ownership is the manifest, never a name: these sets are the exact ids the
+  // server returned to this seeder. A title or text prefix is not consulted,
+  // because a foreign row can carry it too.
+  const owned = {
+    exams: new Set(seedManifest.examIds),
+    questions: new Set(seedManifest.questionIds),
+    assignments: new Set(seedManifest.assignmentIds)
+  };
   // Every list is read before the first delete: a read failure has to leave the
   // workspace untouched, not half-cleaned. A failed read is never an empty list.
   const exams = await readList(`/workspaces/${ws.id}/exams`, 'the workspace exams');
   const assignments = await readList(`/workspaces/${ws.id}/assignments`, 'the workspace assignments');
   const questions = await readList(`/workspaces/${ws.id}/questions`, 'the question bank');
-  const mine = exams.filter(
-    (exam) => exam && typeof exam.title === 'string' && exam.title.startsWith(EXAM_TITLE_PREFIX)
-  );
-  const mineIds = new Set(mine.map((exam) => exam.id));
-  let removedAssignments = 0;
+  const removed = { examIds: [], assignmentIds: [], questionIds: [] };
+  const kept = { exams: 0, assignments: 0, questions: 0 };
+
+  // Assignments go first: an exam an assignment still points at would either be
+  // refused or cascade, and neither is what the manifest records.
   for (const assignment of assignments) {
-    if (!assignment || !mineIds.has(assignment.examId)) continue;
+    if (!assignment || !owned.assignments.has(assignment.id)) continue;
     await call('DELETE', `/assignments/${assignment.id}`)
-      .then(() => { removedAssignments += 1; })
-      .catch((error) => console.log('assignment kept:', String(error.message).slice(0, 140)));
+      .then(() => { removed.assignmentIds.push(assignment.id); })
+      .catch((error) => {
+        kept.assignments += 1;
+        console.log('assignment kept:', String(error.message).slice(0, 140));
+      });
   }
-  let removedExams = 0;
-  for (const exam of mine) {
+  for (const exam of exams) {
+    if (!exam || !owned.exams.has(exam.id)) continue;
     await call('DELETE', `/exams/${exam.id}`)
-      .then(() => { removedExams += 1; })
-      // An exam that already has attempts refuses deletion by design; it stays.
-      .catch((error) => console.log('exam kept:', String(error.message).slice(0, 140)));
+      .then(() => { removed.examIds.push(exam.id); })
+      // An exam that already has attempts refuses deletion by design; it stays,
+      // and its id stays in the manifest so a later reset can retry it.
+      .catch((error) => {
+        kept.exams += 1;
+        console.log('exam kept:', String(error.message).slice(0, 140));
+      });
   }
-  let archivedQuestions = 0;
   for (const question of questions) {
-    if (!question || typeof question.text !== 'string' || !question.text.startsWith(QUESTION_TEXT_PREFIX)) continue;
+    if (!question || !owned.questions.has(question.id)) continue;
     await call('DELETE', `/questions/${question.id}`)
-      .then(() => { archivedQuestions += 1; })
-      .catch((error) => console.log('question kept:', String(error.message).slice(0, 140)));
+      .then(() => { removed.questionIds.push(question.id); })
+      .catch((error) => {
+        kept.questions += 1;
+        console.log('question kept:', String(error.message).slice(0, 140));
+      });
   }
-  console.log(`reset: ${removedExams} exams, ${removedAssignments} assignments, ${archivedQuestions} questions`);
+  // Prune only what the server confirmed it deleted. A refused delete is never
+  // counted as removed, and its id is kept so the next reset can retry it.
+  if (removed.examIds.length || removed.assignmentIds.length || removed.questionIds.length) {
+    seedManifest = removeSeedRecords(OUT_DIR, seedManifest, removed);
+  }
+  const keptCount = kept.exams + kept.assignments + kept.questions;
+  console.log(
+    `reset: ${removed.examIds.length} exams, ${removed.assignmentIds.length} assignments, ` +
+      `${removed.questionIds.length} questions` +
+      (keptCount ? `; ${keptCount} kept (the server refused the delete)` : '')
+  );
+}
+
+// The manifest exists before the first create, so an interrupted run always
+// leaves the ownership record of what it made. A write that can not be made
+// secure throws, and no create follows it.
+if (!seedManifest) {
+  seedManifest = newSeedManifest(ws.id, RUN);
+  writeSeedManifest(OUT_DIR, seedManifest);
 }
 
 // -------------------------------------------------------------------- class
 const classes = await readList(`/workspaces/${ws.id}/classes`, 'the workspace classes');
 let classroom = classes.find((row) => row && row.name === CLASS_NAME);
-if (!classroom) classroom = await call('POST', `/workspaces/${ws.id}/classes`, { name: CLASS_NAME });
+if (!classroom) {
+  classroom = await call('POST', `/workspaces/${ws.id}/classes`, { name: CLASS_NAME });
+  seedManifest = recordSeedRecords(OUT_DIR, seedManifest, 'classIds', [
+    createdRecordId(classroom, 'the class')
+  ]);
+}
 console.log('class', classroom.id);
 
 // ----------------------------------------------------------------- students
@@ -469,6 +536,11 @@ for (const draft of wanted) {
   let created = byText.get(draft.text);
   if (!created) {
     created = await call('POST', `/workspaces/${ws.id}/questions`, draft);
+    // Record the id the server returned before the next create: a crash can never
+    // leave a record this seeder made with no proof of ownership.
+    seedManifest = recordSeedRecords(OUT_DIR, seedManifest, 'questionIds', [
+      createdRecordId(created, `question "${draft.text}"`)
+    ]);
   }
   // Verify what the server stored, not what we sent: this is the check that
   // catches a drifted answer-key field.
@@ -512,6 +584,9 @@ for (const level of LEVELS) {
       type: 'graded',
       questions: questions.map((question) => ({ questionId: question.id, points: 1 }))
     });
+    seedManifest = recordSeedRecords(OUT_DIR, seedManifest, 'examIds', [
+      createdRecordId(exam, `exam "${title}"`)
+    ]);
   }
   if (exam.status !== 'published') {
     const published = await call('POST', `/exams/${exam.id}/publish`, {});
@@ -524,6 +599,9 @@ for (const level of LEVELS) {
   let assignment = assignments.find((row) => row && row.examId === exam.id && row.classId === classroom.id);
   if (!assignment) {
     assignment = await call('POST', `/workspaces/${ws.id}/assignments`, { examId: exam.id, classId: classroom.id });
+    seedManifest = recordSeedRecords(OUT_DIR, seedManifest, 'assignmentIds', [
+      createdRecordId(assignment, `assignment for "${title}"`)
+    ]);
   }
   if (!assignment || !assignment.id) throw new Error(`assignment for ${title} was not created`);
 

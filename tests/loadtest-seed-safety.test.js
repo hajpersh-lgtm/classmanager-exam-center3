@@ -35,9 +35,13 @@ const WS_PATH = '/workspaces/ws-1';
 
 let fixtures = null;
 let manifestModule = null;
+let seedManifestModule = null;
 before(async () => {
   fixtures = await import(pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'fixtures.js')).href);
   manifestModule = await import(pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'manifest.js')).href);
+  seedManifestModule = await import(
+    pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'seed-manifest.js')).href
+  );
 });
 
 // --------------------------------------------------------------- the stub
@@ -270,6 +274,29 @@ function writeMarker(dir, workspaceId) {
   fs.writeFileSync(path.join(dir, 'fixtures.json'), JSON.stringify({ workspaceId: workspaceId }, null, 2));
 }
 
+/** The record ownership manifest this seeder would have written. */
+function writeSeedManifest(dir, workspaceId, ids) {
+  const list = ids || {};
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, seedManifestModule.SEED_MANIFEST_FILE),
+    JSON.stringify(
+      {
+        version: seedManifestModule.SEED_MANIFEST_VERSION,
+        workspaceId: workspaceId,
+        runId: 'old-run',
+        createdAt: new Date().toISOString(),
+        classIds: list.classIds || [],
+        questionIds: list.questionIds || [],
+        examIds: list.examIds || [],
+        assignmentIds: list.assignmentIds || []
+      },
+      null,
+      2
+    )
+  );
+}
+
 const outputFile = (dir, name) => path.join(dir, name);
 const cleanup = (t, dir) => t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -334,6 +361,13 @@ for (const endpoint of ['exams', 'assignments', 'questions']) {
     let seen = 0;
     const run = await runSeed({
       env: { RESET: '1', CONFIRM_RESET: '1' },
+      prepare: (dir) =>
+        writeSeedManifest(dir, 'ws-1', {
+          classIds: ['class-1'],
+          questionIds: ['question-ours'],
+          examIds: ['exam-ours'],
+          assignmentIds: ['assignment-ours']
+        }),
       fail: (request) => {
         if (request.method !== 'GET' || request.route !== `${WS_PATH}/${endpoint}`) return null;
         seen += 1;
@@ -358,6 +392,12 @@ test('a reset still deletes only its own rows when every read succeeds', async (
     prepare: (dir) => {
       writeMarker(dir, 'ws-1');
       writeManifest(dir, 'ws-1', rows);
+      writeSeedManifest(dir, 'ws-1', {
+        classIds: ['class-1'],
+        questionIds: ['question-ours'],
+        examIds: ['exam-ours'],
+        assignmentIds: ['assignment-ours']
+      });
     },
     exams: [
       { id: 'exam-ours', title: fixtures.examTitle(50, 'old-run') },
@@ -646,7 +686,12 @@ test('a successful run leaves OUT_DIR at 0700 and every output file at 0600', as
   assert.equal(run.error, null, run.error && run.error.message);
 
   assert.equal(modeOf(run.dir), 0o700, `OUT_DIR must be 0700, not ${octal(modeOf(run.dir))}`);
-  for (const name of ['fixtures.json', 'students.json', manifestModule.STUDENT_MANIFEST_FILE]) {
+  for (const name of [
+    'fixtures.json',
+    'students.json',
+    manifestModule.STUDENT_MANIFEST_FILE,
+    seedManifestModule.SEED_MANIFEST_FILE
+  ]) {
     const file = outputFile(run.dir, name);
     assert.ok(fs.existsSync(file), `${name} exists`);
     assert.equal(modeOf(file), 0o600, `${name} must be 0600, not ${octal(modeOf(file))}`);

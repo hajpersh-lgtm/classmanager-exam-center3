@@ -303,9 +303,12 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
    ```
 
    The seeder writes `fixtures.json` (exam and assignment id per level),
-   `students.json` (national code + password per student) and
+   `students.json` (national code + password per student),
    `students-manifest.json` (the workspace id and a SHA-256 of every national
-   code this `OUT_DIR` created — the proof of which accounts are its own).
+   code this `OUT_DIR` created — the proof of which accounts are its own) and
+   `seed-manifest.json` (the workspace id, run id, manifest version and the exact
+   ids of the class, questions, exams and assignments this `OUT_DIR` created —
+   the proof of which records `RESET` may delete).
 
    `OUT_DIR` is owner-only: it is created (or tightened) to `0700`, and each
    file is written atomically as a `0600` temporary file renamed over its
@@ -389,7 +392,7 @@ shared-NAT run is now an explicit scenario you opt into.
 | `QUESTIONS` | `10` | MCQ questions (max 60). |
 | `LEVELS` | `50,100,200` | Levels to build an exam + assignment for. |
 | `RUN` | epoch ms | Run id. Every exam title carries it, so a rerun gets fresh exams instead of hitting finished attempts. |
-| `RESET` + `CONFIRM_RESET` | off | Archive/remove this seeder's own previous exams, assignments and questions first. |
+| `RESET` + `CONFIRM_RESET` | off | Remove only the exams, assignments and questions whose ids this `OUT_DIR`'s `seed-manifest.json` records for the same workspace. A title or text prefix never authorizes a delete; without the manifest `RESET` refuses. |
 | `VERIFY_PAUSE_MS` | `500` | Pause between the per-student sign-in probes. Every emitted account is verified; a `429` is never retried. |
 | `TEACHER_EMAIL` / `TEACHER_PASSWORD` | `r12.teacher@example.test` / `LoadTest123!` | The load teacher. It must already exist — bootstrap it once with `bootstrap-teacher.mjs`; the seeder only signs in. |
 
@@ -421,8 +424,40 @@ all of:
 Otherwise it stops with zero writes and names the reason. Use one `OUT_DIR` per
 environment: the recorded workspace id is the marker that keeps a later run from
 seeding a different workspace. `RESET` runs only after this gate, and even then
-it deletes only exams, assignments and questions carrying the seeder's own
-prefixes — never a class, a student or a foreign row.
+it deletes only ids recorded in `seed-manifest.json` for the same workspace —
+never a class, a student or a foreign row.
+
+### Record ownership and RESET
+
+A prefix is a label, not a proof: any teacher can title an exam
+`R12 Load Test Exam …`. So the seeder records ownership of what it creates.
+
+`seed-manifest.json` in `OUT_DIR` carries the manifest `version`, the
+`workspaceId`, the `runId` and `createdAt`, and the exact ids the server returned
+for the class, questions, exams and assignments this `OUT_DIR` created. Every
+create is followed immediately by a manifest write — atomic, `0600` inside the
+`0700` `OUT_DIR` — that is read back before the next create runs. A create whose
+response carries no id, or a manifest write that can not be confirmed, stops the
+run.
+
+`RESET` deletes a row only when its id is listed in that manifest **for the same
+workspace**. It reads exams, assignments and questions first (a failed read
+deletes nothing), then deletes the manifest's assignments, exams and questions in
+that order. A foreign exam or question that happens to carry the R12 prefix is
+left untouched, and so is a foreign assignment attached to an R12-prefixed exam.
+
+Fail-closed: no manifest, a manifest from another workspace, an unknown version,
+a malformed or incomplete file, or a missing list all stop the run before its
+first DELETE. A delete the server refuses (an exam with attempts, for example) is
+logged as kept, is not counted as removed, and keeps its id in the manifest so a
+later reset can retry it — a refused delete is never reported as a success.
+
+Legacy data: `students-manifest.json` and the workspace id in `fixtures.json` are
+kept unchanged, but neither is used to claim ownership of an exam, question or
+assignment. A row created by an older run that has no id in `seed-manifest.json`
+is **not** deletable — a prefix can not stand in for the missing proof. Without
+the manifest a safe `RESET` is impossible: use a fresh `OUT_DIR` and a fresh
+disposable database.
 
 ### Fail-closed reads
 
