@@ -33,7 +33,7 @@
   function readScore(value) {
     if (value === null || value === undefined || value === '') return { state: 'missing', value: null, raw: value };
     const number = Number(value);
-    if (!Number.isFinite(number) || number <= 0 || number > MAX_POINTS) {
+    if (!Number.isFinite(number) || number < MIN_POINTS || number > MAX_POINTS) {
       return { state: 'invalid', value: null, raw: value };
     }
     return { state: 'ok', value: number, raw: value };
