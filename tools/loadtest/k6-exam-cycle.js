@@ -15,9 +15,12 @@
 // with no opt-out; a remote host is authorized only by an audited entry in
 // STAGING_TARGETS (guard.js), no environment variable can add one, and `setup`
 // proves the identity of that environment — the API root has to answer from the
-// address the entry commits — before any load starts. k6 pins the connection to
-// that address with `hosts` and follows no redirect, so the address proven in
-// `setup` is the address every later request reaches. "Local" is a loopback
+// one address the entry commits — before any load starts. k6 pins the connection
+// to that address with `hosts` and follows no redirect. Because `hosts` is fixed
+// in the init context, before `setup` can observe the probe's peer, the policy
+// allows exactly one address per entry (`guard.committedAddress`), and `setup`
+// checks that the pin it will use is the address its probe reached — so the
+// proven address is the address every later request reaches. "Local" is a loopback
 // address *literal* only (`127.0.0.0/8` or `::1`); `localhost`, `0.0.0.0` and a
 // compose service name such as `api` are refused, so a local run resolves no
 // names and `hosts` stays empty. See tools/loadtest/guard.js.
@@ -44,7 +47,7 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Trend, Rate, Counter } from 'k6/metrics';
 import { SharedArray } from 'k6/data';
-import { resolveTarget, describeTarget, verifyStagingIdentity, stagingHostsPin } from './guard.js';
+import { resolveTarget, describeTarget, verifyStagingIdentity, stagingHostsPin, k6HostsPin } from './guard.js';
 import { resolveSaveBudget } from './hold-budget.js';
 import { runCycle } from './cycle.js';
 import { classifyStatus } from './outcome.js';
@@ -188,9 +191,10 @@ const observedHttp = {
 // not owner-approved SLOs. They are meant to be re-baselined after the first
 // run on the real staging host.
 export const options = {
-  // An authorized remote target is pinned to its committed address, so no DNS
-  // answer can move the traffic after the identity proof. A local target pins
-  // nothing.
+  // An authorized remote target is pinned to its committed address — exactly one
+  // per entry, so this value is also the only address the identity proof accepts
+  // — and no DNS answer can move the traffic. `setup` checks that this pin is the
+  // address its probe reached. A local target pins nothing.
   hosts: stagingHostsPin(target),
   // A redirect is never followed. The authorized destination is the pinned
   // address; following a `Location` would move the run to a host the guard never
@@ -272,8 +276,8 @@ export default function () {
 /** Printed before the run so the target and cohort are in the log. */
 export function setup() {
   // Identity proof for an authorized remote target, before the first VU starts:
-  // one request to the API root, whose peer address has to be one the audited
-  // entry commits. A local target sends nothing here.
+  // one request to the API root, whose peer address has to be the one address the
+  // audited entry commits. A local target sends nothing here.
   if (target.remote) {
     const probe = http.get(BASE);
     if (probe.error) {
@@ -286,6 +290,17 @@ export function setup() {
       );
     }
     verifyStagingIdentity(target, probe.remote_ip);
+    // The pin the VUs will use was fixed above, in the init context; this is the
+    // address the probe really reached. A run pinned to an address its proof never
+    // covered would send the load to an unverified server, so the two have to be
+    // the same value and the run stops otherwise.
+    const provenPin = k6HostsPin(target, probe.remote_ip);
+    if (JSON.stringify(provenPin) !== JSON.stringify(options.hosts)) {
+      throw new Error(
+        `refusing ${target.host}: the connection pin is ${JSON.stringify(options.hosts)}, but the identity probe ` +
+          `reached ${JSON.stringify(provenPin)}. The run stops before any load.`
+      );
+    }
   }
   console.log(
     `target ${describeTarget(target)} level=${LEVEL} vus=${VUS} hold=${HOLD}s think=${THINK_MIN}-${THINK_MAX}s ` +

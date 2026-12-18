@@ -4,7 +4,7 @@
  * `guard.resolveTarget` proves what the operator typed: an exact host, scheme and
  * port from the committed `STAGING_TARGETS` list. This module proves what the run
  * actually reached: one request is sent to the target's API root and the socket's
- * peer address has to be one of the addresses the entry commits
+ * peer address has to be the one address the entry commits
  * (`guard.verifyStagingIdentity`). No address, a different address, a redirect or
  * no answer at all stops the run before any load is generated.
  *
@@ -23,7 +23,7 @@
  */
 import http from 'node:http';
 import https from 'node:https';
-import { TargetRefused, connectionPin } from './guard.js';
+import { TargetRefused, committedAddress, connectionPin } from './guard.js';
 
 export const PROBE_TIMEOUT_MS = 5000;
 
@@ -85,8 +85,8 @@ export function probePeerAddress(base, options) {
  * returns the address every later request has to connect to.
  *
  * A local target passes without a request and returns `null` (loopback needs no
- * pin). A remote one must answer from a committed address; the address it
- * answered from becomes the run's pin, so the proof is not a one-off check that
+ * pin). A remote one must answer from the entry's single committed address, and
+ * that address becomes the run's pin, so the proof is not a one-off check that
  * later requests can walk away from — see `client.js`, which resolves the host to
  * that address for every request, and k6, which pins it with `hosts`.
  *
@@ -96,6 +96,10 @@ export function probePeerAddress(base, options) {
  */
 export async function proveStagingIdentity(target, options) {
   if (!target || target.remote !== true) return connectionPin(target, null);
+  // Refuse an entry k6 could not honour before spending the probe: the pin k6
+  // fixes in its init context has to be the only address this proof accepts, so a
+  // multi-address entry is refused without sending anything.
+  committedAddress(target.staging);
   const address = await probePeerAddress(target.base, options);
   return connectionPin(target, address);
 }

@@ -72,20 +72,30 @@ A remote target is authorized only by an entry in `STAGING_TARGETS`
   addresses: ['203.0.113.10'], note: 'R12 disposable staging VPS, owner-approved' }
 ```
 
-The entry is exact — host, scheme and port — and `addresses` is what turns a name
-into a proof. After the entry authorizes the target, the run has to prove it
-reached *that* environment:
+The entry is exact — host, scheme and port — and `addresses` holds **exactly one**
+address, which is what turns a name into a proof. One address rather than a list is
+a k6 constraint, not a convenience: k6 fixes `options.hosts` in the init context,
+before `setup` can send the probe, so a k6 run can only be pinned to a value chosen
+before the proof. If an entry committed several addresses, the probe could answer
+from one and the VUs would be pinned to another. A multi-address entry is therefore
+refused at validation (`guard.committedAddress`), in Node and in k6 alike.
+
+After the entry authorizes the target, the run has to prove it reached *that*
+environment:
 
 - **Node** (`seed.mjs`, `bootstrap-teacher.mjs`): one request to the API root, and
-  the socket's peer address must be one of the entry's committed addresses
+  the socket's peer address must be the entry's single committed address
   (`staging-proof.mjs` → `verifyStagingIdentity`). A redirect, a different
-  address or no answer stops the run before any other request. The proven
-  address then becomes the run's **pin**: every later request — including the
-  student sign-in probes — resolves the host to that address through a replaced
-  resolver, so a DNS answer that changes after the proof moves nothing.
+  address or no answer stops the run before any other request. That address then
+  becomes the run's **pin**: every later request — including the student sign-in
+  probes — resolves the host to it through a replaced resolver, so a DNS answer
+  that changes after the proof moves nothing.
 - **k6**: the same shared decision in `setup()`, plus `hosts: stagingHostsPin(...)`
   so the connection is pinned to the committed address instead of a DNS answer,
   and `maxRedirects: 0` so a `Location` header can not move the run elsewhere.
+  `setup` then checks that the pin it will use is the address its probe reached
+  (`k6HostsPin`): a run pinned to an address the proof never covered stops before
+  a VU starts.
 
 Neither runtime follows a redirect, and neither touches TLS verification: the
 pinned request is still made for the entry's hostname, so SNI and
@@ -95,8 +105,8 @@ only decides where the socket connects.
 So a direct IP is refused (it is not the entry's host), an alias of a staging name
 is refused (the entry names one exact host), and a staging name that starts
 answering from another address is refused at the proof. A policy entry that names
-a production host, has no address, or duplicates a host and port is rejected
-outright, so a mistaken commit cannot authorize production either.
+a production host, commits no address or more than one, or duplicates a host and
+port is rejected outright, so a mistaken commit cannot authorize production either.
 
 **The shipped list is empty, on purpose.** No staging environment exists
 (R12 plan, blocker 6), so every non-local `BASE` is refused before the first
@@ -121,7 +131,11 @@ init context — the guard, the imports and the exported options — and prints 
 options as JSON, so the job proves the script loads and parses in the real k6
 runtime and that a local target pins no hostname. It starts no VU, runs no
 scenario and sends no request, and a second step asserts that `localhost` is
-refused before a request exists.
+refused before a request exists. A third step runs
+`tests/loadtest-k6-destination-parity.test.js` in the same job: with fabricated
+policies it proves that a single-address entry pins the address its probe proved,
+that a multi-address entry is refused before the probe, and that an off-list or
+mismatched probe answer stops the run.
 
 **This is runtime validation, not a load test.** No Smoke, Load, Stress, Spike,
 Soak or Breakpoint run happens in CI: each one needs an approved
@@ -132,7 +146,8 @@ Reset/cleanup in the seeder additionally requires `RESET=1` **and**
 `CONFIRM_RESET=1`.
 
 Verifying the guard needs no server at all — it is covered by
-`tests/loadtest-guard.test.js` and `tests/loadtest-target-pinning.test.js`.
+`tests/loadtest-guard.test.js`, `tests/loadtest-target-pinning.test.js` and
+`tests/loadtest-k6-destination-parity.test.js`.
 
 ---
 

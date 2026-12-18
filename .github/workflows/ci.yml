@@ -121,6 +121,15 @@ jobs:
           fi
           grep -q 'not a loopback destination' "$RUNNER_TEMP/k6-refused.err"
           echo "k6 refused localhost in the init context: no request was built"
+      - name: Assert the k6 pin is the address the probe proved
+        # Destination pinning, with fabricated policies only. `options.hosts` is
+        # fixed in the init context, before `setup` can observe the probe's peer,
+        # so the policy allows exactly one address per entry and this suite proves
+        # that a single address pins the proven address, that a multi-address
+        # entry is refused before the probe, and that an off-list or mismatched
+        # probe answer stops the run. It imports the same guard module the k6
+        # script uses; it starts no VU, runs no scenario and sends no request.
+        run: node --test tests/loadtest-k6-destination-parity.test.js
 
   cpanel:
     name: cPanel build (Node.js 24)

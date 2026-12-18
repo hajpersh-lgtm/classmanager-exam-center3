@@ -269,6 +269,30 @@ context and prints the exported options; it starts no VU, runs no scenario and
 sends no request. No Smoke, Load, Stress, Spike or Soak run is part of CI, and
 `STAGING_TARGETS` is still empty.
 
+### Seventh round — the pin and the probe had to name the same address
+
+A seventh review found that the two runtimes could pin and prove different
+addresses of the same entry.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | The pin was chosen from the entry, the proof accepted any of its addresses | `stagingHostsPin` used `entry.addresses[0]` while `verifyStagingIdentity` accepted *any* committed address. An entry with two addresses could be proven by a probe that answered from the second one, and every VU would then be pinned to the first — the proof and the load were about different servers | an entry commits exactly one address (`guard.committedAddress`). A multi-address entry is refused at validation, so neither runtime can authorize a target from it, and no function falls back to "the first one" |
+| 2 | k6 fixes `options.hosts` before the probe exists | `options.hosts` is built in the init context; `setup` runs afterwards, so k6 had no way to pin the address its own probe reached | the single-address policy makes the only acceptable probe answer and the pinned address the same value by construction, and `setup` re-checks the pin it will use against `probe.remote_ip` (`k6HostsPin`) — a run whose pin is not the proven address throws before a VU starts. Node's `connectionPin` returns the same value, so the runtimes cannot diverge |
+
+**Why the policy is limited rather than worked around.** k6 offers no supported way
+to set `hosts` after the init context, and the alternatives are the ones the
+previous rounds removed: trusting DNS, ignoring the probe's answer, or choosing an
+address at random. Restricting an entry to one address is the only option that
+keeps "the pin is the address the proof covered" true by construction. Node could
+pin a multi-address entry's proven address, but the policy is shared and reviewed
+once, so a policy k6 cannot honour is refused for both runtimes.
+
+**No request and no load.** The new suite uses fabricated policies and loopback
+listeners only (`tests/loadtest-k6-destination-parity.test.js`), and the `loadtest`
+CI job runs it: a single address pins the proven address, a multi-address entry is
+refused before the probe, and an off-list or mismatched probe answer stops the run.
+`STAGING_TARGETS` is still empty, and no VU was started.
+
 ## 8. Decisions the owner has to make
 
 1. **Staging host**: which provider, which size, and who pays for it. Without it,

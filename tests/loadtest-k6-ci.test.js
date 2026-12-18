@@ -44,6 +44,11 @@ test('CI validates the k6 script with the official tool at a pinned version', ()
   assert.match(loadtest, /-e BASE=http:\/\/localhost:4100\/api\/v1/);
   assert.match(loadtest, /not a loopback destination/);
 
+  // Destination pinning is validated in the same job, against fabricated
+  // policies: the pin k6 fixed in its init context has to be the address the
+  // probe proved, and a multi-address entry is refused before the probe.
+  assert.match(loadtest, /node --test tests\/loadtest-k6-destination-parity\.test\.js/);
+
   // Only `k6 inspect`: no load, cloud or archive run — and no real environment.
   const withoutRunnerLabels = loadtest.replace(/runs-on/g, '');
   assert.equal(/\bk6\s+(run|cloud|archive)\b/.test(withoutRunnerLabels), false, 'CI must never run a load test');

@@ -12,7 +12,7 @@
 //     (guard.js) naming the exact host, scheme, port and addresses; no
 //     environment variable can add or confirm one;
 //   - an authorized remote target must then prove its identity: the API root has
-//     to answer from one of its committed addresses, and every later request is
+//     to answer from its one committed address, and every later request is
 //     pinned to that address, or the run stops before any request of its own;
 //   - "local" is a loopback address only: a compose service name such as `api` is
 //     refused, because a name is not a destination the guard can prove;

@@ -18,9 +18,12 @@
  *     `CONFIRM_REMOTE_TARGET` authorize nothing, and a direct IP or an alias of
  *     a staging name is not the environment the entry describes;
  *   - the identity of an authorized remote target is proven at runtime, not
- *     assumed: `verifyStagingIdentity` requires the connection to have answered
- *     from one of the entry's committed addresses. No peer address, or a
- *     different one, stops the run before any load;
+ *     assumed: an entry commits exactly one address, and `verifyStagingIdentity`
+ *     requires the connection to have answered from it. No peer address, or a
+ *     different one, stops the run before any load. One address rather than a
+ *     list of acceptable ones, because k6 fixes its connection pin in the init
+ *     context, before `setup` can observe the probe's peer — see
+ *     `committedAddress`;
  *   - `LOADTEST_ENV` may only be `local` or `staging` — `production` is refused;
  *   - "local" means a loopback *address literal* and nothing else: `127.0.0.0/8`
  *     or `::1`. A *name* is never local — not `localhost`, not a compose service
@@ -82,16 +85,17 @@ export const RETIRED_LOCAL_ALIASES = Object.freeze(['api', 'api-r12']);
  *     host: 'staging.example.net',   // exactly BASE's host, no wildcard
  *     scheme: 'https',               // http or https, exactly
  *     port: '443',                   // the effective port, explicitly
- *     addresses: ['203.0.113.10'],   // the only addresses it may answer from
+ *     addresses: ['203.0.113.10'],   // exactly one: the only address it may answer from
  *     note: 'R12 disposable staging VPS, owner-approved'
  *   }
  *
- * `addresses` is what makes the entry a proof rather than a name: at run time
- * the connection must answer from one of them (`verifyStagingIdentity`), and
- * every later request is pinned to that proven address (`connectionPin`), so a
- * DNS alias, a proxy, a renamed host or a DNS answer that changes after the proof
- * is refused. An entry whose host is inside the production zone is
- * rejected outright, so a mistaken commit cannot authorize production either.
+ * `addresses` is what makes the entry a proof rather than a name: it holds
+ * exactly one address, at run time the connection must answer from it
+ * (`verifyStagingIdentity`), and every later request is pinned to it
+ * (`connectionPin` in Node, `hosts` in k6), so a DNS alias, a proxy, a renamed
+ * host or a DNS answer that changes after the proof is refused. An entry whose
+ * host is inside the production zone is rejected outright, so a mistaken commit
+ * cannot authorize production either.
  *
  * **The list is empty on purpose.** No staging environment exists (see
  * docs/R12-LOAD-TESTING-PLAN.md, blocker 6), so no remote target is authorized
@@ -182,10 +186,52 @@ export function normalizeAddress(raw) {
 }
 
 /**
+ * The single address an approved entry commits, or a refusal.
+ *
+ * One address, not a list of acceptable ones, because of how k6 works: it reads
+ * `options.hosts` in the init context, before `setup` runs and therefore before
+ * any probe can report which address it reached. A k6 run can only be pinned to a
+ * value chosen before the proof. If an entry committed several addresses, the
+ * probe could answer from one of them, pass the identity check, and the VUs would
+ * then be pinned to another — a proof about a server the load never contacts.
+ *
+ * Requiring exactly one address makes the set of acceptable probe answers and the
+ * pinned address the same value by construction, in both runtimes. Node could pin
+ * the proven address of a multi-address entry, but the policy is shared, committed
+ * and reviewed once: a policy k6 cannot honour is refused for both runtimes
+ * instead of letting them drift apart.
+ *
+ * @param {object} entry  one entry of the approved staging policy
+ * @returns {string} the committed address, normalized
+ */
+export function committedAddress(entry) {
+  const host = entry && entry.host ? normalizeHost(entry.host) : 'unknown';
+  if (!entry || !Array.isArray(entry.addresses) || entry.addresses.length === 0) {
+    throw new TargetRefused(`the approved staging entry ${host} commits no address, so its identity could never be proven`);
+  }
+  if (entry.addresses.length > 1) {
+    throw new TargetRefused(
+      `the approved staging entry ${host} commits ${entry.addresses.length} addresses (${entry.addresses.join(', ')}). ` +
+        'k6 fixes its connection pin before it can observe which address its identity probe reached, so a multi-address ' +
+        'entry could be proven against one address and then send the load to another. Exactly one address per entry is ' +
+        'accepted, so this entry is refused'
+    );
+  }
+  const address = normalizeAddress(entry.addresses[0]);
+  if (!address) {
+    throw new TargetRefused(
+      `the approved staging entry ${host} lists "${entry.addresses[0]}", which is not an IP literal, so this entry is refused`
+    );
+  }
+  return address;
+}
+
+/**
  * Rejects a policy that could authorize something it must not: an entry in the
- * production zone, an entry with no committed address (a name alone is not a
- * proof), a malformed scheme/port, or two entries for one host and port (an
- * ambiguous answer is not an auditable one).
+ * production zone, an entry that does not commit exactly one address (a name
+ * alone is not a proof, and a list cannot be reconciled with k6's pin), a
+ * malformed scheme/port, or two entries for one host and port (an ambiguous
+ * answer is not an auditable one).
  */
 export function validateStagingPolicy(policy) {
   if (!Array.isArray(policy)) {
@@ -216,16 +262,10 @@ export function validateStagingPolicy(policy) {
     if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
       throw new TargetRefused(`the approved staging entry ${host} has no explicit valid port; the policy is refused`);
     }
-    if (!Array.isArray(entry.addresses) || entry.addresses.length === 0) {
-      throw new TargetRefused(
-        `the approved staging entry ${host} commits no address, so its identity could never be proven; the policy is refused`
-      );
-    }
-    for (const address of entry.addresses) {
-      if (!normalizeAddress(address)) {
-        throw new TargetRefused(`the approved staging entry ${host} lists "${address}", which is not an IP literal; the policy is refused`);
-      }
-    }
+    // Exactly one address, and it has to be an IP literal. A multi-address entry
+    // is refused here, before any target can be authorized from it, so neither
+    // runtime can start a run whose pin is chosen independently of its proof.
+    committedAddress(entry);
     const key = `${host}:${port}`;
     if (seen.has(key)) {
       throw new TargetRefused(`the approved staging list has two entries for ${key}; an ambiguous policy is refused`);
@@ -258,7 +298,7 @@ export function findStagingTarget(parsed, policy) {
  *
  * The entry's host, scheme and port were checked against BASE already; that only
  * proves what the operator typed. This proves what the run actually reached: the
- * connection must have answered from one of the addresses the entry commits. No
+ * connection must have answered from the single address the entry commits. No
  * observed address, or a different one, stops the run — there is no "assume it
  * is staging" path, and a local target needs no proof because there is no remote
  * environment to identify.
@@ -271,21 +311,20 @@ export function verifyStagingIdentity(target, peerAddress) {
     throw new TargetRefused('identity verification needs a target that passed resolveTarget');
   }
   if (!target.remote) return target;
-  const entry = target.staging;
-  if (!entry || !Array.isArray(entry.addresses) || !entry.addresses.length) {
-    throw new TargetRefused(`could not prove the identity of ${target.host}: its approved entry commits no address`);
-  }
-  const allowed = entry.addresses.map(normalizeAddress).filter(Boolean);
+  // The one address the entry commits. A missing, malformed or multi-address
+  // entry throws here: there is no "first address will do" fallback, because the
+  // pin k6 already fixed has to be the only answer this check accepts.
+  const allowed = committedAddress(target.staging);
   const peer = normalizeAddress(peerAddress);
   if (!peer) {
     throw new TargetRefused(
       `could not prove the identity of ${target.host}: no peer address was observed. The run stops before any load — ` +
-        `the environment has to answer from ${allowed.join(', ')}.`
+        `the environment has to answer from ${allowed}.`
     );
   }
-  if (allowed.indexOf(peer) === -1) {
+  if (peer !== allowed) {
     throw new TargetRefused(
-      `refusing ${target.host}: it answered from ${peer}, but its approved staging addresses are ${allowed.join(', ')}. ` +
+      `refusing ${target.host}: it answered from ${peer}, but its approved staging address is ${allowed}. ` +
         'An alias, a proxy or a DNS change that points a staging name at another server is not that environment, so the ' +
         'run stops before any load.'
     );
@@ -316,23 +355,55 @@ export function connectionPin(target, peerAddress) {
     }
     return null;
   }
-  const pin = normalizeAddress(peerAddress);
-  if (!pin) throw new TargetRefused(`could not pin ${verified.host}: the proven address is not an IP literal`);
-  return pin;
+  // The proof above accepted the committed address and nothing else, so the pin
+  // is read from the entry rather than from the probe: one value, and it is the
+  // same value k6 fixed in its init context (`stagingHostsPin`).
+  return committedAddress(verified.staging);
 }
 
 /**
  * The k6 `hosts` pin for an authorized remote target: k6 connects to the
  * committed address instead of resolving the name, so no DNS answer can move the
  * traffic after the proof. Local targets are not pinned.
+ *
+ * The pin is the entry's single committed address, never "the first of several":
+ * an entry that commits more than one is refused by `committedAddress`, so this
+ * value can not differ from the only address `verifyStagingIdentity` accepts.
  */
 export function stagingHostsPin(target) {
   if (!target || target.remote !== true) return {};
-  const entry = target.staging;
-  const pinned = entry && Array.isArray(entry.addresses) ? normalizeAddress(entry.addresses[0]) : '';
-  if (!pinned) throw new TargetRefused(`could not pin ${target.host} to an approved address`);
   const hosts = {};
-  hosts[target.host] = pinned;
+  hosts[target.host] = committedAddress(target.staging);
+  return hosts;
+}
+
+/**
+ * The pin a k6 run may use, checked against the address its identity probe
+ * actually reached.
+ *
+ * k6 chooses `options.hosts` in the init context, before `setup` can send the
+ * probe, so the pin is fixed before the proof exists. This function is the bridge
+ * the other way: it takes the peer address the probe observed, proves the target
+ * against it, and refuses the run unless the init-context pin is that same
+ * address. With a single-address policy the two are the same value by
+ * construction — this check makes a future change that separates them fail
+ * closed instead of silently sending the load somewhere the proof never covered.
+ *
+ * @param {object} target  a target returned by `resolveTarget`
+ * @param {string} peerAddress  the address the probe's connection reached
+ * @returns {object} the `hosts` pin to use, empty for a local target
+ */
+export function k6HostsPin(target, peerAddress) {
+  const proven = connectionPin(target, peerAddress);
+  if (proven === null) return {};
+  const hosts = stagingHostsPin(target);
+  const declared = hosts[target.host];
+  if (declared !== proven) {
+    throw new TargetRefused(
+      `refusing ${target.host}: the connection pin is ${declared}, but the identity probe reached ${proven}. A k6 run ` +
+        'must be pinned to the address its probe proved, so the run stops before any load.'
+    );
+  }
   return hosts;
 }
 

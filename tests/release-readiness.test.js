@@ -898,7 +898,11 @@ test('only the two Docker Hub pull credentials may be used in CI, and only where
   const workflow = ciWorkflow();
   const { violations, usages, testJobs } = auditCiSecrets(workflow);
   assert.deepEqual(violations, [], 'the CI workflow must satisfy the secret invariant');
-  assert.deepEqual(testJobs.sort(), ['backend', 'cpanel', 'e2e', 'frontend'], 'the invariant covers every job that runs a suite');
+  assert.deepEqual(
+    testJobs.sort(),
+    ['backend', 'cpanel', 'e2e', 'frontend', 'loadtest'],
+    'the invariant covers every job that runs a suite',
+  );
 
   // The workflow as it stands holds no secret at all; whatever it does hold must
   // be one of the two pull credentials, which is the only exception it can earn.
