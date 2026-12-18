@@ -21,6 +21,11 @@
  * generated. `pinned.invalid` is deliberately unresolvable: a request that
  * reaches the listener anyway proves the resolver was replaced rather than
  * consulted.
+ *
+ * `fetch` is a throwing stub for the whole file, so "the refused target sent no
+ * request" is proven rather than assumed: a path that reached the network would
+ * fail the test. The three assertions that deliberately send an unpinned
+ * loopback request take the real `fetch` back for exactly that call.
  */
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
@@ -36,6 +41,27 @@ const guardUrl = loadtest('guard.js');
 const proofUrl = loadtest('staging-proof.mjs');
 const clientUrl = loadtest('client.js');
 const seedUrl = loadtest('seed.mjs');
+
+// Any path that reaches `fetch` in this file is a failure, not a request: the
+// destination policy has to refuse before a request is built, so a stub that
+// throws proves "zero requests" instead of assuming it.
+const realFetch = globalThis.fetch;
+let fetchCalls = 0;
+globalThis.fetch = (input) => {
+  fetchCalls += 1;
+  throw new Error(`network access is not allowed in this test: ${String(input)}`);
+};
+
+/** Runs `body` with the real `fetch` restored, for a deliberate loopback request. */
+async function withRealFetch(body) {
+  const stub = globalThis.fetch;
+  globalThis.fetch = realFetch;
+  try {
+    return await body();
+  } finally {
+    globalThis.fetch = stub;
+  }
+}
 
 let guard = null;
 let proof = null;
@@ -101,6 +127,7 @@ const POLICY = Object.freeze([
 
 for (const alias of ['api', 'api-r12']) {
   test(`${alias} is refused even when it would resolve to a non-loopback address`, async (t) => {
+    const callsBefore = fetchCalls;
     // The listener stands in for "whatever `api` resolves to". It must never be
     // reached: the name is refused before a resolver is asked, so the address it
     // would have produced is irrelevant.
@@ -145,12 +172,14 @@ for (const alias of ['api', 'api-r12']) {
     assert.ok(error, 'the seeder must stop');
     assert.equal(error.name, 'TargetRefused');
     assert.equal(target.state.hits, 0, 'not one request reaches the name the alias would resolve to');
+    assert.equal(fetchCalls, callsBefore, 'the refused alias produced no fetch call at all');
   });
 }
 
 // ------------------------------- 3. an alias hostname aimed at production
 
 test('an alias hostname is refused whether it names production or answers from elsewhere', async (t) => {
+  const callsBefore = fetchCalls;
   // Inside the production zone: refused before any policy is read.
   assert.throws(
     () =>
@@ -181,6 +210,7 @@ test('an alias hostname is refused whether it names production or answers from e
     () => proof.proveStagingIdentity(approvedTarget(`http://127.0.0.1:${real.port}/api/v1`, ['203.0.113.10'])),
     (error) => error.name === 'TargetRefused' && /answered from 127\.0\.0\.1/.test(error.message)
   );
+  assert.equal(fetchCalls, callsBefore, 'no refused destination produced a fetch call');
 });
 
 // ---------------------- 4. a DNS answer that changes after the proof
@@ -202,8 +232,16 @@ test('a name that changes its answer after the proof can not move a later reques
   assert.equal(elsewhere.state.hits, 0, 'no other destination received anything');
 
   // Control: the same base without the pin is resolved normally and fails, so the
-  // reach above is the pin's doing and not a cached answer.
-  await assert.rejects(() => client.createClient(`http://pinned.invalid:${committed.port}/api/v1`).call('GET', '/workspaces'));
+  // reach above is the pin's doing and not a cached answer. The real `fetch` is
+  // used here on purpose, and the failure has to be the resolution one — not the
+  // throwing stub, which would make this control pass for the wrong reason.
+  await withRealFetch(() =>
+    assert.rejects(
+      () => client.createClient(`http://pinned.invalid:${committed.port}/api/v1`).call('GET', '/workspaces'),
+      (error) =>
+        /fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN/.test(`${error.message} ${error.cause ? error.cause.message : ''}`)
+    )
+  );
 });
 
 test('the pin is the proven address, and an unproven address can not become one', async (t) => {
@@ -267,6 +305,7 @@ test('a failed identity proof stops the run before any operational request', asy
 
 test('a refused destination produces zero requests from the seeder', async (t) => {
   const real = await listener(t, ok);
+  const callsBefore = fetchCalls;
   const saved = { BASE: process.env.BASE, LOADTEST_ENV: process.env.LOADTEST_ENV };
   const savedLog = console.log;
 
@@ -300,6 +339,7 @@ test('a refused destination produces zero requests from the seeder', async (t) =
   }
 
   assert.equal(real.state.hits, 0, 'no refused target produced a request');
+  assert.equal(fetchCalls, callsBefore, 'no refused target produced a fetch call either');
 });
 
 // ------------------------- 7. local is a loopback address literal only
@@ -323,7 +363,9 @@ test('a real loopback literal is local and works without a pin', async (t) => {
   // A local client is not pinned (nothing is resolved) and still reaches the API.
   const local = client.createClient(`http://127.0.0.1:${real.port}/api/v1`);
   assert.equal(local.pinned, false);
-  assert.deepEqual(await local.call('GET', '/workspaces'), { ok: true });
+  // A deliberate unpinned request to a loopback literal, sent with the real
+  // `fetch` that the throwing stub replaces everywhere else.
+  assert.deepEqual(await withRealFetch(() => local.call('GET', '/workspaces')), { ok: true });
   assert.equal(real.state.hits, 1);
 });
 
@@ -354,7 +396,8 @@ test('a local destination can not change after approval: the literal decides it'
   // loopback address receives nothing. There is no name whose answer a DNS
   // change could redirect.
   const local = client.createClient(target.base);
-  assert.deepEqual(await local.call('GET', '/workspaces'), { ok: true });
+  // The same deliberate unpinned loopback request as above.
+  assert.deepEqual(await withRealFetch(() => local.call('GET', '/workspaces')), { ok: true });
   assert.equal(first.state.hits, 1);
   assert.equal(second.state.hits, 0);
 
@@ -388,6 +431,7 @@ test('an approved entry authorizes its exact host, and the pinned client reaches
 // ------------------------- 9. a direct IP needs explicit authorization
 
 test('a direct IP is refused without an explicit, committed entry', () => {
+  const callsBefore = fetchCalls;
   for (const base of ['http://203.0.113.10:4100/api/v1', 'https://203.0.113.10/api/v1', 'http://10.0.0.5:4100/api/v1', 'http://192.168.1.10/api/v1']) {
     assert.throws(
       () => guard.resolveTarget({ BASE: base, LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: '203.0.113.10' }, { policy: POLICY }),
@@ -400,6 +444,7 @@ test('a direct IP is refused without an explicit, committed entry', () => {
   // The shipped policy authorizes nothing at all.
   assert.deepEqual([...guard.STAGING_TARGETS], []);
   assert.throws(() => guard.resolveTarget({ BASE: 'https://203.0.113.10/api/v1', LOADTEST_ENV: 'staging' }), guard.TargetRefused);
+  assert.equal(fetchCalls, callsBefore, 'a direct IP refused without an entry produced no fetch call');
 });
 
 // ------------------------------- 10. Node and k6 decide identically

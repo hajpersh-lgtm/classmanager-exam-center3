@@ -400,6 +400,65 @@ test('RESET deletes the records the manifest proves and leaves every foreign row
   assert.equal(manifest.assignmentIds.includes('assignment-ours'), false);
 });
 
+test('RESET deletes every assignment before every exam before every question, in list order', async (t) => {
+  const run = await runSeed({
+    env: { RESET: '1', CONFIRM_RESET: '1' },
+    prepare: (dir) => {
+      writeMarker(dir, 'ws-1');
+      writeSeedManifestFile(dir, 'ws-1', {
+        classIds: ['class-1'],
+        questionIds: ['question-a', 'question-b'],
+        examIds: ['exam-a', 'exam-b'],
+        assignmentIds: ['assignment-a', 'assignment-b']
+      });
+    },
+    classes: [{ id: 'class-1', name: fixtures.CLASS_NAME }],
+    // The server returns each list in an order the delete order does not follow,
+    // so a test that sorted the routes before comparing could not pass this.
+    exams: [
+      { id: 'exam-b', title: fixtures.examTitle(100, 'old-run'), status: 'published' },
+      { id: 'exam-a', title: fixtures.examTitle(50, 'old-run'), status: 'published' }
+    ],
+    assignments: [
+      { id: 'assignment-b', examId: 'exam-b', classId: 'class-1' },
+      { id: 'assignment-a', examId: 'exam-a', classId: 'class-1' }
+    ],
+    questions: [
+      Object.assign({ id: 'question-b' }, fixtures.questionDraft(1)),
+      Object.assign({ id: 'question-a' }, fixtures.questionDraft(0))
+    ]
+  });
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  const order = deletedRoutes(run.requests);
+  assert.deepEqual(
+    order,
+    [
+      '/assignments/assignment-b',
+      '/assignments/assignment-a',
+      '/exams/exam-b',
+      '/exams/exam-a',
+      '/questions/question-b',
+      '/questions/question-a'
+    ],
+    'the DELETE order is assignments, then exams, then questions — read in list order and never sorted'
+  );
+
+  // The same rule as boundaries, so a failure names the type that moved: an exam
+  // an assignment still points at would be refused or cascade.
+  const positions = (prefix) =>
+    order.map((route, at) => (route.startsWith(prefix) ? at : -1)).filter((at) => at >= 0);
+  const assignments = positions('/assignments/');
+  const exams = positions('/exams/');
+  const questions = positions('/questions/');
+  assert.equal(assignments.length, 2, 'both proven assignments are deleted');
+  assert.equal(exams.length, 2, 'both proven exams are deleted');
+  assert.equal(questions.length, 2, 'both proven questions are deleted');
+  assert.ok(Math.max(...assignments) < Math.min(...exams), 'every assignment is deleted before the first exam');
+  assert.ok(Math.max(...exams) < Math.min(...questions), 'every exam is deleted before the first question');
+});
+
 test('a manifest from another workspace stops RESET before the first delete', async (t) => {
   const run = await runSeed({
     env: { RESET: '1', CONFIRM_RESET: '1' },
