@@ -692,6 +692,29 @@ test('an OUT_DIR that can not be secured stops the seeder before its first reque
   assert.equal(fs.readFileSync(blocked, 'utf8'), 'not a directory');
 });
 
+test('a symlinked OUT_DIR stops the seeder and leaves the linked directory untouched', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-seed-'));
+  const target = outputFile(base, 'shared');
+  fs.mkdirSync(target);
+  fs.chmodSync(target, 0o755);
+  fs.writeFileSync(outputFile(target, 'other-project.json'), '{}');
+  const link = outputFile(base, 'r12');
+  fs.symlinkSync(target, link);
+  const run = await runSeed({ dir: link });
+  cleanup(t, base);
+
+  assert.ok(run.error, 'the seeder stops');
+  assert.match(run.error.message, /symbolic link/);
+  assert.match(run.error.message, /no chmod was applied/);
+  assert.equal(run.requests.length, 0, 'not one request: the output path is checked before the sign-in');
+  assert.equal(mutations(run.requests).length, 0);
+  assert.equal(modeOf(target), 0o755, 'the linked directory keeps its 0755 mode');
+  assert.deepEqual(fs.readdirSync(target), ['other-project.json'], 'the linked directory keeps its content');
+  assert.equal(fs.readFileSync(outputFile(target, 'other-project.json'), 'utf8'), '{}');
+  assert.equal(fs.existsSync(outputFile(target, 'students.json')), false, 'no credential file reached the linked directory');
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+});
+
 test('no log line carries a national code or a password', async (t) => {
   const run = await runSeed({});
   cleanup(t, run.dir);

@@ -12,6 +12,10 @@
  *     credentials file, an interrupted run leaves the previous file intact, and
  *     a pre-existing world-readable file is *replaced* instead of written
  *     through (so its mode is not inherited);
+ *   - a symlinked `OUT_DIR`, or one reached through a symlinked parent, is
+ *     refused before the first `mkdir`/`chmod`: `chmod` follows links, so
+ *     tightening a link would change the mode of a directory the run does not
+ *     own;
  *   - the mode is read back after it is set. A filesystem that silently drops
  *     POSIX permissions (FAT/exFAT, some network or overlay mounts) reports
  *     `0777`/`0755` and the seeder stops with a clear error instead of leaving
@@ -44,11 +48,49 @@ function removeQuietly(target) {
   }
 }
 
+/**
+ * `lstat`, never `stat`: a link is inspected as a link, so no check below can be
+ * answered by the permissions of whatever it points at.
+ */
 function statOrThrow(target, what) {
   try {
-    return fs.statSync(target);
+    return fs.lstatSync(target);
   } catch (error) {
     throw new Error(`could not inspect the ${what} ${target}: ${error.message}. Nothing insecure was written.`);
+  }
+}
+
+function symlinkRefusal(target, component) {
+  return new Error(
+    `the output path ${target} goes through the symbolic link ${component}. ` +
+      'The seeder changes the mode of its output directory, and following a link would change the mode of a ' +
+      'directory it does not own, so it refuses a symlinked OUT_DIR or a symlinked parent: no chmod was applied, ' +
+      'no request was made and nothing was written. Point OUT_DIR at a real directory.'
+  );
+}
+
+/**
+ * Refuses a path whose own entry, or any existing ancestor, is a symbolic link.
+ * Runs before the first `mkdir`, `chmod` or write, because `mkdir` and `chmod`
+ * follow links: a symlinked OUT_DIR would otherwise tighten the mode of a
+ * directory outside the run.
+ */
+function assertNoSymlink(target) {
+  const root = path.parse(target).root;
+  const parts = path.relative(root, target).split(path.sep).filter(Boolean);
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (error) {
+      // A component that does not exist yet can not be a link, and nothing below
+      // it exists either; mkdir creates the rest.
+      if (error && error.code === 'ENOENT') return;
+      throw new Error(`could not inspect ${current}: ${error.message}. Nothing insecure was written.`);
+    }
+    if (stat.isSymbolicLink()) throw symlinkRefusal(target, current);
   }
 }
 
@@ -72,11 +114,15 @@ function assertMode(target, expected, what) {
  * An existing directory is tightened too: a previous `0755` OUT_DIR is a leak
  * of every credential file inside it.
  *
+ * A symlink is refused before any of that: the mode belongs to the directory the
+ * run actually owns, never to a link's target.
+ *
  * @param {string} dir
  * @returns {string} the resolved directory
  */
 export function ensureSecureDir(dir) {
   const target = path.resolve(String(dir == null ? '' : dir));
+  assertNoSymlink(target);
   try {
     fs.mkdirSync(target, { recursive: true, mode: SECURE_DIR_MODE });
   } catch (error) {
@@ -85,7 +131,10 @@ export function ensureSecureDir(dir) {
         'The seeder does not fall back to an insecure output directory. Nothing was written.'
     );
   }
+  // lstat again after the create: a path that was swapped for a link in the
+  // meantime is still refused instead of being chmod'ed through.
   const stat = statOrThrow(target, 'output directory');
+  if (stat.isSymbolicLink()) throw symlinkRefusal(target, target);
   if (!stat.isDirectory()) {
     throw new Error(`the output path ${target} is not a directory. Nothing was written.`);
   }

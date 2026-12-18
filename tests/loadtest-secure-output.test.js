@@ -91,6 +91,53 @@ test('a path that is a regular file is refused as OUT_DIR', async (t) => {
   assert.equal(fs.readFileSync(out, 'utf8'), 'not a directory', 'the file is left alone');
 });
 
+test('an OUT_DIR that is a symlink is refused and its target is left alone', async (t) => {
+  const { ensureSecureDir } = await load();
+  const base = sandbox(t);
+  const target = path.join(base, 'shared');
+  fs.mkdirSync(target);
+  fs.chmodSync(target, 0o755);
+  fs.writeFileSync(path.join(target, 'other-project.json'), '{}');
+  const link = path.join(base, 'r12');
+  fs.symlinkSync(target, link);
+
+  assert.throws(
+    () => ensureSecureDir(link),
+    (error) => {
+      assert.match(error.message, /symbolic link/);
+      assert.ok(error.message.includes(link), 'the message names the link');
+      assert.match(error.message, /no chmod was applied/);
+      return true;
+    }
+  );
+
+  assert.equal(modeOf(target), 0o755, 'the linked directory keeps its mode');
+  assert.deepEqual(fs.readdirSync(target), ['other-project.json'], 'the linked directory keeps its content');
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link is not replaced either');
+});
+
+test('a symlinked parent of OUT_DIR is refused too', async (t) => {
+  const { ensureSecureDir } = await load();
+  const base = sandbox(t);
+  const real = path.join(base, 'real');
+  fs.mkdirSync(real);
+  fs.chmodSync(real, 0o755);
+  const link = path.join(base, 'link');
+  fs.symlinkSync(real, link);
+
+  assert.throws(
+    () => ensureSecureDir(path.join(link, 'r12')),
+    (error) => {
+      assert.match(error.message, /symbolic link/);
+      assert.ok(error.message.includes(link), 'the message names the symlinked component');
+      return true;
+    }
+  );
+
+  assert.equal(modeOf(real), 0o755, 'the directory behind the link keeps its mode');
+  assert.deepEqual(fs.readdirSync(real), [], 'nothing was created through the link');
+});
+
 test('a new students.json is written 0600', async (t) => {
   const { writeSecureJson, SECURE_FILE_MODE } = await load();
   const base = sandbox(t);
