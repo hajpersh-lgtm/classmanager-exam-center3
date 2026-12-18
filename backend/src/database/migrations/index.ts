@@ -35,6 +35,7 @@ import { BackupRestore1700000003300 } from './1700000003300-BackupRestore';
 import { CmqImportApproval1700000003400 } from './1700000003400-CmqImportApproval';
 import { AiContentStudio1700000003500 } from './1700000003500-AiContentStudio';
 import { AiContentStudioRunGuard1700000003600 } from './1700000003600-AiContentStudioRunGuard';
+import { AiContentStudioRequestSources1700000003700 } from './1700000003700-AiContentStudioRequestSources';
 
 /**
  * The one migration registry.
@@ -81,5 +82,6 @@ export const MIGRATIONS = [
   BackupRestore1700000003300,
   CmqImportApproval1700000003400,
   AiContentStudio1700000003500,
-  AiContentStudioRunGuard1700000003600
+  AiContentStudioRunGuard1700000003600,
+  AiContentStudioRequestSources1700000003700
 ];

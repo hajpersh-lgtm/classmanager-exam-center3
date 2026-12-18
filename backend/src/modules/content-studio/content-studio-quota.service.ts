@@ -11,6 +11,19 @@ export interface ContentStudioSettings {
   maxConcurrentRequests: number;
 }
 
+export interface UsageFinishInput {
+  requestId?: string | null;
+  status: 'succeeded' | 'failed';
+  questionCount?: number;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  estimatedCost?: number | null;
+  currency?: string;
+  latencyMs?: number;
+  errorCode?: string | null;
+}
+
 export interface QuotaSummary {
   day: string;
   month: string;
@@ -195,20 +208,23 @@ export class ContentStudioQuotaService {
 
   async finish(
     usageId: string,
-    input: {
-      requestId?: string | null;
-      status: 'succeeded' | 'failed';
-      questionCount?: number;
-      promptTokens?: number | null;
-      completionTokens?: number | null;
-      totalTokens?: number | null;
-      estimatedCost?: number | null;
-      currency?: string;
-      latencyMs?: number;
-      errorCode?: string | null;
-    }
+    input: UsageFinishInput
   ): Promise<void> {
-    await this.dataSource.query(
+    await this.finishIn({ query: (sql, params) => this.dataSource.query(sql, params) }, usageId, input);
+  }
+
+  /**
+   * Records the real outcome of a generation in the usage ledger. Can run
+   * inside the caller's transaction so a persisted result and its usage row
+   * commit or roll back together; provider cost/tokens are still recorded
+   * separately when a run loses ownership or its persistence transaction fails.
+   */
+  async finishIn(
+    tx: { query: (sql: string, params?: any[]) => Promise<any> },
+    usageId: string,
+    input: UsageFinishInput
+  ): Promise<void> {
+    await tx.query(
       `UPDATE ai_content_usage
           SET request_id = COALESCE($2, request_id), status = $3, question_count = $4,
               prompt_tokens = $5, completion_tokens = $6, total_tokens = $7,

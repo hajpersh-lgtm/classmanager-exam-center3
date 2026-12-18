@@ -42,11 +42,28 @@ export function questionView(row: any) {
   };
 }
 
-export function requestView(row: any) {
+export function requestView(
+  row: any,
+  sources?: Array<{
+    sourceId: string;
+    sourceTitle?: string;
+    title?: string;
+    position: number;
+    pageFrom: number | null;
+    pageTo: number | null;
+  }>
+) {
   return {
     id: row.id,
     requestedBy: row.requested_by,
     sourceId: row.source_id,
+    sources: (sources || []).map((item) => ({
+      sourceId: item.sourceId,
+      title: item.sourceTitle || item.title || '',
+      position: Number(item.position || 0),
+      pageFrom: item.pageFrom == null ? null : Number(item.pageFrom),
+      pageTo: item.pageTo == null ? null : Number(item.pageTo)
+    })),
     status: row.status,
     requestedCount: Number(row.requested_count || 0),
     generatedCount: Number(row.generated_count || 0),

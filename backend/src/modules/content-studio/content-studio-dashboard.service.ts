@@ -112,7 +112,7 @@ export class ContentStudioDashboardService {
         completed: Number(requests.completed || 0),
         partial: Number(requests.partial || 0),
         failed: Number(requests.failed || 0),
-        recent: recentRequests.map(requestView),
+        recent: recentRequests.map((row: any) => requestView(row)),
         recentErrors: recentErrors.map((row) => ({
           id: row.id,
           status: row.status,

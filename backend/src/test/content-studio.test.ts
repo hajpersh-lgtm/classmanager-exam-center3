@@ -19,6 +19,9 @@ process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'conten
 const BOOTSTRAP_SECRET = 'content-studio-bootstrap-secret-2026-very-long';
 process.env.SUPER_ADMIN_BOOTSTRAP_SECRET = BOOTSTRAP_SECRET;
 const SECRET_API_KEY = 'studio-secret-api-key-never-leak-9f2a';
+// This suite uploads many fixture books within one minute; the ingress flood
+// limit has its own dedicated coverage elsewhere, so give the fixtures budget.
+process.env.CONTENT_STUDIO_INGRESS_PER_MINUTE = '1000';
 process.env.AI_PROVIDER = 'studio-test';
 process.env.AI_MODEL = 'studio-test-model';
 process.env.AI_API_KEY = SECRET_API_KEY;
@@ -1282,6 +1285,799 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       state.delayMs = 0;
       state.failNext = false;
       state.constant = false;
+      registry.register(original);
+    }
+  });
+
+  function parseStudioMeta(prompt: string): any {
+    const match = /<generation_request>([\s\S]*?)<\/generation_request>/.exec(prompt);
+    if (!match) return {};
+    try {
+      return JSON.parse(match[1]);
+    } catch {
+      return {};
+    }
+  }
+
+  function studioQuestion(marker: string, sourceId: string, sourcePage: number, index: number) {
+    return {
+      type: 'single_choice',
+      text: `${marker} سؤال ${index + 1}: کدام گزینه درست است؟`,
+      options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار'],
+      correct: 0,
+      explanation: 'پاسخ صحیح گزینه ۱ است.',
+      difficulty: 'متوسط',
+      sourceId,
+      sourcePage
+    };
+  }
+
+  await t.test('multi-source provenance attributes each question to its real source and page', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+
+    const sourceA = await uploadSource(
+      { title: 'کتاب الف چندمنبعی', licenseStatus: 'derivative_allowed' },
+      textPdf(['FractionsAlpha lesson addition'], 'سلام ریاضی الف')
+    );
+    const sourceB = await uploadSource(
+      { title: 'کتاب ب چندمنبعی', licenseStatus: 'derivative_allowed' },
+      textPdf(['GeometryBeta lesson triangle'], 'سلام هندسه ب')
+    );
+    assert.equal(sourceA.status, 201, JSON.stringify(sourceA.body));
+    assert.equal(sourceB.status, 201, JSON.stringify(sourceB.body));
+    await waitSource(sourceA.body.id, ['ready']);
+    await waitSource(sourceB.body.id, ['ready']);
+
+    const markers: Record<string, string> = {
+      [sourceA.body.id]: 'FractionsAlpha',
+      [sourceB.body.id]: 'GeometryBeta'
+    };
+    const prompts: string[] = [];
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        prompts.push(req.prompt);
+        const meta = parseStudioMeta(req.prompt);
+        const sources = Array.isArray(meta.sources) ? meta.sources : [];
+        const questions = sources.map((item: any, index: number) =>
+          studioQuestion(markers[item.sourceId] || 'Unknown', item.sourceId, 1, index)
+        );
+        const payload = { questions };
+        const text = JSON.stringify(payload);
+        return {
+          text,
+          json: payload,
+          usage: { promptTokens: 5, completionTokens: 3, totalTokens: 8, cost: 0.001, currency: 'USD' }
+        };
+      }
+    });
+
+    try {
+      const generated = await call('POST', '/admin/content-studio/generate', {
+        sources: [
+          { sourceId: sourceA.body.id, pageFrom: 1, pageTo: 1 },
+          { sourceId: sourceB.body.id, pageFrom: 1, pageTo: 1 }
+        ],
+        count: 2,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        grade: 'هفتم',
+        subject: 'ریاضی'
+      });
+      assert.equal(generated.status, 201, JSON.stringify(generated.body));
+      assert.equal(generated.body.request.status, 'completed');
+      assert.equal(generated.body.request.generatedCount, 2);
+      assert.equal(generated.body.request.sources.length, 2);
+      assert.deepEqual(
+        generated.body.request.sources.map((item: any) => [item.sourceId, item.position, item.pageFrom, item.pageTo]),
+        [
+          [sourceA.body.id, 0, 1, 1],
+          [sourceB.body.id, 1, 1, 1]
+        ]
+      );
+
+      const [first, second] = generated.body.questions;
+      assert.equal(first.sourceId, sourceA.body.id);
+      assert.equal(first.sourcePage, 1);
+      assert.equal(first.sourceVerified, true, first.sourceVerificationNote);
+      assert.equal(first.payload.source.sourceId, sourceA.body.id);
+      assert.equal(first.payload.source.title, 'کتاب الف چندمنبعی');
+      assert.equal(second.sourceId, sourceB.body.id);
+      assert.equal(second.sourcePage, 1);
+      assert.equal(second.sourceVerified, true, second.sourceVerificationNote);
+      assert.equal(second.payload.source.sourceId, sourceB.body.id);
+      assert.equal(second.payload.source.title, 'کتاب ب چندمنبعی');
+
+      const rows = await ctx.dataSource.query(
+        `SELECT id, source_id, source_page FROM ai_content_questions WHERE request_id = $1 ORDER BY created_at ASC`,
+        [generated.body.request.id]
+      );
+      assert.equal(rows.length, 2);
+      assert.deepEqual(
+        rows.map((row: any) => row.source_id).sort(),
+        [sourceA.body.id, sourceB.body.id].sort()
+      );
+      const joinRows = await ctx.dataSource.query(
+        `SELECT source_id, position, page_from, page_to FROM ai_content_request_sources
+          WHERE request_id = $1 ORDER BY position ASC`,
+        [generated.body.request.id]
+      );
+      assert.deepEqual(
+        joinRows.map((row: any) => [row.source_id, Number(row.position), Number(row.page_from), Number(row.page_to)]),
+        [
+          [sourceA.body.id, 0, 1, 1],
+          [sourceB.body.id, 1, 1, 1]
+        ]
+      );
+
+      // Prompt carried the real source identity per page and the source list.
+      const meta = parseStudioMeta(prompts[0]);
+      assert.deepEqual(
+        meta.sources.map((item: any) => item.sourceId),
+        [sourceA.body.id, sourceB.body.id]
+      );
+      assert.match(prompts[0], new RegExp(`source_id="${sourceA.body.id}"`));
+      assert.match(prompts[0], new RegExp(`source_id="${sourceB.body.id}"`));
+
+      // Listing requests by the second source finds the multi-source request.
+      const bySecond = await call('GET', `/admin/content-studio/requests?sourceId=${sourceB.body.id}`);
+      assert.equal(bySecond.status, 200, JSON.stringify(bySecond.body));
+      assert.ok(bySecond.body.items.some((item: any) => item.id === generated.body.request.id));
+
+      // Citation validation resolves the cited source itself: the same page
+      // number in two books never verifies a question against the wrong book.
+      const { ContentStudioValidationService } = await import('../modules/content-studio/content-studio-validation.service');
+      const validationService = ctx.app.get(ContentStudioValidationService);
+      const sourceContexts = [
+        {
+          sourceId: sourceA.body.id,
+          sourceTitle: 'کتاب الف چندمنبعی',
+          licenseStatus: 'derivative_allowed',
+          pageFrom: 1,
+          pageTo: 1,
+          pages: [{ pageNumber: 1, text: 'FractionsAlpha lesson addition سلام ریاضی الف', isScanned: false }]
+        },
+        {
+          sourceId: sourceB.body.id,
+          sourceTitle: 'کتاب ب چندمنبعی',
+          licenseStatus: 'derivative_allowed',
+          pageFrom: 1,
+          pageTo: 1,
+          pages: [{ pageNumber: 1, text: 'GeometryBeta lesson triangle سلام هندسه ب', isScanned: false }]
+        }
+      ];
+      const baseCtx: any = {
+        requestId: randomUUID(),
+        sourceId: sourceA.body.id,
+        sourceTitle: 'کتاب الف چندمنبعی',
+        licenseStatus: 'derivative_allowed',
+        sources: sourceContexts,
+        grade: 'هفتم',
+        subject: 'ریاضی',
+        chapter: '',
+        topic: '',
+        subtopic: '',
+        learningObjective: '',
+        difficulty: 'متوسط',
+        requestedType: 'mcq',
+        complianceMode: 'exact',
+        provider: 'studio-test',
+        model: 'studio-test-model',
+        pages: [],
+        pageFrom: 1,
+        pageTo: 1
+      };
+      const crossBook = validationService.validate(
+        {
+          type: 'single_choice',
+          text: 'GeometryBeta: کدام گزینه درست است؟',
+          options: ['یک', 'دو', 'سه', 'چهار'],
+          correct: 0,
+          explanation: 'پاسخ صحیح گزینه ۱ است.',
+          sourceId: sourceA.body.id,
+          sourcePage: 1
+        },
+        baseCtx
+      );
+      assert.equal(crossBook.sourceId, sourceA.body.id);
+      assert.equal(crossBook.sourceVerified, false);
+      assert.ok(crossBook.issues.some((issue: any) => issue.code === 'SOURCE_UNVERIFIED'));
+
+      const correctBook = validationService.validate(
+        {
+          type: 'single_choice',
+          text: 'GeometryBeta: کدام گزینه درست است؟',
+          options: ['یک', 'دو', 'سه', 'چهار'],
+          correct: 0,
+          explanation: 'پاسخ صحیح گزینه ۱ است.',
+          sourceId: sourceB.body.id,
+          sourcePage: 1
+        },
+        baseCtx
+      );
+      assert.equal(correctBook.sourceId, sourceB.body.id);
+      assert.equal(correctBook.sourceVerified, true, correctBook.sourceVerificationNote);
+
+      const unknownSource = validationService.validate(
+        {
+          type: 'single_choice',
+          text: 'GeometryBeta: کدام گزینه درست است؟',
+          options: ['یک', 'دو', 'سه', 'چهار'],
+          correct: 0,
+          explanation: 'پاسخ صحیح گزینه ۱ است.',
+          sourceId: randomUUID(),
+          sourcePage: 1
+        },
+        baseCtx
+      );
+      assert.equal(unknownSource.sourceId, null);
+      assert.equal(unknownSource.sourceVerified, false);
+
+      const missingSource = validationService.validate(
+        {
+          type: 'single_choice',
+          text: 'GeometryBeta: کدام گزینه درست است؟',
+          options: ['یک', 'دو', 'سه', 'چهار'],
+          correct: 0,
+          explanation: 'پاسخ صحیح گزینه ۱ است.',
+          sourcePage: 1
+        },
+        baseCtx
+      );
+      assert.equal(missingSource.sourceId, null);
+      assert.equal(missingSource.sourceVerified, false);
+    } finally {
+      registry.register(original);
+    }
+  });
+
+  await t.test('multi-source continuation re-checks every source and keeps legacy single-source requests working', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+
+    const sourceA = await uploadSource(
+      { title: 'چندمنبع الف', licenseStatus: 'derivative_allowed' },
+      textPdf(['FractionsMulti lesson addition'], 'سلام ریاضی الف')
+    );
+    const sourceB = await uploadSource(
+      { title: 'چندمنبع ب', licenseStatus: 'derivative_allowed' },
+      textPdf(['GeometryMulti lesson triangle'], 'سلام هندسه ب')
+    );
+    const sourceC = await uploadSource(
+      { title: 'چندمنبع ج', licenseStatus: 'derivative_allowed' },
+      textPdf(['AlgebraMulti lesson equation'], 'سلام جبر ج')
+    );
+    const sourceP = await uploadSource(
+      { title: 'چندمنبع ممنوع', licenseStatus: 'prohibited' },
+      textPdf(['ForbiddenMulti lesson'], 'سلام ممنوع')
+    );
+    for (const item of [sourceA, sourceB, sourceC, sourceP]) {
+      assert.equal(item.status, 201, JSON.stringify(item.body));
+      await waitSource(item.body.id, ['ready']);
+    }
+
+    const markers: Record<string, string> = {
+      [sourceA.body.id]: 'FractionsMulti',
+      [sourceB.body.id]: 'GeometryMulti',
+      [sourceC.body.id]: 'AlgebraMulti'
+    };
+    const calls: Array<{ meta: any; prompt: string }> = [];
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        const meta = parseStudioMeta(req.prompt);
+        calls.push({ meta, prompt: req.prompt });
+        const sources = Array.isArray(meta.sources) ? meta.sources : [];
+        const start = Number(meta.startIndex || 0);
+        const count = Number(meta.count || 1);
+        let questions: any[] = [];
+        if (start === 0) {
+          const firstSource = sources[0];
+          questions = [studioQuestion(markers[firstSource.sourceId] || 'Unknown', firstSource.sourceId, 1, 0)];
+        } else {
+          for (let index = 0; index < count; index += 1) {
+            const item = sources[index % sources.length];
+            questions.push(
+              studioQuestion(markers[item.sourceId] || 'Unknown', item.sourceId, 1, start + index)
+            );
+          }
+        }
+        const payload = { questions };
+        const text = JSON.stringify(payload);
+        return {
+          text,
+          json: payload,
+          usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6, cost: 0.0005, currency: 'USD' }
+        };
+      }
+    });
+
+    try {
+      // A) Continue with both original sources; license change on the second
+      // source blocks continuation until it is restored.
+      const firstRun = await call('POST', '/admin/content-studio/generate', {
+        sources: [
+          { sourceId: sourceA.body.id, pageFrom: 1, pageTo: 1 },
+          { sourceId: sourceB.body.id, pageFrom: 1, pageTo: 1 }
+        ],
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact'
+      });
+      assert.equal(firstRun.status, 201, JSON.stringify(firstRun.body));
+      assert.equal(firstRun.body.request.status, 'partial');
+      assert.equal(firstRun.body.request.generatedCount, 1);
+      assert.equal(firstRun.body.request.sources.length, 2);
+      const firstRequestId = firstRun.body.request.id;
+
+      const licenseChanged = await call('PATCH', `/admin/content-studio/sources/${sourceB.body.id}`, {
+        licenseStatus: 'prohibited'
+      });
+      assert.equal(licenseChanged.status, 200, JSON.stringify(licenseChanged.body));
+      const callsBeforeBlocked = calls.length;
+      const blockedContinue = await call('POST', `/admin/content-studio/requests/${firstRequestId}/continue`, {});
+      assert.equal(blockedContinue.status, 409, JSON.stringify(blockedContinue.body));
+      assert.equal(blockedContinue.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.equal(calls.length, callsBeforeBlocked);
+      const blockedRow = await ctx.dataSource.query(
+        `SELECT status, generated_count FROM ai_content_requests WHERE id = $1`,
+        [firstRequestId]
+      );
+      assert.equal(blockedRow[0].status, 'partial');
+      assert.equal(Number(blockedRow[0].generated_count), 1);
+
+      const licenseRestored = await call('PATCH', `/admin/content-studio/sources/${sourceB.body.id}`, {
+        licenseStatus: 'derivative_allowed'
+      });
+      assert.equal(licenseRestored.status, 200, JSON.stringify(licenseRestored.body));
+      const continued = await call('POST', `/admin/content-studio/requests/${firstRequestId}/continue`, {});
+      assert.equal(continued.status, 201, JSON.stringify(continued.body));
+      assert.equal(continued.body.request.status, 'completed');
+      assert.equal(continued.body.request.generatedCount, 3);
+      const continueCall = calls[calls.length - 1];
+      assert.deepEqual(
+        continueCall.meta.sources.map((item: any) => item.sourceId),
+        [sourceA.body.id, sourceB.body.id]
+      );
+      assert.match(continueCall.prompt, new RegExp(`source_id="${sourceA.body.id}"`));
+      assert.match(continueCall.prompt, new RegExp(`source_id="${sourceB.body.id}"`));
+      const allQuestions = await ctx.dataSource.query(
+        `SELECT source_id, source_page, source_verified FROM ai_content_questions WHERE request_id = $1`,
+        [firstRequestId]
+      );
+      assert.equal(allQuestions.length, 3);
+      assert.ok(allQuestions.every((row: any) => [sourceA.body.id, sourceB.body.id].includes(row.source_id)));
+      assert.ok(allQuestions.some((row: any) => row.source_id === sourceB.body.id));
+      assert.ok(allQuestions.every((row: any) => row.source_verified === true));
+
+      // B) Archiving the second source while the request still awaits
+      // continuation blocks continuation without touching existing questions.
+      const secondRun = await call('POST', '/admin/content-studio/generate', {
+        sources: [
+          { sourceId: sourceA.body.id, pageFrom: 1, pageTo: 1 },
+          { sourceId: sourceC.body.id, pageFrom: 1, pageTo: 1 }
+        ],
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact'
+      });
+      assert.equal(secondRun.status, 201, JSON.stringify(secondRun.body));
+      assert.equal(secondRun.body.request.status, 'partial');
+      const secondRequestId = secondRun.body.request.id;
+      const archived = await call('POST', `/admin/content-studio/sources/${sourceC.body.id}/archive`, {});
+      assert.equal(archived.status, 201, JSON.stringify(archived.body));
+      assert.equal(archived.body.status, 'archived');
+      const callsBeforeArchiveContinue = calls.length;
+      const archivedContinue = await call('POST', `/admin/content-studio/requests/${secondRequestId}/continue`, {});
+      assert.ok([409, 422].includes(archivedContinue.status), JSON.stringify(archivedContinue.body));
+      assert.equal(calls.length, callsBeforeArchiveContinue);
+      const archivedRow = await ctx.dataSource.query(
+        `SELECT status, generated_count FROM ai_content_requests WHERE id = $1`,
+        [secondRequestId]
+      );
+      assert.equal(archivedRow[0].status, 'partial');
+      assert.equal(Number(archivedRow[0].generated_count), 1);
+      const archivedQuestions = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_questions WHERE request_id = $1`,
+        [secondRequestId]
+      );
+      assert.equal(Number(archivedQuestions[0].n), 1);
+
+      // C) Multi-source selection cannot bypass the license gate.
+      const callsBeforeBypass = calls.length;
+      const usageBeforeBypass = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      const bypass = await call('POST', '/admin/content-studio/generate', {
+        sources: [
+          { sourceId: sourceA.body.id, pageFrom: 1, pageTo: 1 },
+          { sourceId: sourceP.body.id, pageFrom: 1, pageTo: 1 }
+        ],
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact'
+      });
+      assert.equal(bypass.status, 409, JSON.stringify(bypass.body));
+      assert.equal(bypass.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.equal(calls.length, callsBeforeBypass);
+      const usageAfterBypass = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      assert.equal(Number(usageAfterBypass[0].n), Number(usageBeforeBypass[0].n));
+
+      // D) Legacy single-source request without a join row still continues via
+      // `ai_content_requests.source_id` and gets its provenance backfilled.
+      const legacyRun = await call('POST', '/admin/content-studio/generate', {
+        sourceId: sourceA.body.id,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(legacyRun.status, 201, JSON.stringify(legacyRun.body));
+      assert.equal(legacyRun.body.request.status, 'partial');
+      assert.equal(legacyRun.body.request.sources.length, 1);
+      const legacyRequestId = legacyRun.body.request.id;
+      await ctx.dataSource.query(`DELETE FROM ai_content_request_sources WHERE request_id = $1`, [legacyRequestId]);
+      const legacyContinue = await call('POST', `/admin/content-studio/requests/${legacyRequestId}/continue`, {});
+      assert.equal(legacyContinue.status, 201, JSON.stringify(legacyContinue.body));
+      assert.equal(legacyContinue.body.request.status, 'completed');
+      assert.equal(legacyContinue.body.request.generatedCount, 3);
+      assert.equal(legacyContinue.body.request.sources.length, 1);
+      assert.equal(legacyContinue.body.request.sources[0].sourceId, sourceA.body.id);
+      assert.equal(legacyContinue.body.request.sources[0].pageFrom, 1);
+      const legacyQuestions = await ctx.dataSource.query(
+        `SELECT source_id FROM ai_content_questions WHERE request_id = $1`,
+        [legacyRequestId]
+      );
+      assert.equal(legacyQuestions.length, 3);
+      assert.ok(legacyQuestions.every((row: any) => row.source_id === sourceA.body.id));
+      const backfilled = await ctx.dataSource.query(
+        `SELECT source_id, position, page_from, page_to FROM ai_content_request_sources WHERE request_id = $1`,
+        [legacyRequestId]
+      );
+      assert.equal(backfilled.length, 1);
+      assert.equal(backfilled[0].source_id, sourceA.body.id);
+      assert.equal(Number(backfilled[0].page_from), 1);
+      assert.equal(Number(backfilled[0].page_to), 1);
+    } finally {
+      registry.register(original);
+    }
+  });
+
+  await t.test('a stale runner that lost ownership rolls back and still records provider cost', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+
+    const source = await uploadSource(
+      { title: 'کتاب مسابقهٔ مالکیت', licenseStatus: 'derivative_allowed' },
+      textPdf(['FractionsRace lesson addition'], 'سلام ریاضی مسابقه')
+    );
+    assert.equal(source.status, 201, JSON.stringify(source.body));
+    await waitSource(source.body.id, ['ready']);
+    const sourceIdValue = source.body.id as string;
+
+    let mode: 'partial' | 'old' | 'new' = 'partial';
+    let releaseOld: () => void = () => {};
+    let signalOldStarted: () => void = () => {};
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const oldStarted = new Promise<void>((resolve) => {
+      signalOldStarted = resolve;
+    });
+    const providerUsage = { promptTokens: 11, completionTokens: 7, totalTokens: 18, cost: 0.0123, currency: 'USD' };
+    const questionFor = (marker: string, index: number) => ({
+      type: 'single_choice',
+      text: `${marker} FractionsRace ${index + 1}: کدام گزینه درست است؟`,
+      options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار'],
+      correct: 0,
+      explanation: 'پاسخ صحیح گزینه ۱ است.',
+      difficulty: 'متوسط',
+      sourceId: sourceIdValue,
+      sourcePage: 1
+    });
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        const meta = parseStudioMeta(req.prompt);
+        const start = Number(meta.startIndex || 0);
+        if (mode === 'partial') {
+          const payload = { questions: [questionFor('INITIAL_RUN', start)] };
+          return { text: JSON.stringify(payload), json: payload, usage: providerUsage };
+        }
+        if (mode === 'old') {
+          signalOldStarted();
+          await oldGate;
+          const payload = { questions: [questionFor('STALE_OLD_RUN_QUESTION', 0), questionFor('STALE_OLD_RUN_QUESTION', 1)] };
+          return { text: JSON.stringify(payload), json: payload, usage: providerUsage };
+        }
+        const payload = {
+          questions: [questionFor('NEW_RUN_QUESTION', start), questionFor('NEW_RUN_QUESTION', start + 1)]
+        };
+        return { text: JSON.stringify(payload), json: payload, usage: providerUsage };
+      }
+    });
+
+    try {
+      const started = await call('POST', '/admin/content-studio/generate', {
+        sourceId: sourceIdValue,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(started.status, 201, JSON.stringify(started.body));
+      assert.equal(started.body.request.status, 'partial');
+      assert.equal(started.body.request.generatedCount, 1);
+      const requestId = started.body.request.id;
+
+      // Old runner claims the request and blocks inside the provider call.
+      mode = 'old';
+      const oldPromise = call('POST', `/admin/content-studio/requests/${requestId}/continue`, {});
+      await oldStarted;
+      const ownedRows = await ctx.dataSource.query(
+        `SELECT status, run_token FROM ai_content_requests WHERE id = $1`,
+        [requestId]
+      );
+      assert.equal(ownedRows[0].status, 'running');
+      const oldToken = ownedRows[0].run_token;
+      assert.ok(oldToken);
+
+      // The lease expires and a new runner takes over, completing the request.
+      await ctx.dataSource.query(
+        `UPDATE ai_content_requests SET run_started_at = now() - interval '11 minutes' WHERE id = $1`,
+        [requestId]
+      );
+      mode = 'new';
+      const takeover = await call('POST', `/admin/content-studio/requests/${requestId}/continue`, {});
+      assert.equal(takeover.status, 201, JSON.stringify(takeover.body));
+      assert.equal(takeover.body.request.status, 'completed');
+      assert.equal(takeover.body.request.generatedCount, 3);
+
+      // The stale runner finishes and tries to persist with its old token.
+      releaseOld();
+      const staleResult = await oldPromise;
+      assert.equal(staleResult.status, 409, JSON.stringify(staleResult.body));
+      assert.equal(staleResult.body.error.code, 'CONTENT_STUDIO_RUN_OWNERSHIP_LOST');
+
+      const finalQuestions = await ctx.dataSource.query(
+        `SELECT payload->>'text' AS text FROM ai_content_questions WHERE request_id = $1`,
+        [requestId]
+      );
+      assert.equal(finalQuestions.length, 3);
+      assert.equal(
+        finalQuestions.some((row: any) => String(row.text).includes('STALE_OLD_RUN_QUESTION')),
+        false
+      );
+      assert.equal(
+        finalQuestions.filter((row: any) => String(row.text).includes('NEW_RUN_QUESTION')).length,
+        2
+      );
+      const finalRequest = await ctx.dataSource.query(
+        `SELECT status, generated_count, run_token FROM ai_content_requests WHERE id = $1`,
+        [requestId]
+      );
+      assert.equal(finalRequest[0].status, 'completed');
+      assert.equal(Number(finalRequest[0].generated_count), 3);
+      assert.equal(finalRequest[0].run_token, null);
+
+      // Provider cost/tokens of the stale run are not lost from the usage ledger.
+      const staleUsage = await ctx.dataSource.query(
+        `SELECT status, question_count, prompt_tokens, completion_tokens, total_tokens, estimated_cost, currency
+           FROM ai_content_usage WHERE request_id = $1 AND error_code = 'CONTENT_STUDIO_RUN_OWNERSHIP_LOST'`,
+        [requestId]
+      );
+      assert.equal(staleUsage.length, 1);
+      assert.equal(staleUsage[0].status, 'failed');
+      assert.equal(Number(staleUsage[0].question_count), 0);
+      assert.equal(Number(staleUsage[0].prompt_tokens), 11);
+      assert.equal(Number(staleUsage[0].completion_tokens), 7);
+      assert.equal(Number(staleUsage[0].total_tokens), 18);
+      assert.ok(Math.abs(Number(staleUsage[0].estimated_cost) - 0.0123) < 1e-9);
+      assert.equal(staleUsage[0].currency, 'USD');
+      const succeededUsage = await ctx.dataSource.query(
+        `SELECT question_count FROM ai_content_usage
+          WHERE request_id = $1 AND status = 'succeeded' ORDER BY created_at DESC`,
+        [requestId]
+      );
+      assert.equal(Number(succeededUsage[0].question_count), 2);
+    } finally {
+      releaseOld();
+      registry.register(original);
+    }
+  });
+
+  await t.test('a persistence transaction failure rolls back every question, keeps the request recoverable and records cost', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+
+    const source = await uploadSource(
+      { title: 'کتاب شکست تراکنش', licenseStatus: 'derivative_allowed' },
+      textPdf(['FractionsAtomic lesson addition'], 'سلام ریاضی اتمیک')
+    );
+    assert.equal(source.status, 201, JSON.stringify(source.body));
+    await waitSource(source.body.id, ['ready']);
+    const sourceIdValue = source.body.id as string;
+
+    let providerCalls = 0;
+    const providerUsage = { promptTokens: 9, completionTokens: 5, totalTokens: 14, cost: 0.0075, currency: 'USD' };
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        providerCalls += 1;
+        const meta = parseStudioMeta(req.prompt);
+        const start = Number(meta.startIndex || 0);
+        const make = (marker: string, index: number) => ({
+          type: 'single_choice',
+          text: `${marker} FractionsAtomic ${index + 1}: کدام گزینه درست است؟`,
+          options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار'],
+          correct: 0,
+          explanation: 'پاسخ صحیح گزینه ۱ است.',
+          difficulty: 'متوسط',
+          sourceId: sourceIdValue,
+          sourcePage: 1
+        });
+        const questions =
+          start === 0
+            ? [make('ATOMIC_INITIAL', 0)]
+            : [make('ATOMIC_FIRST', start), make('FAIL_SECOND', start + 1)];
+        const payload = { questions };
+        const text = JSON.stringify(payload);
+        return { text, json: payload, usage: providerUsage };
+      }
+    });
+
+    let triggerInstalled = false;
+    const dropTrigger = async () => {
+      if (!triggerInstalled) return;
+      triggerInstalled = false;
+      await ctx.dataSource.query(`DROP TRIGGER IF EXISTS test_fail_second_insert ON ai_content_questions`);
+      await ctx.dataSource.query(`DROP FUNCTION IF EXISTS test_fail_second_insert()`);
+    };
+
+    try {
+      const started = await call('POST', '/admin/content-studio/generate', {
+        sourceId: sourceIdValue,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(started.status, 201, JSON.stringify(started.body));
+      assert.equal(started.body.request.status, 'partial');
+      assert.equal(started.body.request.generatedCount, 1);
+      const requestId = started.body.request.id;
+
+      // Force the second INSERT inside the persistence transaction to fail
+      // after the first one already ran, proving the whole batch rolls back.
+      await ctx.dataSource.query(`
+        CREATE OR REPLACE FUNCTION test_fail_second_insert() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.request_id = '${requestId}'::uuid AND NEW.payload->>'text' LIKE '%FAIL_SECOND%' THEN
+            RAISE EXCEPTION 'TEST_INSERT_FAILURE';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await ctx.dataSource.query(`DROP TRIGGER IF EXISTS test_fail_second_insert ON ai_content_questions`);
+      await ctx.dataSource.query(
+        `CREATE TRIGGER test_fail_second_insert BEFORE INSERT ON ai_content_questions
+           FOR EACH ROW EXECUTE FUNCTION test_fail_second_insert()`
+      );
+      triggerInstalled = true;
+
+      const callsBeforeFailure = providerCalls;
+      const failed = await call('POST', `/admin/content-studio/requests/${requestId}/continue`, {});
+      assert.equal(failed.status, 500, JSON.stringify(failed.body));
+      assert.equal(failed.body.error.code, 'CONTENT_STUDIO_RESULT_PERSISTENCE_FAILED');
+      assert.equal(providerCalls, callsBeforeFailure + 1);
+
+      const rowsAfterFailure = await ctx.dataSource.query(
+        `SELECT payload->>'text' AS text FROM ai_content_questions WHERE request_id = $1`,
+        [requestId]
+      );
+      assert.equal(rowsAfterFailure.length, 1);
+      assert.equal(
+        rowsAfterFailure.some((row: any) => /ATOMIC_FIRST|FAIL_SECOND/.test(String(row.text))),
+        false
+      );
+      const requestAfterFailure = await ctx.dataSource.query(
+        `SELECT status, generated_count, run_token, error_code FROM ai_content_requests WHERE id = $1`,
+        [requestId]
+      );
+      assert.equal(requestAfterFailure[0].status, 'failed');
+      assert.equal(Number(requestAfterFailure[0].generated_count), 1);
+      assert.equal(requestAfterFailure[0].run_token, null);
+      assert.equal(requestAfterFailure[0].error_code, 'RESULT_PERSISTENCE_FAILED');
+      const failedUsage = await ctx.dataSource.query(
+        `SELECT status, question_count, prompt_tokens, completion_tokens, total_tokens, estimated_cost, currency
+           FROM ai_content_usage WHERE request_id = $1 AND error_code = 'RESULT_PERSISTENCE_FAILED'`,
+        [requestId]
+      );
+      assert.equal(failedUsage.length, 1);
+      assert.equal(failedUsage[0].status, 'failed');
+      assert.equal(Number(failedUsage[0].question_count), 0);
+      assert.equal(Number(failedUsage[0].prompt_tokens), 9);
+      assert.equal(Number(failedUsage[0].completion_tokens), 5);
+      assert.ok(Math.abs(Number(failedUsage[0].estimated_cost) - 0.0075) < 1e-9);
+      assert.equal(failedUsage[0].currency, 'USD');
+
+      await dropTrigger();
+      const retried = await call('POST', `/admin/content-studio/requests/${requestId}/continue`, {});
+      assert.equal(retried.status, 201, JSON.stringify(retried.body));
+      assert.equal(retried.body.request.status, 'completed');
+      assert.equal(retried.body.request.generatedCount, 3);
+      const retriedQuestions = await ctx.dataSource.query(
+        `SELECT payload->>'text' AS text FROM ai_content_questions WHERE request_id = $1`,
+        [requestId]
+      );
+      assert.equal(retriedQuestions.length, 3);
+      assert.equal(new Set(retriedQuestions.map((row: any) => row.text)).size, 3);
+      assert.equal(
+        retriedQuestions.filter((row: any) => /ATOMIC_FIRST|FAIL_SECOND/.test(String(row.text))).length,
+        2
+      );
+      const finalRequest = await ctx.dataSource.query(
+        `SELECT status, generated_count, run_token FROM ai_content_requests WHERE id = $1`,
+        [requestId]
+      );
+      assert.equal(finalRequest[0].status, 'completed');
+      assert.equal(Number(finalRequest[0].generated_count), 3);
+      assert.equal(finalRequest[0].run_token, null);
+      const succeededUsage = await ctx.dataSource.query(
+        `SELECT question_count, estimated_cost FROM ai_content_usage
+          WHERE request_id = $1 AND status = 'succeeded' ORDER BY created_at DESC`,
+        [requestId]
+      );
+      assert.equal(Number(succeededUsage[0].question_count), 2);
+      assert.ok(Math.abs(Number(succeededUsage[0].estimated_cost) - 0.0075) < 1e-9);
+    } finally {
+      await dropTrigger();
       registry.register(original);
     }
   });

@@ -12,11 +12,22 @@ export interface ValidationIssue {
   path?: string;
 }
 
+export interface StudioSourceContext {
+  sourceId: string | null;
+  sourceTitle: string;
+  licenseStatus: string;
+  pageFrom?: number | null;
+  pageTo?: number | null;
+  pages: Array<{ pageNumber: number; text: string; isScanned: boolean }>;
+}
+
 export interface StudioQuestionContext {
   requestId: string;
   sourceId: string | null;
   sourceTitle: string;
   licenseStatus: string;
+  /** All sources attached to the request (multi-source provenance). */
+  sources?: StudioSourceContext[];
   grade: string;
   subject: string;
   chapter: string;
@@ -40,6 +51,7 @@ export interface ValidationResult {
   sourceVerified: boolean;
   sourceVerificationNote: string;
   beyondTextbook: boolean;
+  sourceId: string | null;
   sourcePage: number | null;
 }
 
@@ -112,10 +124,41 @@ export class ContentStudioValidationService {
     const requested = String(input.type || ctx.requestedType || 'mcq');
     const mappedType = CMQ_TO_APP[requested] || (requested === 'conceptual' || requested === 'combined' ? 'mcq' : requested);
     const difficulty = String(input.difficulty || ctx.difficulty || 'متوسط');
+
+    const sources: StudioSourceContext[] =
+      Array.isArray(ctx.sources) && ctx.sources.length
+        ? ctx.sources
+        : [
+            {
+              sourceId: ctx.sourceId ?? null,
+              sourceTitle: ctx.sourceTitle || '',
+              licenseStatus: ctx.licenseStatus || '',
+              pageFrom: ctx.pageFrom ?? null,
+              pageTo: ctx.pageTo ?? null,
+              pages: ctx.pages || []
+            }
+          ];
+    const citedSourceId = String(input.sourceId ?? input.source_id ?? '').trim();
+    let chosenSource: StudioSourceContext | null = null;
+    let attributionIssue = '';
+    if (sources.length === 1) {
+      if (citedSourceId && citedSourceId !== sources[0].sourceId) {
+        attributionIssue = 'شناسهٔ منبع اعلام‌شده با منبع این درخواست تطبیق ندارد.';
+      } else {
+        chosenSource = sources[0];
+      }
+    } else if (!citedSourceId) {
+      attributionIssue = 'منبع سؤال مشخص نشده است؛ در درخواست چندمنبعی هر سؤال باید شناسهٔ منبع خود را ذکر کند.';
+    } else {
+      chosenSource = sources.find((source) => source.sourceId === citedSourceId) || null;
+      if (!chosenSource) {
+        attributionIssue = 'منبع اعلام‌شده در فهرست منابع این درخواست وجود ندارد.';
+      }
+    }
     const sourcePage = Number.isFinite(Number(input.sourcePage))
       ? Number(input.sourcePage)
-      : ctx.pageFrom != null
-        ? Number(ctx.pageFrom)
+      : chosenSource?.pageFrom != null
+        ? Number(chosenSource.pageFrom)
         : null;
 
     const candidate: Record<string, any> = {
@@ -243,7 +286,9 @@ export class ContentStudioValidationService {
     }
 
     // --- source verification ---------------------------------------------
-    const verification = this.verifySource(draft, sourcePage, ctx);
+    const verification = chosenSource
+      ? this.verifySource(draft, sourcePage, chosenSource)
+      : { verified: false, note: attributionIssue || 'منبع سؤال قابل تشخیص نیست؛ استناد کتاب قابل تأیید نیست.' };
     if (!verification.verified) {
       issues.push({
         code: 'SOURCE_UNVERIFIED',
@@ -268,9 +313,9 @@ export class ContentStudioValidationService {
       learningObjective: ctx.learningObjective || '',
       gradingGuide: String(input.gradingGuide || input.rubric || '').slice(0, 4000),
       source: {
-        sourceId: ctx.sourceId,
-        title: ctx.sourceTitle,
-        licenseStatus: ctx.licenseStatus,
+        sourceId: chosenSource?.sourceId ?? null,
+        title: chosenSource?.sourceTitle || '',
+        licenseStatus: chosenSource?.licenseStatus || '',
         page: sourcePage
       },
       sourcePage,
@@ -297,6 +342,7 @@ export class ContentStudioValidationService {
       sourceVerified: verification.verified,
       sourceVerificationNote: verification.note,
       beyondTextbook,
+      sourceId: chosenSource?.sourceId ?? null,
       sourcePage
     };
   }
@@ -354,21 +400,28 @@ export class ContentStudioValidationService {
   private verifySource(
     draft: Record<string, any>,
     sourcePage: number | null,
-    ctx: StudioQuestionContext
+    source: StudioSourceContext
   ): { verified: boolean; note: string } {
-    if (!ctx.pages.length) {
-      return { verified: false, note: 'متن استخراج‌شدهٔ منبع در دسترس نیست؛ استناد کتاب قابل تأیید نیست.' };
+    const title = source.sourceTitle ? `منبع «${source.sourceTitle}»` : 'منبع';
+    if (!source.pages.length) {
+      return { verified: false, note: `متن استخراج‌شدهٔ ${title} در دسترس نیست؛ استناد کتاب قابل تأیید نیست.` };
     }
-    const cited = sourcePage != null ? ctx.pages.find((page) => page.pageNumber === sourcePage) : null;
+    if (
+      sourcePage != null &&
+      ((source.pageFrom != null && sourcePage < source.pageFrom) || (source.pageTo != null && sourcePage > source.pageTo))
+    ) {
+      return { verified: false, note: `صفحهٔ ${sourcePage} خارج از محدودهٔ صفحات انتخاب‌شدهٔ ${title} است.` };
+    }
+    const cited = sourcePage != null ? source.pages.find((page) => page.pageNumber === sourcePage) : null;
     if (sourcePage != null && !cited) {
-      return { verified: false, note: `صفحهٔ ${sourcePage} در متن استخراج‌شدهٔ کتاب پیدا نشد.` };
+      return { verified: false, note: `صفحهٔ ${sourcePage} در متن استخراج‌شدهٔ ${title} پیدا نشد.` };
     }
     if (cited && cited.isScanned) {
-      return { verified: false, note: `صفحهٔ ${sourcePage} اسکن‌شده است و متن آن برای تطبیق در دسترس نیست.` };
+      return { verified: false, note: `صفحهٔ ${sourcePage} در ${title} اسکن‌شده است و متن آن برای تطبیق در دسترس نیست.` };
     }
     const pageText = cited
       ? cited.text
-      : ctx.pages
+      : source.pages
           .filter((page) => !page.isScanned)
           .map((page) => page.text)
           .join('\n');
@@ -389,15 +442,15 @@ export class ContentStudioValidationService {
       return {
         verified: true,
         note: sourcePage != null
-          ? `متن سؤال با محتوای صفحهٔ ${sourcePage} تطبیق داده شد.`
-          : 'متن سؤال با محتوای محدودهٔ صفحات منبع تطبیق داده شد.'
+          ? `متن سؤال با محتوای صفحهٔ ${sourcePage} ${title} تطبیق داده شد.`
+          : `متن سؤال با محتوای محدودهٔ صفحات ${title} تطبیق داده شد.`
       };
     }
     return {
       verified: false,
       note: sourcePage != null
-        ? `هیچ واژهٔ مشترکی میان سؤال و متن صفحهٔ ${sourcePage} پیدا نشد؛ استناد کتاب قابل تأیید نیست.`
-        : 'هیچ واژهٔ مشترکی میان سؤال و متن منبع پیدا نشد؛ استناد کتاب قابل تأیید نیست.'
+        ? `هیچ واژهٔ مشترکی میان سؤال و متن صفحهٔ ${sourcePage} ${title} پیدا نشد؛ استناد کتاب قابل تأیید نیست.`
+        : `هیچ واژهٔ مشترکی میان سؤال و متن ${title} پیدا نشد؛ استناد کتاب قابل تأیید نیست.`
     };
   }
 

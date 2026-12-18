@@ -21,6 +21,27 @@ export interface GenerationProviderContext {
   providerKind: string;
 }
 
+export interface RequestSourceSpec {
+  sourceId: string;
+  pageFrom: number | null;
+  pageTo: number | null;
+}
+
+export interface GenerationPage {
+  sourceId: string;
+  sourceTitle: string;
+  pageNumber: number;
+  text: string;
+  isScanned: boolean;
+}
+
+export interface GenerationSourceBundle {
+  source: any;
+  pageFrom: number | null;
+  pageTo: number | null;
+  pages: GenerationPage[];
+}
+
 export interface Meta {
   ip?: string;
 }
@@ -287,7 +308,11 @@ export class ContentStudioSourcesService {
       );
     }
     const runningRows: any[] = await this.dataSource.query(
-      `SELECT count(*)::int AS n FROM ai_content_requests WHERE source_id = $1 AND status IN ('pending', 'running')`,
+      `SELECT count(DISTINCT r.id)::int AS n
+         FROM ai_content_requests r
+         LEFT JOIN ai_content_request_sources rs ON rs.request_id = r.id
+        WHERE (r.source_id = $1 OR rs.source_id = $1)
+          AND r.status IN ('pending', 'running')`,
       [id]
     );
     if (Number(runningRows[0]?.n || 0) > 0) {
@@ -458,9 +483,13 @@ export class ContentStudioSourcesService {
     return source;
   }
 
-  /** Source + pages used by the generation pipeline. */
-  async forGeneration(id: string, provider: GenerationProviderContext) {
-    const source = await this.findSource(id);
+  /**
+   * Checks that a source row is currently usable for generation: active, not
+   * archived/replaced, processed, and licensed for the given provider kind.
+   * Shared by the read path and the transactional re-check so both enforce the
+   * exact same rules.
+   */
+  private assertSourceUsable(source: any, provider: GenerationProviderContext): void {
     if (!source.active) throw errors.validation('منبع انتخاب‌شده غیرفعال یا جایگزین شده است.');
     if (source.status === 'processing' || source.status === 'uploaded') {
       throw errors.validation('پردازش متن این کتاب هنوز کامل نشده است.');
@@ -471,6 +500,47 @@ export class ContentStudioSourcesService {
     }
     if (source.status === 'archived') throw errors.validation('این منبع آرشیو شده است.');
     this.assertLicenseForProvider(source, provider);
+  }
+
+  /**
+   * Re-reads every source from the database and checks usability + license.
+   * Called right before the provider call and before persisting a result.
+   */
+  async assertSourcesUsable(ids: string[], provider: GenerationProviderContext): Promise<any[]> {
+    const sources: any[] = [];
+    for (const id of ids) {
+      const source = await this.findSource(id);
+      this.assertSourceUsable(source, provider);
+      sources.push(source);
+    }
+    return sources;
+  }
+
+  /**
+   * Transactional variant used inside the claim/persistence transaction. Rows
+   * are locked FOR SHARE so a concurrent archive/license change cannot commit
+   * between this check and the write that follows in the same transaction.
+   */
+  async assertSourcesUsableInTx(
+    tx: { query: (sql: string, params?: any[]) => Promise<any> },
+    ids: string[],
+    provider: GenerationProviderContext
+  ): Promise<void> {
+    for (const id of ids) {
+      const rows: any[] = await tx.query(
+        `SELECT id, title, license_status, active, status
+           FROM educational_sources WHERE id = $1 FOR SHARE`,
+        [id]
+      );
+      if (!rows.length) throw errors.validation('منبع این درخواست در دسترس نیست.');
+      this.assertSourceUsable(rows[0], provider);
+    }
+  }
+
+  /** Source + pages used by the generation pipeline. */
+  async forGeneration(id: string, provider: GenerationProviderContext) {
+    const source = await this.findSource(id);
+    this.assertSourceUsable(source, provider);
     const pages: any[] = await this.dataSource.query(
       `SELECT page_number, text, is_scanned FROM educational_source_pages WHERE source_id = $1 ORDER BY page_number ASC`,
       [id]
@@ -480,6 +550,8 @@ export class ContentStudioSourcesService {
     return {
       source,
       pages: pages.map((page) => ({
+        sourceId: String(source.id),
+        sourceTitle: String(source.title || ''),
         pageNumber: Number(page.page_number),
         text: String(page.text || ''),
         isScanned: page.is_scanned === true
@@ -488,18 +560,46 @@ export class ContentStudioSourcesService {
   }
 
   /**
-   * Resolves every source attached to a request. Every single source must pass
-   * the license gate before any content is assembled for the provider.
+   * Resolves every source attached to a request with its own page range.
+   *
+   * Every source must pass the usability + license gate, and every source must
+   * have at least one usable page inside its selected range. Pages keep their
+   * owning `sourceId`/`sourceTitle` so question attribution can never fall back
+   * to a bare page number shared by multiple books.
+   */
+  async forGenerationSources(specs: RequestSourceSpec[], provider: GenerationProviderContext) {
+    const bundles: GenerationSourceBundle[] = [];
+    for (const spec of specs) {
+      const resolved = await this.forGeneration(spec.sourceId, provider);
+      const scoped = resolved.pages.filter((page) => {
+        if (spec.pageFrom != null && page.pageNumber < spec.pageFrom) return false;
+        if (spec.pageTo != null && page.pageNumber > spec.pageTo) return false;
+        return !page.isScanned && page.text.trim().length > 0;
+      });
+      if (!scoped.length) {
+        throw errors.validation(
+          `در محدودهٔ صفحات انتخاب‌شده برای منبع «${resolved.source.title}» متن قابل استفاده‌ای وجود ندارد.`
+        );
+      }
+      bundles.push({
+        source: resolved.source,
+        pageFrom: spec.pageFrom,
+        pageTo: spec.pageTo,
+        pages: scoped
+      });
+    }
+    return { bundles, sources: bundles.map((bundle) => bundle.source) };
+  }
+
+  /**
+   * Legacy helper retained for callers that only pass source ids; resolves
+   * every source and applies the same per-source gate.
    */
   async forGenerationMany(ids: string[], provider: GenerationProviderContext) {
-    const sources: any[] = [];
-    const pages: Array<{ pageNumber: number; text: string; isScanned: boolean }> = [];
-    for (const id of ids) {
-      const resolved = await this.forGeneration(id, provider);
-      sources.push(resolved.source);
-      pages.push(...resolved.pages);
-    }
-    return { sources, source: sources[0], pages };
+    return this.forGenerationSources(
+      ids.map((sourceId) => ({ sourceId, pageFrom: null, pageTo: null })),
+      provider
+    );
   }
 
   async sourceFileMeta(id: string) {
