@@ -1,0 +1,6 @@
+{
+  "name": "xdars-loadtest",
+  "private": true,
+  "type": "module",
+  "description": "k6 exam-cycle load harness, seeder and target guard for Xdars (not part of the shipped app)"
+}
