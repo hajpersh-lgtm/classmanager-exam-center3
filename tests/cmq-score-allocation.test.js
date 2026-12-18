@@ -296,3 +296,44 @@ test('the review screen exposes the chapter field, the grading mode and the thre
   assert.match(source, /تصحیح خودکار/);
   assert.match(source, /disabled: locked \|\| counts\.approved === 0 \|\| scoreMismatch/);
 });
+
+
+test('a partial bank transfer stays retryable and does not duplicate successful questions', () => {
+  const batch = batchOf([
+    draft({ cmqId: 'q-1', number: '1', text: 'سؤال اول', points: 1, scoreState: 'teacher', approved: true }),
+    draft({ cmqId: 'q-2', number: '2', text: 'سؤال دوم', points: 1, scoreState: 'teacher', approved: true })
+  ]);
+
+  const originalSaveQuestion = CM.Service.saveQuestion;
+  let failSecondOnce = true;
+  CM.Service.saveQuestion = function (input) {
+    if (input.text === 'سؤال دوم' && failSecondOnce) {
+      failSecondOnce = false;
+      throw new Error('خطای موقت ثبت');
+    }
+    return originalSaveQuestion.call(this, input);
+  };
+
+  try {
+    const first = imports().commitApproved(batch.id);
+    assert.equal(first.created, 1);
+    assert.equal(first.errors.length, 1);
+    assert.equal(first.batch.status, 'review');
+    assert.equal(first.batch.committedAt, null);
+    assert.equal(first.batch.committedCount, 1);
+    assert.ok(first.batch.questions[0].bankQuestionId);
+    assert.equal(first.batch.questions[1].bankQuestionId, undefined);
+    assert.equal(CM.Service.listQuestions({}).length, 1);
+
+    const second = imports().commitApproved(batch.id);
+    assert.equal(second.created, 1, 'only the failed draft is retried');
+    assert.equal(second.errors.length, 0);
+    assert.equal(second.batch.status, 'committed');
+    assert.ok(second.batch.committedAt);
+    assert.equal(second.batch.committedCount, 2);
+    assert.ok(second.batch.questions.every((question) => question.bankQuestionId));
+    assert.equal(CM.Service.listQuestions({}).length, 2, 'the successful first question is not duplicated');
+  } finally {
+    CM.Service.saveQuestion = originalSaveQuestion;
+  }
+});
