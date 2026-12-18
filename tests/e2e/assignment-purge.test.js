@@ -58,6 +58,9 @@ test('permanent assignment deletion — over the running API', async (t) => {
 
   const teacher = await H.teacherFixture(context, { name: 'E2E Purge Owner' });
   const stranger = await H.teacherFixture(context, { name: 'E2E Purge Stranger' });
+  // A second `teacher` in the *same* workspace: the manager gate lets them in,
+  // so only the ownership check can refuse them.
+  const colleague = await H.teacherFixture(context, { name: 'E2E Purge Colleague' });
 
   const classroom = await H.createClass(teacher, 'کلاس حذف');
   const siblingClass = await H.createClass(teacher, 'کلاس هم‌آزمون');
@@ -153,6 +156,53 @@ test('permanent assignment deletion — over the running API', async (t) => {
       await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [target.id]),
       2,
       'a refused delete must leave both attempts in place'
+    );
+  });
+
+  await t.test('6b. a teacher in the same workspace cannot delete a colleague’s assignment', async () => {
+    const invited = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+      email: colleague.email,
+      role: 'teacher'
+    });
+    assert.equal(invited.status, 201, `invite colleague: got ${invited.status} ${JSON.stringify(invited.body)}`);
+    assert.equal(invited.body.role, 'teacher');
+
+    // The colleague really is a manager of this workspace: the list opens for
+    // them, so the refusal below comes from ownership and not from the tenant
+    // gate.
+    assert.equal(
+      (await colleague.session.get(`/workspaces/${teacher.workspaceId}/assignments`)).status,
+      200,
+      'the colleague can read the workspace assignment list'
+    );
+
+    const refused = await colleague.session.del(`/assignments/${target.id}/permanent`);
+    assert.equal(refused.status, 403, `colleague: got ${refused.status} ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body?.error?.code, 'FORBIDDEN', 'the refusal is an authorization error');
+
+    // Nothing moved: the assignment, both attempts, their answers and the
+    // released result are all still there.
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [target.id]),
+      1,
+      'a refused delete must leave the assignment in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [target.id]),
+      2,
+      'a refused delete must leave both attempts in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = ANY($1::uuid[])', [
+        [firstAttempt, secondAttempt]
+      ]),
+      4,
+      'a refused delete must leave every answer in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM published_results WHERE attempt_id = $1', [firstAttempt]),
+      1,
+      'a refused delete must leave the released result in place'
     );
   });
 

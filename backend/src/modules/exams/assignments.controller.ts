@@ -24,6 +24,28 @@ function actor(principal: Principal): string {
   return principal.userId;
 }
 
+interface Viewer {
+  userId: string;
+  isPlatformAdmin: boolean;
+}
+
+function viewerOf(principal: Principal): Viewer {
+  return {
+    userId: actor(principal),
+    isPlatformAdmin: principal.kind === 'user' && principal.isPlatformAdmin === true
+  };
+}
+
+/**
+ * The teacher who created an assignment is the only one who may purge it. The
+ * platform administrator keeps the access it already had; a colleague's
+ * `teacher` role in the same workspace does not reach another teacher's
+ * assignment. A row with no recorded creator stays closed rather than open.
+ */
+function mayPurge(row: ExamAssignment, viewer: Viewer): boolean {
+  return viewer.isPlatformAdmin || (row.createdBy !== null && row.createdBy === viewer.userId);
+}
+
 @Controller()
 @UseGuards(SessionGuard)
 export class AssignmentsController {
@@ -57,7 +79,7 @@ export class AssignmentsController {
       .orderBy('assignment.created_at', 'DESC')
       .addOrderBy('assignment.id', 'DESC');
     const { rows, total } = await runListWindow<ExamAssignment>(qb, window);
-    return listResponse(await this.views(rows), total, window);
+    return listResponse(await this.views(rows, viewerOf(principal)), total, window);
   }
 
   @Post('workspaces/:workspaceId/assignments')
@@ -102,7 +124,7 @@ export class AssignmentsController {
       createdBy: userId
     });
     await this.audit.record({ workspaceId, actorUserId: userId, action: 'assignment.created', entity: 'assignment', entityId: row.id });
-    return this.view(row);
+    return this.view(row, viewerOf(principal));
   }
 
   @Patch('assignments/:id')
@@ -123,7 +145,7 @@ export class AssignmentsController {
     if (body?.active !== undefined) patch.active = body.active === true;
     await this.assignments.update({ id }, patch);
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.updated', entity: 'assignment', entityId: id });
-    return this.view(await this.assignments.findOneOrFail({ where: { id } }));
+    return this.view(await this.assignments.findOneOrFail({ where: { id } }), viewerOf(principal));
   }
 
   @Delete('assignments/:id')
@@ -172,6 +194,12 @@ export class AssignmentsController {
       // one that already committed) gets a controlled refusal, not a second run.
       if (!locked) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
       if (locked.workspaceId !== existing.workspaceId) throw errors.forbidden();
+      // Ownership is read from the locked row, never from the unlocked copy:
+      // the manager role alone is not enough, because every `teacher` in the
+      // workspace passes it. Nothing is deleted when this refuses.
+      if (!mayPurge(locked, viewerOf(principal))) {
+        throw errors.forbidden('حذف دائمی این تخصیص فقط توسط معلمی که آن را ایجاد کرده امکان‌پذیر است.');
+      }
 
       const attempts = await manager.getRepository(ExamAttempt).find({ where: { assignmentId: id }, select: ['id'] });
       const attemptIds = attempts.map((attempt) => attempt.id);
@@ -205,7 +233,7 @@ export class AssignmentsController {
    * shape called `view()` per row (four queries each), so a teacher with 60
    * assignments waited on ~240 round trips to open the assignments page.
    */
-  private async views(rows: ExamAssignment[]) {
+  private async views(rows: ExamAssignment[], viewer: Viewer) {
     if (!rows.length) return [];
     const examIds = Array.from(new Set(rows.map((row) => row.examId)));
     const classIds = Array.from(new Set(rows.map((row) => row.classId).filter(Boolean) as string[]));
@@ -245,12 +273,14 @@ export class AssignmentsController {
         dueAt: row.dueAt,
         active: row.active,
         attemptCount: countByAssignment.get(row.id) || 0,
+        createdBy: row.createdBy,
+        canPurge: mayPurge(row, viewer),
         createdAt: row.createdAt
       };
     });
   }
 
-  private async view(row: ExamAssignment) {
+  private async view(row: ExamAssignment, viewer: Viewer) {
     const [exam, classroom, student, attemptCount] = await Promise.all([
       this.exams.findOne({ where: { id: row.examId } }),
       row.classId ? this.classes.findOne({ where: { id: row.classId } }) : Promise.resolve(null),
@@ -272,6 +302,8 @@ export class AssignmentsController {
       dueAt: row.dueAt,
       active: row.active,
       attemptCount,
+      createdBy: row.createdBy,
+      canPurge: mayPurge(row, viewer),
       createdAt: row.createdAt
     };
   }

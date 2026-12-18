@@ -3497,22 +3497,27 @@
                       'div',
                       { class: 'inline' },
                       D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openAssignmentEdit(row) }),
-                      D.button('حذف دائمی', {
-                        variant: 'danger',
-                        small: true,
-                        title: 'حذف آزمون و تمام نتایج این تخصیص',
-                        onclick: () => {
-                          const target = row.className || row.studentName || '';
-                          CM.assignmentPurge
-                            .confirm({
-                              subtitle: row.examTitle + (target ? ' — ' + target : ''),
-                              purge: () => client().del('/assignments/' + row.id + '/permanent')
-                            })
-                            .then((outcome) => {
-                              if (outcome.confirmed) draw();
-                            });
-                        }
-                      })
+                      // The server refuses a purge by anyone but the teacher who
+                      // created the assignment, so the action is not offered for
+                      // a colleague's row.
+                      row.canPurge === false
+                        ? null
+                        : D.button('حذف دائمی', {
+                            variant: 'danger',
+                            small: true,
+                            title: 'حذف آزمون و تمام نتایج این تخصیص',
+                            onclick: () => {
+                              const target = row.className || row.studentName || '';
+                              CM.assignmentPurge
+                                .confirm({
+                                  subtitle: row.examTitle + (target ? ' — ' + target : ''),
+                                  purge: () => client().del('/assignments/' + row.id + '/permanent')
+                                })
+                                .then((outcome) => {
+                                  if (outcome.confirmed) draw();
+                                });
+                            }
+                          })
                     )
                 }
               ],
