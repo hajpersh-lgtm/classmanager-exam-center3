@@ -140,6 +140,9 @@
           ignored: result.ignored || [],
           stats: result.stats || null
         },
+        // The teacher's own exam total; empty until they state it. The package's
+        // manifest total is only a fallback and is never invented here.
+        totalScore: null,
         questions: questions,
         committedAt: null,
         committedCount: 0
@@ -282,6 +285,120 @@
     }, { reason: 'cmq-revalidated' });
   }
 
+  /**
+   * The exam total this batch is measured against: the teacher's own value
+   * first, the package's stated total second, nothing at all when neither
+   * exists. No number is ever made up to fill the gap.
+   */
+  function totalScoreOf(batch) {
+    if (!batch) return null;
+    const own = CM.scoring.readScore(batch.totalScore);
+    if (own.state === 'ok') return own.value;
+    const stated = CM.scoring.readScore(batch.manifest && batch.manifest.totalScore);
+    return stated.state === 'ok' ? stated.value : null;
+  }
+
+  /**
+   * The rows the allocation helpers work on. A score the PDF stated, or one on
+   * a question the teacher already approved (or that is already in the bank),
+   * is their decision and is never redistributed.
+   */
+  function scoreRows(batch) {
+    return batch.questions.map((q) => ({
+      id: q.id,
+      points: q.points,
+      type: q.type,
+      difficulty: q.difficulty,
+      answer: q.answer,
+      explanation: q.explanation,
+      acceptedAnswers: q.acceptedAnswers,
+      locked: q.scoreState === 'pdf' || q.approved === true || !!q.bankQuestionId
+    }));
+  }
+
+  const ALLOCATION_MESSAGES = {
+    TOTAL_UNKNOWN: 'بارم کل آزمون مشخص نیست؛ ابتدا «بارم کل آزمون» را در همین صفحه وارد کنید.',
+    TARGET_INVALID: 'بارم کل آزمون معتبر نیست.',
+    TARGET_TOO_LOW: 'بارم کل آزمون از حداقل لازم برای سؤال‌های قابل تغییر کمتر است (بارم سؤال‌های قفل‌شده هم حساب شده است).',
+    TARGET_TOO_HIGH: 'بارم کل آزمون از حداکثر مجاز (۱۰۰ برای هر سؤال) بیشتر است.',
+    NO_ADJUSTABLE: 'همهٔ سؤال‌های این بسته قفل شده‌اند؛ بارم آنها تغییر نمی‌کند.'
+  };
+
+  /** A proposed split, computed without writing anything. */
+  function planScores(batch, mode) {
+    const total = totalScoreOf(batch);
+    if (total == null) return { ok: false, reason: 'TOTAL_UNKNOWN' };
+    const rows = scoreRows(batch);
+    const scoring = CM.scoring;
+    const result = mode === 'even'
+      ? scoring.allocateEven(rows, total)
+      : mode === 'remaining'
+        ? scoring.redistributeRemaining(rows, total)
+        : scoring.allocateByComplexity(rows, total);
+    if (!result.ok) return { ok: false, reason: result.reason, total: total };
+    return {
+      ok: true,
+      mode: mode || 'complexity',
+      total: total,
+      rows: result.rows.map((row) => ({ id: row.id, points: row.points })),
+      adjustable: result.adjustable,
+      fixed: result.fixed
+    };
+  }
+
+  function previewScores(batchId, mode) {
+    const batch = getBatch(batchId);
+    if (!batch) U.fail('NOT_FOUND', 'بسته ورودی پیدا نشد.');
+    return planScores(batch, mode);
+  }
+
+  /**
+   * Applies a proposed split. Only the teacher's click gets here, and the
+   * locked rows keep their score exactly.
+   */
+  function allocateScores(batchId, mode) {
+    CM.auth.requireTeacher();
+    return store().update((st) => {
+      const batch = requireEditableBatch(st, batchId);
+      const plan = planScores(batch, mode);
+      if (!plan.ok) U.fail('SCORE_ALLOCATION', ALLOCATION_MESSAGES[plan.reason] || 'توزیع بارم انجام نشد.');
+      const byId = new Map(plan.rows.map((row) => [row.id, row.points]));
+      const thresholds = thresholdsOf(activeWorkspace(st));
+      let applied = 0;
+      batch.questions.forEach((q) => {
+        const points = byId.get(q.id);
+        if (points == null || points === q.points) return;
+        q.points = points;
+        q.scoreState = q.scoreState === 'pdf' ? 'pdf' : 'teacher';
+        q.warnings = (q.warnings || []).filter((w) => w.code !== 'SCORE_MISSING' && w.code !== 'SCORE_INVALID');
+        q.status = Q.deriveStatus(q, thresholds);
+        applied += 1;
+      });
+      batch.updatedAt = U.nowIso();
+      return { total: plan.total, applied: applied, adjustable: plan.adjustable, fixed: plan.fixed };
+    }, { reason: 'cmq-scores-allocated' });
+  }
+
+  /** The teacher states the exam total; an empty value clears it again. */
+  function setTotalScore(batchId, value) {
+    CM.auth.requireTeacher();
+    return store().update((st) => {
+      const batch = requireEditableBatch(st, batchId);
+      if (value == null || value === '') {
+        batch.totalScore = null;
+        batch.updatedAt = U.nowIso();
+        return { totalScore: null };
+      }
+      const scored = CM.scoring.readScore(value);
+      if (scored.state !== 'ok') {
+        U.fail('VALIDATION', 'بارم کل آزمون باید عددی بین ۰٫۲۵ و ۱۰۰ باشد.');
+      }
+      batch.totalScore = scored.value;
+      batch.updatedAt = U.nowIso();
+      return { totalScore: batch.totalScore };
+    }, { reason: 'cmq-total-score' });
+  }
+
   function bankDraft(batch, draft) {
     const grade = batch.manifest && batch.manifest.source ? batch.manifest.source.grade : '';
     return {
@@ -341,6 +458,20 @@
     if (batch.status === 'committed') U.fail('LOCKED', 'این بسته قبلاً به بانک سؤال منتقل شده است.');
     const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId);
     if (!approved.length) U.fail('EMPTY', 'هیچ سؤال تأییدشده‌ای برای انتقال به بانک وجود ندارد.');
+
+    // The exam total is the reference the teacher stated. A batch whose marks do
+    // not add up is stopped here with the difference named; nothing is repaired
+    // silently on the way into the bank.
+    const total = totalScoreOf(batch);
+    if (total != null) {
+      const score = Q.scoreSummary(batch.questions);
+      if (Math.abs(score.sum - total) > 0.005) {
+        U.fail('SCORE_MISMATCH',
+          'مجموع بارم سؤال‌ها (' + U.faNum(score.sum) + ') با بارم کل آزمون (' + U.faNum(total) + ') برابر نیست؛ اختلاف ' +
+          U.faNum(U.roundTo(Math.abs(score.sum - total), 2)) + ' است. بارم‌ها را اصلاح کنید یا یکی از دکمه‌های «توزیع پیشنهادی بر اساس پیچیدگی»، «توزیع مجدد باقی‌مانده» یا «تقسیم مساوی» را اجرا کنید تا مجموع دقیقاً برابر شود.'
+        );
+      }
+    }
 
     const created = [];
     const errors = [];
@@ -402,6 +533,10 @@
     setApproval,
     approveHighConfidence,
     revalidateBatch,
+    totalScoreOf,
+    setTotalScore,
+    previewScores,
+    allocateScores,
     commitApproved,
     discardBatch
   };
