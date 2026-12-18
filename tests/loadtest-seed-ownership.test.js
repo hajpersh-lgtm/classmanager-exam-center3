@@ -375,6 +375,12 @@ test('the seeder gates ownership before any write and verifies sign-ins before w
   assert.ok(ownershipAt > -1 && firstWorkspaceWrite > -1 && resetAt > -1);
   assert.ok(ownershipAt < firstWorkspaceWrite, 'ownership is decided before the first workspace write');
   assert.ok(ownershipAt < resetAt, 'ownership is decided before reset can delete anything');
+  // No account write in front of the gate either: the seeder signs in only, and
+  // registering the account or completing its profile is the separate bootstrap.
+  assert.equal(seed.includes('/auth/teacher/register'), false, 'the seeder never registers the teacher account');
+  assert.equal(seed.includes('/auth/me/profile'), false, 'the seeder never changes the teacher profile');
+  const signInAt = seed.indexOf("call('POST', '/auth/teacher/login'");
+  assert.ok(signInAt > -1 && signInAt < ownershipAt, 'the only request in front of the gate is the sign-in');
   assert.match(seed, /reconcileStudents\(/);
   assert.match(seed, /verifyStudentLogins\(/);
   const verifyAt = seed.indexOf('await verifyStudentLogins(');

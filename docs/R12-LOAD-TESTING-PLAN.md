@@ -115,8 +115,12 @@ Every item must be true; a missing gate means the run does not start.
       confirmations) — proven by the unit tests, not by hope.
 - [ ] The database is disposable and known to be disposable (not "probably").
 - [ ] `GET /api/v1/health/ready` answers 200 before the run.
+- [ ] The load teacher was bootstrapped once
+      (`tools/loadtest/bootstrap-teacher.mjs`) and its profile is complete; the
+      seeder only signs in and never creates the account.
 - [ ] The seeder completed and its answer-key validation passed, including the
-      workspace-ownership gate and the student sign-in probes.
+      workspace-ownership gate and the sign-in probe for **every** emitted
+      student account.
 - [ ] `HOLD`/`THINK_MIN` and the save cap agree (`MAX_SAVES` omitted or at least
       `floor(HOLD/THINK_MIN)+1`), so no VU goes idle before its deadline.
 - [ ] Samplers from §3 are running and writing to a file.
@@ -153,6 +157,17 @@ was run.
 | 4 | Samples could be recorded twice | a controlled answer added a second sample to `start_success`/`save_success`; `me_success` had no gate | one sample per request, semantic validation in its own counter, `me_success` ≥ 0.99 and `me_ms` p95/p99 |
 | 5 | `MAX_SAVES` ended the hold early | the 200-save default cut a 4-hour soak to minutes of activity, silently | cap derived from `HOLD`/`THINK_MIN` (961 for 4 h), a smaller explicit cap refused at init, early stop reported as `hold_truncated` |
 
+### Third round — writes in front of the gate
+
+A third review found that the seeder still changed data before it had proved
+anything about the workspace, and that its own tests could not see it.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | Profile written in the pre-check path | `PATCH /auth/me/profile` ran before the ownership gate and its error was swallowed, so a refused write looked like success | Removed from the seeder: the profile belongs to the separate bootstrap step, and the run is reads-only until the gate passes |
+| 2 | Registration could create data before the checks | A missing teacher account was registered — and its workspace created — inside the seed run | The seeder signs in only and stops with instructions. `tools/loadtest/bootstrap-teacher.mjs` is the explicit, documented prerequisite that registers the account and completes its profile |
+| 3 | The tests could not see either write | `AUTH_ROUTES` excluded `PATCH /auth/me/profile` and `POST /auth/teacher/register` from the "zero writes" count | Session requests, account writes and workspace writes are counted separately; the zero-write assertions include account writes, and the first data-changing request is asserted to follow the gate |
+
 ### Remaining risks after this round
 
 - **The roster only exposes a masked national code.** The pre-flight comparison
@@ -162,9 +177,18 @@ was run.
 - **The ownership marker lives in `OUT_DIR/fixtures.json`.** Losing it is safe
   (the seeder then requires an otherwise-empty workspace), but two environments
   sharing one `OUT_DIR` will refuse to run — deliberately.
-- **Sign-in verification is a sample by default** (`VERIFY_LOGINS=3`) to stay
-  inside the server's own rate limits; `all` is available but paced by the same
-  limiter and will stop on a `429` instead of working around it.
+- **Sign-in verification covers every emitted account, not a sample.** There is
+  no `VERIFY_LOGINS`: `students.json` is written only when every row it carries
+  has signed in — existing students before the import, imported ones after it. A
+  `429` stops the run with instructions to wait for the auth window; the seeder
+  never retries past the limiter, because working around it would be exactly the
+  bypass it must not perform.
+- **That completeness costs time.** One sign-in per student, paced by
+  `VERIFY_PAUSE_MS` (default `500` ms): 200 students need at least ~100 s of
+  probing on top of the import, and 2000 students ~17 min. A larger cohort needs
+  the pause **raised** — never lowered — to stay inside the server's auth window,
+  and a `429` at student 1500 means the whole run stops and starts again after
+  the window resets.
 - Blockers 6–10 above are unchanged: no staging host, no server-side metric
   collection, no approved SLO, and the harness has still never been executed
   against a real environment.

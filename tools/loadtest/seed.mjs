@@ -20,6 +20,17 @@
 // Otherwise it stops with zero writes. RESET and cleanup only ever touch rows
 // carrying this seeder's own prefixes. See tools/loadtest/workspace-ownership.js.
 //
+// NO PRE-CHECK WRITES — the teacher account is a prerequisite, not something this
+// script creates: the seeder only *signs in* (a session, not workspace data) and
+// stops with instructions when the account is missing. Registering the account
+// and completing its profile is a separate, explicit step
+// (tools/loadtest/bootstrap-teacher.mjs). So from sign-in to the end of the
+// ownership gate the seeder issues reads only: no profile change, no workspace,
+// student, exam or question write, delete or import before every read and every
+// ownership check has passed. This is not a claim of zero writes for the whole
+// session — the seeder writes fixtures *after* the gate, and bootstrap writes the
+// account *before* the seeder runs.
+//
 // STUDENTS — a masked national code (`***1234`) is corroboration, never proof:
 // two different codes can share their last four digits. An existing account is
 // "ours" only when the manifest this seeder wrote in the same OUT_DIR records
@@ -48,12 +59,14 @@
 //   CONFIRM_RESET=1   required together with RESET=1
 //   VERIFY_PAUSE_MS   pause between the per-student sign-in probes (default 500).
 //                     Every emitted account is verified; a 429 is never retried.
-//   TEACHER_EMAIL     default r12.teacher@example.test
+//   TEACHER_EMAIL     default r12.teacher@example.test — must already exist;
+//                     create it once with tools/loadtest/bootstrap-teacher.mjs
 //   TEACHER_PASSWORD  default LoadTest123!
 //   STUDENT_PASSWORD  default Student123!
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveTarget, describeTarget, assertDestructiveAllowed } from './guard.js';
+import { createClient } from './client.js';
 import {
   CLASS_NAME,
   DEFAULT_LEVELS,
@@ -63,11 +76,9 @@ import {
   MAX_QUESTIONS,
   MAX_STUDENTS,
   QUESTION_TEXT_PREFIX,
-  WORKSPACE_NAME,
   WORKSPACE_SLUG,
   chunk,
   examTitle,
-  fixtureNationalCode,
   parseLevels,
   questionDraft,
   studentRows
@@ -114,30 +125,7 @@ console.log(`seed target ${describeTarget(target)} run=${RUN} students=${STUDENT
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ------------------------------------------------------------------- client
-const jar = new Map();
-
-async function call(method, route, body) {
-  const cookie = [...jar].map(([key, value]) => `${key}=${value}`).join('; ');
-  const csrf = jar.get('cmec_csrf') || '';
-  const res = await fetch(BASE + route, {
-    method,
-    headers: {
-      'content-type': 'application/json',
-      ...(cookie ? { cookie } : {}),
-      ...(csrf ? { 'x-csrf-token': csrf } : {})
-    },
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
-  const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-  for (const entry of setCookies) {
-    const [pair] = entry.split(';');
-    const at = pair.indexOf('=');
-    if (at > 0) jar.set(pair.slice(0, at), pair.slice(at + 1));
-  }
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status} ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : null;
-}
+const { call } = createClient(BASE);
 
 /** The rows of one page, refusing a payload that is neither a list nor an envelope. */
 function pageRows(payload, route, page) {
@@ -186,9 +174,12 @@ async function readList(route, what) {
 }
 
 // ------------------------------------------------------------------ teacher
-// Sign in if the account exists; otherwise register it. Registration is only
-// auto-activated when the server's own policy allows it (`registration.policy`
-// = `open`), and the seeder reads that answer instead of working around it.
+// Sign-in only. The account and its profile are a prerequisite created by
+// tools/loadtest/bootstrap-teacher.mjs: registering here — or completing the
+// profile here — would put an account-creating and a profile-changing request in
+// front of the ownership gate, and no mutating request may run before every read
+// and ownership check has passed. A missing account stops the run with zero
+// writes instead of being created behind the operator's back.
 let teacherSession = null;
 try {
   teacherSession = await call('POST', '/auth/teacher/login', {
@@ -196,42 +187,16 @@ try {
     password: TEACHER_PASSWORD
   });
 } catch (loginError) {
-  let registered;
-  try {
-    registered = await call('POST', '/auth/teacher/register', {
-      name: 'R12 Load Teacher',
-      email: TEACHER_EMAIL,
-      password: TEACHER_PASSWORD,
-      workspaceName: WORKSPACE_NAME
-    });
-  } catch (registerError) {
-    throw new Error(
-      `Teacher ${TEACHER_EMAIL} can neither sign in nor register. ` +
-        `Login: ${loginError.message} | Register: ${registerError.message}. ` +
-        'On a disposable environment, approve the account through the platform admin or set ' +
-        '`registration.policy` to `open`, then re-run.'
-    );
-  }
-  if (registered && registered.approved === true) {
-    teacherSession = await call('POST', '/auth/teacher/login', { email: TEACHER_EMAIL, password: TEACHER_PASSWORD });
-  } else {
-    throw new Error(
-      'Teacher registered but the server kept it pending, so no session was issued. ' +
-        'On the disposable environment either set the platform setting `registration.policy` to `open` ' +
-        'before seeding, or approve this account through the admin surface (POST /admin/teachers/:id/approve), ' +
-        'then re-run. The seeder never bypasses that decision.'
-    );
-  }
+  throw new Error(
+    `Teacher ${TEACHER_EMAIL} can not sign in: ${loginError.message}. ` +
+      'The seeder never registers an account or changes a profile — that is a separate, explicit ' +
+      'bootstrap step. On the disposable environment run it once, approve the account if the server ' +
+      'keeps it pending, then re-run the seeder:\n' +
+      `  BASE=${BASE} node tools/loadtest/bootstrap-teacher.mjs\n` +
+      'Nothing was written.'
+  );
 }
 if (!teacherSession) throw new Error('teacher sign-in produced no session');
-
-await call('PATCH', '/auth/me/profile', {
-  firstName: 'R12',
-  lastName: 'LoadTeacher',
-  nationalCode: fixtureNationalCode(300000001),
-  phone: '09120000001',
-  schoolName: 'R12 Load School'
-}).catch((error) => console.log('profile note:', String(error.message).slice(0, 160)));
 
 // ------------------------------------------------- workspace ownership gate
 /** The workspace id a previous run recorded as its own, if any. */

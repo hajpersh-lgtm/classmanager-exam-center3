@@ -180,12 +180,20 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
    apart from the dev stack on 4000) and wait for
    `GET /api/v1/health/ready` to answer `200`.
 
-3. Make sure the load teacher can be activated. Registration is `pending` by
-   default; on the disposable environment set the platform setting
-   `registration.policy` to `open` (so registration activates the account) or
-   approve the account through the admin surface
-   (`POST /admin/teachers/:id/approve`). The seeder reads that answer and stops
-   with instructions if the account is still pending — it never bypasses it.
+3. Bootstrap the load teacher **once**, with the separate script — the seeder
+   never creates an account:
+
+   ```sh
+   BASE=http://localhost:4100/api/v1 node tools/loadtest/bootstrap-teacher.mjs
+   ```
+
+   It registers the account, completes its profile and proves both by re-reading
+   `GET /auth/me`. Registration is `pending` by default: on the disposable
+   environment set the platform setting `registration.policy` to `open` (so
+   registration activates the account) or approve the account through the admin
+   surface (`POST /admin/teachers/:id/approve`) and re-run the script. It never
+   bypasses that decision, never retries a `429`, and is idempotent — an account
+   that already signs in with a complete profile is left untouched.
 
 4. Seed fixtures:
 
@@ -271,6 +279,20 @@ shared-NAT run is now an explicit scenario you opt into.
 | `RUN` | epoch ms | Run id. Every exam title carries it, so a rerun gets fresh exams instead of hitting finished attempts. |
 | `RESET` + `CONFIRM_RESET` | off | Archive/remove this seeder's own previous exams, assignments and questions first. |
 | `VERIFY_PAUSE_MS` | `500` | Pause between the per-student sign-in probes. Every emitted account is verified; a `429` is never retried. |
+| `TEACHER_EMAIL` / `TEACHER_PASSWORD` | `r12.teacher@example.test` / `LoadTest123!` | The load teacher. It must already exist — bootstrap it once with `bootstrap-teacher.mjs`; the seeder only signs in. |
+
+### No write before the ownership gate
+
+The seeder's only request in front of the gate is the teacher sign-in, which is a
+session and not data. It never registers an account and never changes the
+teacher profile: both belong to the separate bootstrap step above. So until every
+inventory read and the ownership check have passed, the run is **reads only** —
+no class, student, exam, question, assignment, import, reset or profile write.
+
+That is a guarantee about the seeder, not about the whole session: bootstrap
+writes the account before the seeder starts, and the seeder writes its fixtures
+after the gate. A failed read anywhere in front of the gate therefore leaves the
+environment exactly as it was.
 
 ### Workspace ownership
 

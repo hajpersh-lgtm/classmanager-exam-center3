@@ -2,14 +2,22 @@
 /*
  * Seeder safety against a failing or hostile server.
  *
- * Two audit findings are pinned here:
+ * Three audit findings are pinned here:
  *
  *   1. an inventory read that failed was turned into an empty list, so a network,
  *      permission or API error read as "this workspace holds nothing foreign" —
  *      and the run then wrote, reset or imported;
  *   2. student credentials were emitted for accounts whose identity was only
  *      "the last four digits of the national code match", and only a sample of
- *      them ever signed in.
+ *      them ever signed in;
+ *   3. the seeder changed data before its ownership gate: it registered the
+ *      teacher account and PATCHed the teacher profile with the error swallowed,
+ *      both in front of the read and ownership checks.
+ *
+ * Request classes are therefore counted separately below, never lumped into one
+ * "auth" bucket: a session request (sign-in), an account write (register or
+ * profile) and a workspace write are three different things, and only the first
+ * is allowed to precede the ownership gate.
  *
  * Every test stubs `fetch` and runs the real `tools/loadtest/seed.mjs` as a fresh
  * module, so the assertions are about the seeder's own behaviour and not a copy
@@ -70,7 +78,10 @@ function createServer(options, requests) {
     roster: (settings.roster || []).slice(),
     exams: (settings.exams || []).slice(),
     assignments: (settings.assignments || []).slice(),
-    questions: (settings.questions || []).slice()
+    questions: (settings.questions || []).slice(),
+    registered: 0,
+    profileWrites: 0,
+    profileComplete: settings.profileComplete === true
   };
 
   return async function fetchStub(input, init) {
@@ -87,8 +98,21 @@ function createServer(options, requests) {
       if (failure) return response(failure.status, failure.body);
     }
 
-    if (method === 'POST' && route === '/auth/teacher/login') return response(200, { user: { id: 'teacher-1' } });
-    if (method === 'PATCH' && route === '/auth/me/profile') return response(200, {});
+    if (method === 'POST' && route === '/auth/teacher/login') {
+      if (settings.teacherLogin) return settings.teacherLogin(body, state);
+      return response(200, { user: { id: 'teacher-1' } });
+    }
+    if (method === 'POST' && route === '/auth/teacher/register') {
+      state.registered += 1;
+      if (settings.register) return settings.register(body, state);
+      return response(201, { approved: true });
+    }
+    if (method === 'GET' && route === '/auth/me') return response(200, { profileComplete: state.profileComplete === true });
+    if (method === 'PATCH' && route === '/auth/me/profile') {
+      state.profileWrites += 1;
+      state.profileComplete = true;
+      return response(200, {});
+    }
     if (method === 'GET' && route === '/workspaces') return response(200, [workspace()]);
 
     if (method === 'GET' && route === `${WS_PATH}/classes`) return response(200, envelope(state.classes));
@@ -203,9 +227,22 @@ async function runSeed(options) {
   return { error: error, requests: requests, dir: dir };
 }
 
-const AUTH_ROUTES = new Set(['/auth/teacher/login', '/auth/teacher/register', '/auth/me/profile', '/auth/student/login']);
-/** Every request that would change data: writes, imports, resets. */
-const dataWrites = (requests) => requests.filter((row) => row.method !== 'GET' && !AUTH_ROUTES.has(row.route));
+/**
+ * Requests that only establish a session. They change no workspace or account
+ * data, and the seeder has to make one before it can read anything — so a login
+ * is not a write. Nothing else is excused this way.
+ */
+const SESSION_ROUTES = new Set(['/auth/teacher/login', '/auth/student/login']);
+/** Account bootstrap: creating the teacher account or changing its profile. */
+const ACCOUNT_ROUTES = new Set(['/auth/teacher/register', '/auth/me/profile']);
+/** Every request that would change data, session establishment excepted. */
+const mutations = (requests) => requests.filter((row) => row.method !== 'GET' && !SESSION_ROUTES.has(row.route));
+/** Account-level writes: bootstrap only, never part of a seeder run. */
+const accountWrites = (requests) => mutations(requests).filter((row) => ACCOUNT_ROUTES.has(row.route));
+/** Workspace data writes: classes, students, exams, questions, assignments, imports, deletes. */
+const workspaceWrites = (requests) => mutations(requests).filter((row) => !ACCOUNT_ROUTES.has(row.route));
+const registrations = (requests) => requests.filter((row) => row.route === '/auth/teacher/register');
+const profileWrites = (requests) => requests.filter((row) => row.route === '/auth/me/profile');
 const deletes = (requests) => requests.filter((row) => row.method === 'DELETE');
 const probes = (requests) => requests.filter((row) => row.route === '/auth/student/login');
 
@@ -251,7 +288,9 @@ for (const endpoint of ['classes', 'exams', 'questions', 'students']) {
     assert.match(run.error.message, new RegExp(`${WS_PATH}/${endpoint}`), 'the message names the endpoint');
     assert.match(run.error.message, /could not read/);
     assert.match(run.error.message, /500/, 'the message carries the reason');
-    assert.equal(dataWrites(run.requests).length, 0, 'no write, import or reset after a failed inventory read');
+    assert.equal(mutations(run.requests).length, 0, 'no write, import or reset after a failed inventory read');
+    assert.equal(accountWrites(run.requests).length, 0, 'not one account write either: no register, no profile change');
+    assert.equal(workspaceWrites(run.requests).length, 0, 'no workspace, student, exam or question write');
     assert.equal(deletes(run.requests).length, 0);
     assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
     assert.equal(fs.existsSync(outputFile(run.dir, 'fixtures.json')), false);
@@ -271,7 +310,7 @@ test('a network failure on an inventory read is not an empty list', async (t) =>
   assert.ok(run.error);
   assert.match(run.error.message, /ECONNREFUSED/);
   assert.match(run.error.message, new RegExp(`${WS_PATH}/questions`));
-  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
 });
 
 test('a permission failure on the roster is not an empty roster', async (t) => {
@@ -285,7 +324,7 @@ test('a permission failure on the roster is not an empty roster', async (t) => {
 
   assert.ok(run.error);
   assert.match(run.error.message, /403/);
-  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
   assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
 });
 
@@ -307,7 +346,7 @@ for (const endpoint of ['exams', 'assignments', 'questions']) {
     assert.ok(run.error, 'the reset must stop');
     assert.match(run.error.message, new RegExp(endpoint));
     assert.equal(deletes(run.requests).length, 0, 'not one delete after a failed reset read');
-    assert.equal(dataWrites(run.requests).length, 0);
+    assert.equal(mutations(run.requests).length, 0);
   });
 }
 
@@ -350,7 +389,7 @@ test('an existing mask-matching student without manifest proof stops the seeder'
   assert.ok(run.error, 'a mask match alone is not proof');
   assert.match(run.error.message, /last four digits/);
   assert.match(run.error.message, /can not prove the credentials belong to it/);
-  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
   assert.equal(probes(run.requests).length, 0, 'no sign-in probe for a row it refuses');
   assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
 });
@@ -367,7 +406,7 @@ test('an existing account whose password does not work stops the seeder', async 
   assert.ok(run.error);
   assert.match(run.error.message, /refused \(401\)/);
   assert.match(run.error.message, /No students\.json was written/);
-  assert.equal(dataWrites(run.requests).length, 0, 'nothing is written after a refused password');
+  assert.equal(mutations(run.requests).length, 0, 'nothing is written after a refused password');
   assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
 });
 
@@ -381,7 +420,7 @@ test('a manifest from another environment stops the seeder before any write', as
 
   assert.ok(run.error);
   assert.match(run.error.message, /belongs to workspace ws-other, not ws-1/);
-  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
   assert.equal(deletes(run.requests).length, 0);
   assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
 });
@@ -399,7 +438,7 @@ test('a 429 stops the run, is never retried and emits nothing', async (t) => {
   assert.match(run.error.message, /429/);
   assert.match(run.error.message, /never retries past the limiter/);
   assert.equal(probes(run.requests).length, 1, 'a 429 is never retried');
-  assert.equal(dataWrites(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
   assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
 });
 
@@ -462,4 +501,135 @@ test('a successful run emits only proven accounts and records them in the manife
   assert.equal(imports.length, 1);
   assert.equal(imports[0].body.students.length, 3);
   assert.equal(deletes(run.requests).length, 0);
+});
+
+// --------------------------------- 3. no write before the ownership gate
+
+test('a seeder run signs in only and writes nothing before the ownership gate', async (t) => {
+  const run = await runSeed({});
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  assert.equal(registrations(run.requests).length, 0, 'the seeder never registers the teacher account');
+  assert.equal(profileWrites(run.requests).length, 0, 'the seeder never changes the teacher profile');
+  assert.equal(accountWrites(run.requests).length, 0);
+
+  // The gate reads every inventory list; no data-changing request may precede it.
+  const gateReads = ['classes', 'exams', 'questions', 'students'].map((name) =>
+    run.requests.findIndex((row) => row.method === 'GET' && row.route === `${WS_PATH}/${name}`)
+  );
+  assert.ok(gateReads.every((index) => index >= 0), 'the gate read every inventory list');
+  const gateEnd = Math.max(...gateReads);
+  const firstMutation = run.requests.findIndex((row) => mutations([row]).length === 1);
+  assert.ok(firstMutation > gateEnd, `the first data-changing request (index ${firstMutation}) follows the gate (index ${gateEnd})`);
+
+  // The only request in front of the gate is the sign-in that authorizes it.
+  const beforeGate = run.requests.slice(0, gateReads[0]).filter((row) => row.method !== 'GET');
+  assert.deepEqual(
+    beforeGate.map((row) => `${row.method} ${row.route}`),
+    ['POST /auth/teacher/login'],
+    'sign-in is the only non-read request before the first inventory read'
+  );
+});
+
+test('a teacher account that can not sign in stops the seeder with zero writes', async (t) => {
+  const run = await runSeed({ teacherLogin: () => response(401, { error: 'invalid credentials' }) });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error, 'a missing or wrong account stops the run');
+  assert.match(run.error.message, /bootstrap-teacher\.mjs/, 'it names the separate bootstrap step');
+  assert.match(run.error.message, /never registers an account/);
+  assert.equal(registrations(run.requests).length, 0, 'the seeder never registers instead');
+  assert.equal(mutations(run.requests).length, 0, 'no write of any kind, account or workspace');
+  assert.equal(fs.existsSync(outputFile(run.dir, 'fixtures.json')), false);
+  assert.equal(fs.existsSync(outputFile(run.dir, 'students.json')), false);
+});
+
+test('a rate limited teacher sign-in stops the seeder without registering', async (t) => {
+  const run = await runSeed({ teacherLogin: () => response(429, { error: 'too many attempts' }) });
+  cleanup(t, run.dir);
+
+  assert.ok(run.error);
+  assert.match(run.error.message, /429/);
+  assert.equal(registrations(run.requests).length, 0);
+  assert.equal(mutations(run.requests).length, 0);
+});
+
+// ------------------------------------ 4. the separate account bootstrap step
+
+const BOOTSTRAP_URL = pathToFileURL(path.join(__dirname, '..', 'tools', 'loadtest', 'bootstrap-teacher.mjs')).href;
+
+/** Runs the real bootstrap script against the stub and returns what it did. */
+async function runBootstrap(options) {
+  const settings = options || {};
+  const requests = [];
+  const saved = {};
+  for (const key of ENV_KEYS) saved[key] = process.env[key];
+  const savedFetch = globalThis.fetch;
+  const savedLog = console.log;
+
+  Object.assign(process.env, {
+    BASE: 'http://localhost:4100/api/v1',
+    TEACHER_EMAIL: 'r12.teacher@example.test',
+    TEACHER_PASSWORD: 'LoadTest123!'
+  });
+
+  globalThis.fetch = createServer(settings, requests);
+  console.log = () => {};
+  let error = null;
+  try {
+    await import(`${BOOTSTRAP_URL}?case=${++caseId}`);
+  } catch (thrown) {
+    error = thrown;
+  } finally {
+    globalThis.fetch = savedFetch;
+    console.log = savedLog;
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+  return { error: error, requests: requests };
+}
+
+test('the bootstrap step registers a missing teacher and completes its profile once', async (t) => {
+  let signedUp = false;
+  const run = await runBootstrap({
+    teacherLogin: () => (signedUp ? response(200, { user: { id: 'teacher-1' } }) : response(401, { error: 'no such account' })),
+    register: () => {
+      signedUp = true;
+      return response(201, { approved: true });
+    }
+  });
+
+  assert.equal(run.error, null, run.error && run.error.message);
+  assert.equal(registrations(run.requests).length, 1);
+  assert.equal(profileWrites(run.requests).length, 1, 'the profile is written once, by the bootstrap only');
+  assert.equal(run.requests.filter((row) => row.route === '/auth/me').length, 2, 'written, then re-read to prove it');
+  assert.equal(workspaceWrites(run.requests).length, 0, 'the bootstrap touches no workspace data');
+});
+
+test('the bootstrap step changes nothing for an account that is already ready', async (t) => {
+  const run = await runBootstrap({ profileComplete: true });
+
+  assert.equal(run.error, null, run.error && run.error.message);
+  assert.equal(registrations(run.requests).length, 0);
+  assert.equal(profileWrites(run.requests).length, 0, 'a ready account is left untouched');
+  assert.equal(mutations(run.requests).length, 0);
+});
+
+test('a pending registration stops the bootstrap before any profile write', async (t) => {
+  const run = await runBootstrap({
+    teacherLogin: () => response(401, { error: 'no such account' }),
+    register: () => response(201, { approved: false })
+  });
+
+  assert.ok(run.error, 'a pending account gets no session and no profile');
+  assert.match(run.error.message, /pending/);
+  assert.equal(profileWrites(run.requests).length, 0);
+  assert.deepEqual(
+    mutations(run.requests).map((row) => `${row.method} ${row.route}`),
+    ['POST /auth/teacher/register'],
+    'registering the account is the only write; nothing followed it'
+  );
 });
