@@ -23,10 +23,19 @@ the first request is built**. If it refuses the target, no HTTP is sent at all.
 | Target | Result |
 | --- | --- |
 | `xdars.ir` and **every** subdomain (`exam.xdars.ir`, `www`, `app`, …) | **Refused, always.** No flag can open it. |
-| `localhost`, `127.x.x.x`, `::1`, single-label names (`api`, `r12-api`) | Allowed, environment `local` |
+| `localhost`, a real `127.x.x.x` loopback, `::1`, `0.0.0.0` | Allowed, environment `local` |
+| The documented local service names `api` and `api-r12` | Allowed, environment `local` |
+| **Any other single-label name** (`api2`, `r12-api`, `web`, `db`, …) | Remote: needs the three staging confirmations below |
+| A private address (`10.x`, `192.168.x`) | Remote: needs the three staging confirmations below |
 | Any other host | Allowed **only** with all three: `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1`, `CONFIRM_REMOTE_TARGET=<exact host>` |
 | `LOADTEST_ENV=production` | Refused, for every target |
-| Non-http(s) URL, credentials in the URL, malformed host/port | Refused |
+| Non-http(s) URL, credentials in the URL, malformed host, port outside 1–65535 | Refused |
+
+"Local" is a closed list on purpose. It used to be "anything without a dot",
+which meant a typo, a search-domain expansion or a container on another network
+skipped every confirmation. A name being short is not evidence that it points at
+this machine; if you add a local service name, add it to `LOCAL_SERVICE_HOSTS`
+in `guard.js` deliberately.
 
 The production refusal is checked **before** any confirmation flag is read, so it
 has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
@@ -75,6 +84,24 @@ pause is clipped to the deadline.
 `RAMP` staggers the VUs' start times across the first `RAMP` seconds inside their
 own iteration — a ramp without a second iteration, so nobody signs in twice.
 
+### The save cap must cover the window
+
+The number of saves a VU can make inside `HOLD` is bounded by its think time:
+`floor(HOLD / THINK_MIN) + 1`. `MAX_SAVES` defaults to exactly that, so the cap
+is never the reason a VU stops answering. An explicit `MAX_SAVES` below it is
+refused at init:
+
+```
+MAX_SAVES=200 would end the hold early: HOLD=14400s with THINK_MIN=15s can hold
+961 saves. Raise MAX_SAVES to 961 or more (or omit it), or shorten HOLD — a VU
+that stops answering before its deadline is an idle VU, not a load test
+```
+
+If a run still reaches the cap before its deadline (a think time that does not
+sleep), the cycle records `hold_truncated`, fails the run's own `hold window
+kept` check and is **not** counted as a completed cycle. A documented soak is a
+soak only if every VU stayed active for the whole window.
+
 ### Controlled answers vs real errors
 
 | Response | Meaning | Reported as |
@@ -104,9 +131,32 @@ login.
 | `save_ms` | Trend | p95 < 800, p99 < 1600 |
 | `submit_ms` | Trend | p95 < 3000, p99 < 6000 |
 | `result_ms` | Trend | p95 < 1200, p99 < 2500 |
-| `login_success`, `assignments_success`, `start_success`, `save_success`, `submit_success`, `result_success`, `cycle_success` | Rate | **≥ 0.99** |
+| `login_success`, `me_success`, `assignments_success`, `start_success`, `save_success`, `submit_success`, `result_success`, `cycle_success` | Rate | **≥ 0.99** |
 | `real_error_rate` | Rate | < 0.01 |
+| `semantic_failures` | Counter | **must be 0** |
 | `answers_saved`, `answer_save_failures`, `attempts_started`, `attempts_resumed`, `attempts_submitted`, `results_received`, `duplicate_submits`, `cycles_completed`, `controlled_conflicts`, `rate_limited_responses` | Counter | reported |
+
+### One request, one sample
+
+Each operation's Rate receives **exactly one sample per request** — `true` for a
+2xx, `false` for anything else, including a controlled `409`/`410`/`423`/`429`.
+Whether a 2xx *body* means what the step needs is a separate signal
+(`semantic_failures`), so a response can never be counted twice. `cycle_success`
+also receives exactly one sample per VU, including a VU whose cycle stopped at
+login: a failed cycle is a sample, not an absent one.
+
+| Semantic failure | Meaning |
+| --- | --- |
+| `assignment_not_listed` | the seeded assignment is not in the student's own list — fixtures and cohort disagree |
+| `attempt_missing`, `attempt_no_questions` | `start` answered 2xx but there is no usable attempt to answer |
+| `attempt_expired` | the attempt expired mid-run: HOLD is too long for the exam duration |
+| `duplicate_submit` | a **first** submit answered `duplicate: true` — the attempt was already finished |
+| `result_missing` | the result read answered 2xx with no body |
+| `hold_truncated` | the save cap was reached before the deadline: the VU went idle (see below) |
+
+The rules are executed by `tools/loadtest/cycle.js`, and the sample counts per
+path are asserted by `tests/loadtest-metrics.test.js` — not by reading the k6
+script.
 
 > **These time values are provisional starting points, not an approved SLO.**
 > They are meant to be re-baselined on the real staging host, and only the owner
@@ -162,8 +212,10 @@ docker run --rm --network host \
 ```
 
 `--network host` makes the API on the host's `localhost:4100` reachable. If k6
-runs on the same compose network instead, point it at the service name —
-`-e BASE=http://r12-api:4100/api/v1` — a single-label name is treated as local.
+runs on the same compose network instead, point it at a documented local service
+name — `-e BASE=http://api:4100/api/v1`. Any other service name is remote and
+needs the three staging confirmations; add a new local name to
+`LOCAL_SERVICE_HOSTS` in `guard.js` on purpose rather than relying on its shape.
 
 ### Exact local smoke command
 
@@ -198,7 +250,7 @@ and `cycles_completed` equals the number of VUs.
 | `RAMP` | `0` | Seconds over which VU start times are staggered. |
 | `HOLD` | `60` | Seconds each VU keeps answering before submitting. |
 | `THINK_MIN` / `THINK_MAX` | `15` / `30` | Think time between saves, in seconds. |
-| `MAX_SAVES` | `200` | Upper bound on saves per VU. |
+| `MAX_SAVES` | derived: `floor(HOLD/THINK_MIN)+1` | Optional cap on saves per VU. A value below the window's capacity is refused at init. |
 | `SHARED_NAT_IP` | unset | **Opt-in only.** Send this one address as `X-Forwarded-For` for every VU, to simulate a school behind one NAT. |
 | `FIXTURES` / `STUDENTS` | `/scripts/…` | Where the seeder's output is mounted. |
 
@@ -216,6 +268,40 @@ shared-NAT run is now an explicit scenario you opt into.
 | `LEVELS` | `50,100,200` | Levels to build an exam + assignment for. |
 | `RUN` | epoch ms | Run id. Every exam title carries it, so a rerun gets fresh exams instead of hitting finished attempts. |
 | `RESET` + `CONFIRM_RESET` | off | Archive/remove this seeder's own previous exams, assignments and questions first. |
+| `VERIFY_LOGINS` | `3` | How many student sign-ins to verify before writing `students.json`: a count or `all`. |
+| `VERIFY_PAUSE_MS` | `500` | Pause between sign-in probes. A `429` is never retried past the limiter's window. |
+
+### Workspace ownership
+
+A slug is not a proof of ownership. Before its first write the seeder requires
+all of:
+
+1. the API reports the signed-in load-test teacher as the workspace **owner**
+   (`role: "owner"`, which the server derives from `workspaces.owner_user_id`);
+2. the slug **and** the name are the seeder's own (`r12-load-workspace`,
+   `R12 Load Workspace`);
+3. either a previous run recorded this workspace id in `OUT_DIR/fixtures.json`,
+   or the workspace holds no content the seeder did not create.
+
+Otherwise it stops with zero writes and names the reason. Use one `OUT_DIR` per
+environment: the recorded workspace id is the marker that keeps a later run from
+seeding a different workspace. `RESET` runs only after this gate, and even then
+it deletes only exams, assignments and questions carrying the seeder's own
+prefixes — never a class, a student or a foreign row.
+
+### Student reconciliation and sign-in verification
+
+Students are matched on **name and national code**, not name alone (the roster
+only exposes the API's mask, `***1234`, by design). A row with the seeder's name
+but a different national code, two rows with the same name, or an existing
+student without a national code stops the seeder before anything is imported.
+
+The authoritative check is a real sign-in probe, which the API keys by national
+code: the seeder signs in as `VERIFY_LOGINS` existing students **before** it
+imports anything, and as a sample of the freshly imported ones afterwards. A
+refused probe means the credentials do not belong to that account, and
+`students.json` is not written. A `429` stops the run with instructions to wait
+for the auth window — the seeder never works around the limiter.
 
 ---
 
@@ -228,7 +314,7 @@ shared-NAT run is now an explicit scenario you opt into.
 | **Load** | Ramp to the expected peak over minutes, hold for the length of a real exam | Does the system stay inside its thresholds at expected peak? | `VUS=200 RAMP=120 HOLD=1800 THINK_MIN=15 THINK_MAX=30` |
 | **Stress** | Ramp past the expected peak until thresholds break | Where does it break, and what breaks first? | `VUS=400 RAMP=300 HOLD=1800` |
 | **Spike** | Sudden jump (short ramp) then hold | Does a burst of students arriving at once (exam start) degrade the system or recover? | `VUS=200 RAMP=10 HOLD=600` |
-| **Soak** | Moderate VUs for hours | Do memory, connections or pool usage drift over time? | `VUS=50 HOLD=14400` (4 h) |
+| **Soak** | Moderate VUs for hours | Do memory, connections or pool usage drift over time? | `VUS=50 HOLD=14400` (4 h) — the derived cap is **961** saves, so each VU stays active for the full window |
 | **Breakpoint** | Step the level up between runs until a gate fails | The highest level that still passes, and the first metric to fail. | 50 → 100 → 200 → 300 … |
 | **Recovery** | Breakpoint run, then a smoke run immediately after | Does the system return to baseline once load stops? | breakpoint, then §5 |
 

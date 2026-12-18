@@ -115,7 +115,10 @@ Every item must be true; a missing gate means the run does not start.
       confirmations) — proven by the unit tests, not by hope.
 - [ ] The database is disposable and known to be disposable (not "probably").
 - [ ] `GET /api/v1/health/ready` answers 200 before the run.
-- [ ] The seeder completed and its answer-key validation passed.
+- [ ] The seeder completed and its answer-key validation passed, including the
+      workspace-ownership gate and the student sign-in probes.
+- [ ] `HOLD`/`THINK_MIN` and the save cap agree (`MAX_SAVES` omitted or at least
+      `floor(HOLD/THINK_MIN)+1`), so no VU goes idle before its deadline.
 - [ ] Samplers from §3 are running and writing to a file.
 - [ ] The run's `RUN` id and commit hash are recorded in the report.
 - [ ] A named owner is present and can stop the run.
@@ -135,7 +138,38 @@ Every item must be true; a missing gate means the run does not start.
 | 9 | Thresholds are not an approved SLO | **Open** — owner must adopt or replace the provisional values |
 | 10 | The harness has never run against a real environment | **Open** — cannot be closed from the repository alone |
 
-## 7. Decisions the owner has to make
+## 7. Second audit round — corrective findings
+
+A review of the first round found five defects in the tooling itself. Each is
+fixed in `tools/loadtest` and covered by a test that fails without the fix. No
+product code, database, migration or environment was touched, and no load test
+was run.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | Any single-label hostname counted as local | `api2`, `r12-api`, `web`, `db` and any typo skipped every confirmation | Local is a closed list: loopback literals plus `api`/`api-r12`; every other single-label name is remote and needs the three staging confirmations |
+| 2 | A slug was treated as ownership | `r12-load-workspace` by name was "ours", so `RESET` could reach foreign data | Owner check from the API + slug + name + a recorded workspace id (or a workspace with no foreign rows); otherwise zero writes |
+| 3 | Students matched by `fullName` only | a same-named student with a different national code was accepted, and the harness signed in with the wrong credentials | match on name **and** national-code mask, stop on any conflict, and a real sign-in probe before `students.json` is written |
+| 4 | Samples could be recorded twice | a controlled answer added a second sample to `start_success`/`save_success`; `me_success` had no gate | one sample per request, semantic validation in its own counter, `me_success` ≥ 0.99 and `me_ms` p95/p99 |
+| 5 | `MAX_SAVES` ended the hold early | the 200-save default cut a 4-hour soak to minutes of activity, silently | cap derived from `HOLD`/`THINK_MIN` (961 for 4 h), a smaller explicit cap refused at init, early stop reported as `hold_truncated` |
+
+### Remaining risks after this round
+
+- **The roster only exposes a masked national code.** The pre-flight comparison
+  uses the API's own `***1234` mask; the authoritative identity check is the
+  sign-in probe, which the API keys by national code. A conflict that shares
+  both name and last four digits is caught by the probe, not by the mask.
+- **The ownership marker lives in `OUT_DIR/fixtures.json`.** Losing it is safe
+  (the seeder then requires an otherwise-empty workspace), but two environments
+  sharing one `OUT_DIR` will refuse to run — deliberately.
+- **Sign-in verification is a sample by default** (`VERIFY_LOGINS=3`) to stay
+  inside the server's own rate limits; `all` is available but paced by the same
+  limiter and will stop on a `429` instead of working around it.
+- Blockers 6–10 above are unchanged: no staging host, no server-side metric
+  collection, no approved SLO, and the harness has still never been executed
+  against a real environment.
+
+## 8. Decisions the owner has to make
 
 1. **Staging host**: which provider, which size, and who pays for it. Without it,
    blockers 6 and 10 cannot close.

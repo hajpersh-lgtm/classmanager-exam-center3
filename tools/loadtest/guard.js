@@ -15,6 +15,8 @@
  *     `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1` and
  *     `CONFIRM_REMOTE_TARGET=<exact hostname>`;
  *   - `LOADTEST_ENV` may only be `local` or `staging` — `production` is refused;
+ *   - "local" is a closed list: the loopback addresses plus the documented
+ *     compose service names. An unknown single-label name is remote;
  *   - a missing or unparsable `BASE` never falls back to "carry on"; the guard
  *     throws and the caller stops before its first request.
  */
@@ -28,6 +30,21 @@ export const PRODUCTION_HOSTS = Object.freeze(['exam.xdars.ir', 'xdars.ir', 'www
 export const DEFAULT_BASE = 'http://localhost:4100/api/v1';
 export const LOCAL_ENV = 'local';
 export const STAGING_ENV = 'staging';
+
+/**
+ * The only loopback literals treated as local. `0.0.0.0` is included because a
+ * dev server binds it and a client on the same host can connect to it.
+ */
+export const LOOPBACK_HOSTS = Object.freeze(['localhost', '::1', '0.0.0.0']);
+
+/**
+ * The only single-label names treated as local: the compose service names the
+ * harness is documented to run against. Every other single-label name — a
+ * container on another network, a hostname someone typed — is remote and needs
+ * the three staging confirmations. A name being short is not evidence that it
+ * points at this machine.
+ */
+export const LOCAL_SERVICE_HOSTS = Object.freeze(['api', 'api-r12']);
 
 export class TargetRefused extends Error {
   constructor(message) {
@@ -55,17 +72,26 @@ export function isProductionHost(host) {
   return name === PRODUCTION_ZONE || name.endsWith('.' + PRODUCTION_ZONE);
 }
 
+/** A syntactically valid IPv4 loopback: `127.` and four real octets. */
+function isLoopbackIPv4(name) {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(name);
+  if (!match) return false;
+  return match.slice(1).every((octet) => Number(octet) <= 255);
+}
+
 /**
- * A local target is a loopback address or a single-label name, which is how a
- * container on the compose network is reached (`api`, `api-r12`). Nothing with
- * a public suffix is local, whatever it is called.
+ * A local target is a loopback address or one of the explicitly allowed local
+ * service names (`api`, `api-r12`). It is a closed list on purpose: treating
+ * every single-label name as local meant an unknown short hostname skipped the
+ * staging confirmations entirely, so a typo or a hostile DNS search domain could
+ * turn a "local" run into traffic against a remote machine.
  */
 export function isLocalHost(host) {
   const name = normalizeHost(host);
   if (!name) return false;
-  if (name === 'localhost' || name === '::1' || name === '0.0.0.0') return true;
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)) return true;
-  return name.indexOf('.') === -1 && name.indexOf(':') === -1;
+  if (LOOPBACK_HOSTS.indexOf(name) !== -1) return true;
+  if (isLoopbackIPv4(name)) return true;
+  return LOCAL_SERVICE_HOSTS.indexOf(name) !== -1;
 }
 
 /**
@@ -100,9 +126,24 @@ export function parseTarget(raw) {
     host = authority.slice(0, at);
     port = authority.slice(at + 1);
   }
-  if (port && !/^\d{1,5}$/.test(port)) throw new TargetRefused(`BASE has a malformed port: "${text}"`);
+  if (port) {
+    if (!/^\d{1,5}$/.test(port)) throw new TargetRefused(`BASE has a malformed port: "${text}"`);
+    const portNumber = Number(port);
+    if (portNumber < 1 || portNumber > 65535) {
+      throw new TargetRefused(`BASE port must be between 1 and 65535, got "${port}": "${text}"`);
+    }
+  }
   const normalized = normalizeHost(host);
   if (!normalized) throw new TargetRefused(`BASE has no host: "${text}"`);
+  // A host that is not a hostname, an IPv4 literal or an IPv6 literal in
+  // brackets is malformed. Refusing it here keeps a stray character from
+  // reaching the HTTP client, where the platform's own resolution rules decide
+  // what it means.
+  if (host.startsWith('[')) {
+    if (!/^\[[0-9a-f:.]+\]$/i.test(host)) throw new TargetRefused(`BASE has a malformed IPv6 host: "${text}"`);
+  } else if (!/^[a-z0-9._-]+$/i.test(normalized)) {
+    throw new TargetRefused(`BASE has a malformed host: "${text}"`);
+  }
   return { scheme: scheme, host: normalized, port: port, path: match[3] || '' };
 }
 

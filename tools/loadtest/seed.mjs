@@ -13,9 +13,18 @@
 //   - reset/cleanup additionally needs RESET=1 *and* CONFIRM_RESET=1.
 // See tools/loadtest/guard.js.
 //
-// The seeder only ever writes into the workspace it owns (`r12-load-workspace`).
-// If that workspace is not the signed-in teacher's, it stops instead of
-// inventing data inside somebody else's workspace.
+// OWNERSHIP — a slug is not a proof. Before its first write the seeder requires
+// the server to report the signed-in load-test teacher as the workspace *owner*,
+// the dedicated slug and name, and either a workspace id recorded by a previous
+// run (fixtures.json) or a workspace with no content the seeder did not create.
+// Otherwise it stops with zero writes. RESET and cleanup only ever touch rows
+// carrying this seeder's own prefixes. See tools/loadtest/workspace-ownership.js.
+//
+// STUDENTS — reconciliation matches on name *and* national code (the roster
+// exposes the API's mask), and the authoritative check is a real sign-in probe
+// keyed by national code. A same-name/different-code row, or a password that can
+// not be confirmed, stops the seeder before it writes students.json, so the
+// harness never signs in with credentials that are not the account's.
 //
 // Env:
 //   BASE              API root (default http://localhost:4100/api/v1; local only)
@@ -28,6 +37,9 @@
 //                     (default: current epoch milliseconds)
 //   RESET=1           archive/remove this seeder's own previous fixtures first
 //   CONFIRM_RESET=1   required together with RESET=1
+//   VERIFY_LOGINS     how many student sign-ins to verify: a count or `all`
+//                     (default 3). 429 is never retried past the limiter's window.
+//   VERIFY_PAUSE_MS   pause between sign-in probes (default 500)
 //   TEACHER_EMAIL     default r12.teacher@example.test
 //   TEACHER_PASSWORD  default LoadTest123!
 //   STUDENT_PASSWORD  default Student123!
@@ -52,6 +64,8 @@ import {
   questionDraft,
   studentRows
 } from './fixtures.js';
+import { assessWorkspaceOwnership, ownershipMessage } from './workspace-ownership.js';
+import { maskNationalCode, outputRows, reconcileStudents, selectLoginSample } from './students.js';
 
 const env = process.env;
 
@@ -65,6 +79,8 @@ const TEACHER_PASSWORD = env.TEACHER_PASSWORD || 'LoadTest123!';
 const STUDENT_PASSWORD = env.STUDENT_PASSWORD || 'Student123!';
 const LEVELS = parseLevels(env.LEVELS || DEFAULT_LEVELS.join(','));
 const RUN = String(env.RUN || Date.now()).trim() || String(Date.now());
+const VERIFY_LOGINS = String(env.VERIFY_LOGINS == null ? '' : env.VERIFY_LOGINS).trim() || '3';
+const VERIFY_PAUSE_MS = Math.max(0, Number(env.VERIFY_PAUSE_MS == null ? 500 : env.VERIFY_PAUSE_MS) || 0);
 /** A positive integer from the environment, refusing junk instead of guessing. */
 function countFromEnv(value, fallback, max, name) {
   const raw = String(value == null ? '' : value).trim();
@@ -81,6 +97,8 @@ const RESET = String(env.RESET || '') === '1';
 if (RESET) assertDestructiveAllowed(target, env);
 
 console.log(`seed target ${describeTarget(target)} run=${RUN} students=${STUDENT_COUNT} questions=${QUESTION_COUNT} levels=${LEVELS.join(',')}`);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ------------------------------------------------------------------- client
 const jar = new Map();
@@ -106,6 +124,24 @@ async function call(method, route, body) {
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${route} -> ${res.status} ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : null;
+}
+
+/**
+ * Every row of a list route, by following its page envelope. The legacy
+ * unpaginated shape stops at 1000 rows, which is below the seeder's own 2000
+ * student ceiling — a truncated roster would make an existing student look
+ * missing and the import would then fail on the national-code clash.
+ */
+async function listAll(route) {
+  const first = await call('GET', `${route}${route.indexOf('?') === -1 ? '?' : '&'}page=1&pageSize=100`);
+  if (Array.isArray(first)) return first;
+  const rows = Array.isArray(first && first.items) ? first.items.slice() : [];
+  const totalPages = Number(first && first.totalPages) || 1;
+  for (let page = 2; page <= totalPages; page += 1) {
+    const next = await call('GET', `${route}${route.indexOf('?') === -1 ? '?' : '&'}page=${page}&pageSize=100`);
+    rows.push(...(Array.isArray(next && next.items) ? next.items : []));
+  }
+  return rows;
 }
 
 // ------------------------------------------------------------------ teacher
@@ -156,23 +192,42 @@ await call('PATCH', '/auth/me/profile', {
   schoolName: 'R12 Load School'
 }).catch((error) => console.log('profile note:', String(error.message).slice(0, 160)));
 
-const workspaces = await call('GET', '/workspaces');
-const ws = (workspaces || []).find((row) => row && row.slug === WORKSPACE_SLUG);
-if (!ws) {
-  throw new Error(
-    `This teacher owns no "${WORKSPACE_SLUG}" workspace, so the seeder will not write into an existing workspace it did not create. ` +
-      'Point it at a disposable database, or register the load teacher there first.'
-  );
+// ------------------------------------------------- workspace ownership gate
+/** The workspace id a previous run recorded as its own, if any. */
+function readMarkerWorkspaceId(dir) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'fixtures.json'), 'utf8'));
+    return parsed && typeof parsed.workspaceId === 'string' && parsed.workspaceId ? parsed.workspaceId : null;
+  } catch {
+    return null;
+  }
 }
-console.log('workspace', ws.id);
+
+const workspaces = await call('GET', '/workspaces');
+const ws = (workspaces || []).find((row) => row && row.slug === WORKSPACE_SLUG) || null;
+const markerWorkspaceId = readMarkerWorkspaceId(OUT_DIR);
+const inventory = ws
+  ? {
+      classes: await listAll(`/workspaces/${ws.id}/classes`).catch(() => []),
+      exams: await listAll(`/workspaces/${ws.id}/exams`).catch(() => []),
+      questions: await listAll(`/workspaces/${ws.id}/questions`).catch(() => []),
+      students: await listAll(`/workspaces/${ws.id}/students`).catch(() => [])
+    }
+  : { classes: [], exams: [], questions: [], students: [] };
+const ownership = assessWorkspaceOwnership({ workspace: ws, markerWorkspaceId, inventory });
+if (!ownership.owned) throw new Error(ownershipMessage(ownership, ws));
+if (ownership.foreign.length) {
+  console.log(`ownership: workspace ${ws.id} carries ${ownership.foreign.length} foreign row(s); they are never read, reset or deleted`);
+}
+console.log('workspace', ws.id, markerWorkspaceId ? '(recorded marker)' : '(first run, no foreign content)');
 
 // -------------------------------------------------------------- reset first
 if (RESET) {
-  const exams = await call('GET', `/workspaces/${ws.id}/exams`).catch(() => []);
+  const exams = await listAll(`/workspaces/${ws.id}/exams`).catch(() => []);
   const mine = (Array.isArray(exams) ? exams : []).filter(
     (exam) => exam && typeof exam.title === 'string' && exam.title.startsWith(EXAM_TITLE_PREFIX)
   );
-  const assignments = await call('GET', `/workspaces/${ws.id}/assignments`).catch(() => []);
+  const assignments = await listAll(`/workspaces/${ws.id}/assignments`).catch(() => []);
   const mineIds = new Set(mine.map((exam) => exam.id));
   let removedAssignments = 0;
   for (const assignment of Array.isArray(assignments) ? assignments : []) {
@@ -188,7 +243,7 @@ if (RESET) {
       // An exam that already has attempts refuses deletion by design; it stays.
       .catch((error) => console.log('exam kept:', String(error.message).slice(0, 140)));
   }
-  const questions = await call('GET', `/workspaces/${ws.id}/questions`).catch(() => []);
+  const questions = await listAll(`/workspaces/${ws.id}/questions`).catch(() => []);
   let archivedQuestions = 0;
   for (const question of Array.isArray(questions) ? questions : []) {
     if (!question || typeof question.text !== 'string' || !question.text.startsWith(QUESTION_TEXT_PREFIX)) continue;
@@ -200,42 +255,123 @@ if (RESET) {
 }
 
 // -------------------------------------------------------------------- class
-const classes = await call('GET', `/workspaces/${ws.id}/classes`);
+const classes = await listAll(`/workspaces/${ws.id}/classes`);
 let classroom = (classes || []).find((row) => row && row.name === CLASS_NAME);
 if (!classroom) classroom = await call('POST', `/workspaces/${ws.id}/classes`, { name: CLASS_NAME });
 console.log('class', classroom.id);
 
 // ----------------------------------------------------------------- students
 const rows = studentRows(STUDENT_COUNT, STUDENT_PASSWORD);
-const existing = await call('GET', `/workspaces/${ws.id}/students`);
-const have = new Set((existing || []).map((row) => row && row.fullName));
-const missing = rows.filter((row) => !have.has(row.fullName));
+
+/**
+ * Proves a student's sign-in before its credentials are handed to the harness.
+ *
+ * The probe carries no cookie jar: it must not touch the teacher's session. It
+ * also never retries a 429 — the limiter is the server's, and working around it
+ * would be exactly the bypass this seeder must not perform. A refusal stops the
+ * run instead, before students.json exists.
+ */
+async function verifyStudentLogins(list, label) {
+  const sample = selectLoginSample(list, VERIFY_LOGINS);
+  for (const row of sample) {
+    const res = await fetch(`${BASE}/auth/student/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nationalCode: row.nationalCode, password: row.password })
+    });
+    const text = await res.text().catch(() => '');
+    if (res.status === 429) {
+      throw new Error(
+        `sign-in verification for ${row.fullName} was rate limited (429) after ${label} probes. ` +
+          'The seeder never bypasses the limiter: wait for the auth window to reset and re-run, ' +
+          'or lower VERIFY_LOGINS. No students.json was written.'
+      );
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(
+        `sign-in for ${row.fullName} (national code ${maskNationalCode(row.nationalCode)}) was refused (${res.status}). ` +
+          'An existing account with this name does not hold this national code and password, so the seeder ' +
+          'will not emit credentials it could not confirm. No students.json was written. ' +
+          (text ? `Server said: ${text.slice(0, 160)}` : '')
+      );
+    }
+    if (!res.ok) {
+      throw new Error(
+        `sign-in probe for ${row.fullName} answered ${res.status}, which is neither a confirmation nor a refusal. ` +
+          'Fix the API before seeding; no students.json was written.'
+      );
+    }
+    if (VERIFY_PAUSE_MS) await sleep(VERIFY_PAUSE_MS);
+  }
+  if (sample.length) console.log(`verified ${sample.length} of ${list.length} ${label} student sign-ins`);
+  return sample.length;
+}
+
+if (VERIFY_LOGINS.toLowerCase() !== 'all' && !/^\d+$/.test(VERIFY_LOGINS)) {
+  throw new Error(`VERIFY_LOGINS must be a count or "all", got "${VERIFY_LOGINS}"`);
+}
+
+let roster = await listAll(`/workspaces/${ws.id}/students`);
+let plan = reconcileStudents({ desired: rows, roster: roster });
+if (plan.conflicts.length) {
+  throw new Error(
+    `student reconciliation stopped before any write:\n- ${plan.conflicts.map((conflict) => conflict.message).join('\n- ')}\n` +
+      'Fix the workspace or seed into a fresh disposable database.'
+  );
+}
+console.log('roster', roster.length, 'students;', plan.owned.length, 'already ours,', plan.missing.length, 'missing');
+
+const ownedBefore = new Set(plan.owned.map((row) => row.fullName));
+
+// Existing students are proven *before* the import, so a wrong password stops
+// the run with zero writes.
+await verifyStudentLogins(plan.owned, 'existing');
+
 let imported = 0;
-for (const batch of chunk(missing, 500)) {
+for (const batch of chunk(plan.missing, 500)) {
   const result = await call('POST', `/workspaces/${ws.id}/students/import`, { students: batch });
-  imported += result && result.created ? result.created.length : batch.length;
-  const issues = (result && result.issues) || [];
-  if (issues.length) {
+  // The import contract: `created` and `skipped` are counts, `errors` carries
+  // the per-row issues. Reading them is what stops a partial cohort from
+  // reaching the exam build.
+  const errors = (result && result.errors) || [];
+  if (errors.length) {
     throw new Error(
-      `import reported ${issues.length} issue(s), first: ${JSON.stringify(issues[0])} — fix the data, do not continue with a partial cohort`
+      `import reported ${errors.length} issue(s), first: ${JSON.stringify(errors[0])} — fix the data, do not continue with a partial cohort`
     );
   }
+  const createdCount = Number(result && result.created) || 0;
+  const skippedCount = Number(result && result.skipped) || 0;
+  if (createdCount + skippedCount !== batch.length) {
+    throw new Error(
+      `import accounted for ${createdCount + skippedCount} of ${batch.length} rows (created ${createdCount}, skipped ${skippedCount})`
+    );
+  }
+  imported += createdCount;
 }
 console.log('imported', imported, 'of', rows.length, 'students');
 
-// Verify the cohort really exists before any exam is assigned to it.
-const roster = await call('GET', `/workspaces/${ws.id}/students`);
-const names = new Set((roster || []).map((row) => row && row.fullName));
-const ready = rows.filter((row) => names.has(row.fullName));
-if (ready.length !== rows.length) {
-  throw new Error(`only ${ready.length} of ${rows.length} students are in the workspace after import`);
+// Verify the cohort really exists — by name *and* national code — before any
+// exam is assigned to it.
+roster = await listAll(`/workspaces/${ws.id}/students`);
+plan = reconcileStudents({ desired: rows, roster: roster });
+if (plan.conflicts.length) {
+  throw new Error(
+    `post-import reconciliation failed:\n- ${plan.conflicts.map((conflict) => conflict.message).join('\n- ')}`
+  );
 }
+if (plan.missing.length) {
+  throw new Error(`only ${rows.length - plan.missing.length} of ${rows.length} students are in the workspace after import`);
+}
+// The imported rows are ours by construction, but a sample still has to sign in:
+// the import accepted the password, and the harness is about to use it.
+const importedRows = plan.owned.filter((row) => !ownedBefore.has(row.fullName));
+await verifyStudentLogins(importedRows, 'imported');
 
 // ---------------------------------------------------------------- questions
 // The contract is `correct` (an option index) — not `correctIndex`.
 const wanted = [];
 for (let i = 0; i < QUESTION_COUNT; i += 1) wanted.push(questionDraft(i));
-const bank = await call('GET', `/workspaces/${ws.id}/questions`).catch(() => []);
+const bank = await listAll(`/workspaces/${ws.id}/questions`).catch(() => []);
 const byText = new Map((Array.isArray(bank) ? bank : []).map((question) => [question.text, question]));
 const questions = [];
 for (const draft of wanted) {
@@ -251,7 +387,7 @@ for (const draft of wanted) {
   }
   if (Number(created.correct) !== draft.correct) {
     throw new Error(
-      `question ${draft.text} stored correct=${created.correct}, expected ${draft.correct} — the answer key contract drifted`
+      `question ${draft.text} stored correct=${created.correct}, expected ${draft.correct} — the answer-key contract drifted`
     );
   }
   questions.push(created);
@@ -262,16 +398,18 @@ console.log('questions ready', questions.length);
 const fixtures = {
   base: BASE,
   run: RUN,
+  // The ownership marker: a later run of this seeder in this OUT_DIR must find
+  // this same workspace, or it stops instead of touching another one.
   workspaceId: ws.id,
   classId: classroom.id,
   questionIds: questions.map((question) => question.id),
   generatedAt: new Date().toISOString()
 };
-const assignments = await call('GET', `/workspaces/${ws.id}/assignments`);
+const assignments = await listAll(`/workspaces/${ws.id}/assignments`);
 
 for (const level of LEVELS) {
   const title = examTitle(level, RUN);
-  const exams = await call('GET', `/workspaces/${ws.id}/exams`);
+  const exams = await listAll(`/workspaces/${ws.id}/exams`);
   let exam = (exams || []).find((row) => row && row.title === title);
   if (!exam) {
     exam = await call('POST', `/workspaces/${ws.id}/exams`, {
@@ -304,7 +442,10 @@ for (const level of LEVELS) {
 }
 
 // -------------------------------------------------------------------- output
+// Only confirmed rows are written: every one of them matched name+national code
+// in the roster and, for the verified sample, signed in.
+const verified = outputRows(rows);
 fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.writeFileSync(path.join(OUT_DIR, 'fixtures.json'), JSON.stringify(fixtures, null, 2));
-fs.writeFileSync(path.join(OUT_DIR, 'students.json'), JSON.stringify(ready, null, 2));
-console.log('wrote', ready.length, 'students and', LEVELS.length, 'levels to', OUT_DIR);
+fs.writeFileSync(path.join(OUT_DIR, 'students.json'), JSON.stringify(verified, null, 2));
+console.log('wrote', verified.length, 'students and', LEVELS.length, 'levels to', OUT_DIR);
