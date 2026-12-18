@@ -195,27 +195,33 @@ export class AssignmentsController {
       if (!locked) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
       if (locked.workspaceId !== existing.workspaceId) throw errors.forbidden();
       // The manager gate is re-read inside this transaction through the
-      // transaction manager's own repositories, so a membership removed or a
-      // role lowered after the first check refuses the purge before any delete.
-      await this.access.requireManagerInTransaction(manager, userId, locked.workspaceId);
+      // transaction manager's own repositories and row locks, so a membership
+      // removed, a role lowered or a profile changed after the first check
+      // refuses the purge before any delete.
+      const access = await this.access.requireManagerInTransaction(manager, userId, locked.workspaceId);
       // Ownership is read from the locked row, never from the unlocked copy:
       // the manager role alone is not enough, because every `teacher` in the
-      // workspace passes it. Nothing is deleted when this refuses.
-      if (!mayPurge(locked, viewerOf(principal))) {
+      // workspace passes it. The platform-admin flag comes from the locked
+      // account row as well. Nothing is deleted when this refuses.
+      if (!mayPurge(locked, { userId, isPlatformAdmin: access.isPlatformAdmin === true })) {
         throw errors.forbidden('حذف دائمی این تخصیص فقط توسط معلمی که آن را ایجاد کرده امکان‌پذیر است.');
       }
 
-      const attempts = await manager.getRepository(ExamAttempt).find({ where: { assignmentId: id }, select: ['id'] });
-      const attemptIds = attempts.map((attempt) => attempt.id);
-      let answers = 0;
-      let gradings = 0;
-      let results = 0;
-      if (attemptIds.length) {
-        answers = (await manager.getRepository(ExamAnswer).delete({ attemptId: In(attemptIds) })).affected ?? 0;
-        gradings = (await manager.getRepository(GradingRecord).delete({ attemptId: In(attemptIds) })).affected ?? 0;
-        results = (await manager.getRepository(PublishedResult).delete({ attemptId: In(attemptIds) })).affected ?? 0;
-        await manager.getRepository(ExamAttempt).delete({ assignmentId: id });
-      }
+      // Delete children through a subquery over the assignment's attempts, so a
+      // large assignment never expands one bind parameter per attempt row.
+      const deleteAttemptChildren = (entity: typeof ExamAnswer | typeof GradingRecord | typeof PublishedResult) =>
+        manager
+          .createQueryBuilder()
+          .delete()
+          .from(entity)
+          .where('"attempt_id" IN (SELECT "id" FROM "exam_attempts" WHERE "assignment_id" = :assignmentId)', {
+            assignmentId: id
+          })
+          .execute();
+      const answers = (await deleteAttemptChildren(ExamAnswer)).affected ?? 0;
+      const gradings = (await deleteAttemptChildren(GradingRecord)).affected ?? 0;
+      const results = (await deleteAttemptChildren(PublishedResult)).affected ?? 0;
+      const attempts = (await manager.getRepository(ExamAttempt).delete({ assignmentId: id })).affected ?? 0;
       await manager.getRepository(ExamAssignment).delete({ id });
       await this.audit.record(
         {
@@ -224,11 +230,11 @@ export class AssignmentsController {
           action: 'assignment.purged',
           entity: 'assignment',
           entityId: id,
-          metadata: { classId: locked.classId, attempts: attemptIds.length }
+          metadata: { classId: locked.classId, attempts }
         },
         manager
       );
-      return { ok: true, deleted: true, attempts: attemptIds.length, answers, gradings, results };
+      return { ok: true, deleted: true, attempts, answers, gradings, results };
     });
   }
 
@@ -277,7 +283,6 @@ export class AssignmentsController {
         dueAt: row.dueAt,
         active: row.active,
         attemptCount: countByAssignment.get(row.id) || 0,
-        createdBy: row.createdBy,
         canPurge: mayPurge(row, viewer),
         createdAt: row.createdAt
       };
@@ -306,7 +311,6 @@ export class AssignmentsController {
       dueAt: row.dueAt,
       active: row.active,
       attemptCount,
-      createdBy: row.createdBy,
       canPurge: mayPurge(row, viewer),
       createdAt: row.createdAt
     };

@@ -7,11 +7,11 @@
  * exam, the question bank and the same exam's other assignments must survive,
  * and another student's results in another exam must not move.
  *
- * The fixtures come from the application's own routes. The one SQL statement
- * this suite writes is a temporary trigger that makes the audit insert fail, so
- * "a failure in the middle rolls everything back" is proved against the real
- * transaction instead of being asserted from the source. It is scoped to the
- * `assignment.purged` action and dropped in a finally block.
+ * The fixtures come from the application's own routes. Temporary triggers and
+ * advisory locks pause a real purge at chosen points, so the transaction,
+ * rollback and row-lock races are proved against PostgreSQL instead of being
+ * asserted from the source. Every trigger, lock and connection is dropped or
+ * released in a finally block.
  */
 
 const test = require('node:test');
@@ -62,17 +62,31 @@ async function activeMembership(session, workspaceId, userId) {
   return row;
 }
 
-async function waitForBlockedPurge(context, timeoutMs = 10000) {
+const PURGE_PAUSE_KEY = 0x58444150;
+
+async function waitForBlockedPurges(context, expected = 1, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const result = await context.db.query(
       `SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND query ILIKE '%exam_assignments%'`
+        WHERE wait_event_type = 'Lock'
+          AND query ILIKE '%exam_assignments%'
+          AND query ILIKE '%FOR UPDATE%'`
     );
-    if (Number(result.rows[0].n) > 0) return true;
+    if (Number(result.rows[0].n) >= expected) return true;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return false;
+}
+
+async function waitForBlockedPurge(context, timeoutMs = 10000) {
+  return waitForBlockedPurges(context, 1, timeoutMs);
+}
+
+async function activeOrNull(session, workspaceId, userId) {
+  const list = expect(await session.get(`/workspaces/${workspaceId}/members`), 200, 'read members');
+  const rows = Array.isArray(list) ? list : list.items;
+  return rows.find((member) => member.userId === userId && member.status === 'active') || null;
 }
 
 /**
@@ -131,6 +145,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
   // A second `teacher` in the *same* workspace: the manager gate lets them in,
   // so only the ownership check can refuse them.
   const colleague = await H.teacherFixture(context, { name: 'E2E Purge Colleague' });
+  const assistant = await H.teacherFixture(context, { name: 'E2E Purge Assistant' });
 
   const classroom = await H.createClass(teacher, 'کلاس حذف');
   const siblingClass = await H.createClass(teacher, 'کلاس هم‌آزمون');
@@ -276,6 +291,23 @@ test('permanent assignment deletion — over the running API', async (t) => {
     );
   });
 
+  await t.test('6b2. an assistant in the same workspace cannot delete an assignment', async () => {
+    const invited = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+      email: assistant.email,
+      role: 'assistant'
+    });
+    assert.equal(invited.status, 201, `invite assistant: got ${invited.status} ${JSON.stringify(invited.body)}`);
+    assert.equal(invited.body.role, 'assistant');
+    const refused = await assistant.session.del(`/assignments/${target.id}/permanent`);
+    assert.equal(refused.status, 403, `assistant: got ${refused.status} ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body?.error?.code, 'FORBIDDEN');
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [target.id]),
+      1,
+      'a refused delete must leave the assignment in place'
+    );
+  });
+
   // ------------------------------------------------------------------------
   // 6c. and 6d. The manager gate is re-read inside the purge transaction
   // ------------------------------------------------------------------------
@@ -323,6 +355,15 @@ test('permanent assignment deletion — over the running API', async (t) => {
       await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [attemptId]),
       2,
       'a refused delete must leave both answers in place'
+    );
+
+    // The removed member is refused directly as well, not only inside the race.
+    const afterRemoval = await colleague.session.del(`/assignments/${owned.id}/permanent`);
+    assert.equal(afterRemoval.status, 403, `removed member: got ${afterRemoval.status}`);
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [owned.id]),
+      1,
+      'a removed member cannot delete the assignment'
     );
 
     // Restore the colleague as a teacher of this workspace for the next case.
@@ -414,6 +455,16 @@ test('permanent assignment deletion — over the running API', async (t) => {
     const admin = await H.teacherFixture(context, { name: 'E2E Purge Platform Admin' });
     await context.db.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [admin.userId]);
     try {
+      // Platform admin does not bypass the workspace boundary: without an
+      // active membership the workspace gate still refuses it.
+      const outside = await admin.session.del(`/assignments/${target.id}/permanent`);
+      assert.equal(outside.status, 403, `platform admin outside workspace: got ${outside.status}`);
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [target.id]),
+        1,
+        'an admin outside the workspace cannot delete the assignment'
+      );
+
       const invited = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
         email: admin.email,
         role: 'teacher'
@@ -429,6 +480,143 @@ test('permanent assignment deletion — over the running API', async (t) => {
       assert.equal(adminPurged.deleted, true);
     } finally {
       await context.db.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [admin.userId]);
+    }
+  });
+
+  await t.test('6e2. the workspace owner cannot purge a colleague’s assignment', async () => {
+    const colleagueOwned = await createAssignmentInWorkspace(
+      colleague.session,
+      teacher.workspaceId,
+      otherExam.examId,
+      classroom.id
+    );
+    context.track('assignments', colleagueOwned.id);
+    const refused = await teacher.session.del(`/assignments/${colleagueOwned.id}/permanent`);
+    assert.equal(refused.status, 403, `owner non-creator: got ${refused.status} ${JSON.stringify(refused.body)}`);
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [colleagueOwned.id]),
+      1,
+      'ownership is the creator, not the workspace owner role'
+    );
+    const purged = expect(
+      await colleague.session.del(`/assignments/${colleagueOwned.id}/permanent`),
+      200,
+      'creator purges own assignment'
+    );
+    assert.equal(purged.deleted, true);
+  });
+
+  // ------------------------------------------------------------------------
+  // 6f. A membership removal that starts after revalidation still waits for
+  // the purge transaction instead of committing underneath it
+  // ------------------------------------------------------------------------
+  await t.test('6f. a membership removal racing after revalidation waits for the purge', async () => {
+    const owned = await createAssignmentInWorkspace(
+      colleague.session,
+      teacher.workspaceId,
+      otherExam.examId,
+      classroom.id
+    );
+    context.track('assignments', owned.id);
+    const attemptId = await takeExam(firstSession, owned.id, {
+      [otherExam.mcq.id]: 1,
+      [otherExam.essay.id]: 'پاسخ برای آزمون رقابتی'
+    });
+    const membership = await activeMembership(teacher.session, teacher.workspaceId, colleague.userId);
+    const locker = new Client({ connectionString: databaseUrl() });
+    await locker.connect();
+    let purgePromise = null;
+    let removalPromise = null;
+    try {
+      await locker.query('SELECT pg_advisory_lock($1)', [PURGE_PAUSE_KEY]);
+      await context.db.query(`
+        CREATE OR REPLACE FUNCTION e2e_pause_purge_audit() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.action = 'assignment.purged' THEN
+            PERFORM pg_advisory_xact_lock(${PURGE_PAUSE_KEY});
+          END IF;
+          RETURN NEW;
+        END; $$ LANGUAGE plpgsql`);
+      await context.db.query(
+        `CREATE TRIGGER e2e_pause_purge_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION e2e_pause_purge_audit()`
+      );
+
+      // The purge has already locked the assignment, membership, profile and
+      // account rows and deleted the children when it pauses at the audit row.
+      purgePromise = colleague.session.del(`/assignments/${owned.id}/permanent`);
+      let paused = false;
+      const pauseDeadline = Date.now() + 10000;
+      while (Date.now() < pauseDeadline) {
+        const result = await context.db.query(
+          `SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+        );
+        if (Number(result.rows[0].n) > 0) {
+          paused = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(paused, true, 'the purge must reach the audit step and wait on the pause lock');
+
+      removalPromise = teacher.session.del(`/workspaces/${teacher.workspaceId}/members/${membership.id}`);
+      let removalSettled = false;
+      removalPromise.then(
+        () => { removalSettled = true; },
+        () => { removalSettled = true; }
+      );
+      let removalBlocked = false;
+      const removalDeadline = Date.now() + 5000;
+      while (Date.now() < removalDeadline) {
+        const result = await context.db.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+              AND query ILIKE '%workspace_memberships%'
+              AND query ILIKE '%UPDATE%'`
+        );
+        if (Number(result.rows[0].n) > 0) {
+          removalBlocked = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(removalSettled, false, 'the removal must not complete while the purge holds the membership row');
+      assert.equal(removalBlocked, true, 'the removal must wait on the membership row lock');
+
+      await locker.query('SELECT pg_advisory_unlock($1)', [PURGE_PAUSE_KEY]);
+      const purged = expect(await purgePromise, 200, 'purge wins the race');
+      assert.equal(purged.deleted, true);
+      const removed = expect(await removalPromise, 200, 'removal proceeds after the purge commits');
+      assert.equal(removed.ok, true);
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [owned.id]),
+        0,
+        'the assignment was purged while the membership was still active'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [owned.id]),
+        0,
+        'the attempt was purged too'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [attemptId]),
+        0,
+        'the answers were purged too'
+      );
+    } finally {
+      await locker.query('SELECT pg_advisory_unlock($1)', [PURGE_PAUSE_KEY]).catch(() => {});
+      if (purgePromise) await purgePromise.catch(() => {});
+      if (removalPromise) await removalPromise.catch(() => {});
+      await context.db.query('DROP TRIGGER IF EXISTS e2e_pause_purge_audit ON audit_events');
+      await context.db.query('DROP FUNCTION IF EXISTS e2e_pause_purge_audit()');
+      await locker.end();
+    }
+
+    if (!(await activeOrNull(teacher.session, teacher.workspaceId, colleague.userId))) {
+      const restored = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+        email: colleague.email,
+        role: 'teacher'
+      });
+      assert.equal(restored.status, 201, `restore colleague: ${restored.status} ${JSON.stringify(restored.body)}`);
     }
   });
 
@@ -494,7 +682,47 @@ test('permanent assignment deletion — over the running API', async (t) => {
       await context.db.query('DROP FUNCTION IF EXISTS e2e_block_purge_audit()');
     }
 
-    // With the block removed the same request succeeds, so the rollback left a
+    // A failure in a middle delete stage (after the answers, gradings and
+    // results were already deleted) must roll those deletions back as well.
+    await context.db.query(`
+      CREATE OR REPLACE FUNCTION e2e_block_attempt_delete() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'e2e: blocked attempt delete' USING ERRCODE = '23514';
+      END; $$ LANGUAGE plpgsql`);
+    await context.db.query(
+      `CREATE TRIGGER e2e_block_attempt_delete BEFORE DELETE ON exam_attempts FOR EACH ROW EXECUTE FUNCTION e2e_block_attempt_delete()`
+    );
+    try {
+      const failedMid = await teacher.session.del(`/assignments/${rollbackAssignment.id}/permanent`);
+      assert.equal(failedMid.status, 409, `blocked mid-stage: got ${failedMid.status} ${JSON.stringify(failedMid.body)}`);
+      assert.equal(
+        JSON.stringify(failedMid.body || {}).includes('e2e: blocked'),
+        false,
+        'no internal detail may leak from a mid-stage failure'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [rollbackAttempt]),
+        2,
+        'answers deleted before the failing stage are restored'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM grading_records WHERE attempt_id = $1', [rollbackAttempt]),
+        1,
+        'the grading record deleted before the failing stage is restored'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [
+          rollbackAssignment.id
+        ]),
+        1,
+        'the attempt is still there after the mid-stage rollback'
+      );
+    } finally {
+      await context.db.query('DROP TRIGGER IF EXISTS e2e_block_attempt_delete ON exam_attempts');
+      await context.db.query('DROP FUNCTION IF EXISTS e2e_block_attempt_delete()');
+    }
+
+    // With the blocks removed the same request succeeds, so the rollback left a
     // usable assignment behind rather than a wedged one.
     expect(
       await teacher.session.del(`/assignments/${rollbackAssignment.id}/permanent`),
@@ -626,6 +854,70 @@ test('permanent assignment deletion — over the running API', async (t) => {
     const again = await teacher.session.del(`/assignments/${target.id}/permanent`);
     assert.equal(again.status, 404, `repeat: got ${again.status} ${JSON.stringify(again.body)}`);
     assert.equal(again.body?.error?.code, 'NOT_FOUND');
+  });
+
+  await t.test('12b. a nonexistent assignment is refused with 404', async () => {
+    const missing = await teacher.session.del('/assignments/00000000-0000-4000-8000-000000000000/permanent');
+    assert.equal(missing.status, 404, `missing: got ${missing.status} ${JSON.stringify(missing.body)}`);
+    assert.equal(missing.body?.error?.code, 'NOT_FOUND');
+  });
+
+  await t.test('12c. two simultaneous purge requests delete once and the other is refused', async () => {
+    const raced = await H.createAssignment(teacher, { examId: otherExam.examId, classId: classroom.id });
+    context.track('assignments', raced.id);
+    const racedAttempt = await takeExam(firstSession, raced.id, {
+      [otherExam.mcq.id]: 1,
+      [otherExam.essay.id]: 'پاسخ برای آزمون هم‌زمان'
+    });
+
+    const locker = new Client({ connectionString: databaseUrl() });
+    await locker.connect();
+    try {
+      await locker.query('BEGIN');
+      const locked = await locker.query('SELECT id FROM exam_assignments WHERE id = $1 FOR UPDATE', [raced.id]);
+      assert.equal(locked.rowCount, 1, 'the lock-holder must lock the assignment row');
+
+      const firstPurge = teacher.session.del(`/assignments/${raced.id}/permanent`);
+      const secondPurge = teacher.session.del(`/assignments/${raced.id}/permanent`);
+      const bothBlocked = await waitForBlockedPurges(context, 2);
+      assert.equal(bothBlocked, true, 'both concurrent purges must be waiting on the assignment row lock');
+      await locker.query('ROLLBACK');
+
+      const [firstResponse, secondResponse] = await Promise.all([firstPurge, secondPurge]);
+      const statuses = [firstResponse.status, secondResponse.status].sort();
+      assert.deepEqual(
+        statuses,
+        [200, 404],
+        `exactly one purge must win: ${JSON.stringify([firstResponse.body, secondResponse.body])}`
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [raced.id]),
+        0,
+        'the assignment is gone once'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [raced.id]),
+        0,
+        'the attempt is gone once'
+      );
+      assert.equal(
+        await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [racedAttempt]),
+        0,
+        'no answer is left'
+      );
+      assert.equal(
+        await count(
+          context,
+          `SELECT count(*)::int AS n FROM audit_events WHERE action = 'assignment.purged' AND entity_id = $1`,
+          [raced.id]
+        ),
+        1,
+        'exactly one audit event is recorded'
+      );
+    } finally {
+      await locker.query('ROLLBACK').catch(() => {});
+      await locker.end();
+    }
   });
 
   // ------------------------------------------------------------------------

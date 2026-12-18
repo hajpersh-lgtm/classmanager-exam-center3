@@ -103,7 +103,7 @@ function listEnvelope(items, requestPath) {
   return { items, total: items.length, page, pageSize, totalPages: 1 };
 }
 
-async function renderAssignmentsTable(rows) {
+async function renderAssignmentsTable(rows, options = {}) {
   const CM = shim.CM;
   const lists = {
     '/workspaces/ws-1/exams': [],
@@ -118,6 +118,10 @@ async function renderAssignmentsTable(rows) {
         throw new Error('unexpected request: ' + requestPath);
       }
       return listEnvelope(lists[pathOnly], requestPath);
+    },
+    del: async (requestPath) => {
+      if (options.del) return options.del(requestPath);
+      throw new Error('unexpected delete: ' + requestPath);
     }
   };
   const app = shim.renderHost();
@@ -170,6 +174,14 @@ function purgeButtons(node) {
     .filter((child) => child.textContent.includes('حذف دائمی'));
 }
 
+async function waitUntil(predicate, tries = 40) {
+  for (let index = 0; index < tries; index += 1) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return predicate();
+}
+
 test('the permanent-delete button is hidden for canPurge false, null and undefined', async () => {
   for (const canPurge of [false, null, undefined]) {
     const app = await renderAssignmentsTable([assignmentRow({ id: 'row-' + String(canPurge), canPurge })]);
@@ -182,6 +194,48 @@ test('the permanent-delete button is offered only when canPurge is explicitly tr
   const buttons = purgeButtons(app);
   assert.equal(buttons.length, 1, 'canPurge=true offers the action');
   assert.match(buttons[0].className, /btn-danger/);
+});
+
+test('a successful purge refreshes the list and its counter', async () => {
+  const rows = [assignmentRow({ id: 'a-purge', canPurge: true, examTitle: 'آزمون قابل حذف یکتا' })];
+  const deletes = [];
+  const app = await renderAssignmentsTable(rows, {
+    del: async (requestPath) => {
+      deletes.push(requestPath);
+      rows.splice(0, rows.length);
+      return { ok: true, deleted: true };
+    }
+  });
+  assert.match(app.textContent, /آزمون قابل حذف یکتا/);
+  assert.match(app.textContent, /۱ تخصیص/);
+  purgeButtons(app)[0].click();
+  const overlay = currentOverlay();
+  assert.ok(overlay, 'the confirmation opens');
+  buttonByText(overlay, CONFIRM_LABEL).click();
+  const refreshed = await waitUntil(
+    () => !app.textContent.includes('آزمون قابل حذف یکتا') && /۰ تخصیص/.test(app.textContent)
+  );
+  assert.equal(refreshed, true, 'the list and its counter refresh after a successful purge');
+  assert.deepEqual(deletes, ['/assignments/a-purge/permanent']);
+  assert.match(toastText(), /آزمون و تمام نتایج مرتبط با آن با موفقیت حذف شدند/);
+});
+
+test('a failed purge keeps the row and reports the server error', async () => {
+  const rows = [assignmentRow({ id: 'a-fail', canPurge: true, examTitle: 'آزمون ناموفق یکتا' })];
+  const failure = 'خطای سرور آزمایشی یکتا';
+  const app = await renderAssignmentsTable(rows, {
+    del: async () => {
+      throw new Error(failure);
+    }
+  });
+  purgeButtons(app)[0].click();
+  const overlay = currentOverlay();
+  buttonByText(overlay, CONFIRM_LABEL).click();
+  const reported = await waitUntil(() => toastText().includes(failure));
+  assert.equal(reported, true, 'the server error is reported to the teacher');
+  assert.match(app.textContent, /آزمون ناموفق یکتا/, 'the row stays because nothing was deleted');
+  assert.ok(overlay.parentNode, 'the dialog stays open after the failure');
+  buttonByText(overlay, CANCEL_LABEL).click();
 });
 
 test('a failed request keeps the dialog open and usable for a retry', async () => {

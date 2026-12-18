@@ -8,6 +8,8 @@ import { teacherProfileComplete } from '../auth/teacher-profile';
 export interface MembershipContext {
   workspace: Workspace;
   role: string;
+  /** Present on the transactional gate: read from the locked account row. */
+  isPlatformAdmin?: boolean;
 }
 
 /**
@@ -118,18 +120,48 @@ export class WorkspaceAccess {
     userId: string,
     workspaceId: string
   ): Promise<MembershipContext> {
-    return this.assertManagerRole(
-      await this.readMembership(
-        {
-          workspaces: manager.getRepository(Workspace),
-          memberships: manager.getRepository(WorkspaceMembership),
-          teacherProfiles: manager.getRepository(TeacherProfile),
-          users: manager.getRepository(User)
-        },
-        userId,
-        workspaceId
-      )
-    );
+    const workspaces = manager.getRepository(Workspace);
+    const memberships = manager.getRepository(WorkspaceMembership);
+    const teacherProfiles = manager.getRepository(TeacherProfile);
+    const users = manager.getRepository(User);
+
+    const workspace = await workspaces.findOne({ where: { id: workspaceId } });
+    if (!workspace) throw errors.notFound('فضای کاری پیدا نشد.');
+
+    let role: string;
+    if (workspace.ownerUserId === userId) {
+      role = 'owner';
+    } else {
+      // Lock the membership row: a concurrent removal or role change waits for
+      // this transaction to finish instead of committing after the check.
+      const membership = await memberships
+        .createQueryBuilder('membership')
+        .setLock('pessimistic_read')
+        .where('membership.workspaceId = :workspaceId', { workspaceId })
+        .andWhere('membership.userId = :userId', { userId })
+        .andWhere('membership.status = :status', { status: 'active' })
+        .getOne();
+      if (!membership) throw errors.forbidden('به این فضای کاری دسترسی ندارید.');
+      role = membership.role;
+    }
+
+    // Profile completion and the platform-admin flag are re-read under a share
+    // lock too, so neither can change between this check and the commit.
+    const profile = await teacherProfiles
+      .createQueryBuilder('profile')
+      .setLock('pessimistic_read')
+      .where('profile.userId = :userId', { userId })
+      .getOne();
+    const user = await users
+      .createQueryBuilder('user')
+      .setLock('pessimistic_read')
+      .where('user.id = :userId', { userId })
+      .getOne();
+    if (!user || user.status !== 'active') throw errors.unauthorized('حساب کاربری فعال نیست.');
+    const isPlatformAdmin = user.isPlatformAdmin === true;
+    if (!teacherProfileComplete(profile) && !isPlatformAdmin) throw errors.profileIncomplete();
+
+    return this.assertManagerRole({ workspace, role, isPlatformAdmin });
   }
 
   /** A student may only ever act inside their own workspace. */
