@@ -98,6 +98,90 @@
     };
   }
 
-  CM.pagedList = { create: create, DEFAULT_PAGE_SIZE: DEFAULT_PAGE_SIZE };
+  /** Page size of a complete read (dropdowns and exports). */
+  const FULL_LIST_PAGE_SIZE = 100;
+  /** The page ceiling of a complete read; a longer list is an error, never a short list. */
+  const FULL_LIST_MAX_PAGES = 200;
+
+  function incompleteList(reason) {
+    const error = new Error(reason + ' عملیات کامل نشد و هیچ خروجی یا انتشار ناقصی انجام نشد.');
+    error.code = 'INCOMPLETE_LIST';
+    return error;
+  }
+
+  /**
+   * A complete read of every page of one list.
+   *
+   * A full read is only usable when it is complete: an export or a "release
+   * all" that quietly returns the pages it managed to fetch reports success for
+   * a partial set, which is worse than failing. So this reader fails closed
+   * instead of truncating:
+   *
+   *  - a response without the envelope is an error;
+   *  - a list longer than `maxPages` is an error before the second page is read,
+   *    so the browser never loads an unbounded set into memory;
+   *  - every page must report the same `total` as the first one, and no row may
+   *    appear twice: a list that changed while it was read is not a snapshot,
+   *    and mixing its pages would silently drop or duplicate rows;
+   *  - the rows must add up to the `total` the server reported; a short read is
+   *    an error, never a list.
+   *
+   * Every message says the operation did not complete and that nothing
+   * incomplete was exported or published, so a caller can show it as it is.
+   */
+  function all(options) {
+    const opts = options || {};
+    const fetchPage = opts.fetch;
+    if (typeof fetchPage !== 'function') throw new Error('pagedList.all needs a fetch function.');
+    const pageSize = Math.max(1, Number(opts.pageSize) || FULL_LIST_PAGE_SIZE);
+    const maxPages = Math.max(1, Number(opts.maxPages) || FULL_LIST_MAX_PAGES);
+
+    return async function readAll() {
+      const rows = [];
+      const seen = new Set();
+      let total = null;
+      let totalPages = 1;
+      for (let page = 1; page <= totalPages; page += 1) {
+        const envelope = await fetchPage({ page: page, pageSize: pageSize });
+        if (!envelope || !Array.isArray(envelope.items)) {
+          throw incompleteList('پاسخ صفحه‌بندی‌شده دریافت نشد؛ فهرست ناقص نمایش داده نمی‌شود.');
+        }
+        const pageTotal = Math.max(0, Number(envelope.total) || 0);
+        const pageCount = Math.max(1, Number(envelope.totalPages) || 1);
+        if (page === 1) {
+          total = pageTotal;
+          totalPages = pageCount;
+          if (totalPages > maxPages) {
+            throw incompleteList('این فهرست ' + totalPages + ' صفحه دارد و بیش از سقف مجاز برای خواندن کامل است.');
+          }
+        } else if (pageTotal !== total || pageCount !== totalPages) {
+          throw incompleteList('تعداد داده‌ها هنگام خواندن تغییر کرد.');
+        }
+        for (const row of envelope.items) {
+          const key = row ? (row.id != null ? row.id : row.attemptId) : null;
+          if (key != null) {
+            if (seen.has(key)) throw incompleteList('داده‌ها هنگام خواندن جابه‌جا شدند.');
+            seen.add(key);
+          }
+          rows.push(row);
+        }
+        if (rows.length > total) {
+          throw incompleteList('تعداد داده‌های خوانده‌شده از تعداد اعلام‌شده بیشتر شد.');
+        }
+      }
+      if (rows.length !== total) {
+        throw incompleteList('خواندن همهٔ صفحه‌ها کامل نشد.');
+      }
+      return rows;
+    };
+  }
+
+  CM.pagedList = {
+    create: create,
+    all: all,
+    DEFAULT_PAGE_SIZE: DEFAULT_PAGE_SIZE,
+    FULL_LIST_PAGE_SIZE: FULL_LIST_PAGE_SIZE,
+    FULL_LIST_MAX_PAGES: FULL_LIST_MAX_PAGES
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.pagedList;
 })(typeof window !== 'undefined' ? window : globalThis);

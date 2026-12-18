@@ -213,7 +213,12 @@ test('a broken signature stops the release', async () => {
 test('a deployed state document that is not JSON stops the release', async () => {
   const { verifyPreflight } = await loadVerify();
   const key = newKeyPair();
-  const verdict = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateText: 'this is not a signed state\n' });
+  const verdict = verifyPreflight({
+    document: null,
+    publicKeyPem: key.publicKeyPem,
+    stateText: 'this is not a signed state\n',
+    stateStatus: 'present',
+  });
   assert.equal(verdict.ok, false);
   assert.equal(verdict.keyOk, true);
   assert.match(verdict.problem, /not JSON/);
@@ -260,14 +265,15 @@ test('the genuine first release passes with an explicit bootstrap verdict', asyn
   const { verifyPreflight } = await loadVerify();
   const key = newKeyPair();
 
-  // No state document at all: the mirror the agent writes does not exist yet.
-  const noFile = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateText: '' });
+  // No state document at all: the mirror the agent writes does not exist yet,
+  // and the caller proved that with a successful listing of the staging root.
+  const noFile = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'absent' });
   assert.equal(noFile.ok, true);
-  assert.equal(noFile.bootstrap, true, 'an empty mirror is the documented first-release path');
+  assert.equal(noFile.bootstrap, true, 'an absent state the caller proved is the documented first-release path');
   assert.equal(noFile.baseline, null);
 
   // The same verdict when the raw bytes were never handed over.
-  const parsed = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem });
+  const parsed = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'absent' });
   assert.equal(parsed.ok, true);
   assert.equal(parsed.bootstrap, true);
 
@@ -285,10 +291,81 @@ test('the genuine first release passes with an explicit bootstrap verdict', asyn
   assert.equal(first.baseline, null, 'no commit is deployed yet, so the baseline stays unknown');
 });
 
+/* ------------------------------- an unreadable read is never a first install */
+
+/*
+ * The defect these pin: the workflow pre-created an empty deployed.json and ran
+ * lftp with `|| true`, so a connection failure, a timeout, a permission denial
+ * or a partially written body all arrived here looking exactly like a host that
+ * has no state yet — a first-install bootstrap. The caller now states what it
+ * observed, and only a proved absence can bootstrap.
+ */
+
+test('an unreadable state read is refused and never becomes a bootstrap', async () => {
+  const { verifyPreflight, evaluateGate } = await loadVerify();
+  const key = newKeyPair();
+
+  const verdict = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'unreadable' });
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.keyOk, true, 'the key is fine; the read is what failed');
+  assert.equal(verdict.bootstrap, false, 'a failed read says nothing about the host, so it is never a first install');
+  assert.match(verdict.problem, /could not be read/);
+
+  // The migration attestation is not an input to this verdict, and the gate it
+  // feeds still stays closed on an unknown baseline.
+  const gate = evaluateGate({
+    baseline: null,
+    problem: verdict.problem,
+    migrationsChanged: false,
+    migrationPreapproved: false,
+    environment: 'production',
+  });
+  assert.equal(gate.allowed, false);
+
+  // An outcome that is not one of the three is a refusal, not a guess.
+  const junk = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'partial' });
+  assert.equal(junk.ok, false);
+  assert.match(junk.problem, /not one of/);
+});
+
+test('an existing but empty state document is not a first install', async () => {
+  const { verifyPreflight } = await loadVerify();
+  const key = newKeyPair();
+
+  for (const stateText of ['', '   ', '\n']) {
+    const verdict = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateText, stateStatus: 'present' });
+    assert.equal(verdict.ok, false, JSON.stringify(stateText));
+    assert.equal(verdict.bootstrap, false);
+    assert.equal(verdict.statePresent, true);
+    assert.match(verdict.problem, /empty/);
+  }
+
+  // A present state whose bytes were never handed over cannot be authenticated.
+  const noBytes = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'present' });
+  assert.equal(noBytes.ok, false);
+  assert.match(noBytes.problem, /bytes were not provided/);
+});
+
+test('an unstated read outcome is refused instead of bootstrapped', async () => {
+  const { verifyPreflight } = await loadVerify();
+  const key = newKeyPair();
+
+  const unstated = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem });
+  assert.equal(unstated.ok, false, 'no document and nothing said about the read is ambiguous, not a first install');
+  assert.equal(unstated.bootstrap, false);
+  assert.match(unstated.problem, /read outcome was not stated/);
+
+  // A parsed document is its own evidence, so direct callers keep working.
+  const document = await signedState({}, key.privateKey);
+  const parsed = verifyPreflight({ document, publicKeyPem: key.publicKeyPem });
+  assert.equal(parsed.ok, true, parsed.problem);
+  assert.equal(parsed.baseline, COMMIT);
+});
+
 test('a bootstrap is not a bypass: the migration gate still demands the attestation', async () => {
   const { verifyPreflight, evaluateGate } = await loadVerify();
   const key = newKeyPair();
-  const bootstrap = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateText: '' });
+  const bootstrap = verifyPreflight({ document: null, publicKeyPem: key.publicKeyPem, stateStatus: 'absent' });
   assert.equal(bootstrap.ok, true);
 
   // The workflow feeds the preflight's "no state" outcome into the same gate
@@ -463,17 +540,53 @@ test('the CLI passes a trusted state and the first-release bootstrap', async () 
   assert.equal(trusted.verdict.bootstrap, false);
   assert.equal(trusted.verdict.baseline, COMMIT);
 
-  // The genuine first release: nothing was ever mirrored to the staging root.
-  const bootstrap = runPreflight({ stateText: '', publicKeyPem: key.publicKeyPem });
+  // The genuine first release: a successful listing proved the staging root has
+  // no deployed.json, which the caller states explicitly.
+  const bootstrap = runPreflight({
+    stateText: '',
+    publicKeyPem: key.publicKeyPem,
+    extraArgs: ['--state-status', 'absent'],
+  });
   assert.equal(bootstrap.status, 0, bootstrap.stdout + bootstrap.stderr);
   assert.equal(bootstrap.verdict.ok, true);
   assert.equal(bootstrap.verdict.bootstrap, true);
   assert.equal(bootstrap.verdict.baseline, null);
 
   // A non-JSON document the host does have is not a bootstrap.
-  const garbage = runPreflight({ stateText: 'not json\n', publicKeyPem: key.publicKeyPem });
+  const garbage = runPreflight({
+    stateText: 'not json\n',
+    publicKeyPem: key.publicKeyPem,
+    extraArgs: ['--state-status', 'present'],
+  });
   assert.equal(garbage.status, 1, garbage.stdout + garbage.stderr);
   assert.match(garbage.verdict.problem, /not JSON/);
+});
+
+test('the CLI never reads a failed read or an empty file as a first install', () => {
+  const key = newKeyPair();
+
+  // The shape the workflow used to produce on any FTPS failure: an empty file
+  // and no statement about the read.
+  const unstated = runPreflight({ stateText: '', publicKeyPem: key.publicKeyPem });
+  assert.equal(unstated.status, 1, unstated.stdout + unstated.stderr);
+  assert.equal(unstated.verdict.ok, false);
+  assert.equal(unstated.verdict.bootstrap, false);
+
+  const unreadable = runPreflight({
+    stateText: '',
+    publicKeyPem: key.publicKeyPem,
+    extraArgs: ['--state-status', 'unreadable'],
+  });
+  assert.equal(unreadable.status, 1, unreadable.stdout + unreadable.stderr);
+  assert.match(unreadable.verdict.problem, /could not be read/);
+
+  const emptyPresent = runPreflight({
+    stateText: '',
+    publicKeyPem: key.publicKeyPem,
+    extraArgs: ['--state-status', 'present'],
+  });
+  assert.equal(emptyPresent.status, 1, emptyPresent.stdout + emptyPresent.stderr);
+  assert.match(emptyPresent.verdict.problem, /empty/);
 });
 
 /* --------------------------- the exit codes the workflow branches on */
@@ -530,12 +643,25 @@ test('the verify CLI separates a pre-flight refusal (exit 2) from no baseline (e
   assert.equal(wrongKey.status, 2, wrongKey.stdout + wrongKey.stderr);
   assert.match(wrongKey.verdict.problem, /different key/);
 
-  // A genuine first release is not a refusal: no state, no baseline (exit 1),
-  // and the migration gate takes it from there.
-  const bootstrap = runVerify({ stateText: '', publicKeyPem: key.publicKeyPem });
+  // A genuine first release is not a refusal: the caller proved the host has no
+  // state, so there is no baseline (exit 1) and the migration gate takes it
+  // from there.
+  const bootstrap = runVerify({ stateText: '', publicKeyPem: key.publicKeyPem, extraArgs: ['--state-status', 'absent'] });
   assert.equal(bootstrap.status, 1, bootstrap.stdout + bootstrap.stderr);
   assert.equal(bootstrap.verdict.baseline, null);
   assert.match(bootstrap.verdict.problem, /no signed deployment state was found/);
+
+  // The old fail-open shape — an empty state file with nothing said about the
+  // read — used to continue as "no baseline" (exit 1). It is now a pre-flight
+  // refusal (exit 2), so the release stops before anything is uploaded.
+  const ambiguous = runVerify({ stateText: '', publicKeyPem: key.publicKeyPem });
+  assert.equal(ambiguous.status, 2, ambiguous.stdout + ambiguous.stderr);
+  assert.equal(ambiguous.verdict.bootstrap, false);
+
+  // A failed read is the same refusal.
+  const unreadable = runVerify({ stateText: '', publicKeyPem: key.publicKeyPem, extraArgs: ['--state-status', 'unreadable'] });
+  assert.equal(unreadable.status, 2, unreadable.stdout + unreadable.stderr);
+  assert.match(unreadable.verdict.problem, /could not be read/);
 
   // A stale but validly signed state authenticates the key, so it is not a
   // refusal either: it simply yields no baseline.

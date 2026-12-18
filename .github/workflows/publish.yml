@@ -247,9 +247,71 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           set -eu
+          # The outcome of reading the host's signed state is decided here, and
+          # it is never inferred from an empty file. Pre-creating deployed.json
+          # and swallowing lftp's exit status with `|| true` made a failed read
+          # (connection refused, timeout, permission denied, a partial body)
+          # look exactly like a host that has no state yet — a first-install
+          # bootstrap. The two are now separate, provable outcomes:
+          #
+          #   present     the file was read; its bytes are authenticated below
+          #   absent      a successful listing of the staging root did not list
+          #               it — the only documented bootstrap path
+          #   unreadable  anything else: the release stops HERE, before the
+          #               build, the upload, the apply and the migration gate,
+          #               so no attestation can step around it
+          #
+          # state.err is only ever classified into a fixed reason below; it is
+          # never printed, so it cannot leak a credential.
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
-          : > "$RUNNER_TEMP/deployed.json"
-          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
+          rm -f "$RUNNER_TEMP/deployed.json"
+          set +e
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err"
+          state_read_status=$?
+          set -e
+
+          state_status=unreadable
+          state_reason='the FTPS read of deployed.json failed'
+          if [ "$state_read_status" -eq 0 ]; then
+            state_status=present
+            state_reason='deployed.json was read'
+          elif [ -s "$RUNNER_TEMP/deployed.json" ]; then
+            state_reason='the FTPS read of deployed.json returned a partial body'
+          else
+            # The read failed. Only a successful listing of the staging root
+            # that does not mention the file proves the host has no state yet.
+            { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cls -1"; echo "bye"; } > "$RUNNER_TEMP/ftps-list.txt"
+            set +e
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-list.txt" > "$RUNNER_TEMP/state-list.txt" 2>> "$RUNNER_TEMP/state.err"
+            state_list_status=$?
+            set -e
+            if [ "$state_list_status" -eq 0 ] && ! grep -qx 'deployed.json' "$RUNNER_TEMP/state-list.txt"; then
+              state_status=absent
+              state_reason='the staging root was listed and has no deployed.json'
+            elif [ "$state_list_status" -eq 0 ]; then
+              state_reason='deployed.json exists on the host but could not be read'
+            elif grep -qiE 'timed out|timeout' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS connection timed out'
+            elif grep -qiE '530|not logged in|login failed|authentication' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS server refused authentication'
+            elif grep -qiE '550|permission denied|access denied' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS server denied access to the staging root'
+            elif grep -qiE 'certificate|ssl|tls' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS TLS handshake failed'
+            elif grep -qiE 'connection|connect|network|unreachable|refused|resolve' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS connection failed'
+            fi
+          fi
+          echo "STATE_STATUS=$state_status" >> "$GITHUB_ENV"
+          if [ "$state_status" = "unreadable" ]; then
+            echo "::error::The host state could not be read ($state_reason). A failed read is not a first install, so nothing was built, uploaded or applied. Re-run once the FTPS read succeeds; a genuine first release needs a successful listing of the staging root that shows no deployed.json."
+            exit 1
+          fi
+          if [ "$state_status" = "present" ] && [ ! -s "$RUNNER_TEMP/deployed.json" ]; then
+            echo "::error::The host has a deployed.json that is empty ($state_reason). An existing but empty state is not a first install, so nothing was built, uploaded or applied; an operator must explain or remove it."
+            exit 1
+          fi
+          echo "Host state read: $state_status ($state_reason)."
 
           runs_file="$RUNNER_TEMP/publish-runs.json"
           raw_runs="$RUNNER_TEMP/publish-runs.raw.json"
@@ -274,10 +336,12 @@ jobs:
           # baseline verification, and its exit codes mean three things:
           #
           #   0  a baseline was authenticated;
-          #   1  no baseline could be authenticated (the state is missing,
-          #      replayed, stale or inconsistent, or the host has no signed
-          #      state yet): the release continues and the migration gate treats
-          #      it as High Risk, exactly as before;
+          #   1  no baseline could be authenticated (the state is absent —
+          #      the explicit bootstrap the listing above proved — or it is
+          #      replayed, stale or inconsistent): the release continues and the
+          #      migration gate treats it as High Risk, exactly as before. An
+          #      unreadable or empty state never reaches this point: the read
+          #      step above already stopped the run;
           #   2  PRE-FLIGHT REFUSED — the STATE_SIGNING_PUBLIC_KEY variable is
           #      missing, malformed, private or not Ed25519, or the host already
           #      has a state document this key cannot authenticate. A wrong or
@@ -291,6 +355,7 @@ jobs:
           set +e
           node tools/verify-deployed-state.mjs \
             --state "$RUNNER_TEMP/deployed.json" \
+            --state-status "$state_status" \
             --public-key "$RUNNER_TEMP/state-public-key.pem" \
             --runs "$RUNNER_TEMP/publish-runs.json" \
             --current-run "$CURRENT_RUN_ID" \

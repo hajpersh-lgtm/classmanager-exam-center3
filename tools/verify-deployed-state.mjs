@@ -43,10 +43,19 @@
  *
  * Usage:
  *   node tools/verify-deployed-state.mjs --preflight --state deployed.json \
- *     --public-key state-public-key.pem
+ *     --state-status present --public-key state-public-key.pem
  *   node tools/verify-deployed-state.mjs --state deployed.json \
- *     --public-key state-public-key.pem --runs publish-runs.json \
- *     --current-run "$GITHUB_RUN_ID" --environment production
+ *     --state-status present --public-key state-public-key.pem \
+ *     --runs publish-runs.json --current-run "$GITHUB_RUN_ID" \
+ *     --environment production
+ *   node tools/verify-deployed-state.mjs --preflight --state-status absent \
+ *     --public-key state-public-key.pem
+ *
+ * `--state-status` is how the caller states what it observed while reading
+ * `<staging>/deployed.json`: `present` (the bytes are in `--state`), `absent`
+ * (a successful listing of the staging root did not list the file — the only
+ * documented bootstrap) or `unreadable` (the read failed; refused, never
+ * bootstrapped).
  *   node tools/verify-deployed-state.mjs --published --state deployed.json \
  *     --public-key state-public-key.pem --expected-commit "$GITHUB_SHA" \
  *     --expected-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --environment production
@@ -241,19 +250,37 @@ const RUN_PAIR_RE = /^\d+\/\d+$/;
  *
  * What does not block it:
  *
- *   - the host has no state document at all (`bootstrap: true`). That is the
- *     documented path for the genuine first release: nothing has ever been
- *     deployed. It is not a bypass — the baseline stays unknown and the
- *     migration gate still requires the operator's explicit attestation.
+ *   - the host genuinely has no state document (`stateStatus: 'absent'`), and
+ *     the caller proved that with a successful listing of the staging root.
+ *     That is the documented, explicit path for the genuine first release:
+ *     nothing has ever been deployed. It is not a bypass — the baseline stays
+ *     unknown and the migration gate still requires the operator's explicit
+ *     attestation.
+ *
+ * What an unstated read outcome does: nothing. A read that failed (connection,
+ * timeout, permission denied, partial bytes) is NOT a first install, and the
+ * workflow used to make the two indistinguishable by pre-creating an empty
+ * `deployed.json` and swallowing lftp's exit status with `|| true`. The caller
+ * therefore states the outcome it observed:
+ *
+ *   `present`     the file was read; its bytes are authenticated below
+ *   `absent`      a successful listing of the staging root did not list it
+ *   `unreadable`  anything else — refused, never bootstrapped
+ *
+ * With no status stated, a parsed document is still its own evidence (direct
+ * callers pass one), but a missing document is refused instead of being read
+ * as a first install.
  *
  * `stateText` is the raw bytes the workflow read from `<staging>/deployed.json`
- * (an empty or missing file means "no state yet"; a non-empty file that is not
- * JSON is a document this key cannot authenticate, so it blocks). Callers that
- * already parsed the document may omit it.
+ * (an existing file that is empty is ambiguous and blocks; a non-empty file
+ * that is not JSON is a document this key cannot authenticate, so it blocks).
+ * Callers that already parsed the document may omit it.
  *
  * The verdict never contains the key itself, only pass/fail and a reason.
  */
-export function verifyPreflight({ document, publicKeyPem, stateText, now = Date.now() } = {}) {
+export const STATE_READ_STATUSES = ['present', 'absent', 'unreadable'];
+
+export function verifyPreflight({ document, publicKeyPem, stateText, stateStatus, now = Date.now() } = {}) {
   const empty = {
     ok: false,
     problem: null,
@@ -265,14 +292,46 @@ export function verifyPreflight({ document, publicKeyPem, stateText, now = Date.
     keyId: null,
     sequence: null,
   };
+  const status = stateStatus === undefined || stateStatus === null ? null : String(stateStatus);
+  if (status !== null && !STATE_READ_STATUSES.includes(status)) {
+    return { ...empty, problem: `the state read outcome "${status}" is not one of ${STATE_READ_STATUSES.join(', ')}` };
+  }
   const { key, problem } = loadPublicKey(publicKeyPem);
   if (!key) return { ...empty, problem };
   const ready = { ...empty, keyOk: true };
-  if (typeof stateText === 'string') {
+
+  // A failed read says nothing about whether the host has a state, so it can
+  // never become a first-install bootstrap: the release stops here.
+  if (status === 'unreadable') {
+    return {
+      ...ready,
+      problem:
+        'the host state (deployed.json) could not be read, so it cannot be treated as a first install; nothing may be uploaded until the read succeeds',
+    };
+  }
+  // The explicit, documented bootstrap: a successful listing proved the file
+  // does not exist on the host.
+  if (status === 'absent') {
+    return { ...ready, bootstrap: true, ok: true };
+  }
+  if (status === 'present') {
+    if (typeof stateText !== 'string') {
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host state (deployed.json) was reported present but its bytes were not provided, so it cannot be authenticated; nothing may be uploaded until it is explained',
+      };
+    }
     if (stateText.trim() === '') {
-      // The agent mirrors its signed state on the very first report it writes,
-      // so an empty mirror means the genuine first release.
-      return { ...ready, bootstrap: true, ok: true };
+      // An existing but empty document is not "no state yet": the file is
+      // there, so something wrote it, and only an operator can explain it.
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host has a deployed state document (deployed.json) that is empty; an existing but empty file is not a first install, so nothing may be uploaded until it is explained',
+      };
     }
     if (document === null || document === undefined) {
       return {
@@ -282,8 +341,15 @@ export function verifyPreflight({ document, publicKeyPem, stateText, now = Date.
           'the host has a deployed state document (deployed.json) that is not JSON, so it cannot be authenticated with the trusted key; nothing may be uploaded until it is explained',
       };
     }
-  } else if (document === null || document === undefined) {
-    return { ...ready, bootstrap: true, ok: true };
+  }
+  // No status stated: a parsed document is its own evidence, a missing one is
+  // ambiguous and is refused rather than read as a first install.
+  if (status === null && (document === null || document === undefined)) {
+    return {
+      ...ready,
+      problem:
+        'the host state could not be read and the read outcome was not stated, so it cannot be treated as a first install; state the read as absent to bootstrap a genuine first release',
+    };
   }
   const verified = verifySignedState(document, key, { now });
   if (!verified.ok) {
@@ -568,6 +634,11 @@ if (invokedDirectly) {
         document = null;
       }
     }
+    // The outcome of reading the state off the host, as the caller observed it.
+    // When it is not stated, a `--state` path that cannot be read from disk is
+    // itself an unreadable read — never an empty host.
+    const statedStatus = typeof args['state-status'] === 'string' ? args['state-status'] : null;
+    const stateStatus = statedStatus || (typeof args.state === 'string' && stateText === null ? 'unreadable' : null);
     if (args.preflight) {
       // The pre-upload verdict. It takes no attestation and no baseline: the
       // only question is whether the trusted key is real and authenticates the
@@ -575,6 +646,7 @@ if (invokedDirectly) {
       const preflight = verifyPreflight({
         document,
         stateText,
+        stateStatus,
         publicKeyPem: readOrNull(args['public-key']) ?? '',
         now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
       });
@@ -612,6 +684,7 @@ if (invokedDirectly) {
     const preflight = verifyPreflight({
       document,
       stateText,
+      stateStatus,
       publicKeyPem: readOrNull(args['public-key']) ?? '',
       now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
     });

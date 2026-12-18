@@ -184,3 +184,165 @@ test('reset drops the previous workspace page, filters and in-flight answer', as
   assert.equal(list.page(), 1);
   assert.deepEqual(list.params(), {});
 });
+
+/* ---------------------------------------------------------- the complete read */
+
+/*
+ * `pagedList.all` is what the exports, the dropdowns and "release all" use. It
+ * used to be a bounded loop that stopped at the ceiling and returned the pages
+ * it managed to fetch, so a truncated export or a "release all" that covered
+ * only part of the exam reported success. Every incomplete read is now an
+ * error, and the error says nothing incomplete was exported or published.
+ */
+
+/** A paged endpoint over a fixed row set, with optional mid-read tampering. */
+function pagedServer(rows, options) {
+  const opts = options || {};
+  const pageSize = opts.pageSize || 100;
+  const calls = [];
+  const fetch = async (query) => {
+    calls.push(query);
+    if (opts.failOn && query.page === opts.failOn) {
+      const error = new Error('سرویس در دسترس نیست.');
+      error.status = 503;
+      throw error;
+    }
+    const page = { items: rows.slice((query.page - 1) * pageSize, query.page * pageSize), total: rows.length };
+    page.totalPages = Math.max(1, Math.ceil(page.total / pageSize));
+    if (opts.tamper) opts.tamper(page, query);
+    return {
+      items: page.items,
+      total: page.total,
+      page: query.page,
+      pageSize: pageSize,
+      totalPages: page.totalPages
+    };
+  };
+  return { calls, fetch };
+}
+
+const manyRows = (count) => Array.from({ length: count }, (_, index) => ({ id: 'row-' + index }));
+
+test('a full read covers a list shorter than the ceiling', async () => {
+  const rows = manyRows(150);
+  const server = pagedServer(rows, { pageSize: 100 });
+  const read = pagedList.all({ pageSize: 100, maxPages: 200, fetch: server.fetch });
+
+  const all = await read();
+  assert.equal(all.length, 150);
+  assert.deepEqual(all.map((row) => row.id), rows.map((row) => row.id));
+  assert.deepEqual(server.calls.map((call) => call.page), [1, 2], 'exactly the pages the list has');
+});
+
+test('a full read covers a list exactly at the ceiling', async () => {
+  const server = pagedServer(manyRows(6), { pageSize: 2 });
+  const read = pagedList.all({ pageSize: 2, maxPages: 3, fetch: server.fetch });
+
+  const all = await read();
+  assert.equal(all.length, 6);
+  assert.equal(server.calls.length, 3, 'a list at the ceiling is complete, not truncated');
+});
+
+test('a list past the ceiling is an error, never a short list', async () => {
+  const server = pagedServer(manyRows(10), { pageSize: 2 });
+  const read = pagedList.all({ pageSize: 2, maxPages: 3, fetch: server.fetch });
+
+  await assert.rejects(read(), (error) => {
+    assert.match(error.message, /بیش از سقف مجاز/);
+    assert.match(error.message, /ناقص/);
+    return true;
+  });
+  assert.deepEqual(server.calls.map((call) => call.page), [1], 'the second page is never requested');
+});
+
+test('an HTTP error on a middle page rejects instead of returning what was read', async () => {
+  const server = pagedServer(manyRows(6), { pageSize: 2, failOn: 2 });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), (error) => {
+    assert.equal(error.status, 503, 'the caller sees the real failure');
+    return true;
+  });
+});
+
+test('a total that changes while the list is read is an error', async () => {
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    tamper: (page, query) => {
+      if (query.page === 2) {
+        page.total = 8;
+        page.totalPages = 4;
+      }
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), /تعداد داده‌ها هنگام خواندن تغییر کرد/);
+});
+
+test('rows that shift between pages are an error, not a duplicate', async () => {
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    tamper: (page, query) => {
+      // The list shifted under the reader: the first row comes back again.
+      if (query.page === 2) page.items = [{ id: 'row-0' }, { id: 'row-2' }];
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), /جابه‌جا/);
+});
+
+test('a read that does not add up to the reported total is an error', async () => {
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    tamper: (page, query) => {
+      // A short page that still claims the full total: rows would be missing.
+      if (query.page === 2) page.items = [];
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), /کامل نشد/);
+});
+
+test('a response without the envelope is an error, not an empty list', async () => {
+  const read = pagedList.all({ pageSize: 10, fetch: async () => [{ id: 'legacy-bare-array' }] });
+  await assert.rejects(read(), /پاسخ صفحه‌بندی‌شده دریافت نشد/);
+});
+
+test('an empty list is a complete read', async () => {
+  const server = pagedServer([], { pageSize: 10 });
+  const read = pagedList.all({ pageSize: 10, fetch: server.fetch });
+  assert.deepEqual(await read(), []);
+});
+
+test('a failed read never hands the caller rows to export or release', async () => {
+  const server = pagedServer(manyRows(10), { pageSize: 2, failOn: 3 });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  let rows = null;
+  try {
+    rows = await read();
+  } catch (error) {
+    assert.match(error.message, /سرویس در دسترس نیست|ناقص/);
+  }
+  assert.equal(rows, null, 'nothing is returned when the read did not complete');
+});
+
+test('the teacher screens read full lists through this contract, not a capped loop', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
+
+  assert.match(source, /CM\.pagedList\.all\(/, 'allPages delegates to the tested complete read');
+  assert.doesNotMatch(source, /page <= limit/, 'the capped loop that returned a short list is gone');
+
+  // "Release all" reads every answer sheet before it posts a single release, so
+  // a failed read cannot publish even one result.
+  const start = source.indexOf('async function releaseAll');
+  assert.notEqual(start, -1, 'the release-all action exists');
+  const release = source.slice(start, source.indexOf('async function load()', start));
+  assert.ok(release.indexOf('allPages(') < release.indexOf('/release'), 'the complete read happens before the first release');
+  assert.match(release, /انتشار کامل نشد/, 'a partial release is reported as one, never as success');
+});

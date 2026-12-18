@@ -3492,3 +3492,173 @@ test('the publish workflow can run the proof from the command line', async () =>
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ------------------------------------------- the shipped state-read step body */
+
+/*
+ * The pre-flight reads `<staging>/deployed.json` over FTPS. It used to
+ * pre-create that file and run lftp with `|| true`, so a connection failure, a
+ * timeout, a permission denial or a partial body arrived at the verifier as an
+ * empty file — indistinguishable from a host that has no state yet, i.e. a
+ * first-install bootstrap. These cases run the shipped step body with a fake
+ * `lftp` on PATH and read the outcome it writes, so the transport failures are
+ * covered by the same tests as the block itself.
+ */
+
+const STATE_READ_STEP = 'Read and verify the deployed baseline';
+
+// A stand-in for lftp: `lftp -f <script>`, with the outcome chosen by env.
+const FAKE_LFTP = [
+  '#!/bin/sh',
+  'script="$2"',
+  'mode="${FAKE_LFTP_MODE:-present}"',
+  'state="${FAKE_LFTP_STATE_FILE:-}"',
+  "if grep -q 'cls -1' \"$script\"; then",
+  '  case "$mode" in',
+  "    absent) printf 'other.txt\\n'; exit 0 ;;",
+  "    perm) printf 'deployed.json\\nother.txt\\n'; exit 0 ;;",
+  "    connfail) echo 'open: Connection refused' >&2; exit 1 ;;",
+  "    timeout) echo 'Operation timed out' >&2; exit 1 ;;",
+  "    partial) echo 'open: Connection reset by peer' >&2; exit 1 ;;",
+  "    *) printf 'deployed.json\\n'; exit 0 ;;",
+  '  esac',
+  'fi',
+  'case "$mode" in',
+  '  present) [ -n "$state" ] && cat "$state"; exit 0 ;;',
+  '  empty) exit 0 ;;',
+  "  absent) echo 'cat: deployed.json: No such file or directory' >&2; exit 1 ;;",
+  "  connfail) echo 'open: Connection refused for user deploy@host' >&2; exit 1 ;;",
+  "  timeout) echo 'Operation timed out' >&2; exit 1 ;;",
+  "  perm) echo 'cat: Access denied' >&2; exit 1 ;;",
+  "  partial) printf '{\"format\":1'; echo 'read error: connection reset' >&2; exit 1 ;;",
+  'esac',
+  '',
+].join('\n');
+
+/** Runs the shipped state-read step with a fake lftp and reads its outcome. */
+function runStateReadStep({ mode, stateDocument, publicKeyPem = '', extraEnv = {} }) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-state-read-'));
+  const bin = path.join(work, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'lftp'), FAKE_LFTP, { mode: 0o755 });
+  // gh is not what this step is about; keep its absence deterministic.
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  // The preceding step writes the FTPS connection script.
+  fs.writeFileSync(path.join(work, 'ftps-head.txt'), 'set cmd:verbose off\nopen -u user host\n');
+  const stateFile = path.join(work, 'host-state.json');
+  if (stateDocument !== undefined) fs.writeFileSync(stateFile, stateDocument);
+  const envFile = path.join(work, 'github-env');
+  fs.writeFileSync(envFile, '');
+  const script = path.join(work, 'step.sh');
+  fs.writeFileSync(script, publishStepScript(STATE_READ_STEP));
+
+  const result = spawnSync('bash', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: work,
+      GITHUB_ENV: envFile,
+      GITHUB_STEP_SUMMARY: path.join(work, 'summary'),
+      FTP_PASSWORD: 'not-a-real-password',
+      STATE_SIGNING_PUBLIC_KEY: publicKeyPem,
+      GH_REPO: 'owner/repo',
+      GH_TOKEN: '',
+      CURRENT_RUN_ID: '9999',
+      FAKE_LFTP_MODE: mode,
+      FAKE_LFTP_STATE_FILE: stateFile,
+      ...extraEnv,
+    },
+  });
+  return { ...result, envFile: fs.readFileSync(envFile, 'utf8') };
+}
+
+test('the state read is neither pre-created nor swallowed', () => {
+  const script = publishStepScript(STATE_READ_STEP);
+  // Comments explain the old defect, so only executable lines are checked.
+  const body = script
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+  assert.doesNotMatch(body, /lftp[^\n]*\|\| true/, 'a failed read must not be ignored');
+  assert.ok(!script.includes(': > "$RUNNER_TEMP/deployed.json"'), 'the state file must not be pre-created empty');
+  assert.match(script, /--state-status/, 'the observed read outcome reaches the verifier');
+  assert.match(script, /cls -1/, 'absence is proved by a listing, not by an empty file');
+});
+
+test('a present state is read and authenticated before the build', async () => {
+  const key = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const document = JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), key.privateKey));
+
+  const run = runStateReadStep({ mode: 'present', stateDocument: document, publicKeyPem: key.publicKeyPem });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=present$/m);
+  assert.doesNotMatch(run.stdout, /::error::/, 'a readable, authentic state never stops the release');
+});
+
+test('an absent state on a reachable host is the explicit bootstrap', () => {
+  // The key is still required: the bootstrap skips the state, not the trust root.
+  const run = runStateReadStep({ mode: 'absent', publicKeyPem: newKeyPair().publicKeyPem });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=absent$/m);
+  assert.match(run.stdout, /has no deployed\.json/);
+});
+
+test('a connection failure stops the release and is never a first install', () => {
+  const run = runStateReadStep({ mode: 'connfail' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /could not be read/);
+  assert.match(run.stdout, /connection failed/);
+  assert.match(run.stdout, /nothing was built, uploaded or applied/);
+  // The raw FTPS stderr is classified, never printed: it names the account.
+  assert.doesNotMatch(run.stdout, /deploy@host/);
+});
+
+test('a timeout stops the release', () => {
+  const run = runStateReadStep({ mode: 'timeout' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /timed out/);
+});
+
+test('a permission denial on an existing state stops the release', () => {
+  const run = runStateReadStep({ mode: 'perm' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /exists on the host but could not be read/);
+});
+
+test('a partial body stops the release', () => {
+  const run = runStateReadStep({ mode: 'partial' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /partial body/);
+});
+
+test('an existing but empty state file stops the release', () => {
+  const run = runStateReadStep({ mode: 'empty' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=present$/m);
+  assert.match(run.stdout, /empty/);
+  assert.match(run.stdout, /not a first install/);
+});
+
+test('a present state the configured key cannot authenticate stops the release', async () => {
+  const hostKey = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const document = JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), hostKey.privateKey));
+
+  const run = runStateReadStep({ mode: 'present', stateDocument: document, publicKeyPem: newKeyPair().publicKeyPem });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /Release pre-flight refused/);
+});
+
+test('no migration attestation can step around a failed state read', () => {
+  const run = runStateReadStep({ mode: 'connfail', extraEnv: { MIGRATION_PREAPPROVED: 'true', INPUT_MIGRATION_PREAPPROVED: 'true' } });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.doesNotMatch(run.envFile, /^PREVIOUS_SHA=/m);
+});

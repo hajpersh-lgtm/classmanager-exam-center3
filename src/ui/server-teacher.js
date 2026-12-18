@@ -125,25 +125,22 @@
 
   /**
    * Every page of a list, for the dropdowns and exports that genuinely need all
-   * rows (class filter, assignment form, student export). The loop is bounded so
-   * a broken `totalPages` cannot hang the screen, and a response without the
-   * envelope is an error rather than a silently short list.
+   * rows (class filter, assignment form, student export, answer-sheet export,
+   * release-all).
+   *
+   * It never returns a short list: the contract lives in
+   * `src/core/paged-list.js` (`CM.pagedList.all`), which throws when the list
+   * exceeds the page ceiling, changes while it is read, or does not add up to
+   * the total the server reported. Callers show that message as it is — it says
+   * the operation did not complete and that nothing incomplete was exported or
+   * published — so a partial export can never be presented as a success.
    */
-  async function allPages(path, params, cap) {
-    const rows = [];
-    const limit = Math.max(1, Number(cap) || 200);
-    let page = 1;
-    let totalPages = 1;
-    do {
-      const envelope = await client().get(path + '?' + queryString(Object.assign({}, params, { page: page, pageSize: 100 })));
-      if (!envelope || !Array.isArray(envelope.items)) {
-        throw new Error('پاسخ صفحه‌بندی‌شده دریافت نشد؛ فهرست ناقص نمایش داده نمی‌شود.');
-      }
-      rows.push(...envelope.items);
-      totalPages = Math.max(1, Number(envelope.totalPages) || 1);
-      page += 1;
-    } while (page <= totalPages && page <= limit);
-    return rows;
+  function allPages(path, params, cap) {
+    const read = CM.pagedList.all({
+      maxPages: Number(cap) || CM.pagedList.FULL_LIST_MAX_PAGES,
+      fetch: (query) => client().get(path + '?' + queryString(Object.assign({}, params, query)))
+    });
+    return read();
   }
 
   function typeLabel(type) {
@@ -3746,6 +3743,9 @@
         ]);
       });
       D.downloadFile('report-' + (current.examId || 'exam') + '.csv', toCsv(rows), 'text/csv');
+      // The count is the receipt: the file carries every answer sheet of the
+      // exam, and the teacher can see how many rows that was.
+      D.toast(U.faNum(sheetsRows.length) + ' پاسخ‌برگ در فایل CSV ذخیره شد.', 'success');
     }
 
     async function releaseAll() {
@@ -3767,15 +3767,36 @@
       }
       const ok = await D.confirmDialog({
         title: 'انتشار نتایج',
-        message: 'نتیجه ' + U.faNum(pending.length) + ' دانش‌آموز منتشر شود؟ پس از انتشار، دانش‌آموز نمره و کلید را می‌بیند.',
+        // Both numbers are stated before anything is released: how many answer
+        // sheets the exam has, and how many of them are eligible now.
+        message:
+          'نتیجه ' + U.faNum(pending.length) + ' دانش‌آموز از ' + U.faNum(all.length) +
+          ' پاسخ‌برگ این آزمون منتشر شود؟ پس از انتشار، دانش‌آموز نمره و کلید را می‌بیند.',
         confirmText: 'انتشار همه'
       });
       if (!ok) return;
       ctx().withBusy(null, async () => {
+        let released = 0;
+        let failure = null;
         for (const row of pending) {
-          await client().post('/submissions/' + row.attemptId + '/release');
+          try {
+            await client().post('/submissions/' + row.attemptId + '/release');
+            released += 1;
+          } catch (error) {
+            failure = failure || error;
+          }
         }
-        D.toast('نتایج منتشر شد.', 'success');
+        // A partial release is reported as one: it is never announced as the
+        // successful publication of every eligible answer sheet.
+        if (failure) {
+          D.toast(
+            'انتشار کامل نشد: ' + U.faNum(released) + ' از ' + U.faNum(pending.length) + ' نتیجه منتشر شد. ' +
+              ((failure && failure.message) || ''),
+            'error'
+          );
+        } else {
+          D.toast('نتیجه ' + U.faNum(released) + ' دانش‌آموز منتشر شد.', 'success');
+        }
         load();
       })();
     }
