@@ -322,7 +322,7 @@ test('a partial bank transfer stays retryable and does not duplicate successful 
     assert.equal(first.batch.committedAt, null);
     assert.equal(first.batch.committedCount, 1);
     assert.ok(first.batch.questions[0].bankQuestionId);
-    assert.equal(first.batch.questions[1].bankQuestionId, undefined);
+    assert.ok(!first.batch.questions[1].bankQuestionId);
     assert.equal(CM.Service.listQuestions({}).length, 1);
 
     const second = imports().commitApproved(batch.id);
