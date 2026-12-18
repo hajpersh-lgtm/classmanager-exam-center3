@@ -1439,6 +1439,192 @@ export class CmqImportApproval {
   @Column({ name: 'consumed_at', ...ts, nullable: true }) consumedAt: Date | null;
 }
 
+// ---------------------------------------------------- AI Content Studio
+//
+// Everything here belongs to the super-admin-only Xdars AI Content Studio.
+// Source PDFs are stored privately as `bytea` in `educational_source_files`
+// (there is no public URL); every generated question stays in this staging
+// area until a super admin explicitly approves and transfers it to the central
+// `questions` table.
+
+@Entity('educational_sources')
+export class EducationalSource {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ name: 'school_year', type: 'varchar', length: 40, default: '' }) schoolYear: string;
+  @Column({ name: 'book_version', type: 'varchar', length: 60, default: '' }) bookVersion: string;
+  @Column({ type: 'varchar', length: 200, default: '' }) publisher: string;
+  /** internal_only | derivative_allowed | public_allowed | needs_review | prohibited */
+  @Column({ name: 'license_status', type: 'varchar', length: 30, default: 'needs_review' }) licenseStatus: string;
+  @Column({ type: 'text', default: '' }) description: string;
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags: string[];
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  /** uploaded | processing | ready | needs_ocr | needs_review | failed | archived */
+  @Column({ type: 'varchar', length: 20, default: 'uploaded' }) status: string;
+  @Column({ name: 'previous_version_id', type: 'uuid', nullable: true }) previousVersionId: string | null;
+  @Column({ name: 'file_name', type: 'varchar', length: 255, default: '' }) fileName: string;
+  @Column({ name: 'file_size', type: 'int', default: 0 }) fileSize: number;
+  @Column({ name: 'file_sha256', type: 'varchar', length: 64, default: '' }) fileSha256: string;
+  @Column({ name: 'page_count', type: 'int', default: 0 }) pageCount: number;
+  @Column({ name: 'extracted_pages', type: 'int', default: 0 }) extractedPages: number;
+  @Column({ name: 'extraction_error', type: 'text', default: '' }) extractionError: string;
+  @Column({ name: 'processed_at', ...ts, nullable: true }) processedAt: Date | null;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('educational_source_files')
+export class EducationalSourceFile {
+  @PrimaryColumn({ name: 'source_id', type: 'uuid' }) sourceId: string;
+  @Column({ type: 'varchar', length: 80, default: 'application/pdf' }) mime: string;
+  @Column({ type: 'bytea' }) data: Buffer;
+  @Column({ type: 'int' }) size: number;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('educational_source_pages')
+@Unique('educational_source_pages_source_page_uq', ['sourceId', 'pageNumber'])
+export class EducationalSourcePage {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'source_id', type: 'uuid' }) sourceId: string;
+  @Column({ name: 'page_number', type: 'int' }) pageNumber: number;
+  @Column({ type: 'text', default: '' }) text: string;
+  @Column({ name: 'is_scanned', type: 'boolean', default: false }) isScanned: boolean;
+  @Column({ name: 'chapter_title', type: 'varchar', length: 200, default: '' }) chapterTitle: string;
+  @Column({ name: 'section_title', type: 'varchar', length: 200, default: '' }) sectionTitle: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+@Entity('curriculum_nodes')
+@Index('curriculum_nodes_parent_idx', ['parentId', 'position'])
+export class CurriculumNode {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'parent_id', type: 'uuid', nullable: true }) parentId: string | null;
+  /** grade | subject | book | chapter | lesson | section | topic | subtopic | learning_objective */
+  @Column({ name: 'node_type', type: 'varchar', length: 30 }) nodeType: string;
+  @Column({ type: 'varchar', length: 200 }) title: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ name: 'source_id', type: 'uuid', nullable: true }) sourceId: string | null;
+  @Column({ type: 'int', default: 0 }) position: number;
+  @Column({ type: 'boolean', default: true }) active: boolean;
+  @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('ai_content_requests')
+export class AiContentRequest {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'requested_by', type: 'uuid' }) requestedBy: string;
+  @Column({ name: 'source_id', type: 'uuid', nullable: true }) sourceId: string | null;
+  /** pending | running | completed | partial | failed */
+  @Column({ type: 'varchar', length: 20, default: 'pending' }) status: string;
+  @Column({ name: 'requested_count', type: 'int' }) requestedCount: number;
+  @Column({ name: 'generated_count', type: 'int', default: 0 }) generatedCount: number;
+  @Column({ name: 'question_type', type: 'varchar', length: 30, default: 'mcq' }) questionType: string;
+  @Column({ type: 'varchar', length: 30, default: 'متوسط' }) difficulty: string;
+  @Column({ name: 'compliance_mode', type: 'varchar', length: 30, default: 'exact' }) complianceMode: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) topic: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subtopic: string;
+  @Column({ name: 'learning_objective', type: 'varchar', length: 300, default: '' }) learningObjective: string;
+  @Column({ name: 'page_from', type: 'int', nullable: true }) pageFrom: number | null;
+  @Column({ name: 'page_to', type: 'int', nullable: true }) pageTo: number | null;
+  @Column({ name: 'extra_instructions', type: 'text', default: '' }) extraInstructions: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) provider: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) model: string;
+  @Column({ name: 'prompt_tokens', type: 'int', nullable: true }) promptTokens: number | null;
+  @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
+  @Column({ name: 'error_code', type: 'varchar', length: 60, nullable: true }) errorCode: string | null;
+  @Column({ name: 'error_message', type: 'text', default: '' }) errorMessage: string;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @Column({ name: 'finished_at', ...ts, nullable: true }) finishedAt: Date | null;
+}
+
+@Entity('ai_content_questions')
+@Index('ai_content_questions_request_idx', ['requestId'])
+export class AiContentQuestion {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'request_id', type: 'uuid' }) requestId: string;
+  @Column({ name: 'source_id', type: 'uuid', nullable: true }) sourceId: string | null;
+  @Column({ name: 'source_page', type: 'int', nullable: true }) sourcePage: number | null;
+  /** generated | pending_validation | needs_revision | pending_approval | approved | rejected | transferred | archived */
+  @Column({ type: 'varchar', length: 30, default: 'generated' }) status: string;
+  @Column({ name: 'question_type', type: 'varchar', length: 30, default: 'mcq' }) questionType: string;
+  @Column({ type: 'varchar', length: 30, default: 'متوسط' }) difficulty: string;
+  @Column({ name: 'compliance_mode', type: 'varchar', length: 30, default: 'exact' }) complianceMode: string;
+  @Column({ type: 'varchar', length: 60, default: '' }) grade: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subject: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) chapter: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) topic: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) subtopic: string;
+  @Column({ name: 'learning_objective', type: 'varchar', length: 300, default: '' }) learningObjective: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) payload: Record<string, unknown>;
+  /** The untouched first generated version, kept for human-edit traceability. */
+  @Column({ name: 'original_payload', type: 'jsonb', default: () => "'{}'::jsonb" }) originalPayload: Record<string, unknown>;
+  @Column({ name: 'validation_issues', type: 'jsonb', default: () => "'[]'::jsonb" }) validationIssues: unknown[];
+  @Column({ name: 'duplicate_flag', type: 'boolean', default: false }) duplicateFlag: boolean;
+  @Column({ name: 'duplicate_score', type: 'double precision', default: 0 }) duplicateScore: number;
+  @Column({ name: 'duplicate_of_question_id', type: 'uuid', nullable: true }) duplicateOfQuestionId: string | null;
+  @Column({ name: 'source_verified', type: 'boolean', default: false }) sourceVerified: boolean;
+  @Column({ name: 'source_verification_note', type: 'text', default: '' }) sourceVerificationNote: string;
+  @Column({ name: 'beyond_textbook', type: 'boolean', default: false }) beyondTextbook: boolean;
+  @Column({ name: 'reviewed_by', type: 'uuid', nullable: true }) reviewedBy: string | null;
+  @Column({ name: 'reviewed_at', ...ts, nullable: true }) reviewedAt: Date | null;
+  @Column({ name: 'rejection_reason', type: 'text', default: '' }) rejectionReason: string;
+  @Column({ name: 'transferred_question_id', type: 'uuid', nullable: true }) transferredQuestionId: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('ai_content_providers')
+export class AiContentProvider {
+  @PrimaryColumn({ type: 'varchar', length: 60 }) provider: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) model: string;
+  @Column({ type: 'boolean', default: false }) enabled: boolean;
+  @Column({ name: 'is_paid', type: 'boolean', default: false }) isPaid: boolean;
+  @Column({ type: 'text', default: '' }) notes: string;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('ai_content_settings')
+export class AiContentSetting {
+  @PrimaryColumn({ type: 'int' }) id: number;
+  @Column({ name: 'daily_request_limit', type: 'int', default: 20 }) dailyRequestLimit: number;
+  @Column({ name: 'monthly_question_limit', type: 'int', default: 200 }) monthlyQuestionLimit: number;
+  @Column({ name: 'max_questions_per_request', type: 'int', default: 10 }) maxQuestionsPerRequest: number;
+  @Column({ name: 'max_concurrent_requests', type: 'int', default: 1 }) maxConcurrentRequests: number;
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true }) updatedBy: string | null;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+@Entity('ai_content_usage')
+export class AiContentUsage {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'actor_user_id', type: 'uuid' }) actorUserId: string;
+  @Column({ name: 'request_id', type: 'uuid', nullable: true }) requestId: string | null;
+  @Column({ type: 'varchar', length: 60 }) provider: string;
+  @Column({ type: 'varchar', length: 120, default: '' }) model: string;
+  /** reserved | succeeded | failed | rejected */
+  @Column({ type: 'varchar', length: 20, default: 'reserved' }) status: string;
+  @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
+  @Column({ name: 'prompt_tokens', type: 'int', nullable: true }) promptTokens: number | null;
+  @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
+  @Column({ name: 'total_tokens', type: 'int', nullable: true }) totalTokens: number | null;
+  @Column({ name: 'estimated_cost', type: 'numeric', precision: 12, scale: 6, nullable: true }) estimatedCost: string | null;
+  @Column({ type: 'varchar', length: 10, default: '' }) currency: string;
+  @Column({ name: 'latency_ms', type: 'int', default: 0 }) latencyMs: number;
+  @Column({ name: 'error_code', type: 'varchar', length: 60, nullable: true }) errorCode: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
 export const ENTITIES = [
   User,
   AiUsageEvent,
@@ -1507,5 +1693,14 @@ export const ENTITIES = [
   BackupDownloadToken,
   BackupSetting,
   CmqImportReview,
-  CmqImportApproval
+  CmqImportApproval,
+  EducationalSource,
+  EducationalSourceFile,
+  EducationalSourcePage,
+  CurriculumNode,
+  AiContentRequest,
+  AiContentQuestion,
+  AiContentProvider,
+  AiContentSetting,
+  AiContentUsage
 ];

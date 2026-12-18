@@ -31,6 +31,6 @@ import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/r
     AiGatewayService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }
   ],
-  exports: [AiGatewayService]
+  exports: [AiGatewayService, AiProviderRegistry]
 })
 export class AiModule {}

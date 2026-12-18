@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import { installBodyParsers } from '../common/body-parsers';
 import { photoIngress } from '../common/photo-ingress';
 import { gamePackageIngress, supportIngress } from '../common/bulk-ingress';
+import { contentStudioIngress } from '../common/content-studio-ingress';
 import { corsOptions } from '../common/cors';
 import { ApiExceptionFilter } from '../common/errors';
 import { UuidParamsInterceptor } from '../common/uuid-params.interceptor';
@@ -49,6 +50,7 @@ export async function startApp(): Promise<TestContext> {
   // bodies are buffered, with the same budgets the deployment uses.
   app.use(supportIngress());
   app.use(gamePackageIngress());
+  app.use(contentStudioIngress());
   // The same parser pipeline and limits as main.ts, so the suite proves the
   // production limits rather than a looser copy of them.
   installBodyParsers(app);
