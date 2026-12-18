@@ -58,7 +58,8 @@
 // request — there is no insecure fallback. See tools/loadtest/secure-output.js.
 //
 // Env:
-//   BASE              API root (default http://localhost:4100/api/v1; local only)
+//   BASE              API root (default http://127.0.0.1:4100/api/v1; local is a
+//                     loopback address literal only)
 //   LOADTEST_ENV      local (default) | staging
 //   OUT_DIR           where fixtures.json / students.json / students-manifest.json
 //                     are written (default /tmp/r12), owner-only; the manifest is
@@ -115,8 +116,9 @@ const target = resolveTarget(env);
 // Identity proof before anything else: an authorized remote target has to answer
 // from the address its audited entry commits to, or this throws. The address it
 // answered from is then the pin for every request this run makes, so a DNS answer
-// that changes afterwards can not move it. A local target needs no proof, sends
-// no probe request and is pinned to nothing (it is loopback by construction).
+// that changes afterwards can not move it. A local target needs no proof and sends
+// no probe request: its host is a loopback address literal, so nothing is
+// resolved and there is no DNS answer a pin would have to replace.
 const pin = await proveStagingIdentity(target);
 const BASE = target.base;
 

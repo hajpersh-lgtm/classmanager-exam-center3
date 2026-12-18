@@ -235,7 +235,7 @@ address the run really reached could differ.
 
 | # | Finding | Before | After |
 | --- | --- | --- | --- |
-| 1 | A compose service name was local by name | `api` and `api-r12` were in `LOCAL_SERVICE_HOSTS`, so the guard never looked at the address the connection reached; another compose project, another network or a DNS search domain answering to the same name was "local" | No hostname is local. Local is a loopback address only (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`); `api`/`api-r12` are refused before the staging policy is read, with a message pointing at the published loopback port. Every other host is a remote target that needs an audited entry with a committed address |
+| 1 | A compose service name was local by name | `api` and `api-r12` were in `LOCAL_SERVICE_HOSTS`, so the guard never looked at the address the connection reached; another compose project, another network or a DNS search domain answering to the same name was "local" | No hostname is local. Local is a loopback address literal only (`127.0.0.0/8`, `::1`); `api`/`api-r12` are refused before the staging policy is read, with a message pointing at the published loopback port. Every other host is a remote target that needs an audited entry with a committed address |
 | 2 | The identity proof covered one request, not the run | `staging-proof.mjs` read the peer address of a probe, and every later `fetch` resolved the name again — a DNS answer that changed after the proof moved the traffic; a redirect could too | The proven address is the run's pin: Node's client replaces the resolver for every request (`client.js`, including the student sign-in probes), k6 pins with `hosts` and `maxRedirects: 0`. A redirect is refused rather than followed, and TLS verification is untouched — the request is still made for the entry's hostname |
 | 3 | A caller could still reach the network outside the pinned client | the seeder's sign-in probe used a bare `fetch` | every request in `seed.mjs` and `bootstrap-teacher.mjs` goes through the pinned client; a test asserts neither file calls `fetch` directly |
 
@@ -250,6 +250,24 @@ only (`tests/loadtest-target-pinning.test.js`).
 name it verifies the certificate for; it is not a server attestation. A proxy that
 terminates TLS at the committed address is inside the policy, and so is a person
 with commit rights who adds an entry — that commit is the auditable control.
+
+### Sixth round — local is an address, and k6 is validated in CI
+
+A sixth review found that "local" still contained two entries that are not
+destinations the guard can prove, and that the k6 script had never been loaded by
+the real tool.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | `0.0.0.0` was treated as local | it is the *unspecified* address — what a server binds, not a peer a client can name. On Linux a connection to it lands on `127.0.0.1`; on other stacks it is refused | refused with an explicit message; local is `127.0.0.0/8` and `::1` only |
+| 2 | `localhost` was local without controlling what it resolves to | its answer comes from `/etc/hosts`, the resolver and the stack's `127.0.0.1`/`::1` preference, so "local" was an assumption again | `localhost` is refused, `DEFAULT_BASE` is `http://127.0.0.1:4100/api/v1`, and every command in the README uses the literal |
+| 3 | A local destination could not be shown to be unchangeable | the guard returned a name and relied on the runtime resolving it to loopback | the approved local target is an address literal, so nothing is resolved: Node connects to the literal, k6 receives the same literal and `hosts` stays empty. A hand-built "local" target carrying a name is refused by `connectionPin` |
+| 4 | The k6 script had never been loaded by k6 in CI | k6 was not installed anywhere in the pipeline, so a parse or import error would first appear on the operator's machine | a `loadtest` CI job installs `v0.54.0` with its published checksum and runs `k6 inspect` against `127.0.0.1` with fabricated fixtures, asserting the exported scenario, the thresholds and an empty `hosts`; a second step proves `localhost` is refused in the init context |
+
+**Runtime validation is not a load test.** `k6 inspect` executes the script's init
+context and prints the exported options; it starts no VU, runs no scenario and
+sends no request. No Smoke, Load, Stress, Spike or Soak run is part of CI, and
+`STAGING_TARGETS` is still empty.
 
 ## 8. Decisions the owner has to make
 

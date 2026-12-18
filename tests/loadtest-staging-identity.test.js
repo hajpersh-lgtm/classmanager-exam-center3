@@ -206,7 +206,7 @@ test('a local target needs no proof and sends no probe request', async (t) => {
     http.get = realGet;
   });
 
-  const target = guard.resolveTarget({ BASE: 'http://localhost:4100/api/v1' });
+  const target = guard.resolveTarget({ BASE: 'http://127.0.0.1:4100/api/v1' });
   await assert.doesNotReject(() => proof.proveStagingIdentity(target));
   assert.equal(calls, 0, 'a local run never probes');
 });

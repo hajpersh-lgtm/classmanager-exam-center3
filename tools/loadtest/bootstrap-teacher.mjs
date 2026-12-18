@@ -15,12 +15,14 @@
 // safe.
 //
 // Env:
-//   BASE              API root (default http://localhost:4100/api/v1; loopback
-//                     only). A remote target is authorized only by an audited
-//                     entry in guard.js STAGING_TARGETS and must prove its
-//                     identity — the same guard and proof the seeder uses, with
-//                     every request pinned to the proven address. A compose
-//                     service name is refused: use the published loopback port.
+//   BASE              API root (default http://127.0.0.1:4100/api/v1). Local is
+//                     a loopback address literal only (`127.0.0.0/8` or `::1`):
+//                     `localhost`, `0.0.0.0` and a compose service name are
+//                     refused, so nothing is resolved for a local run. A remote
+//                     target is authorized only by an audited entry in guard.js
+//                     STAGING_TARGETS and must prove its identity — the same
+//                     guard and proof the seeder uses, with every request pinned
+//                     to the proven address.
 //   TEACHER_EMAIL     default r12.teacher@example.test
 //   TEACHER_PASSWORD  default LoadTest123!
 import { resolveTarget, describeTarget } from './guard.js';

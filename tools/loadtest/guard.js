@@ -22,11 +22,14 @@
  *     from one of the entry's committed addresses. No peer address, or a
  *     different one, stops the run before any load;
  *   - `LOADTEST_ENV` may only be `local` or `staging` — `production` is refused;
- *   - "local" means a loopback destination and nothing else: the loopback
- *     literals (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`). A *name* is
- *     never local — not a compose service name, not a short name, not a name
- *     that used to be on an allowlist. `api` and `api-r12` are refused with an
- *     explicit message telling the operator to use a loopback address;
+ *   - "local" means a loopback *address literal* and nothing else: `127.0.0.0/8`
+ *     or `::1`. A *name* is never local — not `localhost`, not a compose service
+ *     name, not a name that used to be on an allowlist — because a name's answer
+ *     comes from a resolver the guard does not control. `localhost`, `0.0.0.0`
+ *     and `::` are refused with an explicit message naming the loopback literal
+ *     to use, and `api`/`api-r12` likewise;
+ *   - a local run resolves nothing: the guard hands both runtimes one loopback
+ *     literal, so no DNS answer can move a local request after approval;
  *   - a missing or unparsable `BASE` never falls back to "carry on"; the guard
  *     throws and the caller stops before its first request.
  */
@@ -37,15 +40,25 @@ export const PRODUCTION_ZONE = 'xdars.ir';
 /** Named production hosts, listed so the refusal message is explicit. */
 export const PRODUCTION_HOSTS = Object.freeze(['exam.xdars.ir', 'xdars.ir', 'www.xdars.ir']);
 
-export const DEFAULT_BASE = 'http://localhost:4100/api/v1';
+export const DEFAULT_BASE = 'http://127.0.0.1:4100/api/v1';
 export const LOCAL_ENV = 'local';
 export const STAGING_ENV = 'staging';
 
 /**
- * The only loopback literals treated as local. `0.0.0.0` is included because a
- * dev server binds it and a client on the same host can connect to it.
+ * Things that look local and are not a destination the guard can approve.
+ *
+ *   - `0.0.0.0` (and IPv6 `::`) is the *unspecified* address: a bind address for
+ *     a listener, not an address a client can prove it reached. A connection to
+ *     it lands on the local stack on Linux and is refused on other stacks, and
+ *     either way it names no interface.
+ *   - `localhost` is a *name*. Its answer comes from `/etc/hosts`, the resolver
+ *     and the stack's address preference (`127.0.0.1` or `::1`), so accepting it
+ *     would reintroduce exactly the assumption the local-alias finding removed.
+ *
+ * Both are refused with a message naming the loopback literal to use instead.
+ * The only local targets are the loopback literals themselves.
  */
-export const LOOPBACK_HOSTS = Object.freeze(['localhost', '::1', '0.0.0.0']);
+export const NON_LOCAL_DESTINATIONS = Object.freeze(['localhost', '0.0.0.0', '::']);
 
 /**
  * Names that were once treated as local because they are compose service names.
@@ -121,18 +134,19 @@ function isLoopbackIPv4(name) {
 }
 
 /**
- * A local target is a loopback *address*, never a name. There is no allowlist of
- * hostnames any more: `api` and `api-r12` were on one, and a name on an allowlist
- * is a claim about the operator's intent, not about the address the socket
- * reaches. A hostname that is not a loopback literal has to be authorized as a
- * remote target with a committed address, which is what makes its destination
- * provable.
+ * A local target is a loopback *address literal*, never a name and never the
+ * unspecified address. There is no allowlist of hostnames: `api` and `api-r12`
+ * were on one, and a name on an allowlist is a claim about the operator's
+ * intent, not about the address the socket reaches. `localhost` is a name too,
+ * and `0.0.0.0`/`::` are bind addresses — see `NON_LOCAL_DESTINATIONS`.
+ *
+ * Because the approved local target is an address literal, no runtime resolves
+ * anything for it: Node's client connects to the literal, and k6 receives the
+ * same literal as `BASE`. There is no name whose answer could change after
+ * approval.
  */
 export function isLocalHost(host) {
-  const name = normalizeHost(host);
-  if (!name) return false;
-  if (LOOPBACK_HOSTS.indexOf(name) !== -1) return true;
-  return isLoopbackIPv4(name);
+  return isLoopbackAddress(host);
 }
 
 /** True only for an address that really is loopback: `127.0.0.0/8` or `::1`. */
@@ -281,8 +295,12 @@ export function verifyStagingIdentity(target, peerAddress) {
 
 /**
  * The single address every later request of an authorized remote run must
- * connect to, or `null` for a local target (which is loopback by construction
- * and needs no pin).
+ * connect to, or `null` for a local target.
+ *
+ * A local target needs no pin because it is a loopback *address literal*: there
+ * is no name, so neither runtime resolves anything and no DNS answer can move
+ * it. A hand-built "local" target that carries a name is refused here, so the
+ * local path can never be approved for something that would be resolved.
  *
  * This is what closes the gap between "the target proved its identity once" and
  * "the run kept talking to it": the proof is only meaningful if the connection
@@ -292,7 +310,12 @@ export function verifyStagingIdentity(target, peerAddress) {
  */
 export function connectionPin(target, peerAddress) {
   const verified = verifyStagingIdentity(target, peerAddress);
-  if (!verified.remote) return null;
+  if (!verified.remote) {
+    if (!isLoopbackAddress(verified.host)) {
+      throw new TargetRefused(`could not approve ${verified.host}: a local target must be a loopback address literal`);
+    }
+    return null;
+  }
   const pin = normalizeAddress(peerAddress);
   if (!pin) throw new TargetRefused(`could not pin ${verified.host}: the proven address is not an IP literal`);
   return pin;
@@ -396,6 +419,21 @@ export function resolveTarget(env, options) {
     );
   }
 
+  // Two look-alikes are refused before anything else, with the fix in the
+  // message: the unspecified address is not a destination, and `localhost` is a
+  // name the guard does not resolve.
+  if (NON_LOCAL_DESTINATIONS.indexOf(parsed.host) !== -1) {
+    const replacement = parsed.host === '::' ? '[::1]' : '127.0.0.1';
+    const port = parsed.port ? ':' + parsed.port : '';
+    throw new TargetRefused(
+      `refusing ${parsed.host}: it is not a loopback destination. ` +
+        (parsed.host === 'localhost'
+          ? '`localhost` is a name, so its answer depends on the resolver and the hosts file, and a local run resolves no names. '
+          : 'the unspecified address is a bind address for a listener, not an address a client can prove it reached. ') +
+        `Use the loopback address literal instead: ${parsed.scheme}://${replacement}${port}${parsed.path}`
+    );
+  }
+
   if (isLocalHost(parsed.host)) {
     return { base: raw, host: parsed.host, port: parsed.port, environment: environment, remote: false };
   }
@@ -408,7 +446,7 @@ export function resolveTarget(env, options) {
       `refusing ${parsed.host}: a compose service name is not a destination the guard can prove. It says nothing about ` +
         'the address the connection reaches — a container on another network or a DNS search domain can answer to the ' +
         `same name. Use the loopback address the API publishes on this machine instead (for example ` +
-        `${parsed.scheme}://localhost:${parsed.port || (parsed.scheme === 'https' ? '443' : '80')}${parsed.path}). ` +
+        `${parsed.scheme}://127.0.0.1:${parsed.port || (parsed.scheme === 'https' ? '443' : '80')}${parsed.path}). ` +
         'A remote target is authorized only by an entry in STAGING_TARGETS. No environment variable changes this.'
     );
   }

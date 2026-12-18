@@ -10,8 +10,9 @@
  *
  * ## Destination pinning
  *
- * A local target is loopback by construction (`guard.isLocalHost`), so a plain
- * request is already addressed to this machine and needs no pin.
+ * A local target is a loopback *address literal* (`guard.isLocalHost`), so a
+ * plain request already names this machine and no resolver is consulted: there
+ * is no name whose answer could change after approval, and no pin is needed.
  *
  * A remote target is only reachable through an approved staging entry, and the
  * proof of that entry (`staging-proof.mjs`) yields one address. `pin` carries it

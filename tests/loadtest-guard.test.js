@@ -36,25 +36,50 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 // ------------------------------------------------------------------ guard
 
-test('a local target needs no confirmation and is not remote', () => {
+test('a local target is a loopback address literal and is not remote', () => {
   for (const base of [
-    'http://localhost:4100/api/v1',
     'http://127.0.0.1:4100/api/v1',
     'http://127.10.20.30:4100/api/v1',
-    'http://[::1]:4100/api/v1',
-    'http://0.0.0.0:4100/api/v1'
+    'http://127.255.255.254:4100/api/v1',
+    'http://[::1]:4100/api/v1'
   ]) {
     const target = guard.resolveTarget({ BASE: base });
     assert.equal(target.remote, false, base);
     assert.equal(target.environment, 'local', base);
     assert.equal(target.base, base);
+    // The approved host is an address, so no runtime resolves anything for it.
+    assert.notEqual(guard.normalizeAddress(target.host), '', `${base} must carry an address literal`);
   }
 });
 
-test('the default target is local', () => {
+test('localhost, 0.0.0.0 and :: are refused: neither is a destination the guard can approve', () => {
+  // `localhost` is a name whose answer depends on /etc/hosts, the resolver and
+  // the stack's preference; `0.0.0.0`/`::` are bind addresses, not peers. Both
+  // look local and neither proves where the connection went.
+  for (const host of ['localhost', '0.0.0.0', '[::]']) {
+    const base = `http://${host}:4100/api/v1`;
+    assert.equal(guard.isLocalHost(host.replace(/^\[|\]$/g, '')), false, `${host} must not be local`);
+    assert.throws(
+      () => guard.resolveTarget({ BASE: base }),
+      (error) =>
+        error instanceof guard.TargetRefused && /not a loopback destination/.test(error.message) && /127\.0\.0\.1|\[::1\]/.test(error.message),
+      host
+    );
+    // No policy and no flag makes one of them local either.
+    assert.throws(
+      () => guard.resolveTarget({ BASE: base, LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: host }),
+      guard.TargetRefused,
+      host
+    );
+  }
+});
+
+test('the default target is a loopback literal, not a name', () => {
   const target = guard.resolveTarget({});
-  assert.equal(target.host, 'localhost');
+  assert.equal(target.host, '127.0.0.1');
+  assert.equal(target.base, 'http://127.0.0.1:4100/api/v1');
   assert.equal(target.remote, false);
+  assert.equal(guard.DEFAULT_BASE, 'http://127.0.0.1:4100/api/v1');
 });
 
 test('an unknown single-label name is remote, not local', () => {
@@ -251,7 +276,7 @@ test('the shipped policy authorizes no remote target', () => {
 });
 
 test('production is refused as an environment name for any target', () => {
-  for (const base of ['http://localhost:4100/api/v1', 'https://load.example-staging.net/api/v1']) {
+  for (const base of ['http://127.0.0.1:4100/api/v1', 'https://load.example-staging.net/api/v1']) {
     assert.throws(
       () =>
         guard.resolveTarget({
@@ -284,8 +309,8 @@ test('a malformed or non-http target is refused instead of defaulting', () => {
   }
   assert.throws(() => guard.parseTarget('https://'), guard.TargetRefused);
   // The boundaries themselves stay valid.
-  assert.equal(guard.resolveTarget({ BASE: 'http://localhost:1/x' }).port, '1');
-  assert.equal(guard.resolveTarget({ BASE: 'http://localhost:65535/x' }).port, '65535');
+  assert.equal(guard.resolveTarget({ BASE: 'http://127.0.0.1:1/x' }).port, '1');
+  assert.equal(guard.resolveTarget({ BASE: 'http://127.0.0.1:65535/x' }).port, '65535');
 });
 
 test('an IPv4 literal only counts as loopback when it really is 127.x with real octets', () => {
@@ -316,12 +341,16 @@ test('a compose service name is never local, whatever it would resolve to', () =
       host
     );
   }
-  // A loopback address is the documented replacement and stays allowed.
-  assert.equal(guard.isLocalHost('localhost'), true);
+  // A loopback address literal is the documented replacement and stays allowed.
+  assert.equal(guard.isLocalHost('127.0.0.1'), true);
+  // `localhost` is a name, so it is not local either: its answer is whatever the
+  // resolver says, which is the assumption this policy removed.
+  assert.equal(guard.isLocalHost('localhost'), false);
+  assert.equal(guard.isLocalHost('0.0.0.0'), false);
 });
 
 test('reset/cleanup needs RESET confirmation and never reaches production', () => {
-  const local = guard.resolveTarget({ BASE: 'http://localhost:4100/api/v1' });
+  const local = guard.resolveTarget({ BASE: 'http://127.0.0.1:4100/api/v1' });
   assert.throws(() => guard.assertDestructiveAllowed(local, {}), guard.TargetRefused);
   assert.throws(() => guard.assertDestructiveAllowed(local, { CONFIRM_RESET: 'yes' }), guard.TargetRefused);
   assert.doesNotThrow(() => guard.assertDestructiveAllowed(local, { CONFIRM_RESET: '1' }));

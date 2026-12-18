@@ -40,6 +40,88 @@ jobs:
       - name: Run frontend tests
         run: node --test tests/*.test.js
 
+  loadtest:
+    # Runtime validation of the k6 script — not a load test. `k6 inspect`
+    # executes the script's init context (the target guard, the fixture reads and
+    # the exported options) and prints those options as JSON. It starts no VU,
+    # runs no scenario and sends no request, the target is a loopback literal and
+    # both fixture files are fabricated in this job. A real Smoke/Load/Stress run
+    # needs an approved STAGING_TARGETS entry and is never a CI step.
+    name: Load-test script (k6 v0.54.0 inspect, loopback only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # k6 is installed from the official release archive with the checksum
+      # published beside it, so the version and the bytes are both pinned and a
+      # different archive fails here instead of running in CI.
+      - name: Install k6 v0.54.0
+        env:
+          K6_VERSION: v0.54.0
+          K6_SHA256: c7f03434854f837b6790ee81572e4b0f955241974c79a43cbb9f8d0fef069589
+        run: |
+          set -eu
+          archive="$RUNNER_TEMP/k6.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/grafana/k6/releases/download/${K6_VERSION}/k6-${K6_VERSION}-linux-amd64.tar.gz"
+          echo "${K6_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/k6-${K6_VERSION}-linux-amd64/k6" "$RUNNER_TEMP/k6"
+          "$RUNNER_TEMP/k6" version
+      - name: Fabricate loopback fixtures
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/loadtest"
+          node -e '
+            const fs = require("node:fs");
+            const dir = process.argv[1];
+            fs.writeFileSync(`${dir}/fixtures.json`, JSON.stringify({ exam_50: "exam-fixture", assignment_50: "assignment-fixture" }));
+            fs.writeFileSync(`${dir}/students.json`, JSON.stringify([{ fullName: "Fixture Student", nationalCode: "0012345678", password: "fixture-password" }]));
+          ' "$RUNNER_TEMP/loadtest"
+      - name: Inspect the script against a loopback target
+        run: |
+          set -eu
+          "$RUNNER_TEMP/k6" inspect \
+            -e BASE=http://127.0.0.1:4100/api/v1 \
+            -e FIXTURES="$RUNNER_TEMP/loadtest/fixtures.json" \
+            -e STUDENTS="$RUNNER_TEMP/loadtest/students.json" \
+            tools/loadtest/k6-exam-cycle.js > "$RUNNER_TEMP/k6-options.json"
+          node -e '
+            const fs = require("node:fs");
+            const options = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const scenario = options.scenarios && options.scenarios.exam_cycle;
+            if (!scenario || scenario.executor !== "per-vu-iterations" || scenario.iterations !== 1) {
+              console.error("k6 did not export the one-iteration exam_cycle scenario");
+              process.exit(1);
+            }
+            const thresholds = Object.keys(options.thresholds || {});
+            for (const metric of ["login_ms", "save_ms", "submit_ms", "cycle_success", "real_error_rate"]) {
+              if (!thresholds.includes(metric)) {
+                console.error(`k6 exported no threshold for ${metric}`);
+                process.exit(1);
+              }
+            }
+            if (!options.hosts || Object.keys(options.hosts).length !== 0) {
+              console.error("a local target must pin no hostname; k6 received " + JSON.stringify(options.hosts));
+              process.exit(1);
+            }
+            console.log(`k6 parsed and initialized the script: ${thresholds.length} thresholds, local target resolves no name`);
+          ' "$RUNNER_TEMP/k6-options.json"
+      - name: Assert the script refuses a name that is not a loopback literal
+        run: |
+          set -eu
+          # The guard runs in k6's init context, so this refusal happens before a
+          # request can be built: no load is generated and nothing is contacted.
+          if "$RUNNER_TEMP/k6" inspect \
+            -e BASE=http://localhost:4100/api/v1 \
+            -e FIXTURES="$RUNNER_TEMP/loadtest/fixtures.json" \
+            -e STUDENTS="$RUNNER_TEMP/loadtest/students.json" \
+            tools/loadtest/k6-exam-cycle.js > "$RUNNER_TEMP/k6-refused.out" 2> "$RUNNER_TEMP/k6-refused.err"; then
+            echo "k6 accepted localhost, but a local target must be a loopback address literal"
+            exit 1
+          fi
+          grep -q 'not a loopback destination' "$RUNNER_TEMP/k6-refused.err"
+          echo "k6 refused localhost in the init context: no request was built"
+
   cpanel:
     name: cPanel build (Node.js 24)
     runs-on: ubuntu-latest

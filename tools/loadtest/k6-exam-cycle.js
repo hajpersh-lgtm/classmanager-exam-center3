@@ -18,11 +18,13 @@
 // address the entry commits — before any load starts. k6 pins the connection to
 // that address with `hosts` and follows no redirect, so the address proven in
 // `setup` is the address every later request reaches. "Local" is a loopback
-// address only; a compose service name such as `api` is refused.
-// See tools/loadtest/guard.js.
+// address *literal* only (`127.0.0.0/8` or `::1`); `localhost`, `0.0.0.0` and a
+// compose service name such as `api` are refused, so a local run resolves no
+// names and `hosts` stays empty. See tools/loadtest/guard.js.
 //
 // Env:
-//   BASE            API root (default http://localhost:4100/api/v1; local only)
+//   BASE            API root (default http://127.0.0.1:4100/api/v1; local is a
+//                   loopback address literal only)
 //   LOADTEST_ENV    local (default) | staging
 //   LEVEL           50 | 100 | 200 — selects that level's exam and assignment
 //   VUS             number of students (defaults to LEVEL)

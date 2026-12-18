@@ -23,7 +23,9 @@ the first request is built**. If it refuses the target, no HTTP is sent at all.
 | Target | Result |
 | --- | --- |
 | `xdars.ir` and **every** subdomain (`exam.xdars.ir`, `www`, `app`, …) | **Refused, always.** No flag can open it. |
-| `localhost`, a real `127.x.x.x` loopback, `::1`, `0.0.0.0` | Allowed, environment `local` |
+| A loopback **address literal**: `127.0.0.0/8` (`127.0.0.1`, `127.20.30.40`, …), `::1` | Allowed, environment `local` |
+| `localhost` | **Refused.** It is a name: its answer comes from the resolver and the hosts file, so a local run resolves no names. Use `127.0.0.1` |
+| `0.0.0.0` or `::` | **Refused.** The unspecified address is a bind address for a listener, not a destination |
 | A compose service name such as `api` or `api-r12` | **Refused.** A name is not a destination; use the published loopback port |
 | **Any other single-label name** (`api2`, `r12-api`, `web`, `db`, …) | Remote: refused unless it is an approved entry (see below) |
 | A private address (`10.x`, `192.168.x`) | Remote: refused unless it is an approved entry |
@@ -31,15 +33,22 @@ the first request is built**. If it refuses the target, no HTTP is sent at all.
 | `LOADTEST_ENV=production` | Refused, for every target |
 | Non-http(s) URL, credentials in the URL, malformed host, port outside 1–65535 | Refused |
 
-"Local" means a **loopback address and nothing else**. It used to be "anything
-without a dot", and then "loopback plus the service names `api` and `api-r12`";
-both were claims about the operator's setup rather than about the address the
-socket reaches. A name can answer from another compose network, another project
-or a DNS search domain, so no hostname is local: `api` and `api-r12` are refused
-with a message pointing at the loopback port the API publishes. Adding a name
-back is not a supported change — a remote target has to be an audited entry with
-a committed address, because that is the only thing whose destination can be
-proven.
+"Local" means a **loopback address literal and nothing else**. It used to be
+"anything without a dot", then "loopback plus the service names `api` and
+`api-r12`", and both were claims about the operator's setup rather than about the
+address the socket reaches. A name can answer from another compose network,
+another project or a DNS search domain, so no hostname is local — and that
+includes `localhost`, whose answer depends on `/etc/hosts` and the stack's
+address preference. `0.0.0.0`/`::` are refused too: the unspecified address is
+what a server *binds*, not a destination a client can prove it reached.
+
+Because the approved local target is an address literal, a local run resolves
+**nothing**: Node connects to the literal and k6 receives the same literal as
+`BASE` (its `hosts` pin stays empty), so no DNS answer can move a local request
+after approval. `api`, `api-r12`, `localhost` and `0.0.0.0` are refused with a
+message naming `127.0.0.1` instead. Adding a name back is not a supported change —
+a remote target has to be an audited entry with a committed address, because that
+is the only thing whose destination can be proven.
 
 The production refusal is checked **before** the staging policy is even read, so
 it has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
@@ -99,8 +108,25 @@ proof — the connection really has to reach the committed address, and every la
 request is pinned to it, but the remote server itself is not cryptographically
 attested, so a proxy that terminates at the committed address is inside the
 policy. A person with commit rights can add an entry; that commit is the auditable
-control. A local run is loopback only, so there is nothing to pin and nothing to
-prove.
+control. A local run addresses a loopback literal, so there is no name to resolve
+and nothing to prove.
+
+### Runtime validation in CI — and what it is not
+
+`.github/workflows/ci.yml` has a `loadtest` job that installs a pinned k6
+(`v0.54.0`, verified against the checksum published with the release) and runs
+`k6 inspect` on `k6-exam-cycle.js` with `BASE=http://127.0.0.1:4100/api/v1` and
+two fixture files fabricated inside the job. `k6 inspect` executes the script's
+init context — the guard, the imports and the exported options — and prints those
+options as JSON, so the job proves the script loads and parses in the real k6
+runtime and that a local target pins no hostname. It starts no VU, runs no
+scenario and sends no request, and a second step asserts that `localhost` is
+refused before a request exists.
+
+**This is runtime validation, not a load test.** No Smoke, Load, Stress, Spike,
+Soak or Breakpoint run happens in CI: each one needs an approved
+`STAGING_TARGETS` entry (the list is empty) and a disposable environment, which is
+an owner decision, not a pipeline step.
 
 Reset/cleanup in the seeder additionally requires `RESET=1` **and**
 `CONFIRM_RESET=1`.
@@ -244,7 +270,7 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
    never creates an account:
 
    ```sh
-   BASE=http://localhost:4100/api/v1 node tools/loadtest/bootstrap-teacher.mjs
+   BASE=http://127.0.0.1:4100/api/v1 node tools/loadtest/bootstrap-teacher.mjs
    ```
 
    It registers the account, completes its profile and proves both by re-reading
@@ -258,7 +284,7 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
 4. Seed fixtures:
 
    ```sh
-   BASE=http://localhost:4100/api/v1 OUT_DIR=/tmp/r12 node tools/loadtest/seed.mjs
+   BASE=http://127.0.0.1:4100/api/v1 OUT_DIR=/tmp/r12 node tools/loadtest/seed.mjs
    ```
 
    The seeder writes `fixtures.json` (exam and assignment id per level),
@@ -285,16 +311,18 @@ seeder's output directory at `/scripts`.
 ```sh
 docker run --rm --network host \
   -v "$PWD/tools/loadtest:/lt:ro" -v /tmp/r12:/scripts:ro \
-  -e BASE=http://localhost:4100/api/v1 \
+  -e BASE=http://127.0.0.1:4100/api/v1 \
   -e LEVEL=50 -e VUS=50 -e HOLD=60 \
   grafana/k6:0.54.0 run /lt/k6-exam-cycle.js
 ```
 
-`--network host` makes the API on the host's `localhost:4100` reachable. That is
+`--network host` makes the API on the host's `127.0.0.1:4100` reachable. That is
 the only supported way to reach a local API: a compose service name such as
-`api` is **refused**, because the guard can not prove what address it resolves
-to. Publish the API on a loopback port and address `localhost`. Any other host is
-remote and is refused unless it is an approved entry in `STAGING_TARGETS`.
+`api` and the name `localhost` are **refused**, because the guard can not prove
+what address either resolves to. Publish the API on a loopback port and address
+the loopback literal (`127.0.0.1`, or `[::1]` for an IPv6-only listener). Any
+other host is remote and is refused unless it is an approved entry in
+`STAGING_TARGETS`.
 
 ### Exact local smoke command
 
@@ -303,13 +331,13 @@ answers "does the whole cycle work end to end", not "how fast is it".
 
 ```sh
 # 1. seed a tiny level for the smoke
-BASE=http://localhost:4100/api/v1 OUT_DIR=/tmp/r12 STUDENTS=5 LEVELS=5 QUESTIONS=5 \
+BASE=http://127.0.0.1:4100/api/v1 OUT_DIR=/tmp/r12 STUDENTS=5 LEVELS=5 QUESTIONS=5 \
   node tools/loadtest/seed.mjs
 
 # 2. five students, 30-second hold, 5-10 second think time
 docker run --rm --network host \
   -v "$PWD/tools/loadtest:/lt:ro" -v /tmp/r12:/scripts:ro \
-  -e BASE=http://localhost:4100/api/v1 \
+  -e BASE=http://127.0.0.1:4100/api/v1 \
   -e LEVEL=5 -e VUS=5 -e HOLD=30 -e THINK_MIN=5 -e THINK_MAX=10 \
   grafana/k6:0.54.0 run /lt/k6-exam-cycle.js
 ```
@@ -321,7 +349,7 @@ and `cycles_completed` equals the number of VUs.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BASE` | `http://localhost:4100/api/v1` | API root. Subject to the guard. |
+| `BASE` | `http://127.0.0.1:4100/api/v1` | API root. Subject to the guard: local is a loopback address literal only. |
 | `LOADTEST_ENV` | `local` | `local` or `staging` only. A label for the log: it authorizes nothing. |
 | `LEVEL` | `50` | Which seeded level's exam/assignment to use. |
 | `VUS` | `LEVEL` | Number of students. |

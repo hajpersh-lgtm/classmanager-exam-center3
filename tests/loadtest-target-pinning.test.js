@@ -48,8 +48,8 @@ before(async () => {
 
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-/** A listener on loopback, counting the requests it answers. */
-async function listener(t, handler) {
+/** A listener on a loopback address, counting the requests it answers. */
+async function listener(t, handler, address) {
   const state = { hits: 0, paths: [] };
   const server = http.createServer((request, response) => {
     state.hits += 1;
@@ -58,7 +58,8 @@ async function listener(t, handler) {
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    if (address) server.listen(0, address, resolve);
+    else server.listen(0, '127.0.0.1', resolve);
   });
   t.after(() => {
     server.closeAllConnections();
@@ -212,8 +213,13 @@ test('the pin is the proven address, and an unproven address can not become one'
   assert.equal(guard.connectionPin(target, '::ffff:127.0.0.1'), '127.0.0.1', 'a dual-stack socket reports the mapped form');
   assert.throws(() => guard.connectionPin(target, '203.0.113.10'), guard.TargetRefused);
   assert.throws(() => guard.connectionPin(target, ''), guard.TargetRefused);
-  // A local target is loopback by construction and is not pinned.
+  // A local target is an address literal, so nothing is resolved and no pin is
+  // needed. A hand-built "local" target carrying a name is refused instead.
   assert.equal(guard.connectionPin(guard.resolveTarget({}), '198.51.100.7'), null);
+  assert.throws(
+    () => guard.connectionPin({ base: 'http://api:4100/api/v1', host: 'api', environment: 'local', remote: false }, null),
+    (error) => error.name === 'TargetRefused' && /loopback address literal/.test(error.message)
+  );
 });
 
 // ------------------------------------ 5. a redirect changes nothing
@@ -262,36 +268,46 @@ test('a failed identity proof stops the run before any operational request', asy
 test('a refused destination produces zero requests from the seeder', async (t) => {
   const real = await listener(t, ok);
   const saved = { BASE: process.env.BASE, LOADTEST_ENV: process.env.LOADTEST_ENV };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-refused-'));
   const savedLog = console.log;
-  process.env.BASE = `http://203.0.113.10:${real.port}/api/v1`;
-  process.env.LOADTEST_ENV = 'staging';
-  console.log = () => {};
-  let error = null;
-  try {
-    await import(`${seedUrl}?refused=${Math.random().toString(36).slice(2)}`);
-  } catch (thrown) {
-    error = thrown;
-  } finally {
-    console.log = savedLog;
-    if (saved.BASE === undefined) delete process.env.BASE;
-    else process.env.BASE = saved.BASE;
-    if (saved.LOADTEST_ENV === undefined) delete process.env.LOADTEST_ENV;
-    else process.env.LOADTEST_ENV = saved.LOADTEST_ENV;
-    fs.rmSync(dir, { recursive: true, force: true });
+
+  // A remote IP with no entry, and the two look-alikes that are refused as
+  // "not a loopback destination": the unspecified address and the name.
+  for (const [base, environment] of [
+    [`http://203.0.113.10:${real.port}/api/v1`, 'staging'],
+    [`http://0.0.0.0:${real.port}/api/v1`, 'local'],
+    [`http://localhost:${real.port}/api/v1`, 'local']
+  ]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-refused-'));
+    process.env.BASE = base;
+    process.env.LOADTEST_ENV = environment;
+    console.log = () => {};
+    let error = null;
+    try {
+      await import(`${seedUrl}?refused=${Math.random().toString(36).slice(2)}`);
+    } catch (thrown) {
+      error = thrown;
+    } finally {
+      console.log = savedLog;
+      if (saved.BASE === undefined) delete process.env.BASE;
+      else process.env.BASE = saved.BASE;
+      if (saved.LOADTEST_ENV === undefined) delete process.env.LOADTEST_ENV;
+      else process.env.LOADTEST_ENV = saved.LOADTEST_ENV;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    assert.ok(error, `${base} must stop the seeder`);
+    assert.equal(error.name, 'TargetRefused', base);
   }
 
-  assert.ok(error);
-  assert.equal(error.name, 'TargetRefused');
-  assert.equal(real.state.hits, 0);
+  assert.equal(real.state.hits, 0, 'no refused target produced a request');
 });
 
-// ---------------------------------------- 7. real loopback is allowed
+// ------------------------- 7. local is a loopback address literal only
 
-test('a real loopback destination is local and works without a pin', async (t) => {
+test('a real loopback literal is local and works without a pin', async (t) => {
   const real = await listener(t, ok);
 
-  for (const base of ['http://localhost:4100/api/v1', 'http://127.0.0.1:4100/api/v1', 'http://[::1]:4100/api/v1']) {
+  for (const base of ['http://127.0.0.1:4100/api/v1', 'http://127.20.30.40:4100/api/v1', 'http://[::1]:4100/api/v1']) {
     const target = guard.resolveTarget({ BASE: base });
     assert.equal(target.remote, false, base);
     assert.equal(target.environment, 'local', base);
@@ -300,15 +316,54 @@ test('a real loopback destination is local and works without a pin', async (t) =
   assert.equal(guard.isLoopbackAddress('127.255.255.254'), true);
   assert.equal(guard.isLoopbackAddress('::1'), true);
   assert.equal(guard.isLoopbackAddress('::ffff:127.0.0.1'), true);
-  for (const address of ['10.0.0.5', '192.168.1.10', '203.0.113.10', 'localhost', '']) {
+  for (const address of ['10.0.0.5', '192.168.1.10', '203.0.113.10', 'localhost', '0.0.0.0', '::', '']) {
     assert.equal(guard.isLoopbackAddress(address), false, address);
   }
 
-  // A local client is not pinned, resolves normally and still reaches the API.
+  // A local client is not pinned (nothing is resolved) and still reaches the API.
   const local = client.createClient(`http://127.0.0.1:${real.port}/api/v1`);
   assert.equal(local.pinned, false);
   assert.deepEqual(await local.call('GET', '/workspaces'), { ok: true });
   assert.equal(real.state.hits, 1);
+});
+
+test('0.0.0.0 is refused: it is the unspecified address, not a loopback peer', () => {
+  // A dev server binds 0.0.0.0, so it looked like a destination. A client that
+  // connects to it lands on whatever the stack chooses (127.0.0.1 on Linux) and
+  // the guard can neither name nor prove that address.
+  assert.equal(guard.isLocalHost('0.0.0.0'), false);
+  assert.throws(
+    () => guard.resolveTarget({ BASE: 'http://0.0.0.0:4100/api/v1' }),
+    (error) => error.name === 'TargetRefused' && /unspecified address/.test(error.message)
+  );
+  assert.throws(
+    () => guard.resolveTarget({ BASE: 'http://[::]:4100/api/v1' }),
+    (error) => error.name === 'TargetRefused' && /unspecified address/.test(error.message)
+  );
+});
+
+test('a local destination can not change after approval: the literal decides it', async (t) => {
+  const first = await listener(t, ok, '127.0.0.1');
+  const second = await listener(t, ok, '127.0.0.2');
+
+  const target = guard.resolveTarget({ BASE: `http://127.0.0.1:${first.port}/api/v1` });
+  assert.equal(target.host, '127.0.0.1');
+  assert.equal(guard.normalizeAddress(target.host), '127.0.0.1', 'the approved local target is an address literal');
+
+  // Nothing is resolved: the request reaches the approved literal and the other
+  // loopback address receives nothing. There is no name whose answer a DNS
+  // change could redirect.
+  const local = client.createClient(target.base);
+  assert.deepEqual(await local.call('GET', '/workspaces'), { ok: true });
+  assert.equal(first.state.hits, 1);
+  assert.equal(second.state.hits, 0);
+
+  // And the only name a caller might try is refused before any request.
+  assert.throws(
+    () => guard.resolveTarget({ BASE: `http://localhost:${first.port}/api/v1` }),
+    (error) => error.name === 'TargetRefused' && /not a loopback destination/.test(error.message)
+  );
+  assert.equal(first.state.hits, 1, 'the refused name sent nothing');
 });
 
 // ------------------------------- 8. an approved staging target works
@@ -383,4 +438,16 @@ test('both runtimes share one policy: same guard, same pin, no side path', () =>
   assert.equal(/export const LOCAL_SERVICE_HOSTS/.test(guardSource), false, 'the hostname allowlist is gone');
   assert.match(guardSource, /export const STAGING_TARGETS = Object\.freeze\(\[/);
   assert.match(guardSource, /export function connectionPin/);
+
+  // The local default both runtimes receive is a loopback literal, and k6 pins
+  // no name for it because there is no name to pin.
+  assert.equal(guard.DEFAULT_BASE, 'http://127.0.0.1:4100/api/v1');
+  assert.deepEqual(guard.stagingHostsPin(guard.resolveTarget({})), {});
+  for (const [label, source] of [
+    ['k6', k6],
+    ['seed', seed],
+    ['bootstrap', bootstrap]
+  ]) {
+    assert.equal(/http:\/\/localhost/.test(source), false, `${label} carries no localhost default`);
+  }
 });

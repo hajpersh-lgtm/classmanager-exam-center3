@@ -199,7 +199,7 @@ async function runSeed(options) {
   const savedLog = console.log;
 
   Object.assign(process.env, {
-    BASE: 'http://localhost:4100/api/v1',
+    BASE: 'http://127.0.0.1:4100/api/v1',
     OUT_DIR: dir,
     STUDENTS: '3',
     QUESTIONS: '2',
@@ -570,7 +570,7 @@ async function runBootstrap(options) {
   const savedLog = console.log;
 
   Object.assign(process.env, {
-    BASE: 'http://localhost:4100/api/v1',
+    BASE: 'http://127.0.0.1:4100/api/v1',
     TEACHER_EMAIL: 'r12.teacher@example.test',
     TEACHER_PASSWORD: 'LoadTest123!'
   });
