@@ -492,8 +492,10 @@
           if (draft) draft.bankQuestionId = item.bankQuestionId;
         });
         current.committedCount = current.questions.filter((q) => q.bankQuestionId).length;
-        current.status = 'committed';
-        current.committedAt = U.nowIso();
+        // A partial transfer must remain retryable. Successful drafts already
+        // carry bankQuestionId and are excluded from the next attempt.
+        current.status = errors.length === 0 ? 'committed' : 'review';
+        current.committedAt = errors.length === 0 ? U.nowIso() : null;
         current.updatedAt = U.nowIso();
         st.meta = U.mergeKeepUnknown(st.meta, { lastImportAt: U.nowIso(), lastImportKind: 'cmq' });
         return current.committedCount;
