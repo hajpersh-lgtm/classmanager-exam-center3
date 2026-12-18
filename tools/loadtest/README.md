@@ -206,6 +206,15 @@ The summary prints `avg, min, med, max, p(90), p(95), p(99)` for every Trend.
    `students-manifest.json` (the workspace id and a SHA-256 of every national
    code this `OUT_DIR` created — the proof of which accounts are its own).
 
+   `OUT_DIR` is owner-only: it is created (or tightened) to `0700`, and each
+   file is written atomically as a `0600` temporary file renamed over its
+   target, so an interrupted run leaves the previous file intact and a
+   pre-existing world-readable file is replaced rather than written through.
+   The mode is read back after the write; a filesystem that can not enforce it
+   (FAT/exFAT, some network or overlay mounts) stops the seeder before its
+   first request instead of leaving credentials readable. See
+   `tools/loadtest/secure-output.js`.
+
 ---
 
 ## 5. Running

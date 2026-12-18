@@ -23,6 +23,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeSecureJson } from './secure-output.js';
 
 export const STUDENT_MANIFEST_FILE = 'students-manifest.json';
 
@@ -126,7 +127,13 @@ export function mergeManifestEntries(manifest, workspaceId, rows) {
   return { workspaceId: id, students: base };
 }
 
+/**
+ * Writes the manifest into `dir` atomically and owner-only (`0600` inside a
+ * `0700` directory): it maps student names to national-code hashes, so it is
+ * credential-adjacent and must not be readable by another local account. See
+ * ./secure-output.js — an environment that can not enforce those modes stops the
+ * run instead of receiving a world-readable file.
+ */
 export function writeStudentManifest(dir, manifest) {
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, STUDENT_MANIFEST_FILE), JSON.stringify(manifest, null, 2));
+  writeSecureJson(path.join(dir, STUDENT_MANIFEST_FILE), manifest);
 }

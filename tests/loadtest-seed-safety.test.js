@@ -210,7 +210,8 @@ async function runSeed(options) {
   if (settings.env) Object.assign(process.env, settings.env);
 
   globalThis.fetch = createServer(settings, requests);
-  console.log = () => {};
+  const logs = [];
+  console.log = (...parts) => logs.push(parts.join(' '));
   let error = null;
   try {
     await import(`${SEED_URL}?case=${++caseId}`);
@@ -224,7 +225,7 @@ async function runSeed(options) {
       else process.env[key] = saved[key];
     }
   }
-  return { error: error, requests: requests, dir: dir };
+  return { error: error, requests: requests, dir: dir, logs: logs };
 }
 
 /**
@@ -632,4 +633,76 @@ test('a pending registration stops the bootstrap before any profile write', asyn
     ['POST /auth/teacher/register'],
     'registering the account is the only write; nothing followed it'
   );
+});
+
+// ------------------------------- 5. owner-only, atomic credential output
+
+const modeOf = (target) => fs.statSync(target).mode & 0o777;
+const octal = (mode) => `0${mode.toString(8).padStart(3, '0')}`;
+
+test('a successful run leaves OUT_DIR at 0700 and every output file at 0600', async (t) => {
+  const run = await runSeed({});
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  assert.equal(modeOf(run.dir), 0o700, `OUT_DIR must be 0700, not ${octal(modeOf(run.dir))}`);
+  for (const name of ['fixtures.json', 'students.json', manifestModule.STUDENT_MANIFEST_FILE]) {
+    const file = outputFile(run.dir, name);
+    assert.ok(fs.existsSync(file), `${name} exists`);
+    assert.equal(modeOf(file), 0o600, `${name} must be 0600, not ${octal(modeOf(file))}`);
+  }
+  // students.json is the credential file: nothing else in OUT_DIR may be
+  // readable by another local account either.
+  for (const name of fs.readdirSync(run.dir)) {
+    assert.equal(modeOf(outputFile(run.dir, name)) & 0o077, 0, `${name} grants no group or other access`);
+  }
+  assert.deepEqual(
+    fs.readdirSync(run.dir).filter((name) => name.endsWith('.tmp')),
+    [],
+    'the atomic write leaves no staged file behind'
+  );
+});
+
+test('a permissive OUT_DIR and an existing 0644 students.json are tightened by the run', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-seed-'));
+  fs.chmodSync(dir, 0o755);
+  fs.writeFileSync(outputFile(dir, 'students.json'), 'stale credentials');
+  fs.chmodSync(outputFile(dir, 'students.json'), 0o644);
+  const run = await runSeed({ dir: dir });
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  assert.equal(modeOf(run.dir), 0o700, 'an existing OUT_DIR is secured, not inherited');
+  assert.equal(modeOf(outputFile(run.dir, 'students.json')), 0o600, 'the old world-readable file is replaced at 0600');
+  assert.notEqual(fs.readFileSync(outputFile(run.dir, 'students.json'), 'utf8'), 'stale credentials');
+});
+
+test('an OUT_DIR that can not be secured stops the seeder before its first request', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loadtest-seed-'));
+  const blocked = outputFile(dir, 'r12');
+  fs.writeFileSync(blocked, 'not a directory');
+  const run = await runSeed({ dir: blocked });
+  cleanup(t, dir);
+
+  assert.ok(run.error, 'the seeder stops');
+  assert.match(run.error.message, /output directory/);
+  assert.match(run.error.message, /Nothing was written/);
+  assert.equal(run.requests.length, 0, 'not one request: the output location is checked before the sign-in');
+  assert.equal(mutations(run.requests).length, 0);
+  assert.equal(fs.readFileSync(blocked, 'utf8'), 'not a directory');
+});
+
+test('no log line carries a national code or a password', async (t) => {
+  const run = await runSeed({});
+  cleanup(t, run.dir);
+  assert.equal(run.error, null, run.error && run.error.message);
+
+  const logs = run.logs.join('\n');
+  const rows = fixtures.studentRows(3, 'Student123!');
+  for (const row of rows) {
+    assert.equal(logs.includes(row.nationalCode), false, `the log must not carry a national code (${row.fullName})`);
+  }
+  assert.equal(logs.includes('Student123!'), false, 'the log must not carry the student password');
+  assert.equal(logs.includes('LoadTest123!'), false, 'the log must not carry the teacher password');
+  assert.ok(logs.includes('students and'), 'the run still reports its result');
 });

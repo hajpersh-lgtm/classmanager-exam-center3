@@ -44,12 +44,20 @@
 // the run with the endpoint in the message and zero writes, deletes or imports.
 // A list it could not read is never read as an empty list.
 //
+// OUTPUT — OUT_DIR holds credentials (students.json: a national code and a
+// password per student) and the identity manifest, so it is owner-only: the
+// directory is created or tightened to 0700, every file is written atomically as
+// a 0600 temporary file renamed over its target, and the mode is read back. A
+// filesystem that can not enforce those modes stops the run before the first
+// request — there is no insecure fallback. See tools/loadtest/secure-output.js.
+//
 // Env:
 //   BASE              API root (default http://localhost:4100/api/v1; local only)
 //   LOADTEST_ENV      local (default) | staging
 //   OUT_DIR           where fixtures.json / students.json / students-manifest.json
-//                     are written (default /tmp/r12); the manifest is the proof of
-//                     which accounts this OUT_DIR created
+//                     are written (default /tmp/r12), owner-only; the manifest is
+//                     the proof of which accounts this OUT_DIR created. Must be a
+//                     filesystem that supports POSIX modes.
 //   STUDENTS          number of students to seed (default 200, max 2000)
 //   QUESTIONS         number of MCQ questions to seed (default 10, max 60)
 //   LEVELS            comma-separated load levels (default 50,100,200)
@@ -85,6 +93,7 @@ import {
 } from './fixtures.js';
 import { assessWorkspaceOwnership, ownershipMessage } from './workspace-ownership.js';
 import { maskNationalCode, outputRows, reconcileStudents } from './students.js';
+import { ensureSecureDir, writeSecureJson } from './secure-output.js';
 import {
   assessStudentManifest,
   mergeManifestEntries,
@@ -172,6 +181,14 @@ async function readList(route, what) {
     );
   }
 }
+
+// ------------------------------------------------------------------- output
+// The output directory is secured before the first request: an OUT_DIR on a
+// filesystem that can not enforce owner-only modes (or a path that is not a
+// directory) must stop the run with zero writes, not be discovered after the
+// workspace has been seeded. Securing it here also means no credential file is
+// ever created next to a directory another local account can list.
+ensureSecureDir(OUT_DIR);
 
 // ------------------------------------------------------------------ teacher
 // Sign-in only. The account and its profile are a prerequisite created by
@@ -501,8 +518,12 @@ for (const level of LEVELS) {
 // -------------------------------------------------------------------- output
 // Only confirmed rows are written: every one of them matched name + national
 // code in the roster, was recorded in this OUT_DIR's manifest, and signed in.
+//
+// Both files are written atomically and owner-only (0600 inside the 0700
+// OUT_DIR): students.json carries national codes and passwords, so it must never
+// be world-readable and never exist half-written. A write that can not be made
+// secure stops the run — see tools/loadtest/secure-output.js.
 const verified = outputRows(rows.filter((row) => provenNames.has(row.fullName)));
-fs.mkdirSync(OUT_DIR, { recursive: true });
-fs.writeFileSync(path.join(OUT_DIR, 'fixtures.json'), JSON.stringify(fixtures, null, 2));
-fs.writeFileSync(path.join(OUT_DIR, 'students.json'), JSON.stringify(verified, null, 2));
+writeSecureJson(path.join(OUT_DIR, 'fixtures.json'), fixtures);
+writeSecureJson(path.join(OUT_DIR, 'students.json'), verified);
 console.log('wrote', verified.length, 'students and', LEVELS.length, 'levels to', OUT_DIR);
