@@ -1,7 +1,16 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { ClassRoom, Exam, ExamAssignment, ExamAttempt, Student } from '../../database/entities';
+import {
+  ClassRoom,
+  Exam,
+  ExamAnswer,
+  ExamAssignment,
+  ExamAttempt,
+  GradingRecord,
+  PublishedResult,
+  Student
+} from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -131,6 +140,64 @@ export class AssignmentsController {
     await this.assignments.delete({ id });
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.deleted', entity: 'assignment', entityId: id });
     return { ok: true, deleted: true };
+  }
+
+  /**
+   * Permanent deletion of one assignment together with everything that belongs
+   * to that assignment and to nothing else: the students' attempts, their
+   * answers, the grading records and the published results.
+   *
+   * The scope is the assignment id, never the exam id: the exam itself, its
+   * questions and every other assignment of the same exam stay untouched.
+   *
+   * One transaction, one row lock. A concurrent or repeated request waits on the
+   * lock and then finds nothing left to delete, so it is refused instead of
+   * running twice; a failure anywhere inside the transaction rolls the whole
+   * purge back, so a half-deleted assignment can never remain.
+   */
+  @Delete('assignments/:id/permanent')
+  async purge(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const userId = actor(principal);
+    const existing = await this.assignments.findOne({ where: { id } });
+    if (!existing) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
+    await this.access.requireManager(userId, existing.workspaceId);
+    return this.assignments.manager.transaction(async (manager) => {
+      const locked = await manager
+        .getRepository(ExamAssignment)
+        .createQueryBuilder('assignment')
+        .setLock('pessimistic_write')
+        .where('assignment.id = :id', { id })
+        .getOne();
+      // Revalidated under the lock: a request that lost the race (or a retry of
+      // one that already committed) gets a controlled refusal, not a second run.
+      if (!locked) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
+      if (locked.workspaceId !== existing.workspaceId) throw errors.forbidden();
+
+      const attempts = await manager.getRepository(ExamAttempt).find({ where: { assignmentId: id }, select: ['id'] });
+      const attemptIds = attempts.map((attempt) => attempt.id);
+      let answers = 0;
+      let gradings = 0;
+      let results = 0;
+      if (attemptIds.length) {
+        answers = (await manager.getRepository(ExamAnswer).delete({ attemptId: In(attemptIds) })).affected ?? 0;
+        gradings = (await manager.getRepository(GradingRecord).delete({ attemptId: In(attemptIds) })).affected ?? 0;
+        results = (await manager.getRepository(PublishedResult).delete({ attemptId: In(attemptIds) })).affected ?? 0;
+        await manager.getRepository(ExamAttempt).delete({ assignmentId: id });
+      }
+      await manager.getRepository(ExamAssignment).delete({ id });
+      await this.audit.record(
+        {
+          workspaceId: locked.workspaceId,
+          actorUserId: userId,
+          action: 'assignment.purged',
+          entity: 'assignment',
+          entityId: id,
+          metadata: { classId: locked.classId, attempts: attemptIds.length }
+        },
+        manager
+      );
+      return { ok: true, deleted: true, attempts: attemptIds.length, answers, gradings, results };
+    });
   }
 
   /**
