@@ -194,6 +194,10 @@ export class AssignmentsController {
       // one that already committed) gets a controlled refusal, not a second run.
       if (!locked) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
       if (locked.workspaceId !== existing.workspaceId) throw errors.forbidden();
+      // The manager gate is re-read inside this transaction through the
+      // transaction manager's own repositories, so a membership removed or a
+      // role lowered after the first check refuses the purge before any delete.
+      await this.access.requireManagerInTransaction(manager, userId, locked.workspaceId);
       // Ownership is read from the locked row, never from the unlocked copy:
       // the manager role alone is not enough, because every `teacher` in the
       // workspace passes it. Nothing is deleted when this refuses.

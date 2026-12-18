@@ -88,6 +88,102 @@ test('confirming sends exactly one request and reports the success message', asy
   assert.match(toastText(), /آزمون و تمام نتایج مرتبط با آن با موفقیت حذف شدند/);
 });
 
+// ---------------------------------------------------------------------------
+// The assignments table offers «حذف دائمی» only when the server says so
+// explicitly (`row.canPurge === true`). false, null and undefined hide it.
+// ---------------------------------------------------------------------------
+
+require(path.join(root, 'src', 'core', 'paged-list.js'));
+require(path.join(root, 'src', 'ui', 'server-teacher.js'));
+
+function listEnvelope(items, requestPath) {
+  const query = new URL('http://test' + requestPath).searchParams;
+  const page = Number(query.get('page') || 1);
+  const pageSize = Number(query.get('pageSize') || 25);
+  return { items, total: items.length, page, pageSize, totalPages: 1 };
+}
+
+async function renderAssignmentsTable(rows) {
+  const CM = shim.CM;
+  const lists = {
+    '/workspaces/ws-1/exams': [],
+    '/workspaces/ws-1/classes': [],
+    '/workspaces/ws-1/students': [],
+    '/workspaces/ws-1/assignments': rows
+  };
+  const client = {
+    get: async (requestPath) => {
+      const pathOnly = String(requestPath).split('?')[0];
+      if (!Object.prototype.hasOwnProperty.call(lists, pathOnly)) {
+        throw new Error('unexpected request: ' + requestPath);
+      }
+      return listEnvelope(lists[pathOnly], requestPath);
+    }
+  };
+  const app = shim.renderHost();
+  CM.serverCtx = {
+    state: {
+      view: 'assignments',
+      client,
+      workspaceId: 'ws-1',
+      workspace: { name: 'فضای آزمایشی', role: 'teacher' },
+      session: { user: { name: 'معلم' } }
+    },
+    app: () => app,
+    setView(node, children) {
+      node.children = [];
+      node._text = '';
+      const append = (child) => {
+        if (child == null || child === false) return;
+        if (Array.isArray(child)) child.forEach(append);
+        else if (child && child.tagName) node.appendChild(child);
+      };
+      append(children);
+    },
+    errorBox: (message) => CM.dom.h('div', { class: 'error-box', text: message }),
+    pageHead: (title, subtitle, actions) => CM.dom.pageHead(title, subtitle, actions),
+    renderTeacher: () => {},
+    logout: () => {}
+  };
+  await CM.serverTeacher.render('assignments');
+  return app;
+}
+
+function assignmentRow(overrides) {
+  return Object.assign(
+    {
+      id: 'a1',
+      examTitle: 'آزمون نمونه',
+      className: 'کلاس ششم',
+      studentName: '',
+      dueAt: null,
+      attemptCount: 0,
+      active: true
+    },
+    overrides
+  );
+}
+
+function purgeButtons(node) {
+  return shim
+    .findAll(node, (child) => child.tagName === 'BUTTON')
+    .filter((child) => child.textContent.includes('حذف دائمی'));
+}
+
+test('the permanent-delete button is hidden for canPurge false, null and undefined', async () => {
+  for (const canPurge of [false, null, undefined]) {
+    const app = await renderAssignmentsTable([assignmentRow({ id: 'row-' + String(canPurge), canPurge })]);
+    assert.equal(purgeButtons(app).length, 0, `canPurge=${String(canPurge)} must not offer permanent deletion`);
+  }
+});
+
+test('the permanent-delete button is offered only when canPurge is explicitly true', async () => {
+  const app = await renderAssignmentsTable([assignmentRow({ id: 'row-true', canPurge: true })]);
+  const buttons = purgeButtons(app);
+  assert.equal(buttons.length, 1, 'canPurge=true offers the action');
+  assert.match(buttons[0].className, /btn-danger/);
+});
+
 test('a failed request keeps the dialog open and usable for a retry', async () => {
   let attempts = 0;
   const failure = 'حذف آزمایشی ناموفق بود یکتا';

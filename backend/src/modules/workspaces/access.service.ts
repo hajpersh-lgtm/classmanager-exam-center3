@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { TeacherProfile, User, Workspace, WorkspaceMembership } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { teacherProfileComplete } from '../auth/teacher-profile';
@@ -30,12 +30,16 @@ export class WorkspaceAccess {
    * passes through, so the rule cannot be bypassed by calling an endpoint
    * directly. The platform administrator is exempt.
    */
-  private async assertProfileComplete(userId: string) {
-    const profile = await this.teacherProfiles.findOne({ where: { userId } });
+  private async assertProfileCompleteWith(
+    teacherProfiles: Repository<TeacherProfile>,
+    users: Repository<User>,
+    userId: string
+  ) {
+    const profile = await teacherProfiles.findOne({ where: { userId } });
     if (teacherProfileComplete(profile)) return;
     // The platform administrator keeps full access regardless of their own
     // profile, so promoting a teacher never locks the installation.
-    const user = await this.users.findOne({ where: { id: userId } });
+    const user = await users.findOne({ where: { id: userId } });
     if (user && user.isPlatformAdmin === true) return;
     throw errors.profileIncomplete();
   }
@@ -57,23 +61,75 @@ export class WorkspaceAccess {
     }));
   }
 
-  async requireMember(userId: string, workspaceId: string): Promise<MembershipContext> {
-    const workspace = await this.workspaces.findOne({ where: { id: workspaceId } });
+  private async readMembership(
+    repos: {
+      workspaces: Repository<Workspace>;
+      memberships: Repository<WorkspaceMembership>;
+      teacherProfiles: Repository<TeacherProfile>;
+      users: Repository<User>;
+    },
+    userId: string,
+    workspaceId: string
+  ): Promise<MembershipContext> {
+    const workspace = await repos.workspaces.findOne({ where: { id: workspaceId } });
     if (!workspace) throw errors.notFound('فضای کاری پیدا نشد.');
     if (workspace.ownerUserId === userId) {
-      await this.assertProfileComplete(userId);
+      await this.assertProfileCompleteWith(repos.teacherProfiles, repos.users, userId);
       return { workspace, role: 'owner' };
     }
-    const membership = await this.memberships.findOne({ where: { workspaceId, userId, status: 'active' } });
+    const membership = await repos.memberships.findOne({ where: { workspaceId, userId, status: 'active' } });
     if (!membership) throw errors.forbidden('به این فضای کاری دسترسی ندارید.');
-    await this.assertProfileComplete(userId);
+    await this.assertProfileCompleteWith(repos.teacherProfiles, repos.users, userId);
     return { workspace, role: membership.role };
   }
 
-  async requireManager(userId: string, workspaceId: string): Promise<MembershipContext> {
-    const ctx = await this.requireMember(userId, workspaceId);
+  private assertManagerRole(ctx: MembershipContext): MembershipContext {
     if (!['owner', 'teacher'].includes(ctx.role)) throw errors.forbidden('این عملیات نیازمند دسترسی مدیریتی است.');
     return ctx;
+  }
+
+  async requireMember(userId: string, workspaceId: string): Promise<MembershipContext> {
+    return this.readMembership(
+      {
+        workspaces: this.workspaces,
+        memberships: this.memberships,
+        teacherProfiles: this.teacherProfiles,
+        users: this.users
+      },
+      userId,
+      workspaceId
+    );
+  }
+
+  async requireManager(userId: string, workspaceId: string): Promise<MembershipContext> {
+    return this.assertManagerRole(await this.requireMember(userId, workspaceId));
+  }
+
+  /**
+   * The manager gate re-read inside the caller's transaction, through the
+   * transaction manager's repositories. A destructive operation calls this
+   * under its own lock so a membership removed or a role lowered after the
+   * first check cannot continue: the exact `requireManager` policy (workspace
+   * owner, active membership, complete profile, `owner`/`teacher` role) is
+   * applied to the transaction's view of the rows before anything is deleted.
+   */
+  async requireManagerInTransaction(
+    manager: EntityManager,
+    userId: string,
+    workspaceId: string
+  ): Promise<MembershipContext> {
+    return this.assertManagerRole(
+      await this.readMembership(
+        {
+          workspaces: manager.getRepository(Workspace),
+          memberships: manager.getRepository(WorkspaceMembership),
+          teacherProfiles: manager.getRepository(TeacherProfile),
+          users: manager.getRepository(User)
+        },
+        userId,
+        workspaceId
+      )
+    );
   }
 
   /** A student may only ever act inside their own workspace. */

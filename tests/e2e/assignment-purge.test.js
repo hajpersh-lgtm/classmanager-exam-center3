@@ -16,8 +16,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createRequire } = require('node:module');
 
 const H = require('./helpers');
+
+// The lock-holder connection is the backend's own `pg` dependency, exactly as
+// tests/e2e/helpers.js loads it.
+const backendRequire = createRequire(path.join(__dirname, '..', '..', 'backend', 'package.json'));
+const { Client } = backendRequire('pg');
 
 function expect(response, status, label) {
   assert.equal(
@@ -31,6 +38,69 @@ function expect(response, status, label) {
 async function count(context, sql, args) {
   const result = await context.db.query(sql, args);
   return Number(result.rows[0].n);
+}
+
+function databaseUrl() {
+  const url = String(process.env.E2E_DATABASE_URL || process.env.DATABASE_URL || '').trim();
+  if (!url) throw new Error('No database URL for the lock-holder connection.');
+  return url;
+}
+
+async function createAssignmentInWorkspace(session, workspaceId, examId, classId) {
+  const response = await session.post(`/workspaces/${workspaceId}/assignments`, { examId, classId });
+  if (response.status !== 201) {
+    throw new Error(`assignment creation failed: ${response.status} ${JSON.stringify(response.body)}`);
+  }
+  return response.body;
+}
+
+async function activeMembership(session, workspaceId, userId) {
+  const list = expect(await session.get(`/workspaces/${workspaceId}/members`), 200, 'read members');
+  const rows = Array.isArray(list) ? list : list.items;
+  const row = rows.find((member) => member.userId === userId && member.status === 'active');
+  assert.ok(row, 'the member must be active before the purge starts');
+  return row;
+}
+
+async function waitForBlockedPurge(context, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await context.db.query(
+      `SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND query ILIKE '%exam_assignments%'`
+    );
+    if (Number(result.rows[0].n) > 0) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+/**
+ * Holds the assignment row lock while the purge is in flight, so the purge has
+ * already passed its first manager check and is waiting inside its transaction.
+ * `change` runs (and commits on its own connection) before the lock is
+ * released, so the transaction's own revalidation must see the new state.
+ */
+async function purgeAcrossMembershipChange(context, assignmentId, purge, change) {
+  const locker = new Client({ connectionString: databaseUrl() });
+  await locker.connect();
+  try {
+    await locker.query('BEGIN');
+    const locked = await locker.query('SELECT id FROM exam_assignments WHERE id = $1 FOR UPDATE', [assignmentId]);
+    assert.equal(locked.rowCount, 1, 'the lock-holder must lock the assignment row');
+    const pending = purge();
+    const blocked = await waitForBlockedPurge(context);
+    if (!blocked) {
+      await locker.query('ROLLBACK');
+      await pending;
+      throw new Error('the purge never blocked on the assignment row lock');
+    }
+    await change();
+    await locker.query('ROLLBACK');
+    return await pending;
+  } finally {
+    await locker.end();
+  }
 }
 
 /** Starts an attempt, answers the given questions and submits it. */
@@ -204,6 +274,162 @@ test('permanent assignment deletion — over the running API', async (t) => {
       1,
       'a refused delete must leave the released result in place'
     );
+  });
+
+  // ------------------------------------------------------------------------
+  // 6c. and 6d. The manager gate is re-read inside the purge transaction
+  // ------------------------------------------------------------------------
+  await t.test('6c. a membership removed after the first check refuses the purge inside the transaction', async () => {
+    // The colleague is a teacher of this workspace and creates the assignment,
+    // so the initial manager check and the ownership rule both pass.
+    const owned = await createAssignmentInWorkspace(
+      colleague.session,
+      teacher.workspaceId,
+      otherExam.examId,
+      classroom.id
+    );
+    context.track('assignments', owned.id);
+    const attemptId = await takeExam(firstSession, owned.id, {
+      [otherExam.mcq.id]: 1,
+      [otherExam.essay.id]: 'پاسخ برای آزمون لغو عضویت'
+    });
+    const membership = await activeMembership(teacher.session, teacher.workspaceId, colleague.userId);
+
+    const refused = await purgeAcrossMembershipChange(
+      context,
+      owned.id,
+      () => colleague.session.del(`/assignments/${owned.id}/permanent`),
+      async () => {
+        const removed = await teacher.session.del(
+          `/workspaces/${teacher.workspaceId}/members/${membership.id}`
+        );
+        assert.equal(removed.status, 200, `remove membership: ${removed.status} ${JSON.stringify(removed.body)}`);
+      }
+    );
+
+    assert.equal(refused.status, 403, `revoked: got ${refused.status} ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body?.error?.code, 'FORBIDDEN', 'the refusal is an authorization error');
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [owned.id]),
+      1,
+      'a refused delete must leave the assignment in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [owned.id]),
+      1,
+      'a refused delete must leave the attempt in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [attemptId]),
+      2,
+      'a refused delete must leave both answers in place'
+    );
+
+    // Restore the colleague as a teacher of this workspace for the next case.
+    const restored = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+      email: colleague.email,
+      role: 'teacher'
+    });
+    assert.equal(restored.status, 201, `restore colleague: ${restored.status} ${JSON.stringify(restored.body)}`);
+  });
+
+  await t.test('6d. a role lowered to assistant after the first check refuses the purge inside the transaction', async () => {
+    const owned = await createAssignmentInWorkspace(
+      colleague.session,
+      teacher.workspaceId,
+      otherExam.examId,
+      classroom.id
+    );
+    context.track('assignments', owned.id);
+    const attemptId = await takeExam(firstSession, owned.id, {
+      [otherExam.mcq.id]: 0,
+      [otherExam.essay.id]: 'پاسخ برای آزمون تغییر نقش'
+    });
+    const membership = await activeMembership(teacher.session, teacher.workspaceId, colleague.userId);
+
+    const refused = await purgeAcrossMembershipChange(
+      context,
+      owned.id,
+      () => colleague.session.del(`/assignments/${owned.id}/permanent`),
+      async () => {
+        const removed = await teacher.session.del(
+          `/workspaces/${teacher.workspaceId}/members/${membership.id}`
+        );
+        assert.equal(removed.status, 200, `remove membership: ${removed.status} ${JSON.stringify(removed.body)}`);
+        const invited = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+          email: colleague.email,
+          role: 'assistant'
+        });
+        assert.equal(invited.status, 201, `invite as assistant: ${invited.status} ${JSON.stringify(invited.body)}`);
+        assert.equal(invited.body.role, 'assistant');
+      }
+    );
+
+    assert.equal(refused.status, 403, `assistant: got ${refused.status} ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body?.error?.code, 'FORBIDDEN', 'the refusal is an authorization error');
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_assignments WHERE id = $1', [owned.id]),
+      1,
+      'a refused delete must leave the assignment in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_attempts WHERE assignment_id = $1', [owned.id]),
+      1,
+      'a refused delete must leave the attempt in place'
+    );
+    assert.equal(
+      await count(context, 'SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id = $1', [attemptId]),
+      2,
+      'a refused delete must leave both answers in place'
+    );
+
+    // Restore the colleague as a teacher of this workspace.
+    const assistant = await activeMembership(teacher.session, teacher.workspaceId, colleague.userId);
+    const removed = await teacher.session.del(`/workspaces/${teacher.workspaceId}/members/${assistant.id}`);
+    assert.equal(removed.status, 200);
+    const restored = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+      email: colleague.email,
+      role: 'teacher'
+    });
+    assert.equal(restored.status, 201, `restore colleague: ${restored.status} ${JSON.stringify(restored.body)}`);
+  });
+
+  // ------------------------------------------------------------------------
+  // 6e. The workspace owner and the platform administrator keep the access
+  // the current policy gives them
+  // ------------------------------------------------------------------------
+  await t.test('6e. the workspace owner and the platform administrator keep their current access', async () => {
+    // The workspace owner created this assignment, so the purge succeeds.
+    const ownerOwned = await H.createAssignment(teacher, { examId: otherExam.examId, classId: classroom.id });
+    context.track('assignments', ownerOwned.id);
+    const ownerPurged = expect(
+      await teacher.session.del(`/assignments/${ownerOwned.id}/permanent`),
+      200,
+      'workspace owner purge'
+    );
+    assert.equal(ownerPurged.deleted, true);
+
+    // A platform administrator is exempt from the ownership rule, as before,
+    // and still passes the workspace gate through an active membership.
+    const admin = await H.teacherFixture(context, { name: 'E2E Purge Platform Admin' });
+    await context.db.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [admin.userId]);
+    try {
+      const invited = await teacher.session.post(`/workspaces/${teacher.workspaceId}/members`, {
+        email: admin.email,
+        role: 'teacher'
+      });
+      assert.equal(invited.status, 201, `invite platform admin: ${invited.status} ${JSON.stringify(invited.body)}`);
+      const colleagueOwned = await H.createAssignment(teacher, { examId: otherExam.examId, classId: classroom.id });
+      context.track('assignments', colleagueOwned.id);
+      const adminPurged = expect(
+        await admin.session.del(`/assignments/${colleagueOwned.id}/permanent`),
+        200,
+        'platform admin purge'
+      );
+      assert.equal(adminPurged.deleted, true);
+    } finally {
+      await context.db.query('UPDATE users SET is_platform_admin = false WHERE id = $1', [admin.userId]);
+    }
   });
 
   // ------------------------------------------------------------------------
