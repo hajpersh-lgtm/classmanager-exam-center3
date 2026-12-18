@@ -9,11 +9,18 @@
  * traffic against the production site:
  *
  *   - the production zone (`xdars.ir` and every subdomain, including
- *     `exam.xdars.ir`) is refused unconditionally, before any confirmation flag
- *     is even read, so no variable can open it;
- *   - a remote host needs three independent, explicit confirmations at once:
- *     `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1` and
- *     `CONFIRM_REMOTE_TARGET=<exact hostname>`;
+ *     `exam.xdars.ir`) is refused unconditionally, before any policy or flag is
+ *     even read, so nothing can open it;
+ *   - a remote host is authorized **only** by an entry in `STAGING_TARGETS`, the
+ *     committed list below. An entry names the exact host, scheme, port and the
+ *     addresses that environment answers from. No environment variable can add,
+ *     widen or confirm one: `LOADTEST_ENV`, `ALLOW_REMOTE` and
+ *     `CONFIRM_REMOTE_TARGET` authorize nothing, and a direct IP or an alias of
+ *     a staging name is not the environment the entry describes;
+ *   - the identity of an authorized remote target is proven at runtime, not
+ *     assumed: `verifyStagingIdentity` requires the connection to have answered
+ *     from one of the entry's committed addresses. No peer address, or a
+ *     different one, stops the run before any load;
  *   - `LOADTEST_ENV` may only be `local` or `staging` — `production` is refused;
  *   - "local" is a closed list: the loopback addresses plus the documented
  *     compose service names. An unknown single-label name is remote;
@@ -45,6 +52,34 @@ export const LOOPBACK_HOSTS = Object.freeze(['localhost', '::1', '0.0.0.0']);
  * points at this machine.
  */
 export const LOCAL_SERVICE_HOSTS = Object.freeze(['api', 'api-r12']);
+
+/**
+ * The approved staging targets: the only remote destinations a load test may
+ * ever use. This list is committed, reviewed and the whole policy — there is no
+ * environment variable, flag or header that can add an entry at run time.
+ *
+ * An entry is the complete identity of one disposable environment:
+ *
+ *   {
+ *     host: 'staging.example.net',   // exactly BASE's host, no wildcard
+ *     scheme: 'https',               // http or https, exactly
+ *     port: '443',                   // the effective port, explicitly
+ *     addresses: ['203.0.113.10'],   // the only addresses it may answer from
+ *     note: 'R12 disposable staging VPS, owner-approved'
+ *   }
+ *
+ * `addresses` is what makes the entry a proof rather than a name: at run time
+ * the connection must answer from one of them (`verifyStagingIdentity`), so a
+ * DNS alias, a proxy or a renamed host that points the same name at another
+ * server is refused. An entry whose host is inside the production zone is
+ * rejected outright, so a mistaken commit cannot authorize production either.
+ *
+ * **The list is empty on purpose.** No staging environment exists (see
+ * docs/R12-LOAD-TESTING-PLAN.md, blocker 6), so no remote target is authorized
+ * today: every non-local BASE is refused before the first request. Adding a real
+ * staging environment is an owner decision that lands as a reviewed commit here.
+ */
+export const STAGING_TARGETS = Object.freeze([]);
 
 export class TargetRefused extends Error {
   constructor(message) {
@@ -92,6 +127,157 @@ export function isLocalHost(host) {
   if (LOOPBACK_HOSTS.indexOf(name) !== -1) return true;
   if (isLoopbackIPv4(name)) return true;
   return LOCAL_SERVICE_HOSTS.indexOf(name) !== -1;
+}
+
+function isIPv4(name) {
+  return /^(\d{1,3}\.){3}\d{1,3}$/.test(name) && name.split('.').every((octet) => Number(octet) <= 255);
+}
+
+function isIPv6(name) {
+  return name.indexOf(':') !== -1 && /^[0-9a-f:]+$/i.test(name);
+}
+
+/**
+ * A comparable IP literal: lower case, no brackets, no zone id, and an
+ * IPv4-mapped IPv6 address (`::ffff:1.2.3.4`, what a dual-stack socket reports)
+ * reduced to its IPv4 form. Anything that is not an IP literal returns '' so the
+ * caller refuses instead of comparing two strings that only look alike.
+ */
+export function normalizeAddress(raw) {
+  let value = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1);
+  const zone = value.indexOf('%');
+  if (zone !== -1) value = value.slice(0, zone);
+  if (value.startsWith('::ffff:') && isIPv4(value.slice(7))) return value.slice(7);
+  if (isIPv4(value) || isIPv6(value)) return value;
+  return '';
+}
+
+/**
+ * Rejects a policy that could authorize something it must not: an entry in the
+ * production zone, an entry with no committed address (a name alone is not a
+ * proof), a malformed scheme/port, or two entries for one host and port (an
+ * ambiguous answer is not an auditable one).
+ */
+export function validateStagingPolicy(policy) {
+  if (!Array.isArray(policy)) {
+    throw new TargetRefused('the approved staging policy is not a list; no remote target can be authorized from it');
+  }
+  const seen = new Set();
+  for (const entry of policy) {
+    if (!entry || typeof entry !== 'object') {
+      throw new TargetRefused('an approved staging entry is not an object; the policy is refused');
+    }
+    const host = normalizeHost(entry.host);
+    if (!host) throw new TargetRefused('an approved staging entry has no host; the policy is refused');
+    // Exact, literal host only: a wildcard or a pattern would authorize a name
+    // the reviewer never read.
+    if (!isIPv4(host) && !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host)) {
+      throw new TargetRefused(`the approved staging entry host "${host}" is not an exact hostname; the policy is refused`);
+    }
+    if (isProductionHost(host)) {
+      throw new TargetRefused(
+        `the approved staging list names ${host}, which is inside the production zone ${PRODUCTION_ZONE}. ` +
+          'Production is never a load-test target, so the policy is refused rather than trusted.'
+      );
+    }
+    if (entry.scheme !== 'http' && entry.scheme !== 'https') {
+      throw new TargetRefused(`the approved staging entry ${host} has no valid scheme; the policy is refused`);
+    }
+    const port = String(entry.port == null ? '' : entry.port).trim();
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+      throw new TargetRefused(`the approved staging entry ${host} has no explicit valid port; the policy is refused`);
+    }
+    if (!Array.isArray(entry.addresses) || entry.addresses.length === 0) {
+      throw new TargetRefused(
+        `the approved staging entry ${host} commits no address, so its identity could never be proven; the policy is refused`
+      );
+    }
+    for (const address of entry.addresses) {
+      if (!normalizeAddress(address)) {
+        throw new TargetRefused(`the approved staging entry ${host} lists "${address}", which is not an IP literal; the policy is refused`);
+      }
+    }
+    const key = `${host}:${port}`;
+    if (seen.has(key)) {
+      throw new TargetRefused(`the approved staging list has two entries for ${key}; an ambiguous policy is refused`);
+    }
+    seen.add(key);
+  }
+  return policy;
+}
+
+/** The effective port of a parsed BASE: an absent one is the scheme default. */
+export function effectivePort(parsed) {
+  return parsed.port || (parsed.scheme === 'https' ? '443' : '80');
+}
+
+/** The approved entry for a parsed BASE, or null. Exact host, scheme and port. */
+export function findStagingTarget(parsed, policy) {
+  const list = Array.isArray(policy) ? policy : STAGING_TARGETS;
+  const port = effectivePort(parsed);
+  for (const entry of list) {
+    if (normalizeHost(entry.host) !== parsed.host) continue;
+    if (entry.scheme !== parsed.scheme) continue;
+    if (String(entry.port).trim() !== port) continue;
+    return entry;
+  }
+  return null;
+}
+
+/**
+ * Fail-closed identity proof for an authorized remote target.
+ *
+ * The entry's host, scheme and port were checked against BASE already; that only
+ * proves what the operator typed. This proves what the run actually reached: the
+ * connection must have answered from one of the addresses the entry commits. No
+ * observed address, or a different one, stops the run — there is no "assume it
+ * is staging" path, and a local target needs no proof because there is no remote
+ * environment to identify.
+ *
+ * @param {object} target  a target returned by `resolveTarget`
+ * @param {string} peerAddress  the address the connection really reached
+ */
+export function verifyStagingIdentity(target, peerAddress) {
+  if (!target || typeof target.remote !== 'boolean') {
+    throw new TargetRefused('identity verification needs a target that passed resolveTarget');
+  }
+  if (!target.remote) return target;
+  const entry = target.staging;
+  if (!entry || !Array.isArray(entry.addresses) || !entry.addresses.length) {
+    throw new TargetRefused(`could not prove the identity of ${target.host}: its approved entry commits no address`);
+  }
+  const allowed = entry.addresses.map(normalizeAddress).filter(Boolean);
+  const peer = normalizeAddress(peerAddress);
+  if (!peer) {
+    throw new TargetRefused(
+      `could not prove the identity of ${target.host}: no peer address was observed. The run stops before any load — ` +
+        `the environment has to answer from ${allowed.join(', ')}.`
+    );
+  }
+  if (allowed.indexOf(peer) === -1) {
+    throw new TargetRefused(
+      `refusing ${target.host}: it answered from ${peer}, but its approved staging addresses are ${allowed.join(', ')}. ` +
+        'An alias, a proxy or a DNS change that points a staging name at another server is not that environment, so the ' +
+        'run stops before any load.'
+    );
+  }
+  return target;
+}
+
+/**
+ * The k6 `hosts` pin for an authorized remote target: k6 connects to the
+ * committed address instead of resolving the name, so no DNS answer can move the
+ * traffic after the proof. Local targets are not pinned.
+ */
+export function stagingHostsPin(target) {
+  if (!target || target.remote !== true) return {};
+  const entry = target.staging;
+  const pinned = entry && Array.isArray(entry.addresses) ? normalizeAddress(entry.addresses[0]) : '';
+  if (!pinned) throw new TargetRefused(`could not pin ${target.host} to an approved address`);
+  const hosts = {};
+  hosts[target.host] = pinned;
+  return hosts;
 }
 
 /**
@@ -149,11 +335,17 @@ export function parseTarget(raw) {
 
 /**
  * Resolves and authorizes `BASE`. Throws `TargetRefused` for anything that is
- * not a local target or a fully confirmed staging target — the caller must let
- * the throw stop it before its first HTTP request.
+ * not a local target or an approved staging target — the caller must let the
+ * throw stop it before its first HTTP request.
+ *
+ * `options.policy` exists for the tests and for nothing else: every caller in
+ * this repository passes no options, so the committed `STAGING_TARGETS` is the
+ * only policy a real run can use. It is a function argument, never an
+ * environment variable.
  */
-export function resolveTarget(env) {
+export function resolveTarget(env, options) {
   const source = env || {};
+  const policy = options && options.policy ? options.policy : STAGING_TARGETS;
   const raw = String(source.BASE == null ? '' : source.BASE).trim() || DEFAULT_BASE;
   const parsed = parseTarget(raw);
 
@@ -164,7 +356,7 @@ export function resolveTarget(env) {
     );
   }
 
-  // Checked before any confirmation flag: this refusal has no opt-out.
+  // Checked before the staging policy is even read: this refusal has no opt-out.
   if (isProductionHost(parsed.host)) {
     throw new TargetRefused(
       `refusing ${parsed.host}: the production zone ${PRODUCTION_ZONE} (including ${PRODUCTION_HOSTS.join(', ')}) is blocked for load testing and no environment variable can allow it`
@@ -175,17 +367,28 @@ export function resolveTarget(env) {
     return { base: raw, host: parsed.host, port: parsed.port, environment: environment, remote: false };
   }
 
-  const missing = [];
-  if (environment !== STAGING_ENV) missing.push('LOADTEST_ENV=staging');
-  if (String(source.ALLOW_REMOTE == null ? '' : source.ALLOW_REMOTE).trim() !== '1') missing.push('ALLOW_REMOTE=1');
-  const confirm = String(source.CONFIRM_REMOTE_TARGET == null ? '' : source.CONFIRM_REMOTE_TARGET).trim().toLowerCase();
-  if (confirm !== parsed.host) missing.push(`CONFIRM_REMOTE_TARGET=${parsed.host}`);
-  if (missing.length) {
+  // A remote target is authorized by an audited entry, never by an environment
+  // variable: `LOADTEST_ENV`, `ALLOW_REMOTE` and `CONFIRM_REMOTE_TARGET` are not
+  // read here, so setting all of them (or any future flag) authorizes nothing.
+  validateStagingPolicy(policy);
+  const entry = findStagingTarget(parsed, policy);
+  if (!entry) {
     throw new TargetRefused(
-      `refusing remote target ${parsed.host}: needs ${missing.join(', ')} — a remote load test runs only against a disposable staging environment`
+      `refusing remote target ${parsed.host}: it is not an approved staging target. A remote load test is authorized ` +
+        'only by an entry in STAGING_TARGETS (tools/loadtest/guard.js) that names the exact host, scheme, port and the ' +
+        'addresses the environment answers from. No environment variable can add or confirm one, and a direct IP or an ' +
+        'alias of a staging name is not the environment the entry describes. Run against a local or disposable API instead.'
     );
   }
-  return { base: raw, host: parsed.host, port: parsed.port, environment: environment, remote: true };
+  return {
+    base: raw,
+    host: parsed.host,
+    port: parsed.port,
+    scheme: parsed.scheme,
+    environment: STAGING_ENV,
+    remote: true,
+    staging: entry
+  };
 }
 
 /** One log line describing the authorized target, with no secret in it. */

@@ -111,8 +111,11 @@ them as clean.
 
 Every item must be true; a missing gate means the run does not start.
 
-- [ ] `guard.js` authorizes the target (local, or staging with all three
-      confirmations) — proven by the unit tests, not by hope.
+- [ ] `guard.js` authorizes the target (local, or a staging target with an
+      audited entry in `STAGING_TARGETS`) **and** the environment proves its
+      identity by answering from the entry's committed address — proven by the
+      unit tests, not by hope. No environment variable authorizes a remote
+      target, so this gate cannot be satisfied by a flag.
 - [ ] The database is disposable and known to be disposable (not "probably").
 - [ ] `GET /api/v1/health/ready` answers 200 before the run.
 - [ ] The load teacher was bootstrapped once
@@ -151,7 +154,7 @@ was run.
 
 | # | Finding | Before | After |
 | --- | --- | --- | --- |
-| 1 | Any single-label hostname counted as local | `api2`, `r12-api`, `web`, `db` and any typo skipped every confirmation | Local is a closed list: loopback literals plus `api`/`api-r12`; every other single-label name is remote and needs the three staging confirmations |
+| 1 | Any single-label hostname counted as local | `api2`, `r12-api`, `web`, `db` and any typo skipped every confirmation | Local is a closed list: loopback literals plus `api`/`api-r12`; every other single-label name is remote and needs an approved entry (see the fourth round below) |
 | 2 | A slug was treated as ownership | `r12-load-workspace` by name was "ours", so `RESET` could reach foreign data | Owner check from the API + slug + name + a recorded workspace id (or a workspace with no foreign rows); otherwise zero writes |
 | 3 | Students matched by `fullName` only | a same-named student with a different national code was accepted, and the harness signed in with the wrong credentials | match on name **and** national-code mask, stop on any conflict, and a real sign-in probe before `students.json` is written |
 | 4 | Samples could be recorded twice | a controlled answer added a second sample to `start_success`/`save_success`; `me_success` had no gate | one sample per request, semantic validation in its own counter, `me_success` ≥ 0.99 and `me_ms` p95/p99 |
@@ -168,8 +171,42 @@ anything about the workspace, and that its own tests could not see it.
 | 2 | Registration could create data before the checks | A missing teacher account was registered — and its workspace created — inside the seed run | The seeder signs in only and stops with instructions. `tools/loadtest/bootstrap-teacher.mjs` is the explicit, documented prerequisite that registers the account and completes its profile |
 | 3 | The tests could not see either write | `AUTH_ROUTES` excluded `PATCH /auth/me/profile` and `POST /auth/teacher/register` from the "zero writes" count | Session requests, account writes and workspace writes are counted separately; the zero-write assertions include account writes, and the first data-changing request is asserted to follow the gate |
 
+### Fourth round — a remote target is an audited entry, not a confirmation
+
+A fourth review found the remote policy was a set of variables rather than a
+target policy: `xdars.ir` was blocked by name, but any other destination for the
+same server — a direct IP, an alias domain, a DNS name that resolves elsewhere —
+was accepted with `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1` and
+`CONFIRM_REMOTE_TARGET=<host>`. "Production is never a load-test target" was
+therefore not true.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | A remote target was authorized by three variables | any host outside `xdars.ir`, a public IP included, ran with `LOADTEST_ENV=staging ALLOW_REMOTE=1 CONFIRM_REMOTE_TARGET=…` | Remote access is authorized **only** by an entry in `STAGING_TARGETS` (`guard.js`): exact host, scheme, port and the addresses that environment answers from. The guard does not read those variables at all |
+| 2 | A name was treated as the whole identity | an alias domain, or a DNS record pointing a staging name at production, passed | The target must prove what was reached: the peer address of one request to the API root has to be a committed address (`verifyStagingIdentity`), in Node (`staging-proof.mjs`) and in k6 (`setup`), and k6 pins the connection to it. A redirect, another address or no answer stops the run |
+| 3 | The policy could itself authorize production | nothing stopped an entry naming a production host | An entry that names a production host, commits no address, has no exact host/scheme/port or duplicates a host and port is rejected; the production check still runs first |
+| 4 | The seeder and the bootstrap could drift from the harness | each script read its own confirmation variables | Both call the same `resolveTarget` and then `proveStagingIdentity` before their first request; k6 uses the same `verifyStagingIdentity` and `stagingHostsPin` |
+
+**The approved list is empty.** No staging environment exists (blocker 6), so
+every non-local `BASE` is refused before the first request, and a refused target
+produces zero HTTP requests in all three entry points. A remote run becomes
+possible only through a reviewed commit that adds one entry — an owner decision,
+never an environment variable.
+
 ### Remaining risks after this round
 
+- **The staging identity proof is a first-hop address proof.** The committed
+  address is compared against the peer address the run really reached, which
+  defeats a direct IP, an alias and a DNS record that moves between environments.
+  It is not a cryptographic attestation: a hostile DNS that answers differently
+  between the proof and the load is outside the guard in Node (global `fetch`
+  cannot be pinned without replacing the HTTP client), while k6 pins the
+  connection and is not exposed to it. Closing this needs a staging-side
+  attestation or a pinned client — out of scope here, and moot while the approved
+  list is empty.
+- **The policy is a commit.** Anyone who can commit to `guard.js` can add an
+  entry; that review is the control. The guard still rejects an entry in the
+  production zone, so a careless commit cannot open `xdars.ir` itself.
 - **The roster only exposes a masked national code.** The pre-flight comparison
   uses the API's own `***1234` mask; the authoritative identity check is the
   sign-in probe, which the API keys by national code. A conflict that shares

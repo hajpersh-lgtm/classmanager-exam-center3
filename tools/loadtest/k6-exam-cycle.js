@@ -12,8 +12,11 @@
 //
 // SAFETY: `resolveTarget` runs in the init context, before k6 can send a single
 // request. The production zone xdars.ir (including exam.xdars.ir) is refused
-// with no opt-out; a remote host needs LOADTEST_ENV=staging, ALLOW_REMOTE=1 and
-// CONFIRM_REMOTE_TARGET=<exact host>. See tools/loadtest/guard.js.
+// with no opt-out; a remote host is authorized only by an audited entry in
+// STAGING_TARGETS (guard.js), no environment variable can add one, and `setup`
+// proves the identity of that environment — the API root has to answer from the
+// address the entry commits — before any load starts. k6 also pins the connection
+// to that address. See tools/loadtest/guard.js.
 //
 // Env:
 //   BASE            API root (default http://localhost:4100/api/v1; local only)
@@ -36,7 +39,7 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Trend, Rate, Counter } from 'k6/metrics';
 import { SharedArray } from 'k6/data';
-import { resolveTarget, describeTarget } from './guard.js';
+import { resolveTarget, describeTarget, verifyStagingIdentity, stagingHostsPin } from './guard.js';
 import { resolveSaveBudget } from './hold-budget.js';
 import { runCycle } from './cycle.js';
 import { classifyStatus } from './outcome.js';
@@ -180,6 +183,10 @@ const observedHttp = {
 // not owner-approved SLOs. They are meant to be re-baselined after the first
 // run on the real staging host.
 export const options = {
+  // An authorized remote target is pinned to its committed address, so no DNS
+  // answer can move the traffic after the identity proof. A local target pins
+  // nothing.
+  hosts: stagingHostsPin(target),
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
   summaryTimeUnit: 'ms',
   scenarios: {
@@ -255,6 +262,22 @@ export default function () {
 
 /** Printed before the run so the target and cohort are in the log. */
 export function setup() {
+  // Identity proof for an authorized remote target, before the first VU starts:
+  // one request to the API root, whose peer address has to be one the audited
+  // entry commits. A local target sends nothing here.
+  if (target.remote) {
+    const probe = http.get(BASE);
+    if (probe.error) {
+      throw new Error(`could not prove the identity of ${target.host}: ${probe.error}. The run stops before any load.`);
+    }
+    if (probe.status >= 300 && probe.status < 400) {
+      throw new Error(
+        `refusing ${target.host}: it answered ${probe.status} instead of answering its API root, so a redirect could ` +
+          'carry the load to a host the guard never checked. The run stops before any load.'
+      );
+    }
+    verifyStagingIdentity(target, probe.remote_ip);
+  }
   console.log(
     `target ${describeTarget(target)} level=${LEVEL} vus=${VUS} hold=${HOLD}s think=${THINK_MIN}-${THINK_MAX}s ` +
       `max_saves=${saveBudget.maxSaves}${saveBudget.explicit ? '' : ' (derived)'}`

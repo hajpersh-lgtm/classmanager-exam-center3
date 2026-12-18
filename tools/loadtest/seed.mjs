@@ -8,10 +8,14 @@
 // SAFETY — the target guard runs before the first request:
 //   - the production zone xdars.ir (including exam.xdars.ir) is refused and no
 //     environment variable can allow it;
-//   - a remote host needs LOADTEST_ENV=staging, ALLOW_REMOTE=1 and
-//     CONFIRM_REMOTE_TARGET=<exact host>;
+//   - a remote host is authorized only by an audited entry in STAGING_TARGETS
+//     (guard.js) naming the exact host, scheme, port and addresses; no
+//     environment variable can add or confirm one;
+//   - an authorized remote target must then prove its identity: the API root has
+//     to answer from one of its committed addresses, or the run stops before any
+//     request of its own;
 //   - reset/cleanup additionally needs RESET=1 *and* CONFIRM_RESET=1.
-// See tools/loadtest/guard.js.
+// See tools/loadtest/guard.js and tools/loadtest/staging-proof.mjs.
 //
 // OWNERSHIP — a slug is not a proof. Before its first write the seeder requires
 // the server to report the signed-in load-test teacher as the workspace *owner*,
@@ -74,6 +78,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveTarget, describeTarget, assertDestructiveAllowed } from './guard.js';
+import { proveStagingIdentity } from './staging-proof.mjs';
 import { createClient } from './client.js';
 import {
   CLASS_NAME,
@@ -105,6 +110,10 @@ const env = process.env;
 
 // Authorization first: a refused target throws before any request is built.
 const target = resolveTarget(env);
+// Identity proof before anything else: an authorized remote target has to answer
+// from the address its audited entry commits to, or this throws. A local target
+// needs no proof and sends no probe request.
+await proveStagingIdentity(target);
 const BASE = target.base;
 
 const OUT_DIR = env.OUT_DIR || '/tmp/r12';

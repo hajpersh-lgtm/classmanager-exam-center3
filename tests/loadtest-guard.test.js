@@ -4,11 +4,13 @@
  *
  * These tests are the executable form of the audit blockers: the target guard
  * must refuse production unconditionally, "local" must be a closed list instead
- * of "anything without a dot", a remote target must need three explicit
- * confirmations, and the harness must publish the per-step thresholds and
- * integrity metrics the audit asked for. Nothing here performs a network
- * request — `fetch` is replaced with a throwing stub for the whole file, so a
- * regression that reaches for the network fails the test instead of the site.
+ * of "anything without a dot", a remote target must be authorized only by an
+ * audited entry (never by an environment variable) and must then prove its
+ * identity by the address it answers from, and the harness must publish the
+ * per-step thresholds and integrity metrics the audit asked for. Nothing here
+ * performs a network request — `fetch` is replaced with a throwing stub for the
+ * whole file, so a regression that reaches for the network fails the test
+ * instead of the site.
  */
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
@@ -66,32 +68,15 @@ test('an unknown single-label name is remote, not local', () => {
   }
 });
 
-test('an unknown single-label name can only run as a confirmed staging target', () => {
-  const target = guard.resolveTarget({
-    BASE: 'http://loadtest-box:4100/api/v1',
-    LOADTEST_ENV: 'staging',
-    ALLOW_REMOTE: '1',
-    CONFIRM_REMOTE_TARGET: 'loadtest-box'
-  });
-  assert.equal(target.remote, true);
-  assert.equal(target.environment, 'staging');
-
-  for (const [label, env] of [
-    ['missing LOADTEST_ENV', { LOADTEST_ENV: undefined }],
-    ['missing ALLOW_REMOTE', { ALLOW_REMOTE: undefined }],
-    ['missing CONFIRM_REMOTE_TARGET', { CONFIRM_REMOTE_TARGET: undefined }]
+test('an unknown single-label name is remote and can never be confirmed by a flag', () => {
+  for (const env of [
+    { LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: 'loadtest-box' },
+    { LOADTEST_ENV: 'staging' },
+    {}
   ]) {
     assert.throws(
-      () =>
-        guard.resolveTarget({
-          BASE: 'http://loadtest-box:4100/api/v1',
-          LOADTEST_ENV: 'staging',
-          ALLOW_REMOTE: '1',
-          CONFIRM_REMOTE_TARGET: 'loadtest-box',
-          ...env
-        }),
-      guard.TargetRefused,
-      label
+      () => guard.resolveTarget({ BASE: 'http://loadtest-box:4100/api/v1', ...env }),
+      (error) => error instanceof guard.TargetRefused && /not an approved staging target/.test(error.message)
     );
   }
 });
@@ -130,23 +115,140 @@ test('the production refusal is case- and dot-insensitive', () => {
   assert.equal(guard.isProductionHost('EXAM.XDARS.IR.'), true);
 });
 
-test('a remote target needs all three confirmations', () => {
-  const base = 'https://load.example-staging.net/api/v1';
-  const full = { BASE: base, LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: 'load.example-staging.net' };
-  const target = guard.resolveTarget(full);
+// ------------------------------------------- the approved staging policy
+
+/** A fixture policy: an audited entry, with TEST-NET-3 as its committed address. */
+const POLICY = Object.freeze([
+  Object.freeze({
+    host: 'staging.r12.example.net',
+    scheme: 'https',
+    port: '443',
+    addresses: Object.freeze(['203.0.113.10']),
+    note: 'test fixture — never a real environment'
+  })
+]);
+const STAGING_BASE = 'https://staging.r12.example.net/api/v1';
+
+test('a remote target is refused unless an audited entry authorizes it, whatever the flags say', () => {
+  // The finding: any alternative destination for the same server was acceptable
+  // with three staging confirmations. No flag authorizes a remote target now.
+  for (const env of [
+    {},
+    { LOADTEST_ENV: 'staging' },
+    { LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: 'load.example-staging.net' },
+    { LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: 'load.example-staging.net', CONFIRM_RESET: '1' }
+  ]) {
+    assert.throws(
+      () => guard.resolveTarget({ BASE: 'https://load.example-staging.net/api/v1', ...env }),
+      (error) => error instanceof guard.TargetRefused && /not an approved staging target/.test(error.message),
+      JSON.stringify(env)
+    );
+  }
+});
+
+test('an approved entry authorizes exactly its host, scheme and port', () => {
+  const target = guard.resolveTarget({ BASE: STAGING_BASE }, { policy: POLICY });
   assert.equal(target.remote, true);
   assert.equal(target.environment, 'staging');
+  assert.equal(target.staging.host, 'staging.r12.example.net');
 
-  for (const [label, env] of [
-    ['missing LOADTEST_ENV', { ...full, LOADTEST_ENV: undefined }],
-    ['local environment', { ...full, LOADTEST_ENV: 'local' }],
-    ['missing ALLOW_REMOTE', { ...full, ALLOW_REMOTE: undefined }],
-    ['ALLOW_REMOTE=yes', { ...full, ALLOW_REMOTE: 'yes' }],
-    ['missing CONFIRM_REMOTE_TARGET', { ...full, CONFIRM_REMOTE_TARGET: undefined }],
-    ['wrong host confirmed', { ...full, CONFIRM_REMOTE_TARGET: 'other.example-staging.net' }]
+  for (const base of [
+    'https://other.r12.example.net/api/v1', // another name
+    'https://staging.r12.example.net:8443/api/v1', // another port
+    'http://staging.r12.example.net/api/v1', // another scheme
+    'https://staging.r12.example.net.evil.test/api/v1', // a suffix look-alike
+    'https://sub.staging.r12.example.net/api/v1' // a subdomain of the entry
   ]) {
-    assert.throws(() => guard.resolveTarget(env), guard.TargetRefused, label);
+    assert.throws(() => guard.resolveTarget({ BASE: base }, { policy: POLICY }), guard.TargetRefused, base);
   }
+});
+
+test('a direct IP — public or private — is never authorized by flags or by an entry for another host', () => {
+  for (const base of ['http://203.0.113.10:4100/api/v1', 'http://10.0.0.5:4100/api/v1', 'http://192.168.1.10/api/v1']) {
+    assert.throws(
+      () =>
+        guard.resolveTarget(
+          { BASE: base, LOADTEST_ENV: 'staging', ALLOW_REMOTE: '1', CONFIRM_REMOTE_TARGET: '203.0.113.10' },
+          { policy: POLICY }
+        ),
+      (error) => error instanceof guard.TargetRefused && /not an approved staging target/.test(error.message),
+      base
+    );
+  }
+  // Even the committed address is not a target on its own: the entry names a
+  // host, and only that host may be addressed.
+  assert.throws(
+    () => guard.resolveTarget({ BASE: 'https://203.0.113.10/api/v1' }, { policy: POLICY }),
+    guard.TargetRefused
+  );
+});
+
+test('a production address is refused even when an entry names it', () => {
+  const polluted = [{ host: 'exam.xdars.ir', scheme: 'https', port: '443', addresses: ['203.0.113.10'] }];
+  assert.throws(
+    () => guard.validateStagingPolicy(polluted),
+    (error) => error instanceof guard.TargetRefused && /production zone/.test(error.message)
+  );
+  assert.throws(
+    () => guard.resolveTarget({ BASE: 'https://exam.xdars.ir/api/v1' }, { policy: polluted }),
+    (error) => error instanceof guard.TargetRefused && /production zone/.test(error.message)
+  );
+});
+
+test('a policy that could not prove an identity is refused instead of trusted', () => {
+  const cases = [
+    ['no addresses', { host: 'staging.r12.example.net', scheme: 'https', port: '443', addresses: [] }],
+    ['no address list', { host: 'staging.r12.example.net', scheme: 'https', port: '443' }],
+    ['a name instead of an address', { host: 'staging.r12.example.net', scheme: 'https', port: '443', addresses: ['staging.r12.example.net'] }],
+    ['no port', { host: 'staging.r12.example.net', scheme: 'https', addresses: ['203.0.113.10'] }],
+    ['no scheme', { host: 'staging.r12.example.net', port: '443', addresses: ['203.0.113.10'] }],
+    ['a wildcard host', { host: '*.r12.example.net', scheme: 'https', port: '443', addresses: ['203.0.113.10'] }]
+  ];
+  for (const [label, entry] of cases) {
+    assert.throws(() => guard.validateStagingPolicy([entry]), guard.TargetRefused, label);
+  }
+  assert.throws(() => guard.validateStagingPolicy(null), guard.TargetRefused);
+  assert.throws(
+    () => guard.validateStagingPolicy([POLICY[0], { ...POLICY[0], addresses: ['203.0.113.11'] }]),
+    guard.TargetRefused,
+    'two entries for one host and port are ambiguous'
+  );
+});
+
+test('the identity of an approved target is proven by the address it answers from', () => {
+  const target = guard.resolveTarget({ BASE: STAGING_BASE }, { policy: POLICY });
+  assert.doesNotThrow(() => guard.verifyStagingIdentity(target, '203.0.113.10'));
+  // A dual-stack socket reports the IPv4-mapped form; the same address passes.
+  assert.doesNotThrow(() => guard.verifyStagingIdentity(target, '::ffff:203.0.113.10'));
+
+  for (const [label, peer] of [
+    ['another address', '198.51.100.7'],
+    ['no address at all', undefined],
+    ['an empty answer', ''],
+    ['a hostname instead of an address', 'staging.r12.example.net']
+  ]) {
+    assert.throws(
+      () => guard.verifyStagingIdentity(target, peer),
+      (error) => error instanceof guard.TargetRefused && /identity|it answered from/.test(error.message),
+      label
+    );
+  }
+  // A local target has no remote environment to identify.
+  assert.doesNotThrow(() => guard.verifyStagingIdentity(guard.resolveTarget({}), '198.51.100.7'));
+});
+
+test('an authorized remote target is pinned to its committed address for k6', () => {
+  const target = guard.resolveTarget({ BASE: STAGING_BASE }, { policy: POLICY });
+  assert.deepEqual(guard.stagingHostsPin(target), { 'staging.r12.example.net': '203.0.113.10' });
+  assert.deepEqual(guard.stagingHostsPin(guard.resolveTarget({})), {}, 'a local target is not pinned');
+});
+
+test('the shipped policy authorizes no remote target', () => {
+  assert.deepEqual([...guard.STAGING_TARGETS], [], 'no staging environment has been approved');
+  assert.throws(
+    () => guard.resolveTarget({ BASE: 'https://staging.example.net/api/v1', LOADTEST_ENV: 'staging' }),
+    guard.TargetRefused
+  );
 });
 
 test('production is refused as an environment name for any target', () => {
@@ -211,12 +313,7 @@ test('reset/cleanup needs RESET confirmation and never reaches production', () =
   assert.throws(() => guard.assertDestructiveAllowed(local, { CONFIRM_RESET: 'yes' }), guard.TargetRefused);
   assert.doesNotThrow(() => guard.assertDestructiveAllowed(local, { CONFIRM_RESET: '1' }));
 
-  const remote = guard.resolveTarget({
-    BASE: 'https://load.example-staging.net/api/v1',
-    LOADTEST_ENV: 'staging',
-    ALLOW_REMOTE: '1',
-    CONFIRM_REMOTE_TARGET: 'load.example-staging.net'
-  });
+  const remote = guard.resolveTarget({ BASE: STAGING_BASE }, { policy: POLICY });
   assert.throws(() => guard.assertDestructiveAllowed(remote, {}), guard.TargetRefused);
   assert.doesNotThrow(() => guard.assertDestructiveAllowed(remote, { CONFIRM_RESET: '1' }));
 

@@ -25,9 +25,9 @@ the first request is built**. If it refuses the target, no HTTP is sent at all.
 | `xdars.ir` and **every** subdomain (`exam.xdars.ir`, `www`, `app`, …) | **Refused, always.** No flag can open it. |
 | `localhost`, a real `127.x.x.x` loopback, `::1`, `0.0.0.0` | Allowed, environment `local` |
 | The documented local service names `api` and `api-r12` | Allowed, environment `local` |
-| **Any other single-label name** (`api2`, `r12-api`, `web`, `db`, …) | Remote: needs the three staging confirmations below |
-| A private address (`10.x`, `192.168.x`) | Remote: needs the three staging confirmations below |
-| Any other host | Allowed **only** with all three: `LOADTEST_ENV=staging`, `ALLOW_REMOTE=1`, `CONFIRM_REMOTE_TARGET=<exact host>` |
+| **Any other single-label name** (`api2`, `r12-api`, `web`, `db`, …) | Remote: refused unless it is an approved entry (see below) |
+| A private address (`10.x`, `192.168.x`) | Remote: refused unless it is an approved entry |
+| A direct public IP, an alias domain, any other host | Remote: refused unless it is an approved entry |
 | `LOADTEST_ENV=production` | Refused, for every target |
 | Non-http(s) URL, credentials in the URL, malformed host, port outside 1–65535 | Refused |
 
@@ -37,10 +37,57 @@ skipped every confirmation. A name being short is not evidence that it points at
 this machine; if you add a local service name, add it to `LOCAL_SERVICE_HOSTS`
 in `guard.js` deliberately.
 
-The production refusal is checked **before** any confirmation flag is read, so it
-has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
+The production refusal is checked **before** the staging policy is even read, so
+it has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
 today's hostnames: a staging site parked in the production zone is still
 production traffic.
+
+### Remote targets: an audited entry, and an identity proof
+
+A name is not an environment. Blocking `xdars.ir` by name alone left every other
+route to the same server open — a direct IP, an alias domain, a DNS name that
+resolves elsewhere — and the old policy accepted any of them with three
+confirmation variables. **No environment variable authorizes a remote target
+now.** `LOADTEST_ENV`, `ALLOW_REMOTE` and `CONFIRM_REMOTE_TARGET` are not read by
+the guard at all; setting them changes nothing.
+
+A remote target is authorized only by an entry in `STAGING_TARGETS`
+(`tools/loadtest/guard.js`), which is the committed, reviewed policy:
+
+```js
+{ host: 'staging.example.net', scheme: 'https', port: '443',
+  addresses: ['203.0.113.10'], note: 'R12 disposable staging VPS, owner-approved' }
+```
+
+The entry is exact — host, scheme and port — and `addresses` is what turns a name
+into a proof. After the entry authorizes the target, the run has to prove it
+reached *that* environment:
+
+- **Node** (`seed.mjs`, `bootstrap-teacher.mjs`): one request to the API root, and
+  the socket's peer address must be one of the entry's committed addresses
+  (`staging-proof.mjs` → `verifyStagingIdentity`). A redirect, a different
+  address or no answer stops the run before any other request.
+- **k6**: the same shared decision in `setup()`, plus `hosts: stagingHostsPin(...)`
+  so the connection is pinned to the committed address instead of a DNS answer.
+
+So a direct IP is refused (it is not the entry's host), an alias of a staging name
+is refused (the entry names one exact host), and a staging name that starts
+answering from another address is refused at the proof. A policy entry that names
+a production host, has no address, or duplicates a host and port is rejected
+outright, so a mistaken commit cannot authorize production either.
+
+**The shipped list is empty, on purpose.** No staging environment exists
+(R12 plan, blocker 6), so every non-local `BASE` is refused before the first
+request. Enabling a remote run is an owner decision that lands as a reviewed
+commit adding one entry — never as a flag.
+
+Residual limits, stated rather than hidden: the proof is a first-hop address
+proof, and Node's global `fetch` cannot be pinned without replacing the HTTP
+client, so a hostile DNS that answers differently between the proof and the load
+is outside the guard (k6 pins and is not affected). A person with commit rights
+can add an entry — that commit is the auditable control. Closing both would need
+a staging-side attestation or a pinned client, which is out of this change's
+scope.
 
 Reset/cleanup in the seeder additionally requires `RESET=1` **and**
 `CONFIRM_RESET=1`.
@@ -232,9 +279,10 @@ docker run --rm --network host \
 
 `--network host` makes the API on the host's `localhost:4100` reachable. If k6
 runs on the same compose network instead, point it at a documented local service
-name — `-e BASE=http://api:4100/api/v1`. Any other service name is remote and
-needs the three staging confirmations; add a new local name to
-`LOCAL_SERVICE_HOSTS` in `guard.js` on purpose rather than relying on its shape.
+name — `-e BASE=http://api:4100/api/v1`. Any other service name is remote and is
+refused unless it is an approved entry in `STAGING_TARGETS`; add a new local name
+to `LOCAL_SERVICE_HOSTS` in `guard.js` on purpose rather than relying on its
+shape.
 
 ### Exact local smoke command
 
@@ -262,7 +310,7 @@ and `cycles_completed` equals the number of VUs.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BASE` | `http://localhost:4100/api/v1` | API root. Subject to the guard. |
-| `LOADTEST_ENV` | `local` | `local` or `staging` only. |
+| `LOADTEST_ENV` | `local` | `local` or `staging` only. A label for the log: it authorizes nothing. |
 | `LEVEL` | `50` | Which seeded level's exam/assignment to use. |
 | `VUS` | `LEVEL` | Number of students. |
 | `OFFSET` | `0` | Index into `students.json`, to pick a different cohort. |

@@ -16,10 +16,13 @@
 //
 // Env:
 //   BASE              API root (default http://localhost:4100/api/v1; local only)
-//   LOADTEST_ENV / ALLOW_REMOTE / CONFIRM_REMOTE_TARGET   same guard as the seeder
+//                     A remote target is authorized only by an audited entry in
+//                     guard.js STAGING_TARGETS and must prove its identity — the
+//                     same guard and proof the seeder uses.
 //   TEACHER_EMAIL     default r12.teacher@example.test
 //   TEACHER_PASSWORD  default LoadTest123!
 import { resolveTarget, describeTarget } from './guard.js';
+import { proveStagingIdentity } from './staging-proof.mjs';
 import { createClient } from './client.js';
 import { WORKSPACE_NAME, fixtureNationalCode } from './fixtures.js';
 
@@ -27,6 +30,9 @@ const env = process.env;
 
 // Authorization first: a refused target throws before any request is built.
 const target = resolveTarget(env);
+// Same guard, same proof as the seeder: a remote target has to answer from its
+// committed address before this script sends its first request.
+await proveStagingIdentity(target);
 const BASE = target.base;
 
 const TEACHER_EMAIL = env.TEACHER_EMAIL || 'r12.teacher@example.test';
