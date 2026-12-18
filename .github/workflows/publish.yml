@@ -44,6 +44,21 @@ name: Approved production publish
 # inconsistent state, and a migration diff that cannot be computed, are both
 # "no baseline", and the gate then treats the release as High Risk.
 #
+# Before any of that, the state signing key itself is pre-flighted. A wrong or
+# missing STATE_SIGNING_PUBLIC_KEY used to surface only at the end of a run —
+# after the package had been uploaded and applied — when the publication proof
+# could not authenticate the host's signed state. The pre-flight therefore runs
+# inside the step that reads the deployed baseline, before anything is built,
+# uploaded or applied: the variable must hold a real Ed25519 PEM public key, and
+# a host that already mirrors a signed state must have signed it with exactly
+# that key. A refusal — exit 2 from the state-verification tool that reads the
+# baseline — stops the run before anything is uploaded, and the migration
+# attestation cannot skip it, because it attests that migrations were applied
+# by hand and says nothing about this key. The one documented bootstrap is the
+# genuine first release, when the host has no signed state yet: the pre-flight
+# passes that, the baseline stays unknown, and the migration gate still requires
+# the operator's explicit attestation.
+#
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
 on:
@@ -255,12 +270,38 @@ jobs:
           fi
 
           printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+          # This one invocation is both the pre-flight key check and the
+          # baseline verification, and its exit codes mean three things:
+          #
+          #   0  a baseline was authenticated;
+          #   1  no baseline could be authenticated (the state is missing,
+          #      replayed, stale or inconsistent, or the host has no signed
+          #      state yet): the release continues and the migration gate treats
+          #      it as High Risk, exactly as before;
+          #   2  PRE-FLIGHT REFUSED — the STATE_SIGNING_PUBLIC_KEY variable is
+          #      missing, malformed, private or not Ed25519, or the host already
+          #      has a state document this key cannot authenticate. A wrong or
+          #      missing key used to be discovered only at the end of the run,
+          #      after the package had been uploaded and applied; it stops the
+          #      run HERE, before a single byte is built, uploaded or applied.
+          #      Nothing can skip it: it happens before the migration gate, so
+          #      the migration_preapproved attestation cannot bypass it, and the
+          #      key itself is never printed — only the reason.
+          # The key travels to the tested tool through a file, never the log.
+          set +e
           node tools/verify-deployed-state.mjs \
             --state "$RUNNER_TEMP/deployed.json" \
             --public-key "$RUNNER_TEMP/state-public-key.pem" \
             --runs "$RUNNER_TEMP/publish-runs.json" \
             --current-run "$CURRENT_RUN_ID" \
-            --environment production > "$RUNNER_TEMP/baseline.json" || true
+            --environment production > "$RUNNER_TEMP/baseline.json"
+          verify_status=$?
+          set -e
+          if [ "$verify_status" -eq 2 ]; then
+            problem="$(node -e 'const fs=require("node:fs");try{const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.problem||"").replace(/\s+/g," ").trim())}catch{process.stdout.write("")}' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "the pre-flight verdict could not be read")"
+            echo "::error::Release pre-flight refused: ${problem:-the trusted state signing key could not be validated}. Nothing was built, uploaded or applied; resolve STATE_SIGNING_PUBLIC_KEY or the host state before publishing."
+            exit 1
+          fi
 
           baseline="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.baseline||"").trim())' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
           if [ -n "$baseline" ]; then

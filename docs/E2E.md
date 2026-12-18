@@ -110,6 +110,9 @@ Or the npm script (same thing, from inside the container):
 docker compose ... exec -T api sh -lc 'cd /workspace && npm run test:e2e'
 ```
 
+CI runs the same suite automatically, as its own job — see §7 for how the
+`e2e` job stands up its database, migrations, API server and throwaway keys.
+
 Environment variables the suite understands:
 
 | Variable | Default | Meaning |
@@ -250,27 +253,62 @@ faster, database-verifying layer underneath it.
 
 ---
 
-## 7. CI wiring (not done)
+## 7. CI: how the `e2e` job runs the suite
 
-`.github/workflows/ci.yml` is **not** modified by this change: the workflow's
-pinning is owned by another change, and wiring this suite in is more than a
-single added step. It also cannot run inside the existing `backend` job, which
-uses throwaway `DATABASE_URL_TEST` databases and an in-process server.
+The suite runs automatically on every pull request and every push to `main`, in
+its own job in `.github/workflows/ci.yml` — **`API-level E2E (PostgreSQL 16,
+Node.js 24)`** — separate from the `frontend`, `cpanel` and `backend` unit jobs,
+so a red run names the API-level suite and not a unit suite. It needs its own
+job because it boots the real server and drives it over HTTP, which no unit job
+does. The job's steps, in order:
 
-What it would take, concretely, as a separate job:
+1. **PostgreSQL service.** A `postgres:16-bookworm` service container creates a
+   dedicated database named **`cmec_e2e_ci`** — a throwaway name, never a
+   production/cPanel one. Before anything is written, a fail-fast step asserts
+   both that `DATABASE_URL` names `cmec_e2e_ci` and that a real connection to it
+   reports `current_database() = cmec_e2e_ci`; the job stops red if either
+   fails, so the suite can never be pointed at a real database by a bad URL.
+2. **Install and build.** `backend` is installed lockfile-pinned
+   (`npm clean-install`, npm's long form of `npm ci`) and compiled with
+   `npm run build`.
+3. **Migrations.** The repository's own runner, `node
+   dist/database/run-migrations.js`, is run against that database only. Its
+   name ends in `_ci`, one of the two throwaway suffixes the runner itself
+   accepts (`*_test` / `*_ci`), so the runner's confirmation gate — which is
+   what stops an accidental migration of production — needs no
+   `CMEC_MIGRATE_CONFIRM=yes` override here: the URL alone proves the target is
+   disposable.
+4. **Start the API.** `node dist/main.js` runs in the background with
+   `PORT=4000`, `APP_ORIGIN=http://localhost:3000`, `NODE_ENV=test`,
+   `CMEC_ENV=test` and `CMEC_REPO_ROOT` set to the checkout, plus the
+   national-code keys generated *inside the job* with
+   `openssl rand -hex 32`. No key value is committed, and none is a real
+   secret: each exists only for this one run of this one job.
+5. **Wait for readiness.** The job polls
+   `http://127.0.0.1:4000/api/v1/health/ready` for up to two minutes and fails
+   — printing the server log tail — if the API never answers 200.
+6. **Run the suite.** `npm run test:e2e` from the repository root, with
+   `E2E_BASE_URL=http://127.0.0.1:4000/api/v1` and the `cmec_e2e_ci`
+   `DATABASE_URL`. There is no `continue-on-error` and no `|| true` on the test
+   step: a failing test fails the job red.
+7. **Stop the server.** The API process is killed on every outcome
+   (`if: always()`), green or red, and on a red run the server log tail is
+   printed before that.
 
-1. a PostgreSQL service (the `backend` job's pattern), then run the migrations
-   (`node dist/database/run-migrations.js`) with `NATIONAL_CODE_HMAC_KEY` and
-   `NATIONAL_CODE_ENC_KEY` set to the same public CI values the `backend` job
-   already uses;
-2. start the API in the background (`node dist/main.js`) with `PORT=4000` and the
-   same `DATABASE_URL`;
-3. poll `http://127.0.0.1:4000/api/v1/health/ready` until it answers 200;
-4. `E2E_BASE_URL=http://127.0.0.1:4000/api/v1 node --test tests/e2e/*.test.js`.
+Fixture cleanup is part of the suite and stays exactly as it is: the job does
+not disable it, and because every CI database is a fresh, job-scoped
+`cmec_e2e_ci`, the run leaves nothing behind anyway. The job holds no
+repository secret and touches nothing outside its own runner: everything in it
+— database, keys, accounts, files — is ephemeral.
 
 The cleanup disables the audit trigger for the length of one transaction, which
-needs table ownership — the CI role is the PostgreSQL superuser, so it works, but
-a restricted deployment role would not be able to run the suite.
+needs table ownership — the CI role is the PostgreSQL superuser, so it works,
+but a restricted deployment role would not be able to run the suite.
+
+What this job does **not** add: a browser. The suite remains API-level only —
+§6 is still the honest statement of the gap (no rendering, no consent checkbox,
+no client-side behaviour), and adding browser-level E2E still needs the
+owner's decision on a browser dependency in CI.
 
 ---
 

@@ -181,3 +181,51 @@ test('the report alone cannot make the publish green', () => {
   assert.match(proofTool, /payload\.deployedRun !== expectedRun/, 'the state must name this run as the one that deployed it');
   assert.match(proofTool, /environmentProblem/, 'a state signed for another environment is refused');
 });
+
+/* ------------------------- pre-flight state signing key validation */
+
+test('the state signing key is pre-flighted before anything is uploaded or applied', () => {
+  const text = read('.github/workflows/publish.yml');
+  const baseline = stepBlock(text, 'Read and verify the deployed baseline');
+
+  // The pre-flight is the tested tool, not inline shell: the same invocation
+  // that reads the baseline first proves the key, and exit 2 — its refusal —
+  // fails the run with a reason before anything is built or uploaded.
+  assert.match(baseline, /node tools\/verify-deployed-state\.mjs/, 'the pre-flight is the tested verify tool');
+  assert.match(baseline, /verify_status=\$\?/, 'the verdict is captured, not swallowed');
+  assert.match(baseline, /if \[ "\$verify_status" -eq 2 \]/, 'a pre-flight refusal has its own outcome');
+  assert.match(baseline, /::error::Release pre-flight refused/, 'a refused pre-flight fails the run with a reason');
+  assert.doesNotMatch(baseline, /continue-on-error/, 'the pre-flight must not be allowed to fail silently');
+  // The old shape swallowed every failure — a missing or wrong key included —
+  // with one `|| true`, and the key problem surfaced only after the release.
+  assert.doesNotMatch(
+    baseline,
+    /--environment production > "\$RUNNER_TEMP\/baseline\.json" \|\| true/,
+    'a refused pre-flight must not fall through to `|| true`',
+  );
+
+  // The attestation that migrations were applied by hand says nothing about
+  // this key: this step never reads it — neither the input nor the environment
+  // variable the gate step gets — so it cannot bypass the key checks.
+  assert.doesNotMatch(baseline, /inputs\.migration_preapproved/, 'the pre-flight never reads the attestation input');
+  assert.doesNotMatch(baseline, /MIGRATION_PREAPPROVED/, 'the pre-flight never reads the attestation variable');
+
+  // The key itself never reaches the log: naming the variable is fine, its
+  // value is not.
+  assert.doesNotMatch(baseline, /echo[^\n]*\$STATE_SIGNING_PUBLIC_KEY/, 'the key value must never be echoed');
+  assert.match(baseline, /printf '%s\\n' "\$STATE_SIGNING_PUBLIC_KEY" >/, 'the key travels to the tool through a file');
+
+  // Ordering: the step that pre-flights the key runs before the package is
+  // built, before it is uploaded (and therefore before the host agent can
+  // apply anything), and before the proof that needs the same key.
+  const preflightAt = text.indexOf('- name: Read and verify the deployed baseline');
+  assert.notEqual(preflightAt, -1, 'publish.yml has the baseline step that pre-flights the key');
+  for (const step of [
+    '- name: Build the cPanel release',
+    '- name: Upload the release over explicit FTPS',
+    '- name: Wait for the host agent to apply and verify the release',
+    '- name: Prove the published commit from the signed host state',
+  ]) {
+    assert.ok(text.indexOf(step) > preflightAt, `${step} must run after the key pre-flight`);
+  }
+});

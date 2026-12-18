@@ -25,6 +25,7 @@ import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { listResponse, parseListWindow, runListWindow } from '../../common/pagination';
+import { persianNameOrder } from '../../common/persian-sort';
 import { AuditService } from '../audit/audit.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { WorkspaceAccess } from './access.service';
@@ -427,7 +428,27 @@ export class WorkspacesController {
       .orderBy('c.created_at', 'ASC')
       .addOrderBy('c.id', 'ASC');
     const { rows, total } = await runListWindow<ClassRoom>(qb, window);
-    return listResponse(rows, total, window);
+    return listResponse(await this.classViews(rows), total, window);
+  }
+
+  /**
+   * Adds the roster size to each class row. The teacher's class table used to
+   * count students from a second, unpaginated student list; with both lists
+   * paginated the count has to travel with the same request, in one grouped
+   * query for the page's classes only.
+   */
+  private async classViews(rows: ClassRoom[]) {
+    if (!rows.length) return [];
+    const counts = await this.enrollments
+      .createQueryBuilder('e')
+      .select('e.class_id', 'classId')
+      .addSelect('COUNT(*)', 'count')
+      .where('e.class_id IN (:...ids)', { ids: rows.map((row) => row.id) })
+      .andWhere('e.status IN (:...statuses)', { statuses: ['active', 'inactive'] })
+      .groupBy('e.class_id')
+      .getRawMany<{ classId: string; count: string }>();
+    const byClass = new Map(counts.map((row) => [row.classId, Number(row.count)]));
+    return rows.map((row) => ({ ...row, studentCount: byClass.get(row.id) || 0 }));
   }
 
   @Post('workspaces/:id/classes')
@@ -505,7 +526,10 @@ export class WorkspacesController {
       // subquery rather than a join so the LIMIT/OFFSET applies to the
       // membership rows themselves — a join here would force TypeORM to page
       // through a DISTINCT id subquery and lose the ordering.
-      .orderBy('(SELECT s.full_name FROM students s WHERE s.id = e.student_id)', 'ASC')
+      // Natural Persian order, rebuilt inside SQL so it is identical on every
+      // host and locale (see common/persian-sort.ts); `e.id` keeps it a total
+      // order, so pages can never repeat or skip a student.
+      .orderBy(persianNameOrder('(SELECT s.full_name FROM students s WHERE s.id = e.student_id)'), 'ASC')
       .addOrderBy('e.id', 'ASC');
     if (classId) qb.andWhere('e.class_id = :classId', { classId });
     const window = parseListWindow(query);

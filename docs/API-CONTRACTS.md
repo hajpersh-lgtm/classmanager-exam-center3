@@ -108,6 +108,41 @@ All paths are scoped to the caller's workspace; authorization is re-checked serv
 | POST | `/backup/validate` | Dry run: errors, warnings, counts. |
 | POST | `/backup/import` | `{ mode: "merge" \| "replace", confirmReplace, payload }`. |
 
+### 4.1 Teacher lists: pagination, ordering and totals
+
+Every teacher list answers two ways, so an older client keeps working while the
+workspace UI pages:
+
+- **no `page`/`pageSize`** — the bare array it always returned, bounded at 1000
+  rows (`LEGACY_LIST_MAX_ROWS`). It is a compatibility shape, not a complete list.
+- **`?page=` and/or `?pageSize=`** — `{ items, total, page, pageSize, totalPages }`.
+  `pageSize` is clamped to 100, junk values fall back to page 1 / the default 25
+  instead of answering `400`.
+
+Applies to `GET /workspaces/{id}/{members,classes,students,exams,assignments}` and
+`GET /exams/{id}/submissions`. Each order ends in `id` as a tiebreaker, so it is a
+total order: concatenating the pages reproduces the list exactly once, even when
+many rows share a `created_at`.
+
+`GET /workspaces/{id}/students` orders by the natural **Persian** alphabet, not by
+the database's collation (which sorts Persian by code point and puts پ چ ژ ک گ
+after ی). The sort key is built in SQL (`backend/src/common/persian-sort.ts`):
+diacritics, tatweel and zero-width characters are dropped, ي/ى/ئ→ی, ك→ک, ۀ/ة→ه,
+أ/إ/آ→ا are folded, and the 32 letters are mapped to ASCII in alphabet order and
+compared under the `"C"` collation. The result is identical on PostgreSQL 16 and
+18 and on any host locale, with no migration and no cluster setting to install.
+
+`GET /workspaces/{id}/classes` adds `studentCount` (active + inactive memberships)
+to each row, so the class table never needs a second, unpaginated student list.
+
+`GET /exams/{id}/report` computes its statistics — participants, graded sheets,
+sheets waiting for a manual score, released results and the average — with SQL
+aggregates over **every** attempt of the exam, never over the page the teacher is
+looking at. Its `rows` field is kept for older clients but is now the first page
+only; `rowsPage`, `rowsPageSize`, `rowsTotal` and `rowsTotalPages` state that
+explicitly. The answer-sheet table itself reads `GET /exams/{id}/submissions`
+with paging, and the CSV export and "release all" walk every page.
+
 ## 5. Projection rules (must hold on the server too)
 
 | Endpoint | Never returns |

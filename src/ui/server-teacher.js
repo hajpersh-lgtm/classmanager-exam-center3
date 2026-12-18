@@ -102,6 +102,50 @@
     return ctx().renderTeacher(view || state().view);
   }
 
+  /** Page size of every server-paged teacher list. */
+  const LIST_PAGE_SIZE = 25;
+
+  function queryString(params) {
+    const search = new URLSearchParams();
+    Object.keys(params || {}).forEach((key) => {
+      const value = params[key];
+      if (value === undefined || value === null || value === '') return;
+      search.set(key, String(value));
+    });
+    return search.toString();
+  }
+
+  /** One server-paged teacher list; the contract lives in src/core/paged-list.js. */
+  function pagedList(path) {
+    return CM.pagedList.create({
+      pageSize: LIST_PAGE_SIZE,
+      fetch: (query) => client().get(path + '?' + queryString(query))
+    });
+  }
+
+  /**
+   * Every page of a list, for the dropdowns and exports that genuinely need all
+   * rows (class filter, assignment form, student export). The loop is bounded so
+   * a broken `totalPages` cannot hang the screen, and a response without the
+   * envelope is an error rather than a silently short list.
+   */
+  async function allPages(path, params, cap) {
+    const rows = [];
+    const limit = Math.max(1, Number(cap) || 200);
+    let page = 1;
+    let totalPages = 1;
+    do {
+      const envelope = await client().get(path + '?' + queryString(Object.assign({}, params, { page: page, pageSize: 100 })));
+      if (!envelope || !Array.isArray(envelope.items)) {
+        throw new Error('پاسخ صفحه‌بندی‌شده دریافت نشد؛ فهرست ناقص نمایش داده نمی‌شود.');
+      }
+      rows.push(...envelope.items);
+      totalPages = Math.max(1, Number(envelope.totalPages) || 1);
+      page += 1;
+    } while (page <= totalPages && page <= limit);
+    return rows;
+  }
+
   function typeLabel(type) {
     return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type;
   }
@@ -533,24 +577,35 @@
   }
 
   async function renderClasses(body) {
-    const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
-    const countOf = (classId) => students.filter((student) => student.classId === classId && student.status !== 'inactive').length;
-    ctx().setView(body, [
-      ctx().pageHead('کلاس‌ها', 'کلاس‌های فضای کاری «' + ((state().workspace || {}).name || '—') + '» را مدیریت کنید.', [
-        D.button('کلاس جدید', { icon: 'plus', onclick: () => openClassForm(null) }),
-        D.button('مدیریت دانش‌آموزان', { variant: 'secondary', icon: 'users', onclick: () => refresh('students') })
-      ]),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست کلاس‌ها' }), D.badge(U.faNum(classes.length) + ' کلاس', 'violet')),
-        classes.length
+    // The class list is paged by the server; the roster count of each row
+    // travels with the row (`studentCount`), so the table never needs a second,
+    // unpaginated student list.
+    const list = pagedList(wsPath('/classes'));
+    const tableHost = h('div');
+    const countBadge = D.badge('…', 'violet');
+    let drawing = 0;
+
+    async function draw() {
+      const mine = ++drawing;
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری کلاس‌ها…' }));
+      let result;
+      try {
+        result = await list.load();
+      } catch (error) {
+        if (mine === drawing) ctx().setView(tableHost, ctx().errorBox((error && error.message) || 'بارگذاری فهرست کلاس‌ها ممکن نشد.'));
+        return;
+      }
+      if (!result || mine !== drawing) return;
+      countBadge.textContent = U.faNum(result.total) + ' کلاس';
+      ctx().setView(
+        tableHost,
+        result.items.length
           ? D.dataTable({
               columns: [
                 { title: 'نام', render: (row) => row.name },
                 { title: 'پایه', render: (row) => row.grade || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
-                { title: 'دانش‌آموز', render: (row) => U.faNum(countOf(row.id)) },
+                { title: 'دانش‌آموز', render: (row) => U.faNum(row.studentCount || 0) },
                 {
                   title: 'وضعیت',
                   render: (row) => D.badge(row.status === 'active' ? 'فعال' : 'بایگانی', row.status === 'active' ? 'green' : 'gray')
@@ -576,18 +631,42 @@
                           ctx().withBusy(null, async () => {
                             await client().del('/classes/' + row.id);
                             D.toast('کلاس حذف شد.', 'success');
-                            refresh('classes');
+                            // Redraw the same page instead of resetting to the
+                            // first one; a page that no longer exists is
+                            // clamped by the pager itself.
+                            draw();
                           })();
                         }
                       })
                     )
                 }
               ],
-              rows: classes
+              rows: result.items
             })
           : D.emptyState('کلاسی ثبت نشده است.', 'با دکمه «کلاس جدید» شروع کنید.')
-      )
+      );
+      if (result.totalPages > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              list.setPage(next);
+              draw();
+            }
+          })
+        );
+      }
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('کلاس‌ها', 'کلاس‌های فضای کاری «' + ((state().workspace || {}).name || '—') + '» را مدیریت کنید.', [
+        D.button('کلاس جدید', { icon: 'plus', onclick: () => openClassForm(null) }),
+        D.button('مدیریت دانش‌آموزان', { variant: 'secondary', icon: 'users', onclick: () => refresh('students') })
+      ]),
+      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'فهرست کلاس‌ها' }), countBadge), tableHost)
     ]);
+    await draw();
   }
 
   // --------------------------------------------------------------- students
@@ -1436,7 +1515,9 @@
   }
 
   async function renderStudents(body) {
-    const [classes, students] = await Promise.all([client().get(wsPath('/classes')), client().get(wsPath('/students'))]);
+    // Classes feed the filter and the forms, so they are read in full (paged in
+    // the background); the roster itself is paged by the server.
+    const classes = await allPages(wsPath('/classes'));
     const classMap = new Map(classes.map((row) => [row.id, row.name]));
     // Viewing a profile or a photo is a member action; changing identity,
     // credentials or membership stays with the owner/teacher roles.
@@ -1449,9 +1530,27 @@
       defaultClassId
     );
     const tableHost = h('div');
+    const countBadge = D.badge('…', 'violet');
+    // The roster is paged by the server: only the current page is in the DOM,
+    // and a filter change restarts at page 1.
+    const list = pagedList(wsPath('/students'));
+    list.setParams({ classId: defaultClassId });
+    let drawing = 0;
 
-    function drawTable() {
-      const rows = students.filter((student) => !filter.value || student.classId === filter.value);
+    async function drawTable() {
+      const mine = ++drawing;
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری دانش‌آموزان…' }));
+      let result;
+      try {
+        result = await list.load();
+      } catch (error) {
+        if (mine === drawing) ctx().setView(tableHost, ctx().errorBox((error && error.message) || 'بارگذاری فهرست دانش‌آموزان ممکن نشد.'));
+        return;
+      }
+      // A newer page or filter request already replaced this answer.
+      if (!result || mine !== drawing) return;
+      countBadge.textContent = U.faNum(result.total) + ' نفر';
+      const rows = result.items;
       ctx().setView(
         tableHost,
         rows.length
@@ -1516,10 +1615,25 @@
             })
           : D.emptyState('دانش‌آموزی ثبت نشده است.', 'دانش‌آموز جدید را با کلاس و اطلاعات ورودش اضافه کنید.')
       );
+      if (result.totalPages > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              list.setPage(next);
+              drawTable();
+            }
+          })
+        );
+      }
     }
 
     filter.addEventListener('change', () => {
       CM.teacherDefaults.persist(client(), filter.value || null, state().session);
+      // A filter change restarts at page 1: the teacher never lands on a page
+      // the new filter does not have.
+      list.setParams({ classId: filter.value });
       drawTable();
     });
 
@@ -1534,11 +1648,13 @@
         [{ value: '', label: 'همه کلاس‌ها' }].concat(classes.map((row) => ({ value: row.id, label: row.name }))),
         filter.value || ''
       );
-      const rowsForExport = () => students.filter((row) => !scope.value || row.classId === scope.value);
+      // The export covers the whole filtered roster, never just the page on
+      // screen: it reads every page of the same server-side list.
+      const rowsForExport = () => allPages(wsPath('/students'), scope.value ? { classId: scope.value } : undefined);
       const statusLabel = (row) => (row.status === 'active' ? 'فعال' : 'غیرفعال');
-      const fileRows = () =>
+      const fileRows = (rows) =>
         [['کد دانش‌آموزی', 'نام و نام خانوادگی', 'کد ملی', 'کلاس', 'وضعیت', 'آخرین ورود']].concat(
-          rowsForExport().map((row) => [
+          rows.map((row) => [
             row.code || '',
             row.fullName || '',
             row.nationalCodeMasked || '',
@@ -1547,8 +1663,8 @@
             row.lastLoginAt ? U.formatDateTime(row.lastLoginAt) : ''
           ])
         );
-      const jsonRows = () =>
-        rowsForExport().map((row) => ({
+      const jsonRows = (rows) =>
+        rows.map((row) => ({
           studentCode: row.code || '',
           fullName: row.fullName || '',
           nationalCodeMasked: row.nationalCodeMasked || '',
@@ -1561,16 +1677,22 @@
         const safe = String(label).replace(/[^\w\u0600-\u06FF-]+/g, '-');
         return 'xdars-students-' + safe + '-' + new Date().toISOString().slice(0, 10) + '.' + extension;
       };
-      const download = (extension) => {
-        const rows = rowsForExport();
+      const download = async (extension) => {
+        let rows;
+        try {
+          rows = await rowsForExport();
+        } catch (error) {
+          D.toast((error && error.message) || 'خروجی گرفتن ممکن نشد.', 'error');
+          return;
+        }
         if (!rows.length) {
           D.toast('دانش‌آموزی برای خروجی وجود ندارد.', 'error');
           return;
         }
         if (extension === 'csv') {
-          D.downloadFile(fileName('csv'), toCsv(fileRows()), 'text/csv');
+          D.downloadFile(fileName('csv'), toCsv(fileRows(rows)), 'text/csv');
         } else {
-          D.downloadFile(fileName('json'), JSON.stringify(jsonRows(), null, 2), 'application/json');
+          D.downloadFile(fileName('json'), JSON.stringify(jsonRows(rows), null, 2), 'application/json');
         }
         D.toast(U.faNum(rows.length) + ' دانش‌آموز در فایل ' + extension.toUpperCase() + ' ذخیره شد.', 'success');
       };
@@ -1606,7 +1728,7 @@
       h(
         'div',
         { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), D.badge(U.faNum(students.length) + ' نفر', 'violet'), filter),
+        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست دانش‌آموزان' }), countBadge, filter),
         tableHost
       )
     ]);
@@ -3100,8 +3222,13 @@
 
   async function renderExams(body) {
     // The exam list never pulls the whole question bank: chosen question texts
-    // are loaded in one small batch when the form opens.
-    const exams = await client().get(wsPath('/exams'));
+    // are loaded in one small batch when the form opens. The list itself is
+    // paged by the server, so a teacher with more exams than one response can
+    // hold still sees all of them.
+    const list = pagedList(wsPath('/exams'));
+    const tableHost = h('div');
+    const countBadge = D.badge('…', 'violet');
+    let drawing = 0;
 
     function actions(row) {
       const buttons = [];
@@ -3121,7 +3248,7 @@
               ctx().withBusy(null, async () => {
                 await client().post('/exams/' + row.id + '/archive');
                 D.toast('آزمون بایگانی شد.', 'success');
-                refresh('exams');
+                draw();
               })()
           })
         );
@@ -3143,7 +3270,7 @@
             ctx().withBusy(null, async () => {
               await client().post('/exams/' + row.id + '/duplicate');
               D.toast('آزمون به‌صورت پیش‌نویس تکثیر شد.', 'success');
-              refresh('exams');
+              draw();
             })()
         })
       );
@@ -3162,7 +3289,7 @@
             ctx().withBusy(null, async () => {
               await client().del('/exams/' + row.id);
               D.toast('آزمون حذف شد.', 'success');
-              refresh('exams');
+              draw();
             })();
           }
         })
@@ -3170,15 +3297,21 @@
       return h('div', { class: 'inline' }, buttons);
     }
 
-    ctx().setView(body, [
-      ctx().pageHead('آزمون‌ها', 'ساخت، ویرایش، انتشار، پیش‌نمایش و بایگانی آزمون‌ها', [
-        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, []) })
-      ]),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'فهرست آزمون‌ها' }), D.badge(U.faNum(exams.length) + ' آزمون', 'violet')),
-        exams.length
+    async function draw() {
+      const mine = ++drawing;
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری آزمون‌ها…' }));
+      let result;
+      try {
+        result = await list.load();
+      } catch (error) {
+        if (mine === drawing) ctx().setView(tableHost, ctx().errorBox((error && error.message) || 'بارگذاری فهرست آزمون‌ها ممکن نشد.'));
+        return;
+      }
+      if (!result || mine !== drawing) return;
+      countBadge.textContent = U.faNum(result.total) + ' آزمون';
+      ctx().setView(
+        tableHost,
+        result.items.length
           ? D.dataTable({
               columns: [
                 { title: 'عنوان', render: (row) => row.title },
@@ -3196,11 +3329,31 @@
                 { title: 'شرکت‌کننده', render: (row) => U.faNum(row.attemptCount) },
                 { title: 'عملیات', render: (row) => actions(row) }
               ],
-              rows: exams
+              rows: result.items
             })
           : D.emptyState('آزمونی ساخته نشده است.', 'با «آزمون جدید» یک پیش‌نویس بسازید و سؤال‌ها را انتخاب کنید.')
-      )
+      );
+      if (result.totalPages > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              list.setPage(next);
+              draw();
+            }
+          })
+        );
+      }
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('آزمون‌ها', 'ساخت، ویرایش، انتشار، پیش‌نمایش و بایگانی آزمون‌ها', [
+        D.button('آزمون جدید', { icon: 'plus', onclick: () => openExamForm(null, []) })
+      ]),
+      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'فهرست آزمون‌ها' }), countBadge), tableHost)
     ]);
+    await draw();
   }
 
   // ------------------------------------------------------------ assignments
@@ -3296,21 +3449,34 @@
   }
 
   async function renderAssignments(body) {
-    const [exams, classes, students, assignments] = await Promise.all([
-      client().get(wsPath('/exams')),
-      client().get(wsPath('/classes')),
-      client().get(wsPath('/students')),
-      client().get(wsPath('/assignments'))
+    // The form's dropdowns need every published exam, class and student, so
+    // those three lists are read in full (paged in the background); the
+    // assignment table itself is paged by the server.
+    const [exams, classes, students] = await Promise.all([
+      allPages(wsPath('/exams')),
+      allPages(wsPath('/classes')),
+      allPages(wsPath('/students'))
     ]);
-    ctx().setView(body, [
-      ctx().pageHead('تخصیص آزمون', 'آزمون منتشرشده را به کلاس یا دانش‌آموز تخصیص دهید.', [
-        D.button('تخصیص جدید', { icon: 'plus', onclick: () => openAssignmentForm(exams, classes, students) })
-      ]),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'تخصیص‌های فعلی' }), D.badge(U.faNum(assignments.length) + ' تخصیص', 'violet')),
-        assignments.length
+    const list = pagedList(wsPath('/assignments'));
+    const tableHost = h('div');
+    const countBadge = D.badge('…', 'violet');
+    let drawing = 0;
+
+    async function draw() {
+      const mine = ++drawing;
+      ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری تخصیص‌ها…' }));
+      let result;
+      try {
+        result = await list.load();
+      } catch (error) {
+        if (mine === drawing) ctx().setView(tableHost, ctx().errorBox((error && error.message) || 'بارگذاری فهرست تخصیص‌ها ممکن نشد.'));
+        return;
+      }
+      if (!result || mine !== drawing) return;
+      countBadge.textContent = U.faNum(result.total) + ' تخصیص';
+      ctx().setView(
+        tableHost,
+        result.items.length
           ? D.dataTable({
               columns: [
                 { title: 'آزمون', render: (row) => row.examTitle },
@@ -3340,24 +3506,46 @@
                           ctx().withBusy(null, async () => {
                             const result = await client().del('/assignments/' + row.id);
                             D.toast(result.deactivated ? 'تخصیص غیرفعال شد (شرکت‌کننده دارد).' : 'تخصیص حذف شد.', 'success');
-                            refresh('assignments');
+                            draw();
                           })();
                         }
                       })
                     )
                 }
               ],
-              rows: assignments
+              rows: result.items
             })
           : D.emptyState('تخصیصی ثبت نشده است.', 'یک آزمون منتشرشده را به کلاس تخصیص دهید.')
-      )
+      );
+      if (result.totalPages > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              list.setPage(next);
+              draw();
+            }
+          })
+        );
+      }
+    }
+
+    ctx().setView(body, [
+      ctx().pageHead('تخصیص آزمون', 'آزمون منتشرشده را به کلاس یا دانش‌آموز تخصیص دهید.', [
+        D.button('تخصیص جدید', { icon: 'plus', onclick: () => openAssignmentForm(exams, classes, students) })
+      ]),
+      h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'تخصیص‌های فعلی' }), countBadge), tableHost)
     ]);
+    await draw();
   }
 
   // ---------------------------------------------------------------- results
 
   async function renderGrading(body) {
-    const exams = await client().get(wsPath('/exams'));
+    // The exam picker needs every exam (paged in the background); the answer
+    // sheets below it are paged by the server.
+    const exams = await allPages(wsPath('/exams'));
     const candidates = exams.filter((exam) => exam.status !== 'draft' || exam.attemptCount > 0);
     // The teacher's grade comes first, so the report opens on their own exams;
     // every other exam stays selectable.
@@ -3373,6 +3561,12 @@
     const errorHost = h('div');
     const toolbar = h('div', { class: 'inline' });
     let current = null;
+    // One page of answer sheets for the selected exam; the page number is reset
+    // whenever the exam changes.
+    const sheets = CM.pagedList.create({
+      pageSize: LIST_PAGE_SIZE,
+      fetch: (query) => client().get('/exams/' + select.value + '/submissions?' + queryString(query))
+    });
 
     async function openSubmission(attemptId) {
       const submission = await client().get('/submissions/' + attemptId);
@@ -3528,10 +3722,19 @@
       );
     }
 
-    function exportCsv() {
+    async function exportCsv() {
       if (!current) return;
+      // The export covers every answer sheet of the exam, not the page on
+      // screen: it reads all pages of the same server-side list.
+      let sheetsRows;
+      try {
+        sheetsRows = await allPages('/exams/' + select.value + '/submissions', undefined, 60);
+      } catch (error) {
+        D.toast((error && error.message) || 'خروجی گرفتن ممکن نشد.', 'error');
+        return;
+      }
       const rows = [['دانش‌آموز', 'کد', 'وضعیت', 'نمره', 'از', 'انتشار', 'تاریخ ارسال']];
-      (current.rows || []).forEach((row) => {
+      sheetsRows.forEach((row) => {
         rows.push([
           row.studentName,
           row.studentCode,
@@ -3549,7 +3752,15 @@
       // A switch clears `current` while the new exam loads (and on failure), so
       // the toolbar button must do nothing instead of reading a null report.
       if (!current) return;
-      const pending = (current.rows || []).filter((row) => !row.released && row.score != null);
+      // "Release all" means all of the exam, never only the visible page.
+      let all;
+      try {
+        all = await allPages('/exams/' + select.value + '/submissions', undefined, 60);
+      } catch (error) {
+        D.toast((error && error.message) || 'خواندن پاسخ‌برگ‌ها ممکن نشد.', 'error');
+        return;
+      }
+      const pending = all.filter((row) => !row.released && row.score != null);
       if (!pending.length) {
         D.toast('نتیجه منتشرنشده‌ای برای انتشار نیست.', 'info');
         return;
@@ -3579,25 +3790,26 @@
       // The selection changed, so nothing from the previously selected exam may
       // stay on screen — not even while the new one loads.
       current = null;
+      const examId = select.value;
       ctx().setView(reportHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
       ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
-      let rows;
+      let result;
       let report;
       try {
-        [rows, report] = await Promise.all([
-          client().get('/exams/' + select.value + '/submissions'),
-          client().get('/exams/' + select.value + '/report')
-        ]);
+        [result, report] = await Promise.all([sheets.load(), client().get('/exams/' + examId + '/report')]);
       } catch (error) {
         // A failed switch must not leave the previous exam's sheets and stats
         // under the newly selected exam; only the server's message stays.
+        if (select.value !== examId) return;
         ctx().setView(reportHost, []);
         ctx().setView(tableHost, []);
         ctx().setView(errorHost, ctx().errorBox(error.message || 'بارگذاری نتایج این آزمون ممکن نشد.'));
         return;
       }
+      // A newer exam selection (or a newer page of this one) owns the screen.
+      if (!result || select.value !== examId) return;
       current = report;
-      ctx().setView(tableHost, rows.length
+      ctx().setView(tableHost, result.items.length
         ? D.dataTable({
             columns: [
               { title: 'دانش‌آموز', render: (row) => row.studentName },
@@ -3622,9 +3834,21 @@
               { title: 'انتشار', render: (row) => D.badge(row.released ? 'منتشرشده' : 'منتشرنشده', row.released ? 'green' : 'gray') },
               { title: 'عملیات', render: (row) => D.button('تصحیح', { small: true, variant: 'ghost', onclick: () => ctx().withBusy(null, () => openSubmission(row.attemptId))() }) }
             ],
-            rows: rows
+            rows: result.items
           })
         : D.emptyState('هنوز پاسخ‌برگی ثبت نشده است.', 'پس از شرکت دانش‌آموزان، پاسخ‌برگ‌ها اینجا نمایش داده می‌شوند.'));
+      if (result.totalPages > 1) {
+        tableHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              sheets.setPage(next);
+              load();
+            }
+          })
+        );
+      }
       ctx().setView(reportHost, [
         h('div', { class: 'stats-grid' },
           D.statCard('شرکت‌کنندگان', U.faNum(report.attempts), '', 'users', 'blue'),
@@ -3651,15 +3875,26 @@
       reportHost,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'پاسخ‌برگ‌ها' })), tableHost)
     ]);
-    select.addEventListener('change', load);
+    select.addEventListener('change', () => {
+      // A different exam starts at its first page and drops the previous exam's
+      // in-flight page request.
+      sheets.reset();
+      load();
+    });
     await load();
   }
 
   // --------------------------------------------------------------- settings
 
   async function renderSettings(body) {
-    const [workspace, members] = await Promise.all([client().get('/workspaces/' + workspaceId()), client().get(wsPath('/members'))]);
+    const workspace = await client().get('/workspaces/' + workspaceId());
     state().workspace = workspace;
+    // The member list is paged by the server like every other teacher list, so
+    // a workspace with more members than one response holds still shows all.
+    const memberList = pagedList(wsPath('/members'));
+    const membersHost = h('div');
+    const memberBadge = D.badge('…', 'violet');
+    let drawingMembers = 0;
     // The teacher's own profile stays editable after the first completion.
     const profileHost = h('div', { class: 'card' });
     // The public creator page and the teacher's published content.
@@ -3823,6 +4058,53 @@
       })();
     }
 
+    async function drawMembers() {
+      const mine = ++drawingMembers;
+      ctx().setView(membersHost, h('div', { class: 'loading', text: 'در حال بارگذاری اعضا…' }));
+      let result;
+      try {
+        result = await memberList.load();
+      } catch (error) {
+        if (mine === drawingMembers) ctx().setView(membersHost, ctx().errorBox((error && error.message) || 'بارگذاری اعضا ممکن نشد.'));
+        return;
+      }
+      if (!result || mine !== drawingMembers) return;
+      memberBadge.textContent = U.faNum(result.total) + ' عضو';
+      ctx().setView(
+        membersHost,
+        result.items.length
+          ? D.dataTable({
+              columns: [
+                { title: 'نام', render: (row) => row.name || '—' },
+                { title: 'ایمیل', render: (row) => row.email || '—' },
+                { title: 'نقش', render: (row) => row.role },
+                { title: 'وضعیت', render: (row) => D.badge(row.status === 'active' ? 'فعال' : row.status, row.status === 'active' ? 'green' : 'gray') },
+                {
+                  title: '',
+                  render: (row) =>
+                    canManageMembers && row.role !== 'owner'
+                      ? D.iconButton('x', 'حذف عضو', () => removeMember(row))
+                      : ''
+                }
+              ],
+              rows: result.items
+            })
+          : D.emptyState('عضوی ثبت نشده است.', '')
+      );
+      if (result.totalPages > 1) {
+        membersHost.appendChild(
+          D.pager({
+            page: result.page,
+            totalPages: result.totalPages,
+            onChange: (next) => {
+              memberList.setPage(next);
+              drawMembers();
+            }
+          })
+        );
+      }
+    }
+
     // account security ------------------------------------------------------
     // The teacher's own password and sessions: the same session-scoped
     // endpoints the student portal uses, with the errors shown inline here.
@@ -3955,25 +4237,8 @@
       h(
         'div',
         { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'اعضای فضای کاری' }), D.badge(U.faNum(members.length) + ' عضو', 'violet')),
-        members.length
-          ? D.dataTable({
-              columns: [
-                { title: 'نام', render: (row) => row.name || '—' },
-                { title: 'ایمیل', render: (row) => row.email || '—' },
-                { title: 'نقش', render: (row) => row.role },
-                { title: 'وضعیت', render: (row) => D.badge(row.status === 'active' ? 'فعال' : row.status, row.status === 'active' ? 'green' : 'gray') },
-                {
-                  title: '',
-                  render: (row) =>
-                    canManageMembers && row.role !== 'owner'
-                      ? D.iconButton('x', 'حذف عضو', () => removeMember(row))
-                      : ''
-                }
-              ],
-              rows: members
-            })
-          : D.emptyState('عضوی ثبت نشده است.', ''),
+        h('div', { class: 'card-head' }, h('h3', { text: 'اعضای فضای کاری' }), memberBadge),
+        membersHost,
         h('div', { class: 'form-grid' },
           D.field('ایمیل عضو جدید', inviteEmail),
           D.field('نقش', inviteRole),
@@ -4002,6 +4267,7 @@
         h('div', { class: 'form-grid' }, D.field('فایل پشتیبان', importInput), h('div', { class: 'btn-row' }, importButton))
       )
     ]);
+    drawMembers();
     CM.teacherProfile.renderCard(profileHost, state().session, () => refresh('settings'));
     if (CM.teacherPublicProfile) {
       CM.teacherPublicProfile.render(publicHost, state().session, () => refresh('settings'));

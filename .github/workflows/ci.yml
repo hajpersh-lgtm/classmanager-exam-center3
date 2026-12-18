@@ -187,6 +187,134 @@ jobs:
         working-directory: backend
         run: npm test
 
+  e2e:
+    # The API-level suite (tests/e2e) is the only job that boots the real server
+    # and drives it over HTTP, which is why it is its own job: a red run names
+    # "API-level E2E" and not a unit suite. Everything it touches is created for
+    # the run and deleted again by the suite's own cleanup (tests/e2e/helpers.js
+    # counts the rows back to zero); the database is a dedicated throwaway whose
+    # name says so, never a real one.
+    name: API-level E2E (PostgreSQL 16, Node.js 24)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        # GitHub starts a job's service containers before any step runs, so only
+        # the service's own credentials could authenticate this pull. This job
+        # deliberately holds no repository secret at all — everything below is a
+        # generated-for-this-run value — so the pull stays anonymous, exactly
+        # what the cpanel/backend jobs fall back to on a fork PR.
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cmec_e2e_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # A dedicated CI database, created by the service above. The `_ci` suffix
+      # is the throwaway marker the migration runner itself accepts
+      # (backend/src/database/run-migrations.ts only skips its confirmation for
+      # a `*_test`/`*_ci` name), so the runner's production gate stays armed and
+      # CMEC_MIGRATE_CONFIRM is not needed: the URL alone proves the target is
+      # disposable.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/cmec_e2e_ci
+      E2E_BASE_URL: http://127.0.0.1:4000/api/v1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: Build the backend
+        working-directory: backend
+        run: npm run build
+      # Fail fast, before anything is written: the URL must name the throwaway
+      # database, and that database must answer a real connection.
+      - name: Assert the target is the throwaway E2E database
+        working-directory: backend
+        run: |
+          set -eu
+          node -e '
+            const { Client } = require("./node_modules/pg");
+            const url = new URL(process.env.DATABASE_URL);
+            const name = url.pathname.replace(/^\//, "");
+            if (name !== "cmec_e2e_ci") {
+              console.error(`DATABASE_URL names "${name}", not the throwaway cmec_e2e_ci database; refusing to run the E2E suite against it.`);
+              process.exit(1);
+            }
+            (async () => {
+              const client = new Client({ connectionString: process.env.DATABASE_URL });
+              await client.connect();
+              const result = await client.query("SELECT current_database()::text AS name");
+              await client.end();
+              if (result.rows[0].name !== "cmec_e2e_ci") {
+                console.error(`connected to "${result.rows[0].name}", not cmec_e2e_ci`);
+                process.exit(1);
+              }
+              console.log("connected to the throwaway database cmec_e2e_ci");
+            })().catch((error) => { console.error(error.message); process.exit(1); });
+          '
+      # The repository's own runner, pointed only at the asserted database
+      # above. Because the name ends in `_ci` the runner needs no
+      # CMEC_MIGRATE_CONFIRM; a URL naming anything else would be refused by
+      # the runner itself.
+      - name: Apply the migrations to the throwaway database
+        working-directory: backend
+        run: node dist/database/run-migrations.js
+      # Throwaway identity keys, generated for this run inside the job and
+      # never stored anywhere: nothing in this job is or carries a real secret,
+      # and nothing survives the runner. CMEC_ENV=test keeps the production
+      # controls off while the suite still exercises real national codes with
+      # these single-run keys.
+      - name: Start the API server
+        run: |
+          set -eu
+          NATIONAL_CODE_HMAC_KEY=$(openssl rand -hex 32)
+          NATIONAL_CODE_ENC_KEY=$(openssl rand -hex 32)
+          (cd backend &&
+            PORT=4000 \
+            APP_ORIGIN=http://localhost:3000 \
+            NODE_ENV=test \
+            CMEC_ENV=test \
+            CMEC_REPO_ROOT="$GITHUB_WORKSPACE" \
+            NATIONAL_CODE_HMAC_KEY="$NATIONAL_CODE_HMAC_KEY" \
+            NATIONAL_CODE_ENC_KEY="$NATIONAL_CODE_ENC_KEY" \
+            node dist/main.js > /tmp/xdars-e2e-api.log 2>&1) &
+          echo $! > /tmp/xdars-e2e-api.pid
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$E2E_BASE_URL/health/ready" > /dev/null; then
+              echo "API ready at $E2E_BASE_URL/health/ready after $attempt attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API never became ready at $E2E_BASE_URL/health/ready"
+          tail -n 200 /tmp/xdars-e2e-api.log
+          exit 1
+      - name: Run the API-level E2E suite
+        run: npm run test:e2e
+      - name: Print the API server log on failure
+        if: failure()
+        run: tail -n 200 /tmp/xdars-e2e-api.log
+      # The server is this job's own process and nothing else may depend on it,
+      # so it is stopped on every outcome, green or red.
+      - name: Stop the API server
+        if: always()
+        run: |
+          if [ -f /tmp/xdars-e2e-api.pid ]; then
+            kill "$(cat /tmp/xdars-e2e-api.pid)" 2>/dev/null || true
+          fi
+          pkill -f 'dist/main\.js' 2>/dev/null || true
+
   docker:
     name: Docker image and persistent-volume configuration
     runs-on: ubuntu-latest

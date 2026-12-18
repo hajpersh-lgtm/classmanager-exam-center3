@@ -1,7 +1,8 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
+import { parseListWindow } from '../../common/pagination';
 import { AttemptsService } from './attempts.service';
 
 function teacherId(principal: Principal): string {
@@ -14,9 +15,17 @@ function teacherId(principal: Principal): string {
 export class GradingController {
   constructor(private readonly service: AttemptsService) {}
 
+  /**
+   * `?page`/`?pageSize` opt into the paginated envelope; without them the route
+   * answers with the bare array it always did, so no existing caller breaks.
+   */
   @Get('exams/:examId/submissions')
-  submissions(@CurrentPrincipal() principal: Principal, @Param('examId') examId: string) {
-    return this.service.listSubmissions(teacherId(principal), examId);
+  submissions(
+    @CurrentPrincipal() principal: Principal,
+    @Param('examId') examId: string,
+    @Query() query?: Record<string, unknown>
+  ) {
+    return this.service.listSubmissions(teacherId(principal), examId, parseListWindow(query));
   }
 
   @Get('submissions/:attemptId')

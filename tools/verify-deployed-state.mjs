@@ -42,6 +42,8 @@
  * fails that proof and the publish is not announced.
  *
  * Usage:
+ *   node tools/verify-deployed-state.mjs --preflight --state deployed.json \
+ *     --public-key state-public-key.pem
  *   node tools/verify-deployed-state.mjs --state deployed.json \
  *     --public-key state-public-key.pem --runs publish-runs.json \
  *     --current-run "$GITHUB_RUN_ID" --environment production
@@ -52,9 +54,17 @@
  *     --migrations-changed 0 --migration-preapproved false --environment production
  *
  * Every mode prints one JSON object on stdout. The verify mode exits 0 when a
- * baseline was authenticated and 1 otherwise; the published mode exits 0 only
- * when the signed state proves this exact commit and run; the gate mode exits 0
- * when the release may proceed and 1 when it is blocked.
+ * baseline was authenticated, 1 when no baseline could be authenticated (the
+ * release continues and the migration gate treats it as High Risk), and 2 when
+ * the pre-flight refused the release — a missing, malformed or wrong key, or a
+ * state the key cannot authenticate — which stops the workflow before anything
+ * is uploaded. The published mode exits 0 only when the signed state proves
+ * this exact commit and run; the gate mode exits 0 when the release may proceed
+ * and 1 when it is blocked. The preflight mode exits 0 when the trusted key is
+ * usable and the host's existing state authenticates with it (or the host has
+ * no state yet), and 1 when the release must stop before anything is uploaded.
+ * Exit 3 is an internal error: the caller reads it as "no baseline", never as a
+ * verdict.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -71,6 +81,13 @@ export function loadPublicKey(pem) {
   if (text === '') {
     return { key: null, problem: 'no trusted signing key is configured (set the STATE_SIGNING_PUBLIC_KEY repository variable)' };
   }
+  // `crypto.createPublicKey` happily derives the public half of a private key,
+  // so pasting the wrong half into the variable would still verify every
+  // signature. Refuse private material instead of accepting it: the private
+  // state key belongs on the host, never in a repository variable.
+  if (/PRIVATE KEY/.test(text)) {
+    return { key: null, problem: 'the trusted signing key is private key material; install only the public half in the STATE_SIGNING_PUBLIC_KEY repository variable' };
+  }
   try {
     const key = crypto.createPublicKey(text);
     if (key.asymmetricKeyType !== 'ed25519') {
@@ -78,6 +95,7 @@ export function loadPublicKey(pem) {
     }
     return { key, problem: null };
   } catch (error) {
+    // The error message names the parser's problem, never the key's bytes.
     return { key: null, problem: `the trusted signing key is not a valid PEM public key: ${error.message}` };
   }
 }
@@ -198,6 +216,93 @@ export const PUBLISHED_RESULTS = ['applied', 'noop'];
 
 /** `<run id>/<attempt>`, the shape both the manifest and the state carry. */
 const RUN_PAIR_RE = /^\d+\/\d+$/;
+
+/**
+ * Pre-flight validation of the state signing key, before anything is uploaded.
+ *
+ * `STATE_SIGNING_PUBLIC_KEY` is the workflow's only way to authenticate the
+ * host: it decides the migration baseline before the upload, and it is the only
+ * thing that can prove a publish afterwards. A wrong or missing key used to be
+ * discovered at the very end of a run — after the package had been uploaded and
+ * applied — when the publication proof could not authenticate the signed
+ * state. This verdict closes that window: it is computed BEFORE the build and
+ * the upload, and the workflow must fail on `ok: false` before a single byte
+ * reaches the host.
+ *
+ * What blocks the release, and nothing can overrule it (least of all the
+ * migration attestation, which states that migrations were applied by hand and
+ * says nothing about this key):
+ *
+ *   - the variable is missing, is not a PEM public key, is private key
+ *     material, or is not Ed25519;
+ *   - the host already has a state document that cannot be authenticated with
+ *     this key — the wrong key is configured, or the state was not written by
+ *     the agent. Both must be explained by an operator before a release.
+ *
+ * What does not block it:
+ *
+ *   - the host has no state document at all (`bootstrap: true`). That is the
+ *     documented path for the genuine first release: nothing has ever been
+ *     deployed. It is not a bypass — the baseline stays unknown and the
+ *     migration gate still requires the operator's explicit attestation.
+ *
+ * `stateText` is the raw bytes the workflow read from `<staging>/deployed.json`
+ * (an empty or missing file means "no state yet"; a non-empty file that is not
+ * JSON is a document this key cannot authenticate, so it blocks). Callers that
+ * already parsed the document may omit it.
+ *
+ * The verdict never contains the key itself, only pass/fail and a reason.
+ */
+export function verifyPreflight({ document, publicKeyPem, stateText, now = Date.now() } = {}) {
+  const empty = {
+    ok: false,
+    problem: null,
+    keyOk: false,
+    statePresent: false,
+    stateTrusted: false,
+    bootstrap: false,
+    baseline: null,
+    keyId: null,
+    sequence: null,
+  };
+  const { key, problem } = loadPublicKey(publicKeyPem);
+  if (!key) return { ...empty, problem };
+  const ready = { ...empty, keyOk: true };
+  if (typeof stateText === 'string') {
+    if (stateText.trim() === '') {
+      // The agent mirrors its signed state on the very first report it writes,
+      // so an empty mirror means the genuine first release.
+      return { ...ready, bootstrap: true, ok: true };
+    }
+    if (document === null || document === undefined) {
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host has a deployed state document (deployed.json) that is not JSON, so it cannot be authenticated with the trusted key; nothing may be uploaded until it is explained',
+      };
+    }
+  } else if (document === null || document === undefined) {
+    return { ...ready, bootstrap: true, ok: true };
+  }
+  const verified = verifySignedState(document, key, { now });
+  if (!verified.ok) {
+    return {
+      ...ready,
+      statePresent: true,
+      problem: `the host's deployed state does not authenticate with the configured STATE_SIGNING_PUBLIC_KEY: ${verified.reason}. Either the repository variable holds the wrong public key, or the state on the host was not written by the agent; nothing may be uploaded until this is resolved`,
+    };
+  }
+  return {
+    ...ready,
+    statePresent: true,
+    stateTrusted: true,
+    ok: true,
+    baseline: verified.baseline,
+    keyId: document.keyId,
+    sequence: verified.payload.sequence,
+  };
+}
 
 /** A state signed for another environment is not a proof for this one. */
 function environmentProblem(payload, expectedEnvironment) {
@@ -463,6 +568,19 @@ if (invokedDirectly) {
         document = null;
       }
     }
+    if (args.preflight) {
+      // The pre-upload verdict. It takes no attestation and no baseline: the
+      // only question is whether the trusted key is real and authenticates the
+      // state the host already has, so nothing here can be overruled later.
+      const preflight = verifyPreflight({
+        document,
+        stateText,
+        publicKeyPem: readOrNull(args['public-key']) ?? '',
+        now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
+      });
+      process.stdout.write(`${JSON.stringify(preflight)}\n`);
+      process.exit(preflight.ok ? 0 : 1);
+    }
     if (args.published) {
       // The post-publish proof. Anything unstated is refused rather than
       // guessed: an empty expected commit or run cannot prove anything.
@@ -486,6 +604,21 @@ if (invokedDirectly) {
         runs = null;
       }
     }
+    // The pre-flight comes first and is the one outcome the workflow may not
+    // continue past (exit 2): a missing, malformed or wrong key, or a state the
+    // key cannot authenticate, must stop the release before anything is
+    // uploaded. Exit 1 below stays what it always was — "no baseline", which
+    // the migration gate turns into High Risk instead of a refusal.
+    const preflight = verifyPreflight({
+      document,
+      stateText,
+      publicKeyPem: readOrNull(args['public-key']) ?? '',
+      now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
+    });
+    if (!preflight.ok) {
+      process.stdout.write(`${JSON.stringify(preflight)}\n`);
+      process.exit(2);
+    }
     const result = verifyBaseline({
       document,
       publicKeyPem: readOrNull(args['public-key']) ?? '',
@@ -498,6 +631,10 @@ if (invokedDirectly) {
     process.exit(result.baseline ? 0 : 1);
   } catch (error) {
     process.stderr.write(`verify-deployed-state: ${error && error.message ? error.message : String(error)}\n`);
-    process.exit(2);
+    // 3, not 2: exit 2 is the pre-flight refusal the workflow stops on. A
+    // crash here keeps the old meaning of `|| true` downstream — "no
+    // baseline", High Risk — instead of silently hard-stopping a release the
+    // operator could have attested for.
+    process.exit(3);
   }
 }
