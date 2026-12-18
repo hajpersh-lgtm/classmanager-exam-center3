@@ -26,6 +26,13 @@ name: Approved production publish
 # included — cannot be signed, so the agent refuses it before reading the
 # archive.
 #
+# The report the agent writes back is read over that same FTP account, so it is
+# matched to this commit and this workflow run and then treated as a claim: the
+# release is only announced once the agent's *signed* state records this run,
+# this commit and this run's applied/noop result. A report written by anyone
+# holding the FTP credential, without the host having applied anything, cannot
+# produce that state, so it cannot make this workflow go green.
+#
 # The deployed baseline the migration gate diffs against is read from the same
 # FTP account, so it is never believed as-is: the agent signs its state with an
 # Ed25519 key kept outside the chroot, this workflow verifies that signature with
@@ -36,6 +43,21 @@ name: Approved production publish
 # interrogated proves nothing either way. A forged, incomplete, replayed or
 # inconsistent state, and a migration diff that cannot be computed, are both
 # "no baseline", and the gate then treats the release as High Risk.
+#
+# Before any of that, the state signing key itself is pre-flighted. A wrong or
+# missing STATE_SIGNING_PUBLIC_KEY used to surface only at the end of a run —
+# after the package had been uploaded and applied — when the publication proof
+# could not authenticate the host's signed state. The pre-flight therefore runs
+# inside the step that reads the deployed baseline, before anything is built,
+# uploaded or applied: the variable must hold a real Ed25519 PEM public key, and
+# a host that already mirrors a signed state must have signed it with exactly
+# that key. A refusal — exit 2 from the state-verification tool that reads the
+# baseline — stops the run before anything is uploaded, and the migration
+# attestation cannot skip it, because it attests that migrations were applied
+# by hand and says nothing about this key. The one documented bootstrap is the
+# genuine first release, when the host has no signed state yet: the pre-flight
+# passes that, the baseline stays unknown, and the migration gate still requires
+# the operator's explicit attestation.
 #
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
@@ -116,7 +138,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout the exact approved commit
-        uses: actions/checkout@v4
+        # Pinned to a full commit SHA (see the header of ci.yml): the one action
+        # in the job that holds the deployment secrets cannot be a moved tag.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.expected_commit_sha }}
           fetch-depth: 0
@@ -223,9 +247,71 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           set -eu
+          # The outcome of reading the host's signed state is decided here, and
+          # it is never inferred from an empty file. Pre-creating deployed.json
+          # and swallowing lftp's exit status with `|| true` made a failed read
+          # (connection refused, timeout, permission denied, a partial body)
+          # look exactly like a host that has no state yet — a first-install
+          # bootstrap. The two are now separate, provable outcomes:
+          #
+          #   present     the file was read; its bytes are authenticated below
+          #   absent      a successful listing of the staging root did not list
+          #               it — the only documented bootstrap path
+          #   unreadable  anything else: the release stops HERE, before the
+          #               build, the upload, the apply and the migration gate,
+          #               so no attestation can step around it
+          #
+          # state.err is only ever classified into a fixed reason below; it is
+          # never printed, so it cannot leak a credential.
           { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-read.txt"
-          : > "$RUNNER_TEMP/deployed.json"
-          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err" || true
+          rm -f "$RUNNER_TEMP/deployed.json"
+          set +e
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-read.txt" > "$RUNNER_TEMP/deployed.json" 2> "$RUNNER_TEMP/state.err"
+          state_read_status=$?
+          set -e
+
+          state_status=unreadable
+          state_reason='the FTPS read of deployed.json failed'
+          if [ "$state_read_status" -eq 0 ]; then
+            state_status=present
+            state_reason='deployed.json was read'
+          elif [ -s "$RUNNER_TEMP/deployed.json" ]; then
+            state_reason='the FTPS read of deployed.json returned a partial body'
+          else
+            # The read failed. Only a successful listing of the staging root
+            # that does not mention the file proves the host has no state yet.
+            { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cls -1"; echo "bye"; } > "$RUNNER_TEMP/ftps-list.txt"
+            set +e
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-list.txt" > "$RUNNER_TEMP/state-list.txt" 2>> "$RUNNER_TEMP/state.err"
+            state_list_status=$?
+            set -e
+            if [ "$state_list_status" -eq 0 ] && ! grep -qx 'deployed.json' "$RUNNER_TEMP/state-list.txt"; then
+              state_status=absent
+              state_reason='the staging root was listed and has no deployed.json'
+            elif [ "$state_list_status" -eq 0 ]; then
+              state_reason='deployed.json exists on the host but could not be read'
+            elif grep -qiE 'timed out|timeout' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS connection timed out'
+            elif grep -qiE '530|not logged in|login failed|authentication' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS server refused authentication'
+            elif grep -qiE '550|permission denied|access denied' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS server denied access to the staging root'
+            elif grep -qiE 'certificate|ssl|tls' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS TLS handshake failed'
+            elif grep -qiE 'connection|connect|network|unreachable|refused|resolve' "$RUNNER_TEMP/state.err"; then
+              state_reason='the FTPS connection failed'
+            fi
+          fi
+          echo "STATE_STATUS=$state_status" >> "$GITHUB_ENV"
+          if [ "$state_status" = "unreadable" ]; then
+            echo "::error::The host state could not be read ($state_reason). A failed read is not a first install, so nothing was built, uploaded or applied. Re-run once the FTPS read succeeds; a genuine first release needs a successful listing of the staging root that shows no deployed.json."
+            exit 1
+          fi
+          if [ "$state_status" = "present" ] && [ ! -s "$RUNNER_TEMP/deployed.json" ]; then
+            echo "::error::The host has a deployed.json that is empty ($state_reason). An existing but empty state is not a first install, so nothing was built, uploaded or applied; an operator must explain or remove it."
+            exit 1
+          fi
+          echo "Host state read: $state_status ($state_reason)."
 
           runs_file="$RUNNER_TEMP/publish-runs.json"
           raw_runs="$RUNNER_TEMP/publish-runs.raw.json"
@@ -246,12 +332,41 @@ jobs:
           fi
 
           printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+          # This one invocation is both the pre-flight key check and the
+          # baseline verification, and its exit codes mean three things:
+          #
+          #   0  a baseline was authenticated;
+          #   1  no baseline could be authenticated (the state is absent —
+          #      the explicit bootstrap the listing above proved — or it is
+          #      replayed, stale or inconsistent): the release continues and the
+          #      migration gate treats it as High Risk, exactly as before. An
+          #      unreadable or empty state never reaches this point: the read
+          #      step above already stopped the run;
+          #   2  PRE-FLIGHT REFUSED — the STATE_SIGNING_PUBLIC_KEY variable is
+          #      missing, malformed, private or not Ed25519, or the host already
+          #      has a state document this key cannot authenticate. A wrong or
+          #      missing key used to be discovered only at the end of the run,
+          #      after the package had been uploaded and applied; it stops the
+          #      run HERE, before a single byte is built, uploaded or applied.
+          #      Nothing can skip it: it happens before the migration gate, so
+          #      the migration_preapproved attestation cannot bypass it, and the
+          #      key itself is never printed — only the reason.
+          # The key travels to the tested tool through a file, never the log.
+          set +e
           node tools/verify-deployed-state.mjs \
             --state "$RUNNER_TEMP/deployed.json" \
+            --state-status "$state_status" \
             --public-key "$RUNNER_TEMP/state-public-key.pem" \
             --runs "$RUNNER_TEMP/publish-runs.json" \
             --current-run "$CURRENT_RUN_ID" \
-            --environment production > "$RUNNER_TEMP/baseline.json" || true
+            --environment production > "$RUNNER_TEMP/baseline.json"
+          verify_status=$?
+          set -e
+          if [ "$verify_status" -eq 2 ]; then
+            problem="$(node -e 'const fs=require("node:fs");try{const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.problem||"").replace(/\s+/g," ").trim())}catch{process.stdout.write("")}' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "the pre-flight verdict could not be read")"
+            echo "::error::Release pre-flight refused: ${problem:-the trusted state signing key could not be validated}. Nothing was built, uploaded or applied; resolve STATE_SIGNING_PUBLIC_KEY or the host state before publishing."
+            exit 1
+          fi
 
           baseline="$(node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(v.baseline||"").trim())' "$RUNNER_TEMP/baseline.json" 2>/dev/null || echo "")"
           if [ -n "$baseline" ]; then
@@ -554,10 +669,10 @@ jobs:
           result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json")"
           case "$result" in
             applied)
-              echo "::notice::Commit $GITHUB_SHA was applied and passed its health check; it is live on exam.xdars.ir."
+              echo "The agent applied commit $GITHUB_SHA and it passed its health check. The run is not green until the next step proves that commit from the host's signed state."
               ;;
             noop)
-              echo "::notice::Commit $GITHUB_SHA was already deployed and healthy; the host changed nothing."
+              echo "The agent found commit $GITHUB_SHA already live and healthy and changed nothing. The run is not green until the next step proves that commit from the host's signed state."
               ;;
             dry_run)
               echo "::error::The host agent only validated the package (dry_run); nothing was published. Remove the dry-run report for this commit and run the workflow again."
@@ -576,3 +691,76 @@ jobs:
               exit 1
               ;;
           esac
+
+      # The report is a file inside the FTP staging root, so the FTP account —
+      # the very credential this workflow uploads with — could write one that
+      # says `applied` for a commit the host never took. Matching it to this
+      # commit and this run narrows that, but it is still an unauthenticated
+      # claim. The proof is the agent's signed state: it is written by the
+      # program that runs outside the chroot, signed with a key that never
+      # leaves the host, and this step announces the release only when that
+      # state names this run, this commit and this run's applied/noop result.
+      - name: Prove the published commit from the signed host state
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          STATE_SIGNING_PUBLIC_KEY: ${{ vars.STATE_SIGNING_PUBLIC_KEY }}
+          EXPECTED_WORKFLOW_RUN: ${{ github.run_id }}/${{ github.run_attempt }}
+          PROOF_TIMEOUT_SECONDS: 180
+          PROOF_POLL_SECONDS: 10
+        run: |
+          set -eu
+          result="$(node -p 'require(process.argv[1]).result' "$RUNNER_TEMP/report.json" 2>/dev/null || echo "")"
+          case "$result" in
+            applied|noop) ;;
+            *)
+              echo "::error::The host reported no publication (result: ${result:-unreadable}), so there is nothing to prove."
+              exit 1
+              ;;
+          esac
+
+          { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat deployed.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-proof.txt"
+          printf '%s\n' "$STATE_SIGNING_PUBLIC_KEY" > "$RUNNER_TEMP/state-public-key.pem"
+
+          # The agent writes the report before it mirrors the signed state, so
+          # give the mirror a bounded moment to appear. A proof that never
+          # arrives fails the run; it is never assumed.
+          proved=0
+          deadline=$((SECONDS + PROOF_TIMEOUT_SECONDS))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            : > "$RUNNER_TEMP/proof-state.json"
+            LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-proof.txt" > "$RUNNER_TEMP/proof-state.json" 2>/dev/null || true
+            if node tools/verify-deployed-state.mjs --published \
+                 --state "$RUNNER_TEMP/proof-state.json" \
+                 --public-key "$RUNNER_TEMP/state-public-key.pem" \
+                 --expected-commit "$GITHUB_SHA" \
+                 --expected-run "$EXPECTED_WORKFLOW_RUN" \
+                 --environment production > "$RUNNER_TEMP/proof.json"; then
+              proved=1
+              break
+            fi
+            sleep "$PROOF_POLL_SECONDS"
+          done
+
+          if [ "$proved" != "1" ]; then
+            problem="$(node -e 'const fs=require("node:fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(p.problem||"").replace(/\s+/g," ").trim())}catch{process.stdout.write("")}' "$RUNNER_TEMP/proof.json" 2>/dev/null || echo "")"
+            echo "::error::The host agent reported $result for commit $GITHUB_SHA, but its signed state does not prove it (${problem:-no authenticated proof could be read}). report.json lives in the FTP staging root, so it is a claim and not evidence. Do not announce this release: read the state on the host with apply-release.mjs --diagnose."
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const proof = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [
+              "### Publication proof",
+              "",
+              "- Verified with the host agent signing key: `" + String(proof.keyId || "").slice(0, 16) + "…`",
+              "- Deployed commit: `" + proof.deployedSha + "`",
+              "- Deployed by workflow run: `" + proof.deployedRun + "`",
+              "- Last release result: **" + String(proof.lastResult || "unknown").toUpperCase() + "**",
+              "- Signed state sequence: " + proof.sequence,
+              "",
+              "The host report is a file in the FTP staging root and proves nothing by itself; this proof is the Ed25519-signed state the host agent writes outside that chroot.",
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            process.stdout.write(lines.join("\n") + "\n");
+          ' "$RUNNER_TEMP/proof.json"
+          echo "::notice::Commit $GITHUB_SHA is proven live on exam.xdars.ir by the host's signed state (result: $result, run $EXPECTED_WORKFLOW_RUN)."

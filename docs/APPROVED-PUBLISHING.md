@@ -7,6 +7,30 @@ chrooted to `/home/xdars/xdars-deploy`, so the workflow never writes to the appl
 `/home/xdars/xdars`. A release therefore travels in two halves: the workflow builds and uploads
 it, and a cron agent on the host validates and applies it.
 
+## Pre-flight key check
+
+`STATE_SIGNING_PUBLIC_KEY` is the workflow's only way to authenticate the host: it decides the
+migration baseline before the upload, and it is the only thing that can prove a publish
+afterwards. A wrong or missing key used to be discovered at the *end* of a run — the package had
+already been uploaded and applied, and the final proof step then failed. Before anything is
+built, uploaded or applied — inside the step that reads the deployed baseline, before the build —
+the workflow therefore runs a **pre-flight** check
+(`tools/verify-deployed-state.mjs`, refusal = exit 2) that:
+
+- requires the `STATE_SIGNING_PUBLIC_KEY` repository variable to be present, to be a real PEM
+  **public** key, and to be an **Ed25519** key;
+- reads `deployed.json` back over FTPS and, when the host already has a signed state document,
+  requires its Ed25519 signature to verify with exactly that key — a state the key cannot
+  authenticate means the wrong key is configured (or the state was not written by the agent), and
+  the run stops before a single byte is uploaded;
+- prints only pass/fail and a reason, never the key itself.
+
+No input can skip these checks: `migration_preapproved` attests that migrations were applied by
+hand, and the preflight step does not read it at all. The **only** bootstrap is the genuine first
+release, when the host has no signed state yet: the preflight passes with a "no signed state
+yet" note, the deployed baseline is still unknown, and the migration gate still requires the
+operator's explicit `migration_preapproved` attestation before the release may proceed.
+
 ## How a release travels
 
 1. **Build (GitHub Actions, ubuntu runner).** `deploy/cpanel/build.sh` produces the runtime tree
@@ -60,7 +84,10 @@ it, and a cron agent on the host validates and applies it.
    was skipped (not on `main`, or without explicit confirmation) or whose job outcome GitHub
    could not confirm proves nothing and is never used as the anchor. If that state is missing,
    unsigned, edited, replayed or inconsistent, the workflow says why and treats the release as high
-   risk.
+   risk. A missing or wrong `STATE_SIGNING_PUBLIC_KEY` never gets that far: the pre-flight key
+   check (see above) stops the run before anything is built or uploaded, and no attestation can
+   bypass it. If the run stops with "the host's deployed state does not authenticate", resolve the
+   key or the host state by hand — do not upload over it.
 6. Wait for the run. A green run means the agent applied the release **and** the health check
    passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
    and the previous files were restored), `failed`, or a `dry_run` report (validated only, nothing
@@ -139,7 +166,7 @@ Repository **variables** (not secrets):
 
 | Variable | Meaning |
 | --- | --- |
-| `STATE_SIGNING_PUBLIC_KEY` | the Ed25519 **public** key the host agent signs its deployment state with. The workflow verifies the baseline it reads back over FTP with this key and refuses any state it does not authenticate. Required for a release to be treated as low risk; without it every release is High Risk. The matching private key stays on the host, outside the FTP chroot — see [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). |
+| `STATE_SIGNING_PUBLIC_KEY` | the Ed25519 **public** key the host agent signs its deployment state with. The workflow verifies the baseline it reads back over FTP with this key and refuses any state it does not authenticate. Required before anything is uploaded: the pre-flight step refuses the run when the variable is missing, is not a real Ed25519 public key, or cannot authenticate the signed state the host already has — without it the run stops before the build, and `migration_preapproved` cannot bypass that. The matching private key stays on the host, outside the FTP chroot — see [FTPS-CRON-RELEASE.md](FTPS-CRON-RELEASE.md). |
 | `FTP_TLS_HOST` | the hostname the FTP certificate is issued for, when it differs from `FTP_SERVER` (shared hosting usually signs the server's own name). Certificate and hostname verification stay on either way. |
 
 The password is passed to `lftp` through the environment, never on the command line, and never
@@ -161,6 +188,14 @@ created or touched.
 
 ## Safety boundaries
 
+- **The state signing key is validated before anything is uploaded.** `STATE_SIGNING_PUBLIC_KEY`
+  must be present, be a real Ed25519 PEM public key, and authenticate the signed state the host
+  already mirrors — checked by a pre-flight that runs inside the baseline-reading step, before the
+  build, the upload and any apply, and whose refusal (exit 2) stops the run with a reason.
+  `migration_preapproved` cannot bypass it, because the pre-flight runs before the migration gate
+  and never reads the attestation. The one bootstrap is the genuine first release, when the host
+  has no signed state yet: the pre-flight passes, the baseline stays unknown, and the migration
+  gate still requires the operator's explicit attestation.
 - A release must be from `main` and have a successful CI run for the exact commit.
 - The repository owner must run the workflow by hand on `main`, provide the exact selected commit SHA, and check the production confirmation.
 - Migrations are detected by diffing the migration files between the deployed commit and the new
@@ -183,6 +218,20 @@ created or touched.
 - The agent only writes the release paths, only removes files that a previous release manifest
   recorded, and refuses any archive member that is a link, an absolute path, a `..` traversal or a
   `.env` file.
+- **The workflow announces a release only when the host's signed state proves it.** The agent's
+  `report.json` is written into the FTP staging root, so the FTP credential could write a report
+  that claims `applied` for a commit the host never took. Matching it to this commit and this run
+  narrows that but does not authenticate it, so the report is treated as a claim: the final step
+  re-reads `deployed.json` and requires the Ed25519 signature to verify with
+  `STATE_SIGNING_PUBLIC_KEY` **and** the state to name this environment, this commit, this
+  `run_id`/`run_attempt` and an `applied`/`noop` result. `tools/verify-deployed-state.mjs
+  --published` fails closed on every other shape (unsigned, forged, replayed, wrong commit, wrong
+  run, dry-run, staging), and a proof that never arrives within its bounded poll fails the run. A
+  forged report therefore cannot make the workflow green; it can only make it fail with a message
+  pointing at the host's own diagnostic.
+- **Every third-party action is pinned to a full commit SHA.** A tag such as `@v4` is mutable, so a
+  moved tag could change what runs inside the job that holds the deployment secrets without any
+  commit here. `tests/release-trust-chain.test.js` fails if a mutable ref returns.
 - Before a backup, a write, a rename or a delete, the agent checks **every** component of the target
   path from the application root down. A symbolic link anywhere on that path stops the operation, so
   nothing can be written through a link out of `/home/xdars/xdars`. New directories are created one

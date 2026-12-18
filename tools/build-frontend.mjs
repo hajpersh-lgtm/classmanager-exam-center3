@@ -121,6 +121,16 @@ if (/<script[^>]*data-local-preview/.test(publicHtml)) {
   throw new Error('the production page still loads a data-local-preview module');
 }
 fs.writeFileSync(path.join(outputDir, 'index.html'), publicHtml, 'utf8');
+// The exam centre is an authenticated application, so the published tree closes
+// the whole host to crawlers. The rules live in one checked-in file that the
+// single-process layer (backend/src/common/static-frontend.ts) and the preview
+// server serve as well; nginx serves this copy through its `try_files` fallback,
+// which is why it has to exist as a real file rather than as a header alone.
+// A missing source file fails the build: publishing the page without it would
+// leave /robots.txt to the SPA fallback, and crawlers ignore an HTML robots.txt.
+const robotsSource = path.join(root, 'deploy', 'robots.txt');
+if (!fs.existsSync(robotsSource)) throw new Error('deploy/robots.txt is missing; /robots.txt cannot be published');
+fs.copyFileSync(robotsSource, path.join(outputDir, 'robots.txt'));
 const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });
 fs.cpSync(path.join(root, 'src', 'styles'), path.join(publicSourceDir, 'styles'), { recursive: true });

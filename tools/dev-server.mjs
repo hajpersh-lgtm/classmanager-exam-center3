@@ -105,6 +105,28 @@ const server = http.createServer((req, res) => {
   if (apiTarget && (req.url.startsWith('/api/') || req.url === '/health')) {
     return proxy(req, res);
   }
+  // The exam centre is an authenticated application, so the preview answers the
+  // same rules file and the same noindex header as the deployed host: what a
+  // crawler — or a curl check — sees here is what production sends. The rules
+  // live in deploy/robots.txt, the file the production build publishes and the
+  // single-process layer generates.
+  if (String(req.url || '').split('?')[0] === '/robots.txt') {
+    let rules;
+    try {
+      rules = fs.readFileSync(path.join(root, 'deploy', 'robots.txt'));
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+      'X-Robots-Tag': 'noindex, nofollow'
+    });
+    res.end(rules);
+    return;
+  }
   let target = safePath(req.url || '/');
   if (!target) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -133,6 +155,9 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store, no-cache, must-revalidate',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
+      // Same indexation verdict as the deployed host (see deploy/nginx.conf and
+      // backend/src/common/static-frontend.ts): nothing here is a search result.
+      'X-Robots-Tag': 'noindex, nofollow',
       'Content-Security-Policy': CONTENT_SECURITY_POLICY
     });
     res.end(body);

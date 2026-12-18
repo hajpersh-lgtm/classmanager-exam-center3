@@ -2363,8 +2363,10 @@ test('the publish workflow states the environment it verifies and gates for', ()
   // state would be accepted as a production baseline, so the wiring is pinned
   // here rather than left to review.
   const text = fs.readFileSync(path.join(root, '.github/workflows/publish.yml'), 'utf8');
+  // Three invocations: the deployed baseline, the migration gate, and the
+  // publication proof that decides whether the release is announced at all.
   const invocations = text.split('tools/verify-deployed-state.mjs').slice(1);
-  assert.equal(invocations.length, 2, 'publish.yml has the two expected verify-deployed-state invocations');
+  assert.equal(invocations.length, 3, 'publish.yml has the three expected verify-deployed-state invocations');
   for (const invocation of invocations) {
     const command = invocation.split('\n').slice(0, 9).join('\n');
     assert.match(command, /--environment production/, `each invocation states its expected environment: ${command}`);
@@ -3302,4 +3304,361 @@ test('a truncated gzip archive is refused instead of unpacked', tarTest, async (
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ------------------------------------- publication proof (signed state) */
+
+/*
+ * The workflow's trigger is `report.json`, a file inside the FTP staging root
+ * that the FTP account can write. Matching it to the commit and the run narrows
+ * that but does not authenticate it: a report that names both, written by
+ * anyone holding the FTP credential, would announce a release the host never
+ * applied. These cases pin the rule that closes that hole — the release counts
+ * only when the agent's Ed25519-signed state records this run's applied/noop
+ * result, this commit and this run.
+ */
+
+test('a genuine publish is proved by the signed state the agent writes', tarTest, async () => {
+  const { appRoot, staging, key } = makeWorkspace();
+  const health = await startHealth({ appRoot });
+  try {
+    buildRelease({ staging });
+    assert.equal(runAgent({ appRoot, staging, healthBase: health.base }).status, 0);
+
+    const { verifyPublishedProof } = await loadVerify();
+    const mirror = JSON.parse(readFile(staging, 'deployed.json'));
+    const proof = verifyPublishedProof({
+      document: mirror,
+      publicKeyPem: key.publicKeyPem,
+      expectedCommit: COMMIT,
+      expectedRun: WORKFLOW_RUN_A,
+      expectedEnvironment: 'production',
+    });
+    assert.equal(proof.problem, null, proof.problem);
+    assert.equal(proof.ok, true);
+    assert.equal(proof.deployedSha, COMMIT);
+    assert.equal(proof.deployedRun, WORKFLOW_RUN_A, 'the state names the run that deployed it');
+    assert.equal(proof.lastCommit, COMMIT);
+    assert.equal(proof.lastResult, 'applied');
+  } finally {
+    await health.close();
+  }
+});
+
+test('a report written into the staging root proves nothing without the signed state', tarTest, async () => {
+  // No agent run: this is exactly what a writer with the FTP credential can
+  // produce — a report that names the commit and the run the workflow expects.
+  const { staging, key } = makeWorkspace();
+  const { dir } = buildRelease({ staging });
+  fs.writeFileSync(
+    path.join(dir, 'report.json'),
+    `${JSON.stringify({ format: 1, result: 'applied', commit: COMMIT, workflowRun: WORKFLOW_RUN_A, health: { ok: true, deployedCommit: COMMIT } }, null, 2)}\n`,
+  );
+  assert.equal(exists(staging, 'deployed.json'), false, 'no agent ran, so no signed state exists');
+
+  const { verifyPublishedProof } = await loadVerify();
+  const proof = verifyPublishedProof({
+    document: null,
+    publicKeyPem: key.publicKeyPem,
+    expectedCommit: COMMIT,
+    expectedRun: WORKFLOW_RUN_A,
+    expectedEnvironment: 'production',
+  });
+  assert.equal(proof.ok, false, 'the report on its own must never be a proof');
+  assert.match(proof.problem, /no signed deployment state/);
+});
+
+test('the proof refuses a state from another run, another commit, a dry run or another environment', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const { verifyPublishedProof } = await loadVerify();
+  const signed = (overrides = {}) => {
+    const payload = statePayload({ environment: 'production', ...overrides });
+    return JSON.parse(JSON.stringify(signDeployedState(payload, privateKey)));
+  };
+  const prove = (overrides, expectations = {}) =>
+    verifyPublishedProof({
+      document: signed(overrides),
+      publicKeyPem,
+      expectedCommit: COMMIT,
+      expectedRun: WORKFLOW_RUN_A,
+      expectedEnvironment: 'production',
+      ...expectations,
+    });
+
+  // A replay of an older run for the same commit.
+  const otherRun = prove({ deployedRun: WORKFLOW_RUN_B, lastWorkflowRun: WORKFLOW_RUN_B });
+  assert.equal(otherRun.ok, false);
+  assert.match(otherRun.problem, /names publish run 1000\/2 for .* not this run \(1000\/1\)/);
+
+  // A state that names another commit as the deployed or the last one.
+  const otherCommit = prove({ deployedSha: OTHER_COMMIT, lastCommit: OTHER_COMMIT });
+  assert.equal(otherCommit.ok, false);
+  assert.match(otherCommit.problem, /last release was b{40}/);
+
+  // A dry run is a validation, not a publish.
+  const dryRun = prove({ lastResult: 'dry_run' });
+  assert.equal(dryRun.ok, false);
+  assert.match(dryRun.problem, /"dry_run"/);
+
+  // A failed release wrote a state too; it never proves a publish.
+  const failed = prove({ lastResult: 'failed' });
+  assert.equal(failed.ok, false);
+
+  // A staging host's state cannot prove a production publish.
+  const staging = prove({ environment: 'staging' });
+  assert.equal(staging.ok, false);
+  assert.match(staging.problem, /belongs to "staging", not "production"/);
+
+  // An edited payload no longer verifies.
+  const edited = signed();
+  edited.payload.deployedSha = OTHER_COMMIT;
+  const forged = verifyPublishedProof({
+    document: edited,
+    publicKeyPem,
+    expectedCommit: OTHER_COMMIT,
+    expectedRun: WORKFLOW_RUN_A,
+    expectedEnvironment: 'production',
+  });
+  assert.equal(forged.ok, false);
+  assert.match(forged.problem, /not authentic/);
+
+  // No trusted key configured: refused, never assumed.
+  const noKey = verifyPublishedProof({
+    document: signed(),
+    publicKeyPem: '',
+    expectedCommit: COMMIT,
+    expectedRun: WORKFLOW_RUN_A,
+  });
+  assert.equal(noKey.ok, false);
+  assert.match(noKey.problem, /no trusted signing key/);
+
+  // A malformed expectation is an error, not a pass.
+  assert.throws(
+    () => verifyPublishedProof({ document: signed(), publicKeyPem, expectedCommit: 'abc1234', expectedRun: WORKFLOW_RUN_A }),
+    /full 40-character/,
+  );
+  assert.throws(
+    () => verifyPublishedProof({ document: signed(), publicKeyPem, expectedCommit: COMMIT, expectedRun: 'latest' }),
+    /<run id>\/<attempt>/,
+  );
+});
+
+test('the publish workflow can run the proof from the command line', async () => {
+  const { privateKey, publicKeyPem } = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-proof-'));
+  try {
+    const stateFile = path.join(dir, 'deployed.json');
+    const keyFile = path.join(dir, 'state-public-key.pem');
+    fs.writeFileSync(keyFile, publicKeyPem);
+    fs.writeFileSync(stateFile, JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), privateKey)));
+
+    const run = (commit, runPair) =>
+      spawnSync(
+        process.execPath,
+        [
+          VERIFY_TOOL,
+          '--published',
+          '--state',
+          stateFile,
+          '--public-key',
+          keyFile,
+          '--expected-commit',
+          commit,
+          '--expected-run',
+          runPair,
+          '--environment',
+          'production',
+        ],
+        { encoding: 'utf8' },
+      );
+
+    const proved = run(COMMIT, WORKFLOW_RUN_A);
+    assert.equal(proved.status, 0, proved.stdout + proved.stderr);
+    const verdict = JSON.parse(proved.stdout);
+    assert.equal(verdict.ok, true);
+    assert.equal(verdict.deployedRun, WORKFLOW_RUN_A);
+
+    // The same state, a different run: the workflow must not go green.
+    const wrongRun = run(COMMIT, WORKFLOW_RUN_B);
+    assert.equal(wrongRun.status, 1);
+    assert.equal(JSON.parse(wrongRun.stdout).ok, false);
+
+    const wrongCommit = run(OTHER_COMMIT, WORKFLOW_RUN_A);
+    assert.equal(wrongCommit.status, 1);
+    assert.equal(JSON.parse(wrongCommit.stdout).ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------- the shipped state-read step body */
+
+/*
+ * The pre-flight reads `<staging>/deployed.json` over FTPS. It used to
+ * pre-create that file and run lftp with `|| true`, so a connection failure, a
+ * timeout, a permission denial or a partial body arrived at the verifier as an
+ * empty file — indistinguishable from a host that has no state yet, i.e. a
+ * first-install bootstrap. These cases run the shipped step body with a fake
+ * `lftp` on PATH and read the outcome it writes, so the transport failures are
+ * covered by the same tests as the block itself.
+ */
+
+const STATE_READ_STEP = 'Read and verify the deployed baseline';
+
+// A stand-in for lftp: `lftp -f <script>`, with the outcome chosen by env.
+const FAKE_LFTP = [
+  '#!/bin/sh',
+  'script="$2"',
+  'mode="${FAKE_LFTP_MODE:-present}"',
+  'state="${FAKE_LFTP_STATE_FILE:-}"',
+  "if grep -q 'cls -1' \"$script\"; then",
+  '  case "$mode" in',
+  "    absent) printf 'other.txt\\n'; exit 0 ;;",
+  "    perm) printf 'deployed.json\\nother.txt\\n'; exit 0 ;;",
+  "    connfail) echo 'open: Connection refused' >&2; exit 1 ;;",
+  "    timeout) echo 'Operation timed out' >&2; exit 1 ;;",
+  "    partial) echo 'open: Connection reset by peer' >&2; exit 1 ;;",
+  "    *) printf 'deployed.json\\n'; exit 0 ;;",
+  '  esac',
+  'fi',
+  'case "$mode" in',
+  '  present) [ -n "$state" ] && cat "$state"; exit 0 ;;',
+  '  empty) exit 0 ;;',
+  "  absent) echo 'cat: deployed.json: No such file or directory' >&2; exit 1 ;;",
+  "  connfail) echo 'open: Connection refused for user deploy@host' >&2; exit 1 ;;",
+  "  timeout) echo 'Operation timed out' >&2; exit 1 ;;",
+  "  perm) echo 'cat: Access denied' >&2; exit 1 ;;",
+  "  partial) printf '{\"format\":1'; echo 'read error: connection reset' >&2; exit 1 ;;",
+  'esac',
+  '',
+].join('\n');
+
+/** Runs the shipped state-read step with a fake lftp and reads its outcome. */
+function runStateReadStep({ mode, stateDocument, publicKeyPem = '', extraEnv = {} }) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-state-read-'));
+  const bin = path.join(work, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'lftp'), FAKE_LFTP, { mode: 0o755 });
+  // gh is not what this step is about; keep its absence deterministic.
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  // The preceding step writes the FTPS connection script.
+  fs.writeFileSync(path.join(work, 'ftps-head.txt'), 'set cmd:verbose off\nopen -u user host\n');
+  const stateFile = path.join(work, 'host-state.json');
+  if (stateDocument !== undefined) fs.writeFileSync(stateFile, stateDocument);
+  const envFile = path.join(work, 'github-env');
+  fs.writeFileSync(envFile, '');
+  const script = path.join(work, 'step.sh');
+  fs.writeFileSync(script, publishStepScript(STATE_READ_STEP));
+
+  const result = spawnSync('bash', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: work,
+      GITHUB_ENV: envFile,
+      GITHUB_STEP_SUMMARY: path.join(work, 'summary'),
+      FTP_PASSWORD: 'not-a-real-password',
+      STATE_SIGNING_PUBLIC_KEY: publicKeyPem,
+      GH_REPO: 'owner/repo',
+      GH_TOKEN: '',
+      CURRENT_RUN_ID: '9999',
+      FAKE_LFTP_MODE: mode,
+      FAKE_LFTP_STATE_FILE: stateFile,
+      ...extraEnv,
+    },
+  });
+  return { ...result, envFile: fs.readFileSync(envFile, 'utf8') };
+}
+
+test('the state read is neither pre-created nor swallowed', () => {
+  const script = publishStepScript(STATE_READ_STEP);
+  // Comments explain the old defect, so only executable lines are checked.
+  const body = script
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n');
+  assert.doesNotMatch(body, /lftp[^\n]*\|\| true/, 'a failed read must not be ignored');
+  assert.ok(!script.includes(': > "$RUNNER_TEMP/deployed.json"'), 'the state file must not be pre-created empty');
+  assert.match(script, /--state-status/, 'the observed read outcome reaches the verifier');
+  assert.match(script, /cls -1/, 'absence is proved by a listing, not by an empty file');
+});
+
+test('a present state is read and authenticated before the build', async () => {
+  const key = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const document = JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), key.privateKey));
+
+  const run = runStateReadStep({ mode: 'present', stateDocument: document, publicKeyPem: key.publicKeyPem });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=present$/m);
+  assert.doesNotMatch(run.stdout, /::error::/, 'a readable, authentic state never stops the release');
+});
+
+test('an absent state on a reachable host is the explicit bootstrap', () => {
+  // The key is still required: the bootstrap skips the state, not the trust root.
+  const run = runStateReadStep({ mode: 'absent', publicKeyPem: newKeyPair().publicKeyPem });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=absent$/m);
+  assert.match(run.stdout, /has no deployed\.json/);
+});
+
+test('a connection failure stops the release and is never a first install', () => {
+  const run = runStateReadStep({ mode: 'connfail' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /could not be read/);
+  assert.match(run.stdout, /connection failed/);
+  assert.match(run.stdout, /nothing was built, uploaded or applied/);
+  // The raw FTPS stderr is classified, never printed: it names the account.
+  assert.doesNotMatch(run.stdout, /deploy@host/);
+});
+
+test('a timeout stops the release', () => {
+  const run = runStateReadStep({ mode: 'timeout' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /timed out/);
+});
+
+test('a permission denial on an existing state stops the release', () => {
+  const run = runStateReadStep({ mode: 'perm' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /exists on the host but could not be read/);
+});
+
+test('a partial body stops the release', () => {
+  const run = runStateReadStep({ mode: 'partial' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.match(run.stdout, /partial body/);
+});
+
+test('an existing but empty state file stops the release', () => {
+  const run = runStateReadStep({ mode: 'empty' });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=present$/m);
+  assert.match(run.stdout, /empty/);
+  assert.match(run.stdout, /not a first install/);
+});
+
+test('a present state the configured key cannot authenticate stops the release', async () => {
+  const hostKey = newKeyPair();
+  const { signDeployedState } = await loadAgent();
+  const document = JSON.stringify(signDeployedState(statePayload({ environment: 'production' }), hostKey.privateKey));
+
+  const run = runStateReadStep({ mode: 'present', stateDocument: document, publicKeyPem: newKeyPair().publicKeyPem });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /Release pre-flight refused/);
+});
+
+test('no migration attestation can step around a failed state read', () => {
+  const run = runStateReadStep({ mode: 'connfail', extraEnv: { MIGRATION_PREAPPROVED: 'true', INPUT_MIGRATION_PREAPPROVED: 'true' } });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.envFile, /^STATE_STATUS=unreadable$/m);
+  assert.doesNotMatch(run.envFile, /^PREVIOUS_SHA=/m);
 });

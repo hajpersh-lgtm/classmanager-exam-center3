@@ -57,6 +57,14 @@ Xdars ships in two forms with different boundaries. Read the section that matche
 - **National-code keys cannot be rotated in place.** There is no re-keying tool: rotating
   `NATIONAL_CODE_HMAC_KEY` breaks every existing lookup, and replacing `NATIONAL_CODE_ENC_KEY`
   makes the stored ciphertext unreadable. See `docs/ENVIRONMENT-VARIABLES.md`.
+- **A student needs an active class, not just a membership.** The exam paths
+  (`GET /student/assignments`, `POST /student/assignments/:id/start`) refuse a membership whose
+  class is missing or archived with `CLASS_REQUIRED` (403), even when the assignment targets the
+  student directly. The create/update/import routes already refuse to produce a class-less
+  account; this rule covers the legacy rows and archived classes those routes cannot reach. An
+  attempt that is already running is left alone so no work is lost — the rule blocks new entries,
+  it never destroys a sheet in progress. A student in that state needs their teacher to move them
+  into an active class; nothing is deleted or rewritten by the server.
 - **Sign-in throttling is a fixed 15-minute window** (10 attempts) per client IP **and**
   identity. A shared school NAT can therefore throttle several students together, and a
   distributed attack from many IPs is bounded per IP, not globally.
@@ -87,6 +95,16 @@ Xdars ships in two forms with different boundaries. Read the section that matche
 - **Backups are per workspace and exclude identity secrets.** A workspace backup contains no
   password hashes, no national code and no key. Disaster recovery needs a PostgreSQL dump
   *and* the same two keys (see `docs/BACKUP-RECOVERY.md`).
+- **A full read (export, "release all") is not a transactional snapshot.** Exports and release-all
+  walk every page with `LIMIT`/`OFFSET`, because the API offers no snapshot token and no stable
+  cursor. The reader fails closed when the reported total changes mid-read, when a row id repeats,
+  when an answer does not echo the page number and page size that were requested, or when the rows
+  do not add up to the reported total — so a truncated read is never exported or released as a
+  success. It cannot detect one row deleted and another inserted between two page reads: the total
+  stays the same and no id repeats, so a row can be missing from the result while every check
+  passes. Quiesce edits during a large export, and treat one taken during active editing as a
+  best-effort listing rather than a consistent snapshot. A real snapshot needs server-side support
+  (a transaction-scoped read or a cursor), which is not implemented.
 - **AI features are disabled by default.** `AI_PROVIDER` empty means the AI endpoints answer
   `AI_NOT_CONFIGURED`. Read `docs/AI-GATEWAY.md` before enabling a provider.
 - **Single container, single API process assumed for in-memory limits.** Sign-in throttling is

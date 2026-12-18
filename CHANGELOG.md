@@ -3,6 +3,66 @@
 All notable changes to Xdars (formerly ClassManager Exam Center). Versions follow semantic
 versioning.
 
+## Unreleased — ممیزی جامع پس از انتشار ۳.۰.۱ (درستی، امنیت، کارایی، انتشار)
+
+### Fixed
+
+- **شروع هم‌زمان آزمون دیگر خطای «تضاد پایگاه داده» نمی‌دهد.** `AttemptsService.start` ابتدا
+  وجودِ Attempt را می‌خواند و بعد درج می‌کرد؛ دو درخواست هم‌زمان (دوبار لمس، تلاش دوباره پس از
+  پاسخِ کند) هر دو از خواندن عبور می‌کردند و دومی روی قید یکتای
+  `attempts_assignment_student_uq` به خطای عمومی ۴۰۹ «این داده با یک محدودیت پایگاه داده در
+  تضاد است» می‌رسید. اکنون درجِ بازنده همان پاسخِ برنده را می‌دهد (ادامه/انقضا/شرکت‌کردهٔ قبلی) و
+  هیچ Attempt دومی ساخته نمی‌شود. (`backend/src/modules/attempts/attempts.service.ts`،
+  `backend/src/test/attempt-start-race.test.ts`)
+- **دانش‌آموز بدون کلاس معتبر از مسیرهای عملیاتی آزمون بیرون می‌ماند.** قاعدهٔ محصول ۷ تا پیش از
+  این فقط در مسیرهای ساخت/ویرایش/ورود اعمال می‌شد؛ رکوردهای قدیمی با `classId = NULL` و
+  عضویت‌های دارای کلاسِ آرشیوشده هنوز می‌توانستند از طریق تخصیصِ مستقیم به دانش‌آموز، فهرست
+  آزمون‌ها را ببینند و آزمون را شروع کنند. مرز اکنون در `operationalContexts` تصمیم گرفته
+  می‌شود و هر دو مسیر (فهرست و شروع) با کد `CLASS_REQUIRED` پاسخ می‌دهند. Attemptهای در حال
+  اجرا دست‌نخورده می‌مانند تا کارِ نیمه‌تمام دانش‌آموز از بین نرود، و هیچ رکوردی حذف یا بازنویسی
+  نمی‌شود. (`backend/src/modules/auth/student-identity.ts`، `backend/src/common/errors.ts`)
+- **فهرست پاسخ‌برگ‌های معلم از N+1 خارج شد.** `listSubmissions` برای هر Attempt سه کوئری
+  (دانش‌آموز، نمره، نتیجهٔ منتشرشده) می‌زد؛ آزمون ۶۰ نفره حدود ۱۸۰ کوئری در هر بازکردنِ فهرست
+  تولید می‌کرد و `report()` هم همین مسیر را مصرف می‌کند. اکنون سه کوئری دسته‌ای است و خروجی
+  دقیقاً همان ردیف‌ها با همان ترتیب و همان فیلدهاست.
+  (`backend/src/modules/attempts/attempts.service.ts`)
+
+### Added
+
+- **صفحه‌بندی واقعی و ترتیب پایدار در فهرست‌های معلم.** `GET /workspaces/:id/students`،
+  `/classes`، `/members`، `/workspaces/:id/exams` و `/workspaces/:workspaceId/assignments`
+  پارامترهای `page`/`pageSize` را می‌پذیرند (سقف ۱۰۰) و پاسخ پاکت
+  `{ items, total, page, pageSize, totalPages }` می‌دهند؛ بدون این پارامترها همان آرایهٔ قبلی
+  برگردانده می‌شود (با سقف ۱۰۰۰ ردیف) تا هیچ کلاینت فعلی نشکند. ترتیبِ SQL تای‌بریکر `id` دارد،
+  پس صفحه‌بندی ردیف تکراری یا جاافتاده ندارد. `exams` از ۱+۲N کوئری به ۹ کوئریِ ثابت رسید
+  (۱۳۰ آزمون: ۲۶۶ کوئری → ۹). (`backend/src/common/pagination.ts`،
+  `backend/src/modules/exams/exams.controller.ts`، `backend/src/modules/workspaces/workspaces.controller.ts`،
+  `backend/src/test/teacher-list-pagination.test.ts`)
+- **Exam Center دیگر ایندکس‌پذیر نیست.** `/robots.txt` واقعی (متنی، `Disallow: /`) در هر چهار
+  سرور سرو می‌شود، هر پاسخ HTML و API هدر `X-Robots-Tag: noindex, nofollow` دارد،
+  `/sitemap.xml` به‌جای HTMLِ SPA پاسخ ۴۰۴ واقعی می‌دهد و `index.html` هم متای robots دارد.
+  پیش از این هیچ‌کدام وجود نداشت: `/robots.txt` روی nginx همان HTML اپ را برمی‌گرداند و
+  صفحات احراز هویت‌شده قابل ایندکس بودند. (`backend/src/common/static-frontend.ts`،
+  `backend/src/main.ts`، `deploy/nginx.conf`، `deploy/robots.txt`، `tools/build-frontend.mjs`،
+  `tools/dev-server.mjs`، `index.html`، `tests/seo-indexation.test.js`، `docs/SEO-INDEXATION.md`)
+- **زنجیرهٔ اعتماد انتشار: Pin کامل Actionها و اثباتِ امضاشدهٔ انتشار.** هر `uses:` سوم‌شخص به
+  SHA کاملِ ۴۰ نویسه pin شد (تگ قابل جابه‌جایی است). `report.json` در ریشهٔ FTP قرار دارد و خودِ
+  همان اعتبارنامهٔ FTP می‌تواند بنویسدش؛ به همین دلیل انتشار دیگر با آن اعلام نمی‌شود: مرحلهٔ
+  تازهٔ «Prove the published commit from the signed host state» وضعیتِ امضاشدهٔ عامل میزبان
+  (Ed25519، کلید بیرون از chroot) را می‌خواند و فقط وقتی سبز می‌شود که همان commit، همان
+  `run/attempt` و نتیجهٔ applied/noop در آن ثبت شده باشد. هیچ Gateای حذف یا ضعیف نشد.
+  (`tools/verify-deployed-state.mjs`، `.github/workflows/publish.yml`،
+  `.github/workflows/ci.yml`، `tests/release-trust-chain.test.js`، `tests/ftps-release.test.js`)
+- **آزمون‌های E2E روی API واقعی.** ۴۰ تست جریان معلم و دانش‌آموز و مرزهای منفی/امنیتی
+  (CSRF، نشست منقضی، Workspace دیگر، Answer Key، دانش‌آموز بدون کلاس، شروع و ارسال هم‌زمان،
+  نوع فایل غیرمجاز، رضایت عکس) روی سرورِ در حال اجرا؛ داده‌های ساختگی در پایان پاک و پاک‌شدنشان
+  بررسی می‌شود. مخزن ابزار مرورگری ندارد، بنابراین این لایه API-level است و پوشش DOM ندارد.
+  (`tests/e2e/`، `docs/E2E.md`، `npm run test:e2e`)
+- **طرح اجراییِ پشتیبان‌گیری مستقل PostgreSQL.** رمزنگاری، نگهداری بیرون از `public_html`،
+  Retention روزانه/هفتگی/ماهانه، RPO/RTO صریح (بدون PITR) و تمرینِ بازیابی روی دیتابیس
+  دورانداختنی، همراه با جدول «چه چیزی از مخزن اثبات‌شدنی است و چه چیزی فقط از هاست».
+  (`docs/BACKUP-RECOVERY.md`)
+
 ## Unreleased — آمادگی انتشار و بازیابی (عامل میزبان و Disaster Recovery)
 
 ### Added

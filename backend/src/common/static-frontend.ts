@@ -44,8 +44,42 @@ export function pageContentSecurityPolicy(connectSrc: string): string {
 }
 
 /**
+ * Indexation policy of the exam centre.
+ *
+ * exam.xdars.ir is an authenticated application, not a public site: every page
+ * behind `/` is either a sign-in form or somebody's private data, and the only
+ * "public" routes (`/c/<slug>` creator profiles, `/reset`) are still part of
+ * that application rather than a marketing surface. So the whole host is closed
+ * to crawlers, in three places that must agree:
+ *
+ *  - this rules file (served at /robots.txt by this layer, by nginx from the
+ *    published `public/robots.txt`, and by the preview server);
+ *  - `X-Robots-Tag: noindex, nofollow` on page and API responses
+ *    (`pageSecurityHeaders`, `main.ts`, nginx), which is the header crawlers
+ *    obey even when they have already fetched the URL;
+ *  - `<meta name="robots">` in index.html, for a host that sends neither.
+ *
+ * `deploy/robots.txt` is the checked-in copy the static builds publish;
+ * `tests/seo-indexation.test.js` fails if the two ever disagree.
+ */
+export const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
+
+/** Headers for the /robots.txt response: plain text, cacheable, not indexed. */
+export function robotsHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+    'X-Robots-Tag': 'noindex, nofollow'
+  };
+}
+
+/**
  * Headers for a page response. HSTS is only sent over TLS: a permanent HSTS
  * header on a plain-http origin would lock the browser out of the site.
+ *
+ * `X-Robots-Tag` repeats the robots.txt verdict on every page (and on the
+ * published assets this layer serves) so a crawler that reached the URL some
+ * other way — a link, a redirect, a stale sitemap elsewhere — still drops it.
  */
 export function pageSecurityHeaders(connectSrc: string, secure: boolean): Record<string, string> {
   const headers: Record<string, string> = {
@@ -53,13 +87,14 @@ export function pageSecurityHeaders(connectSrc: string, secure: boolean): Record
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'SAMEORIGIN',
-    'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=()'
+    'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=()',
+    'X-Robots-Tag': 'noindex, nofollow'
   };
   if (secure) headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
   return headers;
 }
 
-export type StaticDecision = 'api' | 'deny' | 'file' | 'spa';
+export type StaticDecision = 'api' | 'deny' | 'file' | 'robots' | 'sitemap' | 'spa';
 
 /**
  * What a request path means, mirroring the nginx locations:
@@ -68,6 +103,10 @@ export type StaticDecision = 'api' | 'deny' | 'file' | 'spa';
  *    same three directories nginx publishes; everything else under `/src/` is
  *    source and answers 404, so no module can be fetched even if the uploaded
  *    tree accidentally contains it;
+ *  - `/robots.txt` is generated from `ROBOTS_TXT` and `/sitemap.xml` answers
+ *    404, so neither depends on the uploaded tree and neither can fall through
+ *    to the page (an HTML document at /robots.txt is ignored by every crawler,
+ *    and a 200 HTML page at /sitemap.xml would be a soft 404);
  *  - a path whose last segment has an extension is a file request;
  *  - anything else is a client route and gets the page.
  */
@@ -92,6 +131,10 @@ export function classifyStaticPath(rawUrl: string): StaticDecision {
     return publicAsset ? 'file' : 'deny';
   }
   if (decoded.split('/').includes('..')) return 'deny';
+  if (decoded === '/robots.txt') return 'robots';
+  // A private application publishes no sitemap. Answered explicitly so the
+  // request cannot reach the SPA fallback and return the page with a 200.
+  if (decoded === '/sitemap.xml') return 'sitemap';
   const lastSegment = decoded.split('/').pop() || '';
   return lastSegment.includes('.') ? 'file' : 'spa';
 }
@@ -154,6 +197,20 @@ export function installStaticFrontend(app: INestApplication, options: StaticFron
     const decision = classifyStaticPath(req.url || '/');
     if (decision === 'api') return next();
     if (decision === 'deny') {
+      sendNotFound(res);
+      return undefined;
+    }
+    if (decision === 'robots') {
+      // Generated rather than read from the published tree: the rules are the
+      // same on every release, and a host whose public/ predates this change
+      // still answers a valid file instead of falling back to the page.
+      for (const [name, value] of Object.entries(robotsHeaders())) res.setHeader(name, value);
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      res.status(200).send(ROBOTS_TXT);
+      return undefined;
+    }
+    if (decision === 'sitemap') {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       sendNotFound(res);
       return undefined;
     }

@@ -13,10 +13,11 @@ import {
   ClassRoom
 } from '../../database/entities';
 import { errors } from '../../common/errors';
+import { listResponse, ListWindow, parseListWindow } from '../../common/pagination';
 import { shared } from '../../shared/engine';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
-import { contextFor, eligibleFor, studentContexts } from '../auth/student-identity';
+import { contextFor, eligibleFor, operationalContexts, studentContexts } from '../auth/student-identity';
 import {
   ExamSnapshot,
   correctAnswerText,
@@ -49,8 +50,10 @@ export class AttemptsService {
   async listStudentAssignments(studentId: string) {
     const student = await this.requireStudent(studentId);
     // A global student may belong to several teachers; every active membership
-    // is a source of assignments, and each one is checked separately.
-    const contexts = await studentContexts(this.dataSource, student.id);
+    // with a valid class is a source of assignments, and each one is checked
+    // separately. A membership whose class is missing or archived contributes
+    // nothing, so the list never offers an exam the student cannot start.
+    const contexts = await operationalContexts(this.dataSource, await studentContexts(this.dataSource, student.id));
     const workspaceIds = contexts.map((context) => context.workspaceId);
     if (!workspaceIds.length) return [];
     const rows = await this.assignments.find({ where: { workspaceId: In(workspaceIds), active: true } });
@@ -117,6 +120,13 @@ export class AttemptsService {
     const eligible = eligibleFor(assignment, student.id, contexts);
     if (!eligible) throw errors.forbidden('این آزمون برای شما تخصیص نیافته است.');
 
+    // The membership is real, but a class-less or archived-class membership is
+    // not a valid class for the operational paths (Xdars decision 7). This is
+    // the API boundary, not a hidden button: an assignment that targets the
+    // student directly still cannot be started from this state.
+    const operational = await operationalContexts(this.dataSource, [contextFor(contexts, assignment.workspaceId)!]);
+    if (!operational.length) throw errors.classRequired();
+
     const exam = await this.exams.findOne({ where: { id: assignment.examId } });
     if (!exam || exam.status !== 'published' || !exam.publishedSnapshot) throw errors.conflict('آزمون در دسترس نیست.');
     // A snapshot published before the right column had its own id is re-keyed
@@ -124,14 +134,7 @@ export class AttemptsService {
     const snapshot = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
-    if (existing) {
-      if (existing.status === 'in_progress') {
-        const state = await this.expireIfNeeded(existing);
-        if (state.expired) return { expired: true, attemptId: existing.id };
-        return { resumed: true, attempt: await this.attemptView(existing) };
-      }
-      throw errors.conflict('شما قبلاً در این آزمون شرکت کرده‌اید.', { attemptId: existing.id, status: existing.status });
-    }
+    if (existing) return this.answerForExistingAttempt(existing);
 
     const now = new Date();
     if (assignment.dueAt && now.getTime() >= assignment.dueAt.getTime()) {
@@ -143,18 +146,32 @@ export class AttemptsService {
     let expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
     if (assignment.dueAt && (!expiresAt || assignment.dueAt.getTime() < expiresAt.getTime())) expiresAt = assignment.dueAt;
 
-    const attempt = await this.attempts.save({
-      workspaceId: assignment.workspaceId,
-      assignmentId,
-      examId: exam.id,
-      studentId: student.id,
-      status: 'in_progress',
-      startedAt: now,
-      expiresAt,
-      lastSeenAt: now,
-      submittedAt: null,
-      snapshot: snapshot as any
-    });
+    let attempt: ExamAttempt;
+    try {
+      attempt = await this.attempts.save({
+        workspaceId: assignment.workspaceId,
+        assignmentId,
+        examId: exam.id,
+        studentId: student.id,
+        status: 'in_progress',
+        startedAt: now,
+        expiresAt,
+        lastSeenAt: now,
+        submittedAt: null,
+        snapshot: snapshot as any
+      });
+    } catch (error: any) {
+      // Two simultaneous starts race between the lookup above and this insert
+      // (a double tap, a retry after a slow response). The unique
+      // (assignment_id, student_id) key lets exactly one row win; the loser used
+      // to surface that violation as a generic 409 "database constraint" error,
+      // which told the student nothing and broke the panel. It now answers about
+      // the row that won, exactly like a request that arrived after it.
+      if (error?.code !== '23505') throw error;
+      const winner = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
+      if (!winner) throw error;
+      return this.answerForExistingAttempt(winner);
+    }
     await this.audit.record({
       workspaceId: assignment.workspaceId,
       actorStudentId: student.id,
@@ -163,6 +180,22 @@ export class AttemptsService {
       entityId: attempt.id
     });
     return { resumed: false, attempt: await this.attemptView(attempt) };
+  }
+
+  /**
+   * The single answer for a student who already has an attempt on this
+   * assignment: resume it while it runs, report an expired one, and refuse a
+   * second participation otherwise. `start` reaches this both from its own
+   * lookup and from the unique-violation path of a simultaneous start, so the
+   * two can never answer differently.
+   */
+  private async answerForExistingAttempt(existing: ExamAttempt): Promise<any> {
+    if (existing.status === 'in_progress') {
+      const state = await this.expireIfNeeded(existing);
+      if (state.expired) return { expired: true, attemptId: existing.id };
+      return { resumed: true, attempt: await this.attemptView(existing) };
+    }
+    throw errors.conflict('شما قبلاً در این آزمون شرکت کرده‌اید.', { attemptId: existing.id, status: existing.status });
   }
 
   async getAttempt(studentId: string, attemptId: string) {
@@ -302,14 +335,63 @@ export class AttemptsService {
 
   // ------------------------------------------------------------- teacher side
 
-  async listSubmissions(userId: string, examId: string) {
+  /**
+   * The teacher's answer-sheet list for one exam.
+   *
+   * `?page`/`?pageSize` opt into the shared paginated envelope; without them
+   * the route answers with the bare array it always did. `started_at` alone is
+   * not a total order — several students can start in the same millisecond — so
+   * `id` is the tiebreaker: without it a page cut from the list could repeat or
+   * drop an attempt between two requests. The batched lookups below are
+   * unchanged, so one page costs the same however many attempts the exam has.
+   */
+  async listSubmissions(userId: string, examId: string, window: ListWindow) {
     const exam = await this.requireExam(userId, examId);
-    const attempts = await this.attempts.find({ where: { examId: exam.id }, order: { startedAt: 'DESC' } });
+    const { rows, total } = await this.submissionPage(exam.id, window);
+    return listResponse(rows, total, window);
+  }
+
+  /** One page of attempts plus the total the envelope reports. */
+  private async submissionPage(examId: string, window?: ListWindow) {
+    const qb = this.attempts
+      .createQueryBuilder('attempt')
+      .where('attempt.exam_id = :examId', { examId })
+      .orderBy('attempt.started_at', 'DESC')
+      .addOrderBy('attempt.id', 'DESC');
+    let attempts: ExamAttempt[];
+    let total = 0;
+    if (window && window.paginated) {
+      qb.skip(window.skip).take(window.take);
+      [attempts, total] = await qb.getManyAndCount();
+    } else {
+      // Legacy shape: the caller sent no paging parameters and keeps the whole
+      // list, exactly as before.
+      attempts = await qb.getMany();
+    }
+    return { rows: await this.submissionViews(attempts), total };
+  }
+
+  /** The projection for one set of attempts, in a fixed number of queries. */
+  private async submissionViews(attempts: ExamAttempt[]) {
+    if (!attempts.length) return [];
+    // Batched lookups: the previous shape ran a student, a grading and a result
+    // query per attempt, so a 60-student exam issued ~180 queries every time the
+    // teacher opened the results list. Four queries total now, and the response
+    // is identical: same rows, same order, same fields.
+    const attemptIds = attempts.map((attempt) => attempt.id);
+    const [studentRows, recordRows, releasedRows] = await Promise.all([
+      this.students.find({ where: { id: In(Array.from(new Set(attempts.map((attempt) => attempt.studentId)))) } }),
+      this.grading.find({ where: { attemptId: In(attemptIds) } }),
+      this.results.find({ where: { attemptId: In(attemptIds), withdrawnAt: IsNull() } })
+    ]);
+    const studentById = new Map(studentRows.map((student) => [student.id, student]));
+    const recordByAttempt = new Map(recordRows.map((record) => [record.attemptId, record]));
+    const releasedByAttempt = new Map(releasedRows.map((row) => [row.attemptId, row]));
     const out: any[] = [];
     for (const attempt of attempts) {
-      const student = await this.students.findOne({ where: { id: attempt.studentId } });
-      const record = await this.grading.findOne({ where: { attemptId: attempt.id } });
-      const released = await this.activeResult(attempt.id);
+      const student = studentById.get(attempt.studentId);
+      const record = recordByAttempt.get(attempt.id);
+      const released = releasedByAttempt.get(attempt.id);
       out.push({
         attemptId: attempt.id,
         studentId: attempt.studentId,
@@ -593,18 +675,48 @@ export class AttemptsService {
 
   async report(userId: string, examId: string) {
     const exam = await this.requireExam(userId, examId);
-    const rows = await this.listSubmissions(userId, examId);
-    const graded = rows.filter((row) => row.score != null);
-    const average = graded.length ? U.roundTo(U.sum(graded, (row: any) => Number(row.score) || 0) / graded.length, 2) : 0;
+    // The statistics cover the WHOLE exam, never just the page the teacher is
+    // looking at. They are aggregated in SQL over every attempt, so paging the
+    // answer sheets (or an exam larger than one page) cannot change the count of
+    // participants, the number of graded sheets or the average.
+    const [attemptTotals, gradingTotals, released] = await Promise.all([
+      this.attempts
+        .createQueryBuilder('attempt')
+        .select('COUNT(*)', 'attempts')
+        .where('attempt.exam_id = :examId', { examId: exam.id })
+        .getRawOne<{ attempts: string }>(),
+      this.grading
+        .createQueryBuilder('g')
+        .innerJoin(ExamAttempt, 'attempt', 'attempt.id = g.attempt_id')
+        .select('COUNT(*)', 'graded')
+        .addSelect('COALESCE(AVG(g.total), 0)', 'average')
+        .addSelect("COUNT(*) FILTER (WHERE g.status = 'pending_manual')", 'pendingManual')
+        .where('attempt.exam_id = :examId', { examId: exam.id })
+        .getRawOne<{ graded: string; average: string; pendingManual: string }>(),
+      this.results
+        .createQueryBuilder('result')
+        .innerJoin(ExamAttempt, 'attempt', 'attempt.id = result.attempt_id')
+        .where('attempt.exam_id = :examId', { examId: exam.id })
+        .andWhere('result.withdrawn_at IS NULL')
+        .getCount()
+    ]);
     const questions = await this.questionAnalytics(examId);
+    // `rows` stays for clients written before the answer-sheet list was
+    // paginated, but it is now the first page plus its own meta; the teacher UI
+    // pages `/exams/:id/submissions` instead. It is never the source of the
+    // statistics above.
+    const rowsWindow = parseListWindow({ page: '1' });
+    const page = await this.submissionPage(exam.id, rowsWindow);
+    const graded = Number(gradingTotals?.graded) || 0;
+    const average = graded ? U.roundTo(Number(gradingTotals?.average) || 0, 2) : 0;
     return {
       examId: exam.id,
       examTitle: exam.title,
       status: exam.status,
-      attempts: rows.length,
-      graded: graded.length,
-      pendingManual: rows.filter((row) => row.pendingManual).length,
-      released: rows.filter((row) => row.released).length,
+      attempts: Number(attemptTotals?.attempts) || 0,
+      graded,
+      pendingManual: Number(gradingTotals?.pendingManual) || 0,
+      released,
       average,
       maxScore: exam.publishedSnapshot ? (exam.publishedSnapshot as any).totalScore : 0,
       questions,
@@ -614,7 +726,11 @@ export class AttemptsService {
         .slice()
         .sort((a: any, b: any) => b.correct - a.correct || b.accuracy - a.accuracy)
         .slice(0, 5),
-      rows
+      rows: page.rows,
+      rowsPage: rowsWindow.page,
+      rowsPageSize: rowsWindow.pageSize,
+      rowsTotal: page.total,
+      rowsTotalPages: Math.max(1, Math.ceil(page.total / rowsWindow.pageSize))
     };
   }
 

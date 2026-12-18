@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
+import type { INestApplication } from '@nestjs/common';
 import {
+  ROBOTS_TXT,
   classifyStaticPath,
+  installStaticFrontend,
   pageContentSecurityPolicy,
   pageSecurityHeaders
 } from '../common/static-frontend';
@@ -81,5 +86,63 @@ test('static: HSTS is only sent over TLS', () => {
   // The rest of the page policy is identical in both cases.
   for (const name of ['Content-Security-Policy', 'X-Content-Type-Options', 'Referrer-Policy', 'X-Frame-Options', 'Permissions-Policy']) {
     assert.equal(plain[name], secure[name]);
+  }
+});
+
+/*
+ * Indexation of the exam centre, exercised over loopback.
+ *
+ * exam.xdars.ir is an authenticated application: no page of it is a search
+ * result. The rules file, the header on every page and the absence of a sitemap
+ * are the whole contract, so they are checked against a real server rather than
+ * by reading the source. `tests/seo-indexation.test.js` checks that nginx, the
+ * production build and the preview server agree with this layer.
+ */
+test('static: the host answers /robots.txt, noindexes pages and refuses a sitemap', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-seo-'));
+  fs.writeFileSync(
+    path.join(dir, 'index.html'),
+    '<!doctype html><html><head><meta name="robots" content="noindex, nofollow"></head><body><div id="app">boot</div></body></html>'
+  );
+  // The page layer takes an INestApplication; an Express app has the `use` it
+  // calls, and this keeps the test independent of the database.
+  const app = express();
+  installStaticFrontend(app as unknown as INestApplication, { root: dir, repoRoot });
+  app.get('/api/v1/ping', (_req, res) => res.json({ ok: true }));
+  const server = await new Promise<any>((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const base = 'http://127.0.0.1:' + String(server.address().port);
+  try {
+    // The rules file: plain text, the closed rules, not the page.
+    const robots = await fetch(base + '/robots.txt');
+    assert.equal(robots.status, 200);
+    assert.match(robots.headers.get('content-type') || '', /^text\/plain/);
+    assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(await robots.text(), ROBOTS_TXT);
+
+    // The application still loads, and it is marked noindex. `/c/<slug>` is the
+    // one client route the app serves by path (everything else is a hash), and
+    // it is a sign-in-free page that must stay out of search results too.
+    for (const route of ['/', '/c/example-slug']) {
+      const page = await fetch(base + route);
+      assert.equal(page.status, 200, `${route} must still serve the page`);
+      assert.match(page.headers.get('content-type') || '', /^text\/html/);
+      assert.equal(page.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.match(await page.text(), /<div id="app">/);
+    }
+
+    // No sitemap, and not a 200 HTML soft 404 either.
+    const sitemap = await fetch(base + '/sitemap.xml');
+    assert.equal(sitemap.status, 404);
+    assert.match(sitemap.headers.get('content-type') || '', /^text\/plain/);
+
+    // The API keeps its own paths and is never served as a file.
+    const api = await fetch(base + '/api/v1/ping');
+    assert.equal(api.status, 200);
+    assert.deepEqual(await api.json(), { ok: true });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

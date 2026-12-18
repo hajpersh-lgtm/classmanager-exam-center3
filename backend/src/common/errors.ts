@@ -35,6 +35,15 @@ export const errors = {
     message = 'پیش از استفاده از بخش مدیریت، گذرواژه اولیه خود را تغییر دهید.'
   ) => new ApiError('PASSWORD_CHANGE_REQUIRED', message, HttpStatus.FORBIDDEN),
   /**
+   * The student holds no membership with a valid (active) class, so the
+   * operational exam paths stay closed. A distinct code lets the panel explain
+   * the real reason — "ask your teacher to put you in a class" — instead of a
+   * generic permission error.
+   */
+  classRequired: (
+    message = 'برای شرکت در آزمون باید در یک کلاس فعال ثبت شده باشید. با معلم خود تماس بگیرید.'
+  ) => new ApiError('CLASS_REQUIRED', message, HttpStatus.FORBIDDEN),
+  /**
    * A sensitive operation needs a fresh password confirmation. The code lets
    * the panel ask for the password again instead of showing a generic error.
    */
