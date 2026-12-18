@@ -1,9 +1,14 @@
 # CMQ — ClassManager Question Format
 
 Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
-(`src/core/cmq.js`, `src/core/import-service.js`, `src/ui/teacher-import.js`).
-CMQ is the provider-independent interchange format between an AI extraction system and
-Exam Center. Nothing in the format depends on ChatGPT or on any other vendor.
+(`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
+`src/ui/teacher-import.js`). CMQ is the provider-independent interchange format between an
+AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
+other vendor.
+
+`schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
+older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
+`1.1.0`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -37,6 +42,8 @@ Asset rules:
 | Allowed types | `png`, `jpg`, `jpeg`, `gif`, `webp` |
 | Paths | relative, `/` separators, no `.`/`..` segments, no absolute paths, no drive letters, ≤ 180 chars |
 | Traversal | `..`, absolute paths, backslashes, control characters → **package rejected** |
+| Directory entries | `assets/`, `assets/img/` are allowed and skipped: the trailing slash is a directory marker, not an empty path segment. The path is still checked without the slash (traversal, absolute paths, control characters and executable extensions are refused), so a directory name is never a way past the rules |
+| Inner empty segment | `assets//x.png` is a malformed path (`BAD_PATH`), not a directory marker |
 | Executable / active | `html, htm, xhtml, js, mjs, cjs, jsx, ts, tsx, exe, dll, so, dylib, bat, cmd, com, sh, bash, zsh, ps1, py, rb, php, pl, jar, class, wasm, vbs, scr, msi, app, svg, xml, xsl, zip, 7z, rar, tar, gz, bz2, iso, apk, dmg` → **package rejected** |
 | Unknown files outside `assets/` | warning, ignored |
 | Unreferenced asset | warning (`ORPHAN_ASSET`), kept in the report |
@@ -75,6 +82,7 @@ Asset rules:
 | `source.fileName` | recommended | original document name |
 | `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
 | `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
+| `totalScore` (or `source.totalScore`) | optional | number `0 < totalScore ≤ 100`: the whole exam's mark when the source states one. It is only **compared** with the sum of the question scores; a disagreement is reported as `SCORE_TOTAL_MISMATCH` and the stated total is kept exactly. An unusable value is dropped with a warning, never guessed |
 | `assetCount` | optional | count of **referenced** assets; mismatch → warning |
 | `questionTypes` | optional | informational |
 | `extraction.provider`, `extraction.model`, `extraction.promptVersion` | optional | recorded for audit only |
@@ -102,6 +110,9 @@ Asset rules:
       "formulas": ["\\frac{1}{2}"],
       "explanation": "…",
       "subject": "ریاضی",
+      "lesson": 3,
+      "lessonTo": null,
+      "chapter": "فصل ۲ — جمع",
       "topic": "جمع",
       "difficulty": "easy",
       "page": 3,
@@ -127,8 +138,12 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
 | `formulas` | optional | LaTeX strings, ≤ 20, kept as text (no math renderer is bundled) |
 | `explanation` / `rubric` | optional | grading note or rubric |
-| `subject`, `topic`, `chapter` | optional | free text |
-| `difficulty` | optional | `easy`/`medium`/`hard` (Persian values also accepted) |
+| `subject` | recommended | the standard subject name. Spelling variants and the common short forms resolve to one entry (`مطالعات`, `اجتماعی` → `مطالعات اجتماعی`; `ریاضیات` → `ریاضی`; see `CM.taxonomy.resolveSubject`), so a subject is never stored twice. A name the catalog does not know is kept as written and reported (`SUBJECT_UNKNOWN`) |
+| `lesson` | optional | the lesson **number**, as a number: `3`, `[10, 12]` (a question that belongs to several lessons, stored as the range 10–12) or `{ "from": 10, "to": 15 }`. Whole numbers 1–99 only; anything else is reported (`LESSON_INVALID`) and dropped, never mapped to another lesson |
+| `lessonTo` | optional | the end of a lesson range; a backwards range is stored the way it reads |
+| `chapter` | optional | the chapter **name**, kept separate from the lesson number |
+| `topic` | optional | free text |
+| `difficulty` | **required for approval** | `easy`/`medium`/`hard` (Persian values also accepted). A missing or unrecognised level stays empty, raises `DIFFICULTY_MISSING`, keeps the question out of `high` and **blocks approval** — no level is ever invented at import time |
 | `page` (`sourcePage`) | recommended | 1-based PDF page |
 | `confidence` | recommended | number 0–1 or object `{overall,text,options,answer,score,image}`; `overall` defaults to the minimum of the given fields |
 | `warnings` | optional | strings from the extractor; any warning prevents the `high` state |
@@ -209,8 +224,9 @@ Per-question issues (question marked invalid, rest of the package still usable):
 `ASSET_MISSING`, `ASSET_PATH_INVALID`, `INVALID_ANSWER`, `OPTIONS_INVALID`,
 `QUESTION_TEXT_MISSING`, `TYPE_NOT_GRADABLE`.
 
-Warnings: `ANSWER_MISSING`, `SCORE_MISSING`, `SCORE_INVALID`, `CONFIDENCE_MISSING`,
-`DIFFICULTY_MISSING`, `MISSING_PROVENANCE`, `UNKNOWN_PROVENANCE`, `COUNT_MISMATCH`,
+Warnings: `ANSWER_MISSING`, `SCORE_MISSING`, `SCORE_INVALID`, `SCORE_TOTAL_MISMATCH`,
+`CONFIDENCE_MISSING`, `DIFFICULTY_MISSING`, `SUBJECT_UNKNOWN`, `LESSON_INVALID`,
+`MISSING_PROVENANCE`, `UNKNOWN_PROVENANCE`, `COUNT_MISMATCH`,
 `ORPHAN_ASSET`, `UNEXPECTED_FILE`, `UNSUPPORTED_ASSET`, `HIDDEN_FILE`, `MACOSX_ARTIFACT`,
 `ASSET_LIMIT`, `ASSET_NOT_PERSISTED`, `QUESTIONS_SHAPE`.
 

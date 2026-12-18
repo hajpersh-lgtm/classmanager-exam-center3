@@ -296,9 +296,29 @@
       errors.push(issue('ABSOLUTE_PATH', 'مسیر مطلق «' + raw + '» در بسته پذیرفته نمی‌شود.'));
       return null;
     }
-    const segments = raw.split('/');
-    if (segments.some((seg) => seg === '..' || seg === '')) {
+    if (raw.indexOf('__MACOSX/') === 0) {
+      warnings.push(issue('MACOSX_ARTIFACT', 'فایل‌های جانبی macOS نادیده گرفته شد.', 'warn'));
+      ignored.push(raw);
+      return null;
+    }
+    // A ZIP may carry directory entries (`assets/`, `assets/img/`). The trailing
+    // slash is the directory marker, not an empty path segment: the path is
+    // checked without it and the entry is skipped, because a directory holds no
+    // content. Every traversal rule below still applies to what is left, so a
+    // directory name can never smuggle a path out of the package.
+    const isDirectory = raw.slice(-1) === '/';
+    const path = isDirectory ? raw.slice(0, -1) : raw;
+    if (!path) {
+      errors.push(issue('BAD_PATH', 'نام مسیر «' + raw + '» معتبر نیست.'));
+      return null;
+    }
+    const segments = path.split('/');
+    if (segments.some((seg) => seg === '..')) {
       errors.push(issue('PATH_TRAVERSAL', 'مسیر «' + raw + '» تلاش برای خروج از پوشه بسته دارد.'));
+      return null;
+    }
+    if (segments.some((seg) => seg === '')) {
+      errors.push(issue('BAD_PATH', 'مسیر «' + raw + '» بخش خالی دارد؛ مسیرهای داخل بسته باید یکدست باشند.'));
       return null;
     }
     if (segments.some((seg) => seg.charAt(0) === '.')) {
@@ -306,18 +326,15 @@
       ignored.push(raw);
       return null;
     }
-    if (raw.indexOf('__MACOSX/') === 0) {
-      warnings.push(issue('MACOSX_ARTIFACT', 'فایل‌های جانبی macOS نادیده گرفته شد.', 'warn'));
-      ignored.push(raw);
-      return null;
-    }
-    if (raw.slice(-1) === '/') {
-      ignored.push(raw);
-      return null;
-    }
-    const ext = extOf(raw);
+    // A directory carries no data, but its name is still held to the same
+    // content rules: being a folder is never a way past them.
+    const ext = extOf(path);
     if (BLOCKED_EXT.indexOf(ext) >= 0) {
       errors.push(issue('EXECUTABLE_CONTENT', 'فایل «' + raw + '» از نوع اجرایی یا فعال است و پذیرفته نمی‌شود.'));
+      return null;
+    }
+    if (isDirectory) {
+      ignored.push(raw);
       return null;
     }
     if (ALLOWED_ROOT_FILES.indexOf(raw) < 0) {
@@ -374,6 +391,56 @@
     }
     warnings.push(issue('UNKNOWN_PROVENANCE', 'منشأ پاسخ «' + value + '» شناخته نشد؛ نامشخص در نظر گرفته شد.', 'warn'));
     return 'unknown';
+  }
+
+  /**
+   * A package may write a subject in any spelling ("مطالعات", "مطالعات اجتماعی",
+   * "ریاضیات"). It is resolved to the standard catalog entry so one subject is
+   * never stored twice. A name the catalog does not know is kept exactly as
+   * written and reported — it is never replaced by a different subject.
+   */
+  function canonicalSubject(value, list) {
+    const raw = U.safeText(value || '', 60);
+    if (!raw) return { name: '', standard: true };
+    const T = CM.taxonomy;
+    if (!T || typeof T.resolveSubject !== 'function') return { name: raw, standard: true };
+    const names = Array.isArray(list) && list.length ? list : (T.SUBJECTS || []);
+    const resolved = T.resolveSubject(names, raw);
+    return { name: resolved || raw, standard: !!resolved };
+  }
+
+  /**
+   * A package may write the lesson number as a number, a numeric string, an
+   * array of numbers (a question that belongs to several lessons) or a
+   * {from,to} range. Anything unusable is reported and dropped — never mapped
+   * to some other lesson.
+   */
+  function lessonFromPackage(q, warnings) {
+    const raw = q.lesson != null ? q.lesson : q.lessonFrom;
+    let from = null;
+    let to = null;
+    if (Array.isArray(raw)) {
+      const numbers = raw.map((value) => toNumber(value)).filter((value) => value != null);
+      if (numbers.length) {
+        from = Math.min.apply(null, numbers);
+        to = Math.max.apply(null, numbers);
+      }
+    } else if (raw && typeof raw === 'object') {
+      from = toNumber(raw.from);
+      to = toNumber(raw.to);
+    } else {
+      from = toNumber(raw);
+      to = toNumber(q.lessonTo);
+    }
+    const range = CM.schema.normalizeLessonRange({ lesson: from, lessonTo: to });
+    if (raw != null && range.lesson == null) {
+      warnings.push(issue(
+        'LESSON_INVALID',
+        'شماره درس «' + U.safeText(String(raw), 40) + '» معتبر نیست (عدد صحیح بین ۱ و ۹۹).',
+        'warn'
+      ));
+    }
+    return range;
   }
 
   function optionTexts(rawOptions) {
@@ -526,6 +593,14 @@
       warnings.push(issue('MANIFEST_WARNING', 'نام سند منبع در بسته ثبت نشده است.', 'warn'));
     }
     const extraction = raw.extraction && typeof raw.extraction === 'object' ? raw.extraction : {};
+    // The whole exam's mark, when the source states one. It is only ever
+    // compared with the question scores: the package's total is never rewritten
+    // here, and a missing total stays missing.
+    const totalScoreRaw = raw.totalScore != null ? raw.totalScore : (source.totalScore != null ? source.totalScore : null);
+    const totalScore = CM.scoring.readScore(totalScoreRaw);
+    if (totalScore.state === 'invalid') {
+      warnings.push(issue('MANIFEST_WARNING', 'بارم کل اعلام‌شده در manifest معتبر نیست و نادیده گرفته شد.', 'warn'));
+    }
     return {
       format: FORMAT,
       schemaVersion: version || null,
@@ -540,6 +615,7 @@
       },
       questionCount: toNumber(raw.questionCount),
       assetCount: toNumber(raw.assetCount),
+      totalScore: totalScore.state === 'ok' ? totalScore.value : null,
       questionTypes: Array.isArray(raw.questionTypes) ? raw.questionTypes.map((t) => U.safeText(t, 40)).filter(Boolean) : [],
       extraction: {
         provider: U.safeText(extraction.provider || '', 80),
@@ -649,7 +725,13 @@
     const formulas = CM.schema.normalizeFormulas(q.formulas);
 
     const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
-    if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است.', 'warn'));
+    if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است؛ آن را تعیین کنید یا از هوش مصنوعی بخواهید آن را استخراج کند.', 'warn'));
+
+    const subject = canonicalSubject(q.subject, ctx.subjects);
+    if (!subject.standard) {
+      warnings.push(issue('SUBJECT_UNKNOWN', 'درس «' + subject.name + '» در فهرست استاندارد درس‌ها نیست؛ آن را از فهرست درس‌ها انتخاب کنید.', 'warn'));
+    }
+    const lessonRange = lessonFromPackage(q, warnings);
 
     const extractorWarnings = (Array.isArray(q.warnings) ? q.warnings : [])
       .map((w) => (typeof w === 'string' ? w : (w && (w.message || w.code)) || ''))
@@ -677,9 +759,11 @@
       points: points,
       scoreState: scoreState,
       scoreRaw: scored.state === 'ok' ? null : scoreRaw,
-      subject: U.safeText(q.subject || '', 60),
+      subject: subject.name,
       topic: U.safeText(q.topic || '', 60),
       chapter: U.safeText(q.chapter || '', 120),
+      lesson: lessonRange.lesson,
+      lessonTo: lessonRange.lessonTo,
       difficulty: difficulty,
       explanation: U.safeText(q.explanation || q.rubric || '', LIMITS.maxQuestionText),
       page: toNumber(q.page != null ? q.page : q.sourcePage),
@@ -849,7 +933,9 @@
       warnings: warnings,
       assets: assets,
       seenIds: new Set(),
-      thresholds: thresholds
+      thresholds: thresholds,
+      // The workspace's standard subject list; without one the catalog decides.
+      subjects: Array.isArray(opts.subjects) ? opts.subjects : null
     };
     const drafts = [];
     list.forEach((raw, index) => {
@@ -881,8 +967,48 @@
       draft.status = deriveStatus(draft, thresholds);
     });
 
+    // The marks are reported, never repaired: a package whose scores do not add
+    // up to its own stated total keeps both numbers and is flagged for review.
+    const score = scoreSummary(drafts);
+    if (manifest.totalScore != null && Math.abs(score.sum - manifest.totalScore) > 0.005) {
+      warnings.push(issue(
+        'SCORE_TOTAL_MISMATCH',
+        'مجموع بارم سؤال‌ها (' + U.faNum(score.sum) + ') با بارم کل اعلام‌شده در بسته (' + U.faNum(manifest.totalScore) + ') برابر نیست؛ بارم‌ها را در بازبینی اصلاح کنید.',
+        'warn'
+      ));
+    }
+
     const stats = summarize(drafts, assets);
+    stats.score = score;
+    stats.totalScore = manifest.totalScore;
     return report(errors, warnings, manifest, drafts, assets, ignored, stats, assetBytes);
+  }
+
+  /**
+   * The marks of a review set: the sum of the usable scores plus what is still
+   * missing or unusable. Nothing is filled in here — a package with an empty
+   * score stays visibly empty until a teacher decides it.
+   */
+  function scoreSummary(drafts) {
+    const rows = Array.isArray(drafts) ? drafts : [];
+    let sum = 0;
+    let missing = 0;
+    let invalid = 0;
+    rows.forEach((row) => {
+      const state = row && row.scoreState;
+      if (state === 'missing') {
+        missing += 1;
+        return;
+      }
+      if (state === 'invalid') {
+        invalid += 1;
+        return;
+      }
+      const points = Number(row && row.points);
+      if (Number.isFinite(points) && points > 0) sum += points;
+      else missing += 1;
+    });
+    return { count: rows.length, sum: U.roundTo(sum, 2), missing: missing, invalid: invalid };
   }
 
   function summarize(drafts, assets) {
@@ -1092,6 +1218,7 @@
     // an unusable value is flagged instead of being replaced silently. A form
     // that sent no score at all gets the usual default of 1.
     const scored = CM.scoring.readScore(data.points);
+    const lessonRange = CM.schema.normalizeLessonRange(data);
     const draft = {
       id: null,
       cmqId: U.safeText(data.cmqId || 'manual-' + U.uid('q').slice(-6), 80),
@@ -1117,6 +1244,8 @@
       subject: U.safeText(data.subject || '', 60),
       topic: U.safeText(data.topic || '', 60),
       chapter: U.safeText(data.chapter || '', 120),
+      lesson: lessonRange.lesson,
+      lessonTo: lessonRange.lessonTo,
       difficulty: CM.schema.DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : '',
       explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
       page: null,
@@ -1210,6 +1339,16 @@
     if (p.subject != null) next.subject = U.safeText(p.subject, 60);
     if (p.topic != null) next.topic = U.safeText(p.topic, 60);
     if (p.chapter != null) next.chapter = U.safeText(p.chapter, 120);
+    // درس number and its range are edited as numbers; an unusable value is
+    // dropped instead of being stored as free text.
+    if (Object.prototype.hasOwnProperty.call(p, 'lesson') || Object.prototype.hasOwnProperty.call(p, 'lessonTo')) {
+      const lessonRange = CM.schema.normalizeLessonRange({
+        lesson: Object.prototype.hasOwnProperty.call(p, 'lesson') ? p.lesson : next.lesson,
+        lessonTo: Object.prototype.hasOwnProperty.call(p, 'lessonTo') ? p.lessonTo : next.lessonTo
+      });
+      next.lesson = lessonRange.lesson;
+      next.lessonTo = lessonRange.lessonTo;
+    }
     if (p.difficulty != null && CM.schema.DIFFICULTIES.indexOf(p.difficulty) >= 0) next.difficulty = p.difficulty;
     if (p.explanation != null) next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
 
@@ -1252,8 +1391,14 @@
         ? draft.grade
         : (CM.schema.GRADES.indexOf(grade) >= 0 ? grade : ''),
       chapter: draft.chapter || '',
+      // Lesson numbers are metadata beside the chapter, never merged into it.
+      lesson: draft.lesson == null ? null : draft.lesson,
+      lessonTo: draft.lessonTo == null ? null : draft.lessonTo,
       topic: draft.topic || '',
-      difficulty: draft.difficulty || 'آسان',
+      // Only a level the package or the teacher actually stated travels; the
+      // caller never sends a draft without one (approval requires it), so an
+      // invented "easy" can not appear here.
+      difficulty: draft.difficulty || '',
       // A score the PDF states is kept exactly; the caller never sends a draft
       // without a usable score, so there is no silent fallback here.
       points: CM.scoring.readScore(draft.points).value,
@@ -1313,6 +1458,8 @@
     toServerPayload,
     normalizeConfidence,
     summarize,
+    scoreSummary,
+    canonicalSubject,
     extOf,
     baseName
   };

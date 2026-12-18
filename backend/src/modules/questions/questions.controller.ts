@@ -1477,6 +1477,10 @@ export class QuestionsController {
       branch: payload.branch || '',
       field: payload.field || '',
       chapter: payload.chapter || '',
+      // Lesson numbers are academic content a shared reader needs; they stay
+      // separate from the chapter name.
+      lesson: Number.isInteger(payload.lesson) ? payload.lesson : null,
+      lessonTo: Number.isInteger(payload.lessonTo) ? payload.lessonTo : null,
       topic: payload.topic || '',
       skill: payload.skill || '',
       difficulty: payload.difficulty || '',

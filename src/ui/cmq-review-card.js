@@ -202,6 +202,25 @@
     const subject = D.input({ value: q.subject || '', placeholder: 'درس' });
     const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
     const chapter = D.input({ value: q.chapter || '', placeholder: 'فصل' });
+    // درس (شماره) is numeric and separate from the chapter name.
+    const lesson = D.input({
+      type: 'number',
+      min: '1',
+      max: '99',
+      step: '1',
+      dir: 'ltr',
+      value: q.lesson == null ? '' : String(q.lesson),
+      placeholder: 'شماره درس'
+    });
+    const lessonTo = D.input({
+      type: 'number',
+      min: '1',
+      max: '99',
+      step: '1',
+      dir: 'ltr',
+      value: q.lessonTo == null ? '' : String(q.lessonTo),
+      placeholder: 'تا درس (اختیاری)'
+    });
     const difficulty = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((value) => ({ value: value, label: value }))),
       q.difficulty || ''
@@ -333,6 +352,7 @@
       numericBlock,
       grade ? h('div', { class: 'cmq-field-row' }, D.field('پایه', grade), D.field('درس', subject)) : D.field('درس', subject),
       h('div', { class: 'cmq-field-row' }, D.field('فصل', chapter), D.field('موضوع', topic)),
+      h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.')),
       D.field('توضیح / معیار تصحیح', explanation),
       D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
@@ -358,6 +378,8 @@
         subject: subject.value,
         topic: topic.value,
         chapter: chapter.value,
+        lesson: lesson.value === '' ? null : Number(lesson.value),
+        lessonTo: lessonTo.value === '' ? null : Number(lessonTo.value),
         difficulty: difficulty.value,
         explanation: explanation.value,
         formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())

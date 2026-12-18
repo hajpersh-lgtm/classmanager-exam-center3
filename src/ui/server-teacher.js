@@ -4031,7 +4031,6 @@
     const gradingLabels = [
       ['whitespace', 'یکسان‌سازی فاصله‌های اضافی و حذف فاصله ابتدا/انتها'],
       ['persian', 'یکسان‌سازی حروف فارسی/عربی (ی/ي، ک/ك، ه/ة) و اعداد فارسی/عربی'],
-      ['caseInsensitive', 'نادیده گرفتن بزرگی و کوچکی حروف لاتین'],
       ['digits', 'تبدیل ارقام فارسی و عربی به ارقام لاتین'],
       ['punctuation', 'نادیده گرفتن نقطه‌گذاری‌های پایانی (نقطه، ویرگول، علامت سؤال)'],
       ['diacritics', 'نادیده گرفتن اعراب و کشیده']
@@ -4049,6 +4048,10 @@
           gradingLabels.forEach(([key]) => {
             patch[key] = gradingBoxes[key].checked;
           });
+          // Latin case stays ignored in every comparison (the option meant
+          // nothing for Persian answers, so it is no longer shown); the stored
+          // value is preserved instead of being dropped by this save.
+          patch.caseInsensitive = grading.caseInsensitive !== false;
           const updated = await client().patch('/workspaces/' + workspaceId(), { grading: patch });
           state().workspace = updated;
           D.toast('قواعد تصحیح ذخیره شد.', 'success');

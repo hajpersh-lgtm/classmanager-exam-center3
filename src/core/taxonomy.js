@@ -290,6 +290,51 @@
     return normalized.replace(/\s+/g, ' ').trim();
   }
 
+  /**
+   * Short names a teacher (or an AI extractor) writes for one standard subject.
+   * They exist so the same subject is never stored twice: «مطالعات» and
+   * «مطالعات اجتماعی» are one subject, not two. Only unambiguous short forms are
+   * listed; anything else must be chosen from the standard list.
+   */
+  const SUBJECT_ALIAS_ROWS = [
+    ['مطالعات', 'مطالعات اجتماعی'],
+    ['اجتماعی', 'مطالعات اجتماعی'],
+    ['ریاضیات', 'ریاضی'],
+    ['ادبیات', 'فارسی'],
+    ['ادبیات فارسی', 'فارسی'],
+    ['زبان فارسی', 'فارسی'],
+    ['زیست', 'زیست‌شناسی'],
+    ['زبان انگلیسی', 'انگلیسی'],
+    ['هدیه', 'هدیه‌های آسمان'],
+    ['پیام', 'پیام‌های آسمان'],
+    ['دینی', 'دین و زندگی'],
+    ['حساب', 'حسابان']
+  ];
+  // Built on first use: the keys go through the same normalizer as the input,
+  // so «زیست شناسی» and «زیست‌شناسی» reach the same alias.
+  let subjectAliasMap = null;
+
+  /**
+   * Resolves a subject as a package or a form wrote it to the standard entry of
+   * `names` (the workspace list, a grade's list or the whole catalog). Returns
+   * '' when the value is not a known subject — the caller keeps the original
+   * text and reports it instead of guessing a different subject.
+   */
+  function resolveSubject(names, value) {
+    const raw = String(value == null ? '' : value).trim();
+    if (!raw) return '';
+    const list = Array.isArray(names) && names.length ? names : SUBJECTS;
+    const direct = resolveName(list, raw);
+    if (direct) return direct;
+    if (!subjectAliasMap) {
+      subjectAliasMap = new Map();
+      SUBJECT_ALIAS_ROWS.forEach(([short, canonical]) => subjectAliasMap.set(normalizeTopic(short), canonical));
+    }
+    const alias = subjectAliasMap.get(normalizeTopic(raw));
+    if (!alias) return '';
+    return list.indexOf(alias) >= 0 ? alias : '';
+  }
+
   /** Resolves a spelling variant to the canonical entry of a name list. */
   function resolveName(names, value) {
     const raw = String(value == null ? '' : value).trim();
@@ -610,6 +655,7 @@
     topicsFor,
     normalizeTopic,
     resolveName,
+    resolveSubject,
     classification,
     searchText,
     questionTypes,

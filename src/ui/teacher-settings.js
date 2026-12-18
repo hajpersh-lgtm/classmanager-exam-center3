@@ -98,7 +98,6 @@
       const boxes = {
         whitespace: h('input', { type: 'checkbox', checked: grading.whitespace }),
         persian: h('input', { type: 'checkbox', checked: grading.persian }),
-        caseInsensitive: h('input', { type: 'checkbox', checked: grading.caseInsensitive }),
         digits: h('input', { type: 'checkbox', checked: grading.digits }),
         punctuation: h('input', { type: 'checkbox', checked: grading.punctuation }),
         diacritics: h('input', { type: 'checkbox', checked: grading.diacritics })
@@ -108,7 +107,6 @@
         D.notice('این قواعد فقط برای سؤال‌هایی اعمال می‌شود که پاسخ پذیرفته‌شده دارند. هیچ حدس یا تطبیق مبهمی انجام نمی‌شود؛ اگر پاسخ صریح ثبت نشده باشد، سؤال دستی تصحیح می‌شود.', 'info'),
         h('label', { class: 'check' }, boxes.whitespace, h('span', { text: 'یکسان‌سازی فاصله‌های اضافی و حذف فاصله ابتدا/انتها' })),
         h('label', { class: 'check' }, boxes.persian, h('span', { text: 'یکسان‌سازی حروف فارسی/عربی (ی/ي، ک/ك، ه/ة) و اعداد فارسی/عربی' })),
-        h('label', { class: 'check' }, boxes.caseInsensitive, h('span', { text: 'نادیده گرفتن بزرگی و کوچکی حروف لاتین' })),
         h('label', { class: 'check' }, boxes.digits, h('span', { text: 'تبدیل ارقام فارسی و عربی به ارقام لاتین' })),
         h('label', { class: 'check' }, boxes.punctuation, h('span', { text: 'نادیده گرفتن نقطه‌گذاری‌های پایانی (نقطه، ویرگول، علامت سؤال)' })),
         h('label', { class: 'check' }, boxes.diacritics, h('span', { text: 'نادیده گرفتن اعراب و کشیده' })),
@@ -117,7 +115,10 @@
             CM.Service.saveGradingSettings({
               whitespace: boxes.whitespace.checked,
               persian: boxes.persian.checked,
-              caseInsensitive: boxes.caseInsensitive.checked,
+              // Latin case is always ignored when comparing answers (the
+              // option had no meaning for Persian); the stored value is kept
+              // as it is so an old workspace setting loads unchanged.
+              caseInsensitive: grading.caseInsensitive !== false,
               digits: boxes.digits.checked,
               punctuation: boxes.punctuation.checked,
               diacritics: boxes.diacritics.checked

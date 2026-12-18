@@ -1,0 +1,165 @@
+'use strict';
+/*
+ * ZIP path handling of a CMQ package.
+ *
+ * A real teacher hit «مسیر «assets/» تلاش برای خروج از پوشه بسته دارد»: a ZIP
+ * that carries the empty `assets/` directory entry was rejected as a traversal
+ * attempt, because the trailing slash split into an empty path segment. The
+ * directory marker is not a path segment — these tests pin that, and they pin
+ * every hostile path that must still be refused, so the fix can never become a
+ * way around the hardening.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { CM } = require('./support/harness');
+const { buildZip, entry } = require('./support/zip');
+
+const PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000154a24f5f0000000049454e44ae426082',
+  'hex'
+);
+
+function manifest(overrides) {
+  return Object.assign({
+    format: 'classmanager-cmq',
+    schemaVersion: '1.0.0',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    generator: 'test-suite',
+    source: { fileName: 'riazi.pdf', pageCount: 2, subject: 'ریاضی', grade: 'ششم', language: 'fa' },
+    questionCount: 1
+  }, overrides || {});
+}
+
+function question(overrides) {
+  return Object.assign({
+    id: 'q-001',
+    number: '1',
+    type: 'single_choice',
+    text: 'حاصل ۲+۲ چند است؟',
+    options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: '۵' }],
+    answer: { value: 'b', provenance: 'explicit' },
+    score: 1,
+    difficulty: 'medium',
+    subject: 'ریاضی',
+    confidence: { overall: 0.9, text: 0.9, options: 0.9, answer: 0.9, score: 0.9 }
+  }, overrides || {});
+}
+
+function pack(extra, questionOverrides) {
+  const questions = { format: 'classmanager-cmq', schemaVersion: '1.0.0', questions: [question(questionOverrides)] };
+  return buildZip([
+    entry('manifest.json', JSON.stringify(manifest())),
+    entry('questions.json', JSON.stringify(questions))
+  ].concat(extra || []));
+}
+
+function codes(result) {
+  return result.errors.map((row) => row.code);
+}
+
+function assertRejected(result, code, label) {
+  assert.equal(result.ok, false, label + ' must be rejected');
+  assert.ok(codes(result).indexOf(code) >= 0, label + ' must be reported as ' + code + ', got ' + codes(result).join(','));
+}
+
+// ------------------------------------------------------ directories are fine
+test('an empty assets/ directory entry is not a traversal attempt', async () => {
+  const result = await CM.CMQ.validatePackage(pack([entry('assets/', Buffer.alloc(0))]));
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+  assert.equal(result.questions.length, 1);
+  assert.equal(result.questions[0].status !== 'invalid', true);
+  assert.ok(result.ignored.indexOf('assets/') >= 0, 'the directory entry is skipped, not stored');
+});
+
+test('a package without an assets folder is valid', async () => {
+  const result = await CM.CMQ.validatePackage(pack([]));
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+  assert.equal(result.assets.size, 0);
+  assert.equal(result.questions[0].assets.length, 0);
+});
+
+test('a nested directory entry is skipped too', async () => {
+  const result = await CM.CMQ.validatePackage(pack([entry('assets/img/', Buffer.alloc(0))]));
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+});
+
+test('a referenced asset still has to exist, and travels with its question', async () => {
+  const withAsset = await CM.CMQ.validatePackage(pack([
+    entry('assets/', Buffer.alloc(0)),
+    entry('assets/q-001-diagram.png', PNG)
+  ], { assets: ['assets/q-001-diagram.png'] }));
+  assert.equal(withAsset.ok, true);
+  assert.equal(withAsset.questions[0].assets.length, 1);
+  assert.equal(withAsset.questions[0].assets[0].path, 'assets/q-001-diagram.png');
+  assert.equal(withAsset.stats.assetCount, 1);
+
+  const missing = await CM.CMQ.validatePackage(pack([entry('assets/', Buffer.alloc(0))], {
+    assets: ['assets/not-there.png']
+  }));
+  assert.equal(missing.ok, true, 'a missing asset invalidates the question, not the whole package');
+  const warnings = missing.questions[0].warnings.map((row) => row.code);
+  assert.ok(warnings.indexOf('ASSET_MISSING') >= 0, 'the missing asset is reported on the question');
+  assert.equal(missing.questions[0].status, 'invalid');
+});
+
+// --------------------------------------------------- hostile paths still die
+test('a traversal file is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('../evil.png', PNG)])), 'PATH_TRAVERSAL', '../evil.png');
+});
+
+test('a traversal below assets/ is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets/../../evil.png', PNG)])), 'PATH_TRAVERSAL', 'assets/../../evil.png');
+});
+
+test('a traversal hidden in a directory name is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets/../', Buffer.alloc(0))])), 'PATH_TRAVERSAL', 'assets/../');
+});
+
+test('the empty assets/ entry does not mask a traversal in the same package', async () => {
+  const result = await CM.CMQ.validatePackage(pack([
+    entry('assets/', Buffer.alloc(0)),
+    entry('assets/../../evil.png', PNG)
+  ]));
+  assertRejected(result, 'PATH_TRAVERSAL', 'assets/ + assets/../../evil.png');
+});
+
+test('an absolute path is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('/etc/passwd', PNG)])), 'ABSOLUTE_PATH', '/etc/passwd');
+});
+
+test('a drive prefix is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('C:/windows/x.png', PNG)])), 'ABSOLUTE_PATH', 'C:/windows/x.png');
+});
+
+test('a backslash path is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets\\x.png', PNG)])), 'BAD_PATH', 'assets\\x.png');
+});
+
+test('a NUL byte in a path is refused', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets/x\u0000.png', PNG)])), 'BAD_PATH', 'assets/x<NUL>.png');
+});
+
+test('an inner empty segment is a malformed path, not a directory marker', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets//x.png', PNG)])), 'BAD_PATH', 'assets//x.png');
+});
+
+test('a directory entry is held to the content rules as well', async () => {
+  assertRejected(await CM.CMQ.validatePackage(pack([entry('assets/payload.html/', Buffer.alloc(0))])), 'EXECUTABLE_CONTENT', 'assets/payload.html/');
+});
+
+test('the same path twice is refused', async () => {
+  const result = await CM.CMQ.validatePackage(pack([
+    entry('assets/q-001-diagram.png', PNG),
+    entry('assets/q-001-diagram.png', PNG)
+  ], { assets: ['assets/q-001-diagram.png'] }));
+  assertRejected(result, 'DUPLICATE_ENTRY', 'assets/q-001-diagram.png twice');
+});
+
+test('an empty directory name is refused', async () => {
+  const result = await CM.CMQ.validatePackage(pack([entry('/', Buffer.alloc(0))]));
+  assert.equal(result.ok, false);
+  assert.ok(['BAD_PATH', 'ABSOLUTE_PATH'].indexOf(codes(result)[0]) >= 0, 'a bare slash is not a path');
+});

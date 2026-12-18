@@ -88,8 +88,17 @@
     return wrap;
   }
 
-  function copyPrompt() {
-    const text = CM.CMQ_PROMPT.text;
+  /** The one builder every prompt surface renders: copy, download and preview. */
+  function promptText(essayStaysAsIs) {
+    return CM.CMQ_PROMPT.build({ essayStaysAsIs: essayStaysAsIs });
+  }
+
+  function promptFileName(essayStaysAsIs) {
+    return 'xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + (essayStaysAsIs ? '-keep-essay' : '-convert-essay') + '.txt';
+  }
+
+  function copyPrompt(essayStaysAsIs) {
+    const text = promptText(essayStaysAsIs);
     const done = () => D.toast('پرامپت کپی شد؛ آن را در گفت‌وگو با هوش مصنوعی جای‌گذاری کنید.', 'ok');
     const fallback = () => {
       const area = D.textarea({ value: text, rows: 12 });
@@ -113,6 +122,24 @@
   }
 
   function renderPromptCard() {
+    // Default: the source's essay questions are kept exactly as they are.
+    const state = { essayStaysAsIs: true };
+    const toggle = h('input', { type: 'checkbox', checked: state.essayStaysAsIs });
+    const hint = h('p', { class: 'tiny muted' });
+    const preview = h('pre', { class: 'cmq-prompt' });
+    const paint = () => {
+      toggle.checked = state.essayStaysAsIs;
+      preview.textContent = promptText(state.essayStaysAsIs);
+      hint.textContent = state.essayStaysAsIs
+        ? 'سؤال‌های تشریحی همان‌طور که در منبع هستند حفظ می‌شوند و برای تصحیح دستی مشخص می‌شوند.'
+        : 'هوش مصنوعی برای هر سؤال تشریحی نزدیک‌ترین نوع قابل تصحیح خودکار را انتخاب می‌کند؛ اگر تبدیل معتبر ممکن نباشد، سؤال تشریحی می‌ماند.';
+    };
+    toggle.addEventListener('change', () => {
+      state.essayStaysAsIs = toggle.checked;
+      paint();
+    });
+    paint();
+
     const card = h('section', { class: 'card cmq-card-panel' },
       h('div', { class: 'cmq-panel-head' },
         h('div', null,
@@ -120,18 +147,20 @@
           h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی (ChatGPT، Claude، Gemini و…) استفاده کنید. خروجی آن یک بسته CMQ قابل بارگذاری است.' })
         ),
         h('div', { class: 'inline' },
-          D.button('کپی پرامپت', { small: true, icon: 'copy', onclick: copyPrompt }),
+          D.button('کپی پرامپت', { small: true, icon: 'copy', onclick: () => copyPrompt(state.essayStaysAsIs) }),
           D.button('دانلود پرامپت', {
             variant: 'secondary',
             small: true,
             icon: 'download',
-            onclick: () => D.downloadFile('xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + '.txt', CM.CMQ_PROMPT.text, 'text/plain')
+            onclick: () => D.downloadFile(promptFileName(state.essayStaysAsIs), promptText(state.essayStaysAsIs), 'text/plain')
           })
         )
       ),
+      h('label', { class: 'check' }, toggle, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
+      hint,
       h('details', { class: 'cmq-details' },
         h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + U.faNum(CM.CMQ_PROMPT.version) + ')' }),
-        h('pre', { class: 'cmq-prompt', text: CM.CMQ_PROMPT.text })
+        preview
       )
     );
     return card;
@@ -332,6 +361,17 @@
     return panel;
   }
 
+  /** The standard subject list for the package's grade, plus the current value. */
+  function subjectChoices(batch, current) {
+    const T = CM.taxonomy;
+    const grade = batch && batch.manifest && batch.manifest.source ? batch.manifest.source.grade : '';
+    let names = [];
+    if (T) names = T.subjectsForGrade(grade, null) || [];
+    if (!names.length && T) names = (T.SUBJECTS || []).slice();
+    if (current && names.indexOf(current) < 0) names = names.concat([current]);
+    return names;
+  }
+
   function questionCard(batch, q, index, total) {
     const locked = batch.status === 'committed';
     const card = h('article', { class: 'cmq-q cmq-q-' + q.status });
@@ -382,8 +422,34 @@
           : q.scoreState === 'suggested'
             ? 'پیشنهاد هوش مصنوعی؛ با ذخیره تأیید می‌شود.'
             : '';
-    const subject = D.input({ value: q.subject || '', placeholder: 'درس' });
+    // The subject is chosen from the standard catalog of the package's grade,
+    // so one subject is never stored under two spellings. A subject the catalog
+    // does not know stays visible as its own option instead of being dropped.
+    const subjectNames = subjectChoices(batch, q.subject);
+    const subject = D.select(
+      [{ value: '', label: '— انتخاب نشده —' }].concat(subjectNames.map((name) => ({ value: name, label: name }))),
+      q.subject || ''
+    );
     const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
+    // درس (شماره) is numeric and separate from the chapter name.
+    const lesson = D.input({
+      type: 'number',
+      min: '1',
+      max: '99',
+      step: '1',
+      dir: 'ltr',
+      value: q.lesson == null ? '' : String(q.lesson),
+      placeholder: 'شماره درس'
+    });
+    const lessonTo = D.input({
+      type: 'number',
+      min: '1',
+      max: '99',
+      step: '1',
+      dir: 'ltr',
+      value: q.lessonTo == null ? '' : String(q.lessonTo),
+      placeholder: 'تا درس (اختیاری)'
+    });
     const difficulty = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((d) => ({ value: d, label: d }))),
       q.difficulty || ''
@@ -517,6 +583,7 @@
       matchingBlock,
       numericBlock,
       h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
+      h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.')),
       D.field('توضیح / معیار تصحیح', explanation),
       D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
@@ -540,6 +607,8 @@
           points: points.value === '' ? null : Number(points.value),
           subject: subject.value,
           topic: topic.value,
+          lesson: lesson.value === '' ? null : Number(lesson.value),
+          lessonTo: lessonTo.value === '' ? null : Number(lessonTo.value),
           difficulty: difficulty.value,
           explanation: explanation.value,
           formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
@@ -769,6 +838,28 @@
       D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray')
     );
     container.appendChild(summary);
+
+    // Marks are recomputed on every render, so a teacher edit shows up at once.
+    // A total that no longer matches is stated plainly, never silently repaired.
+    const score = Q.scoreSummary(batch.questions);
+    const totalScore = batch.manifest && batch.manifest.totalScore != null ? batch.manifest.totalScore : null;
+    const scoreMismatch = totalScore != null && Math.abs(score.sum - totalScore) > 0.005;
+    container.appendChild(h('div', { class: 'card cmq-card-panel cmq-score' },
+      h('div', { class: 'chip-row' },
+        D.badge('مجموع بارم: ' + U.faNum(score.sum), 'violet'),
+        totalScore != null
+          ? D.badge('بارم کل بسته: ' + U.faNum(totalScore), scoreMismatch ? 'red' : 'green')
+          : D.badge('بارم کل در بسته نیامده است', 'gray'),
+        score.missing ? D.badge(U.faNum(score.missing) + ' سؤال بدون بارم', 'orange') : null,
+        score.invalid ? D.badge(U.faNum(score.invalid) + ' بارم نامعتبر', 'red') : null
+      ),
+      scoreMismatch
+        ? D.notice('مجموع بارم سؤال‌ها با بارم کل بسته برابر نیست (اختلاف ' + U.faNum(U.roundTo(score.sum - totalScore, 2)) + '). بارم سؤال‌ها را اصلاح کنید یا بارم کل را با معلم هماهنگ کنید.', 'warn')
+        : null,
+      score.missing || score.invalid
+        ? D.notice('تا وقتی هر سؤال بارم معتبر دارد، بسته کامل نیست؛ سؤال بدون بارم تأیید نمی‌شود.', 'info')
+        : null
+    ));
 
     const actions = h('div', { class: 'cmq-actions' },
       D.button('تأیید همه سؤال‌های مطمئن', {

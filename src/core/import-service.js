@@ -237,6 +237,11 @@
       if (approved && draft.status === 'invalid') {
         U.fail('NOT_APPROVABLE', 'این سؤال هنوز ناقص است؛ ابتدا خطاهای مشخص‌شده را برطرف کنید.');
       }
+      // A level nobody stated is never invented at the last step: the question
+      // waits for the teacher instead of entering the bank as «آسان».
+      if (approved && !draft.difficulty) {
+        U.fail('NOT_APPROVABLE', 'سطح دشواری این سؤال مشخص نشده است؛ ابتدا آن را انتخاب کنید.');
+      }
       draft.approved = !!approved;
       draft.approvedAt = approved ? U.nowIso() : null;
       batch.updatedAt = U.nowIso();
@@ -285,8 +290,10 @@
       subject: draft.subject || '',
       grade: S.GRADES.indexOf(grade) >= 0 ? grade : '',
       chapter: draft.chapter || '',
+      lesson: draft.lesson == null ? null : draft.lesson,
+      lessonTo: draft.lessonTo == null ? null : draft.lessonTo,
       topic: draft.topic || '',
-      difficulty: draft.difficulty || 'آسان',
+      difficulty: draft.difficulty || '',
       // The score the package stated (or the teacher set) travels with the
       // question exactly; `scoreState` keeps an explicit PDF score locked.
       points: draft.points,

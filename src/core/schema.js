@@ -184,6 +184,34 @@
       .slice(0, LIMITS.maxFormulas);
   }
 
+  /**
+   * A lesson number is a whole number, never free text and never a chapter.
+   * `lesson` is the start of the range (or the only lesson) and `lessonTo` the
+   * end of a range; both stay null when the source does not state them, so a
+   * missing lesson is visible instead of being invented.
+   */
+  function normalizeLesson(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1 || n > 99) return null;
+    return n;
+  }
+
+  function normalizeLessonRange(input) {
+    const data = input || {};
+    const fromRaw = data.lesson != null ? data.lesson : data.lessonFrom;
+    let from = normalizeLesson(fromRaw);
+    let to = normalizeLesson(data.lessonTo);
+    // A range written backwards is still the same range; it is stored the way
+    // it reads (start, end) instead of being rejected as a different value.
+    if (from != null && to != null && to < from) {
+      const swap = from;
+      from = to;
+      to = swap;
+    }
+    return { lesson: from, lessonTo: from != null && to != null && to !== from ? to : null };
+  }
+
   /** Unique, in-range option indexes for a multiple-select answer key. */
   function normalizeCorrectIndexes(input, optionCount) {
     const list = Array.isArray(input) ? input : (input == null || input === '' ? [] : [input]);
@@ -281,6 +309,7 @@
   function normalizeQuestionDraft(input) {
     const data = input || {};
     const type = cleanQuestionType(data.type);
+    const lessonRange = normalizeLessonRange(data);
     const draft = {
       text: U.safeText(data.text, LIMITS.maxQuestionText),
       type: type,
@@ -290,6 +319,10 @@
       branch: U.safeText(data.branch || '', 40),
       field: U.safeText(data.field || '', 80),
       chapter: U.safeText(data.chapter || '', 120),
+      // درس (شماره) is separate from فصل: a lesson number is numeric metadata,
+      // a chapter is its own named field.
+      lesson: lessonRange.lesson,
+      lessonTo: lessonRange.lessonTo,
       topic: U.safeText(data.topic || '', 120),
       skill: U.safeText(data.skill || '', 120),
       difficulty: DIFFICULTIES.indexOf(data.difficulty) >= 0
@@ -356,6 +389,9 @@
     if (draft.text.length > LIMITS.maxQuestionText) errors.push('متن سؤال بیش از حد طولانی است.');
     if (!Number.isFinite(Number(draft.points)) || Number(draft.points) <= 0 || Number(draft.points) > 100) {
       errors.push('بارم سؤال باید عددی بین ۰ و ۱۰۰ باشد.');
+    }
+    if (draft.lesson != null && draft.lessonTo != null && draft.lessonTo < draft.lesson) {
+      errors.push('بازه شماره درس معتبر نیست.');
     }
     if (draft.type === 'mcq') {
       if (draft.options.length < 2) errors.push('سؤال تک‌گزینه‌ای باید حداقل دو گزینه داشته باشد.');
@@ -428,6 +464,8 @@
       branch: base.branch,
       field: base.field,
       chapter: base.chapter,
+      lesson: base.lesson,
+      lessonTo: base.lessonTo,
       topic: base.topic,
       skill: base.skill,
       difficulty: base.difficulty,
@@ -643,6 +681,8 @@
     normalizeAssignmentDraft,
     validateAssignmentDraft,
     normalizeAcceptedAnswers,
+    normalizeLesson,
+    normalizeLessonRange,
     normalizeCorrectIndexes,
     normalizeMatchingPairs,
     matchingRightId,
