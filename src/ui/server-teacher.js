@@ -3497,24 +3497,27 @@
                       'div',
                       { class: 'inline' },
                       D.button('ویرایش', { variant: 'ghost', small: true, onclick: () => openAssignmentEdit(row) }),
-                      D.button('حذف', {
-                        variant: 'ghost',
-                        small: true,
-                        onclick: async () => {
-                          const ok = await D.confirmDialog({
-                            title: 'حذف تخصیص',
-                            message: 'این تخصیص حذف شود؟ اگر شرکت‌کننده داشته باشد فقط غیرفعال می‌شود.',
-                            danger: true,
-                            confirmText: 'حذف'
-                          });
-                          if (!ok) return;
-                          ctx().withBusy(null, async () => {
-                            const result = await client().del('/assignments/' + row.id);
-                            D.toast(result.deactivated ? 'تخصیص غیرفعال شد (شرکت‌کننده دارد).' : 'تخصیص حذف شد.', 'success');
-                            draw();
-                          })();
-                        }
-                      })
+                      // Fail-closed: the server must explicitly allow the purge.
+                      // false, null, undefined or a missing field all keep the
+                      // destructive action hidden.
+                      row.canPurge === true
+                        ? D.button('حذف دائمی', {
+                            variant: 'danger',
+                            small: true,
+                            title: 'حذف آزمون و تمام نتایج این تخصیص',
+                            onclick: () => {
+                              const target = row.className || row.studentName || '';
+                              CM.assignmentPurge
+                                .confirm({
+                                  subtitle: row.examTitle + (target ? ' — ' + target : ''),
+                                  purge: () => client().del('/assignments/' + row.id + '/permanent')
+                                })
+                                .then((outcome) => {
+                                  if (outcome.confirmed) draw();
+                                });
+                            }
+                          })
+                        : null
                     )
                 }
               ],

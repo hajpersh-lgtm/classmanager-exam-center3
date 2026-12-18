@@ -1,7 +1,16 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { ClassRoom, Exam, ExamAssignment, ExamAttempt, Student } from '../../database/entities';
+import {
+  ClassRoom,
+  Exam,
+  ExamAnswer,
+  ExamAssignment,
+  ExamAttempt,
+  GradingRecord,
+  PublishedResult,
+  Student
+} from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -13,6 +22,28 @@ import { AuditService } from '../audit/audit.service';
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+interface Viewer {
+  userId: string;
+  isPlatformAdmin: boolean;
+}
+
+function viewerOf(principal: Principal): Viewer {
+  return {
+    userId: actor(principal),
+    isPlatformAdmin: principal.kind === 'user' && principal.isPlatformAdmin === true
+  };
+}
+
+/**
+ * The teacher who created an assignment is the only one who may purge it. The
+ * platform administrator keeps the access it already had; a colleague's
+ * `teacher` role in the same workspace does not reach another teacher's
+ * assignment. A row with no recorded creator stays closed rather than open.
+ */
+function mayPurge(row: ExamAssignment, viewer: Viewer): boolean {
+  return viewer.isPlatformAdmin || (row.createdBy !== null && row.createdBy === viewer.userId);
 }
 
 @Controller()
@@ -48,7 +79,7 @@ export class AssignmentsController {
       .orderBy('assignment.created_at', 'DESC')
       .addOrderBy('assignment.id', 'DESC');
     const { rows, total } = await runListWindow<ExamAssignment>(qb, window);
-    return listResponse(await this.views(rows), total, window);
+    return listResponse(await this.views(rows, viewerOf(principal)), total, window);
   }
 
   @Post('workspaces/:workspaceId/assignments')
@@ -93,7 +124,7 @@ export class AssignmentsController {
       createdBy: userId
     });
     await this.audit.record({ workspaceId, actorUserId: userId, action: 'assignment.created', entity: 'assignment', entityId: row.id });
-    return this.view(row);
+    return this.view(row, viewerOf(principal));
   }
 
   @Patch('assignments/:id')
@@ -114,7 +145,7 @@ export class AssignmentsController {
     if (body?.active !== undefined) patch.active = body.active === true;
     await this.assignments.update({ id }, patch);
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.updated', entity: 'assignment', entityId: id });
-    return this.view(await this.assignments.findOneOrFail({ where: { id } }));
+    return this.view(await this.assignments.findOneOrFail({ where: { id } }), viewerOf(principal));
   }
 
   @Delete('assignments/:id')
@@ -134,11 +165,85 @@ export class AssignmentsController {
   }
 
   /**
+   * Permanent deletion of one assignment together with everything that belongs
+   * to that assignment and to nothing else: the students' attempts, their
+   * answers, the grading records and the published results.
+   *
+   * The scope is the assignment id, never the exam id: the exam itself, its
+   * questions and every other assignment of the same exam stay untouched.
+   *
+   * One transaction, one row lock. A concurrent or repeated request waits on the
+   * lock and then finds nothing left to delete, so it is refused instead of
+   * running twice; a failure anywhere inside the transaction rolls the whole
+   * purge back, so a half-deleted assignment can never remain.
+   */
+  @Delete('assignments/:id/permanent')
+  async purge(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const userId = actor(principal);
+    const existing = await this.assignments.findOne({ where: { id } });
+    if (!existing) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
+    await this.access.requireManager(userId, existing.workspaceId);
+    return this.assignments.manager.transaction(async (manager) => {
+      const locked = await manager
+        .getRepository(ExamAssignment)
+        .createQueryBuilder('assignment')
+        .setLock('pessimistic_write')
+        .where('assignment.id = :id', { id })
+        .getOne();
+      // Revalidated under the lock: a request that lost the race (or a retry of
+      // one that already committed) gets a controlled refusal, not a second run.
+      if (!locked) throw errors.notFound('این تخصیص پیدا نشد یا پیش‌تر حذف شده است.');
+      if (locked.workspaceId !== existing.workspaceId) throw errors.forbidden();
+      // The manager gate is re-read inside this transaction through the
+      // transaction manager's own repositories and row locks, so a membership
+      // removed, a role lowered or a profile changed after the first check
+      // refuses the purge before any delete.
+      const access = await this.access.requireManagerInTransaction(manager, userId, locked.workspaceId);
+      // Ownership is read from the locked row, never from the unlocked copy:
+      // the manager role alone is not enough, because every `teacher` in the
+      // workspace passes it. The platform-admin flag comes from the locked
+      // account row as well. Nothing is deleted when this refuses.
+      if (!mayPurge(locked, { userId, isPlatformAdmin: access.isPlatformAdmin === true })) {
+        throw errors.forbidden('حذف دائمی این تخصیص فقط توسط معلمی که آن را ایجاد کرده امکان‌پذیر است.');
+      }
+
+      // Delete children through a subquery over the assignment's attempts, so a
+      // large assignment never expands one bind parameter per attempt row.
+      const deleteAttemptChildren = (entity: typeof ExamAnswer | typeof GradingRecord | typeof PublishedResult) =>
+        manager
+          .createQueryBuilder()
+          .delete()
+          .from(entity)
+          .where('"attempt_id" IN (SELECT "id" FROM "exam_attempts" WHERE "assignment_id" = :assignmentId)', {
+            assignmentId: id
+          })
+          .execute();
+      const answers = (await deleteAttemptChildren(ExamAnswer)).affected ?? 0;
+      const gradings = (await deleteAttemptChildren(GradingRecord)).affected ?? 0;
+      const results = (await deleteAttemptChildren(PublishedResult)).affected ?? 0;
+      const attempts = (await manager.getRepository(ExamAttempt).delete({ assignmentId: id })).affected ?? 0;
+      await manager.getRepository(ExamAssignment).delete({ id });
+      await this.audit.record(
+        {
+          workspaceId: locked.workspaceId,
+          actorUserId: userId,
+          action: 'assignment.purged',
+          entity: 'assignment',
+          entityId: id,
+          metadata: { classId: locked.classId, attempts }
+        },
+        manager
+      );
+      return { ok: true, deleted: true, attempts, answers, gradings, results };
+    });
+  }
+
+  /**
    * The list shape for many assignments in a fixed number of queries. The old
    * shape called `view()` per row (four queries each), so a teacher with 60
    * assignments waited on ~240 round trips to open the assignments page.
    */
-  private async views(rows: ExamAssignment[]) {
+  private async views(rows: ExamAssignment[], viewer: Viewer) {
     if (!rows.length) return [];
     const examIds = Array.from(new Set(rows.map((row) => row.examId)));
     const classIds = Array.from(new Set(rows.map((row) => row.classId).filter(Boolean) as string[]));
@@ -178,12 +283,13 @@ export class AssignmentsController {
         dueAt: row.dueAt,
         active: row.active,
         attemptCount: countByAssignment.get(row.id) || 0,
+        canPurge: mayPurge(row, viewer),
         createdAt: row.createdAt
       };
     });
   }
 
-  private async view(row: ExamAssignment) {
+  private async view(row: ExamAssignment, viewer: Viewer) {
     const [exam, classroom, student, attemptCount] = await Promise.all([
       this.exams.findOne({ where: { id: row.examId } }),
       row.classId ? this.classes.findOne({ where: { id: row.classId } }) : Promise.resolve(null),
@@ -205,6 +311,7 @@ export class AssignmentsController {
       dueAt: row.dueAt,
       active: row.active,
       attemptCount,
+      canPurge: mayPurge(row, viewer),
       createdAt: row.createdAt
     };
   }
