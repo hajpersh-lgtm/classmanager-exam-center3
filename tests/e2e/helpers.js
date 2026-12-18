@@ -302,7 +302,11 @@ async function registerTeacher(context, options = {}) {
     name: options.name || 'E2E Teacher',
     email,
     password,
-    workspaceName: options.workspaceName || 'E2E Workspace'
+    // A unique workspace name keeps every suite's slug apart. The suites run in
+    // parallel and the registration route picks a slug by checking for a free
+    // one before inserting, so two suites registering with the same name at the
+    // same moment could collide on `workspaces_slug_uq` and fail with a 409.
+    workspaceName: options.workspaceName || unique('E2E Workspace')
   });
   return { http, email, password, response };
 }
