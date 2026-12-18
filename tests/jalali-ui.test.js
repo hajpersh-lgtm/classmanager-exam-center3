@@ -102,8 +102,9 @@ test('an ISO timestamp inside audit metadata is shown in Jalali', () => {
   const instant = '2026-12-18T06:45:00.000Z';
   assert.equal(U.formatMetaValue(instant, 'createdAt'), U.formatDateTime(instant));
   assert.match(U.formatMetaValue(instant, 'expiresAt'), PERSIAN_MONTH);
-  // Nested metadata keeps its structure; only the values are text.
-  assert.equal(U.formatMetaValue({ a: 1 }, 'payload'), '{"a":1}');
+  // Nested metadata keeps its structure, printed indented; only the values
+  // are text.
+  assert.equal(U.formatMetaValue({ a: 1 }, 'payload'), '{\n  "a": 1\n}');
   assert.equal(U.formatMetaValue(12, 'attempts'), '12');
   assert.equal(U.formatMetaValue(true, 'released'), 'true');
   assert.equal(U.formatMetaValue(null, 'createdAt'), '—');
@@ -137,10 +138,84 @@ test('metadata that is not a date is never rewritten', () => {
   assert.equal(U.isIsoTimestamp('2026-12-18T06:45:00.000Z'), true);
 });
 
+test('an ISO timestamp nested in metadata objects is shown in Jalali at any depth', () => {
+  const instant = '2026-12-18T06:45:00.000Z';
+  const shown = U.formatMetaValue({
+    actor: { session: { lastSeenAt: instant } },
+    reason: 'approved'
+  }, 'payload');
+  assert.ok(shown.includes(U.formatDateTime(instant)), 'the nested instant is the Jalali text');
+  assert.equal(shown.includes(instant), false, 'no ISO instant survives the display layer');
+  assert.ok(shown.includes('"lastSeenAt"'), 'the nested key and structure are kept');
+  assert.ok(shown.includes('"reason": "approved"'), 'ordinary text is untouched');
+  assert.ok(shown.includes('\n  '), 'the structure is printed indented, not as one line');
+});
+
+test('an ISO timestamp nested in metadata arrays is shown in Jalali', () => {
+  const instant = '2026-12-18T06:45:00.000Z';
+  const shown = U.formatMetaValue({ events: [{ at: instant }, instant] }, 'payload');
+  assert.equal(shown.includes(instant), false, 'no ISO instant survives the display layer');
+  assert.equal(shown.split(U.formatDateTime(instant)).length - 1, 2, 'both array entries are converted');
+});
+
+test('mixed objects and arrays convert at every level and keep their shape', () => {
+  const instant = '2026-12-18T06:45:00.000Z';
+  const metadata = {
+    window: { startedAt: '2026-12-18', expiresAt: '2026-12-19' },
+    events: [{ createdAt: instant, ip: '10.0.0.1' }],
+    code: '2025-12-03'
+  };
+  const shown = U.formatMetaValue(metadata, 'payload');
+  assert.ok(shown.includes('"startedAt": "' + U.formatDate('2026-12-18') + '"'), 'a date-named field converts a bare day');
+  assert.ok(shown.includes('"expiresAt": "' + U.formatDate('2026-12-19') + '"'));
+  assert.ok(shown.includes('"createdAt": "' + U.formatDateTime(instant) + '"'));
+  assert.ok(shown.includes('"events": ['), 'the array shape is kept');
+  assert.ok(shown.includes('10.0.0.1'));
+  // A bare day under a field that is not named like a date stays as stored.
+  assert.ok(shown.includes('"code": "2025-12-03"'), 'a non-date field keeps its code');
+});
+
+test('metadata identifiers, addresses, codes and ordinary text stay byte-for-byte', () => {
+  const metadata = {
+    ip: '10.0.0.1',
+    nationalCodeMasked: '***1234',
+    token: 'tok_9f2c41ab',
+    entityId: 'usr_7d1',
+    version: '1.2.3',
+    action: 'admin.teacher.approved',
+    status: 'فعال',
+    code: '2025-12-03',
+    clock: '12:30'
+  };
+  const shown = U.formatMetaValue(metadata, 'payload');
+  Object.keys(metadata).forEach((key) => {
+    assert.ok(shown.includes(JSON.stringify(metadata[key])), key + ' must stay as stored');
+  });
+});
+
+test('a deeply nested or cyclic payload is bounded and never recurses without limit', () => {
+  const instant = '2026-12-18T06:45:00.000Z';
+  let deep = { at: instant };
+  for (let i = 0; i < 40; i += 1) deep = { child: deep };
+  const shown = U.formatMetaValue(deep, 'payload');
+  assert.ok(shown.length < 2000, 'the output stays small');
+  assert.ok(shown.includes('…'), 'the cut is visible');
+  assert.equal(shown.includes(instant), false, 'values below the depth limit are not rendered');
+
+  const cyclic = { name: 'loop' };
+  cyclic.self = cyclic;
+  const looped = U.formatMetaValue(cyclic, 'payload');
+  assert.ok(looped.includes('"name": "loop"'));
+  assert.ok(looped.includes('"self": "…"'), 'a cycle is cut instead of hanging');
+});
+
 test('the audit metadata block formats by field name and keeps the raw instant', () => {
   const src = uiSource('super-admin-audit.js');
   assert.ok(lineWith(src, 'formatMeta(raw, key)'), 'the value is formatted with its field name');
   assert.ok(lineWith(src, 'title: converted ? String(raw) : null'), 'the stored instant stays reachable');
+  // Nested metadata is printed indented, so the block has to keep the newlines.
+  const css = read(path.join('src', 'styles', 'app.css'));
+  assert.match(css, /\.audit-meta-value \{[^}]*white-space: pre-wrap/, 'the nested structure stays readable');
 });
 
 test('creating and editing an exam deadline uses a Jalali date and time picker', () => {
@@ -293,6 +368,19 @@ test('an export file name uses a Jalali stamp with Latin digits', () => {
   assert.equal(/toDateOnlyValue\(new Date\(\)\)/.test(settings), false);
 });
 
+test('a file stamp is never a Gregorian date when the core is missing', () => {
+  const saved = CM.jalali;
+  try {
+    delete CM.jalali;
+    assert.equal(U.jalaliFileStamp(new Date(2026, 11, 18)), '');
+    assert.equal(U.jalaliFileStamp('2026-12-18T06:45:00.000Z'), '');
+    assert.equal(/\d{4}-\d{2}-\d{2}/.test(U.jalaliFileStamp()), false, 'no stamp, not a Gregorian one');
+  } finally {
+    CM.jalali = saved;
+  }
+  assert.equal(U.jalaliFileStamp(new Date(2026, 11, 18)), '1405-09-27', 'the stamp is Jalali again');
+});
+
 test('a backup keeps its stored ISO timestamps while its name is Jalali', () => {
   const { setup, makeScenario } = require('./support/harness');
   setup();
@@ -348,6 +436,21 @@ test('the calendar core never falls back to Gregorian text', () => {
     CM.jalali = saved;
   }
   assert.match(U.formatDate('2026-12-18T10:00:00.000Z'), PERSIAN_MONTH, 'the core is back');
+});
+
+test('no display path falls back to a Gregorian date without the core', () => {
+  const saved = CM.jalali;
+  const instant = '2026-12-18T06:45:00.000Z';
+  try {
+    delete CM.jalali;
+    assert.equal(U.jalaliFileStamp(new Date(2026, 11, 18)), '', 'no Gregorian file stamp');
+    const shown = U.formatMetaValue({ createdAt: '2026-12-18', events: [{ at: instant }] }, 'payload');
+    assert.equal(/\d{4}-\d{2}-\d{2}/.test(shown), false, 'no Gregorian date anywhere in the metadata text');
+    assert.equal(shown.includes(instant), false, 'the instant is not shown raw either');
+    assert.equal(U.formatMetaValue(instant, 'createdAt'), '—');
+  } finally {
+    CM.jalali = saved;
+  }
 });
 
 // ---------------------------------------------------------------- packaging

@@ -144,21 +144,67 @@
   }
 
   /**
+   * One primitive metadata value as display text. A full ISO instant always
+   * renders in Jalali; a bare `YYYY-MM-DD` day only when its field is named
+   * like a date. Everything else is returned exactly as stored, so the record
+   * stays auditable and nothing is misread.
+   */
+  function formatMetaString(value, key) {
+    if (isIsoTimestamp(value)) return formatDateTime(value);
+    if (isDateKey(key) && isDateOnly(value) && parseDateOnly(value)) return formatDate(value);
+    return value;
+  }
+
+  // Nested metadata is walked a bounded number of levels: a pathological or
+  // deeply recursive payload must never turn into an unbounded walk. Anything
+  // deeper, and any cycle, shows an ellipsis instead.
+  const META_MAX_DEPTH = 6;
+  const META_OMITTED = '…';
+
+  /**
+   * One metadata value converted for display while keeping its JSON shape.
+   * Every ISO-8601 instant is converted at any depth; a bare calendar day only
+   * under a field named like a date. Nothing is mutated — a new structure is
+   * built, so the API record stays exactly as stored.
+   */
+  function convertMetaValue(value, key, depth, ancestors) {
+    if (value == null) return null;
+    if (typeof value === 'string') return formatMetaString(value, key);
+    if (typeof value === 'number' || typeof value === 'boolean') return value;
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? '—' : formatDateTime(value.toISOString());
+    }
+    if (typeof value !== 'object') return String(value);
+    if (depth >= META_MAX_DEPTH || ancestors.has(value)) return META_OMITTED;
+    ancestors.add(value);
+    let converted;
+    if (Array.isArray(value)) {
+      // Items carry the name of the field they sit in: a list of calendar days
+      // under a date-named field is still that field's data.
+      converted = value.map((item) => convertMetaValue(item, key, depth + 1, ancestors));
+    } else {
+      converted = {};
+      Object.keys(value).forEach((childKey) => {
+        converted[childKey] = convertMetaValue(value[childKey], childKey, depth + 1, ancestors);
+      });
+    }
+    ancestors.delete(value);
+    return converted;
+  }
+
+  /**
    * Display text for one metadata value (audit metadata, JSON details).
-   * A full ISO instant always renders in Jalali; a bare `YYYY-MM-DD` day only
-   * when its field is named like a date. Everything else is returned exactly
-   * as stored, so the record stays auditable and nothing is misread.
+   * Objects and arrays keep their structure, printed indented, with every
+   * ISO-8601 instant converted to Jalali at any depth. Identifiers, codes, IPs,
+   * tokens and ordinary text stay byte-for-byte as stored.
    */
   function formatMetaValue(value, key) {
     if (value == null) return '—';
-    if (typeof value === 'string') {
-      if (isIsoTimestamp(value)) return formatDateTime(value);
-      if (isDateKey(key) && isDateOnly(value) && parseDateOnly(value)) return formatDate(value);
-      return value || '—';
-    }
+    if (typeof value === 'string') return formatMetaString(value, key) || '—';
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value !== 'object') return String(value);
     try {
-      return JSON.stringify(value);
+      return JSON.stringify(convertMetaValue(value, key, 0, new Set()), null, 2);
     } catch (error) {
       return String(value);
     }
@@ -169,8 +215,11 @@
     const d = parseDate(value || new Date());
     if (!d) return '';
     const J = CM.jalali;
-    const parts = J ? J.partsOf(d) : null;
-    if (!parts) return toDateOnlyValue(d);
+    // No calendar core, no stamp. An empty suffix is visible and harmless;
+    // a Gregorian date here would quietly put the wrong calendar in a name.
+    if (!J) return '';
+    const parts = J.partsOf(d);
+    if (!parts) return '';
     const pad = (n) => String(n).padStart(2, '0');
     return parts.jy + '-' + pad(parts.jm) + '-' + pad(parts.jd);
   }
