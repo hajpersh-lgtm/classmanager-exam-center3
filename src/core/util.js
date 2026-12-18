@@ -91,29 +91,27 @@
     return d;
   }
 
+  /*
+   * Jalali is the only calendar this app renders. There is deliberately no
+   * Gregorian fallback: if the calendar core were ever missing, a placeholder
+   * shows instead of a date in the wrong calendar, so the fault is visible
+   * rather than silently shipping Gregorian text to the user.
+   */
   function formatDate(value) {
     const J = CM.jalali;
-    if (J) {
-      // A date-only key is a calendar day, never a UTC instant: reading it as
-      // local midnight keeps the same day in every timezone.
-      const d = isDateOnly(value) ? parseDateOnly(value) : parseDate(value);
-      return d ? J.formatDate(J.partsOf(d)) : '—';
-    }
-    const d = parseDate(value);
-    if (!d) return '—';
-    return d.toISOString().slice(0, 10);
+    if (!J) return '—';
+    // A date-only key is a calendar day, never a UTC instant: reading it as
+    // local midnight keeps the same day in every timezone.
+    const d = isDateOnly(value) ? parseDateOnly(value) : parseDate(value);
+    return d ? J.formatDate(J.partsOf(d)) : '—';
   }
 
   function formatDateTime(value) {
     const J = CM.jalali;
-    if (J) {
-      if (isDateOnly(value)) return formatDate(value);
-      const d = parseDate(value);
-      return d ? J.formatDateTime(d) : '—';
-    }
+    if (!J) return '—';
+    if (isDateOnly(value)) return formatDate(value);
     const d = parseDate(value);
-    if (!d) return '—';
-    return d.toISOString().replace('T', ' ').slice(0, 16);
+    return d ? J.formatDateTime(d) : '—';
   }
 
   function toLocalInputValue(value) {
@@ -122,6 +120,59 @@
     const pad = (n) => String(n).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
       'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  // A whole-string ISO-8601 instant: date, time and an explicit zone. Anything
+  // else — an identifier, a code, an IP, a token, ordinary prose — is not a
+  // date and must never be rewritten as one.
+  const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+  function isIsoTimestamp(value) {
+    return typeof value === 'string' && ISO_TIMESTAMP.test(value) &&
+      !Number.isNaN(new Date(value).getTime());
+  }
+
+  /**
+   * Field names that carry a moment or a calendar day. The suffix must be a
+   * camelCase or snake_case marker, so an ordinary word ending in the same
+   * letters (`format`, `chat`) is never treated as a date.
+   */
+  const DATE_KEY_SUFFIX = /((At|Date|Day|Time|Since|Until|From|To|Expires|Expiry|Deadline)|(_at|_date|_day|_time|_from|_to|_since|_until))$/;
+
+  function isDateKey(key) {
+    return DATE_KEY_SUFFIX.test(String(key == null ? '' : key));
+  }
+
+  /**
+   * Display text for one metadata value (audit metadata, JSON details).
+   * A full ISO instant always renders in Jalali; a bare `YYYY-MM-DD` day only
+   * when its field is named like a date. Everything else is returned exactly
+   * as stored, so the record stays auditable and nothing is misread.
+   */
+  function formatMetaValue(value, key) {
+    if (value == null) return '—';
+    if (typeof value === 'string') {
+      if (isIsoTimestamp(value)) return formatDateTime(value);
+      if (isDateKey(key) && isDateOnly(value) && parseDateOnly(value)) return formatDate(value);
+      return value || '—';
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return String(value);
+    }
+  }
+
+  /** `1405-09-27` — a filename-safe Jalali stamp with Latin digits. */
+  function jalaliFileStamp(value) {
+    const d = parseDate(value || new Date());
+    if (!d) return '';
+    const J = CM.jalali;
+    const parts = J ? J.partsOf(d) : null;
+    if (!parts) return toDateOnlyValue(d);
+    const pad = (n) => String(n).padStart(2, '0');
+    return parts.jy + '-' + pad(parts.jm) + '-' + pad(parts.jd);
   }
 
   function fromLocalInputValue(value) {
@@ -324,6 +375,10 @@
     formatDateTime,
     toLocalInputValue,
     fromLocalInputValue,
+    isIsoTimestamp,
+    isDateKey,
+    formatMetaValue,
+    jalaliFileStamp,
     durationLabel,
     formatClock,
     normalizeAnswer,

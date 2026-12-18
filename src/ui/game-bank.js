@@ -279,8 +279,10 @@
       studentHost.appendChild(h('label', { class: 'check' }, box, h('span', { text: (row.fullName || '') + (row.code ? ' (' + row.code + ')' : '') })));
     });
 
-    const startInput = D.input({ type: 'datetime-local' });
-    const endInput = D.input({ type: 'datetime-local' });
+    // Jalali pickers with an hour/minute pair; the values they hand the API are
+    // the same ISO instants the native inputs produced, in the local clock.
+    const startInput = CM.datepicker.create({ withTime: true, ariaLabel: 'شروع تخصیص' });
+    const endInput = CM.datepicker.create({ withTime: true, ariaLabel: 'پایان تخصیص' });
     const attemptsInput = D.input({ type: 'number', min: '1', max: '10', value: '1' });
     const replayInput = h('input', { type: 'checkbox' });
     const limitInput = D.input({ type: 'number', min: '0', max: '7200', value: String((game.settings || {}).timeLimitSeconds || 0) });
@@ -310,8 +312,8 @@
           gameId: game.id,
           classIds: classIds,
           studentIds: studentIds,
-          startAt: startInput.value ? new Date(startInput.value).toISOString() : null,
-          endAt: endInput.value ? new Date(endInput.value).toISOString() : null,
+          startAt: startInput.getValue(),
+          endAt: endInput.getValue(),
           maxAttempts: Number(attemptsInput.value) || 1,
           allowReplay: replayInput.checked,
           timeLimitSeconds: Number(limitInput.value) > 0 ? Number(limitInput.value) : null,
@@ -330,8 +332,8 @@
       D.field('کلاس‌ها', classHost),
       D.field('دانش‌آموزان (اختیاری)', studentHost, 'انتخاب دانش‌آموز به‌صورت موردی، مستقل از کلاس است.'),
       h('div', { class: 'form-grid' },
-        D.field('شروع (اختیاری)', startInput),
-        D.field('پایان (اختیاری)', endInput),
+        D.field('شروع (اختیاری)', startInput.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه است.'),
+        D.field('پایان (اختیاری)', endInput.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه است.'),
         D.field('حداکثر تلاش', attemptsInput),
         D.field('محدودیت زمانی (ثانیه)', limitInput)
       ),

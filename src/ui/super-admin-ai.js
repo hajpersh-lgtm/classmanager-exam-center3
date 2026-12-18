@@ -179,7 +179,7 @@
         byDay.length
           ? byDay.map((row) =>
               h('div', { style: { display: 'grid', gridTemplateColumns: '110px 1fr 64px', gap: '8px', alignItems: 'center' } },
-                h('span', { class: 'small muted', dir: 'ltr', text: row.date }),
+                h('span', { class: 'small muted', text: U.formatDate(row.date) }),
                 h('div', { style: { background: 'var(--surface-2, #eef2f7)', borderRadius: '6px', height: '10px', overflow: 'hidden' } },
                   h('div', {
                     style: {
@@ -222,8 +222,10 @@
       ''
     );
     const search = D.input({ placeholder: 'نام یا ایمیل معلم' });
-    const from = D.input({ type: 'date', dir: 'ltr', title: 'از تاریخ' });
-    const to = D.input({ type: 'date', dir: 'ltr', title: 'تا تاریخ' });
+    // Jalali pickers: the visible day is Persian, the value sent to the API
+    // stays the same `YYYY-MM-DD` key the backend contract already expects.
+    const from = CM.datepicker.create({ dateOnly: true, ariaLabel: 'از تاریخ', onChange: reload });
+    const to = CM.datepicker.create({ dateOnly: true, ariaLabel: 'تا تاریخ', onChange: reload });
     const summaryHost = h('div');
     const tableHost = h('div');
     const countBadge = D.badge('—', 'violet');
@@ -235,8 +237,8 @@
       if (provider.value) params.set('provider', provider.value);
       if (status.value) params.set('status', status.value);
       if (search.value.trim()) params.set('q', search.value.trim());
-      if (from.value) params.set('from', from.value);
-      if (to.value) params.set('to', to.value);
+      if (from.getValue()) params.set('from', from.getValue());
+      if (to.getValue()) params.set('to', to.getValue());
       params.set('page', String(pageNumber));
       params.set('pageSize', '25');
       return params.toString();
@@ -336,6 +338,12 @@
     }
 
     function reload() {
+      // A half-typed range is not a query: nothing is sent until both fields
+      // hold a real Jalali day, so a stale range is never shown as the result.
+      if (!from.isValid() || !to.isValid()) {
+        D.toast('تاریخ واردشده معتبر نیست؛ قالب درست ۱۴۰۵/۰۹/۲۷ است.', 'error');
+        return;
+      }
       page = 1;
       draw().catch((error) => D.toast((error && error.message) || 'بارگذاری مصرف ممکن نشد.', 'error'));
       loadSummary().catch((error) => {
@@ -344,7 +352,7 @@
       });
     }
 
-    [feature, provider, status, from, to, search].forEach((control) => control.addEventListener('change', reload));
+    [feature, provider, status, search].forEach((control) => control.addEventListener('change', reload));
 
     client()
       .get('/admin/ai/usage/facets')
@@ -359,7 +367,7 @@
         h('div', { class: 'card-head' },
           h('h3', { text: 'فیلترها' }),
           countBadge,
-          h('div', { class: 'inline' }, feature, provider, status, search, from, to,
+          h('div', { class: 'inline' }, feature, provider, status, search, from.el, to.el,
             D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh', onclick: () => reload() }))
         )
       ),

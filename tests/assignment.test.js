@@ -282,19 +282,25 @@ test('the assignment edit form shows the stored deadline in local time, not UTC'
   const fs = require('node:fs');
   const path = require('node:path');
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
-  const editLine = source.split('\n').find((line) => line.includes("type: 'datetime-local'") && line.includes('row.dueAt'));
-  assert.ok(editLine, 'the edit modal builds a datetime-local value from row.dueAt');
-  // A datetime-local input reads local time: formatting through toISOString
-  // would shift the saved deadline by the timezone offset (3:30 in Iran).
-  assert.match(editLine, /U\.toLocalInputValue\(row\.dueAt\)/);
+  const editLine = source.split('\n').find((line) => line.includes('CM.datepicker.create') && line.includes('row.dueAt'));
+  assert.ok(editLine, 'the edit modal builds a Jalali picker from row.dueAt');
+  assert.match(editLine, /withTime: true/, 'the deadline keeps its hour and minute');
+  assert.match(editLine, /value: row\.dueAt \|\| null/, 'the stored instant is handed over unformatted');
+  // Formatting the stored instant through toISOString would show UTC (3:30
+  // behind Iran) and shift the deadline on save; the picker reads it in the
+  // device's local clock instead.
   assert.equal(/toISOString\(\)\.slice\(0, ?16\)/.test(editLine), false);
+  assert.equal(/datetime-local/.test(editLine), false);
 
-  // The shared helper formats in the machine's local zone and round-trips
-  // back to the same instant, so saving the untouched value changes nothing.
+  // The picker's own round trip: what it renders for an instant, read back,
+  // is the same instant — so saving an untouched deadline changes nothing.
   const instant = '2026-03-21T14:30:00.000Z';
-  const local = CM.util.toLocalInputValue(instant);
   const d = new Date(instant);
-  const pad = (n) => String(n).padStart(2, '0');
-  assert.equal(local, d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()));
-  assert.equal(CM.util.fromLocalInputValue(local), instant);
+  const parts = CM.jalali.partsOf(d);
+  const typed = CM.jalali.formatInput(parts, true, d.getHours(), d.getMinutes());
+  const parsed = CM.jalali.parseInput(typed);
+  assert.deepEqual(parsed, { jy: parts.jy, jm: parts.jm, jd: parts.jd, hour: d.getHours(), minute: d.getMinutes() });
+  const back = CM.jalali.toDate(parsed.jy, parsed.jm, parsed.jd, parsed.hour, parsed.minute);
+  assert.equal(back.getTime(), d.getTime());
+  assert.equal(CM.util.toLocalInputValue(instant), d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + 'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
 });

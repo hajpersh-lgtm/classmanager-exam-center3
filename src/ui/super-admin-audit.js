@@ -108,15 +108,14 @@
     return [actor.name, actor.email].filter(Boolean).join(' — ') || 'مدیر';
   }
 
-  function formatMeta(value) {
-    if (value == null) return '—';
-    if (typeof value === 'string') return value || '—';
-    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-    try {
-      return JSON.stringify(value);
-    } catch (error) {
-      return String(value);
-    }
+  /**
+   * One metadata value as text. A real ISO-8601 instant — or a calendar day in
+   * a field named like one — is shown in Jalali; identifiers, codes, IPs,
+   * tokens and ordinary text stay byte-for-byte as the API returned them. The
+   * stored record is never touched: only this rendering changes.
+   */
+  function formatMeta(value, key) {
+    return U.formatMetaValue(value, key);
   }
 
   function kv(label, value) {
@@ -128,12 +127,21 @@
   function metadataBlock(metadata) {
     const keys = Object.keys(metadata || {});
     if (!keys.length) return h('p', { class: 'small muted', text: 'فرادادهٔ اضافه‌ای برای این رویداد ثبت نشده است.' });
-    return h('div', { class: 'audit-meta' }, keys.map((key) =>
-      h('div', { class: 'audit-meta-row' },
+    return h('div', { class: 'audit-meta' }, keys.map((key) => {
+      const raw = metadata[key];
+      // A converted value keeps its stored instant in the tooltip, so the
+      // Jalali rendering never hides what the audit record actually holds.
+      const converted = U.isIsoTimestamp(raw) ||
+        (U.isDateKey(key) && U.isDateOnly(raw) && !!U.parseDateOnly(raw));
+      return h('div', { class: 'audit-meta-row' },
         h('span', { class: 'audit-meta-key', dir: 'ltr', text: key }),
-        h('span', { class: 'audit-meta-value', text: formatMeta(metadata[key]) })
-      )
-    ));
+        h('span', {
+          class: 'audit-meta-value',
+          text: formatMeta(raw, key),
+          title: converted ? String(raw) : null
+        })
+      );
+    }));
   }
 
   // ---------------------------------------------------------------- detail
@@ -189,8 +197,10 @@
     );
     const action = D.select([{ value: '', label: 'همهٔ اقدام‌ها' }], '');
     const entity = D.select([{ value: '', label: 'همهٔ انواع هدف' }], '');
-    const from = D.input({ type: 'date', dir: 'ltr', title: 'از تاریخ' });
-    const to = D.input({ type: 'date', dir: 'ltr', title: 'تا تاریخ' });
+    // Jalali pickers: the control shows a Persian calendar day and hands the
+    // API the same `YYYY-MM-DD` key the backend contract already expects.
+    const from = CM.datepicker.create({ dateOnly: true, ariaLabel: 'از تاریخ', onChange: reload });
+    const to = CM.datepicker.create({ dateOnly: true, ariaLabel: 'تا تاریخ', onChange: reload });
     const countBadge = D.badge('—', 'violet');
     const host = h('div');
     let page = 1;
@@ -224,8 +234,8 @@
       if (category.value) params.set('category', category.value);
       if (action.value) params.set('action', action.value);
       if (entity.value) params.set('entity', entity.value);
-      if (from.value) params.set('from', from.value);
-      if (to.value) params.set('to', to.value);
+      if (from.getValue()) params.set('from', from.getValue());
+      if (to.getValue()) params.set('to', to.getValue());
       params.set('page', String(page));
       params.set('pageSize', '25');
       const result = await client().get('/admin/audit-events?' + params.toString());
@@ -285,11 +295,17 @@
     }
 
     function reload() {
+      // A half-typed range is not a query: nothing is sent until both fields
+      // hold a real Jalali day, so a stale range is never shown as the result.
+      if (!from.isValid() || !to.isValid()) {
+        D.toast('تاریخ واردشده معتبر نیست؛ قالب درست ۱۴۰۵/۰۹/۲۷ است.', 'error');
+        return;
+      }
       page = 1;
       draw().catch((error) => D.toast((error && error.message) || 'بارگذاری گزارش ممکن نشد.', 'error'));
     }
 
-    [category, action, entity, from, to].forEach((control) => control.addEventListener('change', reload));
+    [category, action, entity].forEach((control) => control.addEventListener('change', reload));
     search.addEventListener('change', reload);
 
     ctx().setView(body, [
@@ -300,7 +316,7 @@
       ),
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'رویدادهای سامانه' }), countBadge),
-        h('div', { class: 'filters' }, search, category, action, entity, from, to),
+        h('div', { class: 'filters' }, search, category, action, entity, from.el, to.el),
         host)
     ]);
 
