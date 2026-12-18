@@ -42,8 +42,7 @@ test('a local target needs no confirmation and is not remote', () => {
     'http://127.0.0.1:4100/api/v1',
     'http://127.10.20.30:4100/api/v1',
     'http://[::1]:4100/api/v1',
-    'http://api:4000/api/v1',
-    'http://api-r12:4100/api/v1'
+    'http://0.0.0.0:4100/api/v1'
   ]) {
     const target = guard.resolveTarget({ BASE: base });
     assert.equal(target.remote, false, base);
@@ -302,9 +301,23 @@ test('an IPv4 literal only counts as loopback when it really is 127.x with real 
   assert.throws(() => guard.resolveTarget({ BASE: 'http://10.0.0.5:4100/api/v1' }), guard.TargetRefused);
 });
 
-test('only the documented local service names are local', () => {
-  assert.deepEqual([...guard.LOCAL_SERVICE_HOSTS].sort(), ['api', 'api-r12']);
-  for (const host of guard.LOCAL_SERVICE_HOSTS) assert.equal(guard.isLocalHost(host), true, host);
+test('a compose service name is never local, whatever it would resolve to', () => {
+  // The finding: `api` and `api-r12` were local by name, so the guard never
+  // looked at the address the connection reached. A service name is a claim
+  // about the operator's setup, not about the destination.
+  assert.deepEqual([...guard.RETIRED_LOCAL_ALIASES].sort(), ['api', 'api-r12']);
+  assert.equal(guard.LOCAL_SERVICE_HOSTS, undefined, 'there is no hostname allowlist any more');
+  for (const host of guard.RETIRED_LOCAL_ALIASES) {
+    assert.equal(guard.isLocalHost(host), false, host);
+    assert.throws(
+      () => guard.resolveTarget({ BASE: `http://${host}:4100/api/v1` }),
+      (error) =>
+        error instanceof guard.TargetRefused && /compose service name|localhost:4100/.test(error.message),
+      host
+    );
+  }
+  // A loopback address is the documented replacement and stays allowed.
+  assert.equal(guard.isLocalHost('localhost'), true);
 });
 
 test('reset/cleanup needs RESET confirmation and never reaches production', () => {

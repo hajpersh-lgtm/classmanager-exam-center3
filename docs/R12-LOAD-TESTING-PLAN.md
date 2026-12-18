@@ -154,7 +154,7 @@ was run.
 
 | # | Finding | Before | After |
 | --- | --- | --- | --- |
-| 1 | Any single-label hostname counted as local | `api2`, `r12-api`, `web`, `db` and any typo skipped every confirmation | Local is a closed list: loopback literals plus `api`/`api-r12`; every other single-label name is remote and needs an approved entry (see the fourth round below) |
+| 1 | Any single-label hostname counted as local | `api2`, `r12-api`, `web`, `db` and any typo skipped every confirmation | Local became a closed list; the fourth and fifth rounds then removed the name allowlist entirely — local is a loopback address only, and `api`/`api-r12` are refused |
 | 2 | A slug was treated as ownership | `r12-load-workspace` by name was "ours", so `RESET` could reach foreign data | Owner check from the API + slug + name + a recorded workspace id (or a workspace with no foreign rows); otherwise zero writes |
 | 3 | Students matched by `fullName` only | a same-named student with a different national code was accepted, and the harness signed in with the wrong credentials | match on name **and** national-code mask, stop on any conflict, and a real sign-in probe before `students.json` is written |
 | 4 | Samples could be recorded twice | a controlled answer added a second sample to `start_success`/`save_success`; `me_success` had no gate | one sample per request, semantic validation in its own counter, `me_success` ≥ 0.99 and `me_ms` p95/p99 |
@@ -198,12 +198,10 @@ never an environment variable.
 - **The staging identity proof is a first-hop address proof.** The committed
   address is compared against the peer address the run really reached, which
   defeats a direct IP, an alias and a DNS record that moves between environments.
-  It is not a cryptographic attestation: a hostile DNS that answers differently
-  between the proof and the load is outside the guard in Node (global `fetch`
-  cannot be pinned without replacing the HTTP client), while k6 pins the
-  connection and is not exposed to it. Closing this needs a staging-side
-  attestation or a pinned client — out of scope here, and moot while the approved
-  list is empty.
+  The gap that remained here — a DNS answer that changes *after* the proof — is
+  closed by the fifth round below: both runtimes now pin every request to the
+  proven address. It is still not a cryptographic attestation of the server: a
+  proxy that terminates at the committed address is inside the policy.
 - **The policy is a commit.** Anyone who can commit to `guard.js` can add an
   entry; that review is the control. The guard still rejects an entry in the
   production zone, so a careless commit cannot open `xdars.ir` itself.
@@ -229,6 +227,29 @@ never an environment variable.
 - Blockers 6–10 above are unchanged: no staging host, no server-side metric
   collection, no approved SLO, and the harness has still never been executed
   against a real environment.
+
+### Fifth round — a local alias, and a proof the run could walk away from
+
+A fifth review found two remaining paths by which the guard's decision and the
+address the run really reached could differ.
+
+| # | Finding | Before | After |
+| --- | --- | --- | --- |
+| 1 | A compose service name was local by name | `api` and `api-r12` were in `LOCAL_SERVICE_HOSTS`, so the guard never looked at the address the connection reached; another compose project, another network or a DNS search domain answering to the same name was "local" | No hostname is local. Local is a loopback address only (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`); `api`/`api-r12` are refused before the staging policy is read, with a message pointing at the published loopback port. Every other host is a remote target that needs an audited entry with a committed address |
+| 2 | The identity proof covered one request, not the run | `staging-proof.mjs` read the peer address of a probe, and every later `fetch` resolved the name again — a DNS answer that changed after the proof moved the traffic; a redirect could too | The proven address is the run's pin: Node's client replaces the resolver for every request (`client.js`, including the student sign-in probes), k6 pins with `hosts` and `maxRedirects: 0`. A redirect is refused rather than followed, and TLS verification is untouched — the request is still made for the entry's hostname |
+| 3 | A caller could still reach the network outside the pinned client | the seeder's sign-in probe used a bare `fetch` | every request in `seed.mjs` and `bootstrap-teacher.mjs` goes through the pinned client; a test asserts neither file calls `fetch` directly |
+
+**The approved list is still empty**, and it stays empty until the owner decides
+otherwise: `STAGING_TARGETS` is `[]`, so every non-local `BASE` is refused before
+the first request, and a remote run remains impossible in all three entry points.
+No staging environment was created, no load test was run and no request was sent
+to any real host — the new tests use loopback listeners and fabricated policies
+only (`tests/loadtest-target-pinning.test.js`).
+
+**Stated limit.** Pinning controls the address the client connects to and the
+name it verifies the certificate for; it is not a server attestation. A proxy that
+terminates TLS at the committed address is inside the policy, and so is a person
+with commit rights who adds an entry — that commit is the auditable control.
 
 ## 8. Decisions the owner has to make
 

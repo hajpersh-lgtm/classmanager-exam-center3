@@ -12,8 +12,10 @@
 //     (guard.js) naming the exact host, scheme, port and addresses; no
 //     environment variable can add or confirm one;
 //   - an authorized remote target must then prove its identity: the API root has
-//     to answer from one of its committed addresses, or the run stops before any
-//     request of its own;
+//     to answer from one of its committed addresses, and every later request is
+//     pinned to that address, or the run stops before any request of its own;
+//   - "local" is a loopback address only: a compose service name such as `api` is
+//     refused, because a name is not a destination the guard can prove;
 //   - reset/cleanup additionally needs RESET=1 *and* CONFIRM_RESET=1.
 // See tools/loadtest/guard.js and tools/loadtest/staging-proof.mjs.
 //
@@ -111,9 +113,11 @@ const env = process.env;
 // Authorization first: a refused target throws before any request is built.
 const target = resolveTarget(env);
 // Identity proof before anything else: an authorized remote target has to answer
-// from the address its audited entry commits to, or this throws. A local target
-// needs no proof and sends no probe request.
-await proveStagingIdentity(target);
+// from the address its audited entry commits to, or this throws. The address it
+// answered from is then the pin for every request this run makes, so a DNS answer
+// that changes afterwards can not move it. A local target needs no proof, sends
+// no probe request and is pinned to nothing (it is loopback by construction).
+const pin = await proveStagingIdentity(target);
 const BASE = target.base;
 
 const OUT_DIR = env.OUT_DIR || '/tmp/r12';
@@ -143,7 +147,10 @@ console.log(`seed target ${describeTarget(target)} run=${RUN} students=${STUDENT
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ------------------------------------------------------------------- client
-const { call } = createClient(BASE);
+// Every request of this run — including the student sign-in probes, which use
+// their own jar-less client — goes through the same pinned destination.
+const { call } = createClient(BASE, { pin });
+const probeClient = createClient(BASE, { pin, jar: false });
 
 /** The rows of one page, refusing a payload that is neither a list nor an envelope. */
 function pageRows(payload, route, page) {
@@ -335,12 +342,11 @@ const rows = studentRows(STUDENT_COUNT, STUDENT_PASSWORD);
 async function verifyStudentLogins(list, label) {
   const proven = [];
   for (const row of list) {
-    const res = await fetch(`${BASE}/auth/student/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ nationalCode: row.nationalCode, password: row.password })
+    const res = await probeClient.request('POST', '/auth/student/login', {
+      nationalCode: row.nationalCode,
+      password: row.password
     });
-    const text = await res.text().catch(() => '');
+    const text = res.text || '';
     if (res.status === 429) {
       throw new Error(
         `sign-in verification for ${row.fullName} was rate limited (429) after ${proven.length} of ${list.length} ${label} probes. ` +

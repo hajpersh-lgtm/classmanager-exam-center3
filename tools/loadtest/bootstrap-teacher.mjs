@@ -15,10 +15,12 @@
 // safe.
 //
 // Env:
-//   BASE              API root (default http://localhost:4100/api/v1; local only)
-//                     A remote target is authorized only by an audited entry in
-//                     guard.js STAGING_TARGETS and must prove its identity — the
-//                     same guard and proof the seeder uses.
+//   BASE              API root (default http://localhost:4100/api/v1; loopback
+//                     only). A remote target is authorized only by an audited
+//                     entry in guard.js STAGING_TARGETS and must prove its
+//                     identity — the same guard and proof the seeder uses, with
+//                     every request pinned to the proven address. A compose
+//                     service name is refused: use the published loopback port.
 //   TEACHER_EMAIL     default r12.teacher@example.test
 //   TEACHER_PASSWORD  default LoadTest123!
 import { resolveTarget, describeTarget } from './guard.js';
@@ -31,8 +33,9 @@ const env = process.env;
 // Authorization first: a refused target throws before any request is built.
 const target = resolveTarget(env);
 // Same guard, same proof as the seeder: a remote target has to answer from its
-// committed address before this script sends its first request.
-await proveStagingIdentity(target);
+// committed address before this script sends its first request, and every request
+// is then pinned to that address.
+const pin = await proveStagingIdentity(target);
 const BASE = target.base;
 
 const TEACHER_EMAIL = env.TEACHER_EMAIL || 'r12.teacher@example.test';
@@ -48,7 +51,7 @@ const PROFILE = {
 
 console.log(`bootstrap target ${describeTarget(target)} teacher=${TEACHER_EMAIL}`);
 
-const { request, call } = createClient(BASE);
+const { request, call } = createClient(BASE, { pin });
 
 /** Reads a status instead of throwing: sign-in and registration both answer "no". */
 async function signIn() {

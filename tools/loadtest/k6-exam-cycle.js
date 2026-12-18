@@ -15,8 +15,11 @@
 // with no opt-out; a remote host is authorized only by an audited entry in
 // STAGING_TARGETS (guard.js), no environment variable can add one, and `setup`
 // proves the identity of that environment — the API root has to answer from the
-// address the entry commits — before any load starts. k6 also pins the connection
-// to that address. See tools/loadtest/guard.js.
+// address the entry commits — before any load starts. k6 pins the connection to
+// that address with `hosts` and follows no redirect, so the address proven in
+// `setup` is the address every later request reaches. "Local" is a loopback
+// address only; a compose service name such as `api` is refused.
+// See tools/loadtest/guard.js.
 //
 // Env:
 //   BASE            API root (default http://localhost:4100/api/v1; local only)
@@ -187,6 +190,10 @@ export const options = {
   // answer can move the traffic after the identity proof. A local target pins
   // nothing.
   hosts: stagingHostsPin(target),
+  // A redirect is never followed. The authorized destination is the pinned
+  // address; following a `Location` would move the run to a host the guard never
+  // checked, so the 3xx is returned as a failed response instead.
+  maxRedirects: 0,
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
   summaryTimeUnit: 'ms',
   scenarios: {

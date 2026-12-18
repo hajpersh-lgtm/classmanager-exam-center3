@@ -22,8 +22,11 @@
  *     from one of the entry's committed addresses. No peer address, or a
  *     different one, stops the run before any load;
  *   - `LOADTEST_ENV` may only be `local` or `staging` — `production` is refused;
- *   - "local" is a closed list: the loopback addresses plus the documented
- *     compose service names. An unknown single-label name is remote;
+ *   - "local" means a loopback destination and nothing else: the loopback
+ *     literals (`localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`). A *name* is
+ *     never local — not a compose service name, not a short name, not a name
+ *     that used to be on an allowlist. `api` and `api-r12` are refused with an
+ *     explicit message telling the operator to use a loopback address;
  *   - a missing or unparsable `BASE` never falls back to "carry on"; the guard
  *     throws and the caller stops before its first request.
  */
@@ -45,13 +48,15 @@ export const STAGING_ENV = 'staging';
 export const LOOPBACK_HOSTS = Object.freeze(['localhost', '::1', '0.0.0.0']);
 
 /**
- * The only single-label names treated as local: the compose service names the
- * harness is documented to run against. Every other single-label name — a
- * container on another network, a hostname someone typed — is remote and needs
- * the three staging confirmations. A name being short is not evidence that it
- * points at this machine.
+ * Names that were once treated as local because they are compose service names.
+ *
+ * They are **not** local and never will be again: a service name says nothing
+ * about the address the connection really reaches — a container on another
+ * network, a same-named service in another compose project, or a DNS search
+ * domain can all answer to `api`. The list is kept only so the refusal names the
+ * problem and the fix instead of reporting a generic remote refusal.
  */
-export const LOCAL_SERVICE_HOSTS = Object.freeze(['api', 'api-r12']);
+export const RETIRED_LOCAL_ALIASES = Object.freeze(['api', 'api-r12']);
 
 /**
  * The approved staging targets: the only remote destinations a load test may
@@ -69,9 +74,10 @@ export const LOCAL_SERVICE_HOSTS = Object.freeze(['api', 'api-r12']);
  *   }
  *
  * `addresses` is what makes the entry a proof rather than a name: at run time
- * the connection must answer from one of them (`verifyStagingIdentity`), so a
- * DNS alias, a proxy or a renamed host that points the same name at another
- * server is refused. An entry whose host is inside the production zone is
+ * the connection must answer from one of them (`verifyStagingIdentity`), and
+ * every later request is pinned to that proven address (`connectionPin`), so a
+ * DNS alias, a proxy, a renamed host or a DNS answer that changes after the proof
+ * is refused. An entry whose host is inside the production zone is
  * rejected outright, so a mistaken commit cannot authorize production either.
  *
  * **The list is empty on purpose.** No staging environment exists (see
@@ -115,18 +121,26 @@ function isLoopbackIPv4(name) {
 }
 
 /**
- * A local target is a loopback address or one of the explicitly allowed local
- * service names (`api`, `api-r12`). It is a closed list on purpose: treating
- * every single-label name as local meant an unknown short hostname skipped the
- * staging confirmations entirely, so a typo or a hostile DNS search domain could
- * turn a "local" run into traffic against a remote machine.
+ * A local target is a loopback *address*, never a name. There is no allowlist of
+ * hostnames any more: `api` and `api-r12` were on one, and a name on an allowlist
+ * is a claim about the operator's intent, not about the address the socket
+ * reaches. A hostname that is not a loopback literal has to be authorized as a
+ * remote target with a committed address, which is what makes its destination
+ * provable.
  */
 export function isLocalHost(host) {
   const name = normalizeHost(host);
   if (!name) return false;
   if (LOOPBACK_HOSTS.indexOf(name) !== -1) return true;
-  if (isLoopbackIPv4(name)) return true;
-  return LOCAL_SERVICE_HOSTS.indexOf(name) !== -1;
+  return isLoopbackIPv4(name);
+}
+
+/** True only for an address that really is loopback: `127.0.0.0/8` or `::1`. */
+export function isLoopbackAddress(raw) {
+  const address = normalizeAddress(raw);
+  if (!address) return false;
+  if (address === '::1') return true;
+  return isLoopbackIPv4(address);
 }
 
 function isIPv4(name) {
@@ -266,6 +280,25 @@ export function verifyStagingIdentity(target, peerAddress) {
 }
 
 /**
+ * The single address every later request of an authorized remote run must
+ * connect to, or `null` for a local target (which is loopback by construction
+ * and needs no pin).
+ *
+ * This is what closes the gap between "the target proved its identity once" and
+ * "the run kept talking to it": the proof is only meaningful if the connection
+ * cannot be re-resolved afterwards. Both runtimes use the value — Node as a
+ * fixed resolver for every request (`client.js`), k6 as its `hosts` pin — so a
+ * DNS answer that changes after the proof moves nothing.
+ */
+export function connectionPin(target, peerAddress) {
+  const verified = verifyStagingIdentity(target, peerAddress);
+  if (!verified.remote) return null;
+  const pin = normalizeAddress(peerAddress);
+  if (!pin) throw new TargetRefused(`could not pin ${verified.host}: the proven address is not an IP literal`);
+  return pin;
+}
+
+/**
  * The k6 `hosts` pin for an authorized remote target: k6 connects to the
  * committed address instead of resolving the name, so no DNS answer can move the
  * traffic after the proof. Local targets are not pinned.
@@ -365,6 +398,19 @@ export function resolveTarget(env, options) {
 
   if (isLocalHost(parsed.host)) {
     return { base: raw, host: parsed.host, port: parsed.port, environment: environment, remote: false };
+  }
+
+  // A name that used to be local by name. Refused here, before the staging
+  // policy, so no entry and no flag can quietly make a service name "local"
+  // again: the operator is told to address loopback instead.
+  if (RETIRED_LOCAL_ALIASES.indexOf(parsed.host) !== -1) {
+    throw new TargetRefused(
+      `refusing ${parsed.host}: a compose service name is not a destination the guard can prove. It says nothing about ` +
+        'the address the connection reaches — a container on another network or a DNS search domain can answer to the ' +
+        `same name. Use the loopback address the API publishes on this machine instead (for example ` +
+        `${parsed.scheme}://localhost:${parsed.port || (parsed.scheme === 'https' ? '443' : '80')}${parsed.path}). ` +
+        'A remote target is authorized only by an entry in STAGING_TARGETS. No environment variable changes this.'
+    );
   }
 
   // A remote target is authorized by an audited entry, never by an environment

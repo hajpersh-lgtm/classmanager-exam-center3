@@ -12,7 +12,10 @@
  *   - a local target needs no proof and sends no probe request;
  *   - a redirect is refused instead of followed, because the load would otherwise
  *     land somewhere the guard never checked;
- *   - a network failure is a refusal, never a reason to carry on.
+ *   - a network failure is a refusal, never a reason to carry on;
+ *   - the address that answered becomes the run's pin, so every later request is
+ *     addressed to it instead of being resolved again — a DNS answer that changes
+ *     between the proof and the load moves nothing.
  *
  * Node-only (node:http / node:https): imported by seed.mjs and
  * bootstrap-teacher.mjs. k6 cannot import it, so the k6 script performs the same
@@ -20,7 +23,7 @@
  */
 import http from 'node:http';
 import https from 'node:https';
-import { TargetRefused, verifyStagingIdentity } from './guard.js';
+import { TargetRefused, connectionPin } from './guard.js';
 
 export const PROBE_TIMEOUT_MS = 5000;
 
@@ -78,15 +81,21 @@ export function probePeerAddress(base, options) {
 }
 
 /**
- * Proves that `target` is the environment its committed entry describes. A local
- * target passes without a request; a remote one must answer from a committed
- * address or this throws.
+ * Proves that `target` is the environment its committed entry describes, and
+ * returns the address every later request has to connect to.
+ *
+ * A local target passes without a request and returns `null` (loopback needs no
+ * pin). A remote one must answer from a committed address; the address it
+ * answered from becomes the run's pin, so the proof is not a one-off check that
+ * later requests can walk away from — see `client.js`, which resolves the host to
+ * that address for every request, and k6, which pins it with `hosts`.
  *
  * @param {object} target  a target returned by `guard.resolveTarget`
  * @param {{timeoutMs?: number}} [options]
+ * @returns {Promise<string|null>} the pinned address, or null for a local target
  */
 export async function proveStagingIdentity(target, options) {
-  if (!target || target.remote !== true) return verifyStagingIdentity(target, null);
+  if (!target || target.remote !== true) return connectionPin(target, null);
   const address = await probePeerAddress(target.base, options);
-  return verifyStagingIdentity(target, address);
+  return connectionPin(target, address);
 }

@@ -24,18 +24,22 @@ the first request is built**. If it refuses the target, no HTTP is sent at all.
 | --- | --- |
 | `xdars.ir` and **every** subdomain (`exam.xdars.ir`, `www`, `app`, …) | **Refused, always.** No flag can open it. |
 | `localhost`, a real `127.x.x.x` loopback, `::1`, `0.0.0.0` | Allowed, environment `local` |
-| The documented local service names `api` and `api-r12` | Allowed, environment `local` |
+| A compose service name such as `api` or `api-r12` | **Refused.** A name is not a destination; use the published loopback port |
 | **Any other single-label name** (`api2`, `r12-api`, `web`, `db`, …) | Remote: refused unless it is an approved entry (see below) |
 | A private address (`10.x`, `192.168.x`) | Remote: refused unless it is an approved entry |
 | A direct public IP, an alias domain, any other host | Remote: refused unless it is an approved entry |
 | `LOADTEST_ENV=production` | Refused, for every target |
 | Non-http(s) URL, credentials in the URL, malformed host, port outside 1–65535 | Refused |
 
-"Local" is a closed list on purpose. It used to be "anything without a dot",
-which meant a typo, a search-domain expansion or a container on another network
-skipped every confirmation. A name being short is not evidence that it points at
-this machine; if you add a local service name, add it to `LOCAL_SERVICE_HOSTS`
-in `guard.js` deliberately.
+"Local" means a **loopback address and nothing else**. It used to be "anything
+without a dot", and then "loopback plus the service names `api` and `api-r12`";
+both were claims about the operator's setup rather than about the address the
+socket reaches. A name can answer from another compose network, another project
+or a DNS search domain, so no hostname is local: `api` and `api-r12` are refused
+with a message pointing at the loopback port the API publishes. Adding a name
+back is not a supported change — a remote target has to be an audited entry with
+a committed address, because that is the only thing whose destination can be
+proven.
 
 The production refusal is checked **before** the staging policy is even read, so
 it has no opt-out by construction. The whole `xdars.ir` zone is blocked, not just
@@ -66,9 +70,18 @@ reached *that* environment:
 - **Node** (`seed.mjs`, `bootstrap-teacher.mjs`): one request to the API root, and
   the socket's peer address must be one of the entry's committed addresses
   (`staging-proof.mjs` → `verifyStagingIdentity`). A redirect, a different
-  address or no answer stops the run before any other request.
+  address or no answer stops the run before any other request. The proven
+  address then becomes the run's **pin**: every later request — including the
+  student sign-in probes — resolves the host to that address through a replaced
+  resolver, so a DNS answer that changes after the proof moves nothing.
 - **k6**: the same shared decision in `setup()`, plus `hosts: stagingHostsPin(...)`
-  so the connection is pinned to the committed address instead of a DNS answer.
+  so the connection is pinned to the committed address instead of a DNS answer,
+  and `maxRedirects: 0` so a `Location` header can not move the run elsewhere.
+
+Neither runtime follows a redirect, and neither touches TLS verification: the
+pinned request is still made for the entry's hostname, so SNI and
+certificate/hostname checking apply to the name the entry authorizes, and the pin
+only decides where the socket connects.
 
 So a direct IP is refused (it is not the entry's host), an alias of a staging name
 is refused (the entry names one exact host), and a staging name that starts
@@ -82,18 +95,18 @@ request. Enabling a remote run is an owner decision that lands as a reviewed
 commit adding one entry — never as a flag.
 
 Residual limits, stated rather than hidden: the proof is a first-hop address
-proof, and Node's global `fetch` cannot be pinned without replacing the HTTP
-client, so a hostile DNS that answers differently between the proof and the load
-is outside the guard (k6 pins and is not affected). A person with commit rights
-can add an entry — that commit is the auditable control. Closing both would need
-a staging-side attestation or a pinned client, which is out of this change's
-scope.
+proof — the connection really has to reach the committed address, and every later
+request is pinned to it, but the remote server itself is not cryptographically
+attested, so a proxy that terminates at the committed address is inside the
+policy. A person with commit rights can add an entry; that commit is the auditable
+control. A local run is loopback only, so there is nothing to pin and nothing to
+prove.
 
 Reset/cleanup in the seeder additionally requires `RESET=1` **and**
 `CONFIRM_RESET=1`.
 
 Verifying the guard needs no server at all — it is covered by
-`tests/loadtest-guard.test.js`.
+`tests/loadtest-guard.test.js` and `tests/loadtest-target-pinning.test.js`.
 
 ---
 
@@ -277,12 +290,11 @@ docker run --rm --network host \
   grafana/k6:0.54.0 run /lt/k6-exam-cycle.js
 ```
 
-`--network host` makes the API on the host's `localhost:4100` reachable. If k6
-runs on the same compose network instead, point it at a documented local service
-name — `-e BASE=http://api:4100/api/v1`. Any other service name is remote and is
-refused unless it is an approved entry in `STAGING_TARGETS`; add a new local name
-to `LOCAL_SERVICE_HOSTS` in `guard.js` on purpose rather than relying on its
-shape.
+`--network host` makes the API on the host's `localhost:4100` reachable. That is
+the only supported way to reach a local API: a compose service name such as
+`api` is **refused**, because the guard can not prove what address it resolves
+to. Publish the API on a loopback port and address `localhost`. Any other host is
+remote and is refused unless it is an approved entry in `STAGING_TARGETS`.
 
 ### Exact local smoke command
 
