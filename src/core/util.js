@@ -91,29 +91,27 @@
     return d;
   }
 
+  /*
+   * Jalali is the only calendar this app renders. There is deliberately no
+   * Gregorian fallback: if the calendar core were ever missing, a placeholder
+   * shows instead of a date in the wrong calendar, so the fault is visible
+   * rather than silently shipping Gregorian text to the user.
+   */
   function formatDate(value) {
     const J = CM.jalali;
-    if (J) {
-      // A date-only key is a calendar day, never a UTC instant: reading it as
-      // local midnight keeps the same day in every timezone.
-      const d = isDateOnly(value) ? parseDateOnly(value) : parseDate(value);
-      return d ? J.formatDate(J.partsOf(d)) : '—';
-    }
-    const d = parseDate(value);
-    if (!d) return '—';
-    return d.toISOString().slice(0, 10);
+    if (!J) return '—';
+    // A date-only key is a calendar day, never a UTC instant: reading it as
+    // local midnight keeps the same day in every timezone.
+    const d = isDateOnly(value) ? parseDateOnly(value) : parseDate(value);
+    return d ? J.formatDate(J.partsOf(d)) : '—';
   }
 
   function formatDateTime(value) {
     const J = CM.jalali;
-    if (J) {
-      if (isDateOnly(value)) return formatDate(value);
-      const d = parseDate(value);
-      return d ? J.formatDateTime(d) : '—';
-    }
+    if (!J) return '—';
+    if (isDateOnly(value)) return formatDate(value);
     const d = parseDate(value);
-    if (!d) return '—';
-    return d.toISOString().replace('T', ' ').slice(0, 16);
+    return d ? J.formatDateTime(d) : '—';
   }
 
   function toLocalInputValue(value) {
@@ -122,6 +120,108 @@
     const pad = (n) => String(n).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
       'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  // A whole-string ISO-8601 instant: date, time and an explicit zone. Anything
+  // else — an identifier, a code, an IP, a token, ordinary prose — is not a
+  // date and must never be rewritten as one.
+  const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+  function isIsoTimestamp(value) {
+    return typeof value === 'string' && ISO_TIMESTAMP.test(value) &&
+      !Number.isNaN(new Date(value).getTime());
+  }
+
+  /**
+   * Field names that carry a moment or a calendar day. The suffix must be a
+   * camelCase or snake_case marker, so an ordinary word ending in the same
+   * letters (`format`, `chat`) is never treated as a date.
+   */
+  const DATE_KEY_SUFFIX = /((At|Date|Day|Time|Since|Until|From|To|Expires|Expiry|Deadline)|(_at|_date|_day|_time|_from|_to|_since|_until))$/;
+
+  function isDateKey(key) {
+    return DATE_KEY_SUFFIX.test(String(key == null ? '' : key));
+  }
+
+  /**
+   * One primitive metadata value as display text. A full ISO instant always
+   * renders in Jalali; a bare `YYYY-MM-DD` day only when its field is named
+   * like a date. Everything else is returned exactly as stored, so the record
+   * stays auditable and nothing is misread.
+   */
+  function formatMetaString(value, key) {
+    if (isIsoTimestamp(value)) return formatDateTime(value);
+    if (isDateKey(key) && isDateOnly(value) && parseDateOnly(value)) return formatDate(value);
+    return value;
+  }
+
+  // Nested metadata is walked a bounded number of levels: a pathological or
+  // deeply recursive payload must never turn into an unbounded walk. Anything
+  // deeper, and any cycle, shows an ellipsis instead.
+  const META_MAX_DEPTH = 6;
+  const META_OMITTED = '…';
+
+  /**
+   * One metadata value converted for display while keeping its JSON shape.
+   * Every ISO-8601 instant is converted at any depth; a bare calendar day only
+   * under a field named like a date. Nothing is mutated — a new structure is
+   * built, so the API record stays exactly as stored.
+   */
+  function convertMetaValue(value, key, depth, ancestors) {
+    if (value == null) return null;
+    if (typeof value === 'string') return formatMetaString(value, key);
+    if (typeof value === 'number' || typeof value === 'boolean') return value;
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? '—' : formatDateTime(value.toISOString());
+    }
+    if (typeof value !== 'object') return String(value);
+    if (depth >= META_MAX_DEPTH || ancestors.has(value)) return META_OMITTED;
+    ancestors.add(value);
+    let converted;
+    if (Array.isArray(value)) {
+      // Items carry the name of the field they sit in: a list of calendar days
+      // under a date-named field is still that field's data.
+      converted = value.map((item) => convertMetaValue(item, key, depth + 1, ancestors));
+    } else {
+      converted = {};
+      Object.keys(value).forEach((childKey) => {
+        converted[childKey] = convertMetaValue(value[childKey], childKey, depth + 1, ancestors);
+      });
+    }
+    ancestors.delete(value);
+    return converted;
+  }
+
+  /**
+   * Display text for one metadata value (audit metadata, JSON details).
+   * Objects and arrays keep their structure, printed indented, with every
+   * ISO-8601 instant converted to Jalali at any depth. Identifiers, codes, IPs,
+   * tokens and ordinary text stay byte-for-byte as stored.
+   */
+  function formatMetaValue(value, key) {
+    if (value == null) return '—';
+    if (typeof value === 'string') return formatMetaString(value, key) || '—';
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value !== 'object') return String(value);
+    try {
+      return JSON.stringify(convertMetaValue(value, key, 0, new Set()), null, 2);
+    } catch (error) {
+      return String(value);
+    }
+  }
+
+  /** `1405-09-27` — a filename-safe Jalali stamp with Latin digits. */
+  function jalaliFileStamp(value) {
+    const d = parseDate(value || new Date());
+    if (!d) return '';
+    const J = CM.jalali;
+    // No calendar core, no stamp. An empty suffix is visible and harmless;
+    // a Gregorian date here would quietly put the wrong calendar in a name.
+    if (!J) return '';
+    const parts = J.partsOf(d);
+    if (!parts) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return parts.jy + '-' + pad(parts.jm) + '-' + pad(parts.jd);
   }
 
   function fromLocalInputValue(value) {
@@ -324,6 +424,10 @@
     formatDateTime,
     toLocalInputValue,
     fromLocalInputValue,
+    isIsoTimestamp,
+    isDateKey,
+    formatMetaValue,
+    jalaliFileStamp,
     durationLabel,
     formatClock,
     normalizeAnswer,

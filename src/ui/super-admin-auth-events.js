@@ -178,8 +178,10 @@
       state().adminEventOutcome || ''
     );
     const search = D.input({ placeholder: 'ایمیل یا نام حساب' });
-    const from = D.input({ type: 'date', dir: 'ltr', title: 'از تاریخ' });
-    const to = D.input({ type: 'date', dir: 'ltr', title: 'تا تاریخ' });
+    // Jalali pickers: the visible day is Persian, the value sent to the API
+    // stays the same `YYYY-MM-DD` key the backend contract already expects.
+    const from = CM.datepicker.create({ dateOnly: true, ariaLabel: 'از تاریخ', onChange: reload });
+    const to = CM.datepicker.create({ dateOnly: true, ariaLabel: 'تا تاریخ', onChange: reload });
     const countBadge = D.badge('—', 'violet');
     const summaryHost = h('div', { class: 'stat-grid' });
     const host = h('div');
@@ -194,8 +196,8 @@
       if (type.value) params.set('type', type.value);
       if (outcome.value) params.set('outcome', outcome.value);
       if (search.value.trim()) params.set('q', search.value.trim());
-      if (from.value) params.set('from', from.value);
-      if (to.value) params.set('to', to.value);
+      if (from.getValue()) params.set('from', from.getValue());
+      if (to.getValue()) params.set('to', to.getValue());
       params.set('page', String(page));
       params.set('pageSize', '25');
       const result = await client().get('/admin/auth-events?' + params.toString());
@@ -246,6 +248,12 @@
     }
 
     function reload() {
+      // A half-typed range is not a query: nothing is sent until both fields
+      // hold a real Jalali day, so a stale range is never shown as the result.
+      if (!from.isValid() || !to.isValid()) {
+        D.toast('تاریخ واردشده معتبر نیست؛ قالب درست ۱۴۰۵/۰۹/۲۷ است.', 'error');
+        return;
+      }
       page = 1;
       draw().catch((error) => D.toast((error && error.message) || 'بارگذاری رویدادها ممکن نشد.', 'error'));
       loadSummary();
@@ -262,8 +270,6 @@
 
     type.addEventListener('change', reload);
     outcome.addEventListener('change', reload);
-    from.addEventListener('change', reload);
-    to.addEventListener('change', reload);
     search.addEventListener('change', reload);
 
     ctx().setView(body, [
@@ -275,7 +281,7 @@
         h('div', { class: 'card-head' },
           h('h3', { text: 'فهرست رویدادها' }),
           countBadge,
-          h('div', { class: 'inline admin-event-filters' }, type, outcome, search, from, to)
+          h('div', { class: 'inline admin-event-filters' }, type, outcome, search, from.el, to.el)
         ),
         host)
     ]);

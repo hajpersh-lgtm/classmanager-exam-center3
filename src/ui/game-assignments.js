@@ -43,8 +43,12 @@
   // ------------------------------------------------------------- edit dialog
 
   function openEdit(assignment, onSaved) {
-    const startInput = D.input({ type: 'datetime-local', value: assignment.startAt ? new Date(assignment.startAt).toISOString().slice(0, 16) : '' });
-    const endInput = D.input({ type: 'datetime-local', value: assignment.endAt ? new Date(assignment.endAt).toISOString().slice(0, 16) : '' });
+    // The Jalali picker reads and writes the device's local clock. Formatting a
+    // stored instant through toISOString() would show UTC (3:30 behind Iran)
+    // and shift the assignment's window on save, so the raw value is handed
+    // over and the picker reads it in local time.
+    const startInput = CM.datepicker.create({ withTime: true, value: assignment.startAt || null, ariaLabel: 'شروع تخصیص' });
+    const endInput = CM.datepicker.create({ withTime: true, value: assignment.endAt || null, ariaLabel: 'پایان تخصیص' });
     const attemptsInput = D.input({ type: 'number', min: '1', max: '10', value: String(assignment.maxAttempts || 1) });
     const replayInput = h('input', { type: 'checkbox', checked: assignment.allowReplay === true });
     const limitInput = D.input({ type: 'number', min: '0', max: '7200', value: String(assignment.timeLimitSeconds || 0) });
@@ -67,8 +71,8 @@
       errorHost.textContent = '';
       try {
         await client().patch('/game-assignments/' + assignment.id, {
-          startAt: startInput.value ? new Date(startInput.value).toISOString() : null,
-          endAt: endInput.value ? new Date(endInput.value).toISOString() : null,
+          startAt: startInput.getValue(),
+          endAt: endInput.getValue(),
           maxAttempts: Number(attemptsInput.value) || 1,
           allowReplay: replayInput.checked,
           timeLimitSeconds: Number(limitInput.value) > 0 ? Number(limitInput.value) : null,
@@ -85,8 +89,8 @@
     D.append(modal.body, [
       errorHost,
       h('div', { class: 'form-grid' },
-        D.field('شروع', startInput),
-        D.field('پایان', endInput),
+        D.field('شروع', startInput.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه است.'),
+        D.field('پایان', endInput.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه است.'),
         D.field('حداکثر تلاش', attemptsInput),
         D.field('محدودیت زمانی (ثانیه)', limitInput),
         D.field('وضعیت', statusSelect)

@@ -1673,7 +1673,7 @@
       const fileName = (extension) => {
         const label = (scope.value && classMap.get(scope.value)) || 'all';
         const safe = String(label).replace(/[^\w\u0600-\u06FF-]+/g, '-');
-        return 'xdars-students-' + safe + '-' + new Date().toISOString().slice(0, 10) + '.' + extension;
+        return 'xdars-students-' + safe + '-' + U.jalaliFileStamp() + '.' + extension;
       };
       const download = async (extension) => {
         let rows;
@@ -3371,7 +3371,9 @@
       students.map((row) => ({ value: row.id, label: row.fullName + ' (' + row.code + ')' })),
       students[0] ? students[0].id : ''
     );
-    const due = D.input({ type: 'datetime-local' });
+    // Jalali picker with an hour/minute pair; it hands the API the same ISO
+    // instant the previous native input produced, in the device's local time.
+    const due = CM.datepicker.create({ withTime: true, ariaLabel: 'مهلت شرکت' });
     const classField = D.field('کلاس', classSelect);
     const studentField = D.field('دانش‌آموز', studentSelect);
     studentField.style.display = 'none';
@@ -3392,11 +3394,16 @@
               D.toast('ابتدا یک آزمون را منتشر کنید.', 'error');
               return;
             }
+            const dueIso = due.getValue();
+            if (due.hasText() && !dueIso) {
+              D.toast('مهلت شرکت معتبر نیست.', 'error');
+              return;
+            }
             ctx().withBusy(null, async () => {
               const payload = { examId: examSelect.value };
               if (target.value === 'class') payload.classId = classSelect.value;
               else payload.studentId = studentSelect.value;
-              if (due.value) payload.dueAt = new Date(due.value).toISOString();
+              if (dueIso) payload.dueAt = dueIso;
               await client().post(wsPath('/assignments'), payload);
               D.toast('آزمون تخصیص یافت.', 'success');
               m.close();
@@ -3412,14 +3419,14 @@
       D.field('مقصد', target),
       classField,
       studentField,
-      D.field('مهلت شرکت (اختیاری)', due)
+      D.field('مهلت شرکت (اختیاری)', due.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
     ]);
   }
 
   function openAssignmentEdit(row) {
-    // A datetime-local input reads local time; formatting through UTC would
-    // shift the deadline by the timezone offset (3:30 in Iran) on save.
-    const due = D.input({ type: 'datetime-local', value: row.dueAt ? U.toLocalInputValue(row.dueAt) : '' });
+    // The picker reads and writes the device's local clock, so an untouched
+    // deadline round-trips to exactly the same instant: no UTC shift on save.
+    const due = CM.datepicker.create({ withTime: true, value: row.dueAt || null, ariaLabel: 'مهلت شرکت' });
     const active = h('input', { type: 'checkbox', checked: row.active });
     const m = D.modal({
       title: 'ویرایش تخصیص',
@@ -3430,7 +3437,7 @@
           onclick: () =>
             ctx().withBusy(null, async () => {
               await client().patch('/assignments/' + row.id, {
-                dueAt: due.value ? new Date(due.value).toISOString() : null,
+                dueAt: due.getValue(),
                 active: active.checked
               });
               D.toast('تخصیص به‌روزرسانی شد.', 'success');
@@ -3441,7 +3448,7 @@
       ]
     });
     D.append(m.body, [
-      D.field('مهلت شرکت', due),
+      D.field('مهلت شرکت', due.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه ثبت می‌شود.'),
       h('label', { class: 'check' }, active, h('span', { text: 'تخصیص فعال باشد' }))
     ]);
   }
@@ -3740,7 +3747,7 @@
           row.score == null ? '' : row.score,
           row.total == null ? '' : row.total,
           row.released ? 'منتشرشده' : 'منتشرنشده',
-          row.submittedAt ? new Date(row.submittedAt).toISOString() : ''
+          row.submittedAt ? U.formatDateTime(row.submittedAt) : ''
         ]);
       });
       D.downloadFile('report-' + (current.examId || 'exam') + '.csv', toCsv(rows), 'text/csv');
@@ -4196,7 +4203,9 @@
       onclick: () =>
         ctx().withBusy(null, async () => {
           const backup = await client().get(wsPath('/export'));
-          D.downloadFile('xdars-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(backup, null, 2), 'application/json');
+          // Only the file name carries a Jalali stamp; the payload keeps every
+          // stored ISO timestamp exactly as the server returned it.
+          D.downloadFile('xdars-backup-' + U.jalaliFileStamp() + '.json', JSON.stringify(backup, null, 2), 'application/json');
           D.toast('پشتیبان دریافت شد.', 'success');
         })()
     });

@@ -54,6 +54,17 @@ export function csvCell(value: unknown): string {
   return text;
 }
 
+/**
+ * A date column in an export is read by a human in Excel, so it is written in
+ * Jalali — the only calendar the product shows. Only the cell is formatted: the
+ * stored instant in the database stays exactly as it was.
+ */
+export function csvTimestamp(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '';
+  const text = shared.util.formatDateTime(value);
+  return text === '—' ? '' : text;
+}
+
 export function buildCsv(columns: CsvColumn[], rows: Record<string, unknown>[], maxRows = CSV_MAX_ROWS): { csv: string; rowCount: number; truncated: boolean } {
   const limited = rows.slice(0, maxRows);
   const lines = [columns.map((column) => csvCell(column.label)).join(',')];
@@ -108,8 +119,8 @@ export class CsvExportService {
         workspace: row.workspace ? row.workspace.name : '',
         classes: row.counts ? row.counts.classes : 0,
         students: row.counts ? row.counts.students : 0,
-        createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : '',
-        lastLoginAt: row.lastLoginAt ? new Date(row.lastLoginAt).toISOString() : ''
+        createdAt: csvTimestamp(row.createdAt),
+        lastLoginAt: csvTimestamp(row.lastLoginAt)
       }))
     );
     // The search text is deliberately not recorded: it may be a national code.
@@ -141,8 +152,8 @@ export class CsvExportService {
         nationalCodeMasked: row.nationalCodeMasked || '',
         status: row.status,
         enrollmentCount: row.enrollmentCount || 0,
-        lastLoginAt: row.lastLoginAt ? new Date(row.lastLoginAt).toISOString() : '',
-        createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : ''
+        lastLoginAt: csvTimestamp(row.lastLoginAt),
+        createdAt: csvTimestamp(row.createdAt)
       }))
     );
     await this.record(actorId, 'admin.export.students', built, {
@@ -192,7 +203,7 @@ export class CsvExportService {
           visibility: row.visibility || 'private',
           publishStatus: row.publishStatus || 'private',
           owner: owner ? owner.teacherName || owner.workspaceName || '' : '',
-          updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : ''
+          updatedAt: csvTimestamp(row.updatedAt)
         };
       })
     );

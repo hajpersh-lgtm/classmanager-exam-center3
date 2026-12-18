@@ -2659,7 +2659,7 @@ input.runner-answer { min-height: 48px; }
 }
 .audit-meta-row:last-child { border-bottom: 0; }
 .audit-meta-key { color: var(--muted); overflow-wrap: anywhere; }
-.audit-meta-value { overflow-wrap: anywhere; }
+.audit-meta-value { overflow-wrap: anywhere; white-space: pre-wrap; }
 @media (max-width: 640px) {
   .audit-meta-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

@@ -25,6 +25,11 @@ function resolveRepoRoot(): string {
 const repoRoot = resolveRepoRoot();
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'util.js'));
+// The Jalali calendar loads right after util (it reads CM.util at load time).
+// Every human-facing date in an export or a message comes from this one core,
+// exactly like the browser: no second conversion is written server-side.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'jalali.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'scoring.js'));
 require(path.join(repoRoot, 'src', 'core', 'analytics.js'));
@@ -57,6 +62,7 @@ export const shared = {
   html5Package,
   html5Prompt,
   util: CM.util,
+  jalali: CM.jalali,
   schema: CM.schema,
   scoring: CM.scoring,
   analytics: CM.analytics,
