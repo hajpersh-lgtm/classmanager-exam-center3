@@ -447,7 +447,7 @@ test('permanent assignment deletion — over the running API', async (t) => {
       CREATE OR REPLACE FUNCTION e2e_block_purge_audit() RETURNS trigger AS $$
       BEGIN
         IF NEW.action = 'assignment.purged' THEN
-          RAISE EXCEPTION 'e2e: blocked purge audit';
+          RAISE EXCEPTION 'e2e: blocked purge audit' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
       END; $$ LANGUAGE plpgsql`);
@@ -456,10 +456,10 @@ test('permanent assignment deletion — over the running API', async (t) => {
     );
     try {
       const failed = await teacher.session.del(`/assignments/${rollbackAssignment.id}/permanent`);
-      assert.equal(failed.status, 500, `blocked purge: got ${failed.status} ${JSON.stringify(failed.body)}`);
-      assert.match(String(failed.body?.error?.message || ''), /خطای داخلی/, 'the client sees a generic message');
+      assert.equal(failed.status, 409, `blocked purge: got ${failed.status} ${JSON.stringify(failed.body)}`);
+      assert.match(String(failed.body?.error?.message || ''), /محدودیت پایگاه داده/, 'the client sees a generic message');
       assert.equal(
-        String(failed.body?.error?.message || '').includes('e2e: blocked'),
+        JSON.stringify(failed.body || {}).includes('e2e: blocked'),
         false,
         'no internal detail may leak to the teacher'
       );
