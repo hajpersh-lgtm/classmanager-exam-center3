@@ -1,12 +1,14 @@
 /*
  * Exam scoring rules shared by the CMQ import, the exam builder and the tests.
  *
- * Three separate ideas live here:
+ * Four separate ideas live here:
  *   - reading a score that came from a package (exact, never rounded),
- *   - an even split the teacher explicitly asks for,
+ *   - a split the teacher explicitly asks for (even, by complexity, or the
+ *     current proportions spread over the remaining points),
  *   - the proportional rebalancing of the adjustable questions after the
- *     teacher edits one score. A score stated by the PDF is locked and is
- *     never touched by either helper.
+ *     teacher edits one score. A score stated by the PDF, or one on a question
+ *     the teacher already approved, is locked and is never touched by any of
+ *     these helpers.
  */
 (function (root) {
   'use strict';
@@ -152,6 +154,104 @@
     return { ok: true, rows: out };
   }
 
+  /**
+   * How much work one question is worth, relative to a plain single-choice
+   * question. A type that needs a written or multi-part answer weighs more than
+   * a one-letter choice, a harder level weighs more than an easy one, and a
+   * longer expected answer weighs more than a one-word answer. The weights only
+   * decide the proportions: the exact target comes from `allocate`.
+   */
+  const TYPE_WEIGHTS = {
+    essay: 2.5,
+    matching: 1.6,
+    multi: 1.3,
+    numeric: 1.2,
+    short: 1.2,
+    mcq: 1,
+    fill: 1,
+    tf: 0.8,
+    unsupported: 1
+  };
+  const DIFFICULTY_WEIGHTS = { 'آسان': 0.8, 'متوسط': 1, 'سخت': 1.4 };
+
+  /** The expected answer's length, from whatever the draft carries. */
+  function answerLength(row) {
+    const source = row || {};
+    if (source.answer != null) return String(source.answer).length;
+    const parts = [];
+    if (source.explanation) parts.push(String(source.explanation));
+    if (Array.isArray(source.acceptedAnswers)) parts.push(source.acceptedAnswers.join(' '));
+    return parts.join(' ').length;
+  }
+
+  function complexityWeight(row) {
+    const source = row || {};
+    const type = String(source.type || '');
+    const base = TYPE_WEIGHTS[type] != null ? TYPE_WEIGHTS[type] : 1;
+    const difficulty = DIFFICULTY_WEIGHTS[source.difficulty] != null ? DIFFICULTY_WEIGHTS[source.difficulty] : 1;
+    const length = answerLength(source);
+    const volume = length >= 240 ? 1.3 : length >= 120 ? 1.15 : length >= 40 ? 1.05 : 1;
+    return U.roundTo(base * difficulty * volume, 3);
+  }
+
+  /**
+   * Shares `target` over the adjustable rows in proportion to `weightOf`.
+   *
+   * A locked row (a PDF score, or a question the teacher already approved) is
+   * never touched: its value stays exactly as it was and only the remainder is
+   * shared. Every adjustable value stays inside [MIN_POINTS, MAX_POINTS] and the
+   * total lands exactly on the target, to the cent.
+   */
+  function allocate(rows, target, weightOf) {
+    const list = (rows || []).map((row) => Object.assign({}, row, {
+      points: Number(row && row.points),
+      locked: !!(row && row.locked)
+    }));
+    const total = Number(target);
+    if (!Number.isFinite(total) || total <= 0) return { ok: false, reason: 'TARGET_INVALID' };
+
+    const adjustable = [];
+    let fixedPoints = 0;
+    list.forEach((row, index) => {
+      if (row.locked) fixedPoints += Number(row.points) || 0;
+      else adjustable.push(index);
+    });
+    if (!adjustable.length) return { ok: false, reason: 'NO_ADJUSTABLE' };
+
+    const minCents = toCents(MIN_POINTS);
+    const maxCents = toCents(MAX_POINTS);
+    // Locked values keep their exact score, so the adjustable cents are measured
+    // against the exact remainder instead of a rounded one.
+    const remaining = Math.round((total - fixedPoints) * 100);
+    if (remaining < minCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
+    if (remaining > maxCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
+
+    const weights = adjustable.map((index) => Math.max(Number(weightOf(list[index])) || 0, 0.01));
+    const alloc = distribute(remaining, weights, minCents, maxCents);
+    if (!alloc) return { ok: false, reason: 'TARGET_TOO_LOW' };
+
+    const out = list.map((row) => Object.assign({}, row));
+    adjustable.forEach((index, position) => {
+      out[index].points = alloc[position] / 100;
+    });
+    return { ok: true, rows: out, total: U.roundTo(total, 2), adjustable: adjustable.length, fixed: list.length - adjustable.length };
+  }
+
+  /** Suggested split: essay and multi-part questions carry more than a short test item. */
+  function allocateByComplexity(rows, target) {
+    return allocate(rows, target, complexityWeight);
+  }
+
+  /** Keeps the current proportions of the unlocked rows and lands them on `target`. */
+  function redistributeRemaining(rows, target) {
+    return allocate(rows, target, (row) => Math.max(toCents(row && row.points), toCents(MIN_POINTS)));
+  }
+
+  /** The split a teacher asks for explicitly: every unlocked row gets the same share. */
+  function allocateEven(rows, target) {
+    return allocate(rows, target, () => 1);
+  }
+
   /** Human-readable answer of a draft, for the AI score prompt only. */
   function answerSummary(question) {
     const q = question || {};
@@ -236,6 +336,10 @@
     totalOf,
     evenSplit,
     rebalance,
+    complexityWeight,
+    allocateByComplexity,
+    redistributeRemaining,
+    allocateEven,
     suggestionPrompt,
     readSuggestion
   };

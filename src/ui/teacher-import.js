@@ -33,6 +33,15 @@
     );
   }
 
+  /** How this question will be marked once it is in the bank. */
+  function gradingBadge(type) {
+    const meta = S.QUESTION_TYPES[type];
+    if (!meta) return null;
+    return meta.auto
+      ? D.badge('تصحیح خودکار', 'green')
+      : D.badge('تصحیح دستی', 'orange');
+  }
+
   function optionLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -375,6 +384,8 @@
   function questionCard(batch, q, index, total) {
     const locked = batch.status === 'committed';
     const card = h('article', { class: 'cmq-q cmq-q-' + q.status });
+    // Filled by syncTypeBlocks, so the badge always describes the selected type.
+    const gradingSlot = h('span', { class: 'chip-row' });
 
     const header = h('div', { class: 'cmq-q-head' },
       h('div', { class: 'cmq-q-title' },
@@ -386,7 +397,9 @@
       ),
       h('div', { class: 'cmq-q-badges' },
         statusChip(q.status),
+        gradingSlot,
         q.approved ? D.badge('تأییدشده', 'green') : null,
+        q.scoreState === 'pdf' || q.approved ? D.badge('بارم قفل', 'gray') : null,
         q.bankQuestionId ? D.badge('در بانک سؤال', 'violet') : null
       ),
       h('div', { class: 'cmq-q-tools' },
@@ -450,6 +463,9 @@
       value: q.lessonTo == null ? '' : String(q.lessonTo),
       placeholder: 'تا درس (اختیاری)'
     });
+    // The chapter name sits beside the lesson numbers: it is stored on the draft
+    // and travels to the bank question exactly as the teacher types it.
+    const chapter = D.input({ value: q.chapter || '', placeholder: 'فصل' });
     const difficulty = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((d) => ({ value: d, label: d }))),
       q.difficulty || ''
@@ -543,6 +559,9 @@
 
     function syncTypeBlocks() {
       const type = typeSelect.value;
+      gradingSlot.textContent = '';
+      const badge = gradingBadge(type);
+      if (badge) gradingSlot.appendChild(badge);
       optionsBlock.hidden = type !== 'mcq';
       multiCorrectHost.hidden = type !== 'multi';
       acceptedBlock.hidden = type !== 'short' && type !== 'fill';
@@ -583,7 +602,7 @@
       matchingBlock,
       numericBlock,
       h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
-      h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.')),
+      h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.'), D.field('فصل', chapter)),
       D.field('توضیح / معیار تصحیح', explanation),
       D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
@@ -607,6 +626,7 @@
           points: points.value === '' ? null : Number(points.value),
           subject: subject.value,
           topic: topic.value,
+          chapter: chapter.value,
           lesson: lesson.value === '' ? null : Number(lesson.value),
           lessonTo: lessonTo.value === '' ? null : Number(lessonTo.value),
           difficulty: difficulty.value,
@@ -842,19 +862,88 @@
     // Marks are recomputed on every render, so a teacher edit shows up at once.
     // A total that no longer matches is stated plainly, never silently repaired.
     const score = Q.scoreSummary(batch.questions);
-    const totalScore = batch.manifest && batch.manifest.totalScore != null ? batch.manifest.totalScore : null;
+    const totalScore = I.totalScoreOf(batch);
+    // Where the total came from decides the wording: the teacher's own value
+    // wins over the one the package stated.
+    const teacherTotal = CM.scoring.readScore(batch.totalScore).state === 'ok';
+    const manifestTotal = batch.manifest && batch.manifest.totalScore != null ? batch.manifest.totalScore : null;
     const scoreMismatch = totalScore != null && Math.abs(score.sum - totalScore) > 0.005;
+
+    // The teacher states the exam total here when the package does not carry
+    // one; it is stored on the batch and is what the suggested split aims at.
+    const totalInput = D.input({
+      type: 'number',
+      min: '0.25',
+      max: '100',
+      step: 'any',
+      dir: 'ltr',
+      value: totalScore == null ? '' : String(totalScore),
+      placeholder: 'مثلاً ۲۰'
+    });
+    totalInput.disabled = locked;
+    totalInput.addEventListener('change', () => {
+      try {
+        I.setTotalScore(batch.id, totalInput.value);
+        D.toast('بارم کل آزمون ذخیره شد.', 'ok');
+        CM.shell.refresh();
+      } catch (err) {
+        D.toast(err.message || 'ذخیره بارم کل انجام نشد.', 'error');
+      }
+    });
+
+    // The proposed split is shown before it is applied, so the teacher compares
+    // it with the current marks and only then presses one of the buttons.
+    const suggestion = totalScore == null || locked ? null : I.previewScores(batch.id, 'complexity');
+    const suggestionRow = suggestion && suggestion.ok
+      ? h('div', { class: 'chip-row', style: { marginTop: '8px' } },
+        h('span', { class: 'tiny muted', text: 'بارم پیشنهادی بر اساس پیچیدگی:' }),
+        suggestion.rows.map((row) => {
+          const index = batch.questions.findIndex((q) => q.id === row.id);
+          return D.badge('س' + U.faNum(index + 1) + ': ' + U.faNum(row.points), 'gray');
+        })
+      )
+      : null;
+
+    const applyScores = (mode) => {
+      try {
+        const result = I.allocateScores(batch.id, mode);
+        D.toast('بارم ' + U.faNum(result.applied) + ' سؤال توزیع شد؛ مجموع ' + U.faNum(result.total) + '.', 'ok');
+        CM.shell.refresh();
+      } catch (err) {
+        D.toast(err.message || 'توزیع بارم انجام نشد.', 'error');
+      }
+    };
+    const canAllocate = !locked && totalScore != null && batch.questions.length > 0;
+
     container.appendChild(h('div', { class: 'card cmq-card-panel cmq-score' },
       h('div', { class: 'chip-row' },
         D.badge('مجموع بارم: ' + U.faNum(score.sum), 'violet'),
         totalScore != null
-          ? D.badge('بارم کل بسته: ' + U.faNum(totalScore), scoreMismatch ? 'red' : 'green')
-          : D.badge('بارم کل در بسته نیامده است', 'gray'),
+          ? D.badge('بارم کل آزمون: ' + U.faNum(totalScore), scoreMismatch ? 'red' : 'green')
+          : D.badge('بارم کل آزمون مشخص نشده است', 'gray'),
+        totalScore != null ? D.badge('اختلاف: ' + U.faNum(U.roundTo(score.sum - totalScore, 2)), scoreMismatch ? 'red' : 'green') : null,
         score.missing ? D.badge(U.faNum(score.missing) + ' سؤال بدون بارم', 'orange') : null,
         score.invalid ? D.badge(U.faNum(score.invalid) + ' بارم نامعتبر', 'red') : null
       ),
+      h('div', { class: 'cmq-field-row', style: { marginTop: '10px' } },
+        D.field('بارم کل آزمون', totalInput, teacherTotal
+          ? 'مقدار ثبت‌شده توسط معلم؛ بر بارم کل منبع اولویت دارد.'
+          : manifestTotal != null
+            ? 'از منبع بسته؛ می‌توانید آن را اصلاح کنید.'
+            : 'منبع بارم کل ندارد؛ عدد اعلام‌شدهٔ معلم را وارد کنید.')
+      ),
+      suggestionRow,
+      h('div', { class: 'chip-row', style: { marginTop: '10px', flexWrap: 'wrap' } },
+        D.button('توزیع پیشنهادی بر اساس پیچیدگی', { variant: 'secondary', small: true, disabled: !canAllocate, onclick: () => applyScores('complexity') }),
+        D.button('توزیع مجدد باقی‌مانده', { variant: 'secondary', small: true, disabled: !canAllocate, onclick: () => applyScores('remaining') }),
+        D.button('تقسیم مساوی', { variant: 'ghost', small: true, disabled: !canAllocate, onclick: () => applyScores('even') })
+      ),
+      h('p', { class: 'tiny muted', style: { marginTop: '6px' }, text: 'سؤال‌های تأییدشده و بارم‌های اعلام‌شده در PDF قفل هستند و در توزیع تغییر نمی‌کنند؛ بارم هر سؤال را هم می‌توانید دستی ویرایش کنید.' }),
       scoreMismatch
-        ? D.notice('مجموع بارم سؤال‌ها با بارم کل بسته برابر نیست (اختلاف ' + U.faNum(U.roundTo(score.sum - totalScore, 2)) + '). بارم سؤال‌ها را اصلاح کنید یا بارم کل را با معلم هماهنگ کنید.', 'warn')
+        ? D.notice((teacherTotal
+          ? 'مجموع بارم سؤال‌ها با بارم کل آزمون برابر نیست'
+          : 'مجموع بارم سؤال‌ها با بارم کل بسته برابر نیست') +
+          ' (اختلاف ' + U.faNum(U.roundTo(Math.abs(score.sum - totalScore), 2)) + '). بارم سؤال‌ها را اصلاح کنید یا یکی از دکمه‌های توزیع را اجرا کنید؛ تا اصلاح نشود انتقال به بانک سؤال انجام نمی‌شود.', 'warn')
         : null,
       score.missing || score.invalid
         ? D.notice('تا وقتی هر سؤال بارم معتبر دارد، بسته کامل نیست؛ سؤال بدون بارم تأیید نمی‌شود.', 'info')
@@ -882,7 +971,8 @@
       D.button('انتقال تأییدشده‌ها به بانک سؤال', {
         small: true,
         icon: 'download',
-        disabled: locked || counts.approved === 0,
+        // A batch whose marks do not add up never reaches the bank.
+        disabled: locked || counts.approved === 0 || scoreMismatch,
         onclick: async () => {
           const ok = await D.confirmDialog({
             title: 'انتقال به بانک سؤال',
