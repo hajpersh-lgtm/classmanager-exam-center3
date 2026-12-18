@@ -24,8 +24,10 @@
  *
  * `fetch` is a throwing stub for the whole file, so "the refused target sent no
  * request" is proven rather than assumed: a path that reached the network would
- * fail the test. The three assertions that deliberately send an unpinned
- * loopback request take the real `fetch` back for exactly that call.
+ * fail the test. Two assertions send a deliberate unpinned request to a loopback
+ * literal and take the real `fetch` back for exactly that call. The DNS control
+ * resolves nothing either: a stub fails only `pinned.invalid`, so the test asks
+ * no resolver and opens no socket.
  */
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,6 +63,37 @@ async function withRealFetch(body) {
   } finally {
     globalThis.fetch = stub;
   }
+}
+
+/** The failure `fetch` reports for a host that does not resolve: no socket, no DNS. */
+function unresolvable(hostname) {
+  const cause = Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND', hostname: hostname });
+  return Object.assign(new TypeError('fetch failed'), { cause: cause });
+}
+
+/**
+ * Runs `body` with `fetch` replaced by one that resolves nothing: the named host
+ * fails with a DNS-shaped error, and any other host fails as a stray request.
+ * The URLs the client asked for are returned, so a test can show the pin — not a
+ * resolver — is why a request reached its listener.
+ */
+async function withUnresolvableHost(hostname, body) {
+  const stub = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = (input) => {
+    fetchCalls += 1;
+    asked.push(String(input));
+    if (new URL(String(input)).hostname !== hostname) {
+      throw new Error(`network access is not allowed in this test: ${String(input)}`);
+    }
+    throw unresolvable(hostname);
+  };
+  try {
+    await body();
+  } finally {
+    globalThis.fetch = stub;
+  }
+  return asked;
 }
 
 let guard = null;
@@ -231,17 +264,28 @@ test('a name that changes its answer after the proof can not move a later reques
   assert.equal(committed.state.hits, 2, 'the probe and the operational request both reached the committed address');
   assert.equal(elsewhere.state.hits, 0, 'no other destination received anything');
 
-  // Control: the same base without the pin is resolved normally and fails, so the
-  // reach above is the pin's doing and not a cached answer. The real `fetch` is
-  // used here on purpose, and the failure has to be the resolution one — not the
-  // throwing stub, which would make this control pass for the wrong reason.
-  await withRealFetch(() =>
+  // Control: the same base without the pin goes to the name itself, and that name
+  // does not resolve. The resolver is replaced, not consulted — the stub fails
+  // only `pinned.invalid` — so no DNS query and no socket leave the process. The
+  // failure has to be that stub's ENOTFOUND for the original hostname, not a
+  // generic error and not the throwing stub used everywhere else.
+  const asked = await withUnresolvableHost('pinned.invalid', () =>
     assert.rejects(
       () => client.createClient(`http://pinned.invalid:${committed.port}/api/v1`).call('GET', '/workspaces'),
       (error) =>
-        /fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN/.test(`${error.message} ${error.cause ? error.cause.message : ''}`)
+        error instanceof TypeError &&
+        Boolean(error.cause) &&
+        error.cause.code === 'ENOTFOUND' &&
+        String(error.cause.message).includes('pinned.invalid') &&
+        !/network access is not allowed/.test(String(error.message))
     )
   );
+  assert.deepEqual(
+    asked,
+    [`http://pinned.invalid:${committed.port}/api/v1/workspaces`],
+    'the unpinned client asked the name itself, once'
+  );
+  assert.equal(committed.state.hits, 2, 'the control reached no listener, so the count above is still the pinned request');
 });
 
 test('the pin is the proven address, and an unproven address can not become one', async (t) => {
