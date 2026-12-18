@@ -130,8 +130,9 @@
    *
    * It never returns a short list: the contract lives in
    * `src/core/paged-list.js` (`CM.pagedList.all`), which throws when the list
-   * exceeds the page ceiling, changes while it is read, or does not add up to
-   * the total the server reported. Callers show that message as it is — it says
+   * exceeds the page ceiling, changes while it is read, answers a different
+   * window than it was asked for, or does not add up to the total the server
+   * reported. Callers show that message as it is — it says
    * the operation did not complete and that nothing incomplete was exported or
    * published — so a partial export can never be presented as a success.
    */

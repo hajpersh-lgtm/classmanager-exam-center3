@@ -210,13 +210,15 @@ function pagedServer(rows, options) {
     const page = { items: rows.slice((query.page - 1) * pageSize, query.page * pageSize), total: rows.length };
     page.totalPages = Math.max(1, Math.ceil(page.total / pageSize));
     if (opts.tamper) opts.tamper(page, query);
-    return {
+    const envelope = {
       items: page.items,
       total: page.total,
       page: query.page,
       pageSize: pageSize,
       totalPages: page.totalPages
     };
+    if (opts.envelope) opts.envelope(envelope, query);
+    return envelope;
   };
   return { calls, fetch };
 }
@@ -328,6 +330,100 @@ test('a failed read never hands the caller rows to export or release', async () 
     assert.match(error.message, /سرویس در دسترس نیست|ناقص/);
   }
   assert.equal(rows, null, 'nothing is returned when the read did not complete');
+});
+
+/* --------------------------------------- the window must be the one requested */
+
+/*
+ * The reader counts the rows it receives against the `total` it was given, so it
+ * can only be right when every answer is the exact window it asked for. The API
+ * echoes `page`/`pageSize`; a clamped size or a drifted number moves every later
+ * offset, and the pages read would no longer add up to the list they describe.
+ */
+
+test('an answer for a different page number than the one requested is an error', async () => {
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    envelope: (envelope, query) => {
+      // The server answers page 3's window while the reader asked for page 2.
+      if (query.page === 2) envelope.page = 3;
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), (error) => {
+    assert.equal(error.code, 'INCOMPLETE_LIST');
+    assert.match(error.message, /شماره صفحه بازگشتی/);
+    assert.match(error.message, /ناقص/);
+    return true;
+  });
+});
+
+test('a page size the server did not honour is an error, not a shifted read', async () => {
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    envelope: (envelope) => {
+      // Clamped to 1: every following offset would land on the wrong row.
+      envelope.pageSize = 1;
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), (error) => {
+    assert.equal(error.code, 'INCOMPLETE_LIST');
+    assert.match(error.message, /اندازه صفحه بازگشتی/);
+    return true;
+  });
+});
+
+test('an answer with no page echo cannot prove the window and is an error', async () => {
+  const server = pagedServer(manyRows(4), {
+    pageSize: 2,
+    envelope: (envelope) => {
+      delete envelope.page;
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), /شماره صفحه بازگشتی/);
+});
+
+test('a reorder that crosses a page boundary is caught as a duplicate', async () => {
+  // Page 1 = [row-0, row-1]; row-1 is then reordered in front of row-2, so the
+  // next offset slice starts at row-1 again.
+  const server = pagedServer(manyRows(6), {
+    pageSize: 2,
+    tamper: (page, query) => {
+      if (query.page === 2) page.items = [{ id: 'row-1' }, { id: 'row-2' }];
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  await assert.rejects(read(), /جابه‌جا/);
+});
+
+test('a substitution that keeps the total and creates no duplicate is a documented limit', async () => {
+  // LIMIT/OFFSET paging with no snapshot token and no cursor: between page 1 and
+  // page 2, row-1 is deleted and row-9 inserted. The total stays 4, no id
+  // repeats, and row-2 is missing — no client-side check can see it. This test
+  // records the limit instead of claiming a snapshot guarantee.
+  const server = pagedServer(manyRows(4), {
+    pageSize: 2,
+    tamper: (page, query) => {
+      if (query.page === 2) page.items = [{ id: 'row-3' }, { id: 'row-9' }];
+    }
+  });
+  const read = pagedList.all({ pageSize: 2, maxPages: 200, fetch: server.fetch });
+
+  const rows = await read();
+  assert.deepEqual(rows.map((row) => row.id), ['row-0', 'row-1', 'row-3', 'row-9']);
+  assert.equal(rows.length, 4, 'the count still matches the reported total');
+  assert.ok(!rows.some((row) => row.id === 'row-2'), 'the deleted row is gone and nothing can tell');
+
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const limitations = fs.readFileSync(path.join(__dirname, '..', 'docs', 'KNOWN-LIMITATIONS.md'), 'utf8');
+  assert.match(limitations, /not a transactional snapshot/, 'the limit is documented for operators');
 });
 
 test('the teacher screens read full lists through this contract, not a capped loop', () => {

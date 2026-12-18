@@ -95,6 +95,16 @@ Xdars ships in two forms with different boundaries. Read the section that matche
 - **Backups are per workspace and exclude identity secrets.** A workspace backup contains no
   password hashes, no national code and no key. Disaster recovery needs a PostgreSQL dump
   *and* the same two keys (see `docs/BACKUP-RECOVERY.md`).
+- **A full read (export, "release all") is not a transactional snapshot.** Exports and release-all
+  walk every page with `LIMIT`/`OFFSET`, because the API offers no snapshot token and no stable
+  cursor. The reader fails closed when the reported total changes mid-read, when a row id repeats,
+  when an answer does not echo the page number and page size that were requested, or when the rows
+  do not add up to the reported total — so a truncated read is never exported or released as a
+  success. It cannot detect one row deleted and another inserted between two page reads: the total
+  stays the same and no id repeats, so a row can be missing from the result while every check
+  passes. Quiesce edits during a large export, and treat one taken during active editing as a
+  best-effort listing rather than a consistent snapshot. A real snapshot needs server-side support
+  (a transaction-scoped read or a cursor), which is not implemented.
 - **AI features are disabled by default.** `AI_PROVIDER` empty means the AI endpoints answer
   `AI_NOT_CONFIGURED`. Read `docs/AI-GATEWAY.md` before enabling a provider.
 - **Single container, single API process assumed for in-memory limits.** Sign-in throttling is

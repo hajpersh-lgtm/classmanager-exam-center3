@@ -120,6 +120,10 @@
    *  - a response without the envelope is an error;
    *  - a list longer than `maxPages` is an error before the second page is read,
    *    so the browser never loads an unbounded set into memory;
+   *  - every answer must echo the page number and page size that were asked
+   *    for: the offsets of the following pages are computed from them, so a
+   *    clamped page size or a drifted page number would shift every later
+   *    slice and the rows would no longer be the pages this reader counted;
    *  - every page must report the same `total` as the first one, and no row may
    *    appear twice: a list that changed while it was read is not a snapshot,
    *    and mixing its pages would silently drop or duplicate rows;
@@ -128,6 +132,16 @@
    *
    * Every message says the operation did not complete and that nothing
    * incomplete was exported or published, so a caller can show it as it is.
+   *
+   * What this reader cannot prove: the API pages with `LIMIT`/`OFFSET` and has
+   * no snapshot token and no stable cursor. Deleting one row and inserting
+   * another between two page reads keeps `total` unchanged and produces no
+   * duplicate id, so that substitution is invisible here — a row can be missing
+   * from the result while every check above still passes. The checks prove the
+   * read is complete against the total it reported and internally consistent;
+   * they do not make it a transactional snapshot. Closing that gap needs a
+   * server-side snapshot/cursor, which is not part of this change; the limit is
+   * recorded in `docs/KNOWN-LIMITATIONS.md`.
    */
   function all(options) {
     const opts = options || {};
@@ -145,6 +159,15 @@
         const envelope = await fetchPage({ page: page, pageSize: pageSize });
         if (!envelope || !Array.isArray(envelope.items)) {
           throw incompleteList('پاسخ صفحه‌بندی‌شده دریافت نشد؛ فهرست ناقص نمایش داده نمی‌شود.');
+        }
+        // The answer must be the window that was asked for. A server that
+        // clamps the page size or drifts the page number shifts every later
+        // offset, so the slices would stop being the pages counted below.
+        if (Number(envelope.page) !== page) {
+          throw incompleteList('شماره صفحه بازگشتی با صفحه درخواستی نمی‌خواند؛ فهرست ناقص نمایش داده نمی‌شود.');
+        }
+        if (Number(envelope.pageSize) !== pageSize) {
+          throw incompleteList('اندازه صفحه بازگشتی با اندازه درخواستی نمی‌خواند؛ فهرست ناقص نمایش داده نمی‌شود.');
         }
         const pageTotal = Math.max(0, Number(envelope.total) || 0);
         const pageCount = Math.max(1, Number(envelope.totalPages) || 1);
