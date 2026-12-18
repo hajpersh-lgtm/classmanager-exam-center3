@@ -1543,6 +1543,8 @@ export class AiContentRequest {
   @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
   @Column({ name: 'error_code', type: 'varchar', length: 60, nullable: true }) errorCode: string | null;
   @Column({ name: 'error_message', type: 'text', default: '' }) errorMessage: string;
+  @Column({ name: 'run_token', type: 'uuid', nullable: true }) runToken: string | null;
+  @Column({ name: 'run_started_at', ...ts, nullable: true }) runStartedAt: Date | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @Column({ name: 'finished_at', ...ts, nullable: true }) finishedAt: Date | null;
 }
@@ -1579,6 +1581,7 @@ export class AiContentQuestion {
   @Column({ name: 'reviewed_at', ...ts, nullable: true }) reviewedAt: Date | null;
   @Column({ name: 'rejection_reason', type: 'text', default: '' }) rejectionReason: string;
   @Column({ name: 'transferred_question_id', type: 'uuid', nullable: true }) transferredQuestionId: string | null;
+  @Column({ name: 'content_hash', type: 'varchar', length: 64, nullable: true }) contentHash: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }

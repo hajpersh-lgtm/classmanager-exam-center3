@@ -30,11 +30,13 @@
     internal_only: 'مجاز برای استفاده داخلی',
     derivative_allowed: 'مجاز برای تولید محتوای مشتق‌شده',
     public_allowed: 'مجاز برای انتشار عمومی',
+    public_distribution_allowed: 'مجاز برای انتشار عمومی',
     needs_review: 'نیازمند بررسی حقوقی',
     prohibited: 'غیرمجاز برای استفاده'
   };
   const LICENSE_TONES = {
     public_allowed: 'green',
+    public_distribution_allowed: 'green',
     derivative_allowed: 'green',
     internal_only: 'orange',
     needs_review: 'orange',
@@ -1032,7 +1034,6 @@
           await client.patch('/admin/content-studio/providers/' + encodeURIComponent(item.provider), {
             model: model.value.trim(),
             enabled: enabled.checked,
-            isPaid: item.isPaid === true,
             notes: notes.value.trim()
           });
           D.toast('تنظیمات Provider ذخیره شد.', 'success');

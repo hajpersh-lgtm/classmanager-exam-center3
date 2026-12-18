@@ -5,6 +5,7 @@ export const LICENSE_STATUSES = [
   'internal_only',
   'derivative_allowed',
   'public_allowed',
+  'public_distribution_allowed',
   'needs_review',
   'prohibited'
 ] as const;
@@ -14,6 +15,7 @@ export const LICENSE_LABELS: Record<string, string> = {
   internal_only: 'مجاز برای استفاده داخلی',
   derivative_allowed: 'مجاز برای تولید محتوای مشتق‌شده',
   public_allowed: 'مجاز برای انتشار عمومی',
+  public_distribution_allowed: 'مجاز برای انتشار عمومی',
   needs_review: 'نیازمند بررسی حقوقی',
   prohibited: 'غیرمجاز برای استفاده'
 };
@@ -115,7 +117,36 @@ export const CURRICULUM_LABELS: Record<string, string> = {
 export const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
 /** Source licenses that allow a generated (derivative) question into the public bank. */
-export const PUBLIC_TRANSFER_LICENSES = new Set<string>(['derivative_allowed', 'public_allowed']);
+export const PUBLIC_TRANSFER_LICENSES = new Set<string>([
+  'derivative_allowed',
+  'public_allowed',
+  'public_distribution_allowed'
+]);
+
+/**
+ * Whether a source may have its text sent to a provider for generation.
+ *
+ * Fail-closed: anything other than an explicit allow is refused. `internal_only`
+ * permits internal use only — it is never an authorization to send the book to
+ * an external provider such as Gemini.
+ */
+export function licenseAllowsGeneration(
+  licenseStatus: unknown,
+  providerKind: string
+): { allowed: boolean; reason: string } {
+  const license = String(licenseStatus || '');
+  if (license === 'prohibited') return { allowed: false, reason: 'prohibited' };
+  if (license === 'needs_review' || !license) return { allowed: false, reason: 'needs_review' };
+  if (license === 'internal_only') {
+    if (providerKind === 'internal') return { allowed: true, reason: '' };
+    return { allowed: false, reason: providerKind === 'external' ? 'external_send_not_allowed' : 'provider_unknown' };
+  }
+  if (license === 'derivative_allowed' || license === 'public_allowed' || license === 'public_distribution_allowed') {
+    if (providerKind === 'internal' || providerKind === 'external') return { allowed: true, reason: '' };
+    return { allowed: false, reason: 'provider_unknown' };
+  }
+  return { allowed: false, reason: 'unknown_license' };
+}
 
 export function studioError(code: string, message: string, status: number, details?: unknown): ApiError {
   return new ApiError(code, message, status, details);
@@ -156,6 +187,41 @@ export const studioErrors = {
       'CONTENT_STUDIO_LICENSE_BLOCKED',
       'وضعیت مجوز این منبع اجازهٔ انتقال سؤال مشتق‌شده به بانک عمومی را نمی‌دهد.',
       409
+    ),
+  licenseNotUsable: (source: { id: string; title: string; licenseStatus: string }, provider: string, providerKind: string, reason: string) => {
+    const label = LICENSE_LABELS[source.licenseStatus] || source.licenseStatus || 'نامشخص';
+    const reasonText =
+      reason === 'prohibited'
+        ? 'استفاده از این منبع برای تولید با هوش مصنوعی ممنوع است.'
+        : reason === 'needs_review'
+          ? 'وضعیت حقوقی این منبع هنوز تأیید نشده است.'
+          : reason === 'external_send_not_allowed'
+            ? 'مجوز استفادهٔ داخلی، اجازهٔ ارسال متن کتاب به ارائه‌دهندهٔ خارجی را نمی‌دهد.'
+            : reason === 'provider_unknown'
+              ? 'نوع ارائه‌دهندهٔ هوش مصنوعی مشخص نیست؛ ارسال منبع مجاز نیست.'
+              : 'وضعیت مجوز ثبت‌شده اجازهٔ این استفاده را نمی‌دهد.';
+    return studioError(
+      'CONTENT_STUDIO_LICENSE_NOT_USABLE',
+      `منبع «${source.title}» (${label}) برای تولید با ارائه‌دهندهٔ ${provider} قابل استفاده نیست: ${reasonText}`,
+      409,
+      {
+        sourceId: source.id,
+        sourceTitle: source.title,
+        licenseStatus: source.licenseStatus,
+        provider,
+        providerKind,
+        reason
+      }
+    );
+  },
+  providerNotAllowed: (provider: string, reason: string) =>
+    studioError(
+      'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED',
+      reason === 'paid_not_allowed'
+        ? `ارائه‌دهندهٔ پولی ${provider} بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.`
+        : `ارائه‌دهندهٔ ${provider} در فهرست ارائه‌دهندگان مجاز سرور نیست.`,
+      403,
+      { provider, reason }
     ),
   validationBlocked: (issues: unknown[]) =>
     studioError(

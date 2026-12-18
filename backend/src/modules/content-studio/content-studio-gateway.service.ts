@@ -6,6 +6,7 @@ import { getAiConfig } from '../ai/ai.config';
 import { AiProviderError } from '../ai/providers/ai-provider';
 import { AiProviderRegistry } from '../ai/providers/registry';
 import { cleanText, studioErrors } from './content-studio.constants';
+import { classifyProvider, ProviderClassification } from './content-studio-provider-policy';
 
 export interface StudioGenerationInput {
   system: string;
@@ -33,6 +34,11 @@ export interface ProviderView {
   active: boolean;
   requiresApiKey: boolean;
   updatedAt: string | null;
+  /** Server-side classification, never trusted from the request body. */
+  providerKind: string;
+  known: boolean;
+  allowed: boolean;
+  paidAllowed: boolean;
 }
 
 /**
@@ -43,6 +49,10 @@ export interface ProviderView {
  * AI gateway. The API key is read from the server environment on each call and
  * is only handed to the adapter — it never reaches a response, an audit row or
  * a log line.
+ *
+ * Provider classification (paid/free, internal/external) is always derived on
+ * the server from the trusted provider catalog plus `AI_CONTENT_ALLOW_PAID_PROVIDER`;
+ * a client-supplied `isPaid` or a database row can never change it.
  */
 @Injectable()
 export class ContentStudioGatewayService {
@@ -58,6 +68,15 @@ export class ContentStudioGatewayService {
     return getAiConfig().provider || 'gemini';
   }
 
+  /** Authoritative classification for a provider id (unknown is denied). */
+  policyFor(providerId: string): ProviderClassification {
+    return classifyProvider(providerId);
+  }
+
+  activePolicy(): ProviderClassification {
+    return this.policyFor(this.activeProviderId());
+  }
+
   private async providerRow(provider: string): Promise<any | null> {
     const rows: any[] = await this.dataSource.query(
       `SELECT provider, model, enabled, is_paid, notes, updated_at FROM ai_content_providers WHERE provider = $1`,
@@ -67,6 +86,8 @@ export class ContentStudioGatewayService {
   }
 
   private isEnabled(provider: string, row: any | null): boolean {
+    const policy = this.policyFor(provider);
+    if (!policy.allowed) return false;
     if (row) return row.enabled === true;
     // Only the default free Gemini provider is enabled out of the box; a test
     // adapter registered by the suite is allowed in the test environment.
@@ -74,11 +95,33 @@ export class ContentStudioGatewayService {
     return process.env.NODE_ENV === 'test' && (provider === 'mock' || provider === 'studio-test');
   }
 
-  async describe(): Promise<{ provider: string; model: string; configured: boolean; enabled: boolean; available: boolean }> {
+  private assertPolicyAllows(provider: string): ProviderClassification {
+    const policy = this.policyFor(provider);
+    if (!policy.allowed) {
+      throw studioErrors.providerNotAllowed(
+        provider,
+        policy.isPaid && !policy.paidAllowed ? 'paid_not_allowed' : 'unknown_provider'
+      );
+    }
+    return policy;
+  }
+
+  async describe(): Promise<{
+    provider: string;
+    model: string;
+    configured: boolean;
+    enabled: boolean;
+    available: boolean;
+    providerKind: string;
+    isPaid: boolean;
+    paidAllowed: boolean;
+    allowed: boolean;
+  }> {
     const config = getAiConfig();
     const providerId = this.activeProviderId();
     const adapter = this.registry.resolve(providerId);
     const row = await this.providerRow(providerId);
+    const policy = this.policyFor(providerId);
     const model = cleanText((row && row.model) || config.model, 120);
     const configured = !!adapter && !!model && (!adapter.requiresApiKey || !!config.apiKey);
     return {
@@ -86,7 +129,11 @@ export class ContentStudioGatewayService {
       model,
       configured,
       enabled: this.isEnabled(providerId, row),
-      available: !!adapter
+      available: !!adapter,
+      providerKind: policy.kind,
+      isPaid: policy.isPaid,
+      paidAllowed: policy.paidAllowed,
+      allowed: policy.allowed
     };
   }
 
@@ -102,6 +149,7 @@ export class ContentStudioGatewayService {
     for (const id of Array.from(ids).sort()) {
       const adapter = this.registry.resolve(id);
       const row = byId.get(id);
+      const policy = this.policyFor(id);
       const model = cleanText((row && row.model) || (id === activeId ? config.model : ''), 120);
       const requiresApiKey = adapter ? adapter.requiresApiKey : true;
       const configured = !!adapter && !!model && (!requiresApiKey || !!config.apiKey);
@@ -109,13 +157,18 @@ export class ContentStudioGatewayService {
         provider: id,
         model,
         enabled: this.isEnabled(id, row),
-        isPaid: row ? row.is_paid === true : false,
+        // Classification comes from the server catalog, never the stored flag.
+        isPaid: policy.isPaid,
         notes: row ? String(row.notes || '') : '',
         available: !!adapter,
         configured,
         active: id === activeId,
         requiresApiKey,
-        updatedAt: row && row.updated_at ? new Date(row.updated_at).toISOString() : null
+        updatedAt: row && row.updated_at ? new Date(row.updated_at).toISOString() : null,
+        providerKind: policy.kind,
+        known: policy.known,
+        allowed: policy.allowed,
+        paidAllowed: policy.paidAllowed
       });
     }
     return out;
@@ -124,14 +177,19 @@ export class ContentStudioGatewayService {
   async updateProvider(actor: string, providerId: string, input: Record<string, unknown>, ip = ''): Promise<ProviderView[]> {
     const provider = cleanText(providerId, 60);
     if (!provider || !/^[a-z0-9_-]{2,60}$/i.test(provider)) throw errors.validation('شناسهٔ ارائه‌دهنده معتبر نیست.');
+    const policy = this.policyFor(provider);
+    if (!policy.known) throw studioErrors.providerNotAllowed(provider, 'unknown_provider');
     const current = await this.providerRow(provider);
-    const isPaid = input.isPaid === undefined ? current?.is_paid === true : input.isPaid === true;
-    const enabled = input.enabled === undefined ? current?.enabled === true : input.enabled === true;
-    // A paid provider can never be switched on from the panel alone: the
-    // product owner must explicitly allow paid providers on the server.
-    if (enabled && isPaid && process.env.AI_CONTENT_ALLOW_PAID_PROVIDER !== 'yes') {
-      throw errors.forbidden('فعال‌سازی ارائه‌دهندهٔ پولی بدون تأیید صریح مالک محصول روی سرور مجاز نیست.');
+    // The request body can never reclassify a provider as free or paid.
+    const isPaid = policy.isPaid;
+    const explicitEnabled = input.enabled === undefined ? null : input.enabled === true;
+    if (explicitEnabled === true && isPaid && !policy.paidAllowed) {
+      throw studioErrors.providerNotAllowed(provider, 'paid_not_allowed');
     }
+    const requestedEnabled = explicitEnabled === null ? current?.enabled === true : explicitEnabled;
+    // A paid provider left enabled in the row is forced off when the server
+    // opt-in is gone; the database flag can never override server policy.
+    const enabled = requestedEnabled && policy.allowed;
     const model = input.model === undefined ? cleanText(current?.model || '', 120) : cleanText(input.model, 120);
     const notes = input.notes === undefined ? cleanText(current?.notes || '', 500) : cleanText(input.notes, 500);
     await this.dataSource.query(
@@ -147,7 +205,7 @@ export class ContentStudioGatewayService {
       action: 'content_studio.provider.updated',
       entity: 'ai_content_providers',
       entityId: provider,
-      metadata: { provider, model, enabled, isPaid },
+      metadata: { provider, model, enabled, isPaid, providerKind: policy.kind },
       ip
     });
     return this.providers();
@@ -157,9 +215,11 @@ export class ContentStudioGatewayService {
     const config = getAiConfig();
     const providerId = this.activeProviderId();
     const adapter = this.registry.resolve(providerId);
+    if (!adapter) throw studioErrors.notConfigured();
     const row = await this.providerRow(providerId);
+    const policy = this.assertPolicyAllows(providerId);
     const model = cleanText((row && row.model) || config.model, 120);
-    if (!adapter || !model || (adapter.requiresApiKey && !config.apiKey)) throw studioErrors.notConfigured();
+    if (!model || (adapter.requiresApiKey && !config.apiKey)) throw studioErrors.notConfigured();
     if (!this.isEnabled(providerId, row)) throw studioErrors.providerDisabled();
 
     const controller = new AbortController();

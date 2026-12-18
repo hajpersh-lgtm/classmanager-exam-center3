@@ -723,9 +723,11 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     assert.equal(blocked.body.error.code, 'CONTENT_STUDIO_QUOTA_EXHAUSTED');
     await call('PUT', '/admin/content-studio/settings', { dailyRequestLimit: 50 });
 
-    // Paid provider cannot be enabled from the panel without owner confirmation.
-    const paid = await call('PATCH', '/admin/content-studio/providers/gemini', { enabled: true, isPaid: true, model: 'gemini-test' });
+    // A paid provider cannot be enabled from the panel without server opt-in,
+    // even when the request body claims `isPaid: false`.
+    const paid = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, isPaid: false, model: 'gpt-test' });
     assert.equal(paid.status, 403, JSON.stringify(paid.body));
+    assert.equal(paid.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED');
     const providers = await call('GET', '/admin/content-studio/providers');
     assert.equal(providers.status, 200);
     assert.ok(providers.body.items.some((item: any) => item.provider === 'studio-test'));
@@ -768,5 +770,519 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const activity = await call('GET', '/admin/content-studio/activity?pageSize=100');
     assert.equal(activity.status, 200);
     assert.ok(activity.body.items.length >= 5);
+  });
+
+  await t.test('license gate blocks prohibited/needs_review sources and internal_only with external providers', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    let calls = 0;
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        calls += 1;
+        return original.generate(req);
+      }
+    });
+    const previousProvider = process.env.AI_PROVIDER;
+    const previousModel = process.env.AI_MODEL;
+    const previousKey = process.env.AI_API_KEY;
+    try {
+      const prohibited = await uploadSource(
+        { title: 'کتاب ممنوع', licenseStatus: 'prohibited' },
+        textPdf(['Chapter 1: Fractions', 'LICENSE_PROHIBITED'], 'سلام کتاب ریاضی ممنوع')
+      );
+      assert.equal(prohibited.status, 201, JSON.stringify(prohibited.body));
+      await waitSource(prohibited.body.id, ['ready']);
+      const usageBefore = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      const blockedProhibited = await call('POST', '/admin/content-studio/generate', {
+        sourceId: prohibited.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(blockedProhibited.status, 409, JSON.stringify(blockedProhibited.body));
+      assert.equal(blockedProhibited.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.match(blockedProhibited.body.error.message, /کتاب ممنوع/);
+      assert.equal(blockedProhibited.body.error.details.sourceId, prohibited.body.id);
+      assert.equal(calls, 0);
+      const usageAfter = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      assert.equal(Number(usageAfter[0].n), Number(usageBefore[0].n));
+
+      const needsReview = await uploadSource(
+        { title: 'کتاب نیازمند بررسی', licenseStatus: 'needs_review' },
+        textPdf(['Chapter 1: Fractions', 'LICENSE_REVIEW'], 'سلام کتاب ریاضی بررسی')
+      );
+      assert.equal(needsReview.status, 201, JSON.stringify(needsReview.body));
+      await waitSource(needsReview.body.id, ['ready']);
+      const blockedReview = await call('POST', '/admin/content-studio/generate', {
+        sourceId: needsReview.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(blockedReview.status, 409, JSON.stringify(blockedReview.body));
+      assert.equal(blockedReview.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.match(blockedReview.body.error.message, /کتاب نیازمند بررسی/);
+      assert.equal(calls, 0);
+
+      // internal_only is fine for the internal test provider, but never for an
+      // external provider such as Gemini without a separate external-send right.
+      const internal = await uploadSource(
+        { title: 'کتاب داخلی', licenseStatus: 'internal_only' },
+        textPdf(['Chapter 1: Fractions', 'LICENSE_INTERNAL'], 'سلام کتاب ریاضی داخلی')
+      );
+      assert.equal(internal.status, 201, JSON.stringify(internal.body));
+      await waitSource(internal.body.id, ['ready']);
+      process.env.AI_PROVIDER = 'gemini';
+      process.env.AI_MODEL = 'gemini-2.5-flash';
+      process.env.AI_API_KEY = 'fake-key-for-policy-check';
+      const blockedExternal = await call('POST', '/admin/content-studio/generate', {
+        sourceId: internal.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(blockedExternal.status, 409, JSON.stringify(blockedExternal.body));
+      assert.equal(blockedExternal.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.equal(blockedExternal.body.error.details.reason, 'external_send_not_allowed');
+      assert.equal(blockedExternal.body.error.details.providerKind, 'external');
+      assert.match(blockedExternal.body.error.message, /کتاب داخلی/);
+      assert.equal(calls, 0);
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+
+      const internalOk = await call('POST', '/admin/content-studio/generate', {
+        sourceId: internal.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(internalOk.status, 201, JSON.stringify(internalOk.body));
+      assert.equal(calls, 1);
+
+      // A license change after the request was selected is re-checked on
+      // continue; the provider is not called and the request stays partial.
+      const changed = await uploadSource(
+        { title: 'کتاب تغییرمجوز', licenseStatus: 'derivative_allowed' },
+        textPdf(['Chapter 1: Fractions', 'TEST_PARTIAL'], 'سلام کتاب ریاضی تغییر مجوز')
+      );
+      assert.equal(changed.status, 201, JSON.stringify(changed.body));
+      await waitSource(changed.body.id, ['ready']);
+      const partialRun = await call('POST', '/admin/content-studio/generate', {
+        sourceId: changed.body.id,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(partialRun.status, 201, JSON.stringify(partialRun.body));
+      assert.equal(partialRun.body.request.status, 'partial');
+      const patched = await call('PATCH', `/admin/content-studio/sources/${changed.body.id}`, {
+        licenseStatus: 'prohibited'
+      });
+      assert.equal(patched.status, 200, JSON.stringify(patched.body));
+      const callsBeforeContinue = calls;
+      const blockedContinue = await call('POST', `/admin/content-studio/requests/${partialRun.body.request.id}/continue`, {});
+      assert.equal(blockedContinue.status, 409, JSON.stringify(blockedContinue.body));
+      assert.equal(blockedContinue.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.equal(calls, callsBeforeContinue);
+      const requestAfterBlock = await ctx.dataSource.query(`SELECT status, generated_count FROM ai_content_requests WHERE id = $1`, [partialRun.body.request.id]);
+      assert.equal(requestAfterBlock[0].status, 'partial');
+      assert.equal(Number(requestAfterBlock[0].generated_count), 1);
+      const questionsAfterBlock = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_questions WHERE request_id = $1`, [partialRun.body.request.id]);
+      assert.equal(Number(questionsAfterBlock[0].n), 1);
+
+      // Multi-source request: one unauthorized source blocks the whole request
+      // and no source text reaches the provider.
+      const allowedMulti = await uploadSource(
+        { title: 'کتاب مجاز چندمنبعی', licenseStatus: 'derivative_allowed' },
+        textPdf(['Chapter 1: Fractions', 'LICENSE_MULTI'], 'سلام کتاب ریاضی چندمنبعی')
+      );
+      assert.equal(allowedMulti.status, 201, JSON.stringify(allowedMulti.body));
+      await waitSource(allowedMulti.body.id, ['ready']);
+      const callsBeforeMulti = calls;
+      const multi = await call('POST', '/admin/content-studio/generate', {
+        sourceIds: [allowedMulti.body.id, prohibited.body.id],
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(multi.status, 409, JSON.stringify(multi.body));
+      assert.equal(multi.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.match(multi.body.error.message, /کتاب ممنوع/);
+      assert.equal(calls, callsBeforeMulti);
+
+      // The same license gate also blocks a prohibited source via the
+      // continuation endpoint (no alternate API path can bypass it).
+      const prohibitedPartial = await call('POST', '/admin/content-studio/generate', {
+        sourceId: prohibited.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(prohibitedPartial.status, 409);
+      assert.equal(calls, callsBeforeMulti);
+    } finally {
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+      registry.register(original);
+    }
+  });
+
+  await t.test('provider paid/free classification is server-side and cannot be bypassed by request input', async () => {
+    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousProvider = process.env.AI_PROVIDER;
+    const previousModel = process.env.AI_MODEL;
+    const previousKey = process.env.AI_API_KEY;
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    try {
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      // A client-supplied isPaid=false does not make a paid provider free.
+      const lieFree = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, isPaid: false, model: 'gpt-test' });
+      assert.equal(lieFree.status, 403, JSON.stringify(lieFree.body));
+      assert.equal(lieFree.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED');
+
+      // A client-supplied isPaid=true does not reclassify the free provider.
+      const liePaid = await call('PATCH', '/admin/content-studio/providers/gemini', { enabled: true, isPaid: true, model: 'gemini-test' });
+      assert.equal(liePaid.status, 200, JSON.stringify(liePaid.body));
+      const gemini = liePaid.body.items.find((item: any) => item.provider === 'gemini');
+      assert.equal(gemini.isPaid, false);
+      assert.equal(gemini.providerKind, 'external');
+      const geminiRow = await ctx.dataSource.query(`SELECT is_paid FROM ai_content_providers WHERE provider = 'gemini'`);
+      assert.equal(geminiRow[0].is_paid, false);
+
+      // Unknown providers are prohibited and never persisted as enabled.
+      const unknown = await call('PATCH', '/admin/content-studio/providers/unknown-xyz', { enabled: true });
+      assert.equal(unknown.status, 403, JSON.stringify(unknown.body));
+      assert.equal(unknown.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED');
+      const unknownRows = await ctx.dataSource.query(`SELECT * FROM ai_content_providers WHERE provider = 'unknown-xyz'`);
+      assert.equal(unknownRows.length, 0);
+
+      // Anything other than the exact server opt-in leaves paid disabled.
+      for (const bad of ['', 'true', 'YES', '1', 'no', 'yes ']) {
+        process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = bad;
+        const denied = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, model: 'gpt-test' });
+        assert.equal(denied.status, 403, `${JSON.stringify(bad)}: ${JSON.stringify(denied.body)}`);
+      }
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+
+      // The direct gateway execution path also enforces the same policy.
+      let paidCalls = 0;
+      registry.register({
+        id: 'openai',
+        requiresApiKey: false,
+        generate: async () => {
+          paidCalls += 1;
+          return { text: '{}', json: { questions: [] } };
+        }
+      });
+      process.env.AI_PROVIDER = 'openai';
+      process.env.AI_MODEL = 'gpt-test';
+      process.env.AI_API_KEY = 'fake-key-for-policy-check';
+      const gateway = ctx.app.get((await import('../modules/content-studio/content-studio-gateway.service')).ContentStudioGatewayService);
+      await assert.rejects(
+        () => gateway.generate({ system: 's', prompt: 'p' }),
+        (error: any) => error.code === 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED'
+      );
+      assert.equal(paidCalls, 0);
+
+      // Explicit server opt-in is the only way to enable and run it.
+      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      const enabled = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, model: 'gpt-test' });
+      assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+      const openai = enabled.body.items.find((item: any) => item.provider === 'openai');
+      assert.equal(openai.isPaid, true);
+      assert.equal(openai.enabled, true);
+      const direct = await gateway.generate({ system: 's', prompt: 'p' });
+      assert.equal(direct.provider, 'openai');
+      assert.equal(paidCalls, 1);
+
+      // Removing the opt-in disables it again at runtime without trusting the DB row.
+      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'true';
+      const listAfter = await call('GET', '/admin/content-studio/providers');
+      const openaiAfter = listAfter.body.items.find((item: any) => item.provider === 'openai');
+      assert.equal(openaiAfter.isPaid, true);
+      assert.equal(openaiAfter.enabled, false);
+      await assert.rejects(
+        () => gateway.generate({ system: 's', prompt: 'p' }),
+        (error: any) => error.code === 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED'
+      );
+      assert.equal(paidCalls, 1);
+      const stored = await ctx.dataSource.query(`SELECT is_paid, enabled FROM ai_content_providers WHERE provider = 'openai'`);
+      assert.equal(stored[0].is_paid, true);
+    } finally {
+      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+      await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'openai'`).catch(() => undefined);
+    }
+  });
+
+  await t.test('continueRequest claims atomically, recovers failures and never duplicates questions or quota', async () => {
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const { AiProviderError } = await import('../modules/ai/providers/ai-provider');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const original = registry.resolve('studio-test')!;
+    const state = { calls: 0, delayMs: 0, failNext: false, constant: false };
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        state.calls += 1;
+        if (state.delayMs) await sleep(state.delayMs);
+        if (req.signal?.aborted) throw new AiProviderError('AI_UNAVAILABLE');
+        if (state.failNext) {
+          state.failNext = false;
+          throw new AiProviderError('AI_UNAVAILABLE');
+        }
+        if (state.constant) {
+          const q = {
+            type: 'single_choice',
+            text: 'سؤال ثابت تکرارپذیر دربارهٔ کسرها کدام است؟',
+            options: ['یک', 'دو', 'سه', 'چهار'],
+            correct: 0,
+            explanation: 'پاسخ صحیح گزینهٔ یک است.',
+            difficulty: 'متوسط',
+            sourcePage: 1
+          };
+          const payload = { questions: [q, q] };
+          const text = JSON.stringify(payload);
+          return { text, json: payload, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+        }
+        return original.generate(req);
+      }
+    });
+
+    async function readyPartialSource(title: string, marker: string) {
+      const uploaded = await uploadSource(
+        { title, licenseStatus: 'derivative_allowed' },
+        textPdf(['Chapter 1: Fractions', marker], `سلام کتاب ریاضی ${title}`)
+      );
+      assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+      await waitSource(uploaded.body.id, ['ready']);
+      return uploaded.body.id as string;
+    }
+
+    try {
+      // 1) Two concurrent continues: one provider call, one 409, one quota row.
+      const raceSource = await readyPartialSource('کتاب رقابت', 'TEST_PARTIAL');
+      const started = await call('POST', '/admin/content-studio/generate', {
+        sourceId: raceSource,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(started.status, 201, JSON.stringify(started.body));
+      assert.equal(started.body.request.status, 'partial');
+      const usageBefore = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      state.calls = 0;
+      state.delayMs = 250;
+      const [first, second] = await Promise.all([
+        call('POST', `/admin/content-studio/requests/${started.body.request.id}/continue`, {}),
+        call('POST', `/admin/content-studio/requests/${started.body.request.id}/continue`, {})
+      ]);
+      assert.deepEqual([first.status, second.status].sort(), [201, 409]);
+      assert.equal(state.calls, 1);
+      const usageAfter = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      assert.equal(Number(usageAfter[0].n) - Number(usageBefore[0].n), 1);
+      const raceRequest = await ctx.dataSource.query(`SELECT status, generated_count, run_token FROM ai_content_requests WHERE id = $1`, [started.body.request.id]);
+      assert.equal(raceRequest[0].status, 'completed');
+      assert.equal(Number(raceRequest[0].generated_count), 3);
+      assert.equal(raceRequest[0].run_token, null);
+      const raceQuestions = await ctx.dataSource.query(`SELECT payload->>'text' AS text FROM ai_content_questions WHERE request_id = $1`, [started.body.request.id]);
+      assert.equal(raceQuestions.length, 3);
+      assert.equal(new Set(raceQuestions.map((row: any) => row.text)).size, 3);
+
+      // 2) Re-running a completed request never calls the provider or adds quota.
+      state.delayMs = 0;
+      const callsBeforeRepeat = state.calls;
+      const usageBeforeRepeat = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      const repeated = await call('POST', `/admin/content-studio/requests/${started.body.request.id}/continue`, {});
+      assert.equal(repeated.status, 409, JSON.stringify(repeated.body));
+      assert.equal(state.calls, callsBeforeRepeat);
+      const usageAfterRepeat = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      assert.equal(Number(usageAfterRepeat[0].n), Number(usageBeforeRepeat[0].n));
+
+      // 3) A failed provider call leaves a recoverable state; retry completes without duplicates.
+      const retrySource = await readyPartialSource('کتاب بازیابی', 'TEST_PARTIAL');
+      const retryStarted = await call('POST', '/admin/content-studio/generate', {
+        sourceId: retrySource,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(retryStarted.status, 201, JSON.stringify(retryStarted.body));
+      assert.equal(retryStarted.body.request.status, 'partial');
+      state.failNext = true;
+      const failed = await call('POST', `/admin/content-studio/requests/${retryStarted.body.request.id}/continue`, {});
+      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      const failedRow = await ctx.dataSource.query(`SELECT status, generated_count, run_token, error_code FROM ai_content_requests WHERE id = $1`, [retryStarted.body.request.id]);
+      assert.equal(failedRow[0].status, 'failed');
+      assert.equal(Number(failedRow[0].generated_count), 1);
+      assert.equal(failedRow[0].run_token, null);
+      assert.ok(failedRow[0].error_code);
+      const retried = await call('POST', `/admin/content-studio/requests/${retryStarted.body.request.id}/continue`, {});
+      assert.equal(retried.status, 201, JSON.stringify(retried.body));
+      assert.equal(retried.body.request.status, 'completed');
+      assert.equal(retried.body.request.generatedCount, 3);
+      const retryQuestions = await ctx.dataSource.query(`SELECT payload->>'text' AS text FROM ai_content_questions WHERE request_id = $1`, [retryStarted.body.request.id]);
+      assert.equal(retryQuestions.length, 3);
+      assert.equal(new Set(retryQuestions.map((row: any) => row.text)).size, 3);
+
+      // 4) Retry with an identical provider answer never inserts a duplicate row.
+      state.constant = true;
+      const dupSource = await readyPartialSource('کتاب تکرار', 'TEST_PARTIAL');
+      const dupStarted = await call('POST', '/admin/content-studio/generate', {
+        sourceId: dupSource,
+        count: 2,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(dupStarted.status, 201, JSON.stringify(dupStarted.body));
+      assert.equal(dupStarted.body.request.status, 'partial');
+      assert.equal(dupStarted.body.request.generatedCount, 1);
+      assert.equal(dupStarted.body.questions.length, 1);
+      const dupContinue = await call('POST', `/admin/content-studio/requests/${dupStarted.body.request.id}/continue`, {});
+      assert.equal(dupContinue.status, 201, JSON.stringify(dupContinue.body));
+      assert.equal(dupContinue.body.request.generatedCount, 1);
+      const dupRows = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_questions WHERE request_id = $1`, [dupStarted.body.request.id]);
+      assert.equal(Number(dupRows[0].n), 1);
+      state.constant = false;
+
+      // 5) An abandoned `running` request is recoverable after the lease; a fresh one is not.
+      const staleSource = await readyPartialSource('کتاب رهاشده', 'TEST_PARTIAL');
+      const staleStarted = await call('POST', '/admin/content-studio/generate', {
+        sourceId: staleSource,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(staleStarted.status, 201, JSON.stringify(staleStarted.body));
+      await ctx.dataSource.query(
+        `UPDATE ai_content_requests SET status = 'running', run_token = $2, run_started_at = now() - interval '11 minutes' WHERE id = $1`,
+        [staleStarted.body.request.id, randomUUID()]
+      );
+      const recovered = await call('POST', `/admin/content-studio/requests/${staleStarted.body.request.id}/continue`, {});
+      assert.equal(recovered.status, 201, JSON.stringify(recovered.body));
+      assert.equal(recovered.body.request.status, 'completed');
+      assert.equal(recovered.body.request.generatedCount, 3);
+
+      const freshSource = await readyPartialSource('کتاب در حال اجرا', 'TEST_PARTIAL');
+      const freshStarted = await call('POST', '/admin/content-studio/generate', {
+        sourceId: freshSource,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(freshStarted.status, 201, JSON.stringify(freshStarted.body));
+      await ctx.dataSource.query(
+        `UPDATE ai_content_requests SET status = 'running', run_token = $2, run_started_at = now() WHERE id = $1`,
+        [freshStarted.body.request.id, randomUUID()]
+      );
+      const callsBeforeFresh = state.calls;
+      const freshBlocked = await call('POST', `/admin/content-studio/requests/${freshStarted.body.request.id}/continue`, {});
+      assert.equal(freshBlocked.status, 409, JSON.stringify(freshBlocked.body));
+      assert.equal(state.calls, callsBeforeFresh);
+      const freshRow = await ctx.dataSource.query(`SELECT status FROM ai_content_requests WHERE id = $1`, [freshStarted.body.request.id]);
+      assert.equal(freshRow[0].status, 'running');
+
+      // 6) A second independent app instance (separate process memory, same
+      // PostgreSQL) cannot continue the same request concurrently either.
+      const crossSource = await readyPartialSource('کتاب دو پردازشی', 'TEST_PARTIAL');
+      const crossStarted = await call('POST', '/admin/content-studio/generate', {
+        sourceId: crossSource,
+        count: 3,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(crossStarted.status, 201, JSON.stringify(crossStarted.body));
+      state.calls = 0;
+      state.delayMs = 250;
+      const ctx2 = await helpers.startApp();
+      try {
+        const registry2 = ctx2.app.get(AiProviderRegistry);
+        const original2 = registry2.resolve('studio-test')!;
+        registry2.register({
+          id: 'studio-test',
+          requiresApiKey: false,
+          generate: async (req: any) => {
+            state.calls += 1;
+            await sleep(state.delayMs);
+            return original2.generate(req);
+          }
+        });
+        const [inProcess, crossProcess] = await Promise.all([
+          call('POST', `/admin/content-studio/requests/${crossStarted.body.request.id}/continue`, {}),
+          api(ctx2, 'POST', `/admin/content-studio/requests/${crossStarted.body.request.id}/continue`, {}, admin.token)
+        ]);
+        assert.deepEqual([inProcess.status, crossProcess.status].sort(), [201, 409]);
+        assert.equal(state.calls, 1);
+        const crossQuestions = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_questions WHERE request_id = $1`, [crossStarted.body.request.id]);
+        assert.equal(Number(crossQuestions[0].n), 3);
+        const crossRow = await ctx.dataSource.query(`SELECT status, generated_count FROM ai_content_requests WHERE id = $1`, [crossStarted.body.request.id]);
+        assert.equal(crossRow[0].status, 'completed');
+        assert.equal(Number(crossRow[0].generated_count), 3);
+      } finally {
+        await ctx2.app.close();
+      }
+    } finally {
+      state.delayMs = 0;
+      state.failNext = false;
+      state.constant = false;
+      registry.register(original);
+    }
   });
 });

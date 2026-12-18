@@ -115,7 +115,21 @@ export class ContentStudioQuotaService {
    * concurrency window or overrun the monthly question budget.
    */
   async reserve(actor: string, provider: string, model: string, requestedQuestions: number): Promise<string> {
-    return this.dataSource.transaction(async (tx) => {
+    return this.dataSource.transaction((tx) => this.reserveIn(tx, actor, provider, model, requestedQuestions));
+  }
+
+  /**
+   * Same atomic reservation, run inside a caller-owned transaction so a request
+   * claim and its quota reservation commit or roll back together.
+   */
+  async reserveIn(
+    tx: { query: (sql: string, params?: any[]) => Promise<any> },
+    actor: string,
+    provider: string,
+    model: string,
+    requestedQuestions: number
+  ): Promise<string> {
+    {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [0x43535455]);
       const settingsRows: any[] = await tx.query(
         `SELECT daily_request_limit, monthly_question_limit, max_questions_per_request, max_concurrent_requests
@@ -176,7 +190,7 @@ export class ContentStudioQuotaService {
         )
       );
       return String(inserted[0].id);
-    });
+    }
   }
 
   async finish(

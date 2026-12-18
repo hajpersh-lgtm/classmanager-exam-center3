@@ -10,9 +10,16 @@ import {
   cleanText,
   isOneOf,
   LICENSE_STATUSES,
+  licenseAllowsGeneration,
   MAX_PDF_BYTES,
-  SOURCE_STATUSES
+  SOURCE_STATUSES,
+  studioErrors
 } from './content-studio.constants';
+
+export interface GenerationProviderContext {
+  provider: string;
+  providerKind: string;
+}
 
 export interface Meta {
   ip?: string;
@@ -425,8 +432,34 @@ export class ContentStudioSourcesService {
     return { ok: true };
   }
 
+  /**
+   * Legal/license gate for sending a source to an AI provider.
+   *
+   * Runs on the current database row every time (so a license change after a
+   * source was selected is always honoured) and is fail-closed for unknown
+   * licenses and unknown provider kinds.
+   */
+  private assertLicenseForProvider(source: any, provider: GenerationProviderContext): void {
+    const check = licenseAllowsGeneration(source.license_status, provider.providerKind);
+    if (!check.allowed) {
+      throw studioErrors.licenseNotUsable(
+        { id: source.id, title: source.title, licenseStatus: String(source.license_status || '') },
+        provider.provider,
+        provider.providerKind,
+        check.reason
+      );
+    }
+  }
+
+  /** Re-reads the source and enforces the license policy right before a provider call. */
+  async assertLicenseForProviderById(id: string, provider: GenerationProviderContext): Promise<any> {
+    const source = await this.findSource(id);
+    this.assertLicenseForProvider(source, provider);
+    return source;
+  }
+
   /** Source + pages used by the generation pipeline. */
-  async forGeneration(id: string) {
+  async forGeneration(id: string, provider: GenerationProviderContext) {
     const source = await this.findSource(id);
     if (!source.active) throw errors.validation('منبع انتخاب‌شده غیرفعال یا جایگزین شده است.');
     if (source.status === 'processing' || source.status === 'uploaded') {
@@ -437,6 +470,7 @@ export class ContentStudioSourcesService {
       throw errors.validation('صفحات این کتاب اسکن‌شده‌اند و متن قابل استفاده‌ای استخراج نشد؛ نیاز به OCR یا بررسی انسانی دارد.');
     }
     if (source.status === 'archived') throw errors.validation('این منبع آرشیو شده است.');
+    this.assertLicenseForProvider(source, provider);
     const pages: any[] = await this.dataSource.query(
       `SELECT page_number, text, is_scanned FROM educational_source_pages WHERE source_id = $1 ORDER BY page_number ASC`,
       [id]
@@ -451,6 +485,21 @@ export class ContentStudioSourcesService {
         isScanned: page.is_scanned === true
       }))
     };
+  }
+
+  /**
+   * Resolves every source attached to a request. Every single source must pass
+   * the license gate before any content is assembled for the provider.
+   */
+  async forGenerationMany(ids: string[], provider: GenerationProviderContext) {
+    const sources: any[] = [];
+    const pages: Array<{ pageNumber: number; text: string; isScanned: boolean }> = [];
+    for (const id of ids) {
+      const resolved = await this.forGeneration(id, provider);
+      sources.push(resolved.source);
+      pages.push(...resolved.pages);
+    }
+    return { sources, source: sources[0], pages };
   }
 
   async sourceFileMeta(id: string) {
