@@ -5019,4 +5019,595 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(Number(uploadedAudit[0].n), 1);
   });
+
+  await t.test('provider credential management: encrypted storage, catalog, CRUD, atomic activation, audit and access control', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const { AiProviderError } = await import('../modules/ai/providers/ai-provider');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const originalStudio = registry.resolve('studio-test')!;
+    const createdIds: string[] = [];
+    const previousTestLimit = process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+    const previousAllowPaid = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousProvider = process.env.AI_PROVIDER;
+    const previousModel = process.env.AI_MODEL;
+    const previousKey = process.env.AI_API_KEY;
+    const preExistingProviders = await ctx.dataSource.query(
+      `SELECT provider FROM ai_content_providers WHERE provider IN ('studio-test', 'mock')`
+    );
+    const preExisting = new Set(preExistingProviders.map((row: any) => row.provider));
+    const secrets = [
+      'cred-secret-A-never-leak-9f2a-1111',
+      'cred-secret-B-never-leak-7c3d-2222',
+      'cred-secret-mock-never-leak-4b1e-3333',
+      'cred-secret-A2-rotated-never-leak-8d5f-4444',
+      'cred-secret-gemini-never-leak-6a0c-5555'
+    ];
+    let adapterMode = 'ok';
+    const adapterKeys: string[] = [];
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (request: any) => {
+        adapterKeys.push(request.apiKey);
+        if (adapterMode === 'quota') throw new AiProviderError('AI_PROVIDER_QUOTA_EXHAUSTED');
+        if (adapterMode === 'rate') throw new AiProviderError('AI_RATE_LIMITED');
+        if (adapterMode === 'invalid') throw new AiProviderError('AI_INVALID_CREDENTIALS');
+        if (adapterMode === 'network') throw new AiProviderError('AI_UNAVAILABLE');
+        if (adapterMode === 'timeout') throw new AiProviderError('AI_TIMEOUT');
+        if (adapterMode === 'invalidResponse') throw new AiProviderError('AI_INVALID_RESPONSE');
+        return originalStudio.generate(request);
+      }
+    });
+
+    const createCredential = async (payload: Record<string, any>) => {
+      const result = await call('POST', '/admin/content-studio/providers/credentials', payload);
+      if ((result.status === 201 || result.status === 200) && result.body && result.body.id) {
+        createdIds.push(result.body.id);
+      }
+      return result;
+    };
+
+    try {
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
+
+      // Access control: anonymous, teacher and student cannot reach any credential route.
+      const deniedProbes: Array<[string, string, unknown?]> = [
+        ['GET', '/admin/content-studio/providers/credentials'],
+        ['POST', '/admin/content-studio/providers/credentials', { displayName: 'x', providerKey: 'studio-test', apiKey: 'x' }],
+        ['POST', '/admin/content-studio/providers/credentials/test', { providerKey: 'studio-test', apiKey: 'x' }],
+        ['PATCH', '/admin/content-studio/providers/credentials/' + randomUUID(), { displayName: 'x' }],
+        ['POST', '/admin/content-studio/providers/credentials/' + randomUUID() + '/test', {}],
+        ['POST', '/admin/content-studio/providers/credentials/' + randomUUID() + '/activate', {}],
+        ['DELETE', '/admin/content-studio/providers/credentials/' + randomUUID()],
+        ['GET', '/admin/content-studio/providers/credentials/' + randomUUID() + '/history']
+      ];
+      for (const [method, path, body] of deniedProbes) {
+        const anon = await api(ctx, method, path, body);
+        assert.equal(anon.status, 401, `${method} ${path} anonymous: ${JSON.stringify(anon.body)}`);
+        const asTeacher = await api(ctx, method, path, body, teacher.token);
+        assert.equal(asTeacher.status, 403, `${method} ${path} teacher: ${JSON.stringify(asTeacher.body)}`);
+        const asStudent = await api(ctx, method, path, body, studentToken);
+        assert.equal(asStudent.status, 403, `${method} ${path} student: ${JSON.stringify(asStudent.body)}`);
+      }
+
+      const initial = await call('GET', '/admin/content-studio/providers/credentials');
+      assert.equal(initial.status, 200, JSON.stringify(initial.body));
+      assert.equal(initial.body.items.length, 0);
+      const catalogIds = initial.body.providers.map((item: any) => item.provider);
+      assert.ok(catalogIds.includes('studio-test'));
+      assert.ok(catalogIds.includes('mock'));
+      assert.ok(catalogIds.includes('gemini'));
+      assert.equal(catalogIds.includes('anthropic'), false, 'an unregistered provider is not in the server catalog');
+
+      // Unknown and unsupported providers are refused; a paid provider can be stored inactive.
+      const unsupported = await createCredential({ displayName: 'Anthropic', providerKey: 'anthropic', apiKey: 'x' });
+      assert.ok(unsupported.status >= 400 && unsupported.status < 500, JSON.stringify(unsupported.body));
+      const unknownProvider = await createCredential({ displayName: 'Unknown', providerKey: 'unknown-xyz', apiKey: 'x' });
+      assert.ok(unknownProvider.status >= 400 && unknownProvider.status < 500, JSON.stringify(unknownProvider.body));
+
+      const geminiStored = await createCredential({
+        displayName: 'کلید Gemini',
+        providerKey: 'gemini',
+        apiKey: secrets[4]
+      });
+      assert.equal(geminiStored.status, 201, JSON.stringify(geminiStored.body));
+      assert.equal(geminiStored.body.isActive, false);
+      assert.equal(JSON.stringify(geminiStored.body).includes(secrets[4]), false);
+
+      // Activating gemini (paid/unknown cost) requires the exact server opt-in.
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      const geminiDenied = await call('POST', `/admin/content-studio/providers/credentials/${geminiStored.body.id}/activate`, {});
+      assert.equal(geminiDenied.status, 403, JSON.stringify(geminiDenied.body));
+      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      const geminiAllowed = await call('POST', `/admin/content-studio/providers/credentials/${geminiStored.body.id}/activate`, {});
+      assert.ok(geminiAllowed.status === 201 || geminiAllowed.status === 200, JSON.stringify(geminiAllowed.body));
+      assert.equal(geminiAllowed.body.isActive, true);
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+
+      // Multiple credentials from the same and different supported providers.
+      const credA = await createCredential({ displayName: 'کلید اصلی', providerKey: 'studio-test', apiKey: secrets[0] });
+      assert.equal(credA.status, 201, JSON.stringify(credA.body));
+      assert.equal(credA.body.isActive, false);
+      assert.ok(credA.body.secretHint.endsWith('1111'));
+      assert.equal(JSON.stringify(credA.body).includes(secrets[0]), false);
+      const credB = await createCredential({ displayName: 'کلید دوم', providerKey: 'studio-test', apiKey: secrets[1] });
+      assert.equal(credB.status, 201, JSON.stringify(credB.body));
+      const credMock = await createCredential({ displayName: 'کلید Mock', providerKey: 'mock', apiKey: secrets[2] });
+      assert.equal(credMock.status, 201, JSON.stringify(credMock.body));
+
+      // Secrets are encrypted at rest and never appear in any row or response.
+      const storedRows = await ctx.dataSource.query(
+        `SELECT * FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`,
+        [createdIds]
+      );
+      assert.equal(storedRows.length, createdIds.length);
+      const storedJson = JSON.stringify(storedRows);
+      for (const secret of secrets) assert.equal(storedJson.includes(secret), false);
+      for (const row of storedRows) {
+        assert.match(String(row.encrypted_secret), /^v1:[^:]+:[^:]+:[^:]+$/);
+        assert.equal(row.secret_key_version, 'v1');
+        assert.equal(row.encrypted_secret.includes(secrets[0]), false);
+      }
+
+      // Draft connection test: success and failure, rate limited endpoint later.
+      adapterMode = 'ok';
+      adapterKeys.length = 0;
+      const draftOk = await call('POST', '/admin/content-studio/providers/credentials/test', {
+        providerKey: 'studio-test',
+        apiKey: secrets[0]
+      });
+      assert.ok(draftOk.status === 201 || draftOk.status === 200, JSON.stringify(draftOk.body));
+      assert.equal(draftOk.body.ok, true);
+      assert.ok(adapterKeys.includes(secrets[0]));
+      assert.equal(JSON.stringify(draftOk.body).includes(secrets[0]), false);
+      adapterMode = 'invalid';
+      const draftFail = await call('POST', '/admin/content-studio/providers/credentials/test', {
+        providerKey: 'studio-test',
+        apiKey: secrets[0]
+      });
+      assert.equal(draftFail.body.ok, false);
+      assert.equal(draftFail.body.errorCode, 'AI_INVALID_CREDENTIALS');
+      adapterMode = 'ok';
+
+      // Stored connection test and provider error status mapping.
+      const testOk = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.ok(testOk.status === 201 || testOk.status === 200, JSON.stringify(testOk.body));
+      assert.equal(testOk.body.ok, true);
+      let rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+      assert.equal(rowA.last_test_status, 'success');
+      assert.equal(rowA.status, 'ready');
+      assert.equal(rowA.quota_status, 'unknown');
+      assert.ok(rowA.last_tested_at);
+
+      adapterMode = 'quota';
+      const testQuota = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.equal(testQuota.body.ok, false);
+      assert.equal(testQuota.body.errorCode, 'AI_PROVIDER_QUOTA_EXHAUSTED');
+      rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+      assert.equal(rowA.status, 'quota_exhausted');
+      assert.equal(rowA.quota_status, 'exhausted');
+      assert.equal(rowA.last_error_code, 'AI_PROVIDER_QUOTA_EXHAUSTED');
+      assert.equal(rowA.last_test_status, 'failed');
+
+      adapterMode = 'rate';
+      const testRate = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.equal(testRate.body.errorCode, 'AI_RATE_LIMITED');
+      rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+      assert.equal(rowA.status, 'rate_limited');
+      assert.equal(rowA.quota_status, 'rate_limited');
+
+      adapterMode = 'invalid';
+      const testInvalid = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.equal(testInvalid.body.errorCode, 'AI_INVALID_CREDENTIALS');
+      rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+      assert.equal(rowA.status, 'needs_review');
+      assert.equal(rowA.last_error_code, 'AI_INVALID_CREDENTIALS');
+
+      // A successful test resets status/quota; transient failures only record last_error_code.
+      adapterMode = 'ok';
+      const resetOk = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.equal(resetOk.body.ok, true);
+      for (const [mode, code] of [
+        ['network', 'AI_UNAVAILABLE'],
+        ['timeout', 'AI_TIMEOUT'],
+        ['invalidResponse', 'AI_INVALID_RESPONSE']
+      ] as const) {
+        adapterMode = mode;
+        const transient = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+        assert.equal(transient.body.ok, false);
+        assert.equal(transient.body.errorCode, code);
+        rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+        assert.equal(rowA.status, 'ready', `${code} must not change status`);
+        assert.equal(rowA.quota_status, 'unknown', `${code} must not mark quota exhausted/rate_limited`);
+        assert.equal(rowA.last_error_code, code);
+      }
+      adapterMode = 'ok';
+
+      // Rename and key replacement never expose the secret; the new key is used.
+      const renamed = await call('PATCH', `/admin/content-studio/providers/credentials/${credA.body.id}`, {
+        displayName: 'کلید اصلی ویرایش‌شده'
+      });
+      assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+      assert.equal(renamed.body.displayName, 'کلید اصلی ویرایش‌شده');
+      const oldEncrypted = rowA.encrypted_secret;
+      const replaced = await call('PATCH', `/admin/content-studio/providers/credentials/${credA.body.id}`, {
+        apiKey: secrets[3]
+      });
+      assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+      assert.equal(JSON.stringify(replaced.body).includes(secrets[3]), false);
+      assert.ok(replaced.body.secretHint.endsWith('4444'));
+      assert.equal(replaced.body.status, 'unverified');
+      rowA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [credA.body.id]))[0];
+      assert.notEqual(rowA.encrypted_secret, oldEncrypted);
+      assert.equal(JSON.stringify(rowA).includes(secrets[3]), false);
+      adapterKeys.length = 0;
+      const replacedTest = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/test`, {});
+      assert.equal(replacedTest.body.ok, true);
+      assert.ok(adapterKeys.includes(secrets[3]), 'the replacement key must be decrypted and handed to the adapter');
+
+      // Atomic activation replaces the previous active credential and keeps it.
+      const activateA = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/activate`, {});
+      assert.ok(activateA.status === 201 || activateA.status === 200, JSON.stringify(activateA.body));
+      assert.equal(activateA.body.isActive, true);
+      const geminiAfterA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [geminiStored.body.id]))[0];
+      assert.equal(geminiAfterA.is_active, false, 'the previous active credential is kept but deactivated');
+      const activateB = await call('POST', `/admin/content-studio/providers/credentials/${credB.body.id}/activate`, {});
+      assert.ok(activateB.status === 201 || activateB.status === 200, JSON.stringify(activateB.body));
+      const activeCount = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
+      );
+      assert.equal(Number(activeCount[0].n), 1);
+      const listAfterActivation = await call('GET', '/admin/content-studio/providers/credentials');
+      assert.equal(listAfterActivation.body.activeCredentialId, credB.body.id);
+      assert.equal(listAfterActivation.body.items.length, 4);
+
+      // Concurrent activation still leaves exactly one active credential.
+      const [raceA, raceB] = await Promise.all([
+        call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/activate`, {}),
+        call('POST', `/admin/content-studio/providers/credentials/${credB.body.id}/activate`, {})
+      ]);
+      assert.ok(raceA.status === 201 || raceA.status === 200, JSON.stringify(raceA.body));
+      assert.ok(raceB.status === 201 || raceB.status === 200, JSON.stringify(raceB.body));
+      const activeAfterRace = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
+      );
+      assert.equal(Number(activeAfterRace[0].n), 1);
+      const activeRowAfterRace = await ctx.dataSource.query(
+        `SELECT id FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
+      );
+      assert.ok([credA.body.id, credB.body.id].includes(activeRowAfterRace[0].id));
+
+      // Active credential cannot be deleted; an inactive one can, and its audit remains.
+      await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/activate`, {});
+      const deleteActive = await call('DELETE', `/admin/content-studio/providers/credentials/${credA.body.id}`);
+      assert.equal(deleteActive.status, 409, JSON.stringify(deleteActive.body));
+      const deleteInactive = await call('DELETE', `/admin/content-studio/providers/credentials/${credB.body.id}`);
+      assert.equal(deleteInactive.status, 200, JSON.stringify(deleteInactive.body));
+      const deletedRow = await ctx.dataSource.query(
+        `SELECT id FROM ai_content_provider_credentials WHERE id = $1`,
+        [credB.body.id]
+      );
+      assert.equal(deletedRow.length, 0, 'the credential row and encrypted secret are permanently removed');
+      const deletedAudit = await ctx.dataSource.query(
+        `SELECT metadata FROM audit_events WHERE entity = 'ai_content_provider_credential' AND entity_id = $1 AND action = 'content_studio.credential.deleted'`,
+        [credB.body.id]
+      );
+      assert.equal(deletedAudit.length, 1);
+      const historyDeleted = await call('GET', `/admin/content-studio/providers/credentials/${credB.body.id}/history`);
+      assert.equal(historyDeleted.status, 200, JSON.stringify(historyDeleted.body));
+      assert.equal(historyDeleted.body.credential, null);
+      assert.ok(historyDeleted.body.events.length >= 2);
+
+      // History for the live credential includes every sensitive action.
+      const historyA = await call('GET', `/admin/content-studio/providers/credentials/${credA.body.id}/history`);
+      assert.equal(historyA.status, 200, JSON.stringify(historyA.body));
+      const actions = historyA.body.events.map((event: any) => event.action);
+      for (const expected of [
+        'content_studio.credential.created',
+        'content_studio.credential.tested',
+        'content_studio.credential.updated',
+        'content_studio.credential.secret_replaced',
+        'content_studio.credential.activated'
+      ]) {
+        assert.ok(actions.includes(expected), `missing credential audit action ${expected}: ${actions.join(',')}`);
+      }
+
+      // IDOR / unknown ids return 404 and never mutate another credential.
+      const missingId = randomUUID();
+      for (const [method, path, body] of [
+        ['PATCH', `/admin/content-studio/providers/credentials/${missingId}`, { displayName: 'x' }],
+        ['POST', `/admin/content-studio/providers/credentials/${missingId}/test`, {}],
+        ['POST', `/admin/content-studio/providers/credentials/${missingId}/activate`, {}],
+        ['DELETE', `/admin/content-studio/providers/credentials/${missingId}`],
+        ['GET', `/admin/content-studio/providers/credentials/${missingId}/history`]
+      ] as Array<[string, string, unknown?]>) {
+        const missing = await call(method, path, body);
+        assert.equal(missing.status, 404, `${method} ${path}: ${JSON.stringify(missing.body)}`);
+      }
+
+      // Connection test rate limit is configurable and returns 429.
+      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '2';
+      const rate1 = await call('POST', '/admin/content-studio/providers/credentials/test', {
+        providerKey: 'studio-test',
+        apiKey: secrets[0]
+      });
+      assert.ok(rate1.status === 201 || rate1.status === 200, JSON.stringify(rate1.body));
+      const rate2 = await call('POST', '/admin/content-studio/providers/credentials/test', {
+        providerKey: 'studio-test',
+        apiKey: secrets[0]
+      });
+      assert.ok(rate2.status === 201 || rate2.status === 200, JSON.stringify(rate2.body));
+      const rate3 = await call('POST', '/admin/content-studio/providers/credentials/test', {
+        providerKey: 'studio-test',
+        apiKey: secrets[0]
+      });
+      assert.equal(rate3.status, 429, JSON.stringify(rate3.body));
+      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
+
+      // No secret ever reached a response, an audit row or the database in plaintext.
+      const auditMeta = await ctx.dataSource.query(
+        `SELECT COALESCE(metadata::text, '') AS meta FROM audit_events WHERE entity = 'ai_content_provider_credential'`
+      );
+      const auditText = auditMeta.map((row: any) => String(row.meta)).join('\n');
+      const allResponses = JSON.stringify(capturedResponses);
+      for (const secret of secrets) {
+        assert.equal(auditText.includes(secret), false);
+        assert.equal(allResponses.includes(secret), false);
+      }
+    } finally {
+      registry.register(originalStudio);
+      if (previousTestLimit === undefined) delete process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+      else process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = previousTestLimit;
+      if (previousAllowPaid === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllowPaid;
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+      if (createdIds.length) {
+        await ctx.dataSource
+          .query(`DELETE FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`, [createdIds])
+          .catch(() => undefined);
+      }
+      if (!preExisting.has('studio-test')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'studio-test'`).catch(() => undefined);
+      }
+      if (!preExisting.has('mock')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'mock'`).catch(() => undefined);
+      }
+    }
+  });
+
+  await t.test('provider credentials fail closed without an encryption key and respect a disabled provider row', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const originalStudio = registry.resolve('studio-test')!;
+    const createdIds: string[] = [];
+    const previousEnc = process.env.AI_CONTENT_CREDENTIAL_ENC_KEY;
+    const previousNationalEnc = process.env.NATIONAL_CODE_ENC_KEY;
+    const previousTestLimit = process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+    const preExistingProviders = await ctx.dataSource.query(
+      `SELECT provider FROM ai_content_providers WHERE provider IN ('studio-test', 'mock')`
+    );
+    const preExisting = new Set(preExistingProviders.map((row: any) => row.provider));
+    try {
+      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
+      // With neither key available, saving must fail closed and write no row.
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = '';
+      process.env.NATIONAL_CODE_ENC_KEY = '';
+      const before = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_provider_credentials`);
+      const refused = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'بدون کلید',
+        providerKey: 'studio-test',
+        apiKey: 'cred-secret-fail-closed-9a8b-6666'
+      });
+      assert.ok(refused.status >= 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.code, 'CONTENT_STUDIO_CREDENTIAL_ENCRYPTION_UNAVAILABLE');
+      const after = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_provider_credentials`);
+      assert.equal(Number(after[0].n), Number(before[0].n), 'no plaintext credential row may be written');
+
+      // A dedicated server key takes precedence over the fallback key.
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = 'dedicated-credential-encryption-key-2026-abcdef';
+      process.env.NATIONAL_CODE_ENC_KEY = previousNationalEnc || '';
+      const dedicated = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'کلید با رمز اختصاصی',
+        providerKey: 'studio-test',
+        apiKey: 'cred-secret-dedicated-3e2f-7777'
+      });
+      assert.equal(dedicated.status, 201, JSON.stringify(dedicated.body));
+      createdIds.push(dedicated.body.id);
+      const dedicatedRow = (await ctx.dataSource.query(
+        `SELECT encrypted_secret, secret_key_version FROM ai_content_provider_credentials WHERE id = $1`,
+        [dedicated.body.id]
+      ))[0];
+      assert.match(dedicatedRow.encrypted_secret, /^v1:/);
+      assert.equal(dedicatedRow.secret_key_version, 'v1');
+
+      // Restore the normal key, replace the secret, then test disabled provider row.
+      if (previousEnc === undefined) delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY;
+      else process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = previousEnc;
+      process.env.NATIONAL_CODE_ENC_KEY = previousNationalEnc || '';
+      await call('PATCH', `/admin/content-studio/providers/credentials/${dedicated.body.id}`, {
+        apiKey: 'cred-secret-reencrypted-5c4a-8888'
+      });
+      const firstActivate = await call('POST', `/admin/content-studio/providers/credentials/${dedicated.body.id}/activate`, {});
+      assert.ok(firstActivate.status === 201 || firstActivate.status === 200, JSON.stringify(firstActivate.body));
+
+      const second = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'کلید دوم',
+        providerKey: 'studio-test',
+        apiKey: 'cred-secret-second-1f7d-9999'
+      });
+      assert.equal(second.status, 201, JSON.stringify(second.body));
+      createdIds.push(second.body.id);
+      const disabledRow = await call('PATCH', '/admin/content-studio/providers/studio-test', { enabled: false });
+      assert.equal(disabledRow.status, 200, JSON.stringify(disabledRow.body));
+      const activateDisabled = await call('POST', `/admin/content-studio/providers/credentials/${second.body.id}/activate`, {});
+      assert.ok(activateDisabled.status >= 400, JSON.stringify(activateDisabled.body));
+      const stillActive = (await ctx.dataSource.query(
+        `SELECT id, is_active FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[]) ORDER BY created_at`,
+        [createdIds]
+      )).filter((row: any) => row.is_active === true);
+      assert.equal(stillActive.length, 1);
+      assert.equal(stillActive[0].id, dedicated.body.id, 'a failed activation leaves the previous active credential untouched');
+    } finally {
+      registry.register(originalStudio);
+      if (previousEnc === undefined) delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY;
+      else process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = previousEnc;
+      process.env.NATIONAL_CODE_ENC_KEY = previousNationalEnc;
+      if (previousTestLimit === undefined) delete process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+      else process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = previousTestLimit;
+      if (createdIds.length) {
+        await ctx.dataSource
+          .query(`DELETE FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`, [createdIds])
+          .catch(() => undefined);
+      }
+      if (!preExisting.has('studio-test')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'studio-test'`).catch(() => undefined);
+      }
+      if (!preExisting.has('mock')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'mock'`).catch(() => undefined);
+      }
+    }
+  });
+
+  await t.test('in-flight generation pins the active credential and never switches mid-run', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const { AiProviderError } = await import('../modules/ai/providers/ai-provider');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const originalStudio = registry.resolve('studio-test')!;
+    const createdIds: string[] = [];
+    const previousTestLimit = process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+    const preExistingProviders = await ctx.dataSource.query(
+      `SELECT provider FROM ai_content_providers WHERE provider IN ('studio-test', 'mock')`
+    );
+    const preExisting = new Set(preExistingProviders.map((row: any) => row.provider));
+    const secretP1 = 'cred-secret-pin-one-7d2c-1212';
+    const secretP2 = 'cred-secret-pin-two-9a4e-3434';
+    let pauseEnabled = false;
+    let releasePause: (() => void) | null = null;
+    let startedResolve: (() => void) | null = null;
+    let capturedKey = '';
+    let failCode: string | null = null;
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (request: any) => {
+        capturedKey = request.apiKey;
+        if (failCode) throw new AiProviderError(failCode as any);
+        if (pauseEnabled) {
+          if (startedResolve) startedResolve();
+          await new Promise<void>((resolve) => {
+            releasePause = resolve;
+          });
+        }
+        return originalStudio.generate(request);
+      }
+    });
+    try {
+      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
+      const uploaded = await uploadSource(
+        {},
+        textPdf(['Chapter 1: Pinned credential'], 'سلام تست تثبیت کلید فعال')
+      );
+      assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+      const ready = await waitSource(uploaded.body.id, ['ready']);
+
+      const credP1 = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'کلید تثبیت اول',
+        providerKey: 'studio-test',
+        apiKey: secretP1
+      });
+      assert.equal(credP1.status, 201, JSON.stringify(credP1.body));
+      createdIds.push(credP1.body.id);
+      const credP2 = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'کلید تثبیت دوم',
+        providerKey: 'studio-test',
+        apiKey: secretP2
+      });
+      assert.equal(credP2.status, 201, JSON.stringify(credP2.body));
+      createdIds.push(credP2.body.id);
+      const activateP1 = await call('POST', `/admin/content-studio/providers/credentials/${credP1.body.id}/activate`, {});
+      assert.ok(activateP1.status === 201 || activateP1.status === 200, JSON.stringify(activateP1.body));
+
+      const started = new Promise<void>((resolve) => {
+        startedResolve = resolve;
+      });
+      pauseEnabled = true;
+      capturedKey = '';
+      const generationPromise = call('POST', '/admin/content-studio/generate', {
+        sourceId: ready.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      await started;
+      // Switch the active credential while the provider call is in flight.
+      const activateP2 = await call('POST', `/admin/content-studio/providers/credentials/${credP2.body.id}/activate`, {});
+      assert.ok(activateP2.status === 201 || activateP2.status === 200, JSON.stringify(activateP2.body));
+      pauseEnabled = false;
+      if (releasePause) releasePause();
+      const generated = await generationPromise;
+      assert.equal(generated.status, 201, JSON.stringify(generated.body));
+      assert.equal(capturedKey, secretP1, 'the in-flight run must keep using the credential pinned at claim time');
+      assert.equal(generated.body.request.provider, 'studio-test');
+      assert.equal(generated.body.request.credentialId, credP1.body.id);
+      const usageRow = await ctx.dataSource.query(
+        `SELECT credential_id, status FROM ai_content_usage WHERE request_id = $1`,
+        [generated.body.request.id]
+      );
+      assert.equal(usageRow.length, 1);
+      assert.equal(usageRow[0].credential_id, credP1.body.id);
+      const p1After = (await ctx.dataSource.query(
+        `SELECT last_used_at, status, quota_status FROM ai_content_provider_credentials WHERE id = $1`,
+        [credP1.body.id]
+      ))[0];
+      assert.ok(p1After.last_used_at);
+      assert.equal(p1After.status, 'ready');
+      assert.equal(p1After.quota_status, 'unknown');
+      const p2After = (await ctx.dataSource.query(
+        `SELECT is_active FROM ai_content_provider_credentials WHERE id = $1`,
+        [credP2.body.id]
+      ))[0];
+      assert.equal(p2After.is_active, true, 'the newly activated credential remains active after the run');
+
+      // Provider failure during generation records quota exhaustion on the pinned credential.
+      failCode = 'AI_PROVIDER_QUOTA_EXHAUSTED';
+      const failed = await call('POST', '/admin/content-studio/generate', {
+        sourceId: ready.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      const p2Failed = (await ctx.dataSource.query(
+        `SELECT status, quota_status, last_error_code FROM ai_content_provider_credentials WHERE id = $1`,
+        [credP2.body.id]
+      ))[0];
+      assert.equal(p2Failed.status, 'quota_exhausted');
+      assert.equal(p2Failed.quota_status, 'exhausted');
+      assert.equal(p2Failed.last_error_code, 'AI_PROVIDER_QUOTA_EXHAUSTED');
+    } finally {
+      registry.register(originalStudio);
+      if (previousTestLimit === undefined) delete process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
+      else process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = previousTestLimit;
+      if (createdIds.length) {
+        await ctx.dataSource
+          .query(`DELETE FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`, [createdIds])
+          .catch(() => undefined);
+      }
+      if (!preExisting.has('studio-test')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'studio-test'`).catch(() => undefined);
+      }
+      if (!preExisting.has('mock')) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'mock'`).catch(() => undefined);
+      }
+    }
+  });
 });

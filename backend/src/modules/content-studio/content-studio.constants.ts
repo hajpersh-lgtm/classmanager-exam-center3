@@ -349,6 +349,24 @@ export const studioErrors = {
       }
     );
   },
+  credentialEncryptionUnavailable: () =>
+    studioError(
+      'CONTENT_STUDIO_CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+      'کلید رمزنگاری سرور برای نگهداری امن API پیکربندی نشده است؛ ذخیرهٔ کلید متوقف شد.',
+      503
+    ),
+  credentialUnavailable: () =>
+    studioError(
+      'CONTENT_STUDIO_CREDENTIAL_UNAVAILABLE',
+      'کلید API فعال قابل رمزگشایی یا استفاده نیست؛ کلید را جایگزین یا API دیگری را فعال کنید.',
+      503
+    ),
+  credentialUnreadable: () =>
+    studioError(
+      'CONTENT_STUDIO_CREDENTIAL_UNREADABLE',
+      'کلید ذخیره‌شدهٔ این API قابل رمزگشایی نیست؛ کلید را جایگزین کنید.',
+      409
+    ),
   providerNotAllowed: (provider: string, reason: string) =>
     studioError(
       'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED',

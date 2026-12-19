@@ -5,6 +5,7 @@ import { AdminModule } from '../admin/admin.module';
 import { AiModule } from '../ai/ai.module';
 import { AuditModule } from '../audit/audit.module';
 import { ContentStudioController } from './content-studio.controller';
+import { ContentStudioCredentialsService } from './content-studio-credentials.service';
 import { ContentStudioCurriculumService } from './content-studio-curriculum.service';
 import { ContentStudioDashboardService } from './content-studio-dashboard.service';
 import { ContentStudioGatewayService } from './content-studio-gateway.service';
@@ -23,6 +24,7 @@ import { PdfExtractionService } from './pdf-extraction.service';
     ContentStudioSourcesService,
     ContentStudioCurriculumService,
     ContentStudioQuotaService,
+    ContentStudioCredentialsService,
     ContentStudioGatewayService,
     ContentStudioValidationService,
     ContentStudioGenerationService,

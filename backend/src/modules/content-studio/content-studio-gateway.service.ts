@@ -7,6 +7,8 @@ import { AiProviderError } from '../ai/providers/ai-provider';
 import { AiProviderRegistry } from '../ai/providers/registry';
 import { cleanText, studioErrors } from './content-studio.constants';
 import { classifyProvider, ProviderClassification } from './content-studio-provider-policy';
+import { decryptCredentialSecret } from './content-studio-credential-crypto';
+import { credentialStatusForErrorCode, CREDENTIAL_SCOPE } from './content-studio-credentials.service';
 
 export interface StudioGenerationInput {
   system: string;
@@ -21,6 +23,23 @@ export interface StudioGenerationResult {
   model: string;
   usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number; cost?: number; currency?: string };
   latencyMs: number;
+}
+
+/**
+ * Immutable provider + credential snapshot pinned for one generation run.
+ * Once resolved at claim time, a mid-flight activation or key replacement can
+ * never switch the in-flight run to another credential or secret.
+ */
+export interface PinnedCredential {
+  readonly credentialId: string | null;
+  readonly credentialName: string | null;
+  readonly provider: string;
+  readonly model: string;
+  readonly apiKey: string;
+  readonly source: 'credential' | 'env';
+  readonly providerKind: string;
+  readonly isPaid: boolean;
+  readonly costStatus: string;
 }
 
 export interface ProviderView {
@@ -50,9 +69,11 @@ export interface ProviderView {
  *
  * It shares the adapter registry (Gemini first, others plug in later) but has
  * its own enable switch and quota ledger, completely separate from the teacher
- * AI gateway. The API key is read from the server environment on each call and
- * is only handed to the adapter — it never reaches a response, an audit row or
- * a log line.
+ * AI gateway. The active credential is read from the encrypted credential
+ * store; when no credential is active it falls back to the legacy server
+ * environment (`AI_PROVIDER` / `AI_API_KEY`) so existing deployments keep
+ * working. The API key is only handed to the adapter — it never reaches a
+ * response, an audit row or a log line.
  *
  * Provider classification (paid/free, internal/external) is always derived on
  * the server from the trusted provider catalog plus `AI_CONTENT_ALLOW_PAID_PROVIDER`;
@@ -68,7 +89,7 @@ export class ContentStudioGatewayService {
     private readonly audit: AuditService
   ) {}
 
-  private activeProviderId(): string {
+  private envProviderId(): string {
     return getAiConfig().provider || 'gemini';
   }
 
@@ -77,12 +98,28 @@ export class ContentStudioGatewayService {
     return classifyProvider(providerId);
   }
 
-  activePolicy(): ProviderClassification {
-    return this.policyFor(this.activeProviderId());
+  private async activeCredentialRow(tx?: any): Promise<any | null> {
+    const runner = tx || this.dataSource;
+    const rows: any[] = await runner.query(
+      `SELECT * FROM ai_content_provider_credentials
+        WHERE scope = $1 AND is_active = true AND deleted_at IS NULL
+        ORDER BY updated_at DESC LIMIT 1`,
+      [CREDENTIAL_SCOPE]
+    );
+    return rows.length ? rows[0] : null;
   }
 
-  private async providerRow(provider: string): Promise<any | null> {
-    const rows: any[] = await this.dataSource.query(
+  private async activeIdentity(): Promise<{ credential: any | null; provider: string }> {
+    const credential = await this.activeCredentialRow();
+    const provider = credential
+      ? cleanText(credential.provider_key, 60).toLowerCase()
+      : this.envProviderId();
+    return { credential, provider };
+  }
+
+  private async providerRow(provider: string, tx?: any): Promise<any | null> {
+    const runner = tx || this.dataSource;
+    const rows: any[] = await runner.query(
       `SELECT provider, model, enabled, is_paid, notes, updated_at FROM ai_content_providers WHERE provider = $1`,
       [provider]
     );
@@ -114,6 +151,59 @@ export class ContentStudioGatewayService {
     return policy;
   }
 
+  /**
+   * Resolves the provider/model/apiKey to use for one run and pins them.
+   *
+   * An active credential always wins; if none exists the legacy environment
+   * fallback is used. A credential that cannot be decrypted fails closed (it
+   * never silently falls back to another key or the environment). Passing the
+   * claim transaction pins the credential at claim time.
+   */
+  async resolveForRun(tx?: any): Promise<PinnedCredential> {
+    const config = getAiConfig();
+    const credential = await this.activeCredentialRow(tx);
+    let providerId: string;
+    let apiKey: string;
+    let credentialId: string | null = null;
+    let credentialName: string | null = null;
+    let source: 'credential' | 'env' = 'env';
+
+    if (credential) {
+      providerId = cleanText(credential.provider_key, 60).toLowerCase();
+      credentialId = String(credential.id);
+      credentialName = String(credential.display_name || '');
+      source = 'credential';
+      try {
+        apiKey = decryptCredentialSecret(String(credential.encrypted_secret || ''));
+      } catch {
+        throw studioErrors.credentialUnavailable();
+      }
+    } else {
+      providerId = this.envProviderId();
+      apiKey = config.apiKey;
+    }
+
+    const adapter = this.registry.resolve(providerId);
+    if (!adapter) throw studioErrors.notConfigured();
+    const policy = this.assertPolicyAllows(providerId);
+    const row = await this.providerRow(providerId, tx);
+    const model = cleanText((row && row.model) || config.model, 120);
+    if (!model || (adapter.requiresApiKey && !apiKey)) throw studioErrors.notConfigured();
+    if (!this.isEnabled(providerId, row)) throw studioErrors.providerDisabled();
+
+    return Object.freeze({
+      credentialId,
+      credentialName,
+      provider: providerId,
+      model,
+      apiKey,
+      source,
+      providerKind: policy.kind,
+      isPaid: policy.isPaid,
+      costStatus: policy.costStatus
+    });
+  }
+
   async describe(): Promise<{
     provider: string;
     model: string;
@@ -129,14 +219,31 @@ export class ContentStudioGatewayService {
     costLabel: string;
     requiresOptIn: boolean;
     optInEnabled: boolean;
+    credentialId: string | null;
+    credentialName: string | null;
+    credentialHint: string | null;
+    credentialSource: 'credential' | 'env';
   }> {
     const config = getAiConfig();
-    const providerId = this.activeProviderId();
+    const { credential, provider: providerId } = await this.activeIdentity();
     const adapter = this.registry.resolve(providerId);
     const row = await this.providerRow(providerId);
     const policy = this.policyFor(providerId);
     const model = cleanText((row && row.model) || config.model, 120);
-    const configured = !!adapter && !!model && (!adapter.requiresApiKey || !!config.apiKey);
+    let apiKey = config.apiKey;
+    let credentialReadable = true;
+    if (credential) {
+      try {
+        apiKey = decryptCredentialSecret(String(credential.encrypted_secret || ''));
+      } catch {
+        apiKey = '';
+        credentialReadable = false;
+      }
+    }
+    const configured =
+      !!adapter &&
+      !!model &&
+      (!adapter.requiresApiKey || (credential ? credentialReadable && !!apiKey : !!apiKey));
     return {
       provider: providerId,
       model,
@@ -151,13 +258,26 @@ export class ContentStudioGatewayService {
       costStatus: policy.costStatus,
       costLabel: policy.costLabel,
       requiresOptIn: policy.requiresOptIn,
-      optInEnabled: policy.optInEnabled
+      optInEnabled: policy.optInEnabled,
+      credentialId: credential ? String(credential.id) : null,
+      credentialName: credential ? String(credential.display_name || '') : null,
+      credentialHint: credential ? String(credential.secret_hint || '') : null,
+      credentialSource: credential ? 'credential' : 'env'
     };
   }
 
   async providers(): Promise<ProviderView[]> {
     const config = getAiConfig();
-    const activeId = this.activeProviderId();
+    const { credential, provider: activeId } = await this.activeIdentity();
+    let activeCredentialReadable = false;
+    if (credential) {
+      try {
+        decryptCredentialSecret(String(credential.encrypted_secret || ''));
+        activeCredentialReadable = true;
+      } catch {
+        activeCredentialReadable = false;
+      }
+    }
     const rows: any[] = await this.dataSource.query(
       `SELECT provider, model, enabled, is_paid, notes, updated_at FROM ai_content_providers ORDER BY provider`
     );
@@ -170,7 +290,10 @@ export class ContentStudioGatewayService {
       const policy = this.policyFor(id);
       const model = cleanText((row && row.model) || (id === activeId ? config.model : ''), 120);
       const requiresApiKey = adapter ? adapter.requiresApiKey : true;
-      const configured = !!adapter && !!model && (!requiresApiKey || !!config.apiKey);
+      const usesActiveCredential =
+        !!credential && cleanText(credential.provider_key, 60).toLowerCase() === id;
+      const apiKeyAvailable = usesActiveCredential ? activeCredentialReadable : !!config.apiKey;
+      const configured = !!adapter && !!model && (!requiresApiKey || apiKeyAvailable);
       out.push({
         provider: id,
         model,
@@ -233,15 +356,54 @@ export class ContentStudioGatewayService {
     return this.providers();
   }
 
-  async generate(input: StudioGenerationInput): Promise<StudioGenerationResult> {
+  private async recordCredentialSuccess(credentialId: string | null): Promise<void> {
+    if (!credentialId) return;
+    try {
+      await this.dataSource.query(
+        `UPDATE ai_content_provider_credentials
+            SET last_used_at = now(), status = 'ready', quota_status = 'unknown',
+                last_error_code = NULL, updated_at = now()
+          WHERE id = $1 AND deleted_at IS NULL`,
+        [credentialId]
+      );
+    } catch {
+      this.logger.warn('credential outcome update failed: success');
+    }
+  }
+
+  private async recordCredentialFailure(credentialId: string | null, code: string): Promise<void> {
+    if (!credentialId) return;
+    const outcome = credentialStatusForErrorCode(code);
+    const params: any[] = [credentialId, code];
+    let sql = `UPDATE ai_content_provider_credentials
+                  SET last_error_code = $2, updated_at = now()`;
+    if (outcome.status) {
+      params.push(outcome.status);
+      sql += `, status = $${params.length}`;
+    }
+    if (outcome.quotaStatus) {
+      params.push(outcome.quotaStatus);
+      sql += `, quota_status = $${params.length}`;
+    }
+    sql += ` WHERE id = $1 AND deleted_at IS NULL`;
+    try {
+      await this.dataSource.query(sql, params);
+    } catch {
+      this.logger.warn(`credential outcome update failed: ${code}`);
+    }
+  }
+
+  async generate(input: StudioGenerationInput, pinned?: PinnedCredential): Promise<StudioGenerationResult> {
     const config = getAiConfig();
-    const providerId = this.activeProviderId();
+    const active = pinned || (await this.resolveForRun());
+    const providerId = active.provider;
     const adapter = this.registry.resolve(providerId);
     if (!adapter) throw studioErrors.notConfigured();
+    this.assertPolicyAllows(providerId);
     const row = await this.providerRow(providerId);
-    const policy = this.assertPolicyAllows(providerId);
-    const model = cleanText((row && row.model) || config.model, 120);
-    if (!model || (adapter.requiresApiKey && !config.apiKey)) throw studioErrors.notConfigured();
+    const model = cleanText(active.model || (row && row.model) || config.model, 120);
+    const apiKey = active.apiKey;
+    if (!model || (adapter.requiresApiKey && !apiKey)) throw studioErrors.notConfigured();
     if (!this.isEnabled(providerId, row)) throw studioErrors.providerDisabled();
 
     const controller = new AbortController();
@@ -250,7 +412,7 @@ export class ContentStudioGatewayService {
     try {
       const response = await adapter.generate({
         model,
-        apiKey: config.apiKey,
+        apiKey,
         system: input.system,
         prompt: input.prompt,
         json: true,
@@ -267,6 +429,7 @@ export class ContentStudioGatewayService {
           throw new AiProviderError('AI_INVALID_RESPONSE');
         }
       }
+      await this.recordCredentialSuccess(active.credentialId);
       return {
         json,
         text: typeof response.text === 'string' ? response.text : '',
@@ -278,6 +441,7 @@ export class ContentStudioGatewayService {
     } catch (error) {
       const code = error instanceof AiProviderError ? error.code : controller.signal.aborted ? 'AI_TIMEOUT' : 'AI_UNAVAILABLE';
       this.logger.warn(`Content Studio provider ${providerId} failed: ${code}`);
+      await this.recordCredentialFailure(active.credentialId, code);
       throw studioErrors.providerFailed(code);
     } finally {
       clearTimeout(timer);

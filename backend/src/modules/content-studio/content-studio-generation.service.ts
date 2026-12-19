@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
 import { errors, ApiError } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
-import { ContentStudioGatewayService } from './content-studio-gateway.service';
+import { ContentStudioGatewayService, PinnedCredential } from './content-studio-gateway.service';
 import { ContentStudioQuotaService } from './content-studio-quota.service';
 import {
   ContentStudioSourcesService,
@@ -259,24 +259,15 @@ export class ContentStudioGenerationService {
     private readonly validation: ContentStudioValidationService
   ) {}
 
-  private async resolveProvider(): Promise<{
-    description: Awaited<ReturnType<ContentStudioGatewayService['describe']>>;
+  private async resolveProvider(tx?: any): Promise<{
+    pinned: PinnedCredential;
     context: GenerationProviderContext;
   }> {
-    const description = await this.gateway.describe();
-    if (!description.configured) throw studioErrors.notConfigured();
-    if (!description.allowed) {
-      const reason = !description.known
-        ? 'unknown_provider'
-        : description.costStatus === 'paid'
-          ? 'paid_not_allowed'
-          : 'cost_not_confirmed';
-      throw studioErrors.providerNotAllowed(description.provider, reason);
-    }
-    if (!description.enabled) throw studioErrors.providerDisabled();
+    const pinned = await this.gateway.resolveForRun(tx);
+    const policy = this.gateway.policyFor(pinned.provider);
     return {
-      description,
-      context: { provider: description.provider, providerKind: description.providerKind }
+      pinned,
+      context: { provider: pinned.provider, providerKind: policy.kind }
     };
   }
 
@@ -361,7 +352,7 @@ export class ContentStudioGenerationService {
 
     // Provider classification and configuration are resolved before any source
     // text is read, so a blocked provider never receives content.
-    const { description, context } = await this.resolveProvider();
+    const { context } = await this.resolveProvider();
     const { bundles } = await this.sources.forGenerationSources(specs, context);
     const primary = bundles[0].source;
     const sourceIds = specs.map((spec) => spec.sourceId);
@@ -378,22 +369,28 @@ export class ContentStudioGenerationService {
 
     const runToken = randomUUID();
     const claimed = await this.dataSource.transaction(async (tx) => {
+      // Pin the active credential inside the claim transaction: the request,
+      // usage row and provider call all use this immutable snapshot.
+      const claimedProvider = await this.resolveProvider(tx);
+      const pinned = claimedProvider.pinned;
+      const pinnedContext = claimedProvider.context;
       const usageId = await this.quota.reserveIn(
         tx,
         actor,
-        description.provider,
-        description.model,
+        pinned.provider,
+        pinned.model,
         count,
-        runToken
+        runToken,
+        pinned.credentialId
       );
-      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, pinnedContext);
       const requestRows = resultRows(
         await tx.query(
           `INSERT INTO ai_content_requests
              (requested_by, source_id, status, requested_count, question_type, difficulty, compliance_mode,
               grade, subject, chapter, topic, subtopic, learning_objective, page_from, page_to,
-              extra_instructions, provider, model, run_token, run_started_at)
-           VALUES ($1, $2, 'running', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, now())
+              extra_instructions, provider, model, credential_id, run_token, run_started_at)
+           VALUES ($1, $2, 'running', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, now())
            RETURNING *`,
           [
             actor,
@@ -411,8 +408,9 @@ export class ContentStudioGenerationService {
             pageFrom,
             pageTo,
             fields.extraInstructions,
-            description.provider,
-            description.model,
+            pinned.provider,
+            pinned.model,
+            pinned.credentialId,
             runToken
           ]
         )
@@ -446,7 +444,7 @@ export class ContentStudioGenerationService {
         permissionRevisions[sourceId] = revision.permissionRevision;
         contentRevisions[sourceId] = revision.contentRevision;
       }
-      return { request, usageId, permissionRevisions, contentRevisions };
+      return { request, usageId, permissionRevisions, contentRevisions, pinned, context: pinnedContext };
     });
 
     return this.runGeneration({
@@ -454,7 +452,8 @@ export class ContentStudioGenerationService {
       request: claimed.request,
       bundles,
       sourceIds,
-      provider: context,
+      provider: claimed.context,
+      pinned: claimed.pinned,
       count,
       startIndex: 0,
       usageId: claimed.usageId,
@@ -520,7 +519,7 @@ export class ContentStudioGenerationService {
     }
     const sourceIds = specs.map((spec) => spec.sourceId);
 
-    const { description, context } = await this.resolveProvider();
+    const { context } = await this.resolveProvider();
     // Reloads every source and checks active/status/license for each one.
     const { bundles } = await this.sources.forGenerationSources(specs, context);
 
@@ -548,10 +547,15 @@ export class ContentStudioGenerationService {
         throw errors.conflict('این درخواست در وضعیت قابل ادامه نیست.');
       }
 
+      // Pin the active credential inside the claim transaction: the request,
+      // usage row and provider call all use this immutable snapshot.
+      const claimedProvider = await this.resolveProvider(tx);
+      const pinned = claimedProvider.pinned;
+      const pinnedContext = claimedProvider.context;
       // Re-check every attached source inside the same transaction as the
       // claim, locking the rows FOR SHARE, so a license change, deactivation
       // or archive between selection and continuation cannot slip through.
-      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, pinnedContext);
       if (!sourceRows.length) {
         // Backfill provenance for a legacy single-source request that predates
         // the join table, inside the same claim transaction.
@@ -611,15 +615,17 @@ export class ContentStudioGenerationService {
         await tx.query(
           `UPDATE ai_content_requests
               SET status = 'running', run_token = $2, run_started_at = now(), generated_count = $3,
-                  provider = $4, model = $5, error_code = NULL, error_message = '', finished_at = NULL
-            WHERE id = $1 AND status = $6 AND run_token IS NOT DISTINCT FROM $7
+                  provider = $4, model = $5, credential_id = $6, error_code = NULL, error_message = '',
+                  finished_at = NULL
+            WHERE id = $1 AND status = $7 AND run_token IS NOT DISTINCT FROM $8
             RETURNING *`,
           [
             requestId,
             runToken,
             effectiveGenerated,
-            description.provider,
-            description.model,
+            pinned.provider,
+            pinned.model,
+            pinned.credentialId,
             status,
             request.run_token ?? null
           ]
@@ -630,10 +636,11 @@ export class ContentStudioGenerationService {
       const usageId = await this.quota.reserveIn(
         tx,
         actor,
-        description.provider,
-        description.model,
+        pinned.provider,
+        pinned.model,
         remaining,
-        runToken
+        runToken,
+        pinned.credentialId
       );
       await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, requestId]);
       const permissionRevisions: Record<string, number> = {};
@@ -648,7 +655,9 @@ export class ContentStudioGenerationService {
         startIndex: effectiveGenerated,
         usageId,
         permissionRevisions,
-        contentRevisions
+        contentRevisions,
+        pinned,
+        context: pinnedContext
       };
     });
 
@@ -657,7 +666,8 @@ export class ContentStudioGenerationService {
       request: claimed.request,
       bundles,
       sourceIds,
-      provider: context,
+      provider: claimed.context,
+      pinned: claimed.pinned,
       count: claimed.remaining,
       startIndex: claimed.startIndex,
       usageId: claimed.usageId,
@@ -674,6 +684,7 @@ export class ContentStudioGenerationService {
     bundles: GenerationSourceBundle[];
     sourceIds: string[];
     provider: GenerationProviderContext;
+    pinned: PinnedCredential;
     count: number;
     startIndex: number;
     usageId: string;
@@ -682,7 +693,7 @@ export class ContentStudioGenerationService {
     runToken: string;
     ip?: string;
   }) {
-    const { actor, request, bundles, sourceIds, provider, count, startIndex, usageId, runToken } = input;
+    const { actor, request, bundles, sourceIds, provider, pinned, count, startIndex, usageId, runToken } = input;
     const permissionRevisions = input.permissionRevisions || {};
     const contentRevisions = input.contentRevisions || {};
     const leaseSources = sourceIds.map((sourceId) => ({
@@ -746,11 +757,14 @@ export class ContentStudioGenerationService {
         provider,
         sources: leaseSources
       });
-      generation = await this.gateway.generate({
-        system: prompt.system,
-        prompt: prompt.prompt,
-        maxTokens: Math.min(8192, 600 + count * 700)
-      });
+      generation = await this.gateway.generate(
+        {
+          system: prompt.system,
+          prompt: prompt.prompt,
+          maxTokens: Math.min(8192, 600 + count * 700)
+        },
+        pinned
+      );
     } catch (error) {
       releaseReason = 'failed';
       if (leasesAcquired) {

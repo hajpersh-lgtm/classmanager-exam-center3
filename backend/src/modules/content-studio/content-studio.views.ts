@@ -83,6 +83,7 @@ export function requestView(
     extraInstructions: row.extra_instructions || '',
     provider: row.provider,
     model: row.model,
+    credentialId: row.credential_id || null,
     promptTokens: row.prompt_tokens,
     completionTokens: row.completion_tokens,
     errorCode: row.error_code,

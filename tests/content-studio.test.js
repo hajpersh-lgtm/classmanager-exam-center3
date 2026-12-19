@@ -52,3 +52,20 @@ test('the studio UI never calls a provider directly or embeds a key', () => {
   assert.doesNotMatch(module, /AI_API_KEY\s*[:=]\s*['"][^'"]+['"]/);
   assert.doesNotMatch(module, /x-goog-api-key/i);
 });
+
+test('the provider tab includes the API management section and its operations', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  assert.ok(module.includes('مدیریت APIها'), 'missing API management title');
+  for (const label of ['تست اتصال', 'فعال‌سازی', 'ویرایش نام', 'جایگزینی کلید', 'حذف', 'تاریخچه']) {
+    assert.ok(module.includes(label), 'missing API management control: ' + label);
+  }
+  assert.match(module, /providers\/credentials/);
+  assert.match(module, /providers\/credentials\/test/);
+  assert.match(module, /\/activate/);
+  assert.match(module, /\/history/);
+  assert.match(module, /confirmDialog\(/);
+  assert.match(module, /danger:\s*true/);
+  assert.match(module, /secretHint/);
+  assert.match(module, /type:\s*'password'/);
+  assert.doesNotMatch(module, /encrypted_secret/);
+});

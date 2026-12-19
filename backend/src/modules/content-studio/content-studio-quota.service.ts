@@ -271,10 +271,11 @@ export class ContentStudioQuotaService {
     provider: string,
     model: string,
     requestedQuestions: number,
-    runToken: string | null = null
+    runToken: string | null = null,
+    credentialId: string | null = null
   ): Promise<string> {
     return this.dataSource.transaction((tx) =>
-      this.reserveIn(tx, actor, provider, model, requestedQuestions, runToken)
+      this.reserveIn(tx, actor, provider, model, requestedQuestions, runToken, credentialId)
     );
   }
 
@@ -288,7 +289,8 @@ export class ContentStudioQuotaService {
     provider: string,
     model: string,
     requestedQuestions: number,
-    runToken: string | null = null
+    runToken: string | null = null,
+    credentialId: string | null = null
   ): Promise<string> {
     {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [0x43535455]);
@@ -355,9 +357,9 @@ export class ContentStudioQuotaService {
       const inserted: any[] = rowsOf(
         await tx.query(
           `INSERT INTO ai_content_usage
-             (actor_user_id, provider, model, status, reserved_questions, reserved_until, run_token)
+             (actor_user_id, provider, model, status, reserved_questions, reserved_until, run_token, credential_id)
            VALUES ($1, $2, $3, 'reserved', $4,
-                   now() + ($5::int * interval '1 millisecond'), $6)
+                   now() + ($5::int * interval '1 millisecond'), $6, $7)
            RETURNING id`,
           [
             actor,
@@ -365,7 +367,8 @@ export class ContentStudioQuotaService {
             model,
             Math.max(0, Math.trunc(requestedQuestions)),
             QUOTA_RESERVATION_MS,
-            runToken
+            runToken,
+            credentialId
           ]
         )
       );

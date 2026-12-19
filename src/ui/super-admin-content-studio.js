@@ -1116,16 +1116,328 @@
 
   // ------------------------------------------------------------- provider
 
+  const CREDENTIAL_STATUS = {
+    unverified: { label: 'تست‌نشده', tone: 'gray' },
+    ready: { label: 'آماده', tone: 'green' },
+    needs_review: { label: 'نیازمند بررسی', tone: 'orange' },
+    quota_exhausted: { label: 'سهمیه تمام‌شده', tone: 'red' },
+    rate_limited: { label: 'محدودیت نرخ', tone: 'orange' }
+  };
+  const CREDENTIAL_QUOTA = {
+    unknown: { label: 'نامشخص', tone: 'gray' },
+    exhausted: { label: 'تمام‌شده', tone: 'red' },
+    rate_limited: { label: 'محدودیت نرخ', tone: 'orange' }
+  };
+
+  function credentialTestText(item) {
+    if (!item.lastTestedAt && !item.lastTestStatus) return 'تست نشده';
+    if (item.lastTestStatus === 'success') return 'موفق';
+    if (item.lastTestStatus === 'failed') {
+      return 'ناموفق' + (item.lastTestError ? ' (' + item.lastTestError + ')' : '');
+    }
+    return 'نامشخص';
+  }
+
+  function credentialQuotaLabel(status) {
+    return (CREDENTIAL_QUOTA[status] && CREDENTIAL_QUOTA[status].label) || 'نامشخص';
+  }
+
+  function renderCredentialManagement(ctx, credsData) {
+    const client = ctx.env.client;
+    const providers = (credsData && credsData.providers) || [];
+    const items = (credsData && credsData.items) || [];
+    const reload = () => ctx.reload();
+
+    const nameInput = D.input({ placeholder: 'مثلاً کلید اصلی سرویس', maxlength: 120 });
+    const providerSelect = D.select(
+      providers.map((provider) => ({
+        value: provider.provider,
+        label:
+          provider.provider +
+          ' — ' +
+          (provider.costLabel || 'وضعیت هزینه نامشخص') +
+          (provider.allowed ? '' : ' (نیازمند تأیید صریح سرور)')
+      })),
+      providers.length ? providers[0].provider : '',
+      { disabled: !providers.length }
+    );
+    const keyInput = D.input({
+      type: 'password',
+      placeholder: 'API Key',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
+    const activateCheck = D.input({ type: 'checkbox' });
+    const draftResult = h('div', { class: 'muted small' });
+    const formError = h('div');
+    const testDraftBtn = D.button('تست اتصال', { variant: 'ghost', small: true });
+    const saveBtn = D.button('ذخیره', { small: true });
+
+    testDraftBtn.addEventListener('click', ctx.env.withBusy(testDraftBtn, async () => {
+      formError.textContent = '';
+      draftResult.textContent = 'در حال تست اتصال…';
+      try {
+        const result = await client.post('/admin/content-studio/providers/credentials/test', {
+          providerKey: providerSelect.value,
+          apiKey: keyInput.value.trim()
+        });
+        draftResult.textContent = result && result.ok
+          ? 'اتصال موفق بود.'
+          : 'اتصال ناموفق بود' + (result && result.errorCode ? ' (' + result.errorCode + ')' : '');
+      } catch (error) {
+        draftResult.textContent = '';
+        formError.appendChild(ctx.env.errorBox((error && error.message) || 'تست اتصال انجام نشد.'));
+      }
+    }));
+
+    saveBtn.addEventListener('click', ctx.env.withBusy(saveBtn, async () => {
+      formError.textContent = '';
+      try {
+        await client.post('/admin/content-studio/providers/credentials', {
+          displayName: nameInput.value.trim(),
+          providerKey: providerSelect.value,
+          apiKey: keyInput.value.trim(),
+          activate: activateCheck.checked
+        });
+        D.toast('API ذخیره شد.', 'success');
+        await reload();
+      } catch (error) {
+        formError.appendChild(ctx.env.errorBox((error && error.message) || 'ذخیرهٔ API انجام نشد.'));
+      }
+    }));
+
+    const addForm = h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', { text: 'افزودن API جدید' })),
+      D.field('نام نمایشی (اجباری)', nameInput),
+      D.field('ارائه‌دهنده', providerSelect),
+      D.field('API Key', keyInput, 'کلید فقط به‌صورت رمزنگاری‌شده روی سرور نگهداری می‌شود و هرگز بازگردانده نمی‌شود.'),
+      h('label', { class: 'inline' }, activateCheck, h('span', { class: 'small', text: 'تنظیم به‌عنوان API فعال' })),
+      h('div', { class: 'inline' }, testDraftBtn, saveBtn),
+      draftResult,
+      formError
+    );
+
+    const listHost = h('div');
+    if (!items.length) {
+      listHost.appendChild(D.emptyState(
+        'هنوز API ثبت نشده است',
+        'اولین API Key را در فرم بالا با نام نمایشی و ارائه‌دهندهٔ پشتیبانی‌شده ثبت کنید؛ تا پیش از ثبت API فعال، تنظیمات محیطی سرور استفاده می‌شود.'
+      ));
+    }
+
+    items.forEach((item) => {
+      const active = item.isActive === true;
+      const statusInfo = CREDENTIAL_STATUS[item.status] || { label: item.status || 'نامشخص', tone: 'gray' };
+      const quotaInfo = CREDENTIAL_QUOTA[item.quotaStatus] || CREDENTIAL_QUOTA.unknown;
+
+      const testBtn = D.button('تست اتصال', { variant: 'ghost', small: true });
+      const activateBtn = active ? null : D.button('فعال‌سازی', { variant: 'primary', small: true });
+      const editNameBtn = D.button('ویرایش نام', { variant: 'ghost', small: true });
+      const replaceKeyBtn = D.button('جایگزینی کلید', { variant: 'ghost', small: true });
+      const historyBtn = D.button('تاریخچه', { variant: 'ghost', small: true });
+      const deleteBtn = D.button('حذف', {
+        variant: 'ghost',
+        small: true,
+        disabled: active,
+        title: active ? 'API فعال تا جایگزینی موفق قابل حذف نیست.' : ''
+      });
+      deleteBtn.classList.add('btn-danger');
+
+      testBtn.addEventListener('click', ctx.env.withBusy(testBtn, async () => {
+        try {
+          const result = await client.post('/admin/content-studio/providers/credentials/' + item.id + '/test', {});
+          D.toast(
+            result && result.ok
+              ? 'اتصال موفق بود.'
+              : 'اتصال ناموفق بود' + (result && result.errorCode ? ' (' + result.errorCode + ')' : ''),
+            result && result.ok ? 'success' : 'error'
+          );
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'تست اتصال انجام نشد.', 'error');
+        }
+      }));
+
+      if (activateBtn) {
+        activateBtn.addEventListener('click', ctx.env.withBusy(activateBtn, async () => {
+          const confirmed = await D.confirmDialog({
+            title: 'فعال‌سازی API',
+            message: 'API «' + item.displayName + '» به‌عنوان تنها API فعال استودیو تنظیم شود؟',
+            confirmText: 'فعال‌سازی'
+          });
+          if (!confirmed) return;
+          try {
+            await client.post('/admin/content-studio/providers/credentials/' + item.id + '/activate', {});
+            D.toast('API فعال شد.', 'success');
+            await reload();
+          } catch (error) {
+            D.toast((error && error.message) || 'فعال‌سازی انجام نشد.', 'error');
+          }
+        }));
+      }
+
+      const nameHost = h('div', { class: 'inline', hidden: true });
+      const nameEditInput = D.input({ value: item.displayName || '', maxlength: 120 });
+      const nameSaveBtn = D.button('ذخیرهٔ نام', { variant: 'primary', small: true });
+      nameSaveBtn.addEventListener('click', ctx.env.withBusy(nameSaveBtn, async () => {
+        try {
+          await client.patch('/admin/content-studio/providers/credentials/' + item.id, {
+            displayName: nameEditInput.value.trim()
+          });
+          D.toast('نام API ویرایش شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'ویرایش نام انجام نشد.', 'error');
+        }
+      }));
+      D.append(nameHost, [nameEditInput, nameSaveBtn]);
+      editNameBtn.addEventListener('click', () => {
+        nameHost.hidden = !nameHost.hidden;
+      });
+
+      const keyHost = h('div', { class: 'inline', hidden: true });
+      const replaceInput = D.input({
+        type: 'password',
+        placeholder: 'کلید API جدید',
+        autocomplete: 'off',
+        spellcheck: 'false'
+      });
+      const replaceSaveBtn = D.button('ذخیرهٔ کلید جدید', { variant: 'primary', small: true });
+      replaceSaveBtn.addEventListener('click', ctx.env.withBusy(replaceSaveBtn, async () => {
+        try {
+          await client.patch('/admin/content-studio/providers/credentials/' + item.id, {
+            apiKey: replaceInput.value.trim()
+          });
+          replaceInput.value = '';
+          D.toast('کلید API جایگزین شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'جایگزینی کلید انجام نشد.', 'error');
+        }
+      }));
+      D.append(keyHost, [replaceInput, replaceSaveBtn]);
+      replaceKeyBtn.addEventListener('click', () => {
+        keyHost.hidden = !keyHost.hidden;
+      });
+
+      const historyHost = h('div', { hidden: true });
+      let historyLoaded = false;
+      historyBtn.addEventListener('click', ctx.env.withBusy(historyBtn, async () => {
+        if (!historyHost.hidden && historyLoaded) {
+          historyHost.hidden = true;
+          return;
+        }
+        historyHost.hidden = false;
+        try {
+          const data = await client.get('/admin/content-studio/providers/credentials/' + item.id + '/history');
+          historyHost.textContent = '';
+          const events = data.events || [];
+          const usage = data.usage || [];
+          historyHost.appendChild(h('div', { class: 'field-label', text: 'رویدادهای ممیزی' }));
+          historyHost.appendChild(events.length
+            ? table(
+                ['زمان', 'عملیات', 'جزئیات'],
+                events.map((event) => [
+                  event.createdAt ? U.formatDateTime(event.createdAt) : '—',
+                  event.action,
+                  snippet(JSON.stringify(event.metadata || {}), 120)
+                ])
+              )
+            : h('div', { class: 'muted small', text: 'رویدادی ثبت نشده است.' }));
+          historyHost.appendChild(h('div', { class: 'field-label', text: 'مصرف این API' }));
+          historyHost.appendChild(usage.length
+            ? table(
+                ['زمان', 'وضعیت', 'سؤال', 'توکن', 'خطا'],
+                usage.map((row) => [
+                  row.createdAt ? U.formatDateTime(row.createdAt) : '—',
+                  row.status,
+                  fa(row.questionCount),
+                  fa(row.totalTokens || 0),
+                  row.errorCode || '—'
+                ])
+              )
+            : h('div', { class: 'muted small', text: 'مصرفی ثبت نشده است.' }));
+          historyLoaded = true;
+        } catch (error) {
+          historyHost.textContent = '';
+          historyHost.appendChild(ctx.env.errorBox((error && error.message) || 'تاریخچه بارگذاری نشد.'));
+        }
+      }));
+
+      deleteBtn.addEventListener('click', ctx.env.withBusy(deleteBtn, async () => {
+        if (active) {
+          D.toast('API فعال تا جایگزینی موفق قابل حذف نیست؛ ابتدا API جایگزین را فعال کنید.', 'error');
+          return;
+        }
+        const confirmed = await D.confirmDialog({
+          title: 'حذف API',
+          message: 'API «' + item.displayName + '» برای همیشه حذف شود؟ کلید رمزنگاری‌شده پاک می‌شود و این عملیات بازگشت‌پذیر نیست.',
+          confirmText: 'حذف',
+          danger: true
+        });
+        if (!confirmed) return;
+        try {
+          await client.del('/admin/content-studio/providers/credentials/' + item.id);
+          D.toast('API حذف شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'حذف انجام نشد.', 'error');
+        }
+      }));
+
+      listHost.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('div', null,
+            h('strong', { text: item.displayName }),
+            h('div', { class: 'muted small', text: item.providerKey + ' · کلید: ' + (item.secretHint || '••••') })
+          ),
+          h('div', { class: 'inline' },
+            active ? badge('API فعال', 'violet') : badge('غیرفعال', 'gray'),
+            badge(statusInfo.label, statusInfo.tone),
+            item.providerAllowed === false ? badge('نیازمند تأیید صریح سرور', 'orange') : null
+          )
+        ),
+        h('div', { class: 'grid-2' },
+          h('div', null,
+            h('div', { class: 'muted small', text: 'وضعیت آخرین تست: ' + credentialTestText(item) }),
+            h('div', { class: 'muted small', text: 'وضعیت سهمیه: ' + credentialQuotaLabel(item.quotaStatus) }),
+            item.lastErrorCode ? h('div', { class: 'muted small', text: 'آخرین خطای Provider: ' + item.lastErrorCode }) : null
+          ),
+          h('div', null,
+            h('div', { class: 'muted small', text: 'آخرین استفاده: ' + (item.lastUsedAt ? U.formatDateTime(item.lastUsedAt) : '—') }),
+            h('div', { class: 'muted small', text: 'ثبت: ' + (item.createdAt ? U.formatDateTime(item.createdAt) : '—') }),
+            h('div', { class: 'muted small', text: 'آخرین تغییر: ' + (item.updatedAt ? U.formatDateTime(item.updatedAt) : '—') })
+          )
+        ),
+        active ? h('div', { class: 'muted small', text: 'برای حذف این API ابتدا API جایگزین را فعال کنید.' }) : null,
+        h('div', { class: 'inline' }, testBtn, activateBtn, editNameBtn, replaceKeyBtn, historyBtn, deleteBtn),
+        nameHost,
+        keyHost,
+        historyHost
+      ));
+    });
+
+    return card('مدیریت APIها', h('div', null,
+      h('div', { class: 'notice' }, h('span', { text: 'می‌توانید چند API Key از ارائه‌دهندگان پشتیبانی‌شده ثبت کنید؛ فقط یک API در هر زمان فعال است و کلیدها فقط ماسک‌شده نمایش داده می‌شوند.' })),
+      addForm,
+      listHost
+    ));
+  }
+
   async function renderProvider(ctx) {
     const client = ctx.env.client;
-    const data = await client.get('/admin/content-studio/providers');
+    const [data, credsData] = await Promise.all([
+      client.get('/admin/content-studio/providers'),
+      client.get('/admin/content-studio/providers/credentials')
+    ]);
     const host = h('div');
     ctx.body.textContent = '';
     D.append(ctx.body, [
       card('تنظیمات Provider هوش مصنوعی', h('div', null,
         h('div', { class: 'notice notice-warn' }, h('span', { text: 'کلید API فقط در متغیرهای محیطی سرور (AI_API_KEY) نگهداری می‌شود و در هیچ پاسخ API، صفحه یا لاگ نمایش داده نمی‌شود. هزینهٔ Provider ممکن است به مدل، حساب، سهمیه و وضعیت صورتحساب وابسته باشد؛ Provider هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.' })),
         host
-      ))
+      )),
+      renderCredentialManagement(ctx, credsData || { items: [], providers: [] })
     ]);
     const items = data.items || [];
     if (!items.length) {
