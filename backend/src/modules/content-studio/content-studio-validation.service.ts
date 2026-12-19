@@ -73,6 +73,55 @@ const CMQ_TO_APP: Record<string, string> = {
   short_answer: 'short'
 };
 
+/**
+ * Stop words and generic exam phrasing that must never count as content
+ * evidence when matching a question against a textbook page.
+ */
+const GENERIC_TOKENS = new Set(
+  [
+    'است', 'هست', 'نیست', 'بود', 'باشد', 'باشند', 'شود', 'شوند', 'شده', 'شد', 'کرد', 'کند', 'کنید', 'کنیم',
+    'دهید', 'دهد', 'دارد', 'دارند', 'داشت', 'برای', 'درباره', 'دربارهٔ', 'از', 'به', 'در', 'با', 'را', 'که',
+    'این', 'آن', 'یک', 'دو', 'سه', 'چهار', 'پنج', 'شش', 'هفت', 'هشت', 'نه', 'ده', 'کدام', 'کدامیک', 'کدام‌یک',
+    'گزینه', 'گزینهٔ', 'درست', 'صحیح', 'نادرست', 'غلط', 'سؤال', 'سوال', 'پاسخ', 'توضیح', 'بیان', 'بنویسید',
+    'انتخاب', 'می', 'می‌شود', 'می‌دهد', 'نیز', 'یا', 'و', 'اگر', 'تا', 'بر', 'هم', 'چه', 'چی', 'کسی', 'زیر',
+    'بالا', 'متن', 'کتاب', 'صفحه', 'فصل', 'درس', 'آزمون', 'امتحان', 'شامل', 'مورد', 'طبق', 'براساس', 'براساس',
+    'زیر', 'دیگر', 'همه', 'هر', 'خیلی', 'بسیار', 'پس', 'اما', 'ولی', 'چون', 'زیرا', 'بنابراین', 'مانند', 'مثل',
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those', 'are', 'is', 'was', 'were', 'be',
+    'been', 'being', 'have', 'has', 'had', 'which', 'what', 'who', 'whom', 'whose', 'when', 'where', 'why',
+    'how', 'into', 'onto', 'over', 'under', 'about', 'above', 'below', 'between', 'through', 'during', 'before',
+    'after', 'then', 'than', 'not', 'can', 'could', 'should', 'would', 'will', 'shall', 'may', 'might', 'must',
+    'lesson', 'chapter', 'question', 'answer', 'correct', 'incorrect', 'option', 'options', 'choose', 'select',
+    'true', 'false', 'following', 'statement', 'best', 'best', 'page', 'book', 'text', 'example', 'given'
+  ].map((token) => D.normalize(token))
+);
+
+const MIN_SHARED_CONTENT_TOKENS = 2;
+const MIN_QUESTION_COVERAGE = 0.25;
+
+function parseExplicitPageNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^[1-9]\d*$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function contentTokens(value: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const token of D.tokens(value)) {
+    if (token.length < 3) continue;
+    if (/^[0-9]+$/.test(token)) continue;
+    if (GENERIC_TOKENS.has(token)) continue;
+    tokens.add(token);
+  }
+  return tokens;
+}
+
 function faToEnDigits(value: string): string {
   const persian = '۰۱۲۳۴۵۶۷۸۹';
   const arabic = '٠١٢٣٤٥٦٧٨٩';
@@ -138,28 +187,40 @@ export class ContentStudioValidationService {
               pages: ctx.pages || []
             }
           ];
-    const citedSourceId = String(input.sourceId ?? input.source_id ?? '').trim();
+    const rawCitedSourceId = input.sourceId ?? input.source_id;
+    const citedSourceId = typeof rawCitedSourceId === 'string' ? rawCitedSourceId.trim() : '';
     let chosenSource: StudioSourceContext | null = null;
     let attributionIssue = '';
-    if (sources.length === 1) {
-      if (citedSourceId && citedSourceId !== sources[0].sourceId) {
-        attributionIssue = 'شناسهٔ منبع اعلام‌شده با منبع این درخواست تطبیق ندارد.';
-      } else {
-        chosenSource = sources[0];
-      }
-    } else if (!citedSourceId) {
-      attributionIssue = 'منبع سؤال مشخص نشده است؛ در درخواست چندمنبعی هر سؤال باید شناسهٔ منبع خود را ذکر کند.';
+    if (!citedSourceId) {
+      attributionIssue =
+        sources.length > 1
+          ? 'منبع سؤال مشخص نشده است؛ در درخواست چندمنبعی هر سؤال باید شناسهٔ منبع خود را ذکر کند.'
+          : 'شناسهٔ منبع سؤال ذکر نشده است؛ استناد کتاب قابل تأیید نیست.';
     } else {
-      chosenSource = sources.find((source) => source.sourceId === citedSourceId) || null;
+      chosenSource = sources.find((source) => source.sourceId && source.sourceId === citedSourceId) || null;
       if (!chosenSource) {
-        attributionIssue = 'منبع اعلام‌شده در فهرست منابع این درخواست وجود ندارد.';
+        attributionIssue =
+          sources.length > 1
+            ? 'منبع اعلام‌شده در فهرست منابع این درخواست وجود ندارد.'
+            : 'شناسهٔ منبع اعلام‌شده با منبع این درخواست تطبیق ندارد.';
       }
     }
-    const sourcePage = Number.isFinite(Number(input.sourcePage))
-      ? Number(input.sourcePage)
-      : chosenSource?.pageFrom != null
-        ? Number(chosenSource.pageFrom)
-        : null;
+    // The model must cite an explicit positive integer page. Missing, null,
+    // empty, zero, negative, fractional or non-numeric values are rejected
+    // outright; there is no fallback to pageFrom or the first page.
+    const sourcePage = chosenSource ? parseExplicitPageNumber(input.sourcePage) : null;
+    const pageWithinRange =
+      chosenSource != null &&
+      sourcePage != null &&
+      (chosenSource.pageFrom == null || sourcePage >= Number(chosenSource.pageFrom)) &&
+      (chosenSource.pageTo == null || sourcePage <= Number(chosenSource.pageTo));
+    const pageExtracted =
+      pageWithinRange && chosenSource != null
+        ? chosenSource.pages.some((page) => Number(page.pageNumber) === sourcePage)
+        : false;
+    // Only a real, in-range, extracted page is stored as provenance; an
+    // invented source or page is never persisted as a confirmed citation.
+    const citationPage = pageExtracted ? sourcePage : null;
 
     const candidate: Record<string, any> = {
       text: input.text || '',
@@ -312,13 +373,16 @@ export class ContentStudioValidationService {
       subtopic: ctx.subtopic || '',
       learningObjective: ctx.learningObjective || '',
       gradingGuide: String(input.gradingGuide || input.rubric || '').slice(0, 4000),
+      sourceId: chosenSource?.sourceId ?? null,
       source: {
         sourceId: chosenSource?.sourceId ?? null,
         title: chosenSource?.sourceTitle || '',
         licenseStatus: chosenSource?.licenseStatus || '',
-        page: sourcePage
+        page: citationPage,
+        verified: verification.verified
       },
-      sourcePage,
+      sourcePage: citationPage,
+      sourceVerified: verification.verified,
       complianceMode,
       beyondTextbook,
       origin: 'ai_content_studio',
@@ -330,7 +394,7 @@ export class ContentStudioValidationService {
         version: 1,
         provenance: 'inferred',
         sourceProvenance: 'unknown',
-        page: sourcePage,
+        page: citationPage,
         extraction: { provider: ctx.provider, model: ctx.model, promptVersion: 'content-studio-v1' }
       }
     });
@@ -343,7 +407,7 @@ export class ContentStudioValidationService {
       sourceVerificationNote: verification.note,
       beyondTextbook,
       sourceId: chosenSource?.sourceId ?? null,
-      sourcePage
+      sourcePage: citationPage
     };
   }
 
@@ -406,51 +470,51 @@ export class ContentStudioValidationService {
     if (!source.pages.length) {
       return { verified: false, note: `متن استخراج‌شدهٔ ${title} در دسترس نیست؛ استناد کتاب قابل تأیید نیست.` };
     }
-    if (
-      sourcePage != null &&
-      ((source.pageFrom != null && sourcePage < source.pageFrom) || (source.pageTo != null && sourcePage > source.pageTo))
-    ) {
+    if (sourcePage == null) {
+      return {
+        verified: false,
+        note: `شمارهٔ صفحه به‌صورت صریح و عدد صحیح مثبت ذکر نشده است؛ استناد به ${title} قابل تأیید نیست.`
+      };
+    }
+    if ((source.pageFrom != null && sourcePage < Number(source.pageFrom)) || (source.pageTo != null && sourcePage > Number(source.pageTo))) {
       return { verified: false, note: `صفحهٔ ${sourcePage} خارج از محدودهٔ صفحات انتخاب‌شدهٔ ${title} است.` };
     }
-    const cited = sourcePage != null ? source.pages.find((page) => page.pageNumber === sourcePage) : null;
-    if (sourcePage != null && !cited) {
+    const cited = source.pages.find((page) => Number(page.pageNumber) === sourcePage);
+    if (!cited) {
       return { verified: false, note: `صفحهٔ ${sourcePage} در متن استخراج‌شدهٔ ${title} پیدا نشد.` };
     }
-    if (cited && cited.isScanned) {
+    if (cited.isScanned) {
       return { verified: false, note: `صفحهٔ ${sourcePage} در ${title} اسکن‌شده است و متن آن برای تطبیق در دسترس نیست.` };
     }
-    const pageText = cited
-      ? cited.text
-      : source.pages
-          .filter((page) => !page.isScanned)
-          .map((page) => page.text)
-          .join('\n');
+    const pageText = String(cited.text || '');
     if (!pageText.trim()) {
       return { verified: false, note: 'متن صفحهٔ منبع خالی است؛ استناد کتاب قابل تأیید نیست.' };
     }
-    const questionTokens = new Set(
-      D.tokens([draft.text || '', ...(Array.isArray(draft.options) ? draft.options : [])].join(' ')).filter(
-        (token) => token.length >= 3
-      )
+    // Only this single cited page is compared — never the whole source.
+    const pageTokens = contentTokens(pageText);
+    const questionTokens = contentTokens(
+      [draft.text || '', ...(Array.isArray(draft.options) ? draft.options : [])].join(' ')
     );
-    const pageTokens = new Set(D.tokens(pageText));
-    let overlap = 0;
-    questionTokens.forEach((token) => {
-      if (pageTokens.has(token)) overlap += 1;
-    });
-    if (overlap >= 1) {
+    if (questionTokens.size === 0 || pageTokens.size === 0) {
       return {
-        verified: true,
-        note: sourcePage != null
-          ? `متن سؤال با محتوای صفحهٔ ${sourcePage} ${title} تطبیق داده شد.`
-          : `متن سؤال با محتوای محدودهٔ صفحات ${title} تطبیق داده شد.`
+        verified: false,
+        note: `شواهد محتوایی کافی برای تطبیق سؤال با صفحهٔ ${sourcePage} ${title} وجود ندارد؛ بررسی انسانی لازم است.`
+      };
+    }
+    let shared = 0;
+    questionTokens.forEach((token) => {
+      if (pageTokens.has(token)) shared += 1;
+    });
+    const coverage = shared / questionTokens.size;
+    if (shared < MIN_SHARED_CONTENT_TOKENS || coverage < MIN_QUESTION_COVERAGE) {
+      return {
+        verified: false,
+        note: `تطبیق محتوایی کافی میان سؤال و متن صفحهٔ ${sourcePage} ${title} یافت نشد؛ استناد کتاب نیازمند بررسی انسانی است.`
       };
     }
     return {
-      verified: false,
-      note: sourcePage != null
-        ? `هیچ واژهٔ مشترکی میان سؤال و متن صفحهٔ ${sourcePage} ${title} پیدا نشد؛ استناد کتاب قابل تأیید نیست.`
-        : `هیچ واژهٔ مشترکی میان سؤال و متن ${title} پیدا نشد؛ استناد کتاب قابل تأیید نیست.`
+      verified: true,
+      note: `متن سؤال با محتوای صفحهٔ ${sourcePage} ${title} تطبیق داده شد.`
     };
   }
 

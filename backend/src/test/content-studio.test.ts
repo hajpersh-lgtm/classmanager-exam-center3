@@ -589,6 +589,165 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     assert.equal(beyond.payload.beyondTextbook, true);
   });
 
+  await t.test('strict citation validation rejects missing/invalid source and page evidence', async () => {
+    const { ContentStudioValidationService } = await import('../modules/content-studio/content-studio-validation.service');
+    const validationService = ctx.app.get(ContentStudioValidationService);
+    const sourceSingle = {
+      sourceId: 'source-single',
+      sourceTitle: 'کتاب تک‌منبع',
+      licenseStatus: 'derivative_allowed',
+      pageFrom: 1,
+      pageTo: 1,
+      pages: [
+        { pageNumber: 1, text: 'FractionsAlpha addition of fractions common denominators', isScanned: false },
+        { pageNumber: 2, text: 'GeometryBeta triangle area perimeter measurement', isScanned: false }
+      ]
+    };
+    const sourceA = {
+      sourceId: 'source-a',
+      sourceTitle: 'کتاب الف',
+      licenseStatus: 'derivative_allowed',
+      pageFrom: 1,
+      pageTo: 3,
+      pages: [{ pageNumber: 1, text: 'FractionsAlpha addition common denominators', isScanned: false }]
+    };
+    const sourceB = {
+      sourceId: 'source-b',
+      sourceTitle: 'کتاب ب',
+      licenseStatus: 'derivative_allowed',
+      pageFrom: 2,
+      pageTo: 4,
+      pages: [
+        { pageNumber: 2, text: 'GeometryBeta triangle area perimeter', isScanned: false },
+        { pageNumber: 3, text: '   ', isScanned: false },
+        { pageNumber: 4, text: 'AlgebraMulti scanned page text', isScanned: true }
+      ]
+    };
+    const makeCtx = (sources: any[], overrides: Record<string, any> = {}) => ({
+      requestId: randomUUID(),
+      sourceId: sources[0].sourceId,
+      sourceTitle: sources[0].sourceTitle,
+      licenseStatus: sources[0].licenseStatus,
+      sources,
+      grade: 'هفتم',
+      subject: 'ریاضی',
+      chapter: '',
+      topic: '',
+      subtopic: '',
+      learningObjective: '',
+      difficulty: 'متوسط',
+      requestedType: 'mcq',
+      complianceMode: 'exact',
+      provider: 'studio-test',
+      model: 'studio-test-model',
+      pages: [],
+      pageFrom: sources[0].pageFrom,
+      pageTo: sources[0].pageTo,
+      ...overrides
+    });
+    const singleCtx = makeCtx([sourceSingle]);
+    const multiCtx = makeCtx([sourceA, sourceB]);
+    const question = (overrides: Record<string, any> = {}) => ({
+      type: 'single_choice',
+      text: 'FractionsAlpha addition fractions',
+      options: ['FractionsAlpha', 'GeometryBeta', 'AlgebraMulti', 'Other'],
+      correct: 0,
+      explanation: 'پاسخ صحیح گزینه ۱ است.',
+      sourceId: 'source-single',
+      sourcePage: 1,
+      ...overrides
+    });
+    const assertUnverified = (result: any, label: string) => {
+      assert.equal(result.sourceVerified, false, `${label}: sourceVerified must be false`);
+      assert.ok(
+        result.issues.some((issue: any) => issue.code === 'SOURCE_UNVERIFIED' && issue.severity === 'warning'),
+        `${label}: SOURCE_UNVERIFIED warning expected: ${JSON.stringify(result.issues)}`
+      );
+      assert.equal(result.payload.humanReviewStatus, 'pending', `${label}: stays pending human review`);
+    };
+
+    const missingSource = validationService.validate(question({ sourceId: undefined }), singleCtx);
+    assertUnverified(missingSource, 'missing sourceId (single source)');
+    assert.equal(missingSource.sourceId, null);
+    assert.equal(missingSource.payload.source.sourceId, null);
+    assert.equal(missingSource.payload.source.page, null);
+    assert.equal(missingSource.sourcePage, null);
+
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'invalid-source-id', sourcePage: 2 }), multiCtx),
+      'invalid sourceId'
+    );
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'source-outside', sourcePage: 2 }), multiCtx),
+      'sourceId not in multi-source request'
+    );
+
+    const missingPage = validationService.validate(question({ sourcePage: undefined }), singleCtx);
+    assertUnverified(missingPage, 'missing sourcePage');
+    assert.equal(missingPage.sourcePage, null);
+    for (const [label, value] of [
+      ['null page', null],
+      ['zero page', 0],
+      ['negative page', -1],
+      ['fractional page', 1.5],
+      ['empty string page', ''],
+      ['NaN page', Number.NaN]
+    ] as Array<[string, any]>) {
+      const result = validationService.validate(question({ sourcePage: value }), singleCtx);
+      assertUnverified(result, label);
+      assert.equal(result.sourcePage, null, `${label}: invalid page must not be stored`);
+    }
+
+    assertUnverified(
+      validationService.validate(question({ sourcePage: 2 }), singleCtx),
+      'page outside selected range'
+    );
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'source-a', sourcePage: 3, text: 'FractionsAlpha addition' }), multiCtx),
+      'page not extracted from source'
+    );
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'source-a', sourcePage: 2, text: 'GeometryBeta triangle area' }), multiCtx),
+      'page belongs to another source'
+    );
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'source-b', sourcePage: 4, text: 'AlgebraMulti scanned page' }), multiCtx),
+      'scanned page'
+    );
+    assertUnverified(
+      validationService.validate(question({ sourceId: 'source-b', sourcePage: 3, text: 'GeometryBeta triangle area' }), multiCtx),
+      'empty page text'
+    );
+    assertUnverified(
+      validationService.validate(
+        question({
+          sourceId: 'source-a',
+          sourcePage: 1,
+          text: 'FractionsAlpha سؤال کدام گزینه درست است؟',
+          options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار']
+        }),
+        multiCtx
+      ),
+      'generic shared words with insufficient content evidence'
+    );
+
+    const valid = validationService.validate(
+      question({ sourceId: 'source-single', sourcePage: 1, text: 'FractionsAlpha addition fractions common denominators' }),
+      singleCtx
+    );
+    assert.equal(valid.sourceVerified, true, valid.sourceVerificationNote);
+    assert.equal(valid.sourceId, 'source-single');
+    assert.equal(valid.sourcePage, 1);
+    assert.equal(valid.payload.sourceId, 'source-single');
+    assert.equal(valid.payload.source.sourceId, 'source-single');
+    assert.equal(valid.payload.source.title, 'کتاب تک‌منبع');
+    assert.equal(valid.payload.source.page, 1);
+    assert.equal(valid.payload.source.verified, true);
+    assert.equal(valid.payload.sourcePage, 1);
+    assert.equal(valid.payload.humanReviewStatus, 'pending');
+    assert.ok(!valid.issues.some((issue: any) => issue.code === 'SOURCE_UNVERIFIED'));
+  });
+
   await t.test('human review: edit, reject, batch approval rules, license block and idempotent transfer', async () => {
     // Edit the second question into a contradictory state.
     const edited = await call('PATCH', `/admin/content-studio/questions/${secondQuestionId}`, {
@@ -1338,8 +1497,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     await waitSource(sourceB.body.id, ['ready']);
 
     const markers: Record<string, string> = {
-      [sourceA.body.id]: 'FractionsAlpha',
-      [sourceB.body.id]: 'GeometryBeta'
+      [sourceA.body.id]: 'FractionsAlpha addition',
+      [sourceB.body.id]: 'GeometryBeta triangle'
     };
     const prompts: string[] = [];
     registry.register({
@@ -1481,7 +1640,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       const crossBook = validationService.validate(
         {
           type: 'single_choice',
-          text: 'GeometryBeta: کدام گزینه درست است؟',
+          text: 'GeometryBeta triangle: کدام گزینه درست است؟',
           options: ['یک', 'دو', 'سه', 'چهار'],
           correct: 0,
           explanation: 'پاسخ صحیح گزینه ۱ است.',
@@ -1497,7 +1656,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       const correctBook = validationService.validate(
         {
           type: 'single_choice',
-          text: 'GeometryBeta: کدام گزینه درست است؟',
+          text: 'GeometryBeta triangle: کدام گزینه درست است؟',
           options: ['یک', 'دو', 'سه', 'چهار'],
           correct: 0,
           explanation: 'پاسخ صحیح گزینه ۱ است.',
@@ -1576,9 +1735,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     }
 
     const markers: Record<string, string> = {
-      [sourceA.body.id]: 'FractionsMulti',
-      [sourceB.body.id]: 'GeometryMulti',
-      [sourceC.body.id]: 'AlgebraMulti'
+      [sourceA.body.id]: 'FractionsMulti addition',
+      [sourceB.body.id]: 'GeometryMulti triangle',
+      [sourceC.body.id]: 'AlgebraMulti equation'
     };
     const calls: Array<{ meta: any; prompt: string }> = [];
     registry.register({

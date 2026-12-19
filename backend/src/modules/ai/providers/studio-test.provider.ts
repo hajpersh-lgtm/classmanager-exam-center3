@@ -52,6 +52,8 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
   const topic = String(meta.topic || 'مبحث کتاب');
   const base = `سؤال آزمایشی ${index + 1} دربارهٔ ${topic}`;
   const explanation = `پاسخ تشریحی سؤال آزمایشی ${index + 1} بر پایهٔ متن کتاب برای ${topic}.`;
+  const sources = Array.isArray(meta.sources) ? meta.sources : [];
+  const sourceId = sources[0] && sources[0].sourceId ? String(sources[0].sourceId) : undefined;
   if (type === 'tf') {
     return {
       type: 'true_false',
@@ -59,6 +61,7 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
       correct: index % 2 === 0,
       explanation,
       difficulty: meta.difficulty,
+      sourceId,
       sourcePage: meta.pageFrom || 1
     };
   }
@@ -69,6 +72,7 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
       acceptedAnswers: ['پاسخ نمونه', `پاسخ ${index + 1}`],
       explanation,
       difficulty: meta.difficulty,
+      sourceId,
       sourcePage: meta.pageFrom || 1
     };
   }
@@ -79,6 +83,7 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
       explanation,
       gradingGuide: 'معیار تصحیح: اشاره به مفهوم اصلی و ارائهٔ مثال.',
       difficulty: meta.difficulty,
+      sourceId,
       sourcePage: meta.pageFrom || 1
     };
   }
@@ -90,6 +95,7 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
       tolerance: 0.5,
       explanation,
       difficulty: meta.difficulty,
+      sourceId,
       sourcePage: meta.pageFrom || 1
     };
   }
@@ -100,6 +106,7 @@ function buildQuestion(meta: Record<string, any>, index: number): Record<string,
     correct: index % 4,
     explanation,
     difficulty: meta.difficulty,
+    sourceId,
     sourcePage: meta.pageFrom || 1
   };
 }
