@@ -605,7 +605,7 @@ In order, on the host:
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
 5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
-6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all 42 registered migrations (§8).
+6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all pending migrations (42 total on a fresh database; seven new ones for the current Content Studio change) (§8).
 7. Application started; `/api/v1/health/ready` is `200` and `/api/v1/health` reports the released commit (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
 9. First sign-in forces the password change; `GET /api/v1/admin/overview` then answers `200` (§9.3).
