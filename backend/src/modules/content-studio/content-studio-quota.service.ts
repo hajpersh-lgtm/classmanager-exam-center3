@@ -139,7 +139,9 @@ export class ContentStudioQuotaService {
    * A reservation is NOT released just because ten minutes passed: if it is
    * tied to a request whose run lease (`run_token` + recent `run_started_at`)
    * is still valid, the reservation is preserved and its hold window is
-   * extended. Otherwise it is released to `failed` with the explicit
+   * extended. Both tokens must be present and exactly equal; a missing token
+   * on either side is fail-closed and never keeps a reservation alive.
+   * Otherwise it is released to `failed` with the explicit
    * `RESERVATION_EXPIRED` error code, without touching provider token/cost
    * columns, and an audit event is recorded. The advisory transaction lock and
    * conditional UPDATE make concurrent/repeated recovery safe.
@@ -160,7 +162,8 @@ export class ContentStudioQuotaService {
               (COALESCE(u.reserved_until, u.created_at + ($2::int * interval '1 millisecond')) <= now()) AS expired,
               (r.id IS NOT NULL AND r.status = 'running' AND r.run_started_at IS NOT NULL
                AND r.run_started_at > now() - ($1::int * interval '1 millisecond')
-               AND (u.run_token IS NULL OR (r.run_token IS NOT NULL AND r.run_token = u.run_token))) AS active_request,
+               AND u.run_token IS NOT NULL AND r.run_token IS NOT NULL
+               AND r.run_token = u.run_token) AS active_request,
               r.status AS request_status, r.run_token AS request_run_token
          FROM ai_content_usage u
          LEFT JOIN ai_content_requests r ON r.id = u.request_id
@@ -195,6 +198,7 @@ export class ContentStudioQuotaService {
               requestId: row.request_id,
               reservedQuestions: Number(row.reserved_questions || 0),
               requestRunTokenPresent: !!row.request_run_token,
+              usageRunTokenPresent: !!row.usage_run_token,
               recovery: 'extended',
               reason: 'active_request_lease'
             }
@@ -213,9 +217,11 @@ export class ContentStudioQuotaService {
                 row.request_run_token &&
                 String(row.usage_run_token) !== String(row.request_run_token)
               ? 'run_token_mismatch'
-              : row.request_run_token && !row.usage_run_token
+              : !row.usage_run_token
                 ? 'usage_run_token_missing'
-                : 'stale_run_lease';
+                : !row.request_run_token
+                  ? 'request_run_token_missing'
+                  : 'stale_run_lease';
         const updated: any[] = rowsOf(
           await tx.query(
             `UPDATE ai_content_usage

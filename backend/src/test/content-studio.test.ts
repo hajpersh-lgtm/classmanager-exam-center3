@@ -4254,4 +4254,769 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       });
     }
   });
+
+  await t.test('quota recovery is fail-closed for missing run tokens and retries consume quota once', async () => {
+    const previousSettings = await call('GET', '/admin/content-studio/settings');
+    assert.equal(previousSettings.status, 200, JSON.stringify(previousSettings.body));
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+    const source = await uploadSource(
+      { title: 'کتاب بازیابی fail-closed', licenseStatus: 'derivative_allowed' },
+      textPdf(['QuotaFailClosed lesson fractions'], 'سلام بازیابی fail-closed')
+    );
+    assert.equal(source.status, 201, JSON.stringify(source.body));
+    await waitSource(source.body.id, ['ready']);
+    const usageIds: string[] = [];
+    const requestIds: string[] = [];
+    const insertRequest = async (input: {
+      status: string;
+      runToken: string | null;
+      runStartedAtSql: string;
+    }) => {
+      const id = randomUUID();
+      requestIds.push(id);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, $4, 1, $5, ${input.runStartedAtSql})`,
+        [id, admin.id, source.body.id, input.status, input.runToken]
+      );
+      return id;
+    };
+    const insertUsage = async (input: {
+      requestId: string | null;
+      reserved: number;
+      runToken: string | null;
+      reservedUntilSql: string;
+      tokens?: boolean;
+    }) => {
+      const id = randomUUID();
+      usageIds.push(id);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_usage
+           (id, actor_user_id, request_id, provider, model, status, reserved_questions,
+            reserved_until, run_token, prompt_tokens, completion_tokens, total_tokens, estimated_cost, currency, created_at)
+         VALUES ($1, $2, $3, 'studio-test', 'studio-test-model', 'reserved', $4, ${input.reservedUntilSql}, $5,
+                 $6, $7, $8, $9, $10, now())`,
+        [
+          id,
+          admin.id,
+          input.requestId,
+          input.reserved,
+          input.runToken,
+          input.tokens ? 11 : null,
+          input.tokens ? 7 : null,
+          input.tokens ? 18 : null,
+          input.tokens ? 0.0456 : null,
+          input.tokens ? 'USD' : ''
+        ]
+      );
+      return id;
+    };
+    const releaseAudit = async (usageId: string) =>
+      ctx.dataSource.query(
+        `SELECT metadata FROM audit_events
+          WHERE action = 'content_studio.quota.reservation_released' AND entity_id = $1`,
+        [usageId]
+      );
+    try {
+      // 1) Fresh running request with matching non-empty tokens: preserved.
+      const freshRequestId = await insertRequest({
+        status: 'running',
+        runToken: randomUUID(),
+        runStartedAtSql: 'now()'
+      });
+      const freshToken = (
+        await ctx.dataSource.query(`SELECT run_token FROM ai_content_requests WHERE id = $1`, [freshRequestId])
+      )[0].run_token;
+      const freshUsageId = await insertUsage({
+        requestId: freshRequestId,
+        reserved: 2,
+        runToken: freshToken,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const freshBefore = await ctx.dataSource.query(
+        `SELECT reserved_until FROM ai_content_usage WHERE id = $1`,
+        [freshUsageId]
+      );
+      await call('GET', '/admin/content-studio/usage');
+      const freshAfter = await ctx.dataSource.query(
+        `SELECT status, reserved_questions, reserved_until FROM ai_content_usage WHERE id = $1`,
+        [freshUsageId]
+      );
+      assert.equal(freshAfter[0].status, 'reserved');
+      assert.equal(Number(freshAfter[0].reserved_questions), 2);
+      assert.equal(
+        new Date(freshAfter[0].reserved_until).getTime(),
+        new Date(freshBefore[0].reserved_until).getTime()
+      );
+
+      // 2) Running fresh request with usage.run_token NULL: released, cost kept.
+      const missingUsageRequestId = await insertRequest({
+        status: 'running',
+        runToken: randomUUID(),
+        runStartedAtSql: 'now()'
+      });
+      const missingUsageId = await insertUsage({
+        requestId: missingUsageRequestId,
+        reserved: 3,
+        runToken: null,
+        reservedUntilSql: `now() + interval '5 minutes'`,
+        tokens: true
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const missingUsageRow = await ctx.dataSource.query(
+        `SELECT status, error_code, reserved_questions, reserved_until, prompt_tokens, completion_tokens,
+                total_tokens, estimated_cost, currency
+           FROM ai_content_usage WHERE id = $1`,
+        [missingUsageId]
+      );
+      assert.equal(missingUsageRow[0].status, 'failed');
+      assert.equal(missingUsageRow[0].error_code, 'RESERVATION_EXPIRED');
+      assert.equal(Number(missingUsageRow[0].reserved_questions), 0);
+      assert.equal(missingUsageRow[0].reserved_until, null);
+      assert.equal(Number(missingUsageRow[0].prompt_tokens), 11);
+      assert.equal(Number(missingUsageRow[0].completion_tokens), 7);
+      assert.equal(Number(missingUsageRow[0].total_tokens), 18);
+      assert.ok(Math.abs(Number(missingUsageRow[0].estimated_cost) - 0.0456) < 1e-9);
+      assert.equal(missingUsageRow[0].currency, 'USD');
+      const missingUsageAudit = await releaseAudit(missingUsageId);
+      assert.equal(missingUsageAudit.length, 1);
+      assert.equal(missingUsageAudit[0].metadata.reason, 'usage_run_token_missing');
+      assert.equal(missingUsageAudit[0].metadata.usageRunTokenPresent, false);
+      assert.equal(missingUsageAudit[0].metadata.requestRunTokenPresent, true);
+
+      // 3) Running fresh request with request.run_token NULL: released.
+      const missingRequestId = await insertRequest({
+        status: 'running',
+        runToken: null,
+        runStartedAtSql: 'now()'
+      });
+      const missingRequestUsageId = await insertUsage({
+        requestId: missingRequestId,
+        reserved: 2,
+        runToken: randomUUID(),
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const missingRequestRow = await ctx.dataSource.query(
+        `SELECT status, error_code, reserved_questions FROM ai_content_usage WHERE id = $1`,
+        [missingRequestUsageId]
+      );
+      assert.equal(missingRequestRow[0].status, 'failed');
+      assert.equal(missingRequestRow[0].error_code, 'RESERVATION_EXPIRED');
+      assert.equal(Number(missingRequestRow[0].reserved_questions), 0);
+      const missingRequestAudit = await releaseAudit(missingRequestUsageId);
+      assert.equal(missingRequestAudit.length, 1);
+      assert.equal(missingRequestAudit[0].metadata.reason, 'request_run_token_missing');
+
+      // 4) Different tokens: released.
+      const mismatchRequestId = await insertRequest({
+        status: 'running',
+        runToken: randomUUID(),
+        runStartedAtSql: 'now()'
+      });
+      const mismatchUsageId = await insertUsage({
+        requestId: mismatchRequestId,
+        reserved: 2,
+        runToken: randomUUID(),
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const mismatchAudit = await releaseAudit(mismatchUsageId);
+      assert.equal(mismatchAudit.length, 1);
+      assert.equal(mismatchAudit[0].metadata.reason, 'run_token_mismatch');
+
+      // 5) Failed request and stale running request: released.
+      const failedToken = randomUUID();
+      const failedRequestId = await insertRequest({
+        status: 'failed',
+        runToken: failedToken,
+        runStartedAtSql: 'now()'
+      });
+      const failedUsageId = await insertUsage({
+        requestId: failedRequestId,
+        reserved: 1,
+        runToken: failedToken,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const staleToken = randomUUID();
+      const staleRequestId = await insertRequest({
+        status: 'running',
+        runToken: staleToken,
+        runStartedAtSql: `now() - interval '11 minutes'`
+      });
+      const staleUsageId = await insertUsage({
+        requestId: staleRequestId,
+        reserved: 1,
+        runToken: staleToken,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const failedAudit = await releaseAudit(failedUsageId);
+      assert.equal(failedAudit.length, 1);
+      assert.equal(failedAudit[0].metadata.reason, 'request_not_running');
+      const staleAudit = await releaseAudit(staleUsageId);
+      assert.equal(staleAudit.length, 1);
+      assert.equal(staleAudit[0].metadata.reason, 'stale_run_lease');
+
+      // 6) Two concurrent workers release and audit a missing-token
+      // reservation exactly once.
+      const raceRequestId = await insertRequest({
+        status: 'running',
+        runToken: randomUUID(),
+        runStartedAtSql: 'now()'
+      });
+      const raceUsageId = await insertUsage({
+        requestId: raceRequestId,
+        reserved: 2,
+        runToken: null,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const [raceA, raceB] = await Promise.all([
+        call('GET', '/admin/content-studio/usage'),
+        call('GET', '/admin/content-studio/usage')
+      ]);
+      assert.equal(raceA.status, 200, JSON.stringify(raceA.body));
+      assert.equal(raceB.status, 200, JSON.stringify(raceB.body));
+      const raceAudit = await releaseAudit(raceUsageId);
+      assert.equal(raceAudit.length, 1);
+      assert.equal(raceAudit[0].metadata.reason, 'usage_run_token_missing');
+
+      // 7) Retrying a stale request whose old reservation has a missing token
+      // releases the old reservation and reserves the remaining questions once.
+      const retryRequestId = randomUUID();
+      requestIds.push(retryRequestId);
+      const retryToken = randomUUID();
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, generated_count,
+            question_type, difficulty, compliance_mode, provider, model, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 2, 0, 'mcq', 'متوسط', 'exact', 'studio-test', 'studio-test-model', $4, now() - interval '11 minutes')`,
+        [retryRequestId, admin.id, source.body.id, retryToken]
+      );
+      const sourceState = (await call('GET', `/admin/content-studio/sources/${source.body.id}`)).body;
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_request_sources
+           (request_id, source_id, position, page_from, page_to, permission_revision, content_revision)
+         VALUES ($1, $2, 0, 1, 1, $3, $4)`,
+        [retryRequestId, source.body.id, sourceState.permissionRevision, sourceState.contentRevision]
+      );
+      const retryReservationId = await insertUsage({
+        requestId: retryRequestId,
+        reserved: 2,
+        runToken: null,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const monthlyRows = await ctx.dataSource.query(
+        `SELECT
+           COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS succeeded,
+           COALESCE(sum(reserved_questions) FILTER (
+             WHERE status = 'reserved'
+               AND COALESCE(reserved_until, created_at + interval '10 minutes') > now()
+           ), 0)::int AS reserved
+         FROM ai_content_usage WHERE created_at >= date_trunc('month', now())`
+      );
+      const monthlyBefore = Number(monthlyRows[0].succeeded);
+      const monthlyLimit = monthlyBefore + Number(monthlyRows[0].reserved);
+      const tightSettings = await call('PUT', '/admin/content-studio/settings', {
+        monthlyQuestionLimit: Math.max(1, monthlyLimit)
+      });
+      assert.equal(tightSettings.status, 200, JSON.stringify(tightSettings.body));
+      const continued = await call('POST', `/admin/content-studio/requests/${retryRequestId}/continue`, {});
+      assert.equal(continued.status, 201, JSON.stringify(continued.body));
+      assert.equal(continued.body.request.status, 'completed');
+      assert.equal(continued.body.request.generatedCount, 2);
+      const oldReservation = await ctx.dataSource.query(
+        `SELECT status, error_code, reserved_questions FROM ai_content_usage WHERE id = $1`,
+        [retryReservationId]
+      );
+      assert.equal(oldReservation[0].status, 'failed');
+      assert.equal(oldReservation[0].error_code, 'RESERVATION_EXPIRED');
+      assert.equal(Number(oldReservation[0].reserved_questions), 0);
+      const retryAudit = await releaseAudit(retryReservationId);
+      assert.equal(retryAudit.length, 1);
+      assert.equal(retryAudit[0].metadata.reason, 'usage_run_token_missing');
+      const newReservations = await ctx.dataSource.query(
+        `SELECT status, question_count, reserved_questions FROM ai_content_usage
+          WHERE request_id = $1 AND id <> $2`,
+        [retryRequestId, retryReservationId]
+      );
+      assert.equal(newReservations.length, 1);
+      assert.equal(newReservations[0].status, 'succeeded');
+      assert.equal(Number(newReservations[0].question_count), 2);
+      assert.equal(Number(newReservations[0].reserved_questions), 0);
+      const monthlyAfter = await ctx.dataSource.query(
+        `SELECT COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS n
+           FROM ai_content_usage WHERE created_at >= date_trunc('month', now())`
+      );
+      assert.equal(Number(monthlyAfter[0].n), monthlyBefore + 2);
+      const remainingReserved = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_usage
+          WHERE status = 'reserved' AND request_id = $1`,
+        [retryRequestId]
+      );
+      assert.equal(Number(remainingReserved[0].n), 0);
+    } finally {
+      if (requestIds.length) {
+        await ctx.dataSource
+          .query(`DELETE FROM ai_content_questions WHERE request_id = ANY($1::uuid[])`, [requestIds])
+          .catch(() => undefined);
+      }
+      for (const id of requestIds) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_request_sources WHERE request_id = $1`, [id]).catch(() => undefined);
+        await ctx.dataSource.query(`DELETE FROM ai_content_requests WHERE id = $1`, [id]).catch(() => undefined);
+      }
+      for (const id of usageIds) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_usage WHERE id = $1`, [id]).catch(() => undefined);
+      }
+      await call('PUT', '/admin/content-studio/settings', {
+        dailyRequestLimit: previousSettings.body.dailyRequestLimit,
+        monthlyQuestionLimit: previousSettings.body.monthlyQuestionLimit,
+        maxQuestionsPerRequest: previousSettings.body.maxQuestionsPerRequest,
+        maxConcurrentRequests: previousSettings.body.maxConcurrentRequests
+      });
+    }
+  });
+
+  await t.test('replaceVersion is atomic across concurrent license changes, leases and failures', async () => {
+    const { ContentStudioSourcesService } = await import('../modules/content-studio/content-studio-sources.service');
+    const { PdfExtractionService } = await import('../modules/content-studio/pdf-extraction.service');
+    const sourcesService = ctx.app.get(ContentStudioSourcesService);
+    const pdf = ctx.app.get(PdfExtractionService);
+    const waitForSourceLockWaiters = async (expected: number, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const rows = await ctx.dataSource.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'
+              AND query ILIKE '%educational_sources%'`
+        );
+        if (Number(rows[0].n) >= expected) return;
+        await sleep(25);
+      }
+      throw new Error(`expected ${expected} lock waiters on educational_sources`);
+    };
+
+    // 1) A concurrent permission change on the previous version must be
+    // reflected by the new version; stale pre-lock rights are never copied.
+    const concurrentTitle = `نسخه هم‌زمان مجوز ${randomUUID().slice(0, 8)}`;
+    const concurrentSource = await uploadSource(
+      {
+        title: concurrentTitle,
+        licenseStatus: 'derivative_allowed',
+        allowInternalUse: true,
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: true,
+        allowPublicDistribution: false
+      },
+      textPdf(['AtomicVersion license v1'], 'سلام نسخه اول مجوز')
+    );
+    assert.equal(concurrentSource.status, 201, JSON.stringify(concurrentSource.body));
+    await waitSource(concurrentSource.body.id, ['ready']);
+    const concurrentOldId = concurrentSource.body.id as string;
+    const concurrentInitial = (await call('GET', `/admin/content-studio/sources/${concurrentOldId}`)).body;
+    const licenseLock = new Client({ connectionString: testUrl });
+    await licenseLock.connect();
+    try {
+      await licenseLock.query('BEGIN');
+      await licenseLock.query(`SELECT id FROM educational_sources WHERE id = $1 FOR UPDATE`, [concurrentOldId]);
+      await licenseLock.query(
+        `UPDATE educational_sources
+            SET license_status = 'internal_only',
+                allow_internal_use = false,
+                allow_derivative_creation = false,
+                allow_external_ai_processing = false,
+                allow_public_distribution = true,
+                external_provider_allowed = false,
+                permission_revision = permission_revision + 1
+          WHERE id = $1`,
+        [concurrentOldId]
+      );
+      const replacementPromise = call('POST', `/admin/content-studio/sources/${concurrentOldId}/versions`, {
+        title: concurrentTitle,
+        bookVersion: 'چاپ هم‌زمان',
+        fileName: 'atomic-v2.pdf',
+        fileBase64: base64Pdf(textPdf(['AtomicVersion license v2'], 'سلام نسخه دوم مجوز'))
+      });
+      await waitForSourceLockWaiters(1);
+      await licenseLock.query('COMMIT');
+      const replacement = await replacementPromise;
+      assert.equal(replacement.status, 201, JSON.stringify(replacement.body));
+      assert.equal(replacement.body.licenseStatus, 'internal_only');
+      assert.equal(replacement.body.allowInternalUse, false);
+      assert.equal(replacement.body.allowDerivativeCreation, false);
+      assert.equal(replacement.body.allowExternalAiProcessing, false);
+      assert.equal(replacement.body.allowPublicDistribution, true);
+      assert.equal(replacement.body.externalProviderAllowed, false);
+      assert.equal(replacement.body.previousVersionId, concurrentOldId);
+      assert.equal(replacement.body.active, true);
+      const oldAfter = (await call('GET', `/admin/content-studio/sources/${concurrentOldId}`)).body;
+      assert.equal(oldAfter.active, false);
+      assert.equal(oldAfter.permissionRevision, concurrentInitial.permissionRevision + 2);
+      assert.equal(oldAfter.contentRevision, concurrentInitial.contentRevision + 1);
+      await waitSource(replacement.body.id, ['ready']);
+    } finally {
+      await licenseLock.query('ROLLBACK').catch(() => undefined);
+      await licenseLock.end().catch(() => undefined);
+    }
+
+    // 2) Concurrent acquireSendLeases and replaceVersion: exactly one wins
+    // and no half-created version or orphan file is left behind.
+    const raceTitle = `نسخه رقابت lease ${randomUUID().slice(0, 8)}`;
+    const raceSource = await uploadSource(
+      {
+        title: raceTitle,
+        licenseStatus: 'derivative_allowed',
+        allowInternalUse: true,
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: true,
+        allowPublicDistribution: false
+      },
+      textPdf(['AtomicVersion race v1'], 'سلام نسخه رقابت اول')
+    );
+    assert.equal(raceSource.status, 201, JSON.stringify(raceSource.body));
+    await waitSource(raceSource.body.id, ['ready']);
+    const raceSourceId = raceSource.body.id as string;
+    const raceInitial = (await call('GET', `/admin/content-studio/sources/${raceSourceId}`)).body;
+    const leaseRequestId = randomUUID();
+    const leaseToken = randomUUID();
+    await ctx.dataSource.query(
+      `INSERT INTO ai_content_requests (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+       VALUES ($1, $2, $3, 'running', 1, $4, now())`,
+      [leaseRequestId, admin.id, raceSourceId, leaseToken]
+    );
+    const raceLock = new Client({ connectionString: testUrl });
+    await raceLock.connect();
+    try {
+      await raceLock.query('BEGIN');
+      await raceLock.query(`SELECT id FROM educational_sources WHERE id = $1 FOR UPDATE`, [raceSourceId]);
+      const acquirePromise = sourcesService.acquireSendLeases({
+        requestId: leaseRequestId,
+        runToken: leaseToken,
+        provider: { provider: 'gemini', providerKind: 'external' },
+        sources: [
+          {
+            sourceId: raceSourceId,
+            expectedRevision: raceInitial.permissionRevision,
+            expectedContentRevision: raceInitial.contentRevision
+          }
+        ]
+      });
+      const replacePromise = sourcesService.replaceVersion(
+        admin.id,
+        raceSourceId,
+        {
+          title: raceTitle,
+          bookVersion: 'چاپ رقابت',
+          fileName: 'race-v2.pdf',
+          fileBase64: base64Pdf(textPdf(['AtomicVersion race v2'], 'سلام نسخه رقابت دوم'))
+        },
+        {}
+      );
+      await waitForSourceLockWaiters(2);
+      await raceLock.query('COMMIT');
+      const settled = await Promise.allSettled([acquirePromise, replacePromise]);
+      const acquireSettled = settled[0];
+      const replaceSettled = settled[1];
+      const fulfilledCount = settled.filter((item) => item.status === 'fulfilled').length;
+      assert.equal(
+        fulfilledCount,
+        1,
+        JSON.stringify(
+          settled.map((item) =>
+            item.status === 'rejected'
+              ? {
+                  reason: (item.reason as any)?.message,
+                  code: (item.reason as any)?.code,
+                  status: (item.reason as any)?.status
+                }
+              : { ok: true }
+          )
+        )
+      );
+      const rejected = settled.find((item) => item.status === 'rejected') as PromiseRejectedResult;
+      assert.ok(
+        [409, 422].includes(Number((rejected.reason as any)?.status)),
+        `unexpected rejection: ${(rejected.reason as any)?.code}`
+      );
+      assert.notEqual((rejected.reason as any)?.code, '40P01');
+      const raceRows = await ctx.dataSource.query(
+        `SELECT id, active, permission_revision, content_revision, previous_version_id
+           FROM educational_sources WHERE title = $1 ORDER BY created_at ASC`,
+        [raceTitle]
+      );
+      const raceFiles = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM educational_source_files f
+           JOIN educational_sources s ON s.id = f.source_id WHERE s.title = $1`,
+        [raceTitle]
+      );
+      const raceLeases = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM source_send_leases
+          WHERE request_id = $1 AND released_at IS NULL AND expires_at > now()`,
+        [leaseRequestId]
+      );
+      const raceVersionAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'content_studio.source.version_replaced'
+            AND metadata->>'previousVersionId' = $1`,
+        [raceSourceId]
+      );
+      if (replaceSettled.status === 'fulfilled') {
+        assert.equal(acquireSettled.status, 'rejected');
+        assert.equal(raceRows.length, 2);
+        const oldRow = raceRows.find((row) => row.id === raceSourceId);
+        const newRow = raceRows.find((row) => row.id !== raceSourceId);
+        assert.equal(oldRow.active, false);
+        assert.equal(newRow.active, true);
+        assert.equal(newRow.previous_version_id, raceSourceId);
+        assert.equal(Number(raceFiles[0].n), 2);
+        assert.equal(Number(raceLeases[0].n), 0);
+        assert.equal(Number(raceVersionAudit[0].n), 1);
+      } else {
+        assert.equal(acquireSettled.status, 'fulfilled');
+        assert.equal(raceRows.length, 1);
+        assert.equal(raceRows[0].id, raceSourceId);
+        assert.equal(raceRows[0].active, true);
+        assert.equal(Number(raceRows[0].permission_revision), raceInitial.permissionRevision);
+        assert.equal(Number(raceRows[0].content_revision), raceInitial.contentRevision);
+        assert.equal(Number(raceFiles[0].n), 1);
+        assert.equal(Number(raceLeases[0].n), 1);
+        assert.equal(Number(raceVersionAudit[0].n), 0);
+      }
+    } finally {
+      await raceLock.query('ROLLBACK').catch(() => undefined);
+      await raceLock.end().catch(() => undefined);
+      await sourcesService.releaseSendLeases(leaseRequestId, leaseToken, 'test_cleanup').catch(() => undefined);
+      await ctx.dataSource.query(`DELETE FROM source_send_leases WHERE request_id = $1`, [leaseRequestId]).catch(() => undefined);
+      await ctx.dataSource.query(`DELETE FROM ai_content_requests WHERE id = $1`, [leaseRequestId]).catch(() => undefined);
+    }
+
+    // 3) Failure while storing the file, inserting the new source row, or
+    // writing audit rolls back the whole transaction with no orphan row/file.
+    const failureTitle = `نسخه شکست اتمیک ${randomUUID().slice(0, 8)}`;
+    const failureBase = await uploadSource(
+      {
+        title: failureTitle,
+        licenseStatus: 'derivative_allowed',
+        allowInternalUse: true,
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: false,
+        allowPublicDistribution: false
+      },
+      textPdf(['AtomicVersion failure base'], 'سلام نسخه پایه شکست')
+    );
+    assert.equal(failureBase.status, 201, JSON.stringify(failureBase.body));
+    await waitSource(failureBase.body.id, ['ready']);
+    const failureBaseId = failureBase.body.id as string;
+    const failureInitial = (await call('GET', `/admin/content-studio/sources/${failureBaseId}`)).body;
+    const callReplaceFail = async (title: string) =>
+      call('POST', `/admin/content-studio/sources/${failureBaseId}/versions`, {
+        title,
+        bookVersion: 'چاپ شکست',
+        fileName: 'fail.pdf',
+        fileBase64: base64Pdf(textPdf(['AtomicVersion failure v2'], 'سلام نسخه شکست دوم'))
+      });
+    const assertFailureRollback = async (title: string) => {
+      const orphanSources = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM educational_sources WHERE title = $1`,
+        [title]
+      );
+      assert.equal(Number(orphanSources[0].n), 0);
+      const orphanFiles = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM educational_source_files f
+           LEFT JOIN educational_sources s ON s.id = f.source_id WHERE s.id IS NULL`
+      );
+      assert.equal(Number(orphanFiles[0].n), 0);
+      const versionAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'content_studio.source.version_replaced'
+            AND metadata->>'previousVersionId' = $1`,
+        [failureBaseId]
+      );
+      assert.equal(Number(versionAudit[0].n), 0);
+      const uploadedAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'content_studio.source.uploaded' AND metadata->>'title' = $1`,
+        [title]
+      );
+      assert.equal(Number(uploadedAudit[0].n), 0);
+      const oldState = (await call('GET', `/admin/content-studio/sources/${failureBaseId}`)).body;
+      assert.equal(oldState.active, true);
+      assert.equal(oldState.status, 'ready');
+      assert.equal(oldState.permissionRevision, failureInitial.permissionRevision);
+      assert.equal(oldState.contentRevision, failureInitial.contentRevision);
+    };
+
+    // 3a) File storage failure.
+    const fileFailTitle = `FAIL_FILE_${randomUUID().slice(0, 8)}`;
+    await ctx.dataSource.query(`
+      CREATE OR REPLACE FUNCTION content_studio_test_fail_file_insert() RETURNS trigger AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM educational_sources WHERE id = NEW.source_id AND title LIKE 'FAIL_FILE_%') THEN
+          RAISE EXCEPTION 'simulated file storage failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await ctx.dataSource.query(
+      `CREATE TRIGGER content_studio_test_fail_file_insert_trg
+         BEFORE INSERT ON educational_source_files
+         FOR EACH ROW EXECUTE FUNCTION content_studio_test_fail_file_insert()`
+    );
+    try {
+      const failedFile = await callReplaceFail(fileFailTitle);
+      assert.ok(failedFile.status >= 400, JSON.stringify(failedFile.body));
+      await assertFailureRollback(fileFailTitle);
+    } finally {
+      await ctx.dataSource
+        .query(`DROP TRIGGER IF EXISTS content_studio_test_fail_file_insert_trg ON educational_source_files`)
+        .catch(() => undefined);
+      await ctx.dataSource.query(`DROP FUNCTION IF EXISTS content_studio_test_fail_file_insert()`).catch(() => undefined);
+    }
+
+    // 3b) New source row insert failure.
+    const sourceFailTitle = `FAIL_SOURCE_${randomUUID().slice(0, 8)}`;
+    await ctx.dataSource.query(`
+      CREATE OR REPLACE FUNCTION content_studio_test_fail_source_insert() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.title LIKE 'FAIL_SOURCE_%' THEN
+          RAISE EXCEPTION 'simulated source insert failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await ctx.dataSource.query(
+      `CREATE TRIGGER content_studio_test_fail_source_insert_trg
+         BEFORE INSERT ON educational_sources
+         FOR EACH ROW EXECUTE FUNCTION content_studio_test_fail_source_insert()`
+    );
+    try {
+      const failedSource = await callReplaceFail(sourceFailTitle);
+      assert.ok(failedSource.status >= 400, JSON.stringify(failedSource.body));
+      await assertFailureRollback(sourceFailTitle);
+    } finally {
+      await ctx.dataSource
+        .query(`DROP TRIGGER IF EXISTS content_studio_test_fail_source_insert_trg ON educational_sources`)
+        .catch(() => undefined);
+      await ctx.dataSource.query(`DROP FUNCTION IF EXISTS content_studio_test_fail_source_insert()`).catch(() => undefined);
+    }
+
+    // 3c) Audit failure after the row/file insert proves audit is written in
+    // the same transaction and the entire replacement rolls back.
+    const auditFailTitle = `FAIL_AUDIT_${randomUUID().slice(0, 8)}`;
+    await ctx.dataSource.query(`
+      CREATE OR REPLACE FUNCTION content_studio_test_fail_version_audit() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'content_studio.source.version_replaced'
+           AND NEW.metadata->>'previousVersionId' = TG_ARGV[0] THEN
+          RAISE EXCEPTION 'simulated audit failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await ctx.dataSource.query(
+      `CREATE TRIGGER content_studio_test_fail_version_audit_trg
+         BEFORE INSERT ON audit_events
+         FOR EACH ROW EXECUTE FUNCTION content_studio_test_fail_version_audit('${failureBaseId}')`
+    );
+    try {
+      const failedAudit = await callReplaceFail(auditFailTitle);
+      assert.ok(failedAudit.status >= 400, JSON.stringify(failedAudit.body));
+      await assertFailureRollback(auditFailTitle);
+    } finally {
+      await ctx.dataSource
+        .query(`DROP TRIGGER IF EXISTS content_studio_test_fail_version_audit_trg ON audit_events`)
+        .catch(() => undefined);
+      await ctx.dataSource.query(`DROP FUNCTION IF EXISTS content_studio_test_fail_version_audit()`).catch(() => undefined);
+    }
+
+    // 4/5) Successful replacement: old inactive, new active and linked,
+    // revisions bumped, audit recorded, extraction scheduled only after commit.
+    const successTitle = `نسخه موفق اتمیک ${randomUUID().slice(0, 8)}`;
+    const successBase = await uploadSource(
+      {
+        title: successTitle,
+        licenseStatus: 'derivative_allowed',
+        allowInternalUse: true,
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: true,
+        allowPublicDistribution: false
+      },
+      textPdf(['AtomicVersion success v1'], 'سلام نسخه موفق اول')
+    );
+    assert.equal(successBase.status, 201, JSON.stringify(successBase.body));
+    const successBaseId = successBase.body.id as string;
+    await waitSource(successBaseId, ['ready']);
+    const successInitial = (await call('GET', `/admin/content-studio/sources/${successBaseId}`)).body;
+    const originalSchedule = (pdf as any).schedule;
+    let scheduledRowVisible: Promise<boolean> | null = null;
+    const scheduledIds: string[] = [];
+    (pdf as any).schedule = (sourceId: string, buffer: Buffer) => {
+      scheduledIds.push(sourceId);
+      scheduledRowVisible = ctx.dataSource
+        .query(`SELECT count(*)::int AS n FROM educational_sources WHERE id = $1`, [sourceId])
+        .then((rows) => Number(rows[0].n) === 1);
+      return originalSchedule.call(pdf, sourceId, buffer);
+    };
+    let successReplacement: any;
+    try {
+      successReplacement = await call('POST', `/admin/content-studio/sources/${successBaseId}/versions`, {
+        title: successTitle,
+        bookVersion: 'چاپ موفق ۱۴۰۵',
+        fileName: 'success-v2.pdf',
+        fileBase64: base64Pdf(textPdf(['AtomicVersion success v2'], 'سلام نسخه موفق دوم'))
+      });
+    } finally {
+      (pdf as any).schedule = originalSchedule;
+    }
+    assert.equal(successReplacement.status, 201, JSON.stringify(successReplacement.body));
+    const successNewId = successReplacement.body.id as string;
+    assert.notEqual(successNewId, successBaseId);
+    assert.equal(successReplacement.body.active, true);
+    assert.equal(successReplacement.body.previousVersionId, successBaseId);
+    assert.equal(successReplacement.body.licenseStatus, 'derivative_allowed');
+    assert.equal(successReplacement.body.allowInternalUse, true);
+    assert.equal(successReplacement.body.allowDerivativeCreation, true);
+    assert.equal(successReplacement.body.allowExternalAiProcessing, true);
+    assert.equal(successReplacement.body.allowPublicDistribution, false);
+    assert.equal(successReplacement.body.permissionRevision, 1);
+    assert.ok(scheduledIds.includes(successNewId), 'PDF extraction must be scheduled for the committed version');
+    assert.equal(await scheduledRowVisible, true, 'the new row must be committed when extraction is scheduled');
+    const oldFinal = (await call('GET', `/admin/content-studio/sources/${successBaseId}`)).body;
+    assert.equal(oldFinal.active, false);
+    assert.equal(oldFinal.status, 'ready');
+    assert.equal(oldFinal.permissionRevision, successInitial.permissionRevision + 1);
+    assert.equal(oldFinal.contentRevision, successInitial.contentRevision + 1);
+    const oldPages = await call('GET', `/admin/content-studio/sources/${successBaseId}/pages`);
+    assert.equal(oldPages.body.items.length, 1);
+    const newFile = await call('GET', `/admin/content-studio/sources/${successNewId}/file`);
+    assert.equal(newFile.status, 200);
+    assert.equal(newFile.body.mime, 'application/pdf');
+    assert.ok(Number(newFile.body.size) > 0);
+    const newPages = await waitSource(successNewId, ['ready']);
+    assert.equal(newPages.previousVersionId, successBaseId);
+    const versionAudit = await ctx.dataSource.query(
+      `SELECT actor_user_id, metadata FROM audit_events
+        WHERE action = 'content_studio.source.version_replaced' AND entity_id = $1`,
+      [successNewId]
+    );
+    assert.equal(versionAudit.length, 1);
+    assert.equal(versionAudit[0].actor_user_id, admin.id);
+    assert.equal(versionAudit[0].metadata.previousVersionId, successBaseId);
+    const uploadedAudit = await ctx.dataSource.query(
+      `SELECT count(*)::int AS n FROM audit_events
+        WHERE action = 'content_studio.source.uploaded' AND entity_id = $1`,
+      [successNewId]
+    );
+    assert.equal(Number(uploadedAudit[0].n), 1);
+  });
 });

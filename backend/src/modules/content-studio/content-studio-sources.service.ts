@@ -281,49 +281,65 @@ export class ContentStudioSourcesService {
     };
   }
 
+  private async insertSourceRowInTx(
+    tx: any,
+    input: {
+      fields: ReturnType<ContentStudioSourcesService['metadata']>;
+      fileName: string;
+      buffer: Buffer;
+      mime: string;
+      sha256: string;
+      actor: string;
+      previousVersionId?: string | null;
+    }
+  ): Promise<string> {
+    const { fields, fileName, buffer, mime, sha256, actor, previousVersionId = null } = input;
+    const rows: any[] = await tx.query(
+      `INSERT INTO educational_sources
+         (title, grade, subject, school_year, book_version, publisher, license_status,
+          external_provider_allowed, allow_internal_use, allow_derivative_creation,
+          allow_external_ai_processing, allow_public_distribution, permission_revision,
+          description, tags, active, status, previous_version_id, file_name, file_size, file_sha256, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14::jsonb, $15, 'processing', $16, $17, $18, $19, $20)
+       RETURNING id`,
+      [
+        fields.title,
+        fields.grade,
+        fields.subject,
+        fields.schoolYear,
+        fields.bookVersion,
+        fields.publisher,
+        fields.licenseStatus,
+        fields.externalProviderAllowed,
+        fields.rights.allowInternalUse,
+        fields.rights.allowDerivativeCreation,
+        fields.rights.allowExternalAiProcessing,
+        fields.rights.allowPublicDistribution,
+        fields.description,
+        JSON.stringify(fields.tags),
+        fields.active,
+        previousVersionId,
+        fileName,
+        buffer.length,
+        sha256,
+        actor
+      ]
+    );
+    const id = String(rows[0].id);
+    await tx.query(
+      `INSERT INTO educational_source_files (source_id, mime, data, size) VALUES ($1, $2, $3, $4)`,
+      [id, mime, buffer, buffer.length]
+    );
+    return id;
+  }
+
   async upload(actor: string, body: any, meta: Meta = {}) {
     const fields = this.metadata(body);
     const { buffer, fileName, mime } = this.parseUpload(body);
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    const inserted: any[] = await this.dataSource.transaction(async (tx) => {
-      const rows: any[] = await tx.query(
-        `INSERT INTO educational_sources
-           (title, grade, subject, school_year, book_version, publisher, license_status,
-            external_provider_allowed, allow_internal_use, allow_derivative_creation,
-            allow_external_ai_processing, allow_public_distribution, permission_revision,
-            description, tags, active, status, file_name, file_size, file_sha256, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14::jsonb, $15, 'processing', $16, $17, $18, $19)
-         RETURNING id`,
-        [
-          fields.title,
-          fields.grade,
-          fields.subject,
-          fields.schoolYear,
-          fields.bookVersion,
-          fields.publisher,
-          fields.licenseStatus,
-          fields.externalProviderAllowed,
-          fields.rights.allowInternalUse,
-          fields.rights.allowDerivativeCreation,
-          fields.rights.allowExternalAiProcessing,
-          fields.rights.allowPublicDistribution,
-          fields.description,
-          JSON.stringify(fields.tags),
-          fields.active,
-          fileName,
-          buffer.length,
-          sha256,
-          actor
-        ]
-      );
-      const id = String(rows[0].id);
-      await tx.query(
-        `INSERT INTO educational_source_files (source_id, mime, data, size) VALUES ($1, $2, $3, $4)`,
-        [id, mime, buffer, buffer.length]
-      );
-      return rows;
-    });
-    const id = String(inserted[0].id);
+    const id = await this.dataSource.transaction((tx) =>
+      this.insertSourceRowInTx(tx, { fields, fileName, buffer, mime, sha256, actor })
+    );
     await this.audit.record({
       actorUserId: actor,
       action: 'content_studio.source.uploaded',
@@ -463,43 +479,40 @@ export class ContentStudioSourcesService {
     return sourceView(await this.findSource(id));
   }
 
-  /** Creates a new version row and keeps the previous version as inactive history. */
+  /**
+   * Creates a new version row and keeps the previous version as inactive history.
+   *
+   * Everything commits in one transaction under a FOR UPDATE lock on the
+   * previous version (the same source-first lock order used by update,
+   * archive, updatePage, reprocess and the PDF worker). The new row copies
+   * metadata and all four independent rights from the locked row, an active
+   * send lease stops the operation with 409, and any failure rolls back the
+   * new row, stored file, previous-version change, revisions and audit rows
+   * together. PDF extraction is scheduled only after the commit succeeds.
+   */
   async replaceVersion(actor: string, id: string, body: any, meta: Meta = {}) {
-    const existing = await this.findSource(id);
-    await this.assertNoActiveSendLease(id);
-    const nextLicense = body?.licenseStatus !== undefined ? body.licenseStatus : existing.license_status;
-    const statusChanged = nextLicense !== existing.license_status;
-    const rightsFromExisting = statusChanged
-      ? {}
-      : {
-          allowInternalUse: existing.allow_internal_use === true,
-          allowDerivativeCreation: existing.allow_derivative_creation === true,
-          allowExternalAiProcessing: existing.allow_external_ai_processing === true,
-          allowPublicDistribution: existing.allow_public_distribution === true
-        };
-    const merged = Object.assign({}, existing, rightsFromExisting, body, {
-      title: body?.title !== undefined ? body.title : existing.title,
-      grade: body?.grade !== undefined ? body.grade : existing.grade,
-      subject: body?.subject !== undefined ? body.subject : existing.subject,
-      schoolYear: body?.schoolYear !== undefined ? body.schoolYear : existing.school_year,
-      bookVersion: body?.bookVersion !== undefined ? body.bookVersion : existing.book_version,
-      publisher: body?.publisher !== undefined ? body.publisher : existing.publisher,
-      licenseStatus: nextLicense,
-      description: body?.description !== undefined ? body.description : existing.description,
-      tags: body?.tags !== undefined ? body.tags : existing.tags
-    });
-    const created = await this.upload(actor, merged, meta);
-    await this.dataSource.transaction(async (tx) => {
+    if (!isUuid(id)) throw errors.notFound('منبع آموزشی پیدا نشد.');
+    const { buffer, fileName, mime } = this.parseUpload(body);
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+    const createdId = await this.dataSource.transaction(async (tx) => {
       const rows: any[] = await tx.query(`SELECT * FROM educational_sources WHERE id = $1 FOR UPDATE`, [id]);
       if (!rows.length) throw errors.notFound('منبع آموزشی پیدا نشد.');
+      const existing = rows[0];
       await this.releaseExpiredSendLeasesInTx(tx, id, actor, meta.ip);
       await this.assertNoActiveSendLeaseInTx(tx, id);
-      await tx.query(
-        `UPDATE educational_sources
-            SET previous_version_id = $2, updated_at = now()
-          WHERE id = $1`,
-        [created.id, id]
-      );
+      const metadataBody = Object.assign({}, body, {
+        active: body?.active === undefined ? true : body.active === true
+      });
+      const fields = this.metadata(metadataBody, existing);
+      const nextId = await this.insertSourceRowInTx(tx, {
+        fields,
+        fileName,
+        buffer,
+        mime,
+        sha256,
+        actor,
+        previousVersionId: id
+      });
       await tx.query(
         `UPDATE educational_sources
             SET active = false,
@@ -512,16 +525,35 @@ export class ContentStudioSourcesService {
       await this.audit.record(
         {
           actorUserId: actor,
+          action: 'content_studio.source.uploaded',
+          entity: 'educational_source',
+          entityId: nextId,
+          metadata: {
+            title: fields.title,
+            fileName,
+            size: buffer.length,
+            licenseStatus: fields.licenseStatus,
+            rights: fields.rights
+          },
+          ip: meta.ip
+        },
+        tx
+      );
+      await this.audit.record(
+        {
+          actorUserId: actor,
           action: 'content_studio.source.version_replaced',
           entity: 'educational_source',
-          entityId: created.id,
+          entityId: nextId,
           metadata: { previousVersionId: id },
           ip: meta.ip
         },
         tx
       );
+      return nextId;
     });
-    return sourceView(await this.findSource(created.id));
+    this.pdf.schedule(createdId, buffer);
+    return sourceView(await this.findSource(createdId));
   }
 
   async reprocess(actor: string, id: string, meta: Meta = {}) {
