@@ -209,6 +209,22 @@ test('a missing referenced asset marks the question invalid', async () => {
   assert.equal(result.questions[1].status, 'high');
 });
 
+test('a converted essay keeps its source type in CMQ provenance while importing as an auto-gradable type', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ id: 'q-converted', type: 'single_choice', originalType: 'essay', assets: [] }),
+      tfQuestion()
+    ]
+  }));
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.type, 'mcq');
+  assert.equal(draft.originalType, 'essay');
+  const payload = CM.CMQ.toServerPayload(draft, result);
+  assert.equal(payload.cmq.originalType, 'essay');
+});
+
 test('a matching CMQ question imports as a gradable draft with its pairs', async () => {
   setup();
   const result = await validate(buildPackage({
@@ -271,6 +287,9 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
   }));
   assert.equal(result.ok, true);
   assert.deepEqual(result.questions.map((q) => q.type), ['mcq', 'multi', 'tf', 'essay', 'fill', 'matching', 'numeric', 'short']);
+  const autoGradeQuestions = result.questions.filter((q) => q.type !== 'essay');
+  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(autoGradeQuestions), [], 'all seven grader-supported types pass the strict conversion gate');
+  assert.ok(CM.CMQ.autoGradeConversionIssues([result.questions.find((q) => q.type === 'essay')]).length > 0, 'essay is rejected in conversion mode');
   result.questions.forEach((draft) => assert.notEqual(draft.status, 'invalid', draft.type + ' should be valid'));
 
   const batch = CM.ImportService.createBatch(result, { fileName: 'eight-types.cmq.zip', size: 1024 });
