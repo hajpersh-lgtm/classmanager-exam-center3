@@ -36,7 +36,7 @@ test('turning the option off adds the conversion instruction and its rules', () 
   assert.match(text, /مفهوم علمی و آموزشی سؤال، سطح آن و بارم آن را تغییر نده/);
   assert.match(text, /پاسخ نامطمئن یا ساختگی ممنوع است/);
   assert.match(text, /گزینه‌های تازه و انحرافیِ علمی و بی‌ابهام ساخت/);
-  assert.match(text, /provenance برابر \\"inferred\\"/);
+  assert.match(text, /provenance برابر "inferred"/);
   assert.match(text, /هیچ استثنایی برای خروجی تشریحی وجود ندارد/);
   assert.match(text, /type برابر \"essay\" برای هیچ سؤال خروجی مجاز نیست/);
   assert.match(text, /ZIP نهایی نساز/);
