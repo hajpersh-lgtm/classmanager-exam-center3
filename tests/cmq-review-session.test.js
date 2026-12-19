@@ -84,9 +84,13 @@ test('review session — conversion mode rejects unknown answer provenance but a
   assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'auto_grade_required' });
   assert.deepEqual(R.payloads(unknown), [], 'an answer with unknown origin never reaches import');
 
-  const confirmed = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
+  const unverifiedClaim = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(unverifiedClaim, 'q-1', 'h-claim'), { approved: false, reason: 'auto_grade_required' },
+    'a package cannot claim that a teacher confirmed its answer');
+
+  const confirmed = R.create(reportOf([mcq({ provenance: 'teacher_confirmed', edited: true })]), { autoGradeOnly: true });
   assert.deepEqual(R.approve(confirmed, 'q-1', 'h-confirmed'), { approved: true, reason: null });
-  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible after review');
+  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible only after a teacher edit');
 });
 
 test('review session — an explicit approval makes exactly that question importable', () => {
