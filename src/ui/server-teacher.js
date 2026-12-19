@@ -2277,6 +2277,7 @@
     }
 
     async function handleFile(file) {
+      const autoGradeOnly = !promptChoice.checked;
       reportHost.textContent = '';
       if (!file) return;
       if (!/\.zip$/i.test(String(file.name || ''))) {
@@ -2300,7 +2301,14 @@
           );
           return;
         }
-        await openReview(body, parsed, String(file.name || ''));
+        if (autoGradeOnly) {
+          const conversionIssues = CM.CMQ.autoGradeConversionIssues(parsed.questions);
+          if (conversionIssues.length) {
+            reportHost.appendChild(ctx().errorBox('حالت تبدیل خودکار پذیرفته نشد: ' + messages(conversionIssues) + '؛ فایل را اصلاح و دوباره بارگذاری کنید.'));
+            return;
+          }
+        }
+        await openReview(body, parsed, String(file.name || ''), autoGradeOnly);
       } catch (error) {
         reportHost.textContent = '';
         reportHost.appendChild(ctx().errorBox(error.message || 'خواندن بسته ممکن نشد.'));
@@ -2349,7 +2357,7 @@
    * it, so an approval given here can never authorize an import from another
    * session, teacher or workspace.
    */
-  async function openReview(body, parsed, fileName) {
+  async function openReview(body, parsed, fileName, autoGradeOnly) {
     let review;
     try {
       const created = await client().post(wsPath('/cmq-reviews'), { sourceFile: fileName });
@@ -2358,7 +2366,7 @@
       D.toast(error.message || 'شروع جلسه بازبینی ممکن نشد.', 'error');
       return;
     }
-    const session = CM.CMQReview.create(parsed, { reviewId: review.id, sourceFile: fileName });
+    const session = CM.CMQReview.create(parsed, { reviewId: review.id, sourceFile: fileName, autoGradeOnly: autoGradeOnly === true });
     renderReviewScreen(body, session, review);
   }
 
