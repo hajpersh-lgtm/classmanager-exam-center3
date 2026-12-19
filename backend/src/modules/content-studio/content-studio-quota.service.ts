@@ -28,7 +28,7 @@ export interface QuotaSummary {
   day: string;
   month: string;
   dailyRequests: { used: number; limit: number; remaining: number };
-  monthlyQuestions: { used: number; limit: number; remaining: number };
+  monthlyQuestions: { used: number; limit: number; remaining: number; reserved: number };
   concurrent: { active: number; limit: number };
   totals: {
     requests: number;
@@ -175,10 +175,15 @@ export class ContentStudioQuotaService {
         });
       }
       const monthly: any[] = await tx.query(
-        `SELECT COALESCE(sum(question_count), 0)::int AS n FROM ai_content_usage
-          WHERE created_at >= date_trunc('month', now()) AND status = 'succeeded'`
+        `SELECT
+           COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS succeeded,
+           COALESCE(sum(reserved_questions) FILTER (
+             WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'
+           ), 0)::int AS reserved
+         FROM ai_content_usage
+         WHERE created_at >= date_trunc('month', now())`
       );
-      const monthlyUsed = Number(monthly[0]?.n || 0);
+      const monthlyUsed = Number(monthly[0]?.succeeded || 0) + Number(monthly[0]?.reserved || 0);
       if (monthlyUsed + requestedQuestions > settings.monthlyQuestionLimit) {
         throw studioErrors.quotaExhausted('سقف تعداد سؤال‌های ماهانهٔ استودیوی محتوا کافی نیست.', {
           period: 'month',
@@ -196,10 +201,10 @@ export class ContentStudioQuotaService {
 
       const inserted: any[] = rowsOf(
         await tx.query(
-          `INSERT INTO ai_content_usage (actor_user_id, provider, model, status)
-           VALUES ($1, $2, $3, 'reserved')
+          `INSERT INTO ai_content_usage (actor_user_id, provider, model, status, reserved_questions)
+           VALUES ($1, $2, $3, 'reserved', $4)
            RETURNING id`,
-          [actor, provider, model]
+          [actor, provider, model, Math.max(0, Math.trunc(requestedQuestions))]
         )
       );
       return String(inserted[0].id);
@@ -227,6 +232,7 @@ export class ContentStudioQuotaService {
     await tx.query(
       `UPDATE ai_content_usage
           SET request_id = COALESCE($2, request_id), status = $3, question_count = $4,
+              reserved_questions = 0,
               prompt_tokens = $5, completion_tokens = $6, total_tokens = $7,
               estimated_cost = $8, currency = $9, latency_ms = $10, error_code = $11
         WHERE id = $1`,
@@ -253,8 +259,15 @@ export class ContentStudioQuotaService {
         WHERE created_at >= date_trunc('day', now()) AND status <> 'rejected'`
     );
     const monthlyRows: any[] = await this.dataSource.query(
-      `SELECT COALESCE(sum(question_count), 0)::int AS n FROM ai_content_usage
-        WHERE created_at >= date_trunc('month', now()) AND status = 'succeeded'`
+      `SELECT
+         to_char(date_trunc('day', now()), 'YYYY-MM-DD') AS day,
+         to_char(date_trunc('month', now()), 'YYYY-MM') AS month,
+         COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS succeeded,
+         COALESCE(sum(reserved_questions) FILTER (
+           WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'
+         ), 0)::int AS reserved
+       FROM ai_content_usage
+       WHERE created_at >= date_trunc('month', now())`
     );
     const activeRows: any[] = await this.dataSource.query(
       `SELECT count(*)::int AS n FROM ai_content_usage
@@ -280,12 +293,14 @@ export class ContentStudioQuotaService {
          FROM ai_content_usage ORDER BY created_at DESC LIMIT 50`
     );
     const dailyUsed = Number(dailyRows[0]?.n || 0);
-    const monthlyUsed = Number(monthlyRows[0]?.n || 0);
+    const monthlySucceeded = Number(monthlyRows[0]?.succeeded || 0);
+    const monthlyReserved = Number(monthlyRows[0]?.reserved || 0);
+    const monthlyUsed = monthlySucceeded + monthlyReserved;
     const active = Number(activeRows[0]?.n || 0);
     const totals = totalsRows[0] || {};
     return {
-      day: new Date().toISOString().slice(0, 10),
-      month: new Date().toISOString().slice(0, 7),
+      day: String(monthlyRows[0]?.day || new Date().toISOString().slice(0, 10)),
+      month: String(monthlyRows[0]?.month || new Date().toISOString().slice(0, 7)),
       dailyRequests: {
         used: dailyUsed,
         limit: settings.dailyRequestLimit,
@@ -294,7 +309,8 @@ export class ContentStudioQuotaService {
       monthlyQuestions: {
         used: monthlyUsed,
         limit: settings.monthlyQuestionLimit,
-        remaining: Math.max(0, settings.monthlyQuestionLimit - monthlyUsed)
+        remaining: Math.max(0, settings.monthlyQuestionLimit - monthlyUsed),
+        reserved: monthlyReserved
       },
       concurrent: { active, limit: settings.maxConcurrentRequests },
       totals: {

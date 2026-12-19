@@ -263,10 +263,12 @@ export class ContentStudioGenerationService {
     const description = await this.gateway.describe();
     if (!description.configured) throw studioErrors.notConfigured();
     if (!description.allowed) {
-      throw studioErrors.providerNotAllowed(
-        description.provider,
-        description.isPaid && !description.paidAllowed ? 'paid_not_allowed' : 'unknown_provider'
-      );
+      const reason = !description.known
+        ? 'unknown_provider'
+        : description.costStatus === 'paid'
+          ? 'paid_not_allowed'
+          : 'cost_not_confirmed';
+      throw studioErrors.providerNotAllowed(description.provider, reason);
     }
     if (!description.enabled) throw studioErrors.providerDisabled();
     return {

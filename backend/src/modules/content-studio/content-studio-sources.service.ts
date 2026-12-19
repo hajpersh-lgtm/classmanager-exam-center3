@@ -57,6 +57,7 @@ function sourceView(row: any) {
     bookVersion: row.book_version,
     publisher: row.publisher,
     licenseStatus: row.license_status,
+    externalProviderAllowed: row.external_provider_allowed === true,
     description: row.description,
     tags: Array.isArray(row.tags) ? row.tags : [],
     active: row.active === true,
@@ -127,9 +128,9 @@ export class ContentStudioSourcesService {
     const total = Number(totalRows[0]?.n || 0);
     const rows: any[] = await this.dataSource.query(
       `SELECT id, title, grade, subject, school_year, book_version, publisher, license_status,
-              description, tags, active, status, previous_version_id, file_name, file_size,
-              file_sha256, page_count, extracted_pages, extraction_error, processed_at,
-              created_by, created_at, updated_at
+              external_provider_allowed, description, tags, active, status, previous_version_id,
+              file_name, file_size, file_sha256, page_count, extracted_pages, extraction_error,
+              processed_at, created_by, created_at, updated_at
          FROM educational_sources ${where}
          ORDER BY created_at DESC
          LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
@@ -149,9 +150,9 @@ export class ContentStudioSourcesService {
     if (!isUuid(id)) throw errors.notFound('منبع آموزشی پیدا نشد.');
     const rows: any[] = await this.dataSource.query(
       `SELECT id, title, grade, subject, school_year, book_version, publisher, license_status,
-              description, tags, active, status, previous_version_id, file_name, file_size,
-              file_sha256, page_count, extracted_pages, extraction_error, processed_at,
-              created_by, created_at, updated_at
+              external_provider_allowed, description, tags, active, status, previous_version_id,
+              file_name, file_size, file_sha256, page_count, extracted_pages, extraction_error,
+              processed_at, created_by, created_at, updated_at
          FROM educational_sources WHERE id = $1`,
       [id]
     );
@@ -204,6 +205,10 @@ export class ContentStudioSourcesService {
       bookVersion: cleanText(body?.bookVersion !== undefined ? body.bookVersion : existing?.book_version, 60),
       publisher: cleanText(body?.publisher !== undefined ? body.publisher : existing?.publisher, 200),
       licenseStatus,
+      externalProviderAllowed:
+        body?.externalProviderAllowed === undefined
+          ? existing?.external_provider_allowed === true
+          : body.externalProviderAllowed === true,
       description: cleanText(body?.description !== undefined ? body.description : existing?.description, 4000),
       tags,
       active: body?.active === undefined ? (existing ? existing.active === true : true) : body.active === true
@@ -218,8 +223,9 @@ export class ContentStudioSourcesService {
       const rows: any[] = await tx.query(
         `INSERT INTO educational_sources
            (title, grade, subject, school_year, book_version, publisher, license_status,
-            description, tags, active, status, file_name, file_size, file_sha256, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, 'processing', $11, $12, $13, $14)
+            external_provider_allowed, description, tags, active, status, file_name, file_size,
+            file_sha256, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, 'processing', $12, $13, $14, $15)
          RETURNING id`,
         [
           fields.title,
@@ -229,6 +235,7 @@ export class ContentStudioSourcesService {
           fields.bookVersion,
           fields.publisher,
           fields.licenseStatus,
+          fields.externalProviderAllowed,
           fields.description,
           JSON.stringify(fields.tags),
           fields.active,
@@ -264,8 +271,8 @@ export class ContentStudioSourcesService {
     await this.dataSource.query(
       `UPDATE educational_sources
           SET title = $2, grade = $3, subject = $4, school_year = $5, book_version = $6,
-              publisher = $7, license_status = $8, description = $9, tags = $10::jsonb,
-              active = $11, updated_at = now()
+              publisher = $7, license_status = $8, external_provider_allowed = $9,
+              description = $10, tags = $11::jsonb, active = $12, updated_at = now()
         WHERE id = $1`,
       [
         id,
@@ -276,6 +283,7 @@ export class ContentStudioSourcesService {
         fields.bookVersion,
         fields.publisher,
         fields.licenseStatus,
+        fields.externalProviderAllowed,
         fields.description,
         JSON.stringify(fields.tags),
         fields.active
@@ -465,7 +473,11 @@ export class ContentStudioSourcesService {
    * licenses and unknown provider kinds.
    */
   private assertLicenseForProvider(source: any, provider: GenerationProviderContext): void {
-    const check = licenseAllowsGeneration(source.license_status, provider.providerKind);
+    const check = licenseAllowsGeneration(
+      source.license_status,
+      provider.providerKind,
+      source.external_provider_allowed === true
+    );
     if (!check.allowed) {
       throw studioErrors.licenseNotUsable(
         { id: source.id, title: source.title, licenseStatus: String(source.license_status || '') },
@@ -528,7 +540,7 @@ export class ContentStudioSourcesService {
   ): Promise<void> {
     for (const id of ids) {
       const rows: any[] = await tx.query(
-        `SELECT id, title, license_status, active, status
+        `SELECT id, title, license_status, external_provider_allowed, active, status
            FROM educational_sources WHERE id = $1 FOR SHARE`,
         [id]
       );

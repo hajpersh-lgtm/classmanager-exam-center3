@@ -29,18 +29,28 @@
   const LICENSE_LABELS = {
     internal_only: 'مجاز برای استفاده داخلی',
     derivative_allowed: 'مجاز برای تولید محتوای مشتق‌شده',
-    public_allowed: 'مجاز برای انتشار عمومی',
-    public_distribution_allowed: 'مجاز برای انتشار عمومی',
+    public_allowed: 'مجاز برای انتشار عمومی محتوای مشتق‌شده',
+    public_distribution_allowed: 'مجاز برای توزیع عمومی محتوای مشتق‌شده',
     needs_review: 'نیازمند بررسی حقوقی',
     prohibited: 'غیرمجاز برای استفاده'
   };
   const LICENSE_TONES = {
     public_allowed: 'green',
     public_distribution_allowed: 'green',
-    derivative_allowed: 'green',
+    derivative_allowed: 'orange',
     internal_only: 'orange',
     needs_review: 'orange',
     prohibited: 'red'
+  };
+  const PROVIDER_COST_LABELS = {
+    confirmed_free: 'رایگان تأییدشده',
+    paid: 'هزینه‌دار',
+    unknown: 'هزینه نامشخص / مشروط'
+  };
+  const PROVIDER_COST_TONES = {
+    confirmed_free: 'green',
+    paid: 'red',
+    unknown: 'orange'
   };
   const SOURCE_STATUS = {
     uploaded: { label: 'بارگذاری‌شده', tone: 'gray' },
@@ -235,7 +245,7 @@
         stat(
           'وضعیت Provider',
           provider.configured ? (provider.enabled ? 'آماده' : 'غیرفعال') : 'پیکربندی نشده',
-          (provider.provider || '—') + ' · ' + (provider.model || '—'),
+          (provider.provider || '—') + ' · ' + (provider.model || '—') + ' · ' + (provider.costLabel || PROVIDER_COST_LABELS[provider.costStatus] || 'وضعیت هزینه نامشخص'),
           provider.configured && provider.enabled ? 'green' : 'orange'
         ),
         stat('پردازش فایل‌ها', fa(s.processing) + ' در جریان', fa(s.needsOcr) + ' نیازمند OCR · ' + fa(s.failed) + ' ناموفق', 'violet')
@@ -1012,7 +1022,7 @@
     ctx.body.textContent = '';
     D.append(ctx.body, [
       card('تنظیمات Provider هوش مصنوعی', h('div', null,
-        h('div', { class: 'notice notice-warn' }, h('span', { text: 'کلید API فقط در متغیرهای محیطی سرور (AI_API_KEY) نگهداری می‌شود و در هیچ پاسخ API، صفحه یا لاگ نمایش داده نمی‌شود. فعال‌سازی Provider پولی فقط با تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) ممکن است.' })),
+        h('div', { class: 'notice notice-warn' }, h('span', { text: 'کلید API فقط در متغیرهای محیطی سرور (AI_API_KEY) نگهداری می‌شود و در هیچ پاسخ API، صفحه یا لاگ نمایش داده نمی‌شود. هزینهٔ Provider ممکن است به مدل، حساب، سهمیه و وضعیت صورتحساب وابسته باشد؛ Provider هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.' })),
         host
       ))
     ]);
@@ -1050,7 +1060,9 @@
           ),
           h('div', { class: 'inline' },
             item.active ? badge('Provider فعال سیستم', 'violet') : null,
-            item.isPaid ? badge('پولی', 'red') : badge('رایگان', 'green'),
+            badge(item.costLabel || PROVIDER_COST_LABELS[item.costStatus] || 'هزینه نامشخص / مشروط', PROVIDER_COST_TONES[item.costStatus] || 'orange'),
+            item.requiresOptIn && !item.allowed ? badge('نیازمند تأیید صریح سرور', 'orange') : null,
+            item.allowed ? badge('مجاز', 'green') : badge('مسدود', 'red'),
             item.enabled ? badge('فعال', 'green') : badge('غیرفعال', 'gray')
           )
         ),

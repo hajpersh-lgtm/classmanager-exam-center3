@@ -39,6 +39,10 @@ export interface ProviderView {
   known: boolean;
   allowed: boolean;
   paidAllowed: boolean;
+  costStatus: string;
+  costLabel: string;
+  requiresOptIn: boolean;
+  optInEnabled: boolean;
 }
 
 /**
@@ -95,13 +99,17 @@ export class ContentStudioGatewayService {
     return process.env.NODE_ENV === 'test' && (provider === 'mock' || provider === 'studio-test');
   }
 
+  private deniedReason(policy: ProviderClassification): string {
+    if (!policy.known) return 'unknown_provider';
+    if (policy.costStatus === 'paid') return 'paid_not_allowed';
+    if (policy.costStatus === 'unknown') return 'cost_not_confirmed';
+    return 'unknown_provider';
+  }
+
   private assertPolicyAllows(provider: string): ProviderClassification {
     const policy = this.policyFor(provider);
     if (!policy.allowed) {
-      throw studioErrors.providerNotAllowed(
-        provider,
-        policy.isPaid && !policy.paidAllowed ? 'paid_not_allowed' : 'unknown_provider'
-      );
+      throw studioErrors.providerNotAllowed(provider, this.deniedReason(policy));
     }
     return policy;
   }
@@ -113,9 +121,14 @@ export class ContentStudioGatewayService {
     enabled: boolean;
     available: boolean;
     providerKind: string;
+    known: boolean;
     isPaid: boolean;
     paidAllowed: boolean;
     allowed: boolean;
+    costStatus: string;
+    costLabel: string;
+    requiresOptIn: boolean;
+    optInEnabled: boolean;
   }> {
     const config = getAiConfig();
     const providerId = this.activeProviderId();
@@ -131,9 +144,14 @@ export class ContentStudioGatewayService {
       enabled: this.isEnabled(providerId, row),
       available: !!adapter,
       providerKind: policy.kind,
+      known: policy.known,
       isPaid: policy.isPaid,
       paidAllowed: policy.paidAllowed,
-      allowed: policy.allowed
+      allowed: policy.allowed,
+      costStatus: policy.costStatus,
+      costLabel: policy.costLabel,
+      requiresOptIn: policy.requiresOptIn,
+      optInEnabled: policy.optInEnabled
     };
   }
 
@@ -168,7 +186,11 @@ export class ContentStudioGatewayService {
         providerKind: policy.kind,
         known: policy.known,
         allowed: policy.allowed,
-        paidAllowed: policy.paidAllowed
+        paidAllowed: policy.paidAllowed,
+        costStatus: policy.costStatus,
+        costLabel: policy.costLabel,
+        requiresOptIn: policy.requiresOptIn,
+        optInEnabled: policy.optInEnabled
       });
     }
     return out;
@@ -183,8 +205,8 @@ export class ContentStudioGatewayService {
     // The request body can never reclassify a provider as free or paid.
     const isPaid = policy.isPaid;
     const explicitEnabled = input.enabled === undefined ? null : input.enabled === true;
-    if (explicitEnabled === true && isPaid && !policy.paidAllowed) {
-      throw studioErrors.providerNotAllowed(provider, 'paid_not_allowed');
+    if (explicitEnabled === true && !policy.paidAllowed) {
+      throw studioErrors.providerNotAllowed(provider, this.deniedReason(policy));
     }
     const requestedEnabled = explicitEnabled === null ? current?.enabled === true : explicitEnabled;
     // A paid provider left enabled in the row is forced off when the server

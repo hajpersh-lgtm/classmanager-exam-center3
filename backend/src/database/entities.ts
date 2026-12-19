@@ -1456,8 +1456,10 @@ export class EducationalSource {
   @Column({ name: 'school_year', type: 'varchar', length: 40, default: '' }) schoolYear: string;
   @Column({ name: 'book_version', type: 'varchar', length: 60, default: '' }) bookVersion: string;
   @Column({ type: 'varchar', length: 200, default: '' }) publisher: string;
-  /** internal_only | derivative_allowed | public_allowed | needs_review | prohibited */
+  /** internal_only | derivative_allowed | public_allowed | public_distribution_allowed | needs_review | prohibited */
   @Column({ name: 'license_status', type: 'varchar', length: 30, default: 'needs_review' }) licenseStatus: string;
+  /** Explicit server-recorded permission to send source text to an external provider. */
+  @Column({ name: 'external_provider_allowed', type: 'boolean', default: false }) externalProviderAllowed: boolean;
   @Column({ type: 'text', default: '' }) description: string;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags: string[];
   @Column({ type: 'boolean', default: true }) active: boolean;
@@ -1618,6 +1620,7 @@ export class AiContentUsage {
   /** reserved | succeeded | failed | rejected */
   @Column({ type: 'varchar', length: 20, default: 'reserved' }) status: string;
   @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
+  @Column({ name: 'reserved_questions', type: 'int', default: 0 }) reservedQuestions: number;
   @Column({ name: 'prompt_tokens', type: 'int', nullable: true }) promptTokens: number | null;
   @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
   @Column({ name: 'total_tokens', type: 'int', nullable: true }) totalTokens: number | null;

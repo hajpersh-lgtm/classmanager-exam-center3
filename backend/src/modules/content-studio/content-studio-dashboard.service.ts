@@ -123,12 +123,19 @@ export class ContentStudioDashboardService {
       },
       usage,
       provider,
-      providers: providerRows.map((row) => ({
-        provider: row.provider,
-        model: row.model,
-        enabled: row.enabled === true,
-        isPaid: row.is_paid === true
-      })),
+      providers: providerRows.map((row) => {
+        const policy = this.gateway.policyFor(String(row.provider));
+        return {
+          provider: row.provider,
+          model: row.model,
+          enabled: policy.allowed && row.enabled === true,
+          isPaid: policy.isPaid,
+          costStatus: policy.costStatus,
+          costLabel: policy.costLabel,
+          requiresOptIn: policy.requiresOptIn,
+          allowed: policy.allowed
+        };
+      }),
       auditEvents: Number(auditRows[0]?.n || 0)
     };
   }

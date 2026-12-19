@@ -11,7 +11,7 @@ import {
   cleanText,
   COMPLIANCE_MODES,
   isOneOf,
-  PUBLIC_TRANSFER_LICENSES,
+  licenseAllowsPublicTransfer,
   requireReason,
   STUDIO_DIFFICULTIES,
   STUDIO_QUESTION_TYPES,
@@ -106,6 +106,30 @@ export class ContentStudioReviewService {
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
       counts
     };
+  }
+
+  /**
+   * One shared public-transfer policy used by single approval, batch approval
+   * and transfer: the source must exist, be active, not archived and carry an
+   * explicit public-publication license. Approval alone never grants that
+   * right, and changing a source's license after generation is honoured.
+   */
+  private sourceAllowsPublicTransfer(source: any): boolean {
+    return (
+      !!source &&
+      source.active !== false &&
+      source.status !== 'archived' &&
+      licenseAllowsPublicTransfer(source.license_status)
+    );
+  }
+
+  private async assertPublicTransferLicense(sourceId: string | null): Promise<void> {
+    if (!sourceId) throw studioErrors.licenseBlocked();
+    const rows: any[] = await this.dataSource.query(
+      `SELECT id, license_status, status, active FROM educational_sources WHERE id = $1`,
+      [sourceId]
+    );
+    if (!this.sourceAllowsPublicTransfer(rows[0])) throw studioErrors.licenseBlocked();
   }
 
   private async findRow(id: string): Promise<any> {
@@ -291,6 +315,7 @@ export class ContentStudioReviewService {
     const issues = Array.isArray(row.validation_issues) ? row.validation_issues : [];
     const blocking = issues.filter((issue: any) => issue && issue.severity === 'error');
     if (blocking.length) throw studioErrors.validationBlocked(blocking);
+    await this.assertPublicTransferLicense(row.source_id);
     const payload = Object.assign({}, row.payload || {}, {
       humanReviewStatus: 'approved',
       reviewedBy: actor,
@@ -375,20 +400,21 @@ export class ContentStudioReviewService {
         skipped.push({ id, code: 'VALIDATION_ERROR', message: 'سؤال خطای اعتبارسنجی دارد و باید ابتدا اصلاح شود.' });
         continue;
       }
+      if (!row.source_id) {
+        skipped.push({ id, code: 'LICENSE_BLOCKED', message: 'منبع این سؤال مشخص نیست و انتشار عمومی مجاز نیست.' });
+        continue;
+      }
+      const sourceRows: any[] = await this.dataSource.query(
+        `SELECT license_status, status, active FROM educational_sources WHERE id = $1`,
+        [row.source_id]
+      );
+      if (!this.sourceAllowsPublicTransfer(sourceRows[0])) {
+        skipped.push({ id, code: 'LICENSE_BLOCKED', message: 'وضعیت مجوز منبع اجازهٔ انتشار عمومی را نمی‌دهد.' });
+        continue;
+      }
       if (row.duplicate_flag === true) {
         skipped.push({ id, code: 'DUPLICATE_SUSPECTED', message: 'سؤال مشکوک به تکرار است و باید به‌صورت فردی بررسی شود.' });
         continue;
-      }
-      if (row.source_id) {
-        const sourceRows: any[] = await this.dataSource.query(
-          `SELECT license_status, status FROM educational_sources WHERE id = $1`,
-          [row.source_id]
-        );
-        const source = sourceRows[0];
-        if (!source || source.status === 'archived' || !PUBLIC_TRANSFER_LICENSES.has(String(source.license_status))) {
-          skipped.push({ id, code: 'LICENSE_BLOCKED', message: 'وضعیت مجوز منبع اجازهٔ انتشار عمومی را نمی‌دهد.' });
-          continue;
-        }
       }
       const payload = Object.assign({}, row.payload || {}, {
         humanReviewStatus: 'approved',
@@ -449,24 +475,22 @@ export class ContentStudioReviewService {
           transferred: existing.length > 0
         };
       }
+      let source: any = null;
+      if (row.source_id) {
+        const sourceRows: any[] = await tx.query(
+          `SELECT id, title, license_status, status, active, book_version, school_year
+             FROM educational_sources WHERE id = $1 FOR SHARE`,
+          [row.source_id]
+        );
+        source = sourceRows[0] || null;
+        if (!this.sourceAllowsPublicTransfer(source)) throw studioErrors.licenseBlocked();
+      } else {
+        throw studioErrors.licenseBlocked();
+      }
       if (row.status !== 'approved') throw studioErrors.notApproved();
       const issues = Array.isArray(row.validation_issues) ? row.validation_issues : [];
       const blocking = issues.filter((issue: any) => issue && issue.severity === 'error');
       if (blocking.length) throw studioErrors.validationBlocked(blocking);
-
-      let source: any = null;
-      if (row.source_id) {
-        const sourceRows: any[] = await tx.query(
-          `SELECT id, title, license_status, status, book_version, school_year FROM educational_sources WHERE id = $1`,
-          [row.source_id]
-        );
-        source = sourceRows[0] || null;
-        if (!source) throw studioErrors.licenseBlocked();
-        if (source.status === 'archived') throw studioErrors.licenseBlocked();
-        if (!PUBLIC_TRANSFER_LICENSES.has(String(source.license_status))) throw studioErrors.licenseBlocked();
-      } else {
-        throw studioErrors.licenseBlocked();
-      }
 
       const payload: Record<string, any> = Object.assign({}, row.payload || {}, {
         humanReviewStatus: 'transferred',

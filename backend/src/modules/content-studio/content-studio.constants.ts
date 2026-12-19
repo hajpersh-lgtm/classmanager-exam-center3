@@ -14,8 +14,8 @@ export type LicenseStatus = (typeof LICENSE_STATUSES)[number];
 export const LICENSE_LABELS: Record<string, string> = {
   internal_only: 'مجاز برای استفاده داخلی',
   derivative_allowed: 'مجاز برای تولید محتوای مشتق‌شده',
-  public_allowed: 'مجاز برای انتشار عمومی',
-  public_distribution_allowed: 'مجاز برای انتشار عمومی',
+  public_allowed: 'مجاز برای انتشار عمومی محتوای مشتق‌شده',
+  public_distribution_allowed: 'مجاز برای توزیع عمومی محتوای مشتق‌شده',
   needs_review: 'نیازمند بررسی حقوقی',
   prohibited: 'غیرمجاز برای استفاده'
 };
@@ -116,36 +116,119 @@ export const CURRICULUM_LABELS: Record<string, string> = {
 
 export const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
-/** Source licenses that allow a generated (derivative) question into the public bank. */
-export const PUBLIC_TRANSFER_LICENSES = new Set<string>([
-  'derivative_allowed',
-  'public_allowed',
-  'public_distribution_allowed'
-]);
+/**
+ * Four independent rights granted by a recorded license status:
+ *   1. internalUse            — use the source text internally
+ *   2. derivativeGeneration   — produce derived (AI-generated) content
+ *   3. externalProviderSend   — send source text to an external AI provider
+ *   4. publicPublication      — publish derived content in the public bank
+ *
+ * Fail-closed: unknown/missing statuses grant nothing. `derivative_allowed`
+ * alone never grants external-provider processing or public publication.
+ * `public_allowed` and `public_distribution_allowed` are mapped explicitly
+ * (not treated as aliases): both permit public publication of derived content,
+ * neither implies permission to send raw source text to an external provider.
+ * An explicit server-recorded `externalProviderAllowed` flag may grant the
+ * external-send right for derivative/public licenses, never for internal_only,
+ * needs_review or prohibited.
+ */
+export interface LicenseRights {
+  internalUse: boolean;
+  derivativeGeneration: boolean;
+  externalProviderSend: boolean;
+  publicPublication: boolean;
+}
+
+const LICENSE_RIGHTS: Record<string, LicenseRights> = {
+  internal_only: {
+    internalUse: true,
+    derivativeGeneration: true,
+    externalProviderSend: false,
+    publicPublication: false
+  },
+  derivative_allowed: {
+    internalUse: true,
+    derivativeGeneration: true,
+    externalProviderSend: false,
+    publicPublication: false
+  },
+  public_allowed: {
+    internalUse: true,
+    derivativeGeneration: true,
+    externalProviderSend: false,
+    publicPublication: true
+  },
+  public_distribution_allowed: {
+    internalUse: true,
+    derivativeGeneration: true,
+    externalProviderSend: false,
+    publicPublication: true
+  },
+  needs_review: {
+    internalUse: false,
+    derivativeGeneration: false,
+    externalProviderSend: false,
+    publicPublication: false
+  },
+  prohibited: {
+    internalUse: false,
+    derivativeGeneration: false,
+    externalProviderSend: false,
+    publicPublication: false
+  }
+};
+
+const NO_RIGHTS: LicenseRights = {
+  internalUse: false,
+  derivativeGeneration: false,
+  externalProviderSend: false,
+  publicPublication: false
+};
+
+export function licenseRightsFor(licenseStatus: unknown, externalProviderAllowed = false): LicenseRights {
+  const license = String(licenseStatus || '');
+  const base = LICENSE_RIGHTS[license];
+  if (!base) return NO_RIGHTS;
+  const canGrantExternal =
+    externalProviderAllowed === true &&
+    (license === 'derivative_allowed' || license === 'public_allowed' || license === 'public_distribution_allowed');
+  return Object.assign({}, base, {
+    externalProviderSend: base.externalProviderSend || canGrantExternal
+  });
+}
+
+/** Explicitly public statuses that permit publishing derived questions. */
+export const PUBLIC_TRANSFER_LICENSES = new Set<string>(['public_allowed', 'public_distribution_allowed']);
+
+export function licenseAllowsPublicTransfer(licenseStatus: unknown): boolean {
+  return licenseRightsFor(licenseStatus).publicPublication;
+}
 
 /**
  * Whether a source may have its text sent to a provider for generation.
  *
  * Fail-closed: anything other than an explicit allow is refused. `internal_only`
  * permits internal use only — it is never an authorization to send the book to
- * an external provider such as Gemini.
+ * an external provider such as Gemini. `derivative_allowed` alone is likewise
+ * internal-only unless an explicit external-provider right was recorded.
  */
 export function licenseAllowsGeneration(
   licenseStatus: unknown,
-  providerKind: string
+  providerKind: string,
+  externalProviderAllowed = false
 ): { allowed: boolean; reason: string } {
   const license = String(licenseStatus || '');
   if (license === 'prohibited') return { allowed: false, reason: 'prohibited' };
   if (license === 'needs_review' || !license) return { allowed: false, reason: 'needs_review' };
-  if (license === 'internal_only') {
-    if (providerKind === 'internal') return { allowed: true, reason: '' };
-    return { allowed: false, reason: providerKind === 'external' ? 'external_send_not_allowed' : 'provider_unknown' };
+  const rights = licenseRightsFor(license, externalProviderAllowed);
+  if (!rights.derivativeGeneration) return { allowed: false, reason: 'unknown_license' };
+  if (providerKind === 'internal') return { allowed: true, reason: '' };
+  if (providerKind === 'external') {
+    return rights.externalProviderSend
+      ? { allowed: true, reason: '' }
+      : { allowed: false, reason: 'external_send_not_allowed' };
   }
-  if (license === 'derivative_allowed' || license === 'public_allowed' || license === 'public_distribution_allowed') {
-    if (providerKind === 'internal' || providerKind === 'external') return { allowed: true, reason: '' };
-    return { allowed: false, reason: 'provider_unknown' };
-  }
-  return { allowed: false, reason: 'unknown_license' };
+  return { allowed: false, reason: 'provider_unknown' };
 }
 
 export function studioError(code: string, message: string, status: number, details?: unknown): ApiError {
@@ -196,7 +279,7 @@ export const studioErrors = {
         : reason === 'needs_review'
           ? 'وضعیت حقوقی این منبع هنوز تأیید نشده است.'
           : reason === 'external_send_not_allowed'
-            ? 'مجوز استفادهٔ داخلی، اجازهٔ ارسال متن کتاب به ارائه‌دهندهٔ خارجی را نمی‌دهد.'
+            ? 'وضعیت مجوز ثبت‌شده اجازهٔ ارسال متن کتاب به ارائه‌دهندهٔ خارجی را نمی‌دهد.'
             : reason === 'provider_unknown'
               ? 'نوع ارائه‌دهندهٔ هوش مصنوعی مشخص نیست؛ ارسال منبع مجاز نیست.'
               : 'وضعیت مجوز ثبت‌شده اجازهٔ این استفاده را نمی‌دهد.';
@@ -219,7 +302,9 @@ export const studioErrors = {
       'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED',
       reason === 'paid_not_allowed'
         ? `ارائه‌دهندهٔ پولی ${provider} بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.`
-        : `ارائه‌دهندهٔ ${provider} در فهرست ارائه‌دهندگان مجاز سرور نیست.`,
+        : reason === 'cost_not_confirmed'
+          ? `وضعیت هزینهٔ ارائه‌دهندهٔ ${provider} تأیید نشده است و به‌صورت پیش‌فرض رایگان فرض نمی‌شود؛ استفادهٔ آن فقط با تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) ممکن است.`
+          : `ارائه‌دهندهٔ ${provider} در فهرست ارائه‌دهندگان مجاز سرور نیست.`,
       403,
       { provider, reason }
     ),
