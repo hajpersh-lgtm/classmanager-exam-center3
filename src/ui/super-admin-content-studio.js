@@ -209,6 +209,16 @@
     leaseIds: 'شناسهٔ ارسال‌ها',
     requestIds: 'شناسهٔ درخواست‌ها'
   };
+  const AUDIT_ENTITY_LABELS = {
+    ai_content_provider_credential: 'API ذخیره‌شده',
+    ai_content_providers: 'تنظیمات Provider',
+    ai_content_request: 'درخواست تولید',
+    ai_content_question: 'سؤال تولیدشده',
+    ai_content_settings: 'تنظیمات استودیو',
+    ai_content_usage: 'مصرف AI',
+    educational_source: 'منبع آموزشی',
+    curriculum_node: 'سرفصل'
+  };
   const AUDIT_VALUE_LABELS = {
     draft: 'کلید تازه (پیش از ذخیره)',
     stored: 'کلید ذخیره‌شده',
@@ -1635,7 +1645,8 @@
       ? h('ul', { class: 'activity-feed' }, items.map((item) => {
           const view = auditEventView(item);
           const actor = item.actorName || item.actorEmail || 'کاربر نامشخص';
-          const entity = item.entity ? item.entity + (item.entityId ? ' · ' + snippet(item.entityId, 12) : '') : '';
+          const entityName = item.entity ? AUDIT_ENTITY_LABELS[item.entity] || item.entity : '';
+          const entity = entityName + (item.entityId ? (entityName ? ' · ' : '') + snippet(item.entityId, 12) : '');
           return h('li', { class: 'activity-item' },
             h('span', { class: 'activity-dot' }),
             h('div', { class: 'activity-body' },

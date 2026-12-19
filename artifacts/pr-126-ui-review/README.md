@@ -64,6 +64,25 @@ before these captures were taken:
 | 20 | `20-mobile-api-management.png` | مدیریت APIها | ~375 px | Mobile add-API form below the sticky header, full-width fields, no clipping. |
 | 21 | `21-mobile-api-card.png` | مدیریت APIها | ~375 px | Mobile credential card: badges, masked hint, action buttons wrapping without overflow. |
 | 22 | `22-credential-actions-and-history.png` | مدیریت APIها | desktop | Expanded rename form, replace-key form, and the per-API audit history + usage panel. |
+| 23 | `23-activity-log-readable-desktop.png` | گزارش فعالیت‌ها | desktop | Activity log as Persian titles plus labelled fields (API name, provider, previous name, result) — no raw JSON and no key material. |
+| 24 | `24-activity-log-readable-mobile.png` | گزارش فعالیت‌ها | ~375 px | The same log at a narrow viewport: wrapped meta lines, the timestamp on its own row, no horizontal overflow. |
+| 25 | `25-stored-api-list.png` | مدیریت APIها | desktop | Two stored APIs (one renamed, one with a replaced key): masked hints, status badges and the full action row. |
+| 26 | `26-activation-refused-by-policy.png` | مدیریت APIها | desktop | A real activation attempt refused by the server's provider cost policy; the API stays inactive. |
+| 27 | `27-add-api-form-filled.png` | مدیریت APIها | desktop | Add-API form with an obviously fake key in the masked field and the encrypted-storage helper text. |
+| 28 | `28-api-history-readable.png` | مدیریت APIها → تاریخچه | desktop | Per-API audit history with the same readable titles, and the empty usage table («مصرفی ثبت نشده است»). |
+
+## Readable audit log (second capture pass)
+
+Captures 23–28 come from the later pass that replaced the raw metadata dump:
+the activity log and the per-API history now render a Persian title per known
+action plus labelled fields, hide any field whose name could carry key material,
+and print «جزئیاتی ثبت نشده است.» when an event has nothing renderable. Capture
+18 (`18-activity-log.png`) is the earlier raw-JSON rendering and is kept for
+comparison. The stored audit row itself is unchanged — only its presentation is.
+
+The activity log also uses the module's existing activity-feed list instead of a
+five-column table, so the same event stays readable at ~375 px (capture 24 shows
+no horizontal overflow).
 
 ## States that could not be captured (environment limits)
 
