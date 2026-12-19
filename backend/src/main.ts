@@ -7,6 +7,7 @@ import { AppModule } from './app.module';
 import { installBodyParsers } from './common/body-parsers';
 import { photoIngress } from './common/photo-ingress';
 import { gamePackageIngress, supportIngress } from './common/bulk-ingress';
+import { contentStudioIngress } from './common/content-studio-ingress';
 import { installStaticFrontend } from './common/static-frontend';
 import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
@@ -35,6 +36,7 @@ async function bootstrap() {
   // parsers, with separate budgets so one cannot exhaust the other.
   app.use(supportIngress());
   app.use(gamePackageIngress());
+  app.use(contentStudioIngress());
   // Raw uploads and the smaller auth-body cap live in one shared module, so the
   // test server enforces exactly the same limits as this one.
   installBodyParsers(app);

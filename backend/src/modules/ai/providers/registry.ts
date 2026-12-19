@@ -1,6 +1,7 @@
 import { AiProvider } from './ai-provider';
 import { GeminiProvider } from './gemini.provider';
 import { MockAiProvider } from './mock.provider';
+import { ContentStudioTestProvider } from './studio-test.provider';
 
 /**
  * Provider registry. The active adapter is chosen by `AI_PROVIDER`, so adding a
@@ -36,6 +37,9 @@ export class AiProviderRegistry {
  */
 export function createDefaultProviderRegistry(): AiProviderRegistry {
   const registry = new AiProviderRegistry([new GeminiProvider()]);
-  if (process.env.NODE_ENV === 'test') registry.register(new MockAiProvider());
+  if (process.env.NODE_ENV === 'test') {
+    registry.register(new MockAiProvider());
+    registry.register(new ContentStudioTestProvider());
+  }
   return registry;
 }

@@ -6,12 +6,14 @@ import path from 'node:path';
 import { Client } from 'pg';
 import { config } from '../config';
 import { BackupRunner } from '../modules/backup/backup-runner.service';
+import { MIGRATIONS } from '../database/migrations';
 import {
   abandonedStagingSchemas,
   applicationSchemaVersion,
   dropStagingSchema,
   executeForwardRestore,
   planForwardRestore,
+  registeredMigrations,
   stagingSchemaName
 } from '../modules/backup/backup-restore-forward';
 import { exportSnapshot } from '../modules/backup/backup.snapshot';
@@ -69,9 +71,13 @@ function sleep(ms: number) {
 
 // ------------------------------------------------------------------ unit plans
 
+const REGISTERED_STEPS = registeredMigrations(MIGRATIONS as unknown as any[]);
+const MIGRATIONS_AFTER_3300 = REGISTERED_STEPS.filter((step) => step.timestamp > 1700000003300).map((step) => step.name);
+const MIGRATIONS_AFTER_3200 = REGISTERED_STEPS.filter((step) => step.timestamp > 1700000003200).map((step) => step.name);
+
 test('the restore plan accepts older schemas and refuses newer or unknown ones', () => {
   const current = applicationSchemaVersion();
-  assert.equal(current, 1700000003400, 'the registry ends at CmqImportApproval');
+  assert.equal(current, REGISTERED_STEPS[REGISTERED_STEPS.length - 1].timestamp, 'the registry ends at the latest migration');
 
   const same = planForwardRestore(current, current);
   assert.equal(same.supported, true);
@@ -83,12 +89,12 @@ test('the restore plan accepts older schemas and refuses newer or unknown ones',
   assert.equal(forward.mode, 'forward');
   assert.deepEqual(
     forward.steps.map((step) => step.name),
-    ['CmqImportApproval1700000003400']
+    MIGRATIONS_AFTER_3300
   );
 
   const deeper = planForwardRestore(1700000003200, current);
   assert.equal(deeper.mode, 'forward');
-  assert.equal(deeper.steps.length, 2, 'both later migrations are planned');
+  assert.equal(deeper.steps.length, MIGRATIONS_AFTER_3200.length, 'all later migrations are planned');
 
   const ahead = planForwardRestore(current + 100, current);
   assert.equal(ahead.supported, false);
@@ -481,7 +487,7 @@ test('historical backups restore by replaying forward migrations', async (t) => 
     const { preflight, started } = await startRestore(fixture.backupId, 'بازگردانی پشتیبان پیش از مهاجرت تأیید واردات');
     assert.equal(preflight.compatible, true, JSON.stringify(preflight.blockers));
     assert.equal(preflight.restoreMode, 'forward');
-    assert.deepEqual(preflight.forwardMigrations, ['CmqImportApproval1700000003400']);
+    assert.deepEqual(preflight.forwardMigrations, MIGRATIONS_AFTER_3300);
     assert.equal(preflight.backupSchemaVersion, 1700000003300);
     assert.equal(started.status, 202, JSON.stringify(started.body));
 
@@ -489,8 +495,8 @@ test('historical backups restore by replaying forward migrations', async (t) => 
     assert.equal(job.status, 'completed', JSON.stringify(job));
     assert.equal(job.validation.restoreMode, 'forward');
     assert.equal(Number(job.validation.fromSchema), 1700000003300);
-    assert.equal(Number(job.validation.toSchema), 1700000003400);
-    assert.deepEqual(job.validation.forwardMigrations, ['CmqImportApproval1700000003400']);
+    assert.equal(Number(job.validation.toSchema), applicationSchemaVersion());
+    assert.deepEqual(job.validation.forwardMigrations, MIGRATIONS_AFTER_3300);
     assert.ok(job.safetyBackupId, 'a verified safety backup was taken first');
 
     // The restored rows are the backup's rows.
@@ -527,10 +533,7 @@ test('historical backups restore by replaying forward migrations', async (t) => 
     const fixture = await buildHistorical(1700000003200);
     const { preflight, started } = await startRestore(fixture.backupId, 'بازگردانی پشتیبان پیش از ایجاد مرکز پشتیبان');
     assert.equal(preflight.compatible, true, JSON.stringify(preflight.blockers));
-    assert.deepEqual(preflight.forwardMigrations, [
-      'BackupRestore1700000003300',
-      'CmqImportApproval1700000003400'
-    ]);
+    assert.deepEqual(preflight.forwardMigrations, MIGRATIONS_AFTER_3200);
     const job = await waitForRestore(started.body.id);
     assert.equal(job.status, 'completed', JSON.stringify(job));
     assert.equal(await liveStudentName(), 'HISTORICAL-STUDENT');

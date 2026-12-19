@@ -27,6 +27,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { SupportModule } from './modules/support/support.module';
 import { HealthModule } from './modules/health/health.module';
 import { BackupModule } from './modules/backup/backup.module';
+import { ContentStudioModule } from './modules/content-studio/content-studio.module';
 
 @Module({
   imports: [
@@ -69,7 +70,9 @@ import { BackupModule } from './modules/backup/backup.module';
     // Public liveness/readiness plus the Super Admin health centre.
     HealthModule,
     // Encrypted full backups, integrity verification and safe restoration.
-    BackupModule
+    BackupModule,
+    // Super-admin-only Xdars AI Content Studio.
+    ContentStudioModule
   ]
 })
 export class AppModule {}

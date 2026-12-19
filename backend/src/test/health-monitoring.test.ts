@@ -174,13 +174,14 @@ test('an unreachable database is unavailable and takes the schema check with it'
 });
 
 test('pending migrations degrade the schema check', async () => {
+  const latest = String((MIGRATIONS[MIGRATIONS.length - 1] as any).name || '');
   const { dataSource } = stubDataSource({ applied: MIGRATIONS.length - 1 });
   const report = await new HealthService(dataSource).report(true);
 
   assert.equal(component(report, 'migrations').status, 'degraded');
   assert.equal(report.migrations!.pending, 1);
   assert.equal(report.schema!.state, 'pending');
-  assert.deepEqual(report.schema!.pendingMigrations, ['CmqImportApproval1700000003400']);
+  assert.deepEqual(report.schema!.pendingMigrations, [latest]);
   assert.equal(report.status, 'degraded');
 });
 
@@ -188,13 +189,14 @@ test('a skipped migration is detected by name, not by count', async () => {
   // The same number of applied rows, but one of them is not the migration this
   // release registers: a count comparison would call this healthy.
   const registered = MIGRATIONS.map((migration) => String((migration as any).name || ''));
+  const latest = registered[registered.length - 1];
   const names = registered.slice(0, -1).concat('SkippedInDeployment1700000003400');
   const report = await new HealthService(stubDataSource({ appliedNames: names }).dataSource).report(true);
 
   assert.equal(component(report, 'migrations').status, 'degraded');
   assert.equal(report.schema!.state, 'inconsistent');
   assert.deepEqual(report.schema!.unknownMigrations, ['SkippedInDeployment1700000003400']);
-  assert.deepEqual(report.schema!.pendingMigrations, ['CmqImportApproval1700000003400']);
+  assert.deepEqual(report.schema!.pendingMigrations, [latest]);
 });
 
 test('a database that ran a migration this release does not know is inconsistent', async () => {

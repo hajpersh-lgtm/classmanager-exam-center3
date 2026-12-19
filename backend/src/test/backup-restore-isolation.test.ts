@@ -48,6 +48,7 @@ import { buildHistoricalDatabase, createDatabase, withDatabase } from './backup-
  */
 
 const BASE_URL = process.env.DATABASE_URL_TEST || process.env.DATABASE_URL || 'postgres://******@localhost:55432/cmec_test';
+const CURRENT_SCHEMA_VERSION = registeredMigrations(MIGRATIONS as unknown as MigrationLike[]).slice(-1)[0].timestamp;
 const DB_NAME = `cmec_isolation_${process.pid}_${randomBytes(3).toString('hex')}_test`;
 const BACKUP_DIR = path.join('/tmp', `xdars-isolation-backup-${process.pid}-${randomBytes(2).toString('hex')}`);
 
@@ -95,7 +96,7 @@ test('the migration registry refuses an ambiguous history', () => {
 
   assert.throws(() => registeredMigrations([]), /registry is empty/);
   // The plan refuses to invent a version that no migration produced.
-  assert.equal(planForwardRestore(1700000000050, 1700000003400, real).code, 'UNKNOWN_SCHEMA_VERSION');
+  assert.equal(planForwardRestore(1700000000050, CURRENT_SCHEMA_VERSION, real).code, 'UNKNOWN_SCHEMA_VERSION');
 });
 
 // ---------------------------------------------------------------- pure guards
@@ -185,7 +186,7 @@ test('a forward restore never changes the live schema before promotion', async (
   historical = undefined;
 
   const schema = stagingSchemaName(randomUUID());
-  const plan = planForwardRestore(1700000003300, 1700000003400);
+  const plan = planForwardRestore(1700000003300, CURRENT_SCHEMA_VERSION);
   assert.equal(plan.mode, 'forward');
 
   const queryRunner = live.createQueryRunner();
@@ -278,7 +279,7 @@ test('a migration that reaches a live-only object is refused and changes nothing
     }
   };
   const registry = [MIGRATIONS[0], reachesLive, ...MIGRATIONS.slice(1)] as unknown as MigrationLike[];
-  const plan = planForwardRestore(1700000003300, 1700000003400, registry);
+  const plan = planForwardRestore(1700000003300, CURRENT_SCHEMA_VERSION, registry);
 
   const queryRunner = live.createQueryRunner();
   await queryRunner.connect();
@@ -312,7 +313,7 @@ test('a migration that reaches a live-only object is refused and changes nothing
     }
   };
   const rowRegistry = [MIGRATIONS[0], touchesLiveRows, ...MIGRATIONS.slice(1)] as unknown as MigrationLike[];
-  const rowPlan = planForwardRestore(1700000003300, 1700000003400, rowRegistry);
+  const rowPlan = planForwardRestore(1700000003300, CURRENT_SCHEMA_VERSION, rowRegistry);
   const rowRunner = live.createQueryRunner();
   await rowRunner.connect();
   await rowRunner.startTransaction();
@@ -421,7 +422,7 @@ test('a restore refuses to run when PostgreSQL is not collecting row counters', 
     t.skip('this role cannot change track_counts, so the blind-guard case cannot be produced');
     return;
   }
-  const plan = planForwardRestore(1700000003300, 1700000003400);
+  const plan = planForwardRestore(1700000003300, CURRENT_SCHEMA_VERSION);
   assert.equal(plan.mode, 'forward');
   const schema = stagingSchemaName(randomUUID());
   // With the counters off, a migration that wrote into the live schema would
