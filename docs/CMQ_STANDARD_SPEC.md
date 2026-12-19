@@ -2,7 +2,7 @@
 
 Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
 (`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
-`src/ui/teacher-import.js`). CMQ is the provider-independent interchange format between an
+`src/ui/server-teacher.js`). CMQ is the provider-independent interchange format between an
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
@@ -133,7 +133,7 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `originalType` | optional | source question type before conversion (for example `essay`); preserved in CMQ provenance and does not change grading behaviour |
 | `text` | yes | question text, ≤ 4000 chars |
 | `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
-| `answer.value` | when the source states it | shape depends on the type (§5); `null` when unknown |
+| `answer.value` | when known or reliably inferred | shape depends on the type (§5); `null` only when genuinely unknown; conversion mode requires a valid non-null answer |
 | `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
 | `score` | recommended | number `0 < score ≤ 100`; missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
 | `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
@@ -182,9 +182,7 @@ keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the tru
 `provenance` field only after an authenticated teacher actually reviews the answer in server
 mode (see §10).
 
-An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state, and an
-answer is never invented to fill a gap. Approval is always a separate, explicit teacher
-action.
+An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. Approval is always a separate, explicit teacher action.
 
 ## 7. Confidence and review states
 
