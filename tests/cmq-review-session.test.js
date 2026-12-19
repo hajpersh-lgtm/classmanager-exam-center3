@@ -68,13 +68,13 @@ test('review session — conversion mode cannot approve or import essay or non-g
     { autoGradeOnly: true }
   );
   assert.equal(session.autoGradeOnly, true);
-  assert.equal(R.approve(session, 'q-auto', 'h1').approved, true);
-  assert.deepEqual(R.approve(session, 'q-essay', 'h2'), { approved: false, reason: 'auto_grade_required' });
-  assert.deepEqual(R.approve(session, 'q-bad', 'h3'), { approved: false, reason: 'invalid' });
-  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-auto']);
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'invalid' });
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
 
-  R.update(session, 'q-auto', { type: 'essay' });
-  assert.deepEqual(R.approve(session, 'q-auto', 'h4'), { approved: false, reason: 'auto_grade_required' });
+  R.update(session, 'q-1', { type: 'essay' });
+  assert.deepEqual(R.approve(session, 'q-1', 'h4'), { approved: false, reason: 'auto_grade_required' });
   assert.deepEqual(R.payloads(session), [], 'an edit cannot bypass the conversion-only import gate');
 });
 
