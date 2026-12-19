@@ -40,6 +40,7 @@ import { ContentStudioAuditHardening1700000003800 } from './1700000003800-Conten
 import { ContentStudioLicenseRightsAndSendLease1700000003900 } from './1700000003900-ContentStudioLicenseRightsAndSendLease';
 import { ContentStudioContentRevision1700000004000 } from './1700000004000-ContentStudioContentRevision';
 import { ContentStudioProviderCredentials1700000004100 } from './1700000004100-ContentStudioProviderCredentials';
+import { CmqAutoGradeOnlyReviewMode1700000004200 } from './1700000004200-CmqAutoGradeOnlyReviewMode';
 
 /**
  * The one migration registry.
@@ -91,5 +92,6 @@ export const MIGRATIONS = [
   ContentStudioAuditHardening1700000003800,
   ContentStudioLicenseRightsAndSendLease1700000003900,
   ContentStudioContentRevision1700000004000,
-  ContentStudioProviderCredentials1700000004100
+  ContentStudioProviderCredentials1700000004100,
+  CmqAutoGradeOnlyReviewMode1700000004200
 ];
