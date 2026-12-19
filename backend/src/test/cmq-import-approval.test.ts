@@ -291,21 +291,39 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const approved = await approve(owner, reviewId, 'q-valid', valid, 2);
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
 
-    // Even after a valid question was approved, a direct API caller cannot
-    // replace it with an essay and rely on the client-side checkbox gate.
+    // Numeric questions are part of the shared auto-grader contract and must
+    // pass the same server-side approval and final-import boundaries.
+    const numeric = cmqQuestion({
+      type: 'numeric',
+      options: [],
+      correct: null,
+      numericAnswer: 42,
+      tolerance: 0.5
+    });
+    const numericApproved = await approve(owner, reviewId, 'q-numeric', numeric, 3);
+    assert.equal(numericApproved.status, 201, JSON.stringify(numericApproved.body));
+
+    // Even after valid questions were approved, a direct API caller cannot
+    // replace one with an essay and rely on the client-side checkbox gate.
     const forgedEssayImport = await importBatch(owner, reviewId, [
       { draftKey: 'q-valid', question: essay }
     ]);
     assert.equal(forgedEssayImport.status, 422, JSON.stringify(forgedEssayImport.body));
     assert.match(JSON.stringify(forgedEssayImport.body), /حالت تبدیل خودکار/);
     assert.equal(await questionCount(owner.workspaceId), 0, 'the rejected direct request writes nothing');
-    assert.equal(await approvalCount(reviewId), 1, 'the failed request consumes no approval');
+    assert.equal(await approvalCount(reviewId), 2, 'the failed request consumes no approval');
 
     const validImport = await importBatch(owner, reviewId, [
-      { draftKey: 'q-valid', question: valid }
+      { draftKey: 'q-valid', question: valid },
+      { draftKey: 'q-numeric', question: numeric }
     ]);
     assert.equal(validImport.status, 201, JSON.stringify(validImport.body));
-    assert.equal(validImport.body.created, 1, 'the unchanged approved gradable question still imports');
+    assert.equal(validImport.body.created, 2, 'both unchanged approved auto-gradable questions import');
+    const imported = await helpers.api(ctx, 'GET', `/workspaces/${owner.workspaceId}/questions`, undefined, owner.token);
+    assert.equal(imported.status, 200, JSON.stringify(imported.body));
+    const numericRow = imported.body.find((row: any) => row.type === 'numeric');
+    assert.ok(numericRow, 'the numeric question is stored as a numeric question');
+    assert.equal(numericRow.numericAnswer, 42, 'the numeric answer survives server normalization');
   });
 
   await t.test('a draft still under review imports only through an explicit approval', async () => {
