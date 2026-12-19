@@ -78,6 +78,17 @@ test('review session — conversion mode cannot approve or import essay or non-g
   assert.deepEqual(R.payloads(session), [], 'an edit cannot bypass the conversion-only import gate');
 });
 
+test('review session — conversion mode rejects unknown answer provenance but accepts teacher confirmation', () => {
+  setup();
+  const unknown = R.create(reportOf([mcq({ provenance: 'unknown' })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.payloads(unknown), [], 'an answer with unknown origin never reaches import');
+
+  const confirmed = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(confirmed, 'q-1', 'h-confirmed'), { approved: true, reason: null });
+  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible after review');
+});
+
 test('review session — an explicit approval makes exactly that question importable', () => {
   setup();
   const session = R.create(reportOf([mcq(), mcq({ cmqId: 'q-2', text: 'سؤال دوم' })]));
