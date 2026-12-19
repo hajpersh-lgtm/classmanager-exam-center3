@@ -1,0 +1,279 @@
+name: Approved migration artifact
+
+# Builds the one artifact the host-side migration runner may execute, and
+# optionally stages it for the owner.
+#
+# Why this is a separate workflow from the production publish
+# ----------------------------------------------------------
+# Code publishing and schema change are two independent, separately approved
+# stages. This workflow never publishes code and never touches the application
+# root: it builds, signs and (optionally) uploads a migration artifact. The
+# publish workflow then refuses a migration-bearing release until the host has
+# written a signed report proving this artifact was applied to the database.
+#
+# What it proves
+# --------------
+# - The build runs from one exact main commit that the owner names, on main, as
+#   the repository owner, with its CI already green.
+# - The manifest is signed with the same Ed25519 release key the host agent
+#   already trusts (RELEASE_PROVENANCE_KEY). The signature binds the commit, the
+#   workflow, the dispatch identity, the target database and the digest of every
+#   file in the tree, so a package staged by anything else cannot pass.
+# - The artifact is verified with the host runner's own verification code before
+#   it is uploaded, and the host agent's own manifest contract is used to prove
+#   the agent would refuse this artifact as a release.
+#
+# What the owner does afterwards (not done here)
+# ----------------------------------------------
+# 1. take and verify a production dump (docs/MIGRATION-ARTIFACT.md §4);
+# 2. run one command on the host with the artifact digest printed in this run's
+#    summary as --approval;
+# 3. publish the release with that same digest.
+#
+# Nothing here runs on push, on a pull request, or on a schedule. Nothing here
+# executes SQL against any database.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit_sha:
+        description: "Full 40-character SHA of the main commit the migrations belong to"
+        type: string
+        required: true
+      confirm_build_migration_artifact:
+        description: "I approve building a migration artifact from this commit"
+        type: boolean
+        required: true
+        default: false
+      upload_to_host:
+        description: "Stage the artifact in the host migration directory over FTPS"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: xdars-migration-artifact
+  cancel-in-progress: false
+
+jobs:
+  validate_dispatch:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require authorized main dispatch and exact commit
+        env:
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+          CONFIRM_BUILD: ${{ inputs.confirm_build_migration_artifact }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::A migration artifact is built only through workflow_dispatch."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Select the main branch; a migration artifact from any other ref is rejected."
+            exit 1
+          fi
+          if [[ "$GITHUB_ACTOR" != "$GITHUB_REPOSITORY_OWNER" || "$TRIGGERING_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]]; then
+            echo "::error::Only the repository owner may build a migration artifact."
+            exit 1
+          fi
+          if [[ "$CONFIRM_BUILD" != "true" ]]; then
+            echo "::error::Explicitly confirm the migration artifact build."
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_commit_sha must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [[ "$EXPECTED_COMMIT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::expected_commit_sha does not match the selected main commit."
+            exit 1
+          fi
+          echo "Owner dispatch validated for exact main commit $GITHUB_SHA."
+
+  build:
+    name: Build and sign the migration artifact
+    needs: validate_dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the exact approved commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.expected_commit_sha }}
+          fetch-depth: 0
+
+      - name: Wait for successful CI on this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_WAIT_TIMEOUT_SECONDS: 1200
+          CI_WAIT_POLL_SECONDS: 15
+        run: node tools/wait-for-successful-ci.mjs
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Require the release provenance signing key
+        env:
+          RELEASE_PROVENANCE_KEY: ${{ secrets.RELEASE_PROVENANCE_KEY }}
+        run: |
+          set -eu
+          [ -n "$RELEASE_PROVENANCE_KEY" ] || {
+            echo "::error::Missing GitHub Actions secret RELEASE_PROVENANCE_KEY. Without it the artifact cannot be signed and the host runner refuses it."
+            exit 1
+          }
+          umask 077
+          printf '%s' "$RELEASE_PROVENANCE_KEY" > "$RUNNER_TEMP/release-signing.key"
+          chmod 600 "$RUNNER_TEMP/release-signing.key"
+          # The public half is what the host verifies with; deriving it here keeps
+          # the pre-upload verification honest without a second secret.
+          node -e "const c=require('node:crypto');const fs=require('node:fs');const k=c.createPrivateKey(fs.readFileSync(process.argv[1]));fs.writeFileSync(process.argv[2],c.createPublicKey(k).export({type:'spki',format:'pem'}));" \
+            "$RUNNER_TEMP/release-signing.key" "$RUNNER_TEMP/release-signing.pub"
+          echo "Release provenance signing key is present."
+
+      - name: Install and build the backend
+        working-directory: backend
+        run: |
+          set -eu
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build the migration artifact
+        env:
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -eu
+          node tools/build-migration-artifact.mjs \
+            --out "$RUNNER_TEMP/migration" \
+            --commit "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --actor "$GITHUB_ACTOR" \
+            --triggering-actor "$GITHUB_TRIGGERING_ACTOR" \
+            --provenance-key-file "$RUNNER_TEMP/release-signing.key" \
+            > "$RUNNER_TEMP/migration-summary.json"
+          node -e '
+            const summary = require(process.argv[1]);
+            const fs = require("node:fs");
+            const lines = [
+              `ARTIFACT_ID=${summary.artifactId}`,
+              `MANIFEST_DIGEST=${summary.manifestDigest}`,
+              `MIGRATIONS=${summary.migrations.length}`,
+              `FILES=${summary.files}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");
+            console.log(lines.join("\n"));
+          ' "$RUNNER_TEMP/migration-summary.json"
+
+      - name: Verify the artifact the way the host will
+        run: |
+          set -eu
+          node tools/build-migration-artifact.mjs --verify "$RUNNER_TEMP/migration" \
+            --public-key-file "$RUNNER_TEMP/release-signing.pub" \
+            --repository "$GITHUB_REPOSITORY"
+
+      - name: Prove the host agent would refuse this artifact as a release
+        run: |
+          set -eu
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import crypto from "node:crypto";
+            import { validateManifest } from "./deploy/cpanel/agent/apply-release.mjs";
+            const manifest = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/migration/manifest.json", "utf8"));
+            const publicKey = crypto.createPublicKey(fs.readFileSync(process.env.RUNNER_TEMP + "/release-signing.pub", "utf8"));
+            const verdict = validateManifest(manifest, manifest.commit, {
+              provenance: { publicKey, repository: process.env.GITHUB_REPOSITORY },
+            });
+            if (verdict.ok) {
+              console.error("::error::The host agent accepted a migration artifact as an application release.");
+              process.exit(1);
+            }
+            console.log("The host agent refuses this artifact as a release: " + verdict.errors.slice(0, 3).join("; "));
+          '
+
+      - name: Stage the artifact on the host over explicit FTPS
+        if: inputs.upload_to_host
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_PORT: ${{ secrets.FTP_PORT }}
+          FTP_TLS_HOST: ${{ vars.FTP_TLS_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in FTP_SERVER FTP_USERNAME FTP_PASSWORD FTP_PORT; do
+            eval "value=\$$name"
+            [ -n "$value" ] || {
+              echo "::error::Missing GitHub Actions secret $name."
+              exit 1
+            }
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
+          connect_host="${FTP_TLS_HOST:-$FTP_SERVER}"
+          endpoint_ip="$(getent ahostsv4 "$FTP_SERVER" | awk 'NR == 1 {print $1}')"
+          if [[ -z "$endpoint_ip" ]]; then
+            echo "::error::Could not resolve FTP_SERVER to an IPv4 address."
+            exit 1
+          fi
+          if [[ "$connect_host" != "$FTP_SERVER" ]]; then
+            echo "$endpoint_ip $connect_host" | sudo tee -a /etc/hosts >/dev/null
+          fi
+          {
+            echo "set cmd:verbose off"
+            echo "set ftp:ssl-force true"
+            echo "set ftp:ssl-protect-data true"
+            echo "set ssl:verify-certificate true"
+            echo "set ssl:check-hostname true"
+            echo "set ssl:use-sni true"
+            echo "set net:max-retries 3"
+            echo "set net:timeout 30"
+            echo "set net:reconnect-interval-base 5"
+            echo "open --env-password -u \"$FTP_USERNAME\" -p \"$FTP_PORT\" \"$connect_host\""
+            echo "mkdir -p migrations/$ARTIFACT_ID"
+            # The tree first, the manifest last: a directory without a manifest is
+            # never accepted, and every file is hash-checked when it is read.
+            echo "mirror -R --no-perms --parallel=4 --exclude-glob manifest.json \"$RUNNER_TEMP/migration\" \"migrations/$ARTIFACT_ID\""
+            echo "put -O migrations/$ARTIFACT_ID \"$RUNNER_TEMP/migration/manifest.json\""
+            echo "bye"
+          } > "$RUNNER_TEMP/ftps-upload.txt"
+          LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-upload.txt"
+          echo "Staged migrations/$ARTIFACT_ID in the host staging root."
+
+      - name: Record the approval digest and the next command
+        run: |
+          set -eu
+          {
+            echo "## Migration artifact ready"
+            echo
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| commit | \`$GITHUB_SHA\` |"
+            echo "| artifact | \`$ARTIFACT_ID\` |"
+            echo "| approval digest | \`$MANIFEST_DIGEST\` |"
+            echo "| migrations | $MIGRATIONS |"
+            echo "| files | $FILES |"
+            echo
+            echo "Staged on the host: ${{ inputs.upload_to_host }}"
+            echo
+            echo "After the backup is taken and verified, run on the host:"
+            echo
+            echo '```sh'
+            echo "cd /home/xdars/xdars-deploy/migrations/$ARTIFACT_ID"
+            echo "DATABASE_URL=... /opt/alt/alt-nodejs24/root/usr/bin/node backend/dist/database/approved-migration-runner.mjs \\"
+            echo "  --approval $MANIFEST_DIGEST --backup /home/xdars/backups/pre-release.dump"
+            echo '```'
+            echo
+            echo "Then publish with \`migration_artifact_digest=$MANIFEST_DIGEST\`."
+          } >> "$GITHUB_STEP_SUMMARY"

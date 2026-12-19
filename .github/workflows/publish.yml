@@ -59,6 +59,14 @@ name: Approved production publish
 # passes that, the baseline stays unknown, and the migration gate still requires
 # the operator's explicit attestation.
 #
+# A release that changes migration files needs more than the operator's
+# attestation. The approved migration artifact (migration-artifact.yml) is run on
+# the host, which writes a signed report of what it applied; this workflow reads
+# that report over the same FTP account and requires it to verify with the host
+# state key, name this exact commit and this exact artifact digest, and record
+# `xdars_exam` as the database. Without that evidence the migration gate refuses
+# the release, so code publishing cannot get ahead of the schema it needs.
+#
 # Nothing here runs on a push or a pull request, nothing runs a migration, and
 # nothing changes DNS, the application root, .env or any other cPanel app.
 on:
@@ -74,10 +82,15 @@ on:
         required: true
         default: false
       migration_preapproved:
-        description: "I have separately backed up production and manually applied any migrations in this release"
+        description: "I have separately backed up production and applied this release's migrations through the approved migration artifact"
         type: boolean
         required: true
         default: false
+      migration_artifact_digest:
+        description: "Approval digest of the migration artifact applied on the host (from the migration-artifact workflow summary); required when this release changes migrations"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -439,6 +452,49 @@ jobs:
             console.log("The host agent contract accepts this package as production-eligible.");
           ' "$RUNNER_TEMP/release/manifest.json"
 
+      # The migration runner writes its result into the FTP staging root, where
+      # the FTP account could rewrite it, so the document is a claim until its
+      # Ed25519 signature verifies with the host state key — the same key that
+      # authenticates deployed.json. A missing, unsigned or mismatched report
+      # leaves MIGRATION_EVIDENCE short of `ok`, and the gate below then refuses
+      # a migration-bearing release instead of accepting an attestation alone.
+      - name: Read the host migration report over FTPS
+        env:
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          STATE_SIGNING_PUBLIC_KEY: ${{ vars.STATE_SIGNING_PUBLIC_KEY }}
+          MIGRATION_ARTIFACT_DIGEST: ${{ inputs.migration_artifact_digest }}
+        shell: bash
+        run: |
+          set -eu
+          report="$RUNNER_TEMP/migration-report.json"
+          rm -f "$report"
+          { cat "$RUNNER_TEMP/ftps-head.txt"; echo "cat migrations/migration-report.json"; echo "bye"; } > "$RUNNER_TEMP/ftps-migration.txt"
+          if LFTP_PASSWORD="$FTP_PASSWORD" lftp -f "$RUNNER_TEMP/ftps-migration.txt" > "$report" 2> "$RUNNER_TEMP/ftps-migration.err"; then
+            echo "MIGRATION_REPORT_READ=present" >> "$GITHUB_ENV"
+          else
+            echo "MIGRATION_REPORT_READ=absent" >> "$GITHUB_ENV"
+            rm -f "$report"
+          fi
+          if [ -z "$MIGRATION_ARTIFACT_DIGEST" ]; then
+            echo "MIGRATION_EVIDENCE=missing" >> "$GITHUB_ENV"
+            echo "No migration_artifact_digest was given, so no host report can be matched to this dispatch." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ ! -s "$report" ]; then
+            echo "MIGRATION_EVIDENCE=missing" >> "$GITHUB_ENV"
+            echo "The host has no migration report; the approved artifact has not been run." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if node tools/verify-migration-report.mjs --report "$report" \
+              --commit "$GITHUB_SHA" --artifact-digest "$MIGRATION_ARTIFACT_DIGEST" \
+              --database xdars_exam > "$RUNNER_TEMP/migration-evidence.json"; then
+            echo "MIGRATION_EVIDENCE=ok" >> "$GITHUB_ENV"
+            echo "The host migration report is signed and covers this commit and artifact." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "MIGRATION_EVIDENCE=invalid" >> "$GITHUB_ENV"
+            cat "$RUNNER_TEMP/migration-evidence.json" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+
       - name: Refuse an unreviewed migration change and report the risk
         env:
           MIGRATION_PREAPPROVED: ${{ inputs.migration_preapproved }}
@@ -496,6 +552,7 @@ jobs:
             --problem "$baseline_problem" \
             --migrations-changed "$migrations_changed" \
             --migration-preapproved "$MIGRATION_PREAPPROVED" \
+            --migration-evidence "${MIGRATION_EVIDENCE:-missing}" \
             --environment production > "$RUNNER_TEMP/gate.json" || true
           allowed="$(node -p 'const g = require(process.argv[1]); String(g.allowed)' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
           gate_reason="$(node -p 'const g = require(process.argv[1]); g.reason || ""' "$RUNNER_TEMP/gate.json" 2>/dev/null || echo "")"
