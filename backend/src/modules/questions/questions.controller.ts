@@ -623,7 +623,7 @@ export class QuestionsController {
    */
   private assertAutoGradeOnlyDraft(review: CmqImportReview, draft: any): void {
     if (!review.autoGradeOnly) return;
-    const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'short']);
+    const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short']);
     if (!draft || !gradableTypes.has(String(draft.type || ''))) {
       throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال تشریحی یا پشتیبانی‌نشده رد شد.');
     }
