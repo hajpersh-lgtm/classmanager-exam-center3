@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { CM, setup } = require('./support/harness');
+const { CM, setup, now } = require('./support/harness');
 const { buildZip, entry } = require('./support/zip');
 
 const PNG = Buffer.from(
@@ -310,6 +310,66 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
   assert.equal(matching.pairs.length, 2);
   const numeric = bank.find((q) => q.type === 'numeric');
   assert.equal(numeric.numericAnswer, 42);
+});
+
+test('CMQ auto-grade conversion imports through the bank and grades a student attempt end to end', async () => {
+  setup();
+  const options = [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }, { id: 'c', text: 'ج' }];
+  const base = {
+    score: 1,
+    subject: 'علوم',
+    difficulty: 'medium',
+    page: 1,
+    assets: [],
+    confidence: { overall: 0.96, text: 0.96, answer: 0.96, score: 0.96 },
+    warnings: []
+  };
+  const questions = [
+    Object.assign({}, base, { id: 'auto-1', type: 'single_choice', text: 'پاسخ تک‌گزینه‌ای', options, answer: { value: 'a', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-2', type: 'multiple_select', text: 'پاسخ چندانتخابی', options, answer: { value: ['a', 'c'], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-3', type: 'true_false', text: 'درست یا نادرست', options: [], answer: { value: true, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-4', type: 'fill_blank', text: 'پایتخت فرانسه ...... است.', options: [], answer: { value: 'پاریس', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-5', type: 'matching', text: 'موارد را وصل کنید.', options: [], answer: { value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-6', type: 'numeric', text: 'پاسخ عددی', options: [], answer: { value: 42, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-7', type: 'short_answer', text: 'ماده وراثتی چیست؟', options: [], answer: { value: 'DNA', provenance: 'explicit' } })
+  ];
+  const parsed = await validate(buildPackage({ questions, assets: [] }));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(parsed.questions), []);
+
+  const batch = CM.ImportService.createBatch(parsed, { fileName: 'converted.cmq.zip', size: 2048 });
+  batch.questions.forEach((question) => CM.ImportService.setApproval(batch.id, question.id, true));
+  const committed = CM.ImportService.commitApproved(batch.id);
+  assert.equal(committed.created, 7);
+  const bank = CM.Service.listQuestions({});
+  assert.equal(bank.length, 7);
+
+  const classroom = CM.Service.createClass({ name: 'هشتم الف', grade: 'هشتم' });
+  const student = CM.Service.createStudent({ firstName: 'مریم', lastName: 'کریمی', classIds: [classroom.id] });
+  const exam = CM.Service.saveExam({
+    title: 'آزمون تبدیل CMQ', subject: 'علوم', grade: 'هشتم', type: 'graded', duration: 30, status: 'draft',
+    questions: bank.map((question) => CM.schema.snapshotFromBankQuestion(question, 1))
+  });
+  CM.Service.setExamStatus(exam.id, 'published');
+  const assignment = CM.Service.createAssignment({ examId: exam.id, classId: classroom.id, type: 'graded', startsAt: now(-60000), dueAt: null, active: true });
+  const started = CM.Service.startAttempt(assignment.id, student.id);
+  const byType = {};
+  started.attempt.examSnapshot.questions.forEach((question) => { byType[question.type] = question; });
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.mcq.id, 0, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.multi.id, [0, 2], student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.tf.id, true, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.fill.id, 'پاریس', student.id);
+  const pairs = {};
+  byType.matching.pairs.forEach((pair) => { pairs[pair.id] = pair.rightId; });
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.matching.id, pairs, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.numeric.id, '۴۲', student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.short.id, 'dna', student.id);
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
+  const graded = CM.Service.getSubmission(submitted.submission.id);
+  assert.equal(graded.answers.length, 7);
+  assert.equal(graded.earned, 7);
+  assert.equal(graded.total, 7);
+  assert.equal(graded.manualPending, false);
 });
 
 test('a multiple-select CMQ answer without a valid option is invalid and cannot be approved', async () => {
