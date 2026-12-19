@@ -5610,4 +5610,113 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       }
     }
   });
+
+  await t.test('credential key rotation keeps stored credentials usable, relabels versions and is idempotent', async () => {
+    const { rotateCredentialSecrets } = await import('../modules/content-studio/content-studio-credential-rotation');
+    const { decryptCredentialSecret } = await import('../modules/content-studio/content-studio-credential-crypto');
+    const createdIds: string[] = [];
+    const previous = {
+      key: process.env.AI_CONTENT_CREDENTIAL_ENC_KEY,
+      version: process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION,
+      previousKeys: process.env.AI_CONTENT_CREDENTIAL_ENC_PREVIOUS_KEYS
+    };
+    const oldKey = 'rotation-old-dedicated-key-0123456789abcdef';
+    const newKey = 'rotation-new-dedicated-key-fedcba9876543210';
+    const secret = 'rotation-live-secret-never-leak-5e1d';
+    try {
+      // A record created while only the legacy fallback key existed.
+      delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY;
+      delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION;
+      delete process.env.AI_CONTENT_CREDENTIAL_ENC_PREVIOUS_KEYS;
+      const created = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'چرخش کلید',
+        providerKey: 'studio-test',
+        apiKey: secret
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      createdIds.push(created.body.id);
+      const before = (
+        await ctx.dataSource.query(
+          `SELECT encrypted_secret, secret_key_version FROM ai_content_provider_credentials WHERE id = $1`,
+          [created.body.id]
+        )
+      )[0];
+      assert.equal(before.secret_key_version, 'v1');
+
+      // Move onto a dedicated v2 key; the legacy v1 record stays readable.
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = newKey;
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION = 'v2';
+      const report = await rotateCredentialSecrets(ctx.dataSource, { batchSize: 25 });
+      assert.equal(report.activeKeyVersion, 'v2');
+      assert.equal(report.failed, 0, JSON.stringify(report));
+      assert.ok(report.rotated >= 1, JSON.stringify(report));
+
+      const after = (
+        await ctx.dataSource.query(
+          `SELECT encrypted_secret, secret_key_version FROM ai_content_provider_credentials WHERE id = $1`,
+          [created.body.id]
+        )
+      )[0];
+      assert.equal(after.secret_key_version, 'v2');
+      assert.match(after.encrypted_secret, /^v2:/);
+      assert.notEqual(after.encrypted_secret, before.encrypted_secret);
+      assert.equal(decryptCredentialSecret(after.encrypted_secret), secret);
+
+      // The rotated credential still works through the real API path.
+      const tested = await call('POST', `/admin/content-studio/providers/credentials/${created.body.id}/test`, {});
+      assert.ok(tested.status === 201 || tested.status === 200, JSON.stringify(tested.body));
+      assert.equal(tested.body.ok, true, JSON.stringify(tested.body));
+
+      // Running again changes nothing.
+      const again = await rotateCredentialSecrets(ctx.dataSource, {});
+      assert.equal(again.rotated, 0);
+      assert.equal(again.failed, 0);
+
+      // A record whose key version is gone is reported and left untouched.
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = oldKey;
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION = 'v3';
+      const orphan = await call('POST', '/admin/content-studio/providers/credentials', {
+        displayName: 'کلید بی‌نسخه',
+        providerKey: 'studio-test',
+        apiKey: 'orphan-secret-never-leak-7711'
+      });
+      assert.equal(orphan.status, 201, JSON.stringify(orphan.body));
+      createdIds.push(orphan.body.id);
+      const orphanBefore = (
+        await ctx.dataSource.query(
+          `SELECT encrypted_secret, secret_key_version FROM ai_content_provider_credentials WHERE id = $1`,
+          [orphan.body.id]
+        )
+      )[0];
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = newKey;
+      process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION = 'v4';
+      const missing = await rotateCredentialSecrets(ctx.dataSource, {});
+      assert.ok(missing.failed >= 1, JSON.stringify(missing));
+      assert.ok(
+        missing.errors.some((entry: any) => entry.id === orphan.body.id && entry.reason === 'undecryptable'),
+        JSON.stringify(missing.errors)
+      );
+      const orphanRow = (
+        await ctx.dataSource.query(
+          `SELECT encrypted_secret, secret_key_version FROM ai_content_provider_credentials WHERE id = $1`,
+          [orphan.body.id]
+        )
+      )[0];
+      assert.equal(orphanRow.secret_key_version, 'v3');
+      assert.equal(orphanRow.encrypted_secret, orphanBefore.encrypted_secret);
+      assert.equal(JSON.stringify(missing).includes('orphan-secret'), false);
+    } finally {
+      if (previous.key === undefined) delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY;
+      else process.env.AI_CONTENT_CREDENTIAL_ENC_KEY = previous.key;
+      if (previous.version === undefined) delete process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION;
+      else process.env.AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION = previous.version;
+      if (previous.previousKeys === undefined) delete process.env.AI_CONTENT_CREDENTIAL_ENC_PREVIOUS_KEYS;
+      else process.env.AI_CONTENT_CREDENTIAL_ENC_PREVIOUS_KEYS = previous.previousKeys;
+      if (createdIds.length) {
+        await ctx.dataSource
+          .query(`DELETE FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`, [createdIds])
+          .catch(() => undefined);
+      }
+    }
+  });
 });

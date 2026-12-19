@@ -193,10 +193,14 @@
 
   function render(host, env) {
     const state = env.state;
-    const active = state.adminStudioTab || 'dashboard';
     const body = h('div');
 
+    function currentTab() {
+      return state.adminStudioTab || 'dashboard';
+    }
+
     function paint() {
+      const active = currentTab();
       env.setView(host, [
         env.pageHead(
           'استودیوی هوشمند محتوای Xdars',
@@ -211,6 +215,7 @@
             onclick: () => {
               state.adminStudioTab = tab.id;
               paint();
+              reload();
             }
           }, h('span', { text: tab.label }))
         )),
@@ -218,19 +223,31 @@
       ]);
     }
 
+    let renderToken = 0;
+
     function show(fn) {
+      // Each load renders into its own container and only the newest one is
+      // attached: a slow section can never paint over the tab opened after it.
+      const token = (renderToken += 1);
+      const target = h('div');
       body.textContent = '';
       body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
       Promise.resolve()
-        .then(fn)
+        .then(() => fn(Object.assign({}, ctx, { body: target })))
+        .then(() => {
+          if (token !== renderToken) return;
+          body.textContent = '';
+          body.appendChild(target);
+        })
         .catch((error) => {
+          if (token !== renderToken) return;
           body.textContent = '';
           body.appendChild(env.errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.'));
         });
     }
 
     function reload() {
-      show(SECTIONS[active] || SECTIONS.dashboard);
+      show(SECTIONS[currentTab()] || SECTIONS.dashboard);
     }
 
     const ctx = { env: env, body: body, show: show, reload: reload };
@@ -1434,7 +1451,7 @@
     ctx.body.textContent = '';
     D.append(ctx.body, [
       card('تنظیمات Provider هوش مصنوعی', h('div', null,
-        h('div', { class: 'notice notice-warn' }, h('span', { text: 'کلید API فقط در متغیرهای محیطی سرور (AI_API_KEY) نگهداری می‌شود و در هیچ پاسخ API، صفحه یا لاگ نمایش داده نمی‌شود. هزینهٔ Provider ممکن است به مدل، حساب، سهمیه و وضعیت صورتحساب وابسته باشد؛ Provider هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.' })),
+        h('div', { class: 'notice notice-info' }, h('span', { text: 'مدیر کل می‌تواند چند API Key را از همین پنل ثبت و مدیریت کند. Secretها فقط به‌صورت رمزنگاری‌شده روی سرور ذخیره می‌شوند و در فهرست تنها ماسک‌شده نمایش داده می‌شوند. در هر scope فقط یک API فعال است. تنظیمات قدیمی محیط سرور (AI_API_KEY) فقط در حالت fallback تعریف‌شده استفاده می‌شود. Providerهای هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیستند.' })),
         host
       )),
       renderCredentialManagement(ctx, credsData || { items: [], providers: [] })

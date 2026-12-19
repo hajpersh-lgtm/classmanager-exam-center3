@@ -53,6 +53,25 @@ test('the studio UI never calls a provider directly or embeds a key', () => {
   assert.doesNotMatch(module, /x-goog-api-key/i);
 });
 
+test('the provider tab explains multi-API management instead of the old AI_API_KEY-only claim', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  assert.equal(
+    module.includes('کلید API فقط در متغیرهای محیطی سرور'),
+    false,
+    'the old claim that the key lives only in AI_API_KEY must be gone'
+  );
+  for (const phrase of [
+    'چند API Key را از همین پنل ثبت و مدیریت کند',
+    'رمزنگاری‌شده روی سرور ذخیره می‌شوند',
+    'ماسک‌شده نمایش داده می‌شوند',
+    'در هر scope فقط یک API فعال است',
+    'فقط در حالت fallback تعریف‌شده استفاده می‌شود',
+    'بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes)'
+  ]) {
+    assert.ok(module.includes(phrase), 'missing provider notice text: ' + phrase);
+  }
+});
+
 test('the provider tab includes the API management section and its operations', () => {
   const module = read('src/ui/super-admin-content-studio.js');
   assert.ok(module.includes('مدیریت APIها'), 'missing API management title');

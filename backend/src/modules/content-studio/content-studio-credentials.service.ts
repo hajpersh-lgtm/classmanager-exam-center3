@@ -13,6 +13,7 @@ import {
 } from './content-studio.constants';
 import { classifyProvider, ProviderClassification } from './content-studio-provider-policy';
 import {
+  credentialKeyStatus,
   decryptCredentialSecret,
   encryptCredentialSecret,
   secretHint
@@ -80,6 +81,7 @@ function deniedReason(policy: ProviderClassification): string {
 export class ContentStudioCredentialsService {
   private readonly logger = new Logger('ContentStudioCredentials');
   private readonly testRate = new Map<string, { limit: number; hits: number[] }>();
+  private legacyKeyWarned = false;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -207,10 +209,31 @@ export class ContentStudioCredentialsService {
   private encryptOrThrow(secret: string): { ciphertext: string; keyVersion: string; hint: string } {
     try {
       const encrypted = encryptCredentialSecret(secret);
+      this.warnAboutLegacyKey();
       return { ...encrypted, hint: secretHint(secret) };
     } catch (error) {
       this.logger.warn('credential encryption failed: server key unavailable');
       throw studioErrors.credentialEncryptionUnavailable();
+    }
+  }
+
+  /**
+   * A deployment that never configured a dedicated key still encrypts with the
+   * legacy national-code-derived key. That remains readable, but it is recorded
+   * once so an operator can move new records onto a dedicated, rotatable key.
+   */
+  private warnAboutLegacyKey(): void {
+    if (this.legacyKeyWarned) return;
+    try {
+      if (credentialKeyStatus().source === 'legacy-fallback') {
+        this.legacyKeyWarned = true;
+        this.logger.warn(
+          'credentials are encrypted with the legacy national-code-derived key; set AI_CONTENT_CREDENTIAL_ENC_KEY (and AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION) to a dedicated key'
+        );
+      }
+    } catch {
+      // The warning is advisory; a malformed previous-key configuration is
+      // reported by the key-status tooling and never fails a save that worked.
     }
   }
 
