@@ -60,19 +60,32 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.1.0');
+  assert.equal(prompt.version, '1.2.0');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
 
-test('copy, download and preview all render the same builder', () => {
-  const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'teacher-import.js'), 'utf8');
-  assert.match(ui, /function promptText\(essayStaysAsIs\) \{\s*return CM\.CMQ_PROMPT\.build\(\{ essayStaysAsIs: essayStaysAsIs \}\);/);
-  assert.equal(ui.indexOf('CM.CMQ_PROMPT.text'), -1, 'no surface falls back to a fixed string');
-  assert.match(ui, /onclick: \(\) => copyPrompt\(state\.essayStaysAsIs\)/);
-  assert.match(ui, /D\.downloadFile\(promptFileName\(state\.essayStaysAsIs\), promptText\(state\.essayStaysAsIs\), 'text\/plain'\)/);
-  assert.match(ui, /preview\.textContent = promptText\(state\.essayStaysAsIs\)/);
-  assert.match(ui, /const state = \{ essayStaysAsIs: true \}/, 'the option starts enabled');
+test('the production CMQ screen uses one essay-choice builder for copy, download and preview', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
+  const start = ui.indexOf('async function renderImport(body)');
+  const end = ui.indexOf('Opens the server-side review session', start);
+  const screen = ui.slice(start, end);
+  assert.ok(start >= 0 && end > start, 'the server-rendered CMQ import screen exists');
+  assert.match(screen, /const promptChoice = h\('input', \{ type: 'checkbox', checked: true \}\)/, 'the option starts enabled');
+  assert.match(screen, /prompt\.build\(\{ essayStaysAsIs: promptChoice\.checked \}\)/, 'the selected state changes the actual prompt');
+  assert.match(screen, /copyText\(selectedPromptText\(\)\)/, 'copy uses the selected prompt');
+  assert.match(screen, /selectedPromptText\(\), 'text\/plain'\)/, 'download uses the selected prompt');
+  assert.match(screen, /promptPreview\.textContent = selectedPromptText\(\)/, 'preview uses the selected prompt');
+  assert.equal(screen.includes('prompt.text'), false, 'Production has no fixed-string fallback');
+});
+
+test('the prompt never permits an empty question score in the final ZIP', () => {
+  const text = prompt.build();
+  assert.match(text, /هیچ بارمی نباید خالی بماند/);
+  assert.match(text, /score خالی، null، صفر، منفی یا غیرعددی مطلقاً ممنوع است/);
+  assert.match(text, /تا دریافت پاسخ، استخراج را متوقف کن و ZIP نهایی نساز/);
+  assert.match(text, /تا پیش از تأیید، ZIP نهایی نساز/);
+  assert.doesNotMatch(text, /score سؤال‌ها را خالی بگذار/);
 });
 
 test('the default text is the default build, for callers that only need a string', () => {
