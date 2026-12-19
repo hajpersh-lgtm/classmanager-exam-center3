@@ -2259,6 +2259,14 @@
     const prompt = CM.CMQ_PROMPT;
     const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input' });
     const reportHost = h('div');
+    // This is the server-rendered CMQ screen used in Production. Keep essay questions by default.
+    const promptChoice = h('input', { type: 'checkbox', checked: true });
+    const promptPreview = h('pre', { class: 'cmq-prompt' });
+    const promptSummary = h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + prompt.version + ')' });
+    const selectedPromptText = () => prompt.build({ essayStaysAsIs: promptChoice.checked });
+    const refreshPromptPreview = () => { promptPreview.textContent = selectedPromptText(); };
+    promptChoice.addEventListener('change', refreshPromptPreview);
+    refreshPromptPreview();
 
     function messages(rows) {
       return (rows || [])
@@ -2318,14 +2326,16 @@
         h('div', { class: 'card-head' },
           h('h3', { text: 'پرامپت استاندارد استخراج' }),
           h('div', { class: 'inline' },
-            D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(prompt.text) }),
-            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + '.txt', prompt.text, 'text/plain') })
+            D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(selectedPromptText()) }),
+            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + (promptChoice.checked ? '-keep-essay' : '-convert-essay') + '.txt', selectedPromptText(), 'text/plain') })
           )
         ),
         h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بسته CMQ قابل بارگذاری است.' }),
+        h('label', { class: 'check' }, promptChoice, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
+        h('p', { class: 'tiny muted', text: 'این گزینه به‌صورت پیش‌فرض فعال است. با برداشتن آن، از هوش مصنوعی خواسته می‌شود سؤال‌های تشریحی را در صورت امکان به نوع قابل تصحیح خودکار تبدیل کند.' }),
         h('details', { class: 'cmq-details' },
-          h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + prompt.version + ')' }),
-          h('pre', { class: 'cmq-prompt', text: prompt.text })
+          promptSummary,
+          promptPreview
         )
       )
     ]);
