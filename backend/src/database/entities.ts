@@ -1408,6 +1408,8 @@ export class CmqImportReview {
   @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
   /** The package file the review started from, for the audit trail only. */
   @Column({ name: 'source_file', type: 'varchar', length: 180, default: '' }) sourceFile: string;
+  /** Server-enforced grading policy selected when this review session was opened. */
+  @Column({ name: 'auto_grade_only', type: 'boolean', default: false }) autoGradeOnly: boolean;
   /** open | imported — a closed review can not approve anything more. */
   @Column({ type: 'varchar', length: 20, default: 'open' }) status: string;
   @Column({ name: 'imported_count', type: 'int', default: 0 }) importedCount: number;
