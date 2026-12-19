@@ -364,12 +364,40 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
   const started = CM.Service.startAttempt(assignment.id, student.id);
   const byType = {};
   started.attempt.examSnapshot.questions.forEach((question) => { byType[question.type] = question; });
+
+  // The attempt returned to a student is deliberately a safe projection:
+  // it exposes the left prompts and a shuffled right-option list, never the
+  // correct left-to-right association. Keep this privacy contract explicit.
+  const studentMatching = byType.matching;
+  assert.ok(studentMatching);
+  assert.deepEqual(
+    Object.keys(studentMatching.pairs[0]).sort(),
+    ['id', 'left'],
+    'student matching pairs must not expose rightId or the correct right text'
+  );
+  assert.ok(studentMatching.pairs.every((pair) => !Object.prototype.hasOwnProperty.call(pair, 'rightId')));
+  assert.ok(studentMatching.rightOptions.every((option) =>
+    Object.keys(option).sort().join(',') === 'id,text'
+  ));
+
+  // Build the simulated student's answer from the teacher-side exam key,
+  // translating each correct right-side text to the opaque id actually
+  // supplied in the student's rightOptions. Never read answer keys from the
+  // student-safe attempt projection.
+  const teacherExam = CM.Service.getExam(exam.id);
+  const teacherMatching = teacherExam.questions.find((question) => question.type === 'matching');
+  assert.ok(teacherMatching);
+  const pairs = {};
+  teacherMatching.pairs.forEach((pair) => {
+    const visibleOption = studentMatching.rightOptions.find((option) => option.text === pair.right);
+    assert.ok(visibleOption, 'the correct right item must be present in student rightOptions');
+    pairs[pair.id] = visibleOption.id;
+  });
+
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.mcq.id, 0, student.id);
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.multi.id, [0, 2], student.id);
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.tf.id, true, student.id);
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.fill.id, 'پاریس', student.id);
-  const pairs = {};
-  byType.matching.pairs.forEach((pair) => { pairs[pair.id] = pair.rightId; });
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.matching.id, pairs, student.id);
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.numeric.id, '۴۲', student.id);
   CM.Service.saveAttemptAnswer(started.attempt.id, byType.short.id, 'dna', student.id);
