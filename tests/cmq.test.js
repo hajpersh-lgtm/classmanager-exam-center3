@@ -349,7 +349,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
   const batch = CM.ImportService.createBatch(parsed, { fileName: 'converted.cmq.zip', size: 2048 });
   batch.questions.forEach((question) => CM.ImportService.setApproval(batch.id, question.id, true));
   const committed = CM.ImportService.commitApproved(batch.id);
-  assert.equal(committed.created, 7);
+  assert.equal(committed.created, 7, JSON.stringify(committed.errors));
   const bank = CM.Service.listQuestions({});
   assert.equal(bank.length, 7);
 
