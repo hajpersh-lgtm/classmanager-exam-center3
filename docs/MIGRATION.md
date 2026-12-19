@@ -1,19 +1,18 @@
-# Database migration guide — Xdars 3.0.0
+# Database migration guide — Xdars (PostgreSQL on TNTcloud cPanel)
 
 Two migration paths exist and they are independent:
 
-- **Server schema migrations** (PostgreSQL, TypeORM) — the path a deployment takes. Section 1
-  is the production runbook, including the two migrations release 3.0.0 introduces.
+- **Server schema migrations** (PostgreSQL, TypeORM) — the production database path in §1.
 - **Offline document migrations** (`localStorage`, standalone HTML build) — sections 3–7. They
   never touch a server database.
 
 ## 1. Server schema migrations
 
-Thirty-five migrations live in `backend/src/database/migrations`, applied in registry order by
-`npm run migrate` (`node dist/database/run-migrations.js`). The runner records each applied
-migration in the `migrations` table and skips it afterwards, so a restart is a no-op. Each
-migration runs in its own transaction (`transaction: 'each'`): a failing migration rolls itself
-back and stops the run, leaving earlier ones applied.
+Forty-two migrations are registered in `backend/src/database/migrations`, applied in registry
+order by `npm run migrate` (`node dist/database/run-migrations.js`). The runner records each
+applied migration in the `migrations` table and skips it afterwards. Each migration runs in
+its own transaction (`transaction: 'each'`): a failing migration rolls itself back and stops
+the run, leaving earlier ones applied.
 
 | # | Migration | What it adds |
 | --- | --- | --- |
@@ -21,11 +20,25 @@ back and stops the run, leaving earlier ones applied.
 | 1–11 | `…100` … `…1100` | Workspace settings and games, question bank, student accounts, taxonomy, super admin, educational games, HTML5 packages, AI infrastructure, AI quota refunds, exact exam points, result withdrawal. |
 | 12 | `1700000001200-AccountsAndIdentity` | Global student identity and account approval — see below. |
 | 13 | `1700000001300-EnrollmentDecision` | Adds `rejected` to the enrollment status domain. |
+| 14 | `1700000001400` | Subsequent account, class and platform administration schema. |
+| 15–34 | `…1500` … `…3400` | Platform operations, support/notifications, health monitoring, backup/restore and CMQ import approval, plus intervening schema additions. |
+| 35 | `1700000003500-AiContentStudio` | Educational source catalogue, private source files/pages and Content Studio request/question/usage tables. |
+| 36 | `1700000003600-AiContentStudioRunGuard` | Run ownership, leases and idempotent question insertion. |
+| 37 | `1700000003700-AiContentStudioRequestSources` | Multi-source provenance and backfill of existing single-source requests. |
+| 38 | `1700000003800-ContentStudioAuditHardening` | Fail-closed external-provider permission and quota reservation fields. |
+| 39 | `1700000003900-ContentStudioLicenseRightsAndSendLease` | Explicit source rights, permission revisions and provider-send leases. |
+| 40 | `1700000004000-ContentStudioContentRevision` | Independent source-content revisions and provenance backfill. |
+| 41 | `1700000004100-ContentStudioProviderCredentials` | Encrypted provider credentials and credential references in request/usage history. |
 
-The production image does **not** apply migrations on startup: `deploy/start.sh` starts only
-the API and nginx. Run the runner as a separate, explicitly approved one-shot operation
-(§1.4) before rolling out a new image. Each migration runs in its own transaction
-(`transaction: 'each'`), so a failed sequence can leave the earlier migrations applied.
+The cPanel runtime does **not** apply migrations on startup: `deploy/cpanel/server.js` starts
+only the API. The GitHub production-publish workflow builds and uploads the release over FTPS;
+the host release agent applies files and checks health, but **neither executes database
+migrations**. The workflow's `migration_preapproved` input is an attestation that migrations
+have already been applied; it is not a command that runs them. Never check it merely to bypass
+the gate. A migration-bearing release must remain blocked until the target compiled runner can
+be executed against the host database through a separately verified, approved host-side path.
+Each migration runs in its own transaction, so a failed sequence can leave earlier migrations
+applied.
 
 **No contrib extension and no superuser is required.** `gen_random_uuid()` is a core
 function from PostgreSQL 13, so the schema never installs `pgcrypto`; the only other
@@ -190,38 +203,56 @@ The runner refuses to touch a real database without an explicit decision, and it
 
 ### 1.4 Production runbook
 
-1. **Freeze writes**: stop the container, or put the deployment in maintenance mode, so no
-   student signs in while the schema changes.
-2. **Dump**: `pg_dump -Fc "$DATABASE_URL" > pre-3.0.0-$(date +%F).dump` and verify it opens
-   (`pg_restore --list`).
-3. **Set the two keys first**: `NATIONAL_CODE_HMAC_KEY` and `NATIONAL_CODE_ENC_KEY` must be in
-   the environment before the new image starts, otherwise it refuses to boot (by design).
-4. **Run the migrations** as a separate one-shot operation, with the direct (non-pooled)
-   database host, before starting the new image:
+This is an operational checklist, not an instruction to publish from cPanel. Code publishing
+remains the owner-approved GitHub Actions → explicit FTPS → host release-agent flow documented
+in `docs/APPROVED-PUBLISHING.md`. The current FTPS workflow and host agent do not execute SQL
+migrations. For a release that changes migration files, do not dispatch it until the separate
+host-side migration execution path has been prepared and verified; `migration_preapproved`
+must attest to a completed migration, not an intended future action.
 
-   ```sh
-   docker run --rm --env-file /path/to/production.env xdars:3.0.0 \
-     node backend/dist/database/run-migrations.js
-   ```
-
-   Expected output: `Applied 2 migration(s).` The normal container start never runs
-   migrations. Each migration has its own transaction, so if 1300 fails after 1200 succeeded,
-   1200 stays applied — inspect the schema and the log before retrying.
-5. **Verify**:
+1. **Schedule a maintenance window** and prevent writes while the schema changes. On this host,
+   the application is managed by cPanel Node.js/Passenger, not Docker.
+2. **Take and verify a database dump** using the direct TNTcloud PostgreSQL connection:
+   `pg_dump -Fc "$DATABASE_URL" > pre-release-$(date +%F).dump`, then
+   `pg_restore --list pre-release-$(date +%F).dump`. Keep the dump outside the release tree.
+3. **Confirm the target and baseline** before any write:
    ```sql
-   SELECT name FROM migrations ORDER BY id DESC LIMIT 2;      -- 1300, 1200
-   SELECT count(*) FROM student_enrollments;                  -- == students with a workspace
-   SELECT count(*) FROM students WHERE national_code_hmac IS NULL;  -- every legacy student
+   SELECT current_database(), current_user;
+   SELECT name FROM migrations ORDER BY id DESC LIMIT 1;
    ```
-6. **Start the new image** and check `/api/v1/health/ready`. Starting, restarting or
-   recreating the container does not apply migrations.
-7. **Smoke test**: a pre-upgrade teacher signs in; a pre-upgrade student signs in with their
-   national code and password. An account that has no national code yet is given one by its
-   teacher (`PATCH /api/v1/students/:id` with `nationalCode`) before the student signs in; the
-   retired username and workspace+code+PIN shapes answer 401. One exam and one result open
-   correctly.
-8. Only then re-open the deployment to students.
+   For the Content Studio change based on deployed commit
+   `e4ff98f10698073711e569ea8b4e38e56efbdc8a`, the expected existing baseline is
+   `CmqImportApproval1700000003400`. If it differs, stop and reconcile the actual schema;
+   do not assume that seven migrations are pending.
+4. **Run the approved one-shot runner only after the target build is available on the host**.
+   The cPanel entry point is `deploy/cpanel/migrate.sh --yes`; it requires the direct
+   `DATABASE_URL` to be present in the process environment and a built
+   `backend/dist/database/run-migrations.js`. It refuses an unset URL and refuses a real
+   database without the explicit `--yes` confirmation. Do not place database credentials in
+   GitHub, commit them, paste them into chat, or print them in logs.
+5. **Verify the migration ledger**:
+   ```sql
+   SELECT name FROM migrations ORDER BY id DESC LIMIT 7;
+   ```
+   For the Content Studio release, the seven expected names are
+   `AiContentStudio1700000003500`, `AiContentStudioRunGuard1700000003600`,
+   `AiContentStudioRequestSources1700000003700`,
+   `ContentStudioAuditHardening1700000003800`,
+   `ContentStudioLicenseRightsAndSendLease1700000003900`,
+   `ContentStudioContentRevision1700000004000`, and
+   `ContentStudioProviderCredentials1700000004100`.
+6. **Restart and verify the application** only after schema verification. Check
+   `/api/v1/health/ready` and `/api/v1/health`; health proves the running commit, not that
+   the database schema is current.
+7. **Smoke-test existing teacher/student sign-in, one exam and one result**, then test the
+   super-admin Content Studio paths before reopening normal traffic.
 
+Each migration runs in its own transaction (`transaction: 'each'`): a failed run stops at
+the failing migration and rolls that migration back completely, while earlier committed
+migrations stay applied. The chain is resumable: inspect the error and schema, then retry only
+after the cause is understood. The current FTPS-only release chain does not itself provide the
+pre-release host execution step; that remains a blocking item for PR #125 until separately
+implemented and verified.
 ### 1.5 Rollback
 
 `1300` down is safe (it only converts `rejected` to `removed`). `1200` down is destructive: it

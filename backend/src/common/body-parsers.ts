@@ -39,6 +39,12 @@ export const AVATAR_BODY_LIMIT = '8mb';
  */
 export const SUPPORT_BODY_LIMIT = '24mb';
 
+/**
+ * A Content Studio source upload carries one base64 PDF (20 MB raw becomes
+ * ~27 MB base64). Only the super-admin upload routes get this limit.
+ */
+export const CONTENT_STUDIO_BODY_LIMIT = '28mb';
+
 /** POST /api/v1/support/tickets — the ticket plus its first message. */
 const SUPPORT_TICKET_CREATE = /^\/api\/v1\/support\/tickets\/?$/;
 
@@ -69,6 +75,13 @@ export function isGamePackageUpload(path: string | undefined): boolean {
 
 export function isStudentPhotoUpload(path: string | undefined): boolean {
   return STUDENT_PHOTO_UPLOAD.test(String(path || '').split('?')[0]);
+}
+
+/** POST /api/v1/admin/content-studio/sources and /sources/:id/versions. */
+const CONTENT_STUDIO_UPLOAD = /^\/api\/v1\/admin\/content-studio\/sources(?:\/[^/]+\/versions)?\/?$/;
+
+export function isContentStudioUpload(path: string | undefined): boolean {
+  return CONTENT_STUDIO_UPLOAD.test(String(path || '').split('?')[0]);
 }
 
 /**
@@ -108,6 +121,13 @@ export function installBodyParsers(app: INestApplication): void {
   const supportJson = express.json({ limit: SUPPORT_BODY_LIMIT });
   app.use((req: any, res: any, next: any) => {
     if (req.method === 'POST' && isSupportUpload(req.path)) return supportJson(req, res, next);
+    return next();
+  });
+  // Content Studio PDF uploads carry one base64 PDF; every other admin JSON
+  // route keeps the general limit.
+  const contentStudioJson = express.json({ limit: CONTENT_STUDIO_BODY_LIMIT });
+  app.use((req: any, res: any, next: any) => {
+    if (req.method === 'POST' && isContentStudioUpload(req.path)) return contentStudioJson(req, res, next);
     return next();
   });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));

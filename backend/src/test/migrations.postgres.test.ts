@@ -145,6 +145,94 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.deepEqual(secondSnapshot, firstSnapshot, 'a second run must leave the schema byte-identical');
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
+
+    // 5. The newest credential migration rolls back without losing request,
+    //    usage or source rows, then the content-revision migration rolls back
+    //    without losing source rows or explicit license rights; both re-apply.
+    const [rollbackSource] = await dataSource.query(
+      `INSERT INTO educational_sources
+         (title, license_status, allow_internal_use, allow_derivative_creation,
+          allow_external_ai_processing, allow_public_distribution, permission_revision, content_revision)
+       VALUES ('Rollback source', 'internal_only', true, false, false, false, 7, 9)
+       RETURNING id`
+    );
+    const rollbackCredentialId = '00000000-0000-4000-8000-000000000041';
+    const [rollbackRequest] = await dataSource.query(
+      `INSERT INTO ai_content_requests
+         (requested_by, status, requested_count, provider, model, credential_id)
+       VALUES (gen_random_uuid(), 'failed', 1, 'studio-test', 'model', $1)
+       RETURNING id`,
+      [rollbackCredentialId]
+    );
+    const [rollbackUsage] = await dataSource.query(
+      `INSERT INTO ai_content_usage
+         (actor_user_id, provider, model, status, credential_id)
+       VALUES (gen_random_uuid(), 'studio-test', 'model', 'failed', $1)
+       RETURNING id`,
+      [rollbackCredentialId]
+    );
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const credentialArtifacts = await dataSource.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND ((table_name = 'ai_content_requests' AND column_name = 'credential_id')
+            OR (table_name = 'ai_content_usage' AND column_name = 'credential_id'))
+       UNION ALL
+       SELECT table_name, '' AS column_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'ai_content_provider_credentials'`
+    );
+    assert.equal(credentialArtifacts.length, 0, 'down removes the credential table and credential_id columns');
+    const requestAfterCredentialRollback = await dataSource.query(
+      `SELECT id FROM ai_content_requests WHERE id = $1`,
+      [rollbackRequest.id]
+    );
+    const usageAfterCredentialRollback = await dataSource.query(
+      `SELECT id FROM ai_content_usage WHERE id = $1`,
+      [rollbackUsage.id]
+    );
+    assert.equal(requestAfterCredentialRollback.length, 1, 'credential rollback must not delete request rows');
+    assert.equal(usageAfterCredentialRollback.length, 1, 'credential rollback must not delete usage rows');
+
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const droppedRevisionColumns = await dataSource.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND ((table_name = 'educational_sources' AND column_name = 'content_revision')
+            OR (table_name = 'ai_content_request_sources' AND column_name = 'content_revision')
+            OR (table_name = 'source_send_leases' AND column_name = 'content_revision'))`
+    );
+    assert.equal(droppedRevisionColumns.length, 0, 'down removes the content-revision columns');
+    const sourceAfterRollback = await dataSource.query(
+      `SELECT license_status, allow_internal_use, allow_derivative_creation,
+              allow_external_ai_processing, allow_public_distribution, permission_revision
+         FROM educational_sources WHERE id = $1`,
+      [rollbackSource.id]
+    );
+    assert.equal(sourceAfterRollback.length, 1, 'down must not delete source rows');
+    assert.equal(sourceAfterRollback[0].license_status, 'internal_only');
+    assert.equal(sourceAfterRollback[0].allow_internal_use, true);
+    assert.equal(sourceAfterRollback[0].allow_derivative_creation, false);
+    assert.equal(sourceAfterRollback[0].allow_external_ai_processing, false);
+    assert.equal(sourceAfterRollback[0].allow_public_distribution, false);
+    assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
+
+    const reapplied = await dataSource.runMigrations({ transaction: 'each' });
+    assert.deepEqual(
+      reapplied.map((migration: any) => migration.name),
+      [migrationNames[migrationNames.length - 2], migrationNames[migrationNames.length - 1]],
+      're-applying restores the content-revision and credential migrations'
+    );
+    const sourceAfterReapply = await dataSource.query(
+      `SELECT content_revision, allow_internal_use, allow_derivative_creation,
+              allow_external_ai_processing, allow_public_distribution
+         FROM educational_sources WHERE id = $1`,
+      [rollbackSource.id]
+    );
+    assert.equal(Number(sourceAfterReapply[0].content_revision), 1);
+    assert.equal(sourceAfterReapply[0].allow_internal_use, true);
+    assert.equal(sourceAfterReapply[0].allow_derivative_creation, false);
+    assert.equal(sourceAfterReapply[0].allow_external_ai_processing, false);
+    assert.equal(sourceAfterReapply[0].allow_public_distribution, false);
   } finally {
     if (dataSource && dataSource.isInitialized) await dataSource.destroy();
     if (created) {

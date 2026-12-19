@@ -37,7 +37,8 @@
     { id: 'backups', label: 'پشتیبان‌گیری و بازیابی' },
     { id: 'features', label: 'قابلیت‌ها' },
     { id: 'settings', label: 'تنظیمات سامانه' },
-    { id: 'taxonomy', label: 'برنامهٔ درسی' }
+    { id: 'taxonomy', label: 'برنامهٔ درسی' },
+    { id: 'contentStudio', label: 'استودیوی محتوای هوشمند' }
   ];
 
   function ctx() {
@@ -129,6 +130,7 @@
       if (state().adminTab === 'features') return await CM.superAdminPlatform.render(body, { view: 'flags' });
       if (state().adminTab === 'settings') return await CM.superAdminPlatform.render(body, { view: 'settings' });
       if (state().adminTab === 'taxonomy') return await CM.superAdminTaxonomy.render(body);
+      if (state().adminTab === 'contentStudio') return await CM.superAdminContentStudio.render(body, adminEnv());
       return await renderOverview(body);
     } catch (error) {
       ctx().setView(body, [ctx().errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.')]);
