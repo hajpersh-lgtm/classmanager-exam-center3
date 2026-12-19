@@ -861,8 +861,12 @@
       // traceable. AI-inferred answers remain reviewable, and a teacher may
       // explicitly confirm an answer after editing it. Unknown provenance is
       // never allowed through the conversion-only import gate.
-      if (['explicit', 'inferred', 'teacher_confirmed'].indexOf(draft.provenance) < 0) {
-        issues.push(issue('AUTO_GRADE_PROVENANCE_REQUIRED', 'منشأ پاسخ سؤال ' + number + ' نامشخص است؛ پاسخ باید از منبع استخراج، به‌صورت علمی استنباط، یا توسط معلم تأیید شود.', 'error'));
+      const hasTrustedAnswerProvenance =
+        draft.provenance === 'explicit' ||
+        draft.provenance === 'inferred' ||
+        (draft.provenance === 'teacher_confirmed' && draft.edited === true);
+      if (!hasTrustedAnswerProvenance) {
+        issues.push(issue('AUTO_GRADE_PROVENANCE_REQUIRED', 'منشأ پاسخ سؤال ' + number + ' نامشخص یا تأیید معلم آن قابل احراز نیست؛ پاسخ باید از منبع استخراج، به‌صورت علمی استنباط، یا در همین بازبینی توسط معلم تأیید شود.', 'error'));
         return;
       }
       if (deriveStatus(draft) === 'invalid') {
