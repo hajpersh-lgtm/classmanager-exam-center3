@@ -451,6 +451,22 @@ test('a question without an answer stays unknown and cannot become high confiden
   assert.ok(draft.warnings.some((w) => w.code === 'ANSWER_MISSING'));
 });
 
+test('conversion gate rejects a structurally valid answer with unknown provenance', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ answer: { value: 'b', provenance: 'unknown' }, assets: [] }),
+      tfQuestion()
+    ]
+  }));
+  const draft = result.questions[0];
+  assert.equal(draft.correct, 1, 'the answer structure itself is valid');
+  assert.equal(draft.provenance, 'unknown');
+  assert.notEqual(draft.status, 'invalid', 'ordinary review status alone must not authorize conversion');
+  const issues = CM.CMQ.autoGradeConversionIssues([draft]);
+  assert.ok(issues.some((item) => item.code === 'AUTO_GRADE_PROVENANCE_REQUIRED'));
+});
+
 test('an inferred answer is never classified as high confidence', async () => {
   setup();
   const result = await validate(buildPackage({
