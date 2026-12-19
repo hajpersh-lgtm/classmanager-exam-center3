@@ -57,6 +57,27 @@ test('review session — nothing is approved when the package is only validated'
   assert.equal(session.items[0].draft.grade, 'ششم', 'the manifest grade is the review starting value');
 });
 
+test('review session — conversion mode cannot approve or import essay or non-gradable drafts', () => {
+  setup();
+  const session = R.create(
+    reportOf([
+      mcq({ cmqId: 'q-auto' }),
+      mcq({ cmqId: 'q-essay', type: 'essay', options: [], correct: null }),
+      mcq({ cmqId: 'q-bad', type: 'unsupported', options: [], correct: null })
+    ]),
+    { autoGradeOnly: true }
+  );
+  assert.equal(session.autoGradeOnly, true);
+  assert.equal(R.approve(session, 'q-auto', 'h1').approved, true);
+  assert.deepEqual(R.approve(session, 'q-essay', 'h2'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.approve(session, 'q-bad', 'h3'), { approved: false, reason: 'invalid' });
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-auto']);
+
+  R.update(session, 'q-auto', { type: 'essay' });
+  assert.deepEqual(R.approve(session, 'q-auto', 'h4'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.payloads(session), [], 'an edit cannot bypass the conversion-only import gate');
+});
+
 test('review session — an explicit approval makes exactly that question importable', () => {
   setup();
   const session = R.create(reportOf([mcq(), mcq({ cmqId: 'q-2', text: 'سؤال دوم' })]));
