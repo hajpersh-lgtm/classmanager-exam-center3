@@ -272,6 +272,7 @@ export class QuestionsController {
       workspaceId,
       teacherId: actor,
       sourceFile: String((body && body.sourceFile) || '').trim().slice(0, 180),
+      autoGradeOnly: !!(body && body.autoGradeOnly === true),
       status: 'open',
       importedCount: 0,
       expiresAt: new Date(Date.now() + IMPORT_REVIEW_TTL_MS)
@@ -333,6 +334,7 @@ export class QuestionsController {
     }
     // Full validation: a question that can not be imported can not be approved.
     const { draft, warnings } = await this.validate(question, actor, undefined, { importBatchId: review.id });
+    this.assertAutoGradeOnlyDraft(review, draft);
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
       ? body.position
@@ -477,6 +479,7 @@ export class QuestionsController {
         undefined,
         { importBatchId }
       );
+      this.assertAutoGradeOnlyDraft(review, payload);
       // Bound to the exact reviewed content: an edit after approval, a swapped
       // answer key or a different question changes the hash and no longer
       // authorizes an import.
@@ -613,10 +616,28 @@ export class QuestionsController {
     return review;
   }
 
+  /**
+   * Enforces the conversion-only policy at both server trust boundaries:
+   * teacher approval and final import. The mode comes from the persisted
+   * server review row, never from a client-supplied import flag.
+   */
+  private assertAutoGradeOnlyDraft(review: CmqImportReview, draft: any): void {
+    if (!review.autoGradeOnly) return;
+    const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'short']);
+    if (!draft || !gradableTypes.has(String(draft.type || ''))) {
+      throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال تشریحی یا پشتیبانی‌نشده رد شد.');
+    }
+    const provenance = draft.cmq && draft.cmq.provenance;
+    if (provenance !== 'explicit' && provenance !== 'inferred') {
+      throw errors.validation('حالت تبدیل خودکار منشأ پاسخ نامشخص یا تأییدنشده را نمی‌پذیرد؛ پاسخ باید صریحاً از منبع آمده یا با استدلال علمی استنباط شده باشد.');
+    }
+  }
+
   private reviewView(review: CmqImportReview) {
     return {
       id: review.id,
       sourceFile: review.sourceFile,
+      autoGradeOnly: review.autoGradeOnly === true,
       status: review.status,
       importedCount: review.importedCount,
       expiresAt: review.expiresAt,
