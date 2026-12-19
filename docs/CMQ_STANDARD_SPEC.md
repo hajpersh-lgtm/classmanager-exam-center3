@@ -8,7 +8,7 @@ other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.1.0`) because it is the teacher-facing instruction, not the data contract.
+`1.4.0`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -135,7 +135,7 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
 | `answer.value` | when the source states it | shape depends on the type (§5); `null` when unknown |
 | `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
-| `score` | recommended | number `0 < score ≤ 100`; missing/invalid → 1 point + warning |
+| `score` | recommended | number `0 < score ≤ 100`; missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
 | `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
 | `formulas` | optional | LaTeX strings, ≤ 20, kept as text (no math renderer is bundled) |
 | `explanation` / `rubric` | optional | grading note or rubric |
