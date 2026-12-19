@@ -1,8 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { AuditService } from '../audit/audit.service';
+import { AuditService, AuditInput } from '../audit/audit.service';
 import { errors } from '../../common/errors';
-import { cleanText, studioErrors } from './content-studio.constants';
+import {
+  cleanText,
+  GENERATION_RUN_LEASE_MS,
+  QUOTA_RESERVATION_MS,
+  studioErrors
+} from './content-studio.constants';
 
 export interface ContentStudioSettings {
   dailyRequestLimit: number;
@@ -120,6 +125,111 @@ export class ContentStudioQuotaService {
     return next;
   }
 
+  private async recordAudit(tx: any, input: AuditInput): Promise<void> {
+    if (tx && typeof tx.getRepository === 'function') {
+      await this.audit.record(input, tx);
+    } else {
+      await this.audit.record(input);
+    }
+  }
+
+  /**
+   * Resolves expired reservations explicitly and idempotently.
+   *
+   * A reservation is NOT released just because ten minutes passed: if it is
+   * tied to a request whose run lease (`run_token` + recent `run_started_at`)
+   * is still valid, the reservation is preserved and its hold window is
+   * extended. Otherwise it is released to `failed` with the explicit
+   * `RESERVATION_EXPIRED` error code, without touching provider token/cost
+   * columns, and an audit event is recorded. The advisory transaction lock and
+   * conditional UPDATE make concurrent/repeated recovery safe.
+   */
+  async recoverExpiredReservations(actor: string | null = null): Promise<{ released: number; extended: number }> {
+    return this.dataSource.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock($1)', [0x43535455]);
+      return this.recoverExpiredReservationsIn(tx, actor);
+    });
+  }
+
+  private async recoverExpiredReservationsIn(
+    tx: any,
+    actor: string | null
+  ): Promise<{ released: number; extended: number }> {
+    const rows: any[] = await tx.query(
+      `SELECT u.id, u.request_id, u.reserved_questions, u.run_token AS usage_run_token,
+              (r.id IS NOT NULL AND r.status = 'running' AND u.run_token IS NOT NULL
+               AND r.run_token = u.run_token AND r.run_started_at IS NOT NULL
+               AND r.run_started_at > now() - ($1::int * interval '1 millisecond')) AS active_request,
+              r.status AS request_status, r.run_token AS request_run_token
+         FROM ai_content_usage u
+         LEFT JOIN ai_content_requests r ON r.id = u.request_id
+        WHERE u.status = 'reserved'
+          AND COALESCE(u.reserved_until, u.created_at + ($2::int * interval '1 millisecond')) <= now()
+        ORDER BY u.created_at ASC
+        FOR UPDATE OF u SKIP LOCKED`,
+      [GENERATION_RUN_LEASE_MS, QUOTA_RESERVATION_MS]
+    );
+    let released = 0;
+    let extended = 0;
+    for (const row of rows) {
+      if (row.active_request === true) {
+        const updated: any[] = await tx.query(
+          `UPDATE ai_content_usage
+              SET reserved_until = now() + ($2::int * interval '1 millisecond')
+            WHERE id = $1 AND status = 'reserved'
+            RETURNING id`,
+          [row.id, QUOTA_RESERVATION_MS]
+        );
+        if (updated.length) {
+          extended += 1;
+          await this.recordAudit(tx, {
+            actorUserId: actor,
+            action: 'content_studio.quota.reservation_extended',
+            entity: 'ai_content_usage',
+            entityId: String(row.id),
+            metadata: {
+              usageId: row.id,
+              requestId: row.request_id,
+              reservedQuestions: Number(row.reserved_questions || 0),
+              requestRunTokenPresent: !!row.request_run_token,
+              reason: 'active_request_lease'
+            }
+          });
+        }
+      } else {
+        const updated: any[] = await tx.query(
+          `UPDATE ai_content_usage
+              SET status = 'failed',
+                  error_code = COALESCE(NULLIF(error_code, ''), 'RESERVATION_EXPIRED'),
+                  reserved_questions = 0,
+                  reserved_until = NULL
+            WHERE id = $1 AND status = 'reserved'
+            RETURNING id`,
+          [row.id]
+        );
+        if (updated.length) {
+          released += 1;
+          await this.recordAudit(tx, {
+            actorUserId: actor,
+            action: 'content_studio.quota.reservation_released',
+            entity: 'ai_content_usage',
+            entityId: String(row.id),
+            metadata: {
+              usageId: row.id,
+              requestId: row.request_id,
+              reservedQuestions: Number(row.reserved_questions || 0),
+              requestStatus: row.request_status || null,
+              requestRunTokenPresent: !!row.request_run_token,
+              usageRunTokenPresent: !!row.usage_run_token,
+              reason: row.request_id ? 'stale_or_unowned_request' : 'reservation_without_request'
+            }
+          });
+        }
+      }
+    }
+    return { released, extended };
+  }
+
   /**
    * Atomically reserves one generation request.
    *
@@ -127,8 +237,16 @@ export class ContentStudioQuotaService {
    * concurrent calls can never both consume the last slot, exceed the
    * concurrency window or overrun the monthly question budget.
    */
-  async reserve(actor: string, provider: string, model: string, requestedQuestions: number): Promise<string> {
-    return this.dataSource.transaction((tx) => this.reserveIn(tx, actor, provider, model, requestedQuestions));
+  async reserve(
+    actor: string,
+    provider: string,
+    model: string,
+    requestedQuestions: number,
+    runToken: string | null = null
+  ): Promise<string> {
+    return this.dataSource.transaction((tx) =>
+      this.reserveIn(tx, actor, provider, model, requestedQuestions, runToken)
+    );
   }
 
   /**
@@ -140,10 +258,12 @@ export class ContentStudioQuotaService {
     actor: string,
     provider: string,
     model: string,
-    requestedQuestions: number
+    requestedQuestions: number,
+    runToken: string | null = null
   ): Promise<string> {
     {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [0x43535455]);
+      await this.recoverExpiredReservationsIn(tx, actor);
       const settingsRows: any[] = await tx.query(
         `SELECT daily_request_limit, monthly_question_limit, max_questions_per_request, max_concurrent_requests
            FROM ai_content_settings WHERE id = 1`
@@ -178,10 +298,12 @@ export class ContentStudioQuotaService {
         `SELECT
            COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS succeeded,
            COALESCE(sum(reserved_questions) FILTER (
-             WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'
+             WHERE status = 'reserved'
+               AND COALESCE(reserved_until, created_at + ($1::int * interval '1 millisecond')) > now()
            ), 0)::int AS reserved
          FROM ai_content_usage
-         WHERE created_at >= date_trunc('month', now())`
+         WHERE created_at >= date_trunc('month', now())`,
+        [QUOTA_RESERVATION_MS]
       );
       const monthlyUsed = Number(monthly[0]?.succeeded || 0) + Number(monthly[0]?.reserved || 0);
       if (monthlyUsed + requestedQuestions > settings.monthlyQuestionLimit) {
@@ -194,17 +316,28 @@ export class ContentStudioQuotaService {
       }
       const active: any[] = await tx.query(
         `SELECT count(*)::int AS n FROM ai_content_usage
-          WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'`
+          WHERE status = 'reserved'
+            AND COALESCE(reserved_until, created_at + ($1::int * interval '1 millisecond')) > now()`,
+        [QUOTA_RESERVATION_MS]
       );
       const activeCount = Number(active[0]?.n || 0);
       if (activeCount >= settings.maxConcurrentRequests) throw studioErrors.busy();
 
       const inserted: any[] = rowsOf(
         await tx.query(
-          `INSERT INTO ai_content_usage (actor_user_id, provider, model, status, reserved_questions)
-           VALUES ($1, $2, $3, 'reserved', $4)
+          `INSERT INTO ai_content_usage
+             (actor_user_id, provider, model, status, reserved_questions, reserved_until, run_token)
+           VALUES ($1, $2, $3, 'reserved', $4,
+                   now() + ($5::int * interval '1 millisecond'), $6)
            RETURNING id`,
-          [actor, provider, model, Math.max(0, Math.trunc(requestedQuestions))]
+          [
+            actor,
+            provider,
+            model,
+            Math.max(0, Math.trunc(requestedQuestions)),
+            QUOTA_RESERVATION_MS,
+            runToken
+          ]
         )
       );
       return String(inserted[0].id);
@@ -232,7 +365,7 @@ export class ContentStudioQuotaService {
     await tx.query(
       `UPDATE ai_content_usage
           SET request_id = COALESCE($2, request_id), status = $3, question_count = $4,
-              reserved_questions = 0,
+              reserved_questions = 0, reserved_until = NULL,
               prompt_tokens = $5, completion_tokens = $6, total_tokens = $7,
               estimated_cost = $8, currency = $9, latency_ms = $10, error_code = $11
         WHERE id = $1`,
@@ -253,6 +386,9 @@ export class ContentStudioQuotaService {
   }
 
   async summary(): Promise<QuotaSummary> {
+    // Reconcile expired reservations first so the dashboard, monthly cap and
+    // concurrency window all read the true reservation state.
+    await this.recoverExpiredReservations(null);
     const settings = await this.settings();
     const dailyRows: any[] = await this.dataSource.query(
       `SELECT count(*)::int AS n FROM ai_content_usage
@@ -264,14 +400,18 @@ export class ContentStudioQuotaService {
          to_char(date_trunc('month', now()), 'YYYY-MM') AS month,
          COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS succeeded,
          COALESCE(sum(reserved_questions) FILTER (
-           WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'
+           WHERE status = 'reserved'
+             AND COALESCE(reserved_until, created_at + ($1::int * interval '1 millisecond')) > now()
          ), 0)::int AS reserved
        FROM ai_content_usage
-       WHERE created_at >= date_trunc('month', now())`
+       WHERE created_at >= date_trunc('month', now())`,
+      [QUOTA_RESERVATION_MS]
     );
     const activeRows: any[] = await this.dataSource.query(
       `SELECT count(*)::int AS n FROM ai_content_usage
-        WHERE status = 'reserved' AND created_at > now() - interval '10 minutes'`
+        WHERE status = 'reserved'
+          AND COALESCE(reserved_until, created_at + ($1::int * interval '1 millisecond')) > now()`,
+      [QUOTA_RESERVATION_MS]
     );
     const totalsRows: any[] = await this.dataSource.query(
       `SELECT

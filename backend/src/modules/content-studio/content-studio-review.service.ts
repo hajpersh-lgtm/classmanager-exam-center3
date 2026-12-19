@@ -12,6 +12,7 @@ import {
   COMPLIANCE_MODES,
   isOneOf,
   licenseAllowsPublicTransfer,
+  licenseRightsFromRow,
   requireReason,
   STUDIO_DIFFICULTIES,
   STUDIO_QUESTION_TYPES,
@@ -110,23 +111,23 @@ export class ContentStudioReviewService {
 
   /**
    * One shared public-transfer policy used by single approval, batch approval
-   * and transfer: the source must exist, be active, not archived and carry an
-   * explicit public-publication license. Approval alone never grants that
-   * right, and changing a source's license after generation is honoured.
+   * and transfer: the source must exist, be active, not archived, not in a
+   * blocking license status and carry the explicit independent
+   * `allowPublicDistribution` right. Approval alone never grants that right,
+   * and changing a source's license/rights after generation is honoured.
    */
   private sourceAllowsPublicTransfer(source: any): boolean {
-    return (
-      !!source &&
-      source.active !== false &&
-      source.status !== 'archived' &&
-      licenseAllowsPublicTransfer(source.license_status)
-    );
+    if (!source) return false;
+    if (source.active === false || source.status === 'archived') return false;
+    return licenseAllowsPublicTransfer(source.license_status, licenseRightsFromRow(source));
   }
 
   private async assertPublicTransferLicense(sourceId: string | null): Promise<void> {
     if (!sourceId) throw studioErrors.licenseBlocked();
     const rows: any[] = await this.dataSource.query(
-      `SELECT id, license_status, status, active FROM educational_sources WHERE id = $1`,
+      `SELECT id, license_status, allow_internal_use, allow_derivative_creation,
+              allow_external_ai_processing, allow_public_distribution, status, active
+         FROM educational_sources WHERE id = $1`,
       [sourceId]
     );
     if (!this.sourceAllowsPublicTransfer(rows[0])) throw studioErrors.licenseBlocked();
@@ -143,13 +144,26 @@ export class ContentStudioReviewService {
     const row = await this.findRow(id);
     const sourceRows: any[] = row.source_id
       ? await this.dataSource.query(
-          `SELECT id, title, grade, subject, license_status, status, active FROM educational_sources WHERE id = $1`,
+          `SELECT id, title, grade, subject, license_status, allow_internal_use,
+                  allow_derivative_creation, allow_external_ai_processing,
+                  allow_public_distribution, status, active
+             FROM educational_sources WHERE id = $1`,
           [row.source_id]
         )
       : [];
     const requestRows: any[] = await this.dataSource.query(`SELECT * FROM ai_content_requests WHERE id = $1`, [row.request_id]);
+    const sourceRow = sourceRows.length ? sourceRows[0] : null;
+    const sourceRights = sourceRow ? licenseRightsFromRow(sourceRow) : null;
     return Object.assign(questionView(row), {
-      source: sourceRows.length ? sourceRows[0] : null,
+      source: sourceRow
+        ? Object.assign({}, sourceRow, {
+            rights: sourceRights,
+            allowInternalUse: sourceRights.allowInternalUse,
+            allowDerivativeCreation: sourceRights.allowDerivativeCreation,
+            allowExternalAiProcessing: sourceRights.allowExternalAiProcessing,
+            allowPublicDistribution: sourceRights.allowPublicDistribution
+          })
+        : null,
       request: requestRows.length ? requestView(requestRows[0]) : null
     });
   }
@@ -405,7 +419,9 @@ export class ContentStudioReviewService {
         continue;
       }
       const sourceRows: any[] = await this.dataSource.query(
-        `SELECT license_status, status, active FROM educational_sources WHERE id = $1`,
+        `SELECT license_status, allow_internal_use, allow_derivative_creation,
+                allow_external_ai_processing, allow_public_distribution, status, active
+           FROM educational_sources WHERE id = $1`,
         [row.source_id]
       );
       if (!this.sourceAllowsPublicTransfer(sourceRows[0])) {
@@ -478,7 +494,9 @@ export class ContentStudioReviewService {
       let source: any = null;
       if (row.source_id) {
         const sourceRows: any[] = await tx.query(
-          `SELECT id, title, license_status, status, active, book_version, school_year
+          `SELECT id, title, license_status, allow_internal_use, allow_derivative_creation,
+                  allow_external_ai_processing, allow_public_distribution,
+                  status, active, book_version, school_year
              FROM educational_sources WHERE id = $1 FOR SHARE`,
           [row.source_id]
         );

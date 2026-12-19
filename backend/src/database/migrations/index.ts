@@ -37,6 +37,7 @@ import { AiContentStudio1700000003500 } from './1700000003500-AiContentStudio';
 import { AiContentStudioRunGuard1700000003600 } from './1700000003600-AiContentStudioRunGuard';
 import { AiContentStudioRequestSources1700000003700 } from './1700000003700-AiContentStudioRequestSources';
 import { ContentStudioAuditHardening1700000003800 } from './1700000003800-ContentStudioAuditHardening';
+import { ContentStudioLicenseRightsAndSendLease1700000003900 } from './1700000003900-ContentStudioLicenseRightsAndSendLease';
 
 /**
  * The one migration registry.
@@ -85,5 +86,6 @@ export const MIGRATIONS = [
   AiContentStudio1700000003500,
   AiContentStudioRunGuard1700000003600,
   AiContentStudioRequestSources1700000003700,
-  ContentStudioAuditHardening1700000003800
+  ContentStudioAuditHardening1700000003800,
+  ContentStudioLicenseRightsAndSendLease1700000003900
 ];

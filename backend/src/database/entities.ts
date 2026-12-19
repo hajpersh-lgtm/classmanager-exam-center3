@@ -1458,8 +1458,13 @@ export class EducationalSource {
   @Column({ type: 'varchar', length: 200, default: '' }) publisher: string;
   /** internal_only | derivative_allowed | public_allowed | public_distribution_allowed | needs_review | prohibited */
   @Column({ name: 'license_status', type: 'varchar', length: 30, default: 'needs_review' }) licenseStatus: string;
-  /** Explicit server-recorded permission to send source text to an external provider. */
+  /** Legacy flag kept for history only; new code uses allow_external_ai_processing. */
   @Column({ name: 'external_provider_allowed', type: 'boolean', default: false }) externalProviderAllowed: boolean;
+  @Column({ name: 'allow_internal_use', type: 'boolean', default: false }) allowInternalUse: boolean;
+  @Column({ name: 'allow_derivative_creation', type: 'boolean', default: false }) allowDerivativeCreation: boolean;
+  @Column({ name: 'allow_external_ai_processing', type: 'boolean', default: false }) allowExternalAiProcessing: boolean;
+  @Column({ name: 'allow_public_distribution', type: 'boolean', default: false }) allowPublicDistribution: boolean;
+  @Column({ name: 'permission_revision', type: 'bigint', default: 1 }) permissionRevision: string;
   @Column({ type: 'text', default: '' }) description: string;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags: string[];
   @Column({ type: 'boolean', default: true }) active: boolean;
@@ -1621,6 +1626,8 @@ export class AiContentUsage {
   @Column({ type: 'varchar', length: 20, default: 'reserved' }) status: string;
   @Column({ name: 'question_count', type: 'int', default: 0 }) questionCount: number;
   @Column({ name: 'reserved_questions', type: 'int', default: 0 }) reservedQuestions: number;
+  @Column({ name: 'reserved_until', ...ts, nullable: true }) reservedUntil: Date | null;
+  @Column({ name: 'run_token', type: 'uuid', nullable: true }) runToken: string | null;
   @Column({ name: 'prompt_tokens', type: 'int', nullable: true }) promptTokens: number | null;
   @Column({ name: 'completion_tokens', type: 'int', nullable: true }) completionTokens: number | null;
   @Column({ name: 'total_tokens', type: 'int', nullable: true }) totalTokens: number | null;

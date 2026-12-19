@@ -22,6 +22,7 @@ import {
   cleanText,
   COMPLIANCE_LABELS,
   COMPLIANCE_MODES,
+  GENERATION_RUN_LEASE_MS,
   isOneOf,
   STUDIO_DIFFICULTIES,
   STUDIO_QUESTION_TYPES,
@@ -32,7 +33,7 @@ import { questionView, requestView } from './content-studio.views';
 const MAX_PROMPT_SOURCE_CHARS = 30_000;
 const PROMPT_VERSION = 'content-studio-v1';
 /** A `running` request older than this lease is considered abandoned and recoverable. */
-const RUN_LEASE_MS = 10 * 60 * 1000;
+const RUN_LEASE_MS = GENERATION_RUN_LEASE_MS;
 const MAX_REQUEST_SOURCES = 10;
 
 export interface GenerationMeta {
@@ -298,10 +299,6 @@ export class ContentStudioGenerationService {
     );
   }
 
-  private async recheckLicenses(sourceIds: string[], provider: GenerationProviderContext): Promise<void> {
-    await this.sources.assertSourcesUsable(sourceIds, provider);
-  }
-
   private async loadRequestSources(requestId: string): Promise<RequestSourceView[]> {
     const rows: any[] = await this.dataSource.query(
       `SELECT rs.source_id, rs.position, rs.page_from, rs.page_to, s.title AS source_title
@@ -379,7 +376,15 @@ export class ContentStudioGenerationService {
 
     const runToken = randomUUID();
     const claimed = await this.dataSource.transaction(async (tx) => {
-      const usageId = await this.quota.reserveIn(tx, actor, description.provider, description.model, count);
+      const usageId = await this.quota.reserveIn(
+        tx,
+        actor,
+        description.provider,
+        description.model,
+        count,
+        runToken
+      );
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
       const requestRows = resultRows(
         await tx.query(
           `INSERT INTO ai_content_requests
@@ -414,13 +419,25 @@ export class ContentStudioGenerationService {
       for (let position = 0; position < specs.length; position += 1) {
         const spec = specs[position];
         await tx.query(
-          `INSERT INTO ai_content_request_sources (request_id, source_id, position, page_from, page_to)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (request_id, source_id) DO NOTHING`,
-          [request.id, spec.sourceId, position, spec.pageFrom, spec.pageTo]
+          `INSERT INTO ai_content_request_sources
+             (request_id, source_id, position, page_from, page_to, permission_revision)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (request_id, source_id) DO UPDATE SET
+             permission_revision = EXCLUDED.permission_revision`,
+          [
+            request.id,
+            spec.sourceId,
+            position,
+            spec.pageFrom,
+            spec.pageTo,
+            revisions.get(spec.sourceId) ?? null
+          ]
         );
       }
-      return { request, usageId };
+      await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, request.id]);
+      const permissionRevisions: Record<string, number> = {};
+      for (const [sourceId, revision] of revisions.entries()) permissionRevisions[sourceId] = revision;
+      return { request, usageId, permissionRevisions };
     });
 
     return this.runGeneration({
@@ -432,6 +449,7 @@ export class ContentStudioGenerationService {
       count,
       startIndex: 0,
       usageId: claimed.usageId,
+      permissionRevisions: claimed.permissionRevisions,
       runToken,
       ip: meta.ip
     });
@@ -523,19 +541,52 @@ export class ContentStudioGenerationService {
       // Re-check every attached source inside the same transaction as the
       // claim, locking the rows FOR SHARE, so a license change, deactivation
       // or archive between selection and continuation cannot slip through.
-      await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
       if (!sourceRows.length) {
         // Backfill provenance for a legacy single-source request that predates
         // the join table, inside the same claim transaction.
         for (let position = 0; position < specs.length; position += 1) {
           const spec = specs[position];
           await tx.query(
-            `INSERT INTO ai_content_request_sources (request_id, source_id, position, page_from, page_to)
-             VALUES ($1, $2, $3, $4, $5)
+            `INSERT INTO ai_content_request_sources
+               (request_id, source_id, position, page_from, page_to, permission_revision)
+             VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (request_id, source_id) DO NOTHING`,
-            [requestId, spec.sourceId, position, spec.pageFrom, spec.pageTo]
+            [
+              requestId,
+              spec.sourceId,
+              position,
+              spec.pageFrom,
+              spec.pageTo,
+              revisions.get(spec.sourceId) ?? null
+            ]
           );
         }
+      }
+      for (const spec of specs) {
+        await tx.query(
+          `UPDATE ai_content_request_sources
+              SET permission_revision = $3
+            WHERE request_id = $1 AND source_id = $2`,
+          [requestId, spec.sourceId, revisions.get(spec.sourceId) ?? null]
+        );
+      }
+      if (staleRunning) {
+        await this.audit.record(
+          {
+            actorUserId: actor,
+            action: 'content_studio.request.stale_run_recovered',
+            entity: 'ai_content_request',
+            entityId: requestId,
+            metadata: {
+              previousStatus: status,
+              previousRunStartedAt: request.run_started_at ? new Date(request.run_started_at).toISOString() : null,
+              previousRunTokenPresent: !!request.run_token
+            },
+            ip: meta.ip
+          },
+          tx
+        );
       }
 
       const updated = resultRows(
@@ -558,8 +609,24 @@ export class ContentStudioGenerationService {
       );
       if (!updated.length) throw errors.conflict('این درخواست هم‌اکنون در حال اجرا است؛ اجرای هم‌زمان مجاز نیست.');
 
-      const usageId = await this.quota.reserveIn(tx, actor, description.provider, description.model, remaining);
-      return { request: updated[0], remaining, startIndex: effectiveGenerated, usageId };
+      const usageId = await this.quota.reserveIn(
+        tx,
+        actor,
+        description.provider,
+        description.model,
+        remaining,
+        runToken
+      );
+      await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, requestId]);
+      const permissionRevisions: Record<string, number> = {};
+      for (const [sourceId, revision] of revisions.entries()) permissionRevisions[sourceId] = revision;
+      return {
+        request: updated[0],
+        remaining,
+        startIndex: effectiveGenerated,
+        usageId,
+        permissionRevisions
+      };
     });
 
     return this.runGeneration({
@@ -571,6 +638,7 @@ export class ContentStudioGenerationService {
       count: claimed.remaining,
       startIndex: claimed.startIndex,
       usageId: claimed.usageId,
+      permissionRevisions: claimed.permissionRevisions,
       runToken,
       ip: meta.ip
     });
@@ -585,10 +653,16 @@ export class ContentStudioGenerationService {
     count: number;
     startIndex: number;
     usageId: string;
+    permissionRevisions: Record<string, number>;
     runToken: string;
     ip?: string;
   }) {
     const { actor, request, bundles, sourceIds, provider, count, startIndex, usageId, runToken } = input;
+    const permissionRevisions = input.permissionRevisions || {};
+    const leaseSources = sourceIds.map((sourceId) => ({
+      sourceId,
+      expectedRevision: permissionRevisions[sourceId] ?? null
+    }));
     const primary = bundles[0].source;
     const pages = bundles.flatMap((bundle) => bundle.pages);
     const prompt = buildGenerationPrompt({
@@ -620,41 +694,44 @@ export class ContentStudioGenerationService {
       }))
     });
 
-    // Final license gate immediately before the provider call: the stored
-    // license/active state of every source may have changed after selection.
-    try {
-      await this.assertOwnership(request.id, runToken);
-      await this.recheckLicenses(sourceIds, provider);
-    } catch (error) {
-      const code = error instanceof ApiError ? error.code : 'LICENSE_BLOCKED';
-      const message = error instanceof Error ? error.message : 'وضعیت مجوز منبع اجازهٔ تولید نمی‌دهد.';
-      await this.quota.finish(usageId, { requestId: request.id, status: 'failed', errorCode: code });
-      await this.markFailed(request.id, runToken, code, message);
-      await this.audit.record({
-        actorUserId: actor,
-        action: 'content_studio.generation.failed',
-        entity: 'ai_content_request',
-        entityId: request.id,
-        metadata: { errorCode: code },
-        ip: input.ip
-      });
-      throw error;
-    }
-
+    // Coordinated pre-send gate. A short transaction verifies the request
+    // ownership, every source's claimed permission revision and license, and
+    // acquires a send lease; the lease then blocks any license/archive/
+    // deactivate change while the provider call is in flight. No database lock
+    // is held across the network call, and the final verification runs
+    // immediately before the provider is invoked.
+    let leasesAcquired = false;
+    let releaseReason = 'completed';
     let generation;
     try {
+      await this.assertOwnership(request.id, runToken);
+      await this.sources.acquireSendLeases({
+        requestId: request.id,
+        runToken,
+        provider,
+        sources: leaseSources
+      });
+      leasesAcquired = true;
+      await this.sources.verifySendLeases({
+        requestId: request.id,
+        runToken,
+        provider,
+        sources: leaseSources
+      });
       generation = await this.gateway.generate({
         system: prompt.system,
         prompt: prompt.prompt,
         maxTokens: Math.min(8192, 600 + count * 700)
       });
     } catch (error) {
-      const code = error instanceof ApiError && (error.details as any)?.providerCode
-        ? String((error.details as any).providerCode)
-        : error instanceof ApiError
-          ? error.code
-          : 'AI_UNAVAILABLE';
-      const message = error instanceof ApiError ? error.message : 'ارائه‌دهندهٔ هوش مصنوعی در دسترس نیست.';
+      releaseReason = 'failed';
+      const code =
+        error instanceof ApiError && (error.details as any)?.providerCode
+          ? String((error.details as any).providerCode)
+          : error instanceof ApiError
+            ? error.code
+            : 'AI_UNAVAILABLE';
+      const message = error instanceof Error ? error.message : 'ارائه‌دهندهٔ هوش مصنوعی در دسترس نیست.';
       await this.quota.finish(usageId, { requestId: request.id, status: 'failed', errorCode: code });
       await this.markFailed(request.id, runToken, code, message);
       await this.audit.record({
@@ -666,6 +743,10 @@ export class ContentStudioGenerationService {
         ip: input.ip
       });
       throw error;
+    } finally {
+      if (leasesAcquired) {
+        await this.sources.releaseSendLeases(request.id, runToken, releaseReason).catch(() => undefined);
+      }
     }
 
     const usage = {
@@ -786,8 +867,10 @@ export class ContentStudioGenerationService {
             409
           );
         }
-        // Re-verify every source's license/usability inside the transaction.
-        await this.sources.assertSourcesUsableInTx(tx, sourceIds, provider);
+        // Re-verify ownership, every source's license/usability and the
+        // claimed permission revision inside the transaction after the
+        // provider response, before any question is written.
+        await this.sources.assertSourcesUsableInTx(tx, sourceIds, provider, permissionRevisions);
 
         const savedRows: any[] = [];
         let skippedInRequest = 0;

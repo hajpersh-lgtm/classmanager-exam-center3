@@ -27,21 +27,42 @@
   ];
 
   const LICENSE_LABELS = {
-    internal_only: 'مجاز برای استفاده داخلی',
-    derivative_allowed: 'مجاز برای تولید محتوای مشتق‌شده',
-    public_allowed: 'مجاز برای انتشار عمومی محتوای مشتق‌شده',
-    public_distribution_allowed: 'مجاز برای توزیع عمومی محتوای مشتق‌شده',
+    internal_only: 'فقط استفاده داخلی',
+    derivative_allowed: 'تولید محتوای مشتق‌شده',
+    public_allowed: 'انتشار عمومی (نیازمند تعیین مجوزهای مستقل)',
+    public_distribution_allowed: 'توزیع عمومی (نیازمند تعیین مجوزهای مستقل)',
     needs_review: 'نیازمند بررسی حقوقی',
     prohibited: 'غیرمجاز برای استفاده'
   };
   const LICENSE_TONES = {
-    public_allowed: 'green',
-    public_distribution_allowed: 'green',
+    public_allowed: 'orange',
+    public_distribution_allowed: 'orange',
     derivative_allowed: 'orange',
     internal_only: 'orange',
     needs_review: 'orange',
     prohibited: 'red'
   };
+  const LICENSE_RIGHTS = [
+    { key: 'allowInternalUse', label: 'استفادهٔ داخلی' },
+    { key: 'allowDerivativeCreation', label: 'تولید محتوای مشتق‌شده' },
+    { key: 'allowExternalAiProcessing', label: 'ارسال به ارائه‌دهندهٔ خارجی' },
+    { key: 'allowPublicDistribution', label: 'انتشار / توزیع عمومی' }
+  ];
+  function defaultRights(status) {
+    const rights = {
+      allowInternalUse: false,
+      allowDerivativeCreation: false,
+      allowExternalAiProcessing: false,
+      allowPublicDistribution: false
+    };
+    if (status === 'internal_only') rights.allowInternalUse = true;
+    if (status === 'derivative_allowed') rights.allowDerivativeCreation = true;
+    return rights;
+  }
+  function rightsSummary(item) {
+    const labels = LICENSE_RIGHTS.filter((right) => item && item[right.key] === true).map((right) => right.label);
+    return labels.length ? labels.join(' · ') : 'هیچ مجوزی فعال نیست';
+  }
   const PROVIDER_COST_LABELS = {
     confirmed_free: 'رایگان تأییدشده',
     paid: 'هزینه‌دار',
@@ -293,6 +314,21 @@
     const bookVersion = D.input({ placeholder: 'نسخهٔ کتاب (مثلاً چاپ ۱۴۰۴)' });
     const publisher = D.input({ placeholder: 'ناشر یا مرجع انتشار' });
     const license = D.select(Object.keys(LICENSE_LABELS).map((key) => ({ value: key, label: LICENSE_LABELS[key] })), 'needs_review');
+    const rightInputs = {};
+    LICENSE_RIGHTS.forEach((right) => {
+      rightInputs[right.key] = h('input', { type: 'checkbox' });
+    });
+    function applyLicenseDefaults(status) {
+      const defaults = defaultRights(status);
+      LICENSE_RIGHTS.forEach((right) => {
+        rightInputs[right.key].checked = defaults[right.key] === true;
+      });
+    }
+    license.addEventListener('change', () => applyLicenseDefaults(license.value));
+    applyLicenseDefaults(license.value);
+    const rightsHost = h('div', { class: 'grid-2' },
+      LICENSE_RIGHTS.map((right) => D.field(right.label, h('label', { class: 'inline' }, rightInputs[right.key])))
+    );
     const description = D.textarea({ rows: 2, placeholder: 'توضیحات منبع' });
     const tags = D.input({ placeholder: 'برچسب‌ها با کاما جدا شوند' });
     const fileInput = D.input({ type: 'file', accept: 'application/pdf,.pdf' });
@@ -321,6 +357,10 @@
           bookVersion: bookVersion.value.trim(),
           publisher: publisher.value.trim(),
           licenseStatus: license.value,
+          allowInternalUse: rightInputs.allowInternalUse.checked === true,
+          allowDerivativeCreation: rightInputs.allowDerivativeCreation.checked === true,
+          allowExternalAiProcessing: rightInputs.allowExternalAiProcessing.checked === true,
+          allowPublicDistribution: rightInputs.allowPublicDistribution.checked === true,
           description: description.value.trim(),
           tags: tags.value.split(/[,،]/).map((t) => t.trim()).filter(Boolean),
           fileName: file.name,
@@ -331,6 +371,8 @@
         description.value = '';
         tags.value = '';
         fileInput.value = '';
+        license.value = 'needs_review';
+        applyLicenseDefaults('needs_review');
         await loadList();
       } catch (error) {
         uploadError.appendChild(ctx.env.errorBox((error && error.message) || 'بارگذاری منبع انجام نشد.'));
@@ -368,6 +410,7 @@
           const statusMeta = SOURCE_STATUS[item.status] || { label: item.status, tone: 'gray' };
           const actions = h('div', { class: 'inline' },
             D.button('صفحات', { variant: 'ghost', small: true, onclick: () => openPages(item, 1) }),
+            D.button('مجوزها', { variant: 'ghost', small: true, onclick: () => openLicenseModal(item) }),
             item.status === 'failed' || item.status === 'needs_ocr' || item.status === 'needs_review'
               ? D.button('پردازش مجدد', { variant: 'ghost', small: true, onclick: () => ctx.env.withBusy(null, async () => {
                   await client.post('/admin/content-studio/sources/' + item.id + '/reprocess', {});
@@ -389,7 +432,11 @@
               h('div', { class: 'muted small', text: [item.grade, item.subject, item.schoolYear, item.bookVersion, item.publisher].filter(Boolean).join(' · ') }),
               h('div', { class: 'muted small', text: item.fileName + ' · ' + Math.round((item.fileSize || 0) / 1024) + ' KB' })
             ),
-            badge(LICENSE_LABELS[item.licenseStatus] || item.licenseStatus, LICENSE_TONES[item.licenseStatus] || 'gray'),
+            h('div', null,
+              badge(LICENSE_LABELS[item.licenseStatus] || item.licenseStatus, LICENSE_TONES[item.licenseStatus] || 'gray'),
+              h('div', { class: 'muted small', text: rightsSummary(item) }),
+              item.licenseNeedsReview ? h('div', null, badge('نیازمند بازبینی حقوقی', 'orange')) : null
+            ),
             badge(statusMeta.label, statusMeta.tone),
             fa(item.extractedPages) + ' / ' + fa(item.pageCount),
             item.active ? badge('فعال', 'green') : badge('غیرفعال', 'gray'),
@@ -402,6 +449,58 @@
         listHost.textContent = '';
         listHost.appendChild(ctx.env.errorBox((error && error.message) || 'بارگذاری منابع ممکن نشد.'));
       }
+    }
+
+    function openLicenseModal(source) {
+      const licenseSelect = D.select(
+        Object.keys(LICENSE_LABELS).map((key) => ({ value: key, label: LICENSE_LABELS[key] })),
+        source.licenseStatus
+      );
+      const modalRights = {};
+      LICENSE_RIGHTS.forEach((right) => {
+        modalRights[right.key] = h('input', { type: 'checkbox', checked: source[right.key] === true });
+      });
+      const applyModalDefaults = (status) => {
+        const defaults = defaultRights(status);
+        LICENSE_RIGHTS.forEach((right) => {
+          modalRights[right.key].checked = defaults[right.key] === true;
+        });
+      };
+      licenseSelect.addEventListener('change', () => applyModalDefaults(licenseSelect.value));
+      const modalError = h('div');
+      const modal = D.modal({
+        title: 'مجوزهای منبع: ' + source.title,
+        subtitle: 'هر حق مستقل است و هیچ حقی حق دیگری را فعال نمی‌کند. وضعیت‌های انتشار/توزیع عمومی به‌صورت پیش‌فرض بسته‌اند.',
+        footer: [
+          D.button('انصراف', { variant: 'ghost', onclick: () => modal.close() }),
+          D.button('ذخیره مجوزها', {
+            onclick: () => ctx.env.withBusy(null, async () => {
+              modalError.textContent = '';
+              try {
+                await client.patch('/admin/content-studio/sources/' + source.id, {
+                  licenseStatus: licenseSelect.value,
+                  allowInternalUse: modalRights.allowInternalUse.checked === true,
+                  allowDerivativeCreation: modalRights.allowDerivativeCreation.checked === true,
+                  allowExternalAiProcessing: modalRights.allowExternalAiProcessing.checked === true,
+                  allowPublicDistribution: modalRights.allowPublicDistribution.checked === true
+                });
+                modal.close();
+                D.toast('مجوزهای منبع ذخیره شد.', 'success');
+                await loadList(filter.page || 1);
+              } catch (error) {
+                modalError.appendChild(ctx.env.errorBox((error && error.message) || 'ذخیرهٔ مجوزها ممکن نشد.'));
+              }
+            })()
+          })
+        ],
+        body: [
+          D.field('وضعیت مجوز', licenseSelect),
+          h('div', { class: 'grid-2' },
+            LICENSE_RIGHTS.map((right) => D.field(right.label, h('label', { class: 'inline' }, modalRights[right.key])))
+          ),
+          modalError
+        ]
+      });
     }
 
     async function openPages(source, page) {
@@ -459,6 +558,8 @@
           D.field('وضعیت مجوز استفاده و انتشار', license),
           D.field('برچسب‌ها', tags)
         ),
+        h('div', { class: 'notice notice-warn' }, h('span', { text: 'چهار مجوز زیر مستقل‌اند: استفادهٔ داخلی، تولید محتوای مشتق‌شده، ارسال به ارائه‌دهندهٔ خارجی و انتشار/توزیع عمومی. هیچ مجوزی به‌صورت ضمنی مجوز دیگری را فعال نمی‌کند.' })),
+        rightsHost,
         D.field('توضیحات', description),
         D.field('فایل PDF کتاب (حداکثر ۲۰ مگابایت)', fileInput),
         uploadError,
