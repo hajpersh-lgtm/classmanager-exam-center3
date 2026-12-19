@@ -41,6 +41,8 @@ test('turning the option off adds the conversion instruction and its rules', () 
   assert.match(text, /type برابر \"essay\" برای هیچ سؤال خروجی مجاز نیست/);
   assert.match(text, /ZIP نهایی نساز/);
   assert.match(text, /answer.value برابر null یا provenance برابر unknown برای سؤال تبدیل‌شده مجاز نیست/);
+  assert.match(text, /برای سؤال غیرتشریحی پاسخ نساز و provenance را "unknown" بگذار؛ اما برای سؤال تشریحیِ در حال تبدیل/);
+  assert.doesNotMatch(text, /نبود کلید پاسخ: هیچ پاسخی نساز؛ provenance برابر "unknown" و warning بده/);
   assert.doesNotMatch(text, /آن را \"essay\" نگه دار/);
   assert.doesNotMatch(text, /تبدیل نکن؛ سؤال تشریحی با warning بهتر/);
 });
@@ -67,7 +69,7 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.4.0');
+  assert.equal(prompt.version, '1.4.1');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
