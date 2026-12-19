@@ -130,12 +130,16 @@ test('CMQ import approval gate — nothing is stored without a server approval',
   }
 
   /** Opens one review session, the way the Server Mode review screen does. */
-  async function openReview(actor: { token: string; workspaceId: string }, sourceFile = 'physics-final.pdf') {
+  async function openReview(
+    actor: { token: string; workspaceId: string },
+    sourceFile = 'physics-final.pdf',
+    autoGradeOnly = false
+  ) {
     const res = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/cmq-reviews`,
-      { sourceFile },
+      { sourceFile, autoGradeOnly },
       actor.token
     );
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -263,6 +267,45 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(await questionCount(), before, 'no row was written for an unapproved question');
     assert.equal(await approvalCount(), 0, 'nothing was approved behind the teacher’s back');
     assert.equal((await reviewRow(reviewId)).status, 'open', 'the failed import left the session open');
+  });
+
+  await t.test('conversion-only mode is persisted and enforced by approval and import APIs', async () => {
+    const reviewId = await openReview(owner, 'converted.pdf', true);
+    const opened = await readReview(owner, reviewId);
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    assert.equal(opened.body.review.autoGradeOnly, true, 'the server returns its persisted policy');
+
+    const essay = cmqQuestion({ type: 'essay', options: [], correct: null });
+    const essayApproval = await approve(owner, reviewId, 'q-essay', essay, 0);
+    assert.equal(essayApproval.status, 422, JSON.stringify(essayApproval.body));
+    assert.match(JSON.stringify(essayApproval.body), /حالت تبدیل خودکار/, 'the server rejects essay at approval');
+
+    const unknownAnswer = cmqQuestion({
+      cmq: { ...cmqQuestion().cmq, provenance: 'unknown' }
+    });
+    const unknownApproval = await approve(owner, reviewId, 'q-unknown', unknownAnswer, 1);
+    assert.equal(unknownApproval.status, 422, JSON.stringify(unknownApproval.body));
+    assert.match(JSON.stringify(unknownApproval.body), /منشأ پاسخ نامشخص/, 'the server rejects unknown answer provenance');
+
+    const valid = cmqQuestion();
+    const approved = await approve(owner, reviewId, 'q-valid', valid, 2);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    // Even after a valid question was approved, a direct API caller cannot
+    // replace it with an essay and rely on the client-side checkbox gate.
+    const forgedEssayImport = await importBatch(owner, reviewId, [
+      { draftKey: 'q-valid', question: essay }
+    ]);
+    assert.equal(forgedEssayImport.status, 422, JSON.stringify(forgedEssayImport.body));
+    assert.match(JSON.stringify(forgedEssayImport.body), /حالت تبدیل خودکار/);
+    assert.equal(await questionCount(owner.workspaceId), 0, 'the rejected direct request writes nothing');
+    assert.equal(await approvalCount(reviewId), 1, 'the failed request consumes no approval');
+
+    const validImport = await importBatch(owner, reviewId, [
+      { draftKey: 'q-valid', question: valid }
+    ]);
+    assert.equal(validImport.status, 201, JSON.stringify(validImport.body));
+    assert.equal(validImport.body.created, 1, 'the unchanged approved gradable question still imports');
   });
 
   await t.test('a draft still under review imports only through an explicit approval', async () => {
