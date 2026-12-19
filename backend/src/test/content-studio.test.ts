@@ -200,7 +200,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   }
 
   async function uploadSource(overrides: Record<string, any> = {}, buffer = textPdf(['Chapter 1: Fractions', 'Lesson: Adding fractions'], 'سلام کتاب ریاضی سؤال آزمایشی کسری')) {
-    return call('POST', '/admin/content-studio/sources', Object.assign({
+    const body: Record<string, any> = Object.assign({
       title: 'ریاضی پایه هفتم',
       grade: 'هفتم',
       subject: 'ریاضی',
@@ -212,7 +212,15 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       tags: ['ریاضی', 'هفتم'],
       fileName: 'math7.pdf',
       fileBase64: base64Pdf(buffer)
-    }, overrides));
+    }, overrides);
+    // Most fixtures exercise the allowed generation path; record the two
+    // required rights explicitly when the fixture is derivative_allowed,
+    // unless the test is deliberately overriding them.
+    if (body.licenseStatus === 'derivative_allowed') {
+      if (body.allowInternalUse === undefined) body.allowInternalUse = true;
+      if (body.allowDerivativeCreation === undefined) body.allowDerivativeCreation = true;
+    }
+    return call('POST', '/admin/content-studio/sources', body);
   }
 
   async function waitSource(id: string, statuses: string[], timeoutMs = 8000) {
@@ -766,6 +774,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     // alone is not enough, so record the explicit right before approval.
     const licensePatch = await call('PATCH', `/admin/content-studio/sources/${sourceId}`, {
       licenseStatus: 'public_allowed',
+      allowInternalUse: true,
       allowDerivativeCreation: true,
       allowPublicDistribution: true
     });
@@ -844,11 +853,13 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     });
     assert.equal(internalBlockedGen.status, 409, JSON.stringify(internalBlockedGen.body));
     assert.equal(internalBlockedGen.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
-    assert.equal(internalBlockedGen.body.error.details.reason, 'derivative_not_allowed');
+    assert.equal(internalBlockedGen.body.error.details.reason, 'internal_use_not_allowed');
     const internalDerivativeGrant = await call('PATCH', `/admin/content-studio/sources/${internalUpload.body.id}`, {
+      allowInternalUse: true,
       allowDerivativeCreation: true
     });
     assert.equal(internalDerivativeGrant.status, 200, JSON.stringify(internalDerivativeGrant.body));
+    assert.equal(internalDerivativeGrant.body.allowInternalUse, true);
     assert.equal(internalDerivativeGrant.body.allowDerivativeCreation, true);
     assert.equal(internalDerivativeGrant.body.allowPublicDistribution, false);
     const internalGen = await call('POST', '/admin/content-studio/generate', {
@@ -1068,7 +1079,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       );
       assert.equal(internal.status, 201, JSON.stringify(internal.body));
       await waitSource(internal.body.id, ['ready']);
-      assert.equal(internal.body.allowInternalUse, true);
+      assert.equal(internal.body.allowInternalUse, false);
       assert.equal(internal.body.allowDerivativeCreation, false);
       const internalOnlyBlocked = await call('POST', '/admin/content-studio/generate', {
         sourceId: internal.body.id,
@@ -1081,9 +1092,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       });
       assert.equal(internalOnlyBlocked.status, 409, JSON.stringify(internalOnlyBlocked.body));
       assert.equal(internalOnlyBlocked.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
-      assert.equal(internalOnlyBlocked.body.error.details.reason, 'derivative_not_allowed');
+      assert.equal(internalOnlyBlocked.body.error.details.reason, 'internal_use_not_allowed');
       assert.equal(calls, 0);
       const grantDerivative = await call('PATCH', `/admin/content-studio/sources/${internal.body.id}`, {
+        allowInternalUse: true,
         allowDerivativeCreation: true
       });
       assert.equal(grantDerivative.status, 200, JSON.stringify(grantDerivative.body));
@@ -1267,7 +1279,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     });
     assert.equal(ambiguousRun.status, 409, JSON.stringify(ambiguousRun.body));
     assert.equal(ambiguousRun.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
-    assert.equal(ambiguousRun.body.error.details.reason, 'derivative_not_allowed');
+    assert.equal(ambiguousRun.body.error.details.reason, 'internal_use_not_allowed');
 
     // An explicit public license plus independent derivative/public rights
     // opens the allowed path; changing it after generation and before transfer
@@ -1276,6 +1288,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       {
         title: 'کتاب عمومی',
         licenseStatus: 'public_allowed',
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowPublicDistribution: true
       },
@@ -1357,49 +1370,41 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
 
   await t.test('license rights matrix: four rights are independent and ambiguous/blocked states are fail-closed', async () => {
     const C = await import('../modules/content-studio/content-studio.constants');
-    const internalOnly = C.licenseRightsFor('internal_only');
-    assert.deepEqual(internalOnly, {
-      allowInternalUse: true,
-      allowDerivativeCreation: false,
-      allowExternalAiProcessing: false,
-      allowPublicDistribution: false
-    });
-    assert.equal(C.licenseAllowsGeneration('internal_only', 'internal').allowed, false);
-    assert.equal(C.licenseAllowsGeneration('internal_only', 'internal').reason, 'derivative_not_allowed');
-    assert.equal(C.licenseAllowsGeneration('internal_only', 'external').reason, 'external_send_not_allowed');
-    assert.equal(C.licenseAllowsPublicTransfer('internal_only'), false);
-
-    const derivative = C.licenseRightsFor('derivative_allowed');
-    assert.deepEqual(derivative, {
-      allowInternalUse: false,
-      allowDerivativeCreation: true,
-      allowExternalAiProcessing: false,
-      allowPublicDistribution: false
-    });
-    assert.equal(C.licenseAllowsGeneration('derivative_allowed', 'internal').allowed, true);
-    assert.equal(C.licenseAllowsGeneration('derivative_allowed', 'external').allowed, false);
-    assert.equal(C.licenseAllowsPublicTransfer('derivative_allowed'), false);
-
-    for (const status of ['public_allowed', 'public_distribution_allowed', 'needs_review', 'prohibited', 'legacy_unknown', '']) {
+    // No legacy status grants any right implicitly.
+    for (const status of [
+      'internal_only',
+      'derivative_allowed',
+      'public_allowed',
+      'public_distribution_allowed',
+      'needs_review',
+      'prohibited',
+      'legacy_unknown',
+      ''
+    ]) {
       const rights = C.licenseRightsFor(status);
-      assert.deepEqual(rights, {
-        allowInternalUse: false,
-        allowDerivativeCreation: false,
-        allowExternalAiProcessing: false,
-        allowPublicDistribution: false
-      }, status);
+      assert.deepEqual(
+        rights,
+        {
+          allowInternalUse: false,
+          allowDerivativeCreation: false,
+          allowExternalAiProcessing: false,
+          allowPublicDistribution: false
+        },
+        status
+      );
       assert.equal(C.licenseAllowsGeneration(status, 'internal').allowed, false, status);
       assert.equal(C.licenseAllowsGeneration(status, 'external').allowed, false, status);
+      assert.equal(C.licenseAllowsInternalUse(status), false, status);
       assert.equal(C.licenseAllowsPublicTransfer(status), false, status);
     }
-    // Even explicit flags can never unlock blocked states.
+    // Even explicit flags can never unlock blocked/unknown states.
     const allTrue = {
       allowInternalUse: true,
       allowDerivativeCreation: true,
       allowExternalAiProcessing: true,
       allowPublicDistribution: true
     };
-    for (const status of ['needs_review', 'prohibited']) {
+    for (const status of ['needs_review', 'prohibited', 'legacy_unknown', '']) {
       assert.deepEqual(C.licenseRightsFor(status, allTrue), {
         allowInternalUse: false,
         allowDerivativeCreation: false,
@@ -1407,20 +1412,48 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         allowPublicDistribution: false
       });
       assert.equal(C.licenseAllowsGeneration(status, 'internal', allTrue).allowed, false);
+      assert.equal(C.licenseAllowsInternalUse(status, allTrue), false);
       assert.equal(C.licenseAllowsPublicTransfer(status, allTrue), false);
     }
 
-    // Independent combinations.
+    // Independent combinations: internal use, derivative creation, external
+    // sending and public distribution each require their own explicit flag.
     assert.equal(
-      C.licenseAllowsGeneration('internal_only', 'internal', { allowDerivativeCreation: true }).allowed,
-      true
-    );
-    assert.equal(
-      C.licenseAllowsGeneration('internal_only', 'external', { allowDerivativeCreation: true }).allowed,
+      C.licenseAllowsInternalUse('derivative_allowed', { allowDerivativeCreation: true }),
       false
     );
     assert.equal(
+      C.licenseAllowsInternalUse('derivative_allowed', { allowInternalUse: true }),
+      true
+    );
+    assert.equal(
+      C.licenseAllowsGeneration('internal_only', 'internal', { allowDerivativeCreation: true }).reason,
+      'internal_use_not_allowed'
+    );
+    assert.equal(
+      C.licenseAllowsGeneration('internal_only', 'internal', {
+        allowInternalUse: true,
+        allowDerivativeCreation: true
+      }).allowed,
+      true
+    );
+    assert.equal(
+      C.licenseAllowsGeneration('internal_only', 'external', {
+        allowInternalUse: true,
+        allowDerivativeCreation: true
+      }).reason,
+      'external_send_not_allowed'
+    );
+    assert.equal(
       C.licenseAllowsGeneration('derivative_allowed', 'external', {
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: true
+      }).reason,
+      'internal_use_not_allowed'
+    );
+    assert.equal(
+      C.licenseAllowsGeneration('derivative_allowed', 'external', {
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowExternalAiProcessing: true
       }).allowed,
@@ -1428,6 +1461,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(
       C.licenseAllowsPublicTransfer('derivative_allowed', {
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowExternalAiProcessing: true
       }),
@@ -1435,6 +1469,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(
       C.licenseAllowsPublicTransfer('derivative_allowed', {
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowPublicDistribution: true
       }),
@@ -1442,27 +1477,31 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(
       C.licenseAllowsGeneration('derivative_allowed', 'external', {
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowPublicDistribution: true
-      }).allowed,
-      false
+      }).reason,
+      'external_send_not_allowed'
     );
     assert.equal(
       C.licenseAllowsGeneration('derivative_allowed', 'internal', {
+        allowInternalUse: true,
         allowDerivativeCreation: false,
         allowPublicDistribution: true
-      }).allowed,
-      false
+      }).reason,
+      'derivative_not_allowed'
     );
     assert.equal(
       C.licenseAllowsGeneration('derivative_allowed', 'external', {
+        allowInternalUse: true,
         allowDerivativeCreation: false,
         allowExternalAiProcessing: true
-      }).allowed,
-      false
+      }).reason,
+      'derivative_not_allowed'
     );
     assert.equal(
       C.licenseAllowsPublicTransfer('derivative_allowed', {
+        allowInternalUse: true,
         allowDerivativeCreation: false,
         allowExternalAiProcessing: true
       }),
@@ -1474,6 +1513,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(
       C.licenseAllowsGeneration('public_allowed', 'external', {
+        allowInternalUse: true,
         allowDerivativeCreation: true,
         allowExternalAiProcessing: true
       }).allowed,
@@ -1481,9 +1521,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     );
     assert.equal(
       C.licenseAllowsGeneration('public_allowed', 'external', {
+        allowInternalUse: true,
         allowDerivativeCreation: true
-      }).allowed,
-      false
+      }).reason,
+      'external_send_not_allowed'
     );
   });
 
@@ -1649,7 +1690,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
 
       // 4) Revision mismatch between claim and send rejects lease acquisition
       // before the provider is called.
-      const revNow = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body.permissionRevision;
+      const sourceBeforeLease = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      const revNow = sourceBeforeLease.permissionRevision;
+      const contentRevNow = sourceBeforeLease.contentRevision;
       const fakeRequestId = randomUUID();
       const fakeRunToken = randomUUID();
       await ctx.dataSource.query(
@@ -1673,7 +1716,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
             requestId: fakeRequestId,
             runToken: fakeRunToken,
             provider: { provider: 'gemini', providerKind: 'external' },
-            sources: [{ sourceId, expectedRevision: revNow }]
+            sources: [{ sourceId, expectedRevision: revNow, expectedContentRevision: contentRevNow }]
           }),
         (error: any) => error && error.code === 'CONTENT_STUDIO_LICENSE_CHANGED'
       );
@@ -1685,7 +1728,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
 
       // 5) Lease expiry makes final verification fail and lets an admin update
       // proceed after marking the expired lease released.
-      const rev2 = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body.permissionRevision;
+      const sourceBeforeExpiry = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      const rev2 = sourceBeforeExpiry.permissionRevision;
+      const contentRev2 = sourceBeforeExpiry.contentRevision;
       const expiredRequestId = randomUUID();
       const expiredToken = randomUUID();
       await ctx.dataSource.query(
@@ -1697,7 +1742,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         requestId: expiredRequestId,
         runToken: expiredToken,
         provider: { provider: 'gemini', providerKind: 'external' },
-        sources: [{ sourceId, expectedRevision: rev2 }]
+        sources: [{ sourceId, expectedRevision: rev2, expectedContentRevision: contentRev2 }]
       });
       assert.equal(leases.length, 1);
       await ctx.dataSource.query(
@@ -1710,7 +1755,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
             requestId: expiredRequestId,
             runToken: expiredToken,
             provider: { provider: 'gemini', providerKind: 'external' },
-            sources: [{ sourceId, expectedRevision: rev2 }]
+            sources: [{ sourceId, expectedRevision: rev2, expectedContentRevision: contentRev2 }]
           }),
         (error: any) => error && error.code === 'CONTENT_STUDIO_SEND_LEASE_INVALID'
       );
@@ -2963,7 +3008,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(Number(blockedRow[0].generated_count), 1);
 
       const licenseRestored = await call('PATCH', `/admin/content-studio/sources/${sourceB.body.id}`, {
-        licenseStatus: 'derivative_allowed'
+        licenseStatus: 'derivative_allowed',
+        allowInternalUse: true,
+        allowDerivativeCreation: true
       });
       assert.equal(licenseRestored.status, 200, JSON.stringify(licenseRestored.body));
       const continued = await call('POST', `/admin/content-studio/requests/${firstRequestId}/continue`, {});
@@ -3394,6 +3441,817 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     } finally {
       await dropTrigger();
       registry.register(original);
+    }
+  });
+
+  await t.test('internal use right gates every source text path and legacy statuses grant nothing', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const originalGemini = registry.resolve('gemini');
+    const originalStudio = registry.resolve('studio-test');
+    const previousProvider = process.env.AI_PROVIDER;
+    const previousModel = process.env.AI_MODEL;
+    const previousKey = process.env.AI_API_KEY;
+    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+    let geminiCalls = 0;
+    let studioCalls = 0;
+    registry.register({
+      id: 'gemini',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        geminiCalls += 1;
+        const metaMatch = /<generation_request>([\s\S]*?)<\/generation_request>/.exec(req.prompt || '');
+        const meta = metaMatch ? JSON.parse(metaMatch[1]) : {};
+        const sourceId = (meta.sources && meta.sources[0] && meta.sources[0].sourceId) || '';
+        const payload = {
+          questions: [
+            {
+              type: 'single_choice',
+              text: 'INTERNAL_USE_SECRET_MARKER کدام گزینه درست است؟',
+              options: ['الف', 'ب', 'ج', 'د'],
+              correct: 0,
+              explanation: 'پاسخ صحیح گزینه ۱ است.',
+              difficulty: 'متوسط',
+              sourceId,
+              sourcePage: 1
+            }
+          ]
+        };
+        return {
+          text: JSON.stringify(payload),
+          json: payload,
+          usage: { promptTokens: 2, completionTokens: 2, totalTokens: 4, cost: 0.001, currency: 'USD' }
+        };
+      }
+    });
+    registry.register({
+      id: 'studio-test',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        studioCalls += 1;
+        return originalStudio!.generate(req);
+      }
+    });
+    const generateBody = (sourceId: string, topic: string, count = 1) => ({
+      sourceId,
+      count,
+      questionType: 'mcq',
+      difficulty: 'متوسط',
+      complianceMode: 'exact',
+      topic,
+      pageFrom: 1,
+      pageTo: 1
+    });
+    try {
+      process.env.AI_PROVIDER = 'studio-test';
+      process.env.AI_MODEL = 'studio-test-model';
+      process.env.AI_API_KEY = 'studio-test-key';
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+
+      const marker = 'INTERNAL_USE_SECRET_MARKER';
+      const source = await uploadSource(
+        {
+          title: 'کتاب استفاده داخلی',
+          licenseStatus: 'derivative_allowed',
+          allowInternalUse: false,
+          allowDerivativeCreation: true,
+          allowExternalAiProcessing: true,
+          allowPublicDistribution: true
+        },
+        textPdf(['FractionsInternal lesson ' + marker], 'سلام کتاب استفاده داخلی')
+      );
+      assert.equal(source.status, 201, JSON.stringify(source.body));
+      await waitSource(source.body.id, ['ready']);
+      const sourceId = source.body.id as string;
+
+      // allowInternalUse=false blocks page text even when every other right is true.
+      const pagesBlocked = await call('GET', `/admin/content-studio/sources/${sourceId}/pages`);
+      assert.equal(pagesBlocked.status, 409, JSON.stringify(pagesBlocked.body));
+      assert.equal(pagesBlocked.body.error.code, 'CONTENT_STUDIO_LICENSE_NOT_USABLE');
+      assert.equal(pagesBlocked.body.error.details.reason, 'internal_use_not_allowed');
+      assert.equal(JSON.stringify(pagesBlocked.body).includes(marker), false, 'page text must not leak');
+      const detailBlocked = await call('GET', `/admin/content-studio/sources/${sourceId}`);
+      assert.equal(detailBlocked.status, 200, JSON.stringify(detailBlocked.body));
+      assert.equal(JSON.stringify(detailBlocked.body).includes(marker), false, 'metadata must not leak page text');
+
+      const usageBefore = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      const requestsBefore = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_requests`);
+      const blockedGeneration = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'استفاده داخلی'));
+      assert.equal(blockedGeneration.status, 409, JSON.stringify(blockedGeneration.body));
+      assert.equal(blockedGeneration.body.error.details.reason, 'internal_use_not_allowed');
+      const usageAfter = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_usage`);
+      const requestsAfter = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_content_requests`);
+      assert.equal(Number(usageAfter[0].n), Number(usageBefore[0].n));
+      assert.equal(Number(requestsAfter[0].n), Number(requestsBefore[0].n));
+
+      // internal use alone reads text but never creates derivative questions.
+      const internalOnly = await call('PATCH', `/admin/content-studio/sources/${sourceId}`, {
+        allowInternalUse: true,
+        allowDerivativeCreation: false,
+        allowExternalAiProcessing: true
+      });
+      assert.equal(internalOnly.status, 200, JSON.stringify(internalOnly.body));
+      const pagesAllowed = await call('GET', `/admin/content-studio/sources/${sourceId}/pages`);
+      assert.equal(pagesAllowed.status, 200, JSON.stringify(pagesAllowed.body));
+      assert.match(pagesAllowed.body.items[0].text, /INTERNAL_USE_SECRET_MARKER/);
+      const noDerivative = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'مشتق ممنوع'));
+      assert.equal(noDerivative.status, 409, JSON.stringify(noDerivative.body));
+      assert.equal(noDerivative.body.error.details.reason, 'derivative_not_allowed');
+
+      // internal + derivative allows internal generation, external stays blocked.
+      const internalDerivative = await call('PATCH', `/admin/content-studio/sources/${sourceId}`, {
+        allowDerivativeCreation: true,
+        allowExternalAiProcessing: false
+      });
+      assert.equal(internalDerivative.status, 200, JSON.stringify(internalDerivative.body));
+      const internalRun = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'تولید داخلی'));
+      assert.equal(internalRun.status, 201, JSON.stringify(internalRun.body));
+
+      process.env.AI_PROVIDER = 'gemini';
+      process.env.AI_MODEL = 'gemini-2.5-flash';
+      process.env.AI_API_KEY = 'fake-key-for-policy-check';
+      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      const externalBlocked = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'ارسال خارجی'));
+      assert.equal(externalBlocked.status, 409, JSON.stringify(externalBlocked.body));
+      assert.equal(externalBlocked.body.error.details.reason, 'external_send_not_allowed');
+      assert.equal(geminiCalls, 0);
+      const externalGranted = await call('PATCH', `/admin/content-studio/sources/${sourceId}`, {
+        allowExternalAiProcessing: true
+      });
+      assert.equal(externalGranted.status, 200, JSON.stringify(externalGranted.body));
+      const externalRun = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'ارسال خارجی مجاز'));
+      assert.equal(externalRun.status, 201, JSON.stringify(externalRun.body));
+      assert.equal(geminiCalls, 1);
+
+      // Blocked statuses stay fail-closed even with all flags true.
+      for (const status of ['needs_review', 'prohibited']) {
+        const blockedSource = await uploadSource(
+          {
+            title: 'منبع مسدود ' + status,
+            licenseStatus: status,
+            allowInternalUse: true,
+            allowDerivativeCreation: true,
+            allowExternalAiProcessing: true,
+            allowPublicDistribution: true
+          },
+          textPdf(['BlockedStatus lesson ' + marker], 'سلام منبع مسدود')
+        );
+        assert.equal(blockedSource.status, 201, JSON.stringify(blockedSource.body));
+        await waitSource(blockedSource.body.id, ['ready']);
+        assert.equal(blockedSource.body.allowInternalUse, false);
+        const blockedPages = await call('GET', `/admin/content-studio/sources/${blockedSource.body.id}/pages`);
+        assert.equal(blockedPages.status, 409, JSON.stringify(blockedPages.body));
+        assert.equal(blockedPages.body.error.details.reason, 'internal_use_not_allowed');
+        assert.equal(JSON.stringify(blockedPages.body).includes(marker), false);
+        const blockedRun = await call('POST', '/admin/content-studio/generate', generateBody(blockedSource.body.id, 'مسدود'));
+        assert.equal(blockedRun.status, 409, JSON.stringify(blockedRun.body));
+        assert.ok(
+          ['needs_review', 'prohibited'].includes(blockedRun.body.error.details.reason),
+          JSON.stringify(blockedRun.body)
+        );
+      }
+
+      // Revoking internal use after selection blocks continuation before any
+      // provider call.
+      process.env.AI_PROVIDER = 'studio-test';
+      process.env.AI_MODEL = 'studio-test-model';
+      process.env.AI_API_KEY = 'studio-test-key';
+      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      const revocable = await uploadSource(
+        { title: 'کتاب لغو مجوز داخلی', licenseStatus: 'derivative_allowed' },
+        textPdf(['Chapter 1: Fractions', 'TEST_PARTIAL'], 'سلام کتاب لغو مجوز داخلی')
+      );
+      assert.equal(revocable.status, 201, JSON.stringify(revocable.body));
+      await waitSource(revocable.body.id, ['ready']);
+      const partial = await call('POST', '/admin/content-studio/generate', generateBody(revocable.body.id, 'ادامه داخلی', 3));
+      assert.equal(partial.status, 201, JSON.stringify(partial.body));
+      assert.equal(partial.body.request.status, 'partial');
+      const revokeInternal = await call('PATCH', `/admin/content-studio/sources/${revocable.body.id}`, {
+        allowInternalUse: false
+      });
+      assert.equal(revokeInternal.status, 200, JSON.stringify(revokeInternal.body));
+      const callsBeforeContinue = studioCalls;
+      const blockedContinue = await call('POST', `/admin/content-studio/requests/${partial.body.request.id}/continue`, {});
+      assert.equal(blockedContinue.status, 409, JSON.stringify(blockedContinue.body));
+      assert.equal(blockedContinue.body.error.details.reason, 'internal_use_not_allowed');
+      assert.equal(studioCalls, callsBeforeContinue);
+    } finally {
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (originalGemini) registry.register(originalGemini);
+      if (originalStudio) registry.register(originalStudio);
+    }
+  });
+
+  await t.test('page content changes honor send leases and content revision end to end', async () => {
+    const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
+    const { ContentStudioSourcesService } = await import('../modules/content-studio/content-studio-sources.service');
+    const registry = ctx.app.get(AiProviderRegistry);
+    const sourcesService = ctx.app.get(ContentStudioSourcesService);
+    const originalGemini = registry.resolve('gemini');
+    const previousProvider = process.env.AI_PROVIDER;
+    const previousModel = process.env.AI_MODEL;
+    const previousKey = process.env.AI_API_KEY;
+    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+    let externalCalls = 0;
+    let gate: Promise<void> | null = null;
+    let releaseGate: () => void = () => {};
+    let entered: Promise<void> | null = null;
+    let signalEntered: () => void = () => {};
+    const makeGate = () => {
+      entered = new Promise<void>((resolve) => {
+        signalEntered = resolve;
+      });
+      gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+    };
+    registry.register({
+      id: 'gemini',
+      requiresApiKey: false,
+      generate: async (req: any) => {
+        externalCalls += 1;
+        signalEntered();
+        if (gate) await gate;
+        const metaMatch = /<generation_request>([\s\S]*?)<\/generation_request>/.exec(req.prompt || '');
+        const meta = metaMatch ? JSON.parse(metaMatch[1]) : {};
+        const sourceId = (meta.sources && meta.sources[0] && meta.sources[0].sourceId) || '';
+        const payload = {
+          questions: [
+            {
+              type: 'single_choice',
+              text: 'ContentRevision lesson alpha کدام گزینه درست است؟',
+              options: ['الف', 'ب', 'ج', 'د'],
+              correct: 0,
+              explanation: 'پاسخ صحیح گزینه ۱ است.',
+              difficulty: 'متوسط',
+              sourceId,
+              sourcePage: 1
+            }
+          ]
+        };
+        return {
+          text: JSON.stringify(payload),
+          json: payload,
+          usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5, cost: 0.001, currency: 'USD' }
+        };
+      }
+    });
+    const cleanupRequest = async (requestId: string) => {
+      await ctx.dataSource.query(`DELETE FROM source_send_leases WHERE request_id = $1`, [requestId]);
+      await ctx.dataSource.query(`DELETE FROM ai_content_request_sources WHERE request_id = $1`, [requestId]);
+      await ctx.dataSource.query(`DELETE FROM ai_content_requests WHERE id = $1`, [requestId]);
+    };
+    try {
+      process.env.AI_PROVIDER = 'gemini';
+      process.env.AI_MODEL = 'gemini-2.5-flash';
+      process.env.AI_API_KEY = 'fake-key-for-policy-check';
+      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+
+      const source = await uploadSource(
+        {
+          title: 'کتاب بازبینی محتوا',
+          licenseStatus: 'derivative_allowed',
+          allowExternalAiProcessing: true
+        },
+        textPdf(['ContentRevision lesson alpha', 'VERSION_ONE_MARKER'], 'سلام بازبینی محتوا')
+      );
+      assert.equal(source.status, 201, JSON.stringify(source.body));
+      await waitSource(source.body.id, ['ready']);
+      const sourceId = source.body.id as string;
+      const initial = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      const firstPages = await call('GET', `/admin/content-studio/sources/${sourceId}/pages`);
+      assert.equal(firstPages.status, 200, JSON.stringify(firstPages.body));
+      const pageId = firstPages.body.items[0].id as string;
+      const firstEdit = await call('PATCH', `/admin/content-studio/sources/${sourceId}/pages/${pageId}`, {
+        text: 'ContentRevision lesson alpha\nEDITED_ONE'
+      });
+      assert.equal(firstEdit.status, 200, JSON.stringify(firstEdit.body));
+      assert.equal(firstEdit.body.contentChanged, true);
+      assert.ok(
+        firstEdit.body.contentRevision > initial.contentRevision,
+        JSON.stringify({ initial: initial.contentRevision, edit: firstEdit.body })
+      );
+      const afterFirstEdit = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      assert.equal(afterFirstEdit.contentRevision, firstEdit.body.contentRevision);
+
+      // An active send lease blocks page edits, reprocess and version replace.
+      const leaseRequestId = randomUUID();
+      const leaseToken = randomUUID();
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 1, $4, now())`,
+        [leaseRequestId, admin.id, sourceId, leaseToken]
+      );
+      const leases = await sourcesService.acquireSendLeases({
+        requestId: leaseRequestId,
+        runToken: leaseToken,
+        provider: { provider: 'gemini', providerKind: 'external' },
+        sources: [
+          {
+            sourceId,
+            expectedRevision: afterFirstEdit.permissionRevision,
+            expectedContentRevision: afterFirstEdit.contentRevision
+          }
+        ]
+      });
+      assert.equal(leases.length, 1);
+      assert.equal(leases[0].contentRevision, afterFirstEdit.contentRevision);
+
+      const blockedPage = await call('PATCH', `/admin/content-studio/sources/${sourceId}/pages/${pageId}`, {
+        text: 'SHOULD_NOT_APPLY'
+      });
+      assert.equal(blockedPage.status, 409, JSON.stringify(blockedPage.body));
+      assert.equal(blockedPage.body.error.code, 'CONTENT_STUDIO_SOURCE_SEND_IN_PROGRESS');
+      const pagesDuringLease = await call('GET', `/admin/content-studio/sources/${sourceId}/pages`);
+      assert.equal(pagesDuringLease.body.items[0].text.includes('SHOULD_NOT_APPLY'), false);
+      const reprocessBlocked = await call('POST', `/admin/content-studio/sources/${sourceId}/reprocess`, {});
+      assert.equal(reprocessBlocked.status, 409, JSON.stringify(reprocessBlocked.body));
+      assert.equal(reprocessBlocked.body.error.code, 'CONTENT_STUDIO_SOURCE_SEND_IN_PROGRESS');
+      const versionBlocked = await call('POST', `/admin/content-studio/sources/${sourceId}/versions`, {
+        title: 'نسخهٔ هم‌زمان',
+        fileBase64: base64Pdf(textPdf(['ContentRevision lesson alpha v2'], 'سلام نسخه دوم'))
+      });
+      assert.equal(versionBlocked.status, 409, JSON.stringify(versionBlocked.body));
+      assert.equal(versionBlocked.body.error.code, 'CONTENT_STUDIO_SOURCE_SEND_IN_PROGRESS');
+      const duringLease = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      assert.equal(duringLease.contentRevision, afterFirstEdit.contentRevision);
+
+      // After the lease expires the edit is allowed, the lease is closed with
+      // an explicit reason and the expiry is audited.
+      await ctx.dataSource.query(
+        `UPDATE source_send_leases SET expires_at = now() - interval '1 second' WHERE request_id = $1`,
+        [leaseRequestId]
+      );
+      const afterExpiry = await call('PATCH', `/admin/content-studio/sources/${sourceId}/pages/${pageId}`, {
+        text: 'ContentRevision lesson alpha\nEDITED_TWO'
+      });
+      assert.equal(afterExpiry.status, 200, JSON.stringify(afterExpiry.body));
+      assert.ok(afterExpiry.body.contentRevision > afterFirstEdit.contentRevision);
+      const expiredLease = await ctx.dataSource.query(
+        `SELECT released_at, release_reason FROM source_send_leases WHERE request_id = $1`,
+        [leaseRequestId]
+      );
+      assert.ok(expiredLease[0].released_at);
+      assert.equal(expiredLease[0].release_reason, 'expired');
+      const expiredAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'content_studio.source_send_lease.expired' AND entity_id = $1`,
+        [sourceId]
+      );
+      assert.ok(Number(expiredAudit[0].n) >= 1);
+      await cleanupRequest(leaseRequestId);
+
+      // Concurrent updatePage and acquireSendLeases serialize atomically:
+      // either the edit wins and lease acquisition sees the new content
+      // revision, or the lease wins and the edit is rejected with 409.
+      for (let round = 0; round < 4; round += 1) {
+        const snapshot = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+        const raceRequestId = randomUUID();
+        const raceToken = randomUUID();
+        await ctx.dataSource.query(
+          `INSERT INTO ai_content_requests (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+           VALUES ($1, $2, $3, 'running', 1, $4, now())`,
+          [raceRequestId, admin.id, sourceId, raceToken]
+        );
+        const [editResult, acquireResult] = await Promise.allSettled([
+          call('PATCH', `/admin/content-studio/sources/${sourceId}/pages/${pageId}`, {
+            text: 'RaceEdit ' + round + ' ' + Date.now()
+          }),
+          sourcesService.acquireSendLeases({
+            requestId: raceRequestId,
+            runToken: raceToken,
+            provider: { provider: 'gemini', providerKind: 'external' },
+            sources: [
+              {
+                sourceId,
+                expectedRevision: snapshot.permissionRevision,
+                expectedContentRevision: snapshot.contentRevision
+              }
+            ]
+          })
+        ]);
+        assert.equal(editResult.status, 'fulfilled');
+        const editStatus = editResult.value.status;
+        if (editStatus === 200) {
+          assert.equal(acquireResult.status, 'rejected');
+          assert.equal(acquireResult.reason.code, 'CONTENT_STUDIO_SOURCE_CONTENT_CHANGED');
+        } else {
+          assert.equal(editStatus, 409, JSON.stringify(editResult.value.body));
+          assert.equal(editResult.value.body.error.code, 'CONTENT_STUDIO_SOURCE_SEND_IN_PROGRESS');
+          assert.equal(acquireResult.status, 'fulfilled');
+          assert.equal(acquireResult.value.length, 1);
+        }
+        await cleanupRequest(raceRequestId);
+      }
+
+      // A page change after the claim but before the send rejects the lease
+      // acquisition with the content-revision mismatch and no provider call.
+      const staleSnapshot = (await call('GET', `/admin/content-studio/sources/${sourceId}`)).body;
+      const staleRequestId = randomUUID();
+      const staleToken = randomUUID();
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 1, $4, now())`,
+        [staleRequestId, admin.id, sourceId, staleToken]
+      );
+      const editAfterClaim = await call('PATCH', `/admin/content-studio/sources/${sourceId}/pages/${pageId}`, {
+        text: 'EDITED_AFTER_CLAIM ' + Date.now()
+      });
+      assert.equal(editAfterClaim.status, 200, JSON.stringify(editAfterClaim.body));
+      const callsBeforeStale = externalCalls;
+      await assert.rejects(
+        () =>
+          sourcesService.acquireSendLeases({
+            requestId: staleRequestId,
+            runToken: staleToken,
+            provider: { provider: 'gemini', providerKind: 'external' },
+            sources: [
+              {
+                sourceId,
+                expectedRevision: staleSnapshot.permissionRevision,
+                expectedContentRevision: staleSnapshot.contentRevision
+              }
+            ]
+          }),
+        (error: any) => error && error.code === 'CONTENT_STUDIO_SOURCE_CONTENT_CHANGED'
+      );
+      assert.equal(externalCalls, callsBeforeStale);
+      await cleanupRequest(staleRequestId);
+
+      // During a provider call, page edits are rejected until the lease ends.
+      const gated = await uploadSource(
+        {
+          title: 'کتاب گیت محتوا',
+          licenseStatus: 'derivative_allowed',
+          allowExternalAiProcessing: true
+        },
+        textPdf(['ContentRevision lesson alpha gated'], 'سلام گیت محتوا')
+      );
+      assert.equal(gated.status, 201, JSON.stringify(gated.body));
+      await waitSource(gated.body.id, ['ready']);
+      const gatedPageId = (await call('GET', `/admin/content-studio/sources/${gated.body.id}/pages`)).body.items[0].id;
+      makeGate();
+      const gatedRun = call('POST', '/admin/content-studio/generate', {
+        sourceId: gated.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      await entered!;
+      const editDuringCall = await call(
+        'PATCH',
+        `/admin/content-studio/sources/${gated.body.id}/pages/${gatedPageId}`,
+        { text: 'CHANGED_DURING_CALL' }
+      );
+      assert.equal(editDuringCall.status, 409, JSON.stringify(editDuringCall.body));
+      assert.equal(editDuringCall.body.error.code, 'CONTENT_STUDIO_SOURCE_SEND_IN_PROGRESS');
+      releaseGate();
+      const gatedDone = await gatedRun;
+      gate = null;
+      assert.equal(gatedDone.status, 201, JSON.stringify(gatedDone.body));
+      const editAfterCall = await call(
+        'PATCH',
+        `/admin/content-studio/sources/${gated.body.id}/pages/${gatedPageId}`,
+        { text: 'CHANGED_AFTER_CALL' }
+      );
+      assert.equal(editAfterCall.status, 200, JSON.stringify(editAfterCall.body));
+
+      // A direct content-revision change during the provider call discards
+      // the result and still records provider cost.
+      const tampered = await uploadSource(
+        {
+          title: 'کتاب دستکاری محتوا',
+          licenseStatus: 'derivative_allowed',
+          allowExternalAiProcessing: true
+        },
+        textPdf(['ContentRevision lesson alpha tamper'], 'سلام دستکاری محتوا')
+      );
+      assert.equal(tampered.status, 201, JSON.stringify(tampered.body));
+      await waitSource(tampered.body.id, ['ready']);
+      makeGate();
+      const tamperedRun = call('POST', '/admin/content-studio/generate', {
+        sourceId: tampered.body.id,
+        count: 1,
+        questionType: 'mcq',
+        difficulty: 'متوسط',
+        complianceMode: 'exact',
+        pageFrom: 1,
+        pageTo: 1
+      });
+      await entered!;
+      await ctx.dataSource.query(
+        `UPDATE educational_sources SET content_revision = content_revision + 1 WHERE id = $1`,
+        [tampered.body.id]
+      );
+      releaseGate();
+      const tamperedResult = await tamperedRun;
+      gate = null;
+      assert.equal(tamperedResult.status, 409, JSON.stringify(tamperedResult.body));
+      assert.equal(tamperedResult.body.error.code, 'CONTENT_STUDIO_SOURCE_CONTENT_CHANGED');
+      const tamperedRequest = await ctx.dataSource.query(
+        `SELECT id, status, error_code FROM ai_content_requests
+          WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [tampered.body.id]
+      );
+      assert.equal(tamperedRequest[0].status, 'failed');
+      assert.equal(tamperedRequest[0].error_code, 'CONTENT_STUDIO_SOURCE_CONTENT_CHANGED');
+      const tamperedQuestions = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_questions WHERE request_id = $1`,
+        [tamperedRequest[0].id]
+      );
+      assert.equal(Number(tamperedQuestions[0].n), 0);
+      const tamperedUsage = await ctx.dataSource.query(
+        `SELECT status, reserved_questions, prompt_tokens, completion_tokens, total_tokens, estimated_cost, currency
+           FROM ai_content_usage WHERE request_id = $1`,
+        [tamperedRequest[0].id]
+      );
+      assert.equal(tamperedUsage[0].status, 'failed');
+      assert.equal(Number(tamperedUsage[0].reserved_questions), 0);
+      assert.equal(Number(tamperedUsage[0].prompt_tokens), 3);
+      assert.equal(Number(tamperedUsage[0].completion_tokens), 2);
+      assert.ok(Math.abs(Number(tamperedUsage[0].estimated_cost) - 0.001) < 1e-9);
+      const tamperedLease = await ctx.dataSource.query(
+        `SELECT released_at, release_reason FROM source_send_leases
+          WHERE request_id = $1`,
+        [tamperedRequest[0].id]
+      );
+      assert.ok(tamperedLease[0].released_at);
+      assert.equal(tamperedLease[0].release_reason, 'failed');
+    } finally {
+      process.env.AI_PROVIDER = previousProvider;
+      process.env.AI_MODEL = previousModel;
+      process.env.AI_API_KEY = previousKey;
+      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (originalGemini) registry.register(originalGemini);
+    }
+  });
+
+  await t.test('quota recovery preserves valid run leases and releases stale or mismatched reservations once', async () => {
+    const previousSettings = await call('GET', '/admin/content-studio/settings');
+    assert.equal(previousSettings.status, 200, JSON.stringify(previousSettings.body));
+    const settings = await call('PUT', '/admin/content-studio/settings', {
+      dailyRequestLimit: 100,
+      monthlyQuestionLimit: 1000,
+      maxQuestionsPerRequest: 10,
+      maxConcurrentRequests: 5
+    });
+    assert.equal(settings.status, 200, JSON.stringify(settings.body));
+    const source = await uploadSource(
+      { title: 'کتاب بازیابی تکمیلی سهمیه', licenseStatus: 'derivative_allowed' },
+      textPdf(['RecoveryExtra lesson fractions'], 'سلام بازیابی تکمیلی')
+    );
+    assert.equal(source.status, 201, JSON.stringify(source.body));
+    await waitSource(source.body.id, ['ready']);
+    const usageIds: string[] = [];
+    const requestIds: string[] = [];
+    const insertUsage = async (input: {
+      requestId: string | null;
+      reserved: number;
+      runToken: string | null;
+      reservedUntilSql: string;
+    }) => {
+      const id = randomUUID();
+      usageIds.push(id);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_usage
+           (id, actor_user_id, request_id, provider, model, status, reserved_questions,
+            reserved_until, run_token, created_at)
+         VALUES ($1, $2, $3, 'studio-test', 'studio-test-model', 'reserved', $4, ${input.reservedUntilSql}, $5, now())`,
+        [id, admin.id, input.requestId, input.reserved, input.runToken]
+      );
+      return id;
+    };
+    try {
+      // 1) A non-expired reservation tied to a valid active run lease is kept
+      // untouched and audited neither as released nor extended.
+      const activeRequestId = randomUUID();
+      requestIds.push(activeRequestId);
+      const activeToken = randomUUID();
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 2, $4, now())`,
+        [activeRequestId, admin.id, source.body.id, activeToken]
+      );
+      const activeUsageId = await insertUsage({
+        requestId: activeRequestId,
+        reserved: 2,
+        runToken: activeToken,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const activeBefore = await ctx.dataSource.query(
+        `SELECT reserved_until FROM ai_content_usage WHERE id = $1`,
+        [activeUsageId]
+      );
+      await call('GET', '/admin/content-studio/usage');
+      const activeAfter = await ctx.dataSource.query(
+        `SELECT status, reserved_questions, reserved_until FROM ai_content_usage WHERE id = $1`,
+        [activeUsageId]
+      );
+      assert.equal(activeAfter[0].status, 'reserved');
+      assert.equal(Number(activeAfter[0].reserved_questions), 2);
+      assert.equal(
+        new Date(activeAfter[0].reserved_until).getTime(),
+        new Date(activeBefore[0].reserved_until).getTime()
+      );
+      const activeAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE entity_id = $1 AND action IN
+            ('content_studio.quota.reservation_released','content_studio.quota.reservation_extended')`,
+        [activeUsageId]
+      );
+      assert.equal(Number(activeAudit[0].n), 0);
+
+      // 2) A non-expired reservation with a mismatched run_token is released
+      // with the explicit reason and audit metadata, even before its window
+      // expires (preventing double reservation on retry).
+      const mismatchRequestId = randomUUID();
+      requestIds.push(mismatchRequestId);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 3, $4, now())`,
+        [mismatchRequestId, admin.id, source.body.id, randomUUID()]
+      );
+      const mismatchUsageId = await insertUsage({
+        requestId: mismatchRequestId,
+        reserved: 3,
+        runToken: randomUUID(),
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const mismatchRow = await ctx.dataSource.query(
+        `SELECT status, error_code, reserved_questions FROM ai_content_usage WHERE id = $1`,
+        [mismatchUsageId]
+      );
+      assert.equal(mismatchRow[0].status, 'failed');
+      assert.equal(mismatchRow[0].error_code, 'RESERVATION_EXPIRED');
+      assert.equal(Number(mismatchRow[0].reserved_questions), 0);
+      const mismatchAudit = await ctx.dataSource.query(
+        `SELECT metadata FROM audit_events
+          WHERE action = 'content_studio.quota.reservation_released' AND entity_id = $1`,
+        [mismatchUsageId]
+      );
+      assert.equal(mismatchAudit.length, 1);
+      assert.equal(mismatchAudit[0].metadata.reason, 'run_token_mismatch');
+      assert.equal(mismatchAudit[0].metadata.recovery, 'released');
+
+      // 3) A reservation tied to a failed request is released with
+      // request_not_running, even when its hold window is still in the future.
+      const failedRequestId = randomUUID();
+      requestIds.push(failedRequestId);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'failed', 1, NULL, NULL)`,
+        [failedRequestId, admin.id, source.body.id]
+      );
+      const failedUsageId = await insertUsage({
+        requestId: failedRequestId,
+        reserved: 1,
+        runToken: randomUUID(),
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      await call('GET', '/admin/content-studio/usage');
+      const failedAudit = await ctx.dataSource.query(
+        `SELECT metadata FROM audit_events
+          WHERE action = 'content_studio.quota.reservation_released' AND entity_id = $1`,
+        [failedUsageId]
+      );
+      assert.equal(failedAudit.length, 1);
+      assert.equal(failedAudit[0].metadata.reason, 'request_not_running');
+
+      // 4) Concurrent recovery workers release and audit a mismatched
+      // reservation exactly once.
+      const raceRequestId = randomUUID();
+      requestIds.push(raceRequestId);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 4, $4, now())`,
+        [raceRequestId, admin.id, source.body.id, randomUUID()]
+      );
+      const raceUsageId = await insertUsage({
+        requestId: raceRequestId,
+        reserved: 4,
+        runToken: randomUUID(),
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const [summaryA, summaryB] = await Promise.all([
+        call('GET', '/admin/content-studio/usage'),
+        call('GET', '/admin/content-studio/usage')
+      ]);
+      assert.equal(summaryA.status, 200, JSON.stringify(summaryA.body));
+      assert.equal(summaryB.status, 200, JSON.stringify(summaryB.body));
+      const raceAudit = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM audit_events
+          WHERE action = 'content_studio.quota.reservation_released' AND entity_id = $1`,
+        [raceUsageId]
+      );
+      assert.equal(Number(raceAudit[0].n), 1);
+
+      // 5) Retrying a stale running request releases its old non-expired
+      // reservation and reserves only the remaining questions.
+      const staleSource = await uploadSource(
+        { title: 'کتاب ادامهٔ رزرو قدیمی', licenseStatus: 'derivative_allowed' },
+        textPdf(['RecoveryExtra stale run fractions'], 'سلام ادامه رزرو قدیمی')
+      );
+      assert.equal(staleSource.status, 201, JSON.stringify(staleSource.body));
+      await waitSource(staleSource.body.id, ['ready']);
+      const staleRequestId = randomUUID();
+      requestIds.push(staleRequestId);
+      const staleToken = randomUUID();
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_requests
+           (id, requested_by, source_id, status, requested_count, generated_count,
+            question_type, difficulty, compliance_mode, provider, model, run_token, run_started_at)
+         VALUES ($1, $2, $3, 'running', 2, 0, 'mcq', 'متوسط', 'exact', 'studio-test', 'studio-test-model', $4, now() - interval '11 minutes')`,
+        [staleRequestId, admin.id, staleSource.body.id, staleToken]
+      );
+      const staleSourceState = (await call('GET', `/admin/content-studio/sources/${staleSource.body.id}`)).body;
+      await ctx.dataSource.query(
+        `INSERT INTO ai_content_request_sources
+           (request_id, source_id, position, page_from, page_to, permission_revision, content_revision)
+         VALUES ($1, $2, 0, 1, 1, $3, $4)`,
+        [staleRequestId, staleSource.body.id, staleSourceState.permissionRevision, staleSourceState.contentRevision]
+      );
+      const staleReservationId = await insertUsage({
+        requestId: staleRequestId,
+        reserved: 2,
+        runToken: staleToken,
+        reservedUntilSql: `now() + interval '5 minutes'`
+      });
+      const monthlyBefore = await ctx.dataSource.query(
+        `SELECT COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS n
+           FROM ai_content_usage WHERE created_at >= date_trunc('month', now())`
+      );
+      const continued = await call('POST', `/admin/content-studio/requests/${staleRequestId}/continue`, {});
+      assert.equal(continued.status, 201, JSON.stringify(continued.body));
+      assert.equal(continued.body.request.status, 'completed');
+      assert.equal(continued.body.request.generatedCount, 2);
+      const oldReservation = await ctx.dataSource.query(
+        `SELECT status, error_code, reserved_questions FROM ai_content_usage WHERE id = $1`,
+        [staleReservationId]
+      );
+      assert.equal(oldReservation[0].status, 'failed');
+      assert.equal(oldReservation[0].error_code, 'RESERVATION_EXPIRED');
+      assert.equal(Number(oldReservation[0].reserved_questions), 0);
+      const newReservations = await ctx.dataSource.query(
+        `SELECT status, question_count, reserved_questions FROM ai_content_usage
+          WHERE request_id = $1 AND id <> $2`,
+        [staleRequestId, staleReservationId]
+      );
+      assert.equal(newReservations.length, 1);
+      assert.equal(newReservations[0].status, 'succeeded');
+      assert.equal(Number(newReservations[0].question_count), 2);
+      assert.equal(Number(newReservations[0].reserved_questions), 0);
+      const monthlyAfter = await ctx.dataSource.query(
+        `SELECT COALESCE(sum(question_count) FILTER (WHERE status = 'succeeded'), 0)::int AS n
+           FROM ai_content_usage WHERE created_at >= date_trunc('month', now())`
+      );
+      assert.equal(Number(monthlyAfter[0].n), Number(monthlyBefore[0].n) + 2);
+      const remainingReserved = await ctx.dataSource.query(
+        `SELECT count(*)::int AS n FROM ai_content_usage
+          WHERE status = 'reserved' AND request_id = $1`,
+        [staleRequestId]
+      );
+      assert.equal(Number(remainingReserved[0].n), 0);
+    } finally {
+      for (const id of requestIds) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_request_sources WHERE request_id = $1`, [id]).catch(() => undefined);
+        await ctx.dataSource.query(`DELETE FROM ai_content_requests WHERE id = $1`, [id]).catch(() => undefined);
+      }
+      for (const id of usageIds) {
+        await ctx.dataSource.query(`DELETE FROM ai_content_usage WHERE id = $1`, [id]).catch(() => undefined);
+      }
+      await call('PUT', '/admin/content-studio/settings', {
+        dailyRequestLimit: previousSettings.body.dailyRequestLimit,
+        monthlyQuestionLimit: previousSettings.body.monthlyQuestionLimit,
+        maxQuestionsPerRequest: previousSettings.body.maxQuestionsPerRequest,
+        maxConcurrentRequests: previousSettings.body.maxConcurrentRequests
+      });
     }
   });
 });

@@ -13,6 +13,7 @@ import {
   LICENSE_STATUSES,
   LicenseRights,
   licenseAllowsGeneration,
+  licenseAllowsInternalUse,
   licenseNeedsHumanReview,
   licenseRightsFromRow,
   MAX_PDF_BYTES,
@@ -48,16 +49,28 @@ export interface GenerationSourceBundle {
   pages: GenerationPage[];
 }
 
+export interface SourceRevisions {
+  permissionRevision: number;
+  contentRevision: number;
+}
+
 export interface Meta {
   ip?: string;
 }
 
 const SOURCE_SELECT_COLUMNS = `id, title, grade, subject, school_year, book_version, publisher, license_status,
   external_provider_allowed, allow_internal_use, allow_derivative_creation,
-  allow_external_ai_processing, allow_public_distribution, permission_revision,
+  allow_external_ai_processing, allow_public_distribution, permission_revision, content_revision,
   description, tags, active, status, previous_version_id, file_name, file_size,
   file_sha256, page_count, extracted_pages, extraction_error, processed_at,
   created_by, created_at, updated_at`;
+
+/** Normalizes TypeORM/pg results: UPDATE ... RETURNING comes back as [rows, count]. */
+function rowsOf(result: any): any[] {
+  if (!Array.isArray(result)) return [];
+  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') return result[0];
+  return result;
+}
 
 function sourceView(row: any) {
   if (!row) return null;
@@ -78,6 +91,7 @@ function sourceView(row: any) {
     allowPublicDistribution: rights.allowPublicDistribution,
     licenseNeedsReview: licenseNeedsHumanReview(row.license_status, rights),
     permissionRevision: Number(row.permission_revision || 1),
+    contentRevision: Number(row.content_revision || 1),
     // Legacy name kept as an alias of the effective independent right.
     externalProviderAllowed: rights.allowExternalAiProcessing,
     description: row.description,
@@ -488,7 +502,10 @@ export class ContentStudioSourcesService {
       );
       await tx.query(
         `UPDATE educational_sources
-            SET active = false, permission_revision = permission_revision + 1, updated_at = now()
+            SET active = false,
+                permission_revision = permission_revision + 1,
+                content_revision = content_revision + 1,
+                updated_at = now()
           WHERE id = $1`,
         [id]
       );
@@ -508,27 +525,50 @@ export class ContentStudioSourcesService {
   }
 
   async reprocess(actor: string, id: string, meta: Meta = {}) {
-    await this.findSource(id);
-    const rows: any[] = await this.dataSource.query(`SELECT data FROM educational_source_files WHERE source_id = $1`, [id]);
-    if (!rows.length) throw errors.notFound('فایل این منبع پیدا نشد.');
-    const buffer = Buffer.isBuffer(rows[0].data) ? rows[0].data : Buffer.from(rows[0].data);
-    await this.dataSource.query(
-      `UPDATE educational_sources SET status = 'processing', extraction_error = '', updated_at = now() WHERE id = $1`,
-      [id]
-    );
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'content_studio.source.reprocessed',
-      entity: 'educational_source',
-      entityId: id,
-      ip: meta.ip
+    if (!isUuid(id)) throw errors.notFound('منبع آموزشی پیدا نشد.');
+    const buffer = await this.dataSource.transaction(async (tx) => {
+      const rows: any[] = await tx.query(`SELECT * FROM educational_sources WHERE id = $1 FOR UPDATE`, [id]);
+      if (!rows.length) throw errors.notFound('منبع آموزشی پیدا نشد.');
+      await this.releaseExpiredSendLeasesInTx(tx, id, actor, meta.ip);
+      await this.assertNoActiveSendLeaseInTx(tx, id);
+      const fileRows: any[] = await tx.query(
+        `SELECT data FROM educational_source_files WHERE source_id = $1`,
+        [id]
+      );
+      if (!fileRows.length) throw errors.notFound('فایل این منبع پیدا نشد.');
+      await tx.query(
+        `UPDATE educational_sources
+            SET status = 'processing', extraction_error = '',
+                content_revision = content_revision + 1, updated_at = now()
+          WHERE id = $1`,
+        [id]
+      );
+      await this.audit.record(
+        {
+          actorUserId: actor,
+          action: 'content_studio.source.reprocessed',
+          entity: 'educational_source',
+          entityId: id,
+          metadata: { contentChanged: true },
+          ip: meta.ip
+        },
+        tx
+      );
+      return Buffer.isBuffer(fileRows[0].data) ? fileRows[0].data : Buffer.from(fileRows[0].data);
     });
     this.pdf.schedule(id, buffer);
     return sourceView(await this.findSource(id));
   }
 
   async pages(id: string, query: Record<string, string>) {
-    await this.findSource(id);
+    const source = await this.findSource(id);
+    if (!licenseAllowsInternalUse(source.license_status, licenseRightsFromRow(source))) {
+      throw studioErrors.sourceInternalUseBlocked({
+        id: source.id,
+        title: source.title,
+        licenseStatus: String(source.license_status || '')
+      });
+    }
     const parsed = parsePagination(query, {
       sortable: { pageNumber: 'page_number' },
       defaultSort: 'pageNumber',
@@ -559,43 +599,75 @@ export class ContentStudioSourcesService {
     );
   }
 
+  /**
+   * Edits extracted page content. Runs in one transaction under a row lock on
+   * the source, checks the send lease (409 while a provider call is in flight)
+   * and bumps the independent `content_revision` only when the content or its
+   * extracted evidence actually changes.
+   */
   async updatePage(actor: string, id: string, pageId: string, body: any, meta: Meta = {}) {
-    await this.findSource(id);
-    if (!isUuid(pageId)) throw errors.notFound('صفحهٔ منبع پیدا نشد.');
-    const rows: any[] = await this.dataSource.query(
-      `SELECT id FROM educational_source_pages WHERE id = $1 AND source_id = $2`,
-      [pageId, id]
-    );
-    if (!rows.length) throw errors.notFound('صفحهٔ منبع پیدا نشد.');
-    const text = body?.text !== undefined ? String(body.text).slice(0, 200_000) : undefined;
-    const chapterTitle = body?.chapterTitle !== undefined ? cleanText(body.chapterTitle, 200) : undefined;
-    const sectionTitle = body?.sectionTitle !== undefined ? cleanText(body.sectionTitle, 200) : undefined;
-    const isScanned = body?.isScanned !== undefined ? body.isScanned === true : undefined;
-    await this.dataSource.query(
-      `UPDATE educational_source_pages
-          SET text = COALESCE($3, text),
-              chapter_title = COALESCE($4, chapter_title),
-              section_title = COALESCE($5, section_title),
-              is_scanned = COALESCE($6, is_scanned)
-        WHERE id = $1 AND source_id = $2`,
-      [pageId, id, text ?? null, chapterTitle ?? null, sectionTitle ?? null, isScanned ?? null]
-    );
-    await this.dataSource.query(
-      `UPDATE educational_sources
-          SET extracted_pages = (SELECT count(*) FROM educational_source_pages WHERE source_id = $1 AND NOT is_scanned AND text <> ''),
-              updated_at = now()
-        WHERE id = $1`,
-      [id]
-    );
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'content_studio.source_page.updated',
-      entity: 'educational_source_page',
-      entityId: pageId,
-      metadata: { sourceId: id },
-      ip: meta.ip
+    if (!isUuid(id) || !isUuid(pageId)) throw errors.notFound('صفحهٔ منبع پیدا نشد.');
+    return this.dataSource.transaction(async (tx) => {
+      const sourceRows: any[] = await tx.query(
+        `SELECT * FROM educational_sources WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (!sourceRows.length) throw errors.notFound('منبع آموزشی پیدا نشد.');
+      await this.releaseExpiredSendLeasesInTx(tx, id, actor, meta.ip);
+      await this.assertNoActiveSendLeaseInTx(tx, id);
+      const pageRows: any[] = await tx.query(
+        `SELECT id, text, chapter_title, section_title, is_scanned
+           FROM educational_source_pages
+          WHERE id = $1 AND source_id = $2
+          FOR UPDATE`,
+        [pageId, id]
+      );
+      if (!pageRows.length) throw errors.notFound('صفحهٔ منبع پیدا نشد.');
+      const existing = pageRows[0];
+      const text = body?.text !== undefined ? String(body.text).slice(0, 200_000) : undefined;
+      const chapterTitle = body?.chapterTitle !== undefined ? cleanText(body.chapterTitle, 200) : undefined;
+      const sectionTitle = body?.sectionTitle !== undefined ? cleanText(body.sectionTitle, 200) : undefined;
+      const isScanned = body?.isScanned !== undefined ? body.isScanned === true : undefined;
+      const nextText = text ?? existing.text ?? '';
+      const nextChapter = chapterTitle ?? existing.chapter_title ?? '';
+      const nextSection = sectionTitle ?? existing.section_title ?? '';
+      const nextScanned = isScanned ?? existing.is_scanned === true;
+      const contentChanged =
+        nextText !== String(existing.text ?? '') ||
+        nextChapter !== String(existing.chapter_title ?? '') ||
+        nextSection !== String(existing.section_title ?? '') ||
+        nextScanned !== (existing.is_scanned === true);
+      await tx.query(
+        `UPDATE educational_source_pages
+            SET text = $3, chapter_title = $4, section_title = $5, is_scanned = $6
+          WHERE id = $1 AND source_id = $2`,
+        [pageId, id, nextText, nextChapter, nextSection, nextScanned]
+      );
+      const updatedSource: any[] = rowsOf(
+        await tx.query(
+          `UPDATE educational_sources
+              SET extracted_pages = (SELECT count(*) FROM educational_source_pages WHERE source_id = $1 AND NOT is_scanned AND text <> ''),
+                  content_revision = content_revision + $2,
+                  updated_at = now()
+            WHERE id = $1
+            RETURNING content_revision`,
+          [id, contentChanged ? 1 : 0]
+        )
+      );
+      const contentRevision = Number(updatedSource[0]?.content_revision || 1);
+      await this.audit.record(
+        {
+          actorUserId: actor,
+          action: 'content_studio.source_page.updated',
+          entity: 'educational_source_page',
+          entityId: pageId,
+          metadata: { sourceId: id, contentChanged, contentRevision },
+          ip: meta.ip
+        },
+        tx
+      );
+      return { ok: true, contentChanged, contentRevision };
     });
-    return { ok: true };
   }
 
   /**
@@ -689,13 +761,14 @@ export class ContentStudioSourcesService {
     tx: { query: (sql: string, params?: any[]) => Promise<any> },
     ids: string[],
     provider: GenerationProviderContext,
-    expectedRevisions?: Record<string, number>
-  ): Promise<Map<string, number>> {
+    expectedRevisions?: Record<string, number>,
+    expectedContentRevisions?: Record<string, number>
+  ): Promise<Map<string, SourceRevisions>> {
     const sortedIds = Array.from(new Set(ids)).sort();
     const rows: any[] = await tx.query(
       `SELECT id, title, license_status, allow_internal_use, allow_derivative_creation,
               allow_external_ai_processing, allow_public_distribution,
-              permission_revision, active, status
+              permission_revision, content_revision, active, status
          FROM educational_sources
         WHERE id = ANY($1::uuid[])
         ORDER BY id
@@ -703,19 +776,30 @@ export class ContentStudioSourcesService {
       [sortedIds]
     );
     const byId = new Map<string, any>(rows.map((row) => [String(row.id), row]));
-    const revisions = new Map<string, number>();
+    const revisions = new Map<string, SourceRevisions>();
     for (const id of sortedIds) {
       const source = byId.get(id);
       if (!source) throw errors.validation('منبع این درخواست در دسترس نیست.');
       this.assertSourceUsable(source, provider);
-      const revision = Number(source.permission_revision || 1);
+      const permissionRevision = Number(source.permission_revision || 1);
+      const contentRevision = Number(source.content_revision || 1);
       if (expectedRevisions) {
         const expected = expectedRevisions[id];
-        if (expected == null || Number(expected) !== revision) {
-          throw this.licenseChangedError({ sourceId: id, expected, actual: revision });
+        if (expected == null || Number(expected) !== permissionRevision) {
+          throw this.licenseChangedError({ sourceId: id, expected, actual: permissionRevision });
         }
       }
-      revisions.set(id, revision);
+      if (expectedContentRevisions) {
+        const expectedContent = expectedContentRevisions[id];
+        if (expectedContent == null || Number(expectedContent) !== contentRevision) {
+          throw studioErrors.sourceContentChanged({
+            sourceId: id,
+            expected: expectedContent,
+            actual: contentRevision
+          });
+        }
+      }
+      revisions.set(id, { permissionRevision, contentRevision });
     }
     return revisions;
   }
@@ -728,12 +812,14 @@ export class ContentStudioSourcesService {
     actor: string | null,
     ip?: string
   ): Promise<void> {
-    const rows: any[] = await tx.query(
-      `UPDATE source_send_leases
-          SET released_at = now(), release_reason = 'expired'
-        WHERE source_id = $1 AND released_at IS NULL AND expires_at <= now()
-        RETURNING id`,
-      [sourceId]
+    const rows: any[] = rowsOf(
+      await tx.query(
+        `UPDATE source_send_leases
+            SET released_at = now(), release_reason = 'expired'
+          WHERE source_id = $1 AND released_at IS NULL AND expires_at <= now()
+          RETURNING id, request_id`,
+        [sourceId]
+      )
     );
     if (rows.length) {
       await this.audit.record(
@@ -742,8 +828,47 @@ export class ContentStudioSourcesService {
           action: 'content_studio.source_send_lease.expired',
           entity: 'educational_source',
           entityId: sourceId,
-          metadata: { expiredLeases: rows.length },
+          metadata: {
+            expiredLeases: rows.length,
+            leaseIds: rows.map((row: any) => String(row.id)),
+            requestIds: rows.map((row: any) => String(row.request_id)),
+            reason: 'expired'
+          },
           ip
+        },
+        tx
+      );
+    }
+  }
+
+  private async expireRequestSendLeasesInTx(
+    tx: any,
+    requestId: string,
+    runToken: string
+  ): Promise<void> {
+    const rows: any[] = rowsOf(
+      await tx.query(
+        `UPDATE source_send_leases
+            SET released_at = now(), release_reason = 'expired'
+          WHERE request_id = $1 AND run_token = $2
+            AND released_at IS NULL AND expires_at <= now()
+          RETURNING id, source_id`,
+        [requestId, runToken]
+      )
+    );
+    if (rows.length) {
+      await this.audit.record(
+        {
+          actorUserId: null,
+          action: 'content_studio.source_send_lease.expired',
+          entity: 'ai_content_request',
+          entityId: requestId,
+          metadata: {
+            expiredLeases: rows.length,
+            leaseIds: rows.map((row: any) => String(row.id)),
+            sourceIds: rows.map((row: any) => String(row.source_id)),
+            reason: 'expired'
+          }
         },
         tx
       );
@@ -798,8 +923,20 @@ export class ContentStudioSourcesService {
     requestId: string;
     runToken: string;
     provider: GenerationProviderContext;
-    sources: Array<{ sourceId: string; expectedRevision: number | null }>;
-  }): Promise<Array<{ id: string; sourceId: string; permissionRevision: number; expiresAt: string }>> {
+    sources: Array<{
+      sourceId: string;
+      expectedRevision: number | null;
+      expectedContentRevision: number | null;
+    }>;
+  }): Promise<
+    Array<{
+      id: string;
+      sourceId: string;
+      permissionRevision: number;
+      contentRevision: number;
+      expiresAt: string;
+    }>
+  > {
     return this.dataSource.transaction(async (tx) => {
       const requestRows: any[] = await tx.query(
         `SELECT id, run_token, status FROM ai_content_requests WHERE id = $1 FOR SHARE`,
@@ -812,13 +949,18 @@ export class ContentStudioSourcesService {
       ) {
         throw this.ownershipLostError();
       }
-      const expectedById = new Map<string, number | null>();
-      for (const item of input.sources) expectedById.set(item.sourceId, item.expectedRevision);
+      const expectedById = new Map<string, { permission: number | null; content: number | null }>();
+      for (const item of input.sources) {
+        expectedById.set(item.sourceId, {
+          permission: item.expectedRevision,
+          content: item.expectedContentRevision
+        });
+      }
       const ids = Array.from(expectedById.keys()).sort();
       const rows: any[] = await tx.query(
         `SELECT id, title, license_status, allow_internal_use, allow_derivative_creation,
                 allow_external_ai_processing, allow_public_distribution,
-                permission_revision, active, status
+                permission_revision, content_revision, active, status
            FROM educational_sources
           WHERE id = ANY($1::uuid[])
           ORDER BY id
@@ -830,36 +972,58 @@ export class ContentStudioSourcesService {
         const source = byId.get(id);
         if (!source) throw errors.validation('منبع این درخواست در دسترس نیست.');
         this.assertSourceUsable(source, input.provider);
-        const expected = expectedById.get(id);
-        const actual = Number(source.permission_revision || 1);
-        if (expected == null || Number(expected) !== actual) {
-          throw this.licenseChangedError({ sourceId: id, expected, actual });
+        const expected = expectedById.get(id)!;
+        const actualPermission = Number(source.permission_revision || 1);
+        if (expected.permission == null || Number(expected.permission) !== actualPermission) {
+          throw this.licenseChangedError({
+            sourceId: id,
+            expected: expected.permission,
+            actual: actualPermission
+          });
+        }
+        const actualContent = Number(source.content_revision || 1);
+        if (expected.content == null || Number(expected.content) !== actualContent) {
+          throw studioErrors.sourceContentChanged({
+            sourceId: id,
+            expected: expected.content,
+            actual: actualContent
+          });
         }
       }
-      const leases: Array<{ id: string; sourceId: string; permissionRevision: number; expiresAt: string }> = [];
+      const leases: Array<{
+        id: string;
+        sourceId: string;
+        permissionRevision: number;
+        contentRevision: number;
+        expiresAt: string;
+      }> = [];
       for (const id of ids) {
         const source = byId.get(id);
         // Reconcile and audit any expired lease left behind by a crashed run
         // before acquiring the new one.
         await this.releaseExpiredSendLeasesInTx(tx, id, null, undefined);
-        const inserted: any[] = await tx.query(
-          `INSERT INTO source_send_leases
-             (source_id, request_id, run_token, permission_revision, provider_kind, expires_at)
-           VALUES ($1, $2, $3, $4, $5, now() + ($6::int * interval '1 millisecond'))
-           RETURNING id, source_id, permission_revision, expires_at`,
-          [
-            id,
-            input.requestId,
-            input.runToken,
-            Number(source.permission_revision || 1),
-            input.provider.providerKind,
-            SOURCE_SEND_LEASE_MS
-          ]
+        const inserted: any[] = rowsOf(
+          await tx.query(
+            `INSERT INTO source_send_leases
+               (source_id, request_id, run_token, permission_revision, content_revision, provider_kind, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 millisecond'))
+             RETURNING id, source_id, permission_revision, content_revision, expires_at`,
+            [
+              id,
+              input.requestId,
+              input.runToken,
+              Number(source.permission_revision || 1),
+              Number(source.content_revision || 1),
+              input.provider.providerKind,
+              SOURCE_SEND_LEASE_MS
+            ]
+          )
         );
         leases.push({
           id: String(inserted[0].id),
           sourceId: id,
           permissionRevision: Number(inserted[0].permission_revision),
+          contentRevision: Number(inserted[0].content_revision),
           expiresAt: new Date(inserted[0].expires_at).toISOString()
         });
       }
@@ -868,35 +1032,39 @@ export class ContentStudioSourcesService {
   }
 
   /**
-   * Final pre-send verification: the lease must still be active, the request
-   * must still belong to this run, and every source's revision and license
-   * must still match. Any mismatch throws before the provider is called.
+   * Checks, inside a caller-owned transaction, that every send lease is still
+   * active and that both the permission and content revisions of every source
+   * still match what was claimed. Shared by the pre-send check and the
+   * persistence transaction after the provider response.
    */
-  async verifySendLeases(input: {
-    requestId: string;
-    runToken: string;
-    provider: GenerationProviderContext;
-    sources: Array<{ sourceId: string; expectedRevision: number | null }>;
-  }): Promise<void> {
-    const requestRows: any[] = await this.dataSource.query(
-      `SELECT id, run_token, status FROM ai_content_requests WHERE id = $1`,
-      [input.requestId]
-    );
-    if (
-      !requestRows.length ||
-      requestRows[0].run_token !== input.runToken ||
-      requestRows[0].status !== 'running'
-    ) {
-      throw this.ownershipLostError();
+  async assertSendLeasesActiveInTx(
+    tx: { query: (sql: string, params?: any[]) => Promise<any> },
+    input: {
+      requestId: string;
+      runToken: string;
+      provider: GenerationProviderContext;
+      sources: Array<{
+        sourceId: string;
+        expectedRevision: number | null;
+        expectedContentRevision: number | null;
+      }>;
     }
-    const expectedById = new Map<string, number | null>();
-    for (const item of input.sources) expectedById.set(item.sourceId, item.expectedRevision);
+  ): Promise<void> {
+    const expectedById = new Map<string, { permission: number | null; content: number | null }>();
+    for (const item of input.sources) {
+      expectedById.set(item.sourceId, {
+        permission: item.expectedRevision,
+        content: item.expectedContentRevision
+      });
+    }
     const ids = Array.from(expectedById.keys()).sort();
-    const leaseRows: any[] = await this.dataSource.query(
-      `SELECT l.source_id, l.permission_revision, l.expires_at,
+    const leaseRows: any[] = await tx.query(
+      `SELECT l.source_id, l.permission_revision, l.content_revision, l.expires_at,
               s.title, s.license_status, s.allow_internal_use, s.allow_derivative_creation,
               s.allow_external_ai_processing, s.allow_public_distribution,
-              s.permission_revision AS current_revision, s.active, s.status
+              s.permission_revision AS current_permission_revision,
+              s.content_revision AS current_content_revision,
+              s.active, s.status
          FROM source_send_leases l
          JOIN educational_sources s ON s.id = l.source_id
         WHERE l.request_id = $1 AND l.run_token = $2
@@ -914,13 +1082,24 @@ export class ContentStudioSourcesService {
           { sourceId: id, reason: 'lease_missing_or_expired' }
         );
       }
-      const expected = expectedById.get(id);
+      const expected = expectedById.get(id)!;
       if (
-        expected == null ||
-        Number(row.permission_revision) !== Number(expected) ||
-        Number(row.current_revision) !== Number(expected)
+        expected.permission == null ||
+        Number(row.permission_revision) !== Number(expected.permission) ||
+        Number(row.current_permission_revision) !== Number(expected.permission)
       ) {
-        throw this.licenseChangedError({ sourceId: id, expected });
+        throw this.licenseChangedError({ sourceId: id, expected: expected.permission });
+      }
+      if (
+        expected.content == null ||
+        Number(row.content_revision) !== Number(expected.content) ||
+        Number(row.current_content_revision) !== Number(expected.content)
+      ) {
+        throw studioErrors.sourceContentChanged({
+          sourceId: id,
+          expected: expected.content,
+          actual: Number(row.current_content_revision)
+        });
       }
       this.assertSourceUsable(
         {
@@ -939,13 +1118,65 @@ export class ContentStudioSourcesService {
     }
   }
 
+  /**
+   * Final pre-send verification: the lease must still be active, the request
+   * must still belong to this run, and every source's permission revision,
+   * content revision and license must still match. Any mismatch throws before
+   * the provider is called. Expired leases are closed with an explicit reason
+   * and audited once.
+   */
+  async verifySendLeases(input: {
+    requestId: string;
+    runToken: string;
+    provider: GenerationProviderContext;
+    sources: Array<{
+      sourceId: string;
+      expectedRevision: number | null;
+      expectedContentRevision: number | null;
+    }>;
+  }): Promise<void> {
+    await this.dataSource.transaction(async (tx) => {
+      const requestRows: any[] = await tx.query(
+        `SELECT id, run_token, status FROM ai_content_requests WHERE id = $1 FOR SHARE`,
+        [input.requestId]
+      );
+      if (
+        !requestRows.length ||
+        requestRows[0].run_token !== input.runToken ||
+        requestRows[0].status !== 'running'
+      ) {
+        throw this.ownershipLostError();
+      }
+      await this.expireRequestSendLeasesInTx(tx, input.requestId, input.runToken);
+      await this.assertSendLeasesActiveInTx(tx, input);
+    });
+  }
+
   async releaseSendLeases(requestId: string, runToken: string, reason: string): Promise<void> {
-    await this.dataSource.query(
-      `UPDATE source_send_leases
-          SET released_at = now(), release_reason = $3
-        WHERE request_id = $1 AND run_token = $2 AND released_at IS NULL`,
-      [requestId, runToken, cleanText(reason, 40)]
+    const cleanedReason = cleanText(reason, 40);
+    const rows: any[] = rowsOf(
+      await this.dataSource.query(
+        `UPDATE source_send_leases
+            SET released_at = now(), release_reason = $3
+          WHERE request_id = $1 AND run_token = $2 AND released_at IS NULL
+          RETURNING id, source_id`,
+        [requestId, runToken, cleanedReason]
+      )
     );
+    if (rows.length) {
+      await this.audit.record({
+        actorUserId: null,
+        action: 'content_studio.source_send_lease.released',
+        entity: 'ai_content_request',
+        entityId: requestId,
+        metadata: {
+          releasedLeases: rows.length,
+          leaseIds: rows.map((row: any) => String(row.id)),
+          sourceIds: rows.map((row: any) => String(row.source_id)),
+          reason: cleanedReason
+        }
+      });
+    }
   }
 
   /** Source + pages used by the generation pipeline. */

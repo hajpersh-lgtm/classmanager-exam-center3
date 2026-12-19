@@ -11,6 +11,7 @@ import {
   cleanText,
   COMPLIANCE_MODES,
   isOneOf,
+  licenseAllowsInternalUse,
   licenseAllowsPublicTransfer,
   licenseRightsFromRow,
   requireReason,
@@ -173,7 +174,10 @@ export class ContentStudioReviewService {
       ? await this.dataSource.query(`SELECT * FROM educational_sources WHERE id = $1`, [row.source_id])
       : [];
     const source = sourceRows[0] || null;
-    const pages: any[] = row.source_id
+    // Internal source text is only loaded when the independent internal-use
+    // right is active; otherwise validation runs without page evidence.
+    const internalAllowed = !!source && licenseAllowsInternalUse(source.license_status, licenseRightsFromRow(source));
+    const pages: any[] = row.source_id && internalAllowed
       ? await this.dataSource.query(
           `SELECT page_number, text, is_scanned FROM educational_source_pages WHERE source_id = $1 ORDER BY page_number ASC`,
           [row.source_id]

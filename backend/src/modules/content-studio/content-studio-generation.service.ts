@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { createHash, randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
@@ -248,6 +248,8 @@ interface PreparedQuestion {
  */
 @Injectable()
 export class ContentStudioGenerationService {
+  private readonly logger = new Logger('ContentStudioGeneration');
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
@@ -418,26 +420,33 @@ export class ContentStudioGenerationService {
       const request = requestRows[0];
       for (let position = 0; position < specs.length; position += 1) {
         const spec = specs[position];
+        const revision = revisions.get(spec.sourceId);
         await tx.query(
           `INSERT INTO ai_content_request_sources
-             (request_id, source_id, position, page_from, page_to, permission_revision)
-           VALUES ($1, $2, $3, $4, $5, $6)
+             (request_id, source_id, position, page_from, page_to, permission_revision, content_revision)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (request_id, source_id) DO UPDATE SET
-             permission_revision = EXCLUDED.permission_revision`,
+             permission_revision = EXCLUDED.permission_revision,
+             content_revision = EXCLUDED.content_revision`,
           [
             request.id,
             spec.sourceId,
             position,
             spec.pageFrom,
             spec.pageTo,
-            revisions.get(spec.sourceId) ?? null
+            revision?.permissionRevision ?? null,
+            revision?.contentRevision ?? null
           ]
         );
       }
       await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, request.id]);
       const permissionRevisions: Record<string, number> = {};
-      for (const [sourceId, revision] of revisions.entries()) permissionRevisions[sourceId] = revision;
-      return { request, usageId, permissionRevisions };
+      const contentRevisions: Record<string, number> = {};
+      for (const [sourceId, revision] of revisions.entries()) {
+        permissionRevisions[sourceId] = revision.permissionRevision;
+        contentRevisions[sourceId] = revision.contentRevision;
+      }
+      return { request, usageId, permissionRevisions, contentRevisions };
     });
 
     return this.runGeneration({
@@ -450,6 +459,7 @@ export class ContentStudioGenerationService {
       startIndex: 0,
       usageId: claimed.usageId,
       permissionRevisions: claimed.permissionRevisions,
+      contentRevisions: claimed.contentRevisions,
       runToken,
       ip: meta.ip
     });
@@ -547,10 +557,11 @@ export class ContentStudioGenerationService {
         // the join table, inside the same claim transaction.
         for (let position = 0; position < specs.length; position += 1) {
           const spec = specs[position];
+          const revision = revisions.get(spec.sourceId);
           await tx.query(
             `INSERT INTO ai_content_request_sources
-               (request_id, source_id, position, page_from, page_to, permission_revision)
-             VALUES ($1, $2, $3, $4, $5, $6)
+               (request_id, source_id, position, page_from, page_to, permission_revision, content_revision)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (request_id, source_id) DO NOTHING`,
             [
               requestId,
@@ -558,17 +569,24 @@ export class ContentStudioGenerationService {
               position,
               spec.pageFrom,
               spec.pageTo,
-              revisions.get(spec.sourceId) ?? null
+              revision?.permissionRevision ?? null,
+              revision?.contentRevision ?? null
             ]
           );
         }
       }
       for (const spec of specs) {
+        const revision = revisions.get(spec.sourceId);
         await tx.query(
           `UPDATE ai_content_request_sources
-              SET permission_revision = $3
+              SET permission_revision = $3, content_revision = $4
             WHERE request_id = $1 AND source_id = $2`,
-          [requestId, spec.sourceId, revisions.get(spec.sourceId) ?? null]
+          [
+            requestId,
+            spec.sourceId,
+            revision?.permissionRevision ?? null,
+            revision?.contentRevision ?? null
+          ]
         );
       }
       if (staleRunning) {
@@ -619,13 +637,18 @@ export class ContentStudioGenerationService {
       );
       await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, requestId]);
       const permissionRevisions: Record<string, number> = {};
-      for (const [sourceId, revision] of revisions.entries()) permissionRevisions[sourceId] = revision;
+      const contentRevisions: Record<string, number> = {};
+      for (const [sourceId, revision] of revisions.entries()) {
+        permissionRevisions[sourceId] = revision.permissionRevision;
+        contentRevisions[sourceId] = revision.contentRevision;
+      }
       return {
         request: updated[0],
         remaining,
         startIndex: effectiveGenerated,
         usageId,
-        permissionRevisions
+        permissionRevisions,
+        contentRevisions
       };
     });
 
@@ -639,6 +662,7 @@ export class ContentStudioGenerationService {
       startIndex: claimed.startIndex,
       usageId: claimed.usageId,
       permissionRevisions: claimed.permissionRevisions,
+      contentRevisions: claimed.contentRevisions,
       runToken,
       ip: meta.ip
     });
@@ -654,14 +678,17 @@ export class ContentStudioGenerationService {
     startIndex: number;
     usageId: string;
     permissionRevisions: Record<string, number>;
+    contentRevisions: Record<string, number>;
     runToken: string;
     ip?: string;
   }) {
     const { actor, request, bundles, sourceIds, provider, count, startIndex, usageId, runToken } = input;
     const permissionRevisions = input.permissionRevisions || {};
+    const contentRevisions = input.contentRevisions || {};
     const leaseSources = sourceIds.map((sourceId) => ({
       sourceId,
-      expectedRevision: permissionRevisions[sourceId] ?? null
+      expectedRevision: permissionRevisions[sourceId] ?? null,
+      expectedContentRevision: contentRevisions[sourceId] ?? null
     }));
     const primary = bundles[0].source;
     const pages = bundles.flatMap((bundle) => bundle.pages);
@@ -695,11 +722,12 @@ export class ContentStudioGenerationService {
     });
 
     // Coordinated pre-send gate. A short transaction verifies the request
-    // ownership, every source's claimed permission revision and license, and
-    // acquires a send lease; the lease then blocks any license/archive/
-    // deactivate change while the provider call is in flight. No database lock
-    // is held across the network call, and the final verification runs
-    // immediately before the provider is invoked.
+    // ownership, every source's claimed permission/content revisions and
+    // license, and acquires a send lease; the lease then blocks any license,
+    // archive, deactivate or content change while the provider call and the
+    // persistence transaction are in flight. No database lock is held across
+    // the network call, and the final verification runs immediately before
+    // the provider is invoked and again inside the persistence transaction.
     let leasesAcquired = false;
     let releaseReason = 'completed';
     let generation;
@@ -725,6 +753,10 @@ export class ContentStudioGenerationService {
       });
     } catch (error) {
       releaseReason = 'failed';
+      if (leasesAcquired) {
+        await this.releaseSendLeasesSafely(request.id, runToken, releaseReason);
+        leasesAcquired = false;
+      }
       const code =
         error instanceof ApiError && (error.details as any)?.providerCode
           ? String((error.details as any).providerCode)
@@ -743,12 +775,9 @@ export class ContentStudioGenerationService {
         ip: input.ip
       });
       throw error;
-    } finally {
-      if (leasesAcquired) {
-        await this.sources.releaseSendLeases(request.id, runToken, releaseReason).catch(() => undefined);
-      }
     }
 
+    try {
     const usage = {
       promptTokens: generation.usage?.promptTokens ?? null,
       completionTokens: generation.usage?.completionTokens ?? null,
@@ -867,10 +896,23 @@ export class ContentStudioGenerationService {
             409
           );
         }
-        // Re-verify ownership, every source's license/usability and the
-        // claimed permission revision inside the transaction after the
-        // provider response, before any question is written.
-        await this.sources.assertSourcesUsableInTx(tx, sourceIds, provider, permissionRevisions);
+        // Re-verify ownership, every source's license/usability and both the
+        // claimed permission and content revisions inside the transaction
+        // after the provider response, before any question is written. The
+        // send lease must also still be active and match the same revisions.
+        await this.sources.assertSourcesUsableInTx(
+          tx,
+          sourceIds,
+          provider,
+          permissionRevisions,
+          contentRevisions
+        );
+        await this.sources.assertSendLeasesActiveInTx(tx, {
+          requestId: request.id,
+          runToken,
+          provider,
+          sources: leaseSources
+        });
 
         const savedRows: any[] = [];
         let skippedInRequest = 0;
@@ -1033,6 +1075,27 @@ export class ContentStudioGenerationService {
       request: requestView(finished, requestSources),
       questions: saved.map(questionView)
     };
+    } catch (error) {
+      releaseReason = 'failed';
+      throw error;
+    } finally {
+      if (leasesAcquired) {
+        await this.releaseSendLeasesSafely(request.id, runToken, releaseReason);
+      }
+    }
+  }
+
+  /** Releases a send lease without hiding the original error or a success. */
+  private async releaseSendLeasesSafely(requestId: string, runToken: string, reason: string): Promise<void> {
+    try {
+      await this.sources.releaseSendLeases(requestId, runToken, reason);
+    } catch (error) {
+      this.logger.warn(
+        `send lease release failed request=${requestId} reason=${reason}: ${
+          error instanceof Error ? error.message : 'unknown'
+        }`
+      );
+    }
   }
 
   private extractQuestions(json: any): any[] {

@@ -140,6 +140,27 @@ export class PdfExtractionService {
       const result = this.extract(buffer);
       const pages = result.pages;
       await this.dataSource.transaction(async (tx) => {
+        // Same lock order as the source services: source row first, then any
+        // expired send leases. An active lease blocks replacing page content.
+        const locked: any[] = await tx.query(
+          `SELECT id FROM educational_sources WHERE id = $1 FOR UPDATE`,
+          [sourceId]
+        );
+        if (!locked.length) return;
+        await tx.query(
+          `UPDATE source_send_leases
+              SET released_at = now(), release_reason = 'expired'
+            WHERE source_id = $1 AND released_at IS NULL AND expires_at <= now()`,
+          [sourceId]
+        );
+        const active: any[] = await tx.query(
+          `SELECT count(*)::int AS n FROM source_send_leases
+            WHERE source_id = $1 AND released_at IS NULL AND expires_at > now()`,
+          [sourceId]
+        );
+        if (Number(active[0]?.n || 0) > 0) {
+          throw new Error('SOURCE_SEND_LEASE_ACTIVE');
+        }
         await tx.query(`DELETE FROM educational_source_pages WHERE source_id = $1`, [sourceId]);
         for (const page of pages) {
           await tx.query(
@@ -152,6 +173,7 @@ export class PdfExtractionService {
         await tx.query(
           `UPDATE educational_sources
               SET status = $2, page_count = $3, extracted_pages = $4,
+                  content_revision = content_revision + 1,
                   extraction_error = '', processed_at = now(), updated_at = now()
             WHERE id = $1`,
           [sourceId, status, result.pageCount, pages.filter((page) => !page.isScanned && page.text).length]

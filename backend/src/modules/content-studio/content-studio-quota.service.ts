@@ -157,14 +157,14 @@ export class ContentStudioQuotaService {
   ): Promise<{ released: number; extended: number }> {
     const rows: any[] = await tx.query(
       `SELECT u.id, u.request_id, u.reserved_questions, u.run_token AS usage_run_token,
-              (r.id IS NOT NULL AND r.status = 'running' AND u.run_token IS NOT NULL
-               AND r.run_token = u.run_token AND r.run_started_at IS NOT NULL
-               AND r.run_started_at > now() - ($1::int * interval '1 millisecond')) AS active_request,
+              (COALESCE(u.reserved_until, u.created_at + ($2::int * interval '1 millisecond')) <= now()) AS expired,
+              (r.id IS NOT NULL AND r.status = 'running' AND r.run_started_at IS NOT NULL
+               AND r.run_started_at > now() - ($1::int * interval '1 millisecond')
+               AND (u.run_token IS NULL OR (r.run_token IS NOT NULL AND r.run_token = u.run_token))) AS active_request,
               r.status AS request_status, r.run_token AS request_run_token
          FROM ai_content_usage u
          LEFT JOIN ai_content_requests r ON r.id = u.request_id
         WHERE u.status = 'reserved'
-          AND COALESCE(u.reserved_until, u.created_at + ($2::int * interval '1 millisecond')) <= now()
         ORDER BY u.created_at ASC
         FOR UPDATE OF u SKIP LOCKED`,
       [GENERATION_RUN_LEASE_MS, QUOTA_RESERVATION_MS]
@@ -173,12 +173,15 @@ export class ContentStudioQuotaService {
     let extended = 0;
     for (const row of rows) {
       if (row.active_request === true) {
-        const updated: any[] = await tx.query(
-          `UPDATE ai_content_usage
-              SET reserved_until = now() + ($2::int * interval '1 millisecond')
-            WHERE id = $1 AND status = 'reserved'
-            RETURNING id`,
-          [row.id, QUOTA_RESERVATION_MS]
+        if (row.expired !== true) continue;
+        const updated: any[] = rowsOf(
+          await tx.query(
+            `UPDATE ai_content_usage
+                SET reserved_until = now() + ($2::int * interval '1 millisecond')
+              WHERE id = $1 AND status = 'reserved'
+              RETURNING id`,
+            [row.id, QUOTA_RESERVATION_MS]
+          )
         );
         if (updated.length) {
           extended += 1;
@@ -192,20 +195,38 @@ export class ContentStudioQuotaService {
               requestId: row.request_id,
               reservedQuestions: Number(row.reserved_questions || 0),
               requestRunTokenPresent: !!row.request_run_token,
+              recovery: 'extended',
               reason: 'active_request_lease'
             }
           });
         }
       } else {
-        const updated: any[] = await tx.query(
-          `UPDATE ai_content_usage
-              SET status = 'failed',
-                  error_code = COALESCE(NULLIF(error_code, ''), 'RESERVATION_EXPIRED'),
-                  reserved_questions = 0,
-                  reserved_until = NULL
-            WHERE id = $1 AND status = 'reserved'
-            RETURNING id`,
-          [row.id]
+        // A legacy/manual reservation with no request keeps occupying quota
+        // until its own hold window expires; a reservation tied to a request
+        // is released immediately when that request is no longer a valid run.
+        if (!row.request_id && row.expired !== true) continue;
+        const reason = !row.request_id
+          ? 'reservation_without_request'
+          : row.request_status !== 'running'
+            ? 'request_not_running'
+            : row.usage_run_token &&
+                row.request_run_token &&
+                String(row.usage_run_token) !== String(row.request_run_token)
+              ? 'run_token_mismatch'
+              : row.request_run_token && !row.usage_run_token
+                ? 'usage_run_token_missing'
+                : 'stale_run_lease';
+        const updated: any[] = rowsOf(
+          await tx.query(
+            `UPDATE ai_content_usage
+                SET status = 'failed',
+                    error_code = COALESCE(NULLIF(error_code, ''), 'RESERVATION_EXPIRED'),
+                    reserved_questions = 0,
+                    reserved_until = NULL
+              WHERE id = $1 AND status = 'reserved'
+              RETURNING id`,
+            [row.id]
+          )
         );
         if (updated.length) {
           released += 1;
@@ -221,7 +242,9 @@ export class ContentStudioQuotaService {
               requestStatus: row.request_status || null,
               requestRunTokenPresent: !!row.request_run_token,
               usageRunTokenPresent: !!row.usage_run_token,
-              reason: row.request_id ? 'stale_or_unowned_request' : 'reservation_without_request'
+              expired: row.expired === true,
+              recovery: 'released',
+              reason
             }
           });
         }

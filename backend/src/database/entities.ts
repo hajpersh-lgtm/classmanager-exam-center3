@@ -1465,6 +1465,7 @@ export class EducationalSource {
   @Column({ name: 'allow_external_ai_processing', type: 'boolean', default: false }) allowExternalAiProcessing: boolean;
   @Column({ name: 'allow_public_distribution', type: 'boolean', default: false }) allowPublicDistribution: boolean;
   @Column({ name: 'permission_revision', type: 'bigint', default: 1 }) permissionRevision: string;
+  @Column({ name: 'content_revision', type: 'bigint', default: 1 }) contentRevision: string;
   @Column({ type: 'text', default: '' }) description: string;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags: string[];
   @Column({ type: 'boolean', default: true }) active: boolean;

@@ -49,15 +49,15 @@
     { key: 'allowPublicDistribution', label: 'انتشار / توزیع عمومی' }
   ];
   function defaultRights(status) {
-    const rights = {
+    // No legacy license status grants any right implicitly; every right must
+    // be checked explicitly by the super admin.
+    void status;
+    return {
       allowInternalUse: false,
       allowDerivativeCreation: false,
       allowExternalAiProcessing: false,
       allowPublicDistribution: false
     };
-    if (status === 'internal_only') rights.allowInternalUse = true;
-    if (status === 'derivative_allowed') rights.allowDerivativeCreation = true;
-    return rights;
   }
   function rightsSummary(item) {
     const labels = LICENSE_RIGHTS.filter((right) => item && item[right.key] === true).map((right) => right.label);
