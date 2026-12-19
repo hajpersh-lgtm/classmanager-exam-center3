@@ -96,7 +96,12 @@ version and key, and a run interrupted halfway is completed by running it again.
    ```
 
    `--limit N` processes at most `N` rows (useful on a large table or for a
-   staged run); `--batch-size` is configurable through the module options.
+   staged run). `N` must be exactly one positive whole number: a missing value,
+   `--limit --yes`, a repeated flag, `--limit=N`, zero, a negative, a fraction,
+   text or an oversized number is rejected before the database is opened (exit
+   code 2) and no row is touched — a typo can never turn into an unlimited run.
+   Without `--limit` the whole table is processed. `--batch-size` is
+   configurable through the module options.
 6. **Verify.** Run the dry run again: `failed` must be `0` and `rotated` must be
    `0` (`alreadyCurrent` equals the row count). Open the studio's Provider tab
    and run "تست اتصال" on the active API.

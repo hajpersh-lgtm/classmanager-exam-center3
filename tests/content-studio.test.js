@@ -72,6 +72,25 @@ test('the provider tab explains multi-API management instead of the old AI_API_K
   }
 });
 
+test('the activity log renders Persian event titles instead of raw metadata JSON', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  // A raw dump is exactly what this change removed: no audit metadata may be
+  // stringified straight into the page.
+  assert.doesNotMatch(module, /JSON\.stringify\((item|event)\.metadata/);
+  for (const label of [
+    'ایجاد API',
+    'تست اتصال API',
+    'ویرایش نام API',
+    'جایگزینی کلید API',
+    'فعال‌سازی API',
+    'حذف API'
+  ]) {
+    assert.ok(module.includes(label), 'missing activity title: ' + label);
+  }
+  assert.ok(module.includes('جزئیاتی ثبت نشده است.'), 'missing empty-details text');
+  assert.match(module, /AUDIT_SECRET_FIELD/);
+});
+
 test('the provider tab includes the API management section and its operations', () => {
   const module = read('src/ui/super-admin-content-studio.js');
   assert.ok(module.includes('مدیریت APIها'), 'missing API management title');

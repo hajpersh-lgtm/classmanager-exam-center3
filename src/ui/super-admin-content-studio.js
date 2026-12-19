@@ -138,6 +138,121 @@
     return value.length > limit ? value.slice(0, limit - 1) + '…' : value || '—';
   }
 
+  // -------------------------------------------------- audit event rendering
+  // Audit rows are shown as a Persian title plus labelled fields. A known
+  // action names itself; anything else is summarised field by field instead of
+  // dumping raw JSON, and a field that could carry key material is never
+  // rendered at all. This is presentation only: the stored audit row is
+  // unchanged and remains the record of what happened.
+  const AUDIT_ACTION_LABELS = {
+    'content_studio.credential.created': 'ایجاد API',
+    'content_studio.credential.tested': 'تست اتصال API',
+    'content_studio.credential.updated': 'ویرایش نام API',
+    'content_studio.credential.secret_replaced': 'جایگزینی کلید API',
+    'content_studio.credential.activated': 'فعال‌سازی API',
+    'content_studio.credential.deleted': 'حذف API',
+    'content_studio.provider.updated': 'ویرایش تنظیمات Provider',
+    'content_studio.source.uploaded': 'بارگذاری منبع',
+    'content_studio.source.updated': 'ویرایش منبع',
+    'content_studio.source.archived': 'بایگانی منبع',
+    'content_studio.source.reprocessed': 'پردازش دوبارهٔ منبع',
+    'content_studio.source.version_replaced': 'جایگزینی نسخهٔ منبع',
+    'content_studio.source_page.updated': 'ویرایش صفحهٔ منبع',
+    'content_studio.source_send_lease.expired': 'پایان مهلت ارسال منبع',
+    'content_studio.source_send_lease.released': 'آزادسازی ارسال منبع',
+    'content_studio.curriculum.created': 'افزودن سرفصل',
+    'content_studio.curriculum.updated': 'ویرایش سرفصل',
+    'content_studio.curriculum.deactivated': 'غیرفعال‌سازی سرفصل',
+    'content_studio.generation.completed': 'تکمیل تولید سؤال',
+    'content_studio.generation.failed': 'خطای تولید سؤال',
+    'content_studio.request.stale_run_recovered': 'بازیابی درخواست نیمه‌کاره',
+    'content_studio.questions.batch_approved': 'تأیید گروهی سؤال‌ها',
+    'content_studio.question.approved': 'تأیید سؤال',
+    'content_studio.question.rejected': 'رد سؤال',
+    'content_studio.question.edited': 'ویرایش سؤال',
+    'content_studio.question.transferred': 'انتقال سؤال به بانک',
+    'content_studio.settings.updated': 'به‌روزرسانی تنظیمات',
+    'content_studio.quota.reservation_released': 'آزادسازی سهمیه',
+    'content_studio.quota.reservation_extended': 'تمدید سهمیه'
+  };
+  const AUDIT_FIELD_LABELS = {
+    displayName: 'نام API',
+    previousDisplayName: 'نام قبلی',
+    providerKey: 'ارائه‌دهنده',
+    provider: 'ارائه‌دهنده',
+    isActive: 'فعال',
+    activateRequested: 'درخواست فعال‌سازی',
+    wasActive: 'قبلاً فعال بود',
+    previousActiveIds: 'APIهای غیرفعال‌شده',
+    mode: 'حالت',
+    success: 'نتیجه',
+    errorCode: 'کد خطا',
+    latencyMs: 'زمان پاسخ',
+    status: 'وضعیت',
+    model: 'مدل',
+    enabled: 'فعال',
+    title: 'عنوان',
+    fileName: 'نام فایل',
+    size: 'حجم',
+    licenseStatus: 'وضعیت مجوز',
+    permissionChanged: 'تغییر دسترسی',
+    permissionRevision: 'نسخهٔ دسترسی',
+    contentChanged: 'تغییر محتوا',
+    contentRevision: 'نسخهٔ محتوا',
+    previousVersionId: 'نسخهٔ قبلی',
+    sourceId: 'شناسهٔ منبع',
+    reason: 'دلیل',
+    count: 'تعداد',
+    questionId: 'شناسهٔ سؤال',
+    requestId: 'شناسهٔ درخواست',
+    expiredLeases: 'ارسال‌های منقضی',
+    leaseIds: 'شناسهٔ ارسال‌ها',
+    requestIds: 'شناسهٔ درخواست‌ها'
+  };
+  const AUDIT_VALUE_LABELS = {
+    draft: 'کلید تازه (پیش از ذخیره)',
+    stored: 'کلید ذخیره‌شده',
+    success: 'موفق',
+    failed: 'ناموفق',
+    expired: 'منقضی'
+  };
+  // A defensive denylist: the server never stores key material in metadata, and
+  // the log must not become a place where one could be shown if it did.
+  const AUDIT_SECRET_FIELD = /(api_?key|secret|cipher|encrypted|token|password|authorization|hint)/i;
+
+  function auditValueText(field, value) {
+    if (value === null || value === undefined || value === '') return '';
+    if (typeof value === 'boolean') return value ? 'بله' : 'خیر';
+    if (Array.isArray(value)) return value.length ? fa(value.length) + ' مورد' : 'ندارد';
+    if (typeof value === 'object') return '';
+    const text = String(value);
+    if (AUDIT_VALUE_LABELS[text]) return AUDIT_VALUE_LABELS[text];
+    if (field === 'latencyMs') return fa(Number(value)) + ' میلی‌ثانیه';
+    if (field === 'size') return fa(Number(value)) + ' بایت';
+    return snippet(text, 60);
+  }
+
+  function auditEventView(event) {
+    const action = String((event && event.action) || '');
+    const metadata = (event && event.metadata) || {};
+    const lines = [];
+    if (!AUDIT_ACTION_LABELS[action] && action) lines.push('شناسهٔ رویداد: ' + action);
+    Object.keys(metadata).forEach((field) => {
+      if (AUDIT_SECRET_FIELD.test(field)) return;
+      const text = auditValueText(field, metadata[field]);
+      if (!text) return;
+      lines.push((AUDIT_FIELD_LABELS[field] || field) + ': ' + text);
+    });
+    return {
+      title: AUDIT_ACTION_LABELS[action] || 'رویداد استودیو',
+      lines: lines.slice(0, 8)
+    };
+  }
+
+  function auditDetailsText(view) {
+    return view.lines.length ? view.lines.join(' · ') : 'جزئیاتی ثبت نشده است.';
+  }
+
   function badge(text, tone) {
     return D.badge(text, tone || 'gray');
   }
@@ -1354,11 +1469,14 @@
           historyHost.appendChild(events.length
             ? table(
                 ['زمان', 'عملیات', 'جزئیات'],
-                events.map((event) => [
-                  event.createdAt ? U.formatDateTime(event.createdAt) : '—',
-                  event.action,
-                  snippet(JSON.stringify(event.metadata || {}), 120)
-                ])
+                events.map((event) => {
+                  const view = auditEventView(event);
+                  return [
+                    event.createdAt ? U.formatDateTime(event.createdAt) : '—',
+                    view.title,
+                    auditDetailsText(view)
+                  ];
+                })
               )
             : h('div', { class: 'muted small', text: 'رویدادی ثبت نشده است.' }));
           historyHost.appendChild(h('div', { class: 'field-label', text: 'مصرف این API' }));
@@ -1512,16 +1630,23 @@
   async function renderActivity(ctx) {
     const data = await ctx.env.client.get('/admin/content-studio/activity?pageSize=50');
     ctx.body.textContent = '';
-    ctx.body.appendChild(card('گزارش فعالیت‌های استودیوی محتوا', table(
-      ['زمان', 'عملیات', 'کاربر', 'موجودیت', 'جزئیات'],
-      (data.items || []).map((item) => [
-        item.createdAt ? U.formatDateTime(item.createdAt) : '—',
-        item.action,
-        (item.actorName || item.actorEmail || '—'),
-        (item.entity || '—') + (item.entityId ? ' · ' + snippet(item.entityId, 12) : ''),
-        snippet(JSON.stringify(item.metadata || {}), 120)
-      ])
-    )));
+    const items = data.items || [];
+    ctx.body.appendChild(card('گزارش فعالیت‌های استودیوی محتوا', items.length
+      ? h('ul', { class: 'activity-feed' }, items.map((item) => {
+          const view = auditEventView(item);
+          const actor = item.actorName || item.actorEmail || 'کاربر نامشخص';
+          const entity = item.entity ? item.entity + (item.entityId ? ' · ' + snippet(item.entityId, 12) : '') : '';
+          return h('li', { class: 'activity-item' },
+            h('span', { class: 'activity-dot' }),
+            h('div', { class: 'activity-body' },
+              h('strong', { text: view.title }),
+              h('span', { class: 'activity-meta', text: actor + (entity ? ' · ' + entity : '') }),
+              h('span', { class: 'activity-meta', text: auditDetailsText(view) })
+            ),
+            h('time', { class: 'activity-time', text: item.createdAt ? U.formatDateTime(item.createdAt) : '—' })
+          );
+        }))
+      : h('div', { class: 'muted small', text: 'رویدادی ثبت نشده است.' })));
   }
 
   const SECTIONS = {
