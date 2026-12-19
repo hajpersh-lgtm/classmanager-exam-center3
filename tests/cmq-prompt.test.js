@@ -84,7 +84,7 @@ test('the production CMQ screen uses one essay-choice builder for copy, download
   assert.match(screen, /selectedPromptText\(\), 'text\/plain'\)/, 'download uses the selected prompt');
   assert.match(screen, /promptPreview\.textContent = selectedPromptText\(\)/, 'preview uses the selected prompt');
   assert.match(screen, /CM\.CMQ\.autoGradeConversionIssues\(parsed\.questions\)/, 'conversion mode rejects non-gradable package output');
-  assert.match(screen, /autoGradeOnly: autoGradeOnly === true/, 'the review session retains the selected conversion mode');
+  assert.match(ui, /autoGradeOnly: autoGradeOnly === true/, 'the review session retains the selected conversion mode');
   assert.equal(screen.includes('prompt.text'), false, 'Production has no fixed-string fallback');
 });
 
