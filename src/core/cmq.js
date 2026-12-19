@@ -74,6 +74,7 @@
     numeric: 'numeric',
     short_answer: 'short'
   };
+  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short'];
 
   const DIFFICULTY_MAP = {
     easy: 'آسان',
@@ -650,13 +651,15 @@
     }
     ctx.seenIds.add(cmqId);
 
-    const originalType = String(q.type || '');
-    if (!CMQ_TYPES[originalType]) {
-      warnings.push(issue('UNSUPPORTED_TYPE', 'نوع سؤال «' + (originalType || '—') + '» در قالب CMQ شناخته نشده است.', 'warn'));
+    const questionType = String(q.type || '');
+    const claimedOriginalType = String(q.originalType || questionType);
+    const originalType = CMQ_TYPES[claimedOriginalType] ? claimedOriginalType : questionType;
+    if (!CMQ_TYPES[questionType]) {
+      warnings.push(issue('UNSUPPORTED_TYPE', 'نوع سؤال «' + (questionType || '—') + '» در قالب CMQ شناخته نشده است.', 'warn'));
     }
-    const appType = APP_TYPE[originalType] || null;
-    if (CMQ_TYPES[originalType] && !appType) {
-      warnings.push(issue('TYPE_NOT_GRADABLE', 'نوع «' + CMQ_TYPES[originalType] + '» در این نسخه تصحیح خودکار نمی‌شود؛ پیش از تأیید، نوع سؤال را تغییر دهید یا آن را حذف کنید.', 'warn'));
+    const appType = APP_TYPE[questionType] || null;
+    if (CMQ_TYPES[questionType] && !appType) {
+      warnings.push(issue('TYPE_NOT_GRADABLE', 'نوع «' + CMQ_TYPES[questionType] + '» در این نسخه تصحیح خودکار نمی‌شود؛ پیش از تأیید، نوع سؤال را تغییر دهید یا آن را حذف کنید.', 'warn'));
     }
 
     const text = U.safeText(q.text || '', LIMITS.maxQuestionText);
@@ -664,7 +667,7 @@
 
     const rawOptions = Array.isArray(q.options) ? q.options : [];
     const options = optionTexts(rawOptions) || [];
-    const needsOptions = originalType === 'single_choice' || originalType === 'multiple_select';
+    const needsOptions = questionType === 'single_choice' || questionType === 'multiple_select';
     if (needsOptions) {
       if (options.length < 2) invalid.push(issue('OPTIONS_INVALID', 'سؤال گزینه‌ای باید حداقل دو گزینه داشته باشد.', 'error'));
       if (options.length > LIMITS.maxOptions) invalid.push(issue('OPTIONS_INVALID', 'تعداد گزینه‌ها بیش از حد مجاز است.', 'error'));
@@ -677,7 +680,7 @@
     if (!hasAnswerValue && appType && appType !== 'essay') {
       warnings.push(issue('ANSWER_MISSING', 'پاسخ صحیح در بسته نیامده است؛ معلم باید آن را تعیین کند.', 'warn'));
     }
-    const normalized = hasAnswerValue ? normalizeAnswer(originalType, answer.value, rawOptions, warnings) : {};
+    const normalized = hasAnswerValue ? normalizeAnswer(questionType, answer.value, rawOptions, warnings) : {};
     warnings.forEach((w) => {
       if (w.severity === 'error') invalid.push(w);
     });
@@ -833,6 +836,36 @@
       fieldValues.every((v) => v >= t.high);
     if (clean) return 'high';
     return 'review';
+  }
+
+  /**
+   * Strict gate used when the teacher selected essay-to-auto-grade conversion.
+   * A question must map to a type the live grader handles and pass the same
+   * answer/score validation used by the review workspace. Inferred answers are
+   * allowed but remain in review for explicit teacher approval.
+   */
+  function autoGradeConversionIssues(questions) {
+    const rows = Array.isArray(questions) ? questions : [];
+    const issues = [];
+    if (!rows.length) {
+      issues.push(issue('QUESTIONS_EMPTY', 'بسته هیچ سؤالی برای تبدیل ندارد.', 'error'));
+      return issues;
+    }
+    rows.forEach((draft, index) => {
+      const number = U.faNum(index + 1);
+      if (!draft || AUTO_GRADABLE_TYPES.indexOf(draft.type) < 0) {
+        issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع تشریحی یا پشتیبانی‌نشده باقی مانده است.', 'error'));
+        return;
+      }
+      if (deriveStatus(draft) === 'invalid') {
+        issues.push(issue('AUTO_GRADE_ANSWER_INVALID', 'سؤال ' + number + ' پاسخ، ساختار یا بارم معتبر برای تصحیح خودکار ندارد.', 'error'));
+      }
+    });
+    return issues;
+  }
+
+  function isAutoGradableDraft(draft) {
+    return autoGradeConversionIssues([draft]).length === 0;
   }
 
   /**
@@ -1453,6 +1486,8 @@
     validatePackage,
     optimizeAssets,
     deriveStatus,
+    autoGradeConversionIssues,
+    isAutoGradableDraft,
     createDraftQuestion,
     applyDraftPatch,
     toServerPayload,
