@@ -376,7 +376,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
   const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
   const graded = CM.Service.getSubmission(submitted.submission.id);
   assert.equal(graded.answers.length, 7);
-  assert.equal(graded.earned, 7);
+  assert.equal(graded.earned, 7, JSON.stringify({ earned: graded.earned, total: graded.total, manualPending: graded.manualPending, answers: graded.answers }));
   assert.equal(graded.total, 7);
   assert.equal(graded.manualPending, false);
 });
