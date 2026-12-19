@@ -214,13 +214,17 @@ export class ContentStudioValidationService {
       sourcePage != null &&
       (chosenSource.pageFrom == null || sourcePage >= Number(chosenSource.pageFrom)) &&
       (chosenSource.pageTo == null || sourcePage <= Number(chosenSource.pageTo));
-    const pageExtracted =
+    const matchedPage =
       pageWithinRange && chosenSource != null
-        ? chosenSource.pages.some((page) => Number(page.pageNumber) === sourcePage)
-        : false;
-    // Only a real, in-range, extracted page is stored as provenance; an
-    // invented source or page is never persisted as a confirmed citation.
-    const citationPage = pageExtracted ? sourcePage : null;
+        ? chosenSource.pages.find((page) => Number(page.pageNumber) === sourcePage) || null
+        : null;
+    // Only a real, in-range, extracted page with usable text is stored as
+    // provenance; scanned or empty pages and invented pages are never
+    // persisted as a confirmed citation.
+    const citationPage =
+      matchedPage != null && matchedPage.isScanned !== true && String(matchedPage.text || '').trim()
+        ? sourcePage
+        : null;
 
     const candidate: Record<string, any> = {
       text: input.text || '',

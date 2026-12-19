@@ -710,26 +710,39 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       validationService.validate(question({ sourceId: 'source-a', sourcePage: 2, text: 'GeometryBeta triangle area' }), multiCtx),
       'page belongs to another source'
     );
-    assertUnverified(
-      validationService.validate(question({ sourceId: 'source-b', sourcePage: 4, text: 'AlgebraMulti scanned page' }), multiCtx),
-      'scanned page'
+    const scannedPage = validationService.validate(
+      question({ sourceId: 'source-b', sourcePage: 4, text: 'AlgebraMulti scanned page' }),
+      multiCtx
     );
-    assertUnverified(
-      validationService.validate(question({ sourceId: 'source-b', sourcePage: 3, text: 'GeometryBeta triangle area' }), multiCtx),
-      'empty page text'
+    assertUnverified(scannedPage, 'scanned page');
+    assert.equal(scannedPage.sourceId, 'source-b', 'scanned page: valid sourceId retained');
+    assert.equal(scannedPage.sourcePage, null, 'scanned page: sourcePage must be null');
+    assert.equal(scannedPage.payload.source.page, null, 'scanned page: payload.source.page must be null');
+    assert.equal(scannedPage.payload.cmq.page, null, 'scanned page: payload.cmq.page must be null');
+
+    const emptyPage = validationService.validate(
+      question({ sourceId: 'source-b', sourcePage: 3, text: 'GeometryBeta triangle area' }),
+      multiCtx
     );
-    assertUnverified(
-      validationService.validate(
-        question({
-          sourceId: 'source-a',
-          sourcePage: 1,
-          text: 'FractionsAlpha سؤال کدام گزینه درست است؟',
-          options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار']
-        }),
-        multiCtx
-      ),
-      'generic shared words with insufficient content evidence'
+    assertUnverified(emptyPage, 'empty page text');
+    assert.equal(emptyPage.sourceId, 'source-b', 'empty page: valid sourceId retained');
+    assert.equal(emptyPage.sourcePage, null, 'empty page: sourcePage must be null');
+    assert.equal(emptyPage.payload.source.page, null, 'empty page: payload.source.page must be null');
+    assert.equal(emptyPage.payload.cmq.page, null, 'empty page: payload.cmq.page must be null');
+
+    const insufficientMatch = validationService.validate(
+      question({
+        sourceId: 'source-a',
+        sourcePage: 1,
+        text: 'FractionsAlpha سؤال کدام گزینه درست است؟',
+        options: ['گزینه یک', 'گزینه دو', 'گزینه سه', 'گزینه چهار']
+      }),
+      multiCtx
     );
+    assertUnverified(insufficientMatch, 'generic shared words with insufficient content evidence');
+    assert.equal(insufficientMatch.sourcePage, 1, 'real text page: declared page number kept');
+    assert.equal(insufficientMatch.payload.source.page, 1, 'real text page: payload.source.page kept');
+    assert.equal(insufficientMatch.payload.cmq.page, 1, 'real text page: payload.cmq.page kept');
 
     const valid = validationService.validate(
       question({ sourceId: 'source-single', sourcePage: 1, text: 'FractionsAlpha addition fractions common denominators' }),
