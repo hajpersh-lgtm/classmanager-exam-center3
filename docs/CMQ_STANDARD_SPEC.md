@@ -8,7 +8,7 @@ other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.4.0`) because it is the teacher-facing instruction, not the data contract.
+`1.4.1`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -182,7 +182,7 @@ keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the tru
 `provenance` field only after an authenticated teacher actually reviews the answer in server
 mode (see §10).
 
-An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. Approval is always a separate, explicit teacher action.
+An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. The conversion-only gate rejects `unknown` provenance even when the answer structure is otherwise valid. A package-supplied `teacher_confirmed` value is only an untrusted claim and is rejected by this gate; `teacher_confirmed` is eligible only after the current teacher review session records an actual edit/confirmation. Approval is always a separate, explicit teacher action.
 
 ## 7. Confidence and review states
 
