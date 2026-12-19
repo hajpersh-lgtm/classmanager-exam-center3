@@ -2360,7 +2360,7 @@
   async function openReview(body, parsed, fileName, autoGradeOnly) {
     let review;
     try {
-      const created = await client().post(wsPath('/cmq-reviews'), { sourceFile: fileName });
+      const created = await client().post(wsPath('/cmq-reviews'), { sourceFile: fileName, autoGradeOnly: autoGradeOnly === true });
       review = created.review;
     } catch (error) {
       D.toast(error.message || 'شروع جلسه بازبینی ممکن نشد.', 'error');
