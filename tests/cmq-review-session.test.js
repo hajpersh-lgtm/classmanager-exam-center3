@@ -57,6 +57,42 @@ test('review session — nothing is approved when the package is only validated'
   assert.equal(session.items[0].draft.grade, 'ششم', 'the manifest grade is the review starting value');
 });
 
+test('review session — conversion mode cannot approve or import essay or non-gradable drafts', () => {
+  setup();
+  const session = R.create(
+    reportOf([
+      mcq({ cmqId: 'q-auto' }),
+      mcq({ cmqId: 'q-essay', type: 'essay', options: [], correct: null }),
+      mcq({ cmqId: 'q-bad', type: 'unsupported', options: [], correct: null })
+    ]),
+    { autoGradeOnly: true }
+  );
+  assert.equal(session.autoGradeOnly, true);
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'invalid' });
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
+
+  R.update(session, 'q-1', { type: 'essay' });
+  assert.deepEqual(R.approve(session, 'q-1', 'h4'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.payloads(session), [], 'an edit cannot bypass the conversion-only import gate');
+});
+
+test('review session — conversion mode rejects unknown answer provenance but accepts teacher confirmation', () => {
+  setup();
+  const unknown = R.create(reportOf([mcq({ provenance: 'unknown' })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'auto_grade_required' });
+  assert.deepEqual(R.payloads(unknown), [], 'an answer with unknown origin never reaches import');
+
+  const unverifiedClaim = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(unverifiedClaim, 'q-1', 'h-claim'), { approved: false, reason: 'auto_grade_required' },
+    'a package cannot claim that a teacher confirmed its answer');
+
+  const confirmed = R.create(reportOf([mcq({ provenance: 'teacher_confirmed', edited: true })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(confirmed, 'q-1', 'h-confirmed'), { approved: true, reason: null });
+  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible only after a teacher edit');
+});
+
 test('review session — an explicit approval makes exactly that question importable', () => {
   setup();
   const session = R.create(reportOf([mcq(), mcq({ cmqId: 'q-2', text: 'سؤال دوم' })]));

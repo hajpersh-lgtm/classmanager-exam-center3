@@ -34,8 +34,17 @@ test('turning the option off adds the conversion instruction and its rules', () 
     assert.ok(text.indexOf('- ' + type + ':') >= 0, type + ' is offered as a target type');
   });
   assert.match(text, /مفهوم علمی و آموزشی سؤال، سطح آن و بارم آن را تغییر نده/);
-  assert.match(text, /پاسخ صحیح را از خود نساز/);
-  assert.match(text, /به‌زور تبدیل نکن/);
+  assert.match(text, /پاسخ نامطمئن یا ساختگی ممنوع است/);
+  assert.match(text, /گزینه‌های تازه و انحرافیِ علمی و بی‌ابهام ساخت/);
+  assert.match(text, /provenance برابر "inferred"/);
+  assert.match(text, /هیچ استثنایی برای خروجی تشریحی وجود ندارد/);
+  assert.match(text, /type برابر \"essay\" برای هیچ سؤال خروجی مجاز نیست/);
+  assert.match(text, /ZIP نهایی نساز/);
+  assert.match(text, /answer.value برابر null یا provenance برابر unknown برای سؤال تبدیل‌شده مجاز نیست/);
+  assert.match(text, /برای سؤال غیرتشریحی پاسخ نساز و provenance را "unknown" بگذار؛ اما برای سؤال تشریحیِ در حال تبدیل/);
+  assert.doesNotMatch(text, /نبود کلید پاسخ: هیچ پاسخی نساز؛ provenance برابر "unknown" و warning بده/);
+  assert.doesNotMatch(text, /آن را \"essay\" نگه دار/);
+  assert.doesNotMatch(text, /تبدیل نکن؛ سؤال تشریحی با warning بهتر/);
 });
 
 test('the option really changes the prompt instead of only its label', () => {
@@ -60,7 +69,7 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.2.0');
+  assert.equal(prompt.version, '1.4.1');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
@@ -76,6 +85,8 @@ test('the production CMQ screen uses one essay-choice builder for copy, download
   assert.match(screen, /copyText\(selectedPromptText\(\)\)/, 'copy uses the selected prompt');
   assert.match(screen, /selectedPromptText\(\), 'text\/plain'\)/, 'download uses the selected prompt');
   assert.match(screen, /promptPreview\.textContent = selectedPromptText\(\)/, 'preview uses the selected prompt');
+  assert.match(screen, /CM\.CMQ\.autoGradeConversionIssues\(parsed\.questions\)/, 'conversion mode rejects non-gradable package output');
+  assert.match(ui, /autoGradeOnly: autoGradeOnly === true/, 'the review session retains the selected conversion mode');
   assert.equal(screen.includes('prompt.text'), false, 'Production has no fixed-string fallback');
 });
 

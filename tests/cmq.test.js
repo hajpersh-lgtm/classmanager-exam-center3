@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { CM, setup } = require('./support/harness');
+const { CM, setup, now } = require('./support/harness');
 const { buildZip, entry } = require('./support/zip');
 
 const PNG = Buffer.from(
@@ -209,6 +209,22 @@ test('a missing referenced asset marks the question invalid', async () => {
   assert.equal(result.questions[1].status, 'high');
 });
 
+test('a converted essay keeps its source type in CMQ provenance while importing as an auto-gradable type', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ id: 'q-converted', type: 'single_choice', originalType: 'essay', assets: [] }),
+      tfQuestion()
+    ]
+  }));
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.type, 'mcq');
+  assert.equal(draft.originalType, 'essay');
+  const payload = CM.CMQ.toServerPayload(draft, result);
+  assert.equal(payload.cmq.originalType, 'essay');
+});
+
 test('a matching CMQ question imports as a gradable draft with its pairs', async () => {
   setup();
   const result = await validate(buildPackage({
@@ -271,6 +287,9 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
   }));
   assert.equal(result.ok, true);
   assert.deepEqual(result.questions.map((q) => q.type), ['mcq', 'multi', 'tf', 'essay', 'fill', 'matching', 'numeric', 'short']);
+  const autoGradeQuestions = result.questions.filter((q) => q.type !== 'essay');
+  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(autoGradeQuestions), [], 'all seven grader-supported types pass the strict conversion gate');
+  assert.ok(CM.CMQ.autoGradeConversionIssues([result.questions.find((q) => q.type === 'essay')]).length > 0, 'essay is rejected in conversion mode');
   result.questions.forEach((draft) => assert.notEqual(draft.status, 'invalid', draft.type + ' should be valid'));
 
   const batch = CM.ImportService.createBatch(result, { fileName: 'eight-types.cmq.zip', size: 1024 });
@@ -291,6 +310,103 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
   assert.equal(matching.pairs.length, 2);
   const numeric = bank.find((q) => q.type === 'numeric');
   assert.equal(numeric.numericAnswer, 42);
+});
+
+test('CMQ auto-grade conversion imports through the bank and grades a student attempt end to end', async () => {
+  setup();
+  const options = [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }, { id: 'c', text: 'ج' }];
+  const base = {
+    score: 1,
+    subject: 'علوم',
+    difficulty: 'medium',
+    page: 1,
+    assets: [],
+    confidence: { overall: 0.96, text: 0.96, answer: 0.96, score: 0.96 },
+    warnings: []
+  };
+  const questions = [
+    Object.assign({}, base, { id: 'auto-1', type: 'single_choice', text: 'پاسخ تک‌گزینه‌ای', options, answer: { value: 'a', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-2', type: 'multiple_select', text: 'پاسخ چندانتخابی', options, answer: { value: ['a', 'c'], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-3', type: 'true_false', text: 'درست یا نادرست', options: [], answer: { value: true, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-4', type: 'fill_blank', text: 'پایتخت فرانسه ...... است.', options: [], answer: { value: 'پاریس', provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-5', type: 'matching', text: 'موارد را وصل کنید.', options: [], answer: { value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }], provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-6', type: 'numeric', text: 'پاسخ عددی', options: [], answer: { value: 42, provenance: 'explicit' } }),
+    Object.assign({}, base, { id: 'auto-7', type: 'short_answer', text: 'ماده وراثتی چیست؟', options: [], answer: { value: 'DNA', provenance: 'explicit' } })
+  ];
+  const parsed = await validate(buildPackage({
+    questions,
+    assets: [],
+    manifestOverrides: {
+      questionCount: 7,
+      assetCount: 0,
+      questionTypes: ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric', 'short_answer'],
+      source: { fileName: 'converted.pdf', pageCount: 4, subject: 'علوم', grade: 'هشتم', language: 'fa' }
+    }
+  }));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(parsed.questions), []);
+
+  const batch = CM.ImportService.createBatch(parsed, { fileName: 'converted.cmq.zip', size: 2048 });
+  batch.questions.forEach((question) => CM.ImportService.setApproval(batch.id, question.id, true));
+  const committed = CM.ImportService.commitApproved(batch.id);
+  assert.equal(committed.created, 7, JSON.stringify(committed.errors));
+  const bank = CM.Service.listQuestions({});
+  assert.equal(bank.length, 7);
+
+  const classroom = CM.Service.createClass({ name: 'هشتم الف', grade: 'هشتم' });
+  const student = CM.Service.createStudent({ firstName: 'مریم', lastName: 'کریمی', classIds: [classroom.id] });
+  const exam = CM.Service.saveExam({
+    title: 'آزمون تبدیل CMQ', subject: 'علوم', grade: 'هشتم', type: 'graded', duration: 30, status: 'draft',
+    questions: bank.map((question) => CM.schema.snapshotFromBankQuestion(question, 1))
+  });
+  CM.Service.setExamStatus(exam.id, 'published');
+  const assignment = CM.Service.createAssignment({ examId: exam.id, classId: classroom.id, type: 'graded', startsAt: now(-60000), dueAt: null, active: true });
+  const started = CM.Service.startAttempt(assignment.id, student.id);
+  const byType = {};
+  started.attempt.examSnapshot.questions.forEach((question) => { byType[question.type] = question; });
+
+  // The attempt returned to a student is deliberately a safe projection:
+  // it exposes the left prompts and a shuffled right-option list, never the
+  // correct left-to-right association. Keep this privacy contract explicit.
+  const studentMatching = byType.matching;
+  assert.ok(studentMatching);
+  assert.deepEqual(
+    Object.keys(studentMatching.pairs[0]).sort(),
+    ['id', 'left'],
+    'student matching pairs must not expose rightId or the correct right text'
+  );
+  assert.ok(studentMatching.pairs.every((pair) => !Object.prototype.hasOwnProperty.call(pair, 'rightId')));
+  assert.ok(studentMatching.rightOptions.every((option) =>
+    Object.keys(option).sort().join(',') === 'id,text'
+  ));
+
+  // Build the simulated student's answer from the teacher-side exam key,
+  // translating each correct right-side text to the opaque id actually
+  // supplied in the student's rightOptions. Never read answer keys from the
+  // student-safe attempt projection.
+  const teacherExam = CM.Service.getExam(exam.id);
+  const teacherMatching = teacherExam.questions.find((question) => question.type === 'matching');
+  assert.ok(teacherMatching);
+  const pairs = {};
+  teacherMatching.pairs.forEach((pair) => {
+    const visibleOption = studentMatching.rightOptions.find((option) => option.text === pair.right);
+    assert.ok(visibleOption, 'the correct right item must be present in student rightOptions');
+    pairs[pair.id] = visibleOption.id;
+  });
+
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.mcq.id, 0, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.multi.id, [0, 2], student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.tf.id, true, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.fill.id, 'پاریس', student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.matching.id, pairs, student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.numeric.id, '۴۲', student.id);
+  CM.Service.saveAttemptAnswer(started.attempt.id, byType.short.id, 'dna', student.id);
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
+  const graded = CM.Service.getSubmission(submitted.submission.id);
+  assert.equal(graded.answers.length, 7);
+  assert.equal(graded.earned, 7, JSON.stringify({ earned: graded.earned, total: graded.total, manualPending: graded.manualPending, answers: graded.answers }));
+  assert.equal(graded.total, 7);
+  assert.equal(graded.manualPending, false);
 });
 
 test('a multiple-select CMQ answer without a valid option is invalid and cannot be approved', async () => {
@@ -333,6 +449,22 @@ test('a question without an answer stays unknown and cannot become high confiden
   assert.equal(draft.correct, null);
   assert.equal(draft.status, 'invalid', 'a single-choice question without a key is incomplete');
   assert.ok(draft.warnings.some((w) => w.code === 'ANSWER_MISSING'));
+});
+
+test('conversion gate rejects a structurally valid answer with unknown provenance', async () => {
+  setup();
+  const result = await validate(buildPackage({
+    questions: [
+      choiceQuestion({ answer: { value: 'b', provenance: 'unknown' }, assets: [] }),
+      tfQuestion()
+    ]
+  }));
+  const draft = result.questions[0];
+  assert.equal(draft.correct, 1, 'the answer structure itself is valid');
+  assert.equal(draft.provenance, 'unknown');
+  assert.notEqual(draft.status, 'invalid', 'ordinary review status alone must not authorize conversion');
+  const issues = CM.CMQ.autoGradeConversionIssues([draft]);
+  assert.ok(issues.some((item) => item.code === 'AUTO_GRADE_PROVENANCE_REQUIRED'));
 });
 
 test('an inferred answer is never classified as high confidence', async () => {

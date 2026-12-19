@@ -146,9 +146,19 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 5. The newest credential migration rolls back without losing request,
-    //    usage or source rows, then the content-revision migration rolls back
-    //    without losing source rows or explicit license rights; both re-apply.
+    // 5. Roll back the newest CMQ policy migration first. It must remove
+    //    only its own column and leave the review table intact.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const cmqPolicyColumn = await dataSource.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'cmq_import_reviews'
+          AND column_name = 'auto_grade_only'`
+    );
+    assert.equal(cmqPolicyColumn.length, 0, 'CMQ policy rollback removes only auto_grade_only');
+
+    // 6. The credential migration rolls back without losing request, usage
+    //    or source rows; then content revision rolls back without losing
+    //    source rows or explicit license rights. All three re-apply below.
     const [rollbackSource] = await dataSource.query(
       `INSERT INTO educational_sources
          (title, license_status, allow_internal_use, allow_derivative_creation,
@@ -219,8 +229,8 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      [migrationNames[migrationNames.length - 2], migrationNames[migrationNames.length - 1]],
-      're-applying restores the content-revision and credential migrations'
+      migrationNames.slice(-3),
+      're-applying restores the content-revision, credential and CMQ policy migrations in order'
     );
     const sourceAfterReapply = await dataSource.query(
       `SELECT content_revision, allow_internal_use, allow_derivative_creation,

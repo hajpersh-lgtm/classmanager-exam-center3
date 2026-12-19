@@ -49,6 +49,7 @@
     return {
       reviewId: opts.reviewId || '',
       sourceFile: opts.sourceFile || '',
+      autoGradeOnly: opts.autoGradeOnly === true,
       report: report || {},
       items: items
     };
@@ -72,13 +73,15 @@
       if (item.approved) counts.approved += 1;
       if (item.excluded) counts.excluded += 1;
       if (item.imported) counts.imported += 1;
-      if (isImportable(item)) counts.importable += 1;
+      if (isImportable(item, session)) counts.importable += 1;
     });
     return counts;
   }
 
-  function isImportable(item) {
-    return !!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid');
+  function isImportable(item, session) {
+    if (!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid')) return false;
+    if (session && session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return false;
+    return true;
   }
 
   /**
@@ -104,6 +107,7 @@
     if (item.imported) return { approved: false, reason: 'imported' };
     if (item.excluded) return { approved: false, reason: 'excluded' };
     if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
+    if (session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return { approved: false, reason: 'auto_grade_required' };
     item.approved = true;
     item.approvalHash = contentHash || null;
     return { approved: true, reason: null };
@@ -143,7 +147,7 @@
 
   /** The questions this session may import, in the teacher's current order. */
   function importable(session) {
-    return (session.items || []).filter(isImportable);
+    return (session.items || []).filter((item) => isImportable(item, session));
   }
 
   /** The exact request body for the import route. */

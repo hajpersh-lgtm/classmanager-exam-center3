@@ -2,13 +2,13 @@
 
 Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
 (`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
-`src/ui/teacher-import.js`). CMQ is the provider-independent interchange format between an
+`src/ui/server-teacher.js`). CMQ is the provider-independent interchange format between an
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.1.0`) because it is the teacher-facing instruction, not the data contract.
+`1.4.1`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -129,12 +129,13 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | --- | --- | --- |
 | `id` | yes | stable, unique within the package. A duplicate id blocks the package (`DUPLICATE_QUESTION_ID`) |
 | `number` | optional | original numbering, kept as text |
-| `type` | yes | one of the types in §5 |
+| `type` | yes | one of the types in §5; determines the actual question type imported |
+| `originalType` | optional | source question type before conversion (for example `essay`); preserved in CMQ provenance and does not change grading behaviour |
 | `text` | yes | question text, ≤ 4000 chars |
 | `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
-| `answer.value` | when the source states it | shape depends on the type (§5); `null` when unknown |
+| `answer.value` | when known or reliably inferred | shape depends on the type (§5); `null` only when genuinely unknown; conversion mode requires a valid non-null answer |
 | `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
-| `score` | recommended | number `0 < score ≤ 100`; missing/invalid → 1 point + warning |
+| `score` | recommended | number `0 < score ≤ 100`; missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
 | `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
 | `formulas` | optional | LaTeX strings, ≤ 20, kept as text (no math renderer is bundled) |
 | `explanation` / `rubric` | optional | grading note or rubric |
@@ -154,18 +155,15 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | CMQ type | `answer.value` | Exam Center import |
 | --- | --- | --- |
 | `single_choice` | option id, option text, or 0-based index | `mcq` (gradable) |
-| `multiple_select` | array of ids/indexes | **review-only** (`unsupported`); teacher must convert the type before approval |
+| `multiple_select` | array of ids/indexes | `multi` (gradable; all-or-nothing scoring) |
 | `true_false` | `true` / `false` | `tf` |
 | `essay` | `null` | `essay` (manual grading) |
 | `fill_blank` | string or array of accepted strings | `fill` |
-| `matching` | array of `{left, right}` | **review-only** (`unsupported`) |
+| `matching` | array of `{left, right}` | `matching` (gradable; proportional credit per correct pair) |
 | `numeric` | number | `short` with the number as accepted answer |
 | `short_answer` | string or array of accepted strings | `short` |
 
-`multiple_select` and `matching` are valid CMQ types (the schema and validator accept them)
-but this release cannot grade them. They arrive in the review workspace marked
-«ناقص یا نامعتبر» with the explanation that the type must be changed; they are never
-silently dropped and never auto-approved.
+All seven non-essay types are supported by the current question engine and automatic grader. `multiple_select` maps to `multi` and is scored all-or-nothing; `matching` is scored proportionally per correct pair. `essay` remains manual-grading only. The conversion-mode import gate accepts only these seven gradable types with a valid answer structure and positive score; every question still requires explicit teacher approval.
 
 ## 6. Answer provenance
 
@@ -184,9 +182,7 @@ keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the tru
 `provenance` field only after an authenticated teacher actually reviews the answer in server
 mode (see §10).
 
-An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state, and an
-answer is never invented to fill a gap. Approval is always a separate, explicit teacher
-action.
+An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. The conversion-only gate rejects `unknown` provenance even when the answer structure is otherwise valid. A package-supplied `teacher_confirmed` value is only an untrusted claim and is rejected by this gate; `teacher_confirmed` is eligible only after the current teacher review session records an actual edit/confirmation. Approval is always a separate, explicit teacher action.
 
 ## 7. Confidence and review states
 
@@ -333,6 +329,7 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
+- **Conversion-only mode is server-bound.** When the teacher unchecks «سؤال‌های تشریحی به همان شکل باقی بمانند», the client opens the review with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. Both the approval endpoint and the final import endpoint reject manual/unsupported question types and any answer provenance other than `explicit` or `inferred`. The second check is intentional: changing the browser request or calling the API directly cannot turn a conversion-only session into an ordinary import. Existing sessions and clients default to `false`, preserving the ordinary review path.
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
