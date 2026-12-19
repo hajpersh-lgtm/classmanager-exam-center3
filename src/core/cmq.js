@@ -857,6 +857,14 @@
         issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع تشریحی یا پشتیبانی‌نشده باقی مانده است.', 'error'));
         return;
       }
+      // A structurally valid answer is not enough: its origin must be
+      // traceable. AI-inferred answers remain reviewable, and a teacher may
+      // explicitly confirm an answer after editing it. Unknown provenance is
+      // never allowed through the conversion-only import gate.
+      if (['explicit', 'inferred', 'teacher_confirmed'].indexOf(draft.provenance) < 0) {
+        issues.push(issue('AUTO_GRADE_PROVENANCE_REQUIRED', 'منشأ پاسخ سؤال ' + number + ' نامشخص است؛ پاسخ باید از منبع استخراج، به‌صورت علمی استنباط، یا توسط معلم تأیید شود.', 'error'));
+        return;
+      }
       if (deriveStatus(draft) === 'invalid') {
         issues.push(issue('AUTO_GRADE_ANSWER_INVALID', 'سؤال ' + number + ' پاسخ، ساختار یا بارم معتبر برای تصحیح خودکار ندارد.', 'error'));
       }
