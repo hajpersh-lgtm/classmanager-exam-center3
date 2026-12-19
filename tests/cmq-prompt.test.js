@@ -35,7 +35,12 @@ test('turning the option off adds the conversion instruction and its rules', () 
   });
   assert.match(text, /مفهوم علمی و آموزشی سؤال، سطح آن و بارم آن را تغییر نده/);
   assert.match(text, /پاسخ صحیح را از خود نساز/);
-  assert.match(text, /به‌زور تبدیل نکن/);
+  assert.match(text, /هیچ استثنایی برای خروجی تشریحی وجود ندارد/);
+  assert.match(text, /type برابر \"essay\" برای هیچ سؤال خروجی مجاز نیست/);
+  assert.match(text, /ZIP نهایی نساز/);
+  assert.match(text, /answer.value برابر null یا provenance برابر unknown برای سؤال تبدیل‌شده مجاز نیست/);
+  assert.doesNotMatch(text, /آن را \"essay\" نگه دار/);
+  assert.doesNotMatch(text, /تبدیل نکن؛ سؤال تشریحی با warning بهتر/);
 });
 
 test('the option really changes the prompt instead of only its label', () => {
@@ -60,7 +65,7 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.2.0');
+  assert.equal(prompt.version, '1.3.0');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
