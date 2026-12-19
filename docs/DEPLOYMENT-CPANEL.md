@@ -222,7 +222,7 @@ stops the process with an explanatory message instead of serving with a weakened
 
 The schema and the runtime queries were measured against real servers, not assumed:
 
-| Version | Migrations (14) | Full backend suite | Least-privilege owner (non-superuser) |
+| Version | Migrations (42) | Full backend suite | Least-privilege owner (non-superuser) |
 | --- | --- | --- | --- |
 | 12 | — | — | **not supported**: `gen_random_uuid()` is a core function only from 13 |
 | 13 | applied | 203/203 | **passes** |
@@ -325,44 +325,45 @@ A socket connection never leaves the host, so no `sslmode` is needed.
 ## 8. Migration runbook
 
 The application **never** migrates on startup — `deploy/cpanel/server.js` starts only the
-API. Migrations are one explicit operation per release, from `docs/MIGRATION.md`:
+API. Production code publishing remains the GitHub Actions → explicit FTPS → host release-agent
+flow; this section is only about the separate database operation. The publish workflow and
+host agent do not execute migrations. A migration-bearing release must not be dispatched until
+the target compiled runner has been executed against the host database and verified. The
+workflow input `migration_preapproved` is an attestation of completed work, not an executor.
 
-1. **Freeze writes.** Stop the cPanel application (Setup Node.js App → Stop).
+1. **Schedule a maintenance window** and prevent writes while the schema changes. The
+   application is managed by cPanel Node.js/Passenger; this is not a Docker deployment.
 2. **Backup.** `pg_dump -Fc "$DATABASE_URL" > pre-release-$(date +%F).dump` and verify it
-   with `pg_restore --list pre-release-*.dump`.
-3. **Check the PostgreSQL version.** `psql "$DATABASE_URL" -c 'SHOW server_version;'` —
-   16 or 18 (13 is the floor; §7 explains why).
-4. **Pre-flight SQL.** `docs/MIGRATION.md` §1.3 stage **A** (before 1200), stage **B**
-   (only between 1200 and 1300) and stage **C** (after 1300). On a brand-new empty
-   database there is no `migrations` table yet, so stage A5 does not apply.
-5. **Run the official runner once:**
-   ```sh
-   export DATABASE_URL='postgresql://xdars_exam_app:URL_ENCODED_PASSWORD@/xdars_exam?host=%2Fvar%2Frun%2Fpostgresql&port=5432'
-   deploy/cpanel/migrate.sh --yes
-   ```
-   It refuses to run without `--yes`, refuses an unset `DATABASE_URL`, and prints
-   `Applied N migration(s).` or `Database is up to date.`
-6. **Post-migration verification.** Stage C of `docs/MIGRATION.md` §1.3, plus
-   `psql "$DATABASE_URL" -c 'SELECT name FROM migrations ORDER BY id;'` — fourteen rows on a
-   fresh database, `AccountsAndIdentity1700000001200` and
-   `EnrollmentDecision1700000001300` last.
-7. **Start the application** and check `https://exam.xdars.ir/api/v1/health/ready`
-   (expect `{"status":"ok"}`) and `/api/v1/health` (expect `deployedCommit` to
-   name the release you just applied).
+   with `pg_restore --list pre-release-$(date +%F).dump`.
+3. **Check the PostgreSQL version and schema baseline.**
+   `psql "$DATABASE_URL" -c 'SHOW server_version;'` and
+   `psql "$DATABASE_URL" -c 'SELECT name FROM migrations ORDER BY id DESC LIMIT 1;'`.
+   For the Content Studio branch based on the deployed 3.0.1 commit, the expected current
+   migration is `CmqImportApproval1700000003400`. Stop if the actual baseline differs.
+4. **Run the official one-shot runner** only after the target build is present on the host:
+   `deploy/cpanel/migrate.sh --yes`. It requires the direct host `DATABASE_URL` in the
+   process environment and a built `backend/dist/database/run-migrations.js`; it refuses
+   an unset URL and requires explicit confirmation for a real database. Never commit or
+   print database credentials.
+5. **Verify** the migration ledger. A fresh database has 42 registered migrations. For
+   the Content Studio release, the seven new names ending at
+   `ContentStudioProviderCredentials1700000004100` must be recorded after the existing
+   `CmqImportApproval1700000003400` baseline. See §1.4 of `docs/MIGRATION.md` for the
+   complete expected list.
+6. **Restart and verify** the application only after schema verification. Check
+   `https://exam.xdars.ir/api/v1/health/ready` and `/api/v1/health`. Health proves the
+   running commit, not that the database schema is current.
 
 Each migration runs in its own transaction (`transaction: 'each'`): a failed run stops at
-the failing migration and rolls **that** migration back completely — no half-built tables
-and no `migrations` row for it — while the earlier, already committed migrations stay
-applied. The chain is resumable: fix the cause and run `deploy/cpanel/migrate.sh --yes`
-again, and it continues from the last recorded migration. The run is not atomic as a
-whole, so still read the log before retrying.
+the failing migration and rolls that migration back completely, while earlier committed
+migrations stay applied. The chain is resumable after the cause is understood.
 
-**Recovery after a failed migration:** stop the application, keep the dump, inspect the
-error. Re-running the runner is safe for migrations that are already recorded. If the
-schema is inconsistent, restore the dump from step 2 into an empty database, verify with
-stage A/C, then start the previous release. `docs/ROLLBACK.md` explains why a down-migration
-is an operator-written procedure and not a shipped command.
-
+**Important for the current FTPS-only release path:** the workflow uploads and applies a
+release automatically, but has no remote command channel to place a not-yet-published compiled
+migration runner on the host and execute it before application restart. Therefore the
+Content Studio migration release remains blocked until a separately reviewed host-side
+execution mechanism is implemented. Do not mark `migration_preapproved` just to bypass this
+gap.
 ## 9. Creating the first super admin (one time)
 
 Migrations never create an account: a fresh database has no user at all. The platform
@@ -604,7 +605,7 @@ In order, on the host:
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
 5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
-6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — fourteen migrations (§8).
+6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all 42 registered migrations (§8).
 7. Application started; `/api/v1/health/ready` is `200` and `/api/v1/health` reports the released commit (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
 9. First sign-in forces the password change; `GET /api/v1/admin/overview` then answers `200` (§9.3).
