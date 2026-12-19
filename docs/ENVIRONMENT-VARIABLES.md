@@ -181,6 +181,19 @@ proof.
 Read `docs/AI-GATEWAY.md` before enabling a provider: the Gemini API is not available in Iran
 and its terms restrict apps directed at minors.
 
+## Content Studio credential encryption (optional)
+
+| Variable | Default | Behaviour when empty |
+| --- | --- | --- |
+| `AI_CONTENT_CREDENTIAL_ENC_KEY` | empty | The dedicated AES-256-GCM key (≥32 characters, `openssl rand -base64 48`) that encrypts provider API keys stored by the Content Studio. Empty keeps the legacy `v1` derivation from `NATIONAL_CODE_ENC_KEY` so existing records stay readable, and logs one warning because new records should use a dedicated key. |
+| `AI_CONTENT_CREDENTIAL_ENC_KEY_VERSION` | `v1` | Version label written into the ciphertext (`v<digits>`). Bump it whenever the key material changes, then run the rotation tool. |
+| `AI_CONTENT_CREDENTIAL_ENC_PREVIOUS_KEYS` | empty | Decryption-only `<version>:<secret>` entries (`v1:<old key>,v2:<key>`), retained until the rotation tool has re-encrypted every record. A version may not repeat the active version. |
+
+Setup, backup, rotation and rollback are described in
+`docs/CONTENT-STUDIO-CREDENTIAL-KEYS.md`. A missing key, an unknown version or a
+tampered payload fails closed; secrets are never written to a response, an audit
+row or a log.
+
 ## Backup & Restore (optional)
 
 | Variable | Default | Behaviour when empty |

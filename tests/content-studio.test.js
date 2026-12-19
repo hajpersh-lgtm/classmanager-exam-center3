@@ -52,3 +52,58 @@ test('the studio UI never calls a provider directly or embeds a key', () => {
   assert.doesNotMatch(module, /AI_API_KEY\s*[:=]\s*['"][^'"]+['"]/);
   assert.doesNotMatch(module, /x-goog-api-key/i);
 });
+
+test('the provider tab explains multi-API management instead of the old AI_API_KEY-only claim', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  assert.equal(
+    module.includes('کلید API فقط در متغیرهای محیطی سرور'),
+    false,
+    'the old claim that the key lives only in AI_API_KEY must be gone'
+  );
+  for (const phrase of [
+    'چند API Key را از همین پنل ثبت و مدیریت کند',
+    'رمزنگاری‌شده روی سرور ذخیره می‌شوند',
+    'ماسک‌شده نمایش داده می‌شوند',
+    'در هر scope فقط یک API فعال است',
+    'فقط در حالت fallback تعریف‌شده استفاده می‌شود',
+    'بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes)'
+  ]) {
+    assert.ok(module.includes(phrase), 'missing provider notice text: ' + phrase);
+  }
+});
+
+test('the activity log renders Persian event titles instead of raw metadata JSON', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  // A raw dump is exactly what this change removed: no audit metadata may be
+  // stringified straight into the page.
+  assert.doesNotMatch(module, /JSON\.stringify\((item|event)\.metadata/);
+  for (const label of [
+    'ایجاد API',
+    'تست اتصال API',
+    'ویرایش نام API',
+    'جایگزینی کلید API',
+    'فعال‌سازی API',
+    'حذف API'
+  ]) {
+    assert.ok(module.includes(label), 'missing activity title: ' + label);
+  }
+  assert.ok(module.includes('جزئیاتی ثبت نشده است.'), 'missing empty-details text');
+  assert.match(module, /AUDIT_SECRET_FIELD/);
+});
+
+test('the provider tab includes the API management section and its operations', () => {
+  const module = read('src/ui/super-admin-content-studio.js');
+  assert.ok(module.includes('مدیریت APIها'), 'missing API management title');
+  for (const label of ['تست اتصال', 'فعال‌سازی', 'ویرایش نام', 'جایگزینی کلید', 'حذف', 'تاریخچه']) {
+    assert.ok(module.includes(label), 'missing API management control: ' + label);
+  }
+  assert.match(module, /providers\/credentials/);
+  assert.match(module, /providers\/credentials\/test/);
+  assert.match(module, /\/activate/);
+  assert.match(module, /\/history/);
+  assert.match(module, /confirmDialog\(/);
+  assert.match(module, /danger:\s*true/);
+  assert.match(module, /secretHint/);
+  assert.match(module, /type:\s*'password'/);
+  assert.doesNotMatch(module, /encrypted_secret/);
+});

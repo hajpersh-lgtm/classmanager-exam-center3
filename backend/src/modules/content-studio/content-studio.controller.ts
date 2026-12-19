@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
 import { SessionGuard } from '../auth/session.guard';
@@ -8,6 +8,7 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { ContentStudioDashboardService } from './content-studio-dashboard.service';
 import { ContentStudioGenerationService } from './content-studio-generation.service';
 import { ContentStudioGatewayService } from './content-studio-gateway.service';
+import { ContentStudioCredentialsService } from './content-studio-credentials.service';
 import { ContentStudioCurriculumService } from './content-studio-curriculum.service';
 import { ContentStudioQuotaService } from './content-studio-quota.service';
 import { ContentStudioReviewService } from './content-studio-review.service';
@@ -37,7 +38,8 @@ export class ContentStudioController {
     private readonly generation: ContentStudioGenerationService,
     private readonly review: ContentStudioReviewService,
     private readonly quota: ContentStudioQuotaService,
-    private readonly gateway: ContentStudioGatewayService
+    private readonly gateway: ContentStudioGatewayService,
+    private readonly credentials: ContentStudioCredentialsService
   ) {}
 
   private async actor(principal: Principal): Promise<string> {
@@ -248,6 +250,61 @@ export class ContentStudioController {
   async providers(@CurrentPrincipal() principal: Principal) {
     await this.actor(principal);
     return { items: await this.gateway.providers(), active: await this.gateway.describe() };
+  }
+
+  // -------------------------------------------------- provider credentials
+
+  @Get('providers/credentials')
+  async listCredentials(@CurrentPrincipal() principal: Principal) {
+    await this.actor(principal);
+    return this.credentials.list();
+  }
+
+  @Post('providers/credentials')
+  async createCredential(@CurrentPrincipal() principal: Principal, @Body() body: any, @Req() req: any) {
+    const actor = await this.actor(principal);
+    return this.credentials.create(actor, body || {}, { ip: ipOf(req) });
+  }
+
+  @Post('providers/credentials/test')
+  async testDraftCredential(@CurrentPrincipal() principal: Principal, @Body() body: any, @Req() req: any) {
+    const actor = await this.actor(principal);
+    return this.credentials.testDraft(actor, body || {}, { ip: ipOf(req) });
+  }
+
+  @Patch('providers/credentials/:id')
+  async updateCredential(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() body: any,
+    @Req() req: any
+  ) {
+    const actor = await this.actor(principal);
+    return this.credentials.update(actor, id, body || {}, { ip: ipOf(req) });
+  }
+
+  @Post('providers/credentials/:id/test')
+  async testStoredCredential(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
+    const actor = await this.actor(principal);
+    return this.credentials.testStored(actor, id, { ip: ipOf(req) });
+  }
+
+  @Post('providers/credentials/:id/activate')
+  async activateCredential(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
+    const actor = await this.actor(principal);
+    return this.credentials.activate(actor, id, { ip: ipOf(req) });
+  }
+
+  @Delete('providers/credentials/:id')
+  async deleteCredential(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
+    const actor = await this.actor(principal);
+    return this.credentials.remove(actor, id, { ip: ipOf(req) });
+  }
+
+  @Get('providers/credentials/:id/history')
+  async credentialHistory(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    await this.actor(principal);
+    return this.credentials.history(id);
   }
 
   @Patch('providers/:provider')

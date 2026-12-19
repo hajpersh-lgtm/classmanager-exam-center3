@@ -138,6 +138,131 @@
     return value.length > limit ? value.slice(0, limit - 1) + '…' : value || '—';
   }
 
+  // -------------------------------------------------- audit event rendering
+  // Audit rows are shown as a Persian title plus labelled fields. A known
+  // action names itself; anything else is summarised field by field instead of
+  // dumping raw JSON, and a field that could carry key material is never
+  // rendered at all. This is presentation only: the stored audit row is
+  // unchanged and remains the record of what happened.
+  const AUDIT_ACTION_LABELS = {
+    'content_studio.credential.created': 'ایجاد API',
+    'content_studio.credential.tested': 'تست اتصال API',
+    'content_studio.credential.updated': 'ویرایش نام API',
+    'content_studio.credential.secret_replaced': 'جایگزینی کلید API',
+    'content_studio.credential.activated': 'فعال‌سازی API',
+    'content_studio.credential.deleted': 'حذف API',
+    'content_studio.provider.updated': 'ویرایش تنظیمات Provider',
+    'content_studio.source.uploaded': 'بارگذاری منبع',
+    'content_studio.source.updated': 'ویرایش منبع',
+    'content_studio.source.archived': 'بایگانی منبع',
+    'content_studio.source.reprocessed': 'پردازش دوبارهٔ منبع',
+    'content_studio.source.version_replaced': 'جایگزینی نسخهٔ منبع',
+    'content_studio.source_page.updated': 'ویرایش صفحهٔ منبع',
+    'content_studio.source_send_lease.expired': 'پایان مهلت ارسال منبع',
+    'content_studio.source_send_lease.released': 'آزادسازی ارسال منبع',
+    'content_studio.curriculum.created': 'افزودن سرفصل',
+    'content_studio.curriculum.updated': 'ویرایش سرفصل',
+    'content_studio.curriculum.deactivated': 'غیرفعال‌سازی سرفصل',
+    'content_studio.generation.completed': 'تکمیل تولید سؤال',
+    'content_studio.generation.failed': 'خطای تولید سؤال',
+    'content_studio.request.stale_run_recovered': 'بازیابی درخواست نیمه‌کاره',
+    'content_studio.questions.batch_approved': 'تأیید گروهی سؤال‌ها',
+    'content_studio.question.approved': 'تأیید سؤال',
+    'content_studio.question.rejected': 'رد سؤال',
+    'content_studio.question.edited': 'ویرایش سؤال',
+    'content_studio.question.transferred': 'انتقال سؤال به بانک',
+    'content_studio.settings.updated': 'به‌روزرسانی تنظیمات',
+    'content_studio.quota.reservation_released': 'آزادسازی سهمیه',
+    'content_studio.quota.reservation_extended': 'تمدید سهمیه'
+  };
+  const AUDIT_FIELD_LABELS = {
+    displayName: 'نام API',
+    previousDisplayName: 'نام قبلی',
+    providerKey: 'ارائه‌دهنده',
+    provider: 'ارائه‌دهنده',
+    isActive: 'فعال',
+    activateRequested: 'درخواست فعال‌سازی',
+    wasActive: 'قبلاً فعال بود',
+    previousActiveIds: 'APIهای غیرفعال‌شده',
+    mode: 'حالت',
+    success: 'نتیجه',
+    errorCode: 'کد خطا',
+    latencyMs: 'زمان پاسخ',
+    status: 'وضعیت',
+    model: 'مدل',
+    enabled: 'فعال',
+    title: 'عنوان',
+    fileName: 'نام فایل',
+    size: 'حجم',
+    licenseStatus: 'وضعیت مجوز',
+    permissionChanged: 'تغییر دسترسی',
+    permissionRevision: 'نسخهٔ دسترسی',
+    contentChanged: 'تغییر محتوا',
+    contentRevision: 'نسخهٔ محتوا',
+    previousVersionId: 'نسخهٔ قبلی',
+    sourceId: 'شناسهٔ منبع',
+    reason: 'دلیل',
+    count: 'تعداد',
+    questionId: 'شناسهٔ سؤال',
+    requestId: 'شناسهٔ درخواست',
+    expiredLeases: 'ارسال‌های منقضی',
+    leaseIds: 'شناسهٔ ارسال‌ها',
+    requestIds: 'شناسهٔ درخواست‌ها'
+  };
+  const AUDIT_ENTITY_LABELS = {
+    ai_content_provider_credential: 'API ذخیره‌شده',
+    ai_content_providers: 'تنظیمات Provider',
+    ai_content_request: 'درخواست تولید',
+    ai_content_question: 'سؤال تولیدشده',
+    ai_content_settings: 'تنظیمات استودیو',
+    ai_content_usage: 'مصرف AI',
+    educational_source: 'منبع آموزشی',
+    curriculum_node: 'سرفصل'
+  };
+  const AUDIT_VALUE_LABELS = {
+    draft: 'کلید تازه (پیش از ذخیره)',
+    stored: 'کلید ذخیره‌شده',
+    success: 'موفق',
+    failed: 'ناموفق',
+    expired: 'منقضی'
+  };
+  // A defensive denylist: the server never stores key material in metadata, and
+  // the log must not become a place where one could be shown if it did.
+  const AUDIT_SECRET_FIELD = /(api_?key|secret|cipher|encrypted|token|password|authorization|hint)/i;
+
+  function auditValueText(field, value) {
+    if (value === null || value === undefined || value === '') return '';
+    if (typeof value === 'boolean') return value ? 'بله' : 'خیر';
+    if (Array.isArray(value)) return value.length ? fa(value.length) + ' مورد' : 'ندارد';
+    if (typeof value === 'object') return '';
+    const text = String(value);
+    if (AUDIT_VALUE_LABELS[text]) return AUDIT_VALUE_LABELS[text];
+    if (field === 'latencyMs') return fa(Number(value)) + ' میلی‌ثانیه';
+    if (field === 'size') return fa(Number(value)) + ' بایت';
+    return snippet(text, 60);
+  }
+
+  function auditEventView(event) {
+    const action = String((event && event.action) || '');
+    const metadata = (event && event.metadata) || {};
+    const lines = [];
+    if (!AUDIT_ACTION_LABELS[action] && action) lines.push('شناسهٔ رویداد: ' + action);
+    Object.keys(metadata).forEach((field) => {
+      if (AUDIT_SECRET_FIELD.test(field)) return;
+      const text = auditValueText(field, metadata[field]);
+      if (!text) return;
+      lines.push((AUDIT_FIELD_LABELS[field] || field) + ': ' + text);
+    });
+    return {
+      title: AUDIT_ACTION_LABELS[action] || 'رویداد استودیو',
+      lines: lines.slice(0, 8)
+    };
+  }
+
+  function auditDetailsText(view) {
+    return view.lines.length ? view.lines.join(' · ') : 'جزئیاتی ثبت نشده است.';
+  }
+
   function badge(text, tone) {
     return D.badge(text, tone || 'gray');
   }
@@ -193,10 +318,14 @@
 
   function render(host, env) {
     const state = env.state;
-    const active = state.adminStudioTab || 'dashboard';
     const body = h('div');
 
+    function currentTab() {
+      return state.adminStudioTab || 'dashboard';
+    }
+
     function paint() {
+      const active = currentTab();
       env.setView(host, [
         env.pageHead(
           'استودیوی هوشمند محتوای Xdars',
@@ -211,6 +340,7 @@
             onclick: () => {
               state.adminStudioTab = tab.id;
               paint();
+              reload();
             }
           }, h('span', { text: tab.label }))
         )),
@@ -218,19 +348,31 @@
       ]);
     }
 
+    let renderToken = 0;
+
     function show(fn) {
+      // Each load renders into its own container and only the newest one is
+      // attached: a slow section can never paint over the tab opened after it.
+      const token = (renderToken += 1);
+      const target = h('div');
       body.textContent = '';
       body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
       Promise.resolve()
-        .then(fn)
+        .then(() => fn(Object.assign({}, ctx, { body: target })))
+        .then(() => {
+          if (token !== renderToken) return;
+          body.textContent = '';
+          body.appendChild(target);
+        })
         .catch((error) => {
+          if (token !== renderToken) return;
           body.textContent = '';
           body.appendChild(env.errorBox((error && error.message) || 'بارگذاری این بخش ممکن نشد.'));
         });
     }
 
     function reload() {
-      show(SECTIONS[active] || SECTIONS.dashboard);
+      show(SECTIONS[currentTab()] || SECTIONS.dashboard);
     }
 
     const ctx = { env: env, body: body, show: show, reload: reload };
@@ -1116,16 +1258,331 @@
 
   // ------------------------------------------------------------- provider
 
+  const CREDENTIAL_STATUS = {
+    unverified: { label: 'تست‌نشده', tone: 'gray' },
+    ready: { label: 'آماده', tone: 'green' },
+    needs_review: { label: 'نیازمند بررسی', tone: 'orange' },
+    quota_exhausted: { label: 'سهمیه تمام‌شده', tone: 'red' },
+    rate_limited: { label: 'محدودیت نرخ', tone: 'orange' }
+  };
+  const CREDENTIAL_QUOTA = {
+    unknown: { label: 'نامشخص', tone: 'gray' },
+    exhausted: { label: 'تمام‌شده', tone: 'red' },
+    rate_limited: { label: 'محدودیت نرخ', tone: 'orange' }
+  };
+
+  function credentialTestText(item) {
+    if (!item.lastTestedAt && !item.lastTestStatus) return 'تست نشده';
+    if (item.lastTestStatus === 'success') return 'موفق';
+    if (item.lastTestStatus === 'failed') {
+      return 'ناموفق' + (item.lastTestError ? ' (' + item.lastTestError + ')' : '');
+    }
+    return 'نامشخص';
+  }
+
+  function credentialQuotaLabel(status) {
+    return (CREDENTIAL_QUOTA[status] && CREDENTIAL_QUOTA[status].label) || 'نامشخص';
+  }
+
+  function renderCredentialManagement(ctx, credsData) {
+    const client = ctx.env.client;
+    const providers = (credsData && credsData.providers) || [];
+    const items = (credsData && credsData.items) || [];
+    const reload = () => ctx.reload();
+
+    const nameInput = D.input({ placeholder: 'مثلاً کلید اصلی سرویس', maxlength: 120 });
+    const providerSelect = D.select(
+      providers.map((provider) => ({
+        value: provider.provider,
+        label:
+          provider.provider +
+          ' — ' +
+          (provider.costLabel || 'وضعیت هزینه نامشخص') +
+          (provider.allowed ? '' : ' (نیازمند تأیید صریح سرور)')
+      })),
+      providers.length ? providers[0].provider : '',
+      { disabled: !providers.length }
+    );
+    const keyInput = D.input({
+      type: 'password',
+      placeholder: 'API Key',
+      autocomplete: 'off',
+      spellcheck: 'false'
+    });
+    const activateCheck = D.input({ type: 'checkbox' });
+    const draftResult = h('div', { class: 'muted small' });
+    const formError = h('div');
+    const testDraftBtn = D.button('تست اتصال', { variant: 'ghost', small: true });
+    const saveBtn = D.button('ذخیره', { small: true });
+
+    testDraftBtn.addEventListener('click', ctx.env.withBusy(testDraftBtn, async () => {
+      formError.textContent = '';
+      draftResult.textContent = 'در حال تست اتصال…';
+      try {
+        const result = await client.post('/admin/content-studio/providers/credentials/test', {
+          providerKey: providerSelect.value,
+          apiKey: keyInput.value.trim()
+        });
+        draftResult.textContent = result && result.ok
+          ? 'اتصال موفق بود.'
+          : 'اتصال ناموفق بود' + (result && result.errorCode ? ' (' + result.errorCode + ')' : '');
+      } catch (error) {
+        draftResult.textContent = '';
+        formError.appendChild(ctx.env.errorBox((error && error.message) || 'تست اتصال انجام نشد.'));
+      }
+    }));
+
+    saveBtn.addEventListener('click', ctx.env.withBusy(saveBtn, async () => {
+      formError.textContent = '';
+      try {
+        await client.post('/admin/content-studio/providers/credentials', {
+          displayName: nameInput.value.trim(),
+          providerKey: providerSelect.value,
+          apiKey: keyInput.value.trim(),
+          activate: activateCheck.checked
+        });
+        D.toast('API ذخیره شد.', 'success');
+        await reload();
+      } catch (error) {
+        formError.appendChild(ctx.env.errorBox((error && error.message) || 'ذخیرهٔ API انجام نشد.'));
+      }
+    }));
+
+    const addForm = h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', { text: 'افزودن API جدید' })),
+      D.field('نام نمایشی (اجباری)', nameInput),
+      D.field('ارائه‌دهنده', providerSelect),
+      D.field('API Key', keyInput, 'کلید فقط به‌صورت رمزنگاری‌شده روی سرور نگهداری می‌شود و هرگز بازگردانده نمی‌شود.'),
+      h('label', { class: 'inline' }, activateCheck, h('span', { class: 'small', text: 'تنظیم به‌عنوان API فعال' })),
+      h('div', { class: 'inline' }, testDraftBtn, saveBtn),
+      draftResult,
+      formError
+    );
+
+    const listHost = h('div');
+    if (!items.length) {
+      listHost.appendChild(D.emptyState(
+        'هنوز API ثبت نشده است',
+        'اولین API Key را در فرم بالا با نام نمایشی و ارائه‌دهندهٔ پشتیبانی‌شده ثبت کنید؛ تا پیش از ثبت API فعال، تنظیمات محیطی سرور استفاده می‌شود.'
+      ));
+    }
+
+    items.forEach((item) => {
+      const active = item.isActive === true;
+      const statusInfo = CREDENTIAL_STATUS[item.status] || { label: item.status || 'نامشخص', tone: 'gray' };
+      const quotaInfo = CREDENTIAL_QUOTA[item.quotaStatus] || CREDENTIAL_QUOTA.unknown;
+
+      const testBtn = D.button('تست اتصال', { variant: 'ghost', small: true });
+      const activateBtn = active ? null : D.button('فعال‌سازی', { variant: 'primary', small: true });
+      const editNameBtn = D.button('ویرایش نام', { variant: 'ghost', small: true });
+      const replaceKeyBtn = D.button('جایگزینی کلید', { variant: 'ghost', small: true });
+      const historyBtn = D.button('تاریخچه', { variant: 'ghost', small: true });
+      const deleteBtn = D.button('حذف', {
+        variant: 'ghost',
+        small: true,
+        disabled: active,
+        title: active ? 'API فعال تا جایگزینی موفق قابل حذف نیست.' : ''
+      });
+      deleteBtn.classList.add('btn-danger');
+
+      testBtn.addEventListener('click', ctx.env.withBusy(testBtn, async () => {
+        try {
+          const result = await client.post('/admin/content-studio/providers/credentials/' + item.id + '/test', {});
+          D.toast(
+            result && result.ok
+              ? 'اتصال موفق بود.'
+              : 'اتصال ناموفق بود' + (result && result.errorCode ? ' (' + result.errorCode + ')' : ''),
+            result && result.ok ? 'success' : 'error'
+          );
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'تست اتصال انجام نشد.', 'error');
+        }
+      }));
+
+      if (activateBtn) {
+        activateBtn.addEventListener('click', ctx.env.withBusy(activateBtn, async () => {
+          const confirmed = await D.confirmDialog({
+            title: 'فعال‌سازی API',
+            message: 'API «' + item.displayName + '» به‌عنوان تنها API فعال استودیو تنظیم شود؟',
+            confirmText: 'فعال‌سازی'
+          });
+          if (!confirmed) return;
+          try {
+            await client.post('/admin/content-studio/providers/credentials/' + item.id + '/activate', {});
+            D.toast('API فعال شد.', 'success');
+            await reload();
+          } catch (error) {
+            D.toast((error && error.message) || 'فعال‌سازی انجام نشد.', 'error');
+          }
+        }));
+      }
+
+      const nameHost = h('div', { class: 'inline', hidden: true });
+      const nameEditInput = D.input({ value: item.displayName || '', maxlength: 120 });
+      const nameSaveBtn = D.button('ذخیرهٔ نام', { variant: 'primary', small: true });
+      nameSaveBtn.addEventListener('click', ctx.env.withBusy(nameSaveBtn, async () => {
+        try {
+          await client.patch('/admin/content-studio/providers/credentials/' + item.id, {
+            displayName: nameEditInput.value.trim()
+          });
+          D.toast('نام API ویرایش شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'ویرایش نام انجام نشد.', 'error');
+        }
+      }));
+      D.append(nameHost, [nameEditInput, nameSaveBtn]);
+      editNameBtn.addEventListener('click', () => {
+        nameHost.hidden = !nameHost.hidden;
+      });
+
+      const keyHost = h('div', { class: 'inline', hidden: true });
+      const replaceInput = D.input({
+        type: 'password',
+        placeholder: 'کلید API جدید',
+        autocomplete: 'off',
+        spellcheck: 'false'
+      });
+      const replaceSaveBtn = D.button('ذخیرهٔ کلید جدید', { variant: 'primary', small: true });
+      replaceSaveBtn.addEventListener('click', ctx.env.withBusy(replaceSaveBtn, async () => {
+        try {
+          await client.patch('/admin/content-studio/providers/credentials/' + item.id, {
+            apiKey: replaceInput.value.trim()
+          });
+          replaceInput.value = '';
+          D.toast('کلید API جایگزین شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'جایگزینی کلید انجام نشد.', 'error');
+        }
+      }));
+      D.append(keyHost, [replaceInput, replaceSaveBtn]);
+      replaceKeyBtn.addEventListener('click', () => {
+        keyHost.hidden = !keyHost.hidden;
+      });
+
+      const historyHost = h('div', { hidden: true });
+      let historyLoaded = false;
+      historyBtn.addEventListener('click', ctx.env.withBusy(historyBtn, async () => {
+        if (!historyHost.hidden && historyLoaded) {
+          historyHost.hidden = true;
+          return;
+        }
+        historyHost.hidden = false;
+        try {
+          const data = await client.get('/admin/content-studio/providers/credentials/' + item.id + '/history');
+          historyHost.textContent = '';
+          const events = data.events || [];
+          const usage = data.usage || [];
+          historyHost.appendChild(h('div', { class: 'field-label', text: 'رویدادهای ممیزی' }));
+          historyHost.appendChild(events.length
+            ? table(
+                ['زمان', 'عملیات', 'جزئیات'],
+                events.map((event) => {
+                  const view = auditEventView(event);
+                  return [
+                    event.createdAt ? U.formatDateTime(event.createdAt) : '—',
+                    view.title,
+                    auditDetailsText(view)
+                  ];
+                })
+              )
+            : h('div', { class: 'muted small', text: 'رویدادی ثبت نشده است.' }));
+          historyHost.appendChild(h('div', { class: 'field-label', text: 'مصرف این API' }));
+          historyHost.appendChild(usage.length
+            ? table(
+                ['زمان', 'وضعیت', 'سؤال', 'توکن', 'خطا'],
+                usage.map((row) => [
+                  row.createdAt ? U.formatDateTime(row.createdAt) : '—',
+                  row.status,
+                  fa(row.questionCount),
+                  fa(row.totalTokens || 0),
+                  row.errorCode || '—'
+                ])
+              )
+            : h('div', { class: 'muted small', text: 'مصرفی ثبت نشده است.' }));
+          historyLoaded = true;
+        } catch (error) {
+          historyHost.textContent = '';
+          historyHost.appendChild(ctx.env.errorBox((error && error.message) || 'تاریخچه بارگذاری نشد.'));
+        }
+      }));
+
+      deleteBtn.addEventListener('click', ctx.env.withBusy(deleteBtn, async () => {
+        if (active) {
+          D.toast('API فعال تا جایگزینی موفق قابل حذف نیست؛ ابتدا API جایگزین را فعال کنید.', 'error');
+          return;
+        }
+        const confirmed = await D.confirmDialog({
+          title: 'حذف API',
+          message: 'API «' + item.displayName + '» برای همیشه حذف شود؟ کلید رمزنگاری‌شده پاک می‌شود و این عملیات بازگشت‌پذیر نیست.',
+          confirmText: 'حذف',
+          danger: true
+        });
+        if (!confirmed) return;
+        try {
+          await client.del('/admin/content-studio/providers/credentials/' + item.id);
+          D.toast('API حذف شد.', 'success');
+          await reload();
+        } catch (error) {
+          D.toast((error && error.message) || 'حذف انجام نشد.', 'error');
+        }
+      }));
+
+      listHost.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('div', null,
+            h('strong', { text: item.displayName }),
+            h('div', { class: 'muted small', text: item.providerKey + ' · کلید: ' + (item.secretHint || '••••') })
+          ),
+          h('div', { class: 'inline' },
+            active ? badge('API فعال', 'violet') : badge('غیرفعال', 'gray'),
+            badge(statusInfo.label, statusInfo.tone),
+            item.providerAllowed === false ? badge('نیازمند تأیید صریح سرور', 'orange') : null
+          )
+        ),
+        h('div', { class: 'grid-2' },
+          h('div', null,
+            h('div', { class: 'muted small', text: 'وضعیت آخرین تست: ' + credentialTestText(item) }),
+            h('div', { class: 'muted small', text: 'وضعیت سهمیه: ' + credentialQuotaLabel(item.quotaStatus) }),
+            item.lastErrorCode ? h('div', { class: 'muted small', text: 'آخرین خطای Provider: ' + item.lastErrorCode }) : null
+          ),
+          h('div', null,
+            h('div', { class: 'muted small', text: 'آخرین استفاده: ' + (item.lastUsedAt ? U.formatDateTime(item.lastUsedAt) : '—') }),
+            h('div', { class: 'muted small', text: 'ثبت: ' + (item.createdAt ? U.formatDateTime(item.createdAt) : '—') }),
+            h('div', { class: 'muted small', text: 'آخرین تغییر: ' + (item.updatedAt ? U.formatDateTime(item.updatedAt) : '—') })
+          )
+        ),
+        active ? h('div', { class: 'muted small', text: 'برای حذف این API ابتدا API جایگزین را فعال کنید.' }) : null,
+        h('div', { class: 'inline' }, testBtn, activateBtn, editNameBtn, replaceKeyBtn, historyBtn, deleteBtn),
+        nameHost,
+        keyHost,
+        historyHost
+      ));
+    });
+
+    return card('مدیریت APIها', h('div', null,
+      h('div', { class: 'notice' }, h('span', { text: 'می‌توانید چند API Key از ارائه‌دهندگان پشتیبانی‌شده ثبت کنید؛ فقط یک API در هر زمان فعال است و کلیدها فقط ماسک‌شده نمایش داده می‌شوند.' })),
+      addForm,
+      listHost
+    ));
+  }
+
   async function renderProvider(ctx) {
     const client = ctx.env.client;
-    const data = await client.get('/admin/content-studio/providers');
+    const [data, credsData] = await Promise.all([
+      client.get('/admin/content-studio/providers'),
+      client.get('/admin/content-studio/providers/credentials')
+    ]);
     const host = h('div');
     ctx.body.textContent = '';
     D.append(ctx.body, [
       card('تنظیمات Provider هوش مصنوعی', h('div', null,
-        h('div', { class: 'notice notice-warn' }, h('span', { text: 'کلید API فقط در متغیرهای محیطی سرور (AI_API_KEY) نگهداری می‌شود و در هیچ پاسخ API، صفحه یا لاگ نمایش داده نمی‌شود. هزینهٔ Provider ممکن است به مدل، حساب، سهمیه و وضعیت صورتحساب وابسته باشد؛ Provider هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.' })),
+        h('div', { class: 'notice notice-info' }, h('span', { text: 'مدیر کل می‌تواند چند API Key را از همین پنل ثبت و مدیریت کند. Secretها فقط به‌صورت رمزنگاری‌شده روی سرور ذخیره می‌شوند و در فهرست تنها ماسک‌شده نمایش داده می‌شوند. در هر scope فقط یک API فعال است. تنظیمات قدیمی محیط سرور (AI_API_KEY) فقط در حالت fallback تعریف‌شده استفاده می‌شود. Providerهای هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیستند.' })),
         host
-      ))
+      )),
+      renderCredentialManagement(ctx, credsData || { items: [], providers: [] })
     ]);
     const items = data.items || [];
     if (!items.length) {
@@ -1183,16 +1640,24 @@
   async function renderActivity(ctx) {
     const data = await ctx.env.client.get('/admin/content-studio/activity?pageSize=50');
     ctx.body.textContent = '';
-    ctx.body.appendChild(card('گزارش فعالیت‌های استودیوی محتوا', table(
-      ['زمان', 'عملیات', 'کاربر', 'موجودیت', 'جزئیات'],
-      (data.items || []).map((item) => [
-        item.createdAt ? U.formatDateTime(item.createdAt) : '—',
-        item.action,
-        (item.actorName || item.actorEmail || '—'),
-        (item.entity || '—') + (item.entityId ? ' · ' + snippet(item.entityId, 12) : ''),
-        snippet(JSON.stringify(item.metadata || {}), 120)
-      ])
-    )));
+    const items = data.items || [];
+    ctx.body.appendChild(card('گزارش فعالیت‌های استودیوی محتوا', items.length
+      ? h('ul', { class: 'activity-feed' }, items.map((item) => {
+          const view = auditEventView(item);
+          const actor = item.actorName || item.actorEmail || 'کاربر نامشخص';
+          const entityName = item.entity ? AUDIT_ENTITY_LABELS[item.entity] || item.entity : '';
+          const entity = entityName + (item.entityId ? (entityName ? ' · ' : '') + snippet(item.entityId, 12) : '');
+          return h('li', { class: 'activity-item' },
+            h('span', { class: 'activity-dot' }),
+            h('div', { class: 'activity-body' },
+              h('strong', { text: view.title }),
+              h('span', { class: 'activity-meta', text: actor + (entity ? ' · ' + entity : '') }),
+              h('span', { class: 'activity-meta', text: auditDetailsText(view) })
+            ),
+            h('time', { class: 'activity-time', text: item.createdAt ? U.formatDateTime(item.createdAt) : '—' })
+          );
+        }))
+      : h('div', { class: 'muted small', text: 'رویدادی ثبت نشده است.' })));
   }
 
   const SECTIONS = {
