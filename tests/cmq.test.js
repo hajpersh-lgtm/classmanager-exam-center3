@@ -333,7 +333,16 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
     Object.assign({}, base, { id: 'auto-6', type: 'numeric', text: 'پاسخ عددی', options: [], answer: { value: 42, provenance: 'explicit' } }),
     Object.assign({}, base, { id: 'auto-7', type: 'short_answer', text: 'ماده وراثتی چیست؟', options: [], answer: { value: 'DNA', provenance: 'explicit' } })
   ];
-  const parsed = await validate(buildPackage({ questions, assets: [] }));
+  const parsed = await validate(buildPackage({
+    questions,
+    assets: [],
+    manifestOverrides: {
+      questionCount: 7,
+      assetCount: 0,
+      questionTypes: ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric', 'short_answer'],
+      source: { fileName: 'converted.pdf', pageCount: 4, subject: 'علوم', grade: 'هشتم', language: 'fa' }
+    }
+  }));
   assert.equal(parsed.ok, true);
   assert.deepEqual(CM.CMQ.autoGradeConversionIssues(parsed.questions), []);
 
