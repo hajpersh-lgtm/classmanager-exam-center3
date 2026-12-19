@@ -129,7 +129,8 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | --- | --- | --- |
 | `id` | yes | stable, unique within the package. A duplicate id blocks the package (`DUPLICATE_QUESTION_ID`) |
 | `number` | optional | original numbering, kept as text |
-| `type` | yes | one of the types in §5 |
+| `type` | yes | one of the types in §5; determines the actual question type imported |
+| `originalType` | optional | source question type before conversion (for example `essay`); preserved in CMQ provenance and does not change grading behaviour |
 | `text` | yes | question text, ≤ 4000 chars |
 | `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
 | `answer.value` | when the source states it | shape depends on the type (§5); `null` when unknown |
@@ -154,18 +155,15 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | CMQ type | `answer.value` | Exam Center import |
 | --- | --- | --- |
 | `single_choice` | option id, option text, or 0-based index | `mcq` (gradable) |
-| `multiple_select` | array of ids/indexes | **review-only** (`unsupported`); teacher must convert the type before approval |
+| `multiple_select` | array of ids/indexes | `multi` (gradable; all-or-nothing scoring) |
 | `true_false` | `true` / `false` | `tf` |
 | `essay` | `null` | `essay` (manual grading) |
 | `fill_blank` | string or array of accepted strings | `fill` |
-| `matching` | array of `{left, right}` | **review-only** (`unsupported`) |
+| `matching` | array of `{left, right}` | `matching` (gradable; proportional credit per correct pair) |
 | `numeric` | number | `short` with the number as accepted answer |
 | `short_answer` | string or array of accepted strings | `short` |
 
-`multiple_select` and `matching` are valid CMQ types (the schema and validator accept them)
-but this release cannot grade them. They arrive in the review workspace marked
-«ناقص یا نامعتبر» with the explanation that the type must be changed; they are never
-silently dropped and never auto-approved.
+All seven non-essay types are supported by the current question engine and automatic grader. `multiple_select` maps to `multi` and is scored all-or-nothing; `matching` is scored proportionally per correct pair. `essay` remains manual-grading only. The conversion-mode import gate accepts only these seven gradable types with a valid answer structure and positive score; every question still requires explicit teacher approval.
 
 ## 6. Answer provenance
 
