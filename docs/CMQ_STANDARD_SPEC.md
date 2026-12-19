@@ -329,6 +329,7 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
+- **Conversion-only mode is server-bound.** When the teacher unchecks «سؤال‌های تشریحی به همان شکل باقی بمانند», the client opens the review with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. Both the approval endpoint and the final import endpoint reject manual/unsupported question types and any answer provenance other than `explicit` or `inferred`. The second check is intentional: changing the browser request or calling the API directly cannot turn a conversion-only session into an ordinary import. Existing sessions and clients default to `false`, preserving the ordinary review path.
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
