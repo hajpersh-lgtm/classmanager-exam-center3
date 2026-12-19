@@ -56,7 +56,7 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
   assert.match(text, /"chapter": "فصل ۲ — کسرها"/);
   assert.match(text, /مجموع score همهٔ سؤال‌ها باید دقیقاً برابر totalScore باشد/);
   assert.match(text, /سطح قطعی جعلی نساز/);
-  assert.match(text, /یک بار \(فقط یک بار\)/);
+  assert.match(text, /یک بلوک کوتاه و یک‌باره از پرسش‌ها/);
 });
 
 test('the prompt version is bumped and carried in the text', () => {
