@@ -63,7 +63,11 @@ Asset rules:
     "pageCount": 12,
     "subject": "ریاضی",
     "grade": "ششم",
-    "language": "fa"
+    "language": "fa",
+    "pages": [
+      { "page": 1, "text": "متن کامل صفحهٔ ۱، عیناً از فایل" },
+      { "page": 2, "text": "متن کامل صفحهٔ ۲" }
+    ]
   },
   "questionCount": 20,
   "assetCount": 3,
@@ -81,6 +85,7 @@ Asset rules:
 | `createdAt` | recommended | ISO timestamp; unreadable value → warning |
 | `source.fileName` | recommended | original document name |
 | `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
+| `source.pages` | recommended | the text of the uploaded document, page by page: `[{ "page": 1, "text": "…" }]`. It is the **only** evidence a question can be verified against (section 7.1). Without it every question stays `needs_review` and a `SOURCE_TEXT_MISSING` warning is reported. Each page text is bounded to 20 000 characters, at most 2 000 pages and 4 000 000 characters in total |
 | `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
 | `totalScore` (or `source.totalScore`) | optional | number `0 < totalScore ≤ 100`: the whole exam's mark when the source states one. It is only **compared** with the sum of the question scores; a disagreement is reported as `SCORE_TOTAL_MISMATCH` and the stated total is kept exactly. An unusable value is dropped with a warning, never guessed |
 | `assetCount` | optional | count of **referenced** assets; mismatch → warning |
@@ -204,6 +209,29 @@ Derived states (`CMQ.deriveStatus`):
 High confidence is **not** approval: nothing enters the question bank without
 `approved = true`, which only a teacher action sets. Editing any field clears approval and
 moves the question out of `high` (the extraction confidence no longer describes the text).
+
+### 7.1 Source grounding (content verdicts)
+
+`CMQ.evaluateContent` decides, per question, whether its content actually exists in the
+uploaded document. It reads **only** `manifest.source.pages`: `provenance: "explicit"`, a
+confidence score and a page number inside `pageCount` are claims the extractor wrote, and an
+invented question can carry all three, so none of them verifies anything.
+
+| Verdict | Label in UI | Rule |
+| --- | --- | --- |
+| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the source text, on the page the question records |
+| `needs_review` | نیازمند بررسی منبع | the source text does not settle it: the package carries no `source.pages`, the cited page carries no text, an option/answer/explanation was not found, a partial match, an `inferred` answer, or no recorded page. The teacher may approve it after reading the evidence |
+| `rejected` | خارج از منبع | the question text appears nowhere in the document, the answer is missing or of `unknown` provenance, or the page is beyond `pageCount`. It can never be approved |
+
+Matching normalizes Persian/Arabic letters and digits, drops diacritics and zero-width marks,
+and ignores generic exam phrasing, so a shared «کدام گزینه» never counts as content. A short
+field (an option such as «۴») must match completely; a longer one needs at least two shared
+content words and 60 % coverage. The evidence — the page and the excerpt that supported each
+field — is kept on `content.evidence` and shown in the review card.
+
+A content verdict never rejects the package: one out-of-source question is marked and kept out
+of the import while the rest stay reviewable. Package-level ZIP integrity, path and security
+failures still stop the whole package.
 
 ## 8. Validation rules and limits
 

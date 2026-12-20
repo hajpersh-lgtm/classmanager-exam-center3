@@ -26,6 +26,7 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'shared-games.js',
   'backup.js',
   'auth.js',
+  'cmq-source-evidence.js',
   'cmq.js',
   'cmq-prompt.js',
   'cmq-review-session.js',

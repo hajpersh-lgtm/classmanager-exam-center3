@@ -130,6 +130,9 @@
     }
     panel.appendChild(confidencePanel(draft));
 
+    const evidenceBlock = evidencePanel(draft);
+    if (evidenceBlock) panel.appendChild(evidenceBlock);
+
     const gallery = D.assetGallery(draft.assets, { alt: 'تصویر سؤال' });
     if (gallery) {
       panel.appendChild(h('div', { class: 'cmq-source-block' }, h('b', { text: 'تصویرهای سؤال' }), gallery));
@@ -168,6 +171,70 @@
     return h('div', { class: 'cmq-compact-reason-box' + (rejected ? ' is-rejected' : '') },
       D.icon(rejected ? 'x' : 'info', 15),
       list
+    );
+  }
+
+  const EVIDENCE_STATE = {
+    matched: { label: 'در منبع یافت شد', tone: 'green' },
+    partial: { label: 'تطبیق ناقص', tone: 'orange' },
+    missing: { label: 'در منبع یافت نشد', tone: 'red' },
+    none: { label: 'قابل تطبیق نیست', tone: 'gray' }
+  };
+
+  function evidenceChip(state) {
+    const meta = EVIDENCE_STATE[state] || EVIDENCE_STATE.none;
+    return D.badge(meta.label, meta.tone);
+  }
+
+  function evidenceLine(label, row) {
+    if (!row) return null;
+    return h('div', { class: 'cmq-evidence-row' },
+      h('span', { class: 'cmq-evidence-label', text: label }),
+      evidenceChip(row.state),
+      row.page ? D.badge('صفحه ' + U.faNum(row.page), 'gray') : null,
+      row.excerpt ? h('p', { class: 'cmq-evidence-text', text: '«' + row.excerpt + '»' }) : null
+    );
+  }
+
+  /**
+   * The page and excerpt behind a verdict. A question is only «مطابق منبع» when
+   * its own words were found in the source text, so this panel shows exactly
+   * what was matched and what was not.
+   */
+  function evidencePanel(draft) {
+    const evidence = draft && draft.content ? draft.content.evidence : null;
+    if (!evidence) return null;
+    const box = h('div', { class: 'cmq-source-block cmq-evidence' }, h('b', { text: 'شاهد متن منبع' }));
+    if (!evidence.sourcePages) {
+      box.appendChild(h('p', { class: 'tiny muted', text: 'متن سند منبع همراه بسته نیامده است؛ تطبیق سؤال با فایل انجام نشد.' }));
+      return box;
+    }
+    box.appendChild(h('p', {
+      class: 'tiny muted',
+      text: 'تطبیق با متن ' + U.faNum(evidence.sourcePages) + ' صفحهٔ استخراج‌شده از فایل منبع انجام شده است.'
+    }));
+    const textLine = evidenceLine('متن سؤال', evidence.text);
+    if (textLine) box.appendChild(textLine);
+    (evidence.options || []).forEach((row) => {
+      const line = evidenceLine('گزینهٔ ' + U.faNum((row.index || 0) + 1), row);
+      if (line) box.appendChild(line);
+    });
+    const answerLine = evidenceLine('پاسخ صحیح', evidence.answer);
+    if (answerLine) box.appendChild(answerLine);
+    const explanationLine = evidenceLine('توضیح', evidence.explanation);
+    if (explanationLine) box.appendChild(explanationLine);
+    return box;
+  }
+
+  /** The excerpt that supported the question, quoted on the compact card. */
+  function evidenceQuote(draft) {
+    const evidence = draft && draft.content ? draft.content.evidence : null;
+    const text = evidence && evidence.text;
+    if (!text || !text.excerpt) return null;
+    return h('div', { class: 'cmq-evidence-quote' },
+      D.icon('search', 14),
+      h('span', { class: 'cmq-evidence-page', text: text.page ? 'شاهد صفحهٔ ' + U.faNum(text.page) : 'شاهد متن منبع' }),
+      h('span', { class: 'cmq-evidence-snippet', text: text.excerpt })
     );
   }
 
@@ -226,6 +293,7 @@
           )
         )
       ),
+      evidenceQuote(q),
       contentReasons(q),
       h('div', { class: 'cmq-compact-actions' },
         editBtn,

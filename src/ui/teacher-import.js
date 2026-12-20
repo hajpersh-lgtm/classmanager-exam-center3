@@ -99,6 +99,9 @@
           D.badge(U.faNum(content.needsReview) + ' نیازمند بررسی', 'orange'),
           D.badge(U.faNum(content.rejected) + ' ردشده', content.rejected ? 'red' : 'gray')
         ));
+        if (!content.sourcePages) {
+          wrap.appendChild(D.notice('بسته متن سند منبع (source.pages) را همراه ندارد؛ هیچ سؤالی با فایل بارگذاری‌شده تطبیق داده نشد و همه در وضعیت «نیازمند بررسی» می‌مانند. برای تطبیق خودکار، بسته را با پرامپت نسخهٔ ' + CM.CMQ_PROMPT.version + ' بسازید که متن هر صفحهٔ منبع را هم می‌خواهد.', 'warn'));
+        }
         if (content.rejectedQuestions.length) {
           const list = h('div', { class: 'cmq-rejected-list', style: { marginTop: '8px' } });
           content.rejectedQuestions.forEach((row) => {

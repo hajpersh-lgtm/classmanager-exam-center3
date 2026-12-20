@@ -179,7 +179,11 @@
       const batch = requireEditableBatch(st, batchId);
       const index = findDraft(batch, draftId);
       const current = batch.questions[index];
-      const next = Q.applyDraftPatch(current, patch);
+      // Re-grounded against the pages the batch's manifest carries, so an edit
+      // is validated against the same document the package came from.
+      const next = Q.applyDraftPatch(current, patch, {
+        pages: batch.manifest && batch.manifest.source ? batch.manifest.source.pages : null
+      });
       next.id = current.id;
       next.order = current.order;
       next.cmqId = current.cmqId;

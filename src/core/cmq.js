@@ -604,6 +604,16 @@
     if (!source.fileName && !raw.sourceFileName) {
       warnings.push(issue('MANIFEST_WARNING', 'نام سند منبع در بسته ثبت نشده است.', 'warn'));
     }
+    // Without the document's own text there is nothing to match a question
+    // against, so every question stays in review. That is a package-level
+    // warning about grounding, never a structural error.
+    if (!CM.cmqSource.normalizePages(source.pages).length) {
+      warnings.push(issue(
+        'SOURCE_TEXT_MISSING',
+        'متن سند منبع (source.pages) در بسته نیامده است؛ هیچ سؤالی با فایل بارگذاری‌شده تطبیق داده نمی‌شود و همه در وضعیت «نیازمند بررسی» می‌مانند.',
+        'warn'
+      ));
+    }
     const extraction = raw.extraction && typeof raw.extraction === 'object' ? raw.extraction : {};
     // The whole exam's mark, when the source states one. It is only ever
     // compared with the question scores: the package's total is never rewritten
@@ -623,7 +633,11 @@
         pageCount: toNumber(source.pageCount),
         subject: U.safeText(source.subject || '', 60),
         grade: U.safeText(source.grade || '', 20),
-        language: U.safeText(source.language || '', 20)
+        language: U.safeText(source.language || '', 20),
+        // The text of the uploaded document, page by page. It is what a
+        // question is actually matched against; without it nothing can be
+        // verified, only reviewed.
+        pages: CM.cmqSource.normalizePages(source.pages)
       },
       questionCount: toNumber(raw.questionCount),
       assetCount: toNumber(raw.assetCount),
@@ -862,28 +876,56 @@
     return !!(draft && draft.content && draft.content.verdict === CONTENT.rejected);
   }
 
+  /** One answer value, or the correct option text, that must be in the source. */
+  function answerTexts(draft) {
+    const options = Array.isArray(draft.options) ? draft.options : [];
+    if (draft.type === 'numeric') return draft.numericAnswer == null ? [] : [String(draft.numericAnswer)];
+    if (draft.type === 'matching') {
+      return (draft.pairs || []).map((pair) => (pair && pair.right) || '').filter(Boolean);
+    }
+    if (draft.type === 'short' || draft.type === 'fill') return (draft.acceptedAnswers || []).filter(Boolean);
+    if (draft.type === 'mcq' || draft.type === 'multi') {
+      const indexes = draft.type === 'mcq' ? [draft.correct] : (draft.correctIndexes || []);
+      return indexes.map((index) => options[index]).filter((text) => typeof text === 'string' && text);
+    }
+    return [];
+  }
+
+  function evidenceRow(found) {
+    if (!found) return null;
+    return { state: found.state, page: found.page == null ? null : found.page, excerpt: found.excerpt || '' };
+  }
+
   /**
    * Checks one extracted question against the document it claims to come from.
    *
-   * The package alone can not prove that a sentence exists in the PDF, so this
-   * check works on what the package states about its own grounding — and it
-   * trusts none of it blindly:
+   * Nothing the package says *about itself* can verify a question: `explicit`
+   * provenance, a confidence score and a page number inside the page count are
+   * claims the extractor wrote, and an invented question can carry all three.
+   * The only thing that verifies a question here is its own content being found
+   * in the source text the package carries for the uploaded file
+   * (`manifest.source.pages`, indexed by CM.cmqSource):
    *
-   *  - an answer whose origin is `unknown` is not in the source: the question is
-   *    rejected (its own options/explanation may carry the same invented data),
-   *  - an `inferred` answer was derived, not read, so it stays for the teacher,
-   *  - a location the source can not have (a page beyond its page count) is a
-   *    false claim about the document and rejects the question,
-   *  - a question with no recorded location can not be matched to the file, so
-   *    the teacher must look at it before it goes anywhere.
+   *  - the question text must be found in the source; when none of its content
+   *    words exist anywhere in the document, the question is rejected — it was
+   *    not taken from this file,
+   *  - every option, the correct answer and the explanation are matched the
+   *    same way; a field that is not found keeps the question in `needs_review`
+   *    so the teacher decides, with the evidence and the excerpt in front of
+   *    them,
+   *  - a package that carries no source text can not ground anything, so every
+   *    question stays `needs_review` — never `verified`,
+   *  - an answer whose origin is `unknown` (or missing) is rejected, an
+   *    `inferred` answer stays for the teacher, and a page the document can not
+   *    have rejects the question, exactly as before.
    *
-   * `explicit` is a claim too, so it is never accepted on its own: it only
-   * yields `verified` together with a location inside the document.
+   * The evidence — the page each field was found on and the excerpt that
+   * supported it — is returned on `content.evidence` and shown during review.
    */
   function evaluateContent(draft, options) {
     const opts = options || {};
     if (!draft) {
-      return { verdict: CONTENT.rejected, reasons: [contentReason('CONTENT_EMPTY', 'سؤال ساختار معتبری ندارد.')], page: null };
+      return { verdict: CONTENT.rejected, reasons: [contentReason('CONTENT_EMPTY', 'سؤال ساختار معتبری ندارد.')], page: null, evidence: null };
     }
     const reasons = [];
     const page = toNumber(draft.page);
@@ -891,6 +933,9 @@
     const pageCount = toNumber(opts.pageCount);
     const manual = draft.type === 'essay' || draft.type === 'unsupported';
     const answerMissing = (draft.warnings || []).some((w) => w.code === 'ANSWER_MISSING' || w.code === 'INVALID_ANSWER');
+    // What the source actually supported, field by field. It is stored on the
+    // draft so the teacher sees the page and the excerpt behind a verdict.
+    const evidence = { sourcePages: 0, text: null, options: [], answer: null, explanation: null };
 
     if (!manual) {
       if (answerMissing) {
@@ -929,11 +974,139 @@
       reasons.push(contentReason('CONTENT_TYPE_UNSUPPORTED', 'نوع این سؤال در برنامه پشتیبانی نمی‌شود.', 'warn'));
     }
 
+    // ---- grounding against the document itself -------------------------------
+    const source = CM.cmqSource.index(opts.pages);
+    evidence.sourcePages = source.pages;
+    if (!source.pages) {
+      reasons.push(contentReason(
+        'CONTENT_SOURCE_TEXT_MISSING',
+        'متن سند منبع همراه بسته نیامده است؛ محتوای این سؤال با فایل بارگذاری‌شده تطبیق داده نشد و باید توسط معلم بررسی شود.',
+        'warn'
+      ));
+    } else {
+      const cited = hasPage ? page : null;
+      if (cited != null && !source.byPage.has(cited)) {
+        reasons.push(contentReason(
+          'CONTENT_PAGE_NOT_IN_SOURCE',
+          'متن صفحهٔ ' + U.faNum(cited) + ' در بستهٔ منبع نیست؛ تطبیق سؤال با همان صفحه ممکن نشد.',
+          'warn'
+        ));
+      }
+
+      const text = CM.cmqSource.locate(source, draft.text, cited);
+      evidence.text = evidenceRow(text);
+      if (text.state === 'missing') {
+        reasons.push(contentReason(
+          'CONTENT_TEXT_NOT_IN_SOURCE',
+          'متن این سؤال در سند بارگذاری‌شده پیدا نشد؛ محتوای آن از این فایل استخراج نشده است.'
+        ));
+      } else if (text.state === 'partial') {
+        reasons.push(contentReason(
+          'CONTENT_TEXT_PARTIAL',
+          'تنها بخشی از واژه‌های متن سؤال در سند منبع پیدا شد؛ تطبیق کامل نشد و بررسی معلم لازم است.',
+          'warn'
+        ));
+      } else if (text.state === 'none') {
+        reasons.push(contentReason(
+          'CONTENT_TEXT_UNMATCHABLE',
+          'متن سؤال واژهٔ محتوایی قابل تطبیق با سند ندارد؛ تطبیق خودکار ممکن نیست.',
+          'warn'
+        ));
+      } else if (cited != null && text.page !== cited) {
+        reasons.push(contentReason(
+          'CONTENT_TEXT_ON_OTHER_PAGE',
+          'متن سؤال در صفحهٔ ' + U.faNum(text.page) + ' پیدا شد، نه صفحهٔ ' + U.faNum(cited) + ' که ثبت شده است.',
+          'warn'
+        ));
+      }
+
+      // Every option must come from the document: a distractor invented from
+      // general knowledge is exactly what this check exists to catch.
+      if (draft.type === 'mcq' || draft.type === 'multi') {
+        (draft.options || []).forEach((option, index) => {
+          const found = CM.cmqSource.locate(source, option, cited);
+          evidence.options.push(Object.assign({ index: index, text: U.safeText(option, 120) }, evidenceRow(found)));
+          if (found.state === 'matched') return;
+          const number = U.faNum(index + 1);
+          if (found.state === 'missing') {
+            reasons.push(contentReason(
+              'CONTENT_OPTION_NOT_IN_SOURCE',
+              'گزینهٔ ' + number + ' («' + U.safeText(option, 60) + '») در متن منبع پیدا نشد؛ گزینهٔ ساخته‌شده بیرون از فایل مجاز نیست.',
+              'warn'
+            ));
+          } else if (found.state === 'partial') {
+            reasons.push(contentReason(
+              'CONTENT_OPTION_PARTIAL',
+              'گزینهٔ ' + number + ' فقط بخشی از واژه‌هایش در منبع پیدا شد؛ بررسی معلم لازم است.',
+              'warn'
+            ));
+          } else {
+            reasons.push(contentReason(
+              'CONTENT_OPTION_UNMATCHABLE',
+              'گزینهٔ ' + number + ' واژهٔ محتوایی قابل تطبیق با سند ندارد؛ بررسی معلم لازم است.',
+              'warn'
+            ));
+          }
+        });
+      }
+
+      // The correct answer itself must be in the source: for a choice question
+      // that is the correct option's own evidence, a true/false claim is the
+      // statement, and every other type is matched by its accepted value.
+      if (!manual) {
+        if (draft.type === 'mcq' || draft.type === 'multi') {
+          const indexes = draft.type === 'mcq' ? [draft.correct] : (draft.correctIndexes || []);
+          const picked = indexes
+            .map((index) => evidence.options.find((row) => row.index === index))
+            .filter(Boolean);
+          if (picked.length) {
+            const unmatched = picked.find((row) => row.state !== 'matched');
+            evidence.answer = unmatched
+              ? { state: unmatched.state, page: unmatched.page, excerpt: unmatched.excerpt }
+              : { state: 'matched', page: picked[0].page, excerpt: picked[0].excerpt };
+          }
+        } else if (draft.type === 'tf') {
+          evidence.answer = evidence.text;
+        } else {
+          const values = answerTexts(draft);
+          if (values.length) {
+            const found = values.map((value) => CM.cmqSource.locate(source, value, cited));
+            const unmatched = found.find((row) => row.state !== 'matched');
+            evidence.answer = unmatched
+              ? { state: unmatched.state, page: unmatched.page, excerpt: unmatched.excerpt }
+              : { state: 'matched', page: found[0].page, excerpt: found[0].excerpt };
+          }
+        }
+        if (evidence.answer && evidence.answer.state !== 'matched') {
+          reasons.push(contentReason(
+            'CONTENT_ANSWER_NOT_FOUND_IN_TEXT',
+            'پاسخ صحیح در متن منبع پیدا نشد؛ درستی آن از فایل بارگذاری‌شده قابل اثبات نیست.',
+            'warn'
+          ));
+        }
+      }
+
+      // An explanation the document does not contain is the extractor's own
+      // reasoning, so it can never pass as extracted content.
+      if (draft.explanation) {
+        const found = CM.cmqSource.locate(source, draft.explanation, cited);
+        evidence.explanation = evidenceRow(found);
+        if (found.state !== 'matched') {
+          reasons.push(contentReason(
+            'CONTENT_EXPLANATION_NOT_IN_SOURCE',
+            'توضیح یا پاسخ تشریحی در متن منبع پیدا نشد؛ بخشی از آن نوشتهٔ استخراج‌کننده است و باید بررسی شود.',
+            'warn'
+          ));
+        }
+      }
+    }
+
     const rejected = reasons.some((row) => row.severity === 'error');
     return {
       verdict: rejected ? CONTENT.rejected : reasons.length ? CONTENT.needs_review : CONTENT.verified,
       reasons: reasons,
-      page: hasPage ? page : null
+      page: hasPage ? page : null,
+      evidence: evidence
     };
   }
 
@@ -945,17 +1118,26 @@
       verified: 0,
       needsReview: 0,
       rejected: 0,
+      // How many pages of the source document the package actually carried:
+      // zero means no question could be matched against the file at all.
+      sourcePages: 0,
       rejectedQuestions: [],
       reviewQuestions: []
     };
     rows.forEach((draft, index) => {
       if (!draft) return;
       const content = draft.content || { verdict: CONTENT.needs_review, reasons: [] };
+      const evidence = content.evidence || null;
+      if (evidence && evidence.sourcePages > out.sourcePages) out.sourcePages = evidence.sourcePages;
       const row = {
         number: draft.number || U.faNum(index + 1),
         text: U.safeText(draft.text || '', 120),
         page: draft.page == null ? null : draft.page,
-        reasons: (content.reasons || []).map((reason) => reason.message)
+        reasons: (content.reasons || []).map((reason) => reason.message),
+        // The page and excerpt the source actually supported, so the report
+        // shows what was checked instead of only what failed.
+        evidencePage: evidence && evidence.text ? evidence.text.page : null,
+        excerpt: evidence && evidence.text ? U.safeText(evidence.text.excerpt || '', 200) : ''
       };
       if (content.verdict === CONTENT.rejected) {
         out.rejected += 1;
@@ -1148,7 +1330,9 @@
       // package: a single out-of-source question is marked and kept out of the
       // import while the rest stay reviewable.
       draft.sourcePageCount = pageCount;
-      draft.content = evaluateContent(draft, { pageCount: pageCount });
+      // The package's own page text is the only evidence a question can be
+      // verified against; it travels with the manifest for the whole batch.
+      draft.content = evaluateContent(draft, { pageCount: pageCount, pages: manifest.source ? manifest.source.pages : null });
       draft.status = deriveStatus(draft, thresholds);
     });
 
@@ -1448,9 +1632,16 @@
       edited: true,
       bankQuestionId: null
     };
-    // A question the teacher wrote themselves is grounded by their own review;
-    // it has no source page to match against.
-    draft.content = { verdict: CONTENT.verified, reasons: [], page: null, manual: true };
+    // A question the teacher wrote themselves carries no source evidence, so it
+    // is never reported as matching the document: it is theirs to review and
+    // approve, and the card says so.
+    draft.content = {
+      verdict: CONTENT.needs_review,
+      reasons: [contentReason('CONTENT_MANUAL_NO_SOURCE', 'این سؤال دستی نوشته شده است و شاهدی از فایل منبع ندارد؛ تأیید آن با معلم است.', 'warn')],
+      page: null,
+      manual: true,
+      evidence: null
+    };
     draft.status = deriveStatus(draft);
     return draft;
   }
@@ -1460,7 +1651,8 @@
    * Editing an answer marks provenance as teacher-confirmed — the package's
    * own claim is never silently kept once a human changed the content.
    */
-  function applyDraftPatch(draft, patch) {
+  function applyDraftPatch(draft, patch, options) {
+    const opts = options || {};
     const next = U.deepClone(draft);
     const p = patch || {};
     if (p.text != null) next.text = U.safeText(p.text, LIMITS.maxQuestionText);
@@ -1566,7 +1758,9 @@
     // Re-decide the content verdict for the edited question only; a teacher
     // confirmation is what can clear a rejected answer, never a silent default.
     if (next.content) {
-      next.content = evaluateContent(next, { pageCount: next.sourcePageCount });
+      // An edit is re-grounded against the same source pages, so fixing a
+      // question can earn evidence and a fabricated one can never keep it.
+      next.content = evaluateContent(next, { pageCount: next.sourcePageCount, pages: opts.pages || null });
     }
     next.status = deriveStatus(next);
     return next;

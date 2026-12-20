@@ -101,7 +101,12 @@
    */
   function update(session, key, patch) {
     const item = find(session, key);
-    item.draft = Q.applyDraftPatch(item.draft, patch || {});
+    // The session's report carries the package manifest, so an edited question
+    // is re-matched against the same source pages it was imported with.
+    const manifest = session && session.report ? session.report.manifest : null;
+    item.draft = Q.applyDraftPatch(item.draft, patch || {}, {
+      pages: manifest && manifest.source ? manifest.source.pages : null
+    });
     item.draft.status = Q.deriveStatus(item.draft);
     item.approved = false;
     item.approvalHash = null;

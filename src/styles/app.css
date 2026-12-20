@@ -2955,6 +2955,22 @@ input.runner-answer { min-height: 48px; }
 .cmq-compact-reasons { margin: 0; padding-inline-start: 16px; font-size: 11px; line-height: 1.9; }
 .cmq-compact-reasons li.is-error { color: var(--red); }
 .cmq-compact-reasons li.is-warn { color: var(--orange); }
+/* Source evidence: the page and excerpt a content verdict was based on. */
+.cmq-evidence-quote {
+  display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap;
+  margin-top: 6px; padding: 6px 8px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line);
+  color: var(--ink-2); font-size: 11px; line-height: 1.8;
+}
+.cmq-evidence-page { font-weight: 700; white-space: nowrap; }
+.cmq-evidence-snippet { opacity: .85; }
+.cmq-evidence-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 5px 0; border-top: 1px dashed var(--line); font-size: 11px;
+}
+.cmq-evidence-row:first-of-type { border-top: 0; }
+.cmq-evidence-label { font-weight: 700; min-width: 64px; }
+.cmq-evidence-text { margin: 2px 0 0; width: 100%; opacity: .8; }
 .cmq-compact-details { border-top: 1px solid var(--line); background: #fdfcff; }
 .cmq-compact-details[hidden] { display: none; }
 .cmq-compact.is-rejected { border-inline-start-color: var(--red); }
