@@ -241,6 +241,17 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.ok(scan.body.document.emptyPages.includes(1));
   });
 
+  await t.test('a page clipped at the extraction limit is marked partial, never complete', async () => {
+    const actor = await teacher('صفحهٔ طولانی');
+    const longPage = textPdf('متن آزمون '.repeat(3500));
+    const uploaded = await uploadSource(actor, longPage, 'long-page.pdf');
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+    assert.equal(uploaded.body.document.extractionStatus, 'partial');
+    assert.equal(uploaded.body.document.extractionReason, 'page-limit');
+    assert.ok(uploaded.body.document.pages[0].text.length <= 20000);
+  });
+
+
   await t.test('a question found in the uploaded document is verified and keeps its evidence', async () => {
     const actor = await teacher('سؤال معتبر');
     const uploaded = await uploadSource(actor, pdf);
