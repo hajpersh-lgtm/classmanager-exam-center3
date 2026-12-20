@@ -344,8 +344,10 @@ teacher and the server clock; no request body can supply one, and `withContentAp
 records it when the server's own re-grounding passes. Any edit that changes the reviewed content
 (text, options, the answer, points, the explanation, images) produces a different fingerprint,
 so the approval is not carried over — the question falls back to `needs_review` and the exam
-routes refuse it until it is approved again. The previous approval record is never rewritten: it
-stays in the audit log (`cmq.question_source_approved`), and the row simply stops claiming it.
+routes refuse it until it is approved again. The previous approval record is never rewritten or
+edited away: the import it arrived with is audited (`questions.imported`, naming the review
+session), a re-approval is its own `cmq.question_source_approved` event, and the row simply stops
+claiming the old approval.
 An explicit re-approval is `PATCH /questions/:id` with `approveSource: true`: the teacher's
 action, the session's identity, and the server's own re-grounding — a re-approval the document
 does not support is refused and saves nothing.
@@ -480,7 +482,21 @@ publishing and backup/restore instead of living only in the review screen.
   "confirmation": null,              // written only by an authenticated teacher review
   "confidence": { "overall": 0.91, "text": 0.94, "options": 0.9, "answer": 0.88, "score": 0.92, "image": 0.7 },
   "importedAt": "2026-01-02T03:04:05.000Z",
-  "importBatchId": "server-side uuid of the import request"
+  "importBatchId": "server-side uuid of the import request",
+  "sourceEvidence": {                // the server's own grounding result — see the rules below
+    "verdict": "verified",
+    "documentId": "…",               // the document the server extracted
+    "fileHash": "sha256 of the uploaded file's bytes",
+    "extractionStatus": "complete",
+    "pages": 12,
+    "contentFingerprint": "sha256 of the reviewed content",
+    "text": { "state": "found", "page": 4, "excerpt": "…" },
+    "options": [ { "index": 0, "text": "…", "state": "found", "page": 4, "excerpt": "…" } ],
+    "answer": { "state": "found", "page": 4, "excerpt": "…" },
+    "explanation": { "state": "found", "page": 4, "excerpt": "…" },
+    "reasons": [ { "code": "CONTENT_NO_LOCATION", "severity": "warn" } ],
+    "approval": { "by": "teacher uuid", "at": "…", "verdict": "verified", "contentFingerprint": "…" }
+  }
 }
 ```
 
@@ -511,6 +527,37 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   confirmation record, and it can never be downgraded. Only the owner-teacher edit route issues a
   confirmation: an administrator moderating someone else's question passes no reviewer, so a
   moderation edit never confirms an answer and never audits one either.
+- **The grounding result is the server's own measurement.** `sourceEvidence` is written by the
+  server from the document it extracted itself (`backend/src/modules/questions/cmq-source-verify.ts`):
+  the document id, the SHA-256 of the exact bytes, the extraction status, the page count, the page
+  and excerpt behind the text, every option, the answer and the explanation, the reason codes, and
+  the fingerprint of the content it was computed for. A package, a create body or an edit body can
+  never supply one — `sanitizeCmqProvenance` reads it back only from storage, and a malformed block
+  is dropped rather than partly kept.
+- **The fingerprint is what an approval is bound to.** `contentFingerprint` is a SHA-256 over
+  everything a teacher can edit (text, options, the answer, points, the explanation, images) and
+  nothing about its provenance, so it says nothing about where the question came from and
+  everything about *what* was reviewed. It is recomputed from the stored payload before a question
+  may join an exam, so a row edited after it was verified no longer matches.
+- **Approvable is not approved.** `sourceEvidence.approval` is the teacher's explicit approval of
+  exactly that content: who approved it (`by`, from the session), when (the server clock), the
+  verdict it was recorded for, and the fingerprint it covers. Only two routes write it — the import
+  of a reviewed package, from the approval row it has just verified, and an explicit re-approval of
+  a stored question (`PATCH /questions/:id` with `approveSource: true`, refused and saved nowhere
+  when the server's own re-grounding does not make the content approvable). No request body can
+  supply one. The audit trail names each one: an import records `questions.imported` with
+  `{ count, reviewId }`, so the session the approvals came from is identified, and a re-approval
+  records `cmq.question_source_approved` with the verdict and the fingerprint it was given for.
+- **An approval does not survive a change.** An edit that rewrites any content field produces a
+  different fingerprint, so the approval is not carried onto the re-grounded evidence
+  (`carryContentApproval`) and the question has to be approved again; a stored approval whose
+  fingerprint does not match the evidence it sits on is dropped on read
+  (`normalizeContentApproval`), so it authorizes nothing.
+- **The approval is outside the hash that authorized it.** The import approval hash deliberately
+  excludes `sourceEvidence.approval` (`hashedEvidence` in
+  `backend/src/modules/questions/cmq-import-approval.ts`), so recording the approval at import can
+  not change the hash that verified it. Everything else in the evidence — the verdict, the
+  document, the file hash, the fingerprint and the reasons — stays covered.
 - **A backup can not forge a confirmation.** A workspace backup is JSON a manager can edit, so a
   structurally valid `confirmation` record is not proof on its own. The server signs the
   confirmation with a server-only HMAC over `by`, `at`, `method` and the question's row id (key
@@ -570,7 +617,7 @@ rather than merely unlikely:
 
 | Relationship | On delete of the parent |
 | --- | --- |
-| `cmq_source_documents.workspace_id` → `workspaces` | `CASCADE` — a document belongs to its workspace and has no meaning outside it |
+| `cmq_source_documents.workspace_id` → `workspaces` | `RESTRICT` — the page text is the teacher's own uploaded content, so a workspace delete may not destroy it silently; delete or quarantine those documents deliberately first |
 | `cmq_source_documents.uploaded_by` → `users` | `RESTRICT` — an uploader is not hard-deleted while their documents exist (the application soft-deletes users) |
 | `cmq_import_reviews.workspace_id` → `workspaces` | `CASCADE` |
 | `cmq_import_reviews.teacher_id` → `users` | `CASCADE` — a review session is ephemeral (it expires on its own) |
@@ -579,21 +626,37 @@ rather than merely unlikely:
 | `cmq_import_approvals.workspace_id` → `workspaces` | `CASCADE` |
 | `cmq_import_approvals.teacher_id` → `users` | `CASCADE` |
 
-Rows that would violate a constraint are repaired before it is added, and only where the repair
-loses nothing:
+Rows that would violate a constraint are repaired before it is added, and nothing is deleted
+before it is archived:
 
-- a review that names a document which no longer exists loses only that reference (its teacher,
-  its approvals and its other facts are untouched);
-- an approval whose review session is gone is deleted — it can authorize nothing, because the
-  session is what proves who approved what;
-- a document whose **workspace** is gone is *not* deleted. Its page text is the teacher's own
-  uploaded content, so the migration stops with the counts and instructions instead of
-  destroying it. Restore those workspaces, or delete the rows deliberately, then run it again.
+- **lossless repair.** A review that names a document which no longer exists simply loses that
+  reference — its teacher, its approvals and its other facts are untouched. The pass runs before
+  the quarantine and again after it, so a session that named a document the quarantine removed is
+  not left dangling either, exactly what the `SET NULL` key enforces from then on.
+- **quarantine, never a silent delete.** Every other orphan — an approval without its session,
+  workspace or teacher; a review without its workspace or teacher; a document without its
+  workspace or uploader — is copied whole into `cmq_orphan_archive` and only then deleted. The
+  archive row keeps the table name, the row id, a short reason code (`workspace_missing`,
+  `teacher_missing`, …), the full row as `jsonb` (including a document's extracted page text) and
+  `quarantined_at`. `UNIQUE (table_name, row_id)` with `ON CONFLICT DO NOTHING` means a re-run
+  archives nothing twice.
+- **no unarchived content is destroyed, and no valid row is touched.** A `RAISE NOTICE` per table
+  reports how many rows this run quarantined, and a defensive check before the constraints are
+  added stops the migration if any orphan of the seven kinds somehow survived the pass (the
+  archive already holds what was quarantined). A row is only quarantined when the parent it
+  requires is already gone.
 
 The indexes the migrations create are declared on the entities (`cmq_source_documents_owner_idx`,
 `cmq_import_reviews_owner_idx`, `cmq_import_reviews_expiry_idx`,
 `cmq_import_reviews_source_document_idx`, `cmq_import_approvals_owner_idx`), so the entity
-metadata and the migrated schema describe the same table.
+metadata and the migrated schema describe the same table. The one exception is
+`cmq_orphan_archive_table_idx`, which indexes the archive this migration creates: the archive is a
+migration-owned table with no entity behind it, and it is retained evidence of what past runs
+quarantined.
+
+Rolling back this migration drops the eight foreign keys and nothing else: the archive is never
+dropped, and `cmq_import_reviews_source_document_idx` stays because its column belongs to migration
+`1700000004300` (which remains applied) and the entity metadata declares the index.
 
 ### 12.2 Rolling back the source-document migration (`1700000004300`)
 
