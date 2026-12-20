@@ -114,10 +114,17 @@ test('review session — conversion mode cannot approve or import essay or non-g
 test('review session — conversion mode rejects unknown answer provenance but accepts teacher confirmation', () => {
   setup();
   const unknown = R.create(reportOf([mcq({ provenance: 'unknown' })]), { autoGradeOnly: true });
-  // An answer whose origin the document does not establish is `needs_review`,
-  // which is refused before the conversion-only gate is even reached.
-  assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'content_needs_review' });
+  // The content is in the file, so the approval itself would be allowed; it is
+  // the conversion-only session that refuses an unsourced answer.
+  assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'auto_grade_required' });
   assert.deepEqual(R.payloads(unknown), [], 'an answer with unknown origin never reaches import');
+
+  // Outside conversion mode the teacher's own explicit approval is what settles
+  // an answer the extractor only inferred: the content was found in the file,
+  // and the reason stays on the record for the review screen.
+  const ordinary = R.create(reportOf([mcq({ provenance: 'inferred' })]));
+  assert.deepEqual(R.approve(ordinary, 'q-1', 'h-inferred'), { approved: true, reason: null });
+  assert.equal(R.payloads(ordinary).length, 1, 'a grounded question with an inferred answer is importable');
 
   const unverifiedClaim = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
   assert.deepEqual(R.approve(unverifiedClaim, 'q-1', 'h-claim'), { approved: false, reason: 'auto_grade_required' },
@@ -181,13 +188,21 @@ test('review session — a question the document does not settle can not be appr
   const session = R.create(
     reportOf([
       mcq({ cmqId: 'q-1', text: 'سؤال مطابق' }),
-      mcq({ cmqId: 'q-2', text: 'سؤال نامطمئن', content: { verdict: 'needs_review', reasons: [] } }),
+      mcq({
+        cmqId: 'q-2',
+        text: 'سؤال نامطمئن',
+        content: {
+          verdict: 'needs_review',
+          reasons: [{ code: 'CONTENT_OPTION_NOT_IN_SOURCE', message: 'گزینه در منبع پیدا نشد.', severity: 'warn' }]
+        }
+      }),
       mcq({ cmqId: 'q-3', text: 'سؤال بیرون از منبع', content: { verdict: 'rejected', reasons: [] } })
     ])
   );
   assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: true, reason: null });
-  // `needs_review` is refused on the client too: the server refuses the same
-  // state, so approving here would only produce a failed request.
+  // A verdict the document did not settle on its content is refused on the
+  // client too: the server refuses the same state, so approving here would only
+  // produce a failed request.
   assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_needs_review' });
   assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'content_rejected' });
   assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1'], 'only the verified question is importable');

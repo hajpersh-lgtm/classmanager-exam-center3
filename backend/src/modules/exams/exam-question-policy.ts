@@ -1,3 +1,4 @@
+import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { buildContentEvidence } from '../questions/cmq-source-verify';
 
@@ -10,7 +11,8 @@ import { buildContentEvidence } from '../questions/cmq-source-verify';
  *  - does the question still exist and belong to this workspace (checked by the
  *    caller, which reads it under a share lock),
  *  - is it still `active`, or has it been archived,
- *  - if it came from CMQ, does its stored verdict say `verified`,
+ *  - if it came from CMQ, did the document settle its content (the shared
+ *    `canApproveContent` rule the approval and import gates use),
  *  - is its content still the content that verdict was computed for, and
  *  - does the source document it names still produce that verdict when the
  *    server re-reads it now?
@@ -40,7 +42,11 @@ export function cmqExamVerdict(payload: any, source: Record<string, any> | null)
   // No grounding block: nothing was claimed, so nothing has to be re-proved.
   if (!stored) return 'not_cmq';
   if (stored.verdict === 'rejected') return 'rejected';
-  if (stored.verdict !== 'verified') return 'needs_review';
+  // The same rule the approval and import gates apply: the document has to have
+  // settled the content. A verdict left at `needs_review` only because the
+  // answer's origin or the question's page was the extractor's own uncertainty
+  // is a fact the teacher's approval settled, so it does not bar the exam.
+  if (!shared.cmq.canApproveContent(stored)) return 'needs_review';
   // A verified verdict that can not be tied to the current content is not proof
   // of anything: the row was edited, restored or written by another path after
   // the evidence was taken.
@@ -52,7 +58,7 @@ export function cmqExamVerdict(payload: any, source: Record<string, any> | null)
   if (!source) return 'document_missing';
   const recomputed = buildContentEvidence(payload, cmq, source, null);
   if (recomputed.verdict === 'rejected') return 'rejected';
-  if (recomputed.verdict !== 'verified') return 'needs_review';
+  if (!shared.cmq.canApproveContent(recomputed)) return 'needs_review';
   if (recomputed.contentFingerprint !== stored.contentFingerprint) return 'changed';
   return 'ok';
 }

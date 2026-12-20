@@ -897,6 +897,47 @@
     return !!(draft && draft.content && draft.content.verdict === CONTENT.verified);
   }
 
+  /**
+   * The reasons a teacher's own explicit approval settles.
+   *
+   * Each of them says what the *extractor* could not settle — where in the file
+   * the question sits, and whether the answer was read from the document or
+   * inferred. None of them says the content is absent: the text, every option
+   * and the explanation were all found in the uploaded file. That is exactly
+   * the case the review exists for, so an explicit per-question approval is
+   * what settles them, and the reasons stay on the record for the teacher.
+   *
+   * Every other reason — a document that is missing, unreadable, of another
+   * file or not fully extracted, text or an option that was not found, an
+   * answer or explanation the document does not contain, a page beyond the
+   * document — is a source problem no approval can repair, so it always blocks.
+   */
+  const SETTLED_BY_APPROVAL = [
+    'CONTENT_NO_LOCATION',
+    'CONTENT_ANSWER_NOT_IN_SOURCE',
+    'CONTENT_UNSOURCED_ANSWER',
+    'CONTENT_INFERRED_ANSWER'
+  ];
+
+  /**
+   * Whether a teacher may approve a question with this content verdict.
+   *
+   * `verified` is always approvable and `rejected` never is. A `needs_review`
+   * verdict is approvable only when every one of its reasons is a fact the
+   * teacher settles by approving; a verdict with no reason at all claims
+   * nothing, so it is not approvable either.
+   */
+  function canApproveContent(content) {
+    if (!content || content.verdict === CONTENT.rejected) return false;
+    const reasons = Array.isArray(content.reasons) ? content.reasons : [];
+    if (!reasons.length) return content.verdict === CONTENT.verified;
+    return reasons.every((row) => SETTLED_BY_APPROVAL.indexOf(row && row.code) >= 0);
+  }
+
+  function isApprovable(draft) {
+    return !!(draft && draft.content && canApproveContent(draft.content));
+  }
+
   /** One answer value, or the correct option text, that must be in the source. */
   function answerTexts(draft) {
     const options = Array.isArray(draft.options) ? draft.options : [];
@@ -1970,6 +2011,8 @@
     contentSummary,
     isContentRejected,
     isContentVerified,
+    canApproveContent,
+    isApprovable,
     autoGradeConversionIssues,
     isAutoGradableDraft,
     createDraftQuestion,

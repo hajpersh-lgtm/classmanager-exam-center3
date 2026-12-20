@@ -439,9 +439,20 @@ export class QuestionsController {
     // document can be approved. `needs_review` is refused here, not left to the
     // review screen: an approval is what the import consumes, so a verdict that
     // is not `verified` must never produce one.
-    const blocked = contentVerdictBlocker(content);
-    if (blocked) throw errors.validation(blocked);
+    //
+    // The policy is the CMQ package's own: a question that carries no CMQ block
+    // makes no claim about a source (a hand-written question, or one from a
+    // package without metadata), so it is decided by the ordinary validation
+    // rules above instead of being refused for evidence it never claimed.
+    // The session's own policy is checked first: a conversion-only session
+    // refuses an essay or an unsourced answer for that reason, which is the
+    // fact the teacher can act on, instead of reporting the source verdict the
+    // same draft would also fail.
     this.assertAutoGradeOnlyDraft(review, draft);
+    if (draft.cmq) {
+      const blocked = contentVerdictBlocker(content);
+      if (blocked) throw errors.validation(blocked);
+    }
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
       ? body.position
@@ -592,12 +603,17 @@ export class QuestionsController {
       // The same policy as approval, re-applied on the import itself: only a
       // fully `verified` question enters the bank. An approval recorded under an
       // older policy (or against a document that has since changed) therefore
-      // can not carry a `needs_review` question in.
-      const blocked = contentVerdictBlocker(content);
-      if (blocked) {
-        throw errors.validation(blocked, { draftKey });
-      }
+      // can not carry a `needs_review` question in. As at approval, a question
+      // with no CMQ block claims no source and is judged by the ordinary rules.
+      // The session policy is reported before the source verdict, exactly as at
+      // approval: both refuse, and the session's own rule is the clearer reason.
       this.assertAutoGradeOnlyDraft(review, payload);
+      if (payload.cmq) {
+        const blocked = contentVerdictBlocker(content);
+        if (blocked) {
+          throw errors.validation(blocked, { draftKey });
+        }
+      }
       // Bound to the exact reviewed content: an edit after approval, a swapped
       // answer key or a different question changes the hash and no longer
       // authorizes an import.

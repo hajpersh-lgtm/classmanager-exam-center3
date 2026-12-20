@@ -121,11 +121,68 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
    * references those approvals. The route refuses anything else, so every
    * positive import in this suite goes through this helper.
    */
-  async function importApproved(actor: { token: string; workspaceId: string }, questions: any[]) {
-    const created = await helpers.api(ctx, 'POST', `/workspaces/${actor.workspaceId}/cmq-reviews`, {}, actor.token);
+  /**
+   * The uploaded document a review session is grounded in. Every question this
+   * suite imports is written into it first, because the approval is re-grounded
+   * against that document and a question the file does not contain is refused.
+   */
+  async function sourceDocument(actor: { workspaceId: string; userId: string }, pages = 12): Promise<string> {
+    const [row] = await ctx.dataSource.query(
+      `INSERT INTO cmq_source_documents
+         (workspace_id, uploaded_by, file_name, file_hash, byte_size, page_count, extraction_status, pages)
+       VALUES ($1, $2, 'physics-final.pdf', $3, 1024, $4, 'complete', $5::jsonb)
+       RETURNING id`,
+      [
+        actor.workspaceId,
+        actor.userId,
+        randomBytes(32).toString('hex'),
+        pages,
+        JSON.stringify(Array.from({ length: pages }, (_, index) => ({ page: index + 1, text: '' })))
+      ]
+    );
+    return row.id as string;
+  }
+
+  /**
+   * Adds a question's own wording to the document's page text. Each question
+   * gets its own sentence so a later question never rewrites the excerpt an
+   * earlier approval was bound to.
+   */
+  async function ground(documentId: string, question: any): Promise<void> {
+    if (!documentId) return;
+    const rows = await ctx.dataSource.query('SELECT pages FROM cmq_source_documents WHERE id = $1', [documentId]);
+    const pages = (rows[0].pages || []) as Array<{ page: number; text: string }>;
+    if (!pages.length) return;
+    const parts = [question && question.text]
+      .concat(Array.isArray(question && question.options) ? question.options : [])
+      .concat(question && question.explanation ? [question.explanation] : [])
+      .concat(question && question.numericAnswer != null ? [String(question.numericAnswer)] : [])
+      .filter((part) => typeof part === 'string' && part.trim());
+    const cited = Number(question && question.cmq && question.cmq.page);
+    const index = Number.isInteger(cited) && cited >= 1 && cited <= pages.length ? cited - 1 : 0;
+    pages[index] = { page: pages[index].page, text: (pages[index].text + '؛ ' + parts.join(' ')).trim() };
+    await ctx.dataSource.query('UPDATE cmq_source_documents SET pages = $2::jsonb WHERE id = $1', [
+      documentId,
+      JSON.stringify(pages)
+    ]);
+  }
+
+  async function importApproved(
+    actor: { token: string; workspaceId: string; userId: string },
+    questions: any[]
+  ) {
+    const documentId = await sourceDocument(actor);
+    const created = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews`,
+      { sourceDocumentId: documentId },
+      actor.token
+    );
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const reviewId = created.body.review.id as string;
     for (let index = 0; index < questions.length; index += 1) {
+      await ground(documentId, questions[index]);
       const approved = await helpers.api(
         ctx,
         'POST',

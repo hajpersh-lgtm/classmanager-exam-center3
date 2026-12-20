@@ -128,12 +128,9 @@ export const CONTENT_REJECTED_MESSAGE =
   'متن این سؤال در سند بارگذاری‌شده پیدا نشد؛ سؤالی که از فایل استخراج نشده به بانک سؤال منتقل نمی‌شود.';
 
 /**
- * The blocking message for a question the uploaded document does not fully
- * settle. `needs_review` is not a soft state on the way into the bank: a
- * question may only be approved, imported or attached to an exam once every one
- * of its fields was found in the uploaded document (`verified`). Until then the
- * teacher can edit the question (which re-grounds it) or upload the file whose
- * text it really comes from.
+ * The blocking message for a question the uploaded document does not settle.
+ * The teacher can still repair it: an edit is re-grounded against the same
+ * document, so a corrected question can earn a clean verdict.
  */
 export const CONTENT_NEEDS_REVIEW_MESSAGE =
   'این سؤال با سند بارگذاری‌شده کاملاً تطبیق داده نشده است؛ تا زمانی که متن، گزینه‌ها، پاسخ و توضیح آن در همان فایل پیدا شود، تأیید و ورود آن ممکن نیست.';
@@ -141,14 +138,19 @@ export const CONTENT_NEEDS_REVIEW_MESSAGE =
 /**
  * The one policy every server path applies to a content verdict.
  *
- * `verified` is the only verdict that may enter the question bank or an exam.
- * `needs_review` and `rejected` are refused, and the refusal is decided here —
- * on the server, from the evidence the server itself produced — so a client can
- * never turn a reviewable question into an importable one.
+ * A question may be approved, imported or attached to an exam when the document
+ * settled its *content*: `verified`, or a `needs_review` whose only reasons are
+ * facts the teacher's own explicit approval settles (where the question sits in
+ * the file, and whether the answer was read or inferred). Content the document
+ * does not contain — a missing or other file, text, an option, an answer or an
+ * explanation that was not found — is refused, and so is a `rejected` verdict.
+ *
+ * The decision is the shared rule (`CM.cmq.canApproveContent`), so the review
+ * screen and the server can not drift apart, and it is recomputed here from the
+ * evidence the server itself produced, so a client can never hand in its own.
  */
-export function contentVerdictBlocker(content: { verdict?: string } | null | undefined): string | null {
-  if (!content) return CONTENT_NEEDS_REVIEW_MESSAGE;
-  if (content.verdict === 'verified') return null;
-  if (content.verdict === 'rejected') return CONTENT_REJECTED_MESSAGE;
+export function contentVerdictBlocker(content: { verdict?: string; reasons?: any[] } | null | undefined): string | null {
+  if (content && shared.cmq.canApproveContent(content)) return null;
+  if (content && content.verdict === 'rejected') return CONTENT_REJECTED_MESSAGE;
   return CONTENT_NEEDS_REVIEW_MESSAGE;
 }
