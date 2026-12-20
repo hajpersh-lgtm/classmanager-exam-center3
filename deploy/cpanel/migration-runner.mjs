@@ -702,6 +702,15 @@ export async function runApprovedMigration(options) {
     payload.pending = plan.pending;
     if (!plan.ok) return finish('refused', plan.problems.join('; '), 5);
 
+    /* 9b. prove the artifact loads before anything is recorded ---------- */
+    // The compiled tree carries the shared engine it was signed with, and it
+    // resolves that engine from inside the artifact. An ambient CMEC_REPO_ROOT
+    // (a development checkout, the application root) would make it run some
+    // other checkout's engine instead, so it is removed before the import. A
+    // tree that cannot load is refused here, before a run is recorded.
+    delete process.env.CMEC_REPO_ROOT;
+    const { buildDataSource } = await import(pathToFileURL(path.join(dir, 'backend/dist/database/data-source.js')).href);
+
     /* 10. record the run before touching the schema -------------------- */
     await ensureLedger(client);
     const inserted = await client.query(
@@ -737,7 +746,6 @@ export async function runApprovedMigration(options) {
     }
 
     /* 11. apply, one transaction per migration ------------------------ */
-    const { buildDataSource } = await import(pathToFileURL(path.join(dir, 'backend/dist/database/data-source.js')).href);
     const dataSource = buildDataSource(databaseUrl);
     // TypeORM reports only a *failed* migration through its logger, so each
     // migration's `up()` is timed here and the applied set is read back from the
@@ -813,7 +821,19 @@ export async function runApprovedMigration(options) {
     );
     return finish('succeeded', null, 0);
   } catch (error) {
-    return finish('refused', `the run stopped: ${redact(error && error.message ? error.message : String(error), secrets)}`, 1);
+    const message = redact(error && error.message ? error.message : String(error), secrets);
+    // A run recorded as `running` is an audit record: an unexpected stop must
+    // close it as failed with its reason instead of leaving a run that looks
+    // alive for ever.
+    if (runId) {
+      await client
+        .query(
+          `UPDATE release_migration_runs SET status = 'failed', finished_at = now(), error_message = $2 WHERE id = $1`,
+          [runId, message],
+        )
+        .catch(() => undefined);
+    }
+    return finish('refused', `the run stopped: ${message}`, 1);
   } finally {
     if (locked) await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_KEY]).catch(() => undefined);
     await client.end().catch(() => undefined);

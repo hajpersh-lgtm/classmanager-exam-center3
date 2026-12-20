@@ -116,6 +116,15 @@ test('migration artifact: builds from one commit with a signed, hash-covered tre
   assert.equal(manifest.provenance.payload.workflow, runner.MIGRATION_WORKFLOW);
   assert.equal(manifest.provenance.payload.targetDatabase, TARGET);
   assert.ok(fs.existsSync(path.join(out, manifest.runner)), 'the manifest lists the runner that ships with it');
+  // The compiled tree loads src/core at import time (the migrations read the
+  // shared curriculum and grading engine through it), so it must be inside the
+  // artifact and under the signed digest. Without it the artifact only loads
+  // where the application happens to sit above it.
+  assert.ok(fs.existsSync(path.join(out, 'src/core/grading.js')), 'the artifact carries the shared engine it loads');
+  assert.ok(
+    manifest.files.some((entry: { path: string }) => entry.path === 'src/core/grading.js'),
+    'the signed manifest covers the shared engine',
+  );
   t.diagnostic(`artifact ${summary.artifactId}: ${summary.files} files, ${summary.migrations.length} migrations`);
 });
 

@@ -63,6 +63,18 @@ export const ARTIFACT_DIST_PATHS = ['database', 'config.js', 'version.js'];
 export const RUNNER_PATH = 'database/approved-migration-runner.mjs';
 /** Packages the compiled registry needs even when no file imports them by name. */
 export const DEPENDENCY_ROOTS = ['typeorm', 'pg', 'reflect-metadata'];
+/**
+ * The shared engine the compiled tree loads at import time.
+ *
+ * Several migrations and `dist/shared/engine.js` read `src/core/*.js` from the
+ * repository root, and those paths are built at runtime, so the import scan
+ * below cannot see them. An artifact without them only loads where the
+ * application happens to sit above it (or where `CMEC_REPO_ROOT` points at a
+ * checkout), and it would then run whatever engine that checkout has instead of
+ * the one this artifact is signed with. Copying the core in makes the tree
+ * self-contained and puts the exact engine under the signed digest.
+ */
+export const ARTIFACT_CORE_PATHS = ['src/core'];
 const SKIPPED_EXTENSIONS = new Set(['.map', '.d.ts']);
 
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
@@ -283,6 +295,18 @@ export function buildMigrationArtifact(options) {
   copied.push(path.join(backendTree, 'dist', RUNNER_PATH));
   copyFile(path.join(root, 'backend/package.json'), path.join(backendTree, 'package.json'));
 
+  /* 1b. the shared engine those compiled files load at import time */
+  for (const rel of ARTIFACT_CORE_PATHS) {
+    const source = path.join(root, rel);
+    if (!fs.existsSync(source)) throw new Error(`the build did not produce ${source}`);
+    for (const file of walkFiles(source)) {
+      // The core is plain UMD scripts; a source map or a stray asset is not part
+      // of the engine the artifact runs.
+      if (!file.endsWith('.js')) continue;
+      copyFile(path.join(source, file), path.join(treeDir, rel, file));
+    }
+  }
+
   /* 2. the dependency closure the compiled registry imports */
   const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
   const packages = lock.packages || {};
@@ -321,9 +345,16 @@ export function buildMigrationArtifact(options) {
     `await import(${JSON.stringify(pathToFileURL(path.join(backendTree, 'dist/database/data-source.js')).href)});`,
     `await import(${JSON.stringify(pathToFileURL(path.join(backendTree, 'dist', RUNNER_PATH)).href)});`,
   ].join(' ');
+  // An ambient CMEC_REPO_ROOT points at a real checkout in a development shell
+  // and in the application container, which would let this check pass on an
+  // artifact that cannot load on its own. The smoke proves self-containment, so
+  // that variable is removed for it.
+  const smokeEnv = { ...process.env };
+  delete smokeEnv.CMEC_REPO_ROOT;
   const smoke = spawnSync(process.execPath, ['--input-type=module', '-e', smokeScript], {
     cwd: backendTree,
     encoding: 'utf8',
+    env: smokeEnv,
     // TypeORM's transitive dependency graph can emit a sizeable diagnostic on
     // an incomplete tree. The default 1 MiB spawnSync buffer can truncate the
     // useful first error and leave only "Node.js v24..." in the report.
