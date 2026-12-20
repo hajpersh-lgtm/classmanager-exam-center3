@@ -2785,7 +2785,7 @@
       button.disabled = true;
       try {
         const result = await importApproved();
-        const plan = CM.CMQReview.examPlan(session, result.stored);
+        const plan = CM.CMQReview.examPlan(session, result.stored, items);
         if (!plan.count) throw new Error('هیچ سؤالی برای ساخت آزمون آماده نشد.');
         session.items.forEach((item) => refreshCard(item));
         openDirectExam(plan);

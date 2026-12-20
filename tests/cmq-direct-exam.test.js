@@ -116,6 +116,29 @@ test('the exam plan pairs each stored question with its own draft, in import ord
   assert.equal(plan.total, 4);
 });
 
+test('the exam is still planned after the import marks its drafts imported', () => {
+  setup();
+  const session = R.create(reportOf([
+    mcq({ cmqId: 'q-1' }),
+    mcq({ cmqId: 'q-2', text: 'سؤال دوم', points: 3 })
+  ]));
+  R.approve(session, 'q-1', 'h1');
+  R.approve(session, 'q-2', 'h2');
+
+  // The real order: the import route stores the questions, then the screen
+  // marks exactly the drafts it sent as imported — which withdraws their
+  // approval — and only then builds the exam from what it imported.
+  const planned = R.importable(session);
+  R.markImported(session, planned.map((row) => row.key));
+  assert.equal(R.importable(session).length, 0, 'nothing is left to import a second time');
+
+  const plan = R.examPlan(session, [{ id: 'bank-1' }, { id: 'bank-2' }], planned);
+  assert.equal(plan.count, 2);
+  assert.equal(plan.total, 5);
+  assert.deepEqual(plan.questions.map((row) => row.questionId), ['bank-1', 'bank-2']);
+  assert.equal(plan.subject, 'ریاضی');
+});
+
 test('an empty review produces an empty exam plan instead of a partial one', () => {
   setup();
   const session = R.create(reportOf([mcq()]));

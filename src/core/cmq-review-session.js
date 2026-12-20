@@ -178,9 +178,12 @@
    * bank question it just became. Only the importable drafts are planned, so a
    * rejected, unapproved or excluded question can never reach the exam.
    */
-  function examPlan(session, importedQuestions) {
+  function examPlan(session, importedQuestions, plannedItems) {
     const rows = Array.isArray(importedQuestions) ? importedQuestions : [];
-    const items = importable(session);
+    // The import clears each draft's approval as it stores it, so the exam is
+    // planned from the items that were sent to the import route. Re-reading the
+    // session here would find nothing left to plan.
+    const items = Array.isArray(plannedItems) ? plannedItems : importable(session);
     const questions = [];
     items.forEach((item, index) => {
       const stored = rows[index];
