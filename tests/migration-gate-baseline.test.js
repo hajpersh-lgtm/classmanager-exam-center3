@@ -297,7 +297,13 @@ test('the gate never assumes the migration attestation', async () => {
   const unknown = evaluateGate({ ...base, baseline: '', problem: 'no authenticated deployed baseline is known' });
   assert.equal(unknown.allowed, false);
   assert.match(unknown.reason, /migration_preapproved checked/);
-  assert.equal(evaluateGate({ ...base, migrationsChanged: true, migrationPreapproved: 'true' }).allowed, true);
+  assert.equal(evaluateGate({ ...base, migrationsChanged: true, migrationPreapproved: 'true' }).allowed, false, 'the checkbox alone is not host evidence');
+  assert.equal(evaluateGate({
+    ...base,
+    migrationsChanged: true,
+    migrationPreapproved: 'true',
+    migrationEvidence: 'ok',
+  }).allowed, true, 'the explicit attestation and verified host report open the high-risk gate');
   assert.equal(evaluateGate({ ...base, migrationsChanged: false, migrationPreapproved: 'false' }).allowed, true);
 });
 

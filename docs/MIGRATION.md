@@ -8,7 +8,7 @@ Two migration paths exist and they are independent:
 
 ## 1. Server schema migrations
 
-Forty-two migrations are registered in `backend/src/database/migrations`, applied in registry
+Forty-three migrations are registered in `backend/src/database/migrations`, applied in registry
 order by `npm run migrate` (`node dist/database/run-migrations.js`). The runner records each
 applied migration in the `migrations` table and skips it afterwards. Each migration runs in
 its own transaction (`transaction: 'each'`): a failing migration rolls itself back and stops
@@ -29,14 +29,17 @@ the run, leaving earlier ones applied.
 | 39 | `1700000003900-ContentStudioLicenseRightsAndSendLease` | Explicit source rights, permission revisions and provider-send leases. |
 | 40 | `1700000004000-ContentStudioContentRevision` | Independent source-content revisions and provenance backfill. |
 | 41 | `1700000004100-ContentStudioProviderCredentials` | Encrypted provider credentials and credential references in request/usage history. |
+| 42 | `1700000004200-CmqAutoGradeOnlyReviewMode` | Persists the CMQ conversion-only policy on its review session, so approval and import cannot be switched to ordinary mode by a modified request. |
 
 The cPanel runtime does **not** apply migrations on startup: `deploy/cpanel/server.js` starts
 only the API. The GitHub production-publish workflow builds and uploads the release over FTPS;
 the host release agent applies files and checks health, but **neither executes database
-migrations**. The workflow's `migration_preapproved` input is an attestation that migrations
-have already been applied; it is not a command that runs them. Never check it merely to bypass
-the gate. A migration-bearing release must remain blocked until the target compiled runner can
-be executed against the host database through a separately verified, approved host-side path.
+migrations**. The workflow's `migration_preapproved` input is the owner's attestation that
+migrations have already been applied; it is not a command that runs them, and since the approved
+migration path landed it is no longer sufficient on its own — a migration-bearing release also
+needs the host's signed migration report. Never check it merely to bypass the gate. The approved
+host-side path is [MIGRATION-ARTIFACT.md](MIGRATION-ARTIFACT.md): one signed artifact per commit,
+one owner-run command, a ledger row per migration, and a signed report the publish gate verifies.
 Each migration runs in its own transaction, so a failed sequence can leave earlier migrations
 applied.
 
@@ -225,10 +228,13 @@ must attest to a completed migration, not an intended future action.
    `CmqImportApproval1700000003400`. If it differs, stop and reconcile the actual schema;
    do not assume that seven migrations are pending.
 4. **Run the approved one-shot runner only after the target build is available on the host**.
-   The cPanel entry point is `deploy/cpanel/migrate.sh --yes`; it requires the direct
-   `DATABASE_URL` to be present in the process environment and a built
-   `backend/dist/database/run-migrations.js`. It refuses an unset URL and refuses a real
-   database without the explicit `--yes` confirmation. Do not place database credentials in
+   The approved entry point is the migration artifact's runner
+   (`docs/MIGRATION-ARTIFACT.md` §5): it verifies the signed artifact, the target database, the
+   backup and the lock before it applies anything, and records every migration. The lower-level
+   `deploy/cpanel/migrate.sh --yes` still exists and requires the direct `DATABASE_URL` plus a
+   built `backend/dist/database/run-migrations.js`; it refuses an unset URL and a real database
+   without the explicit `--yes`, but it records nothing beyond TypeORM's `migrations` table and
+   is not the path the publish gate accepts as evidence. Do not place database credentials in
    GitHub, commit them, paste them into chat, or print them in logs.
 5. **Verify the migration ledger**:
    ```sql
@@ -250,9 +256,9 @@ must attest to a completed migration, not an intended future action.
 Each migration runs in its own transaction (`transaction: 'each'`): a failed run stops at
 the failing migration and rolls that migration back completely, while earlier committed
 migrations stay applied. The chain is resumable: inspect the error and schema, then retry only
-after the cause is understood. The current FTPS-only release chain does not itself provide the
-pre-release host execution step; that remains a blocking item for PR #125 until separately
-implemented and verified.
+after the cause is understood. The host execution step itself is
+[MIGRATION-ARTIFACT.md](MIGRATION-ARTIFACT.md) — a separate, signed artifact run by the owner —
+and it is validated on a scratch database, not yet on production.
 ### 1.5 Rollback
 
 `1300` down is safe (it only converts `rejected` to `removed`). `1200` down is destructive: it

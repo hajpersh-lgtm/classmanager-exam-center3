@@ -61,6 +61,14 @@
  *     --expected-run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --environment production
  *   node tools/verify-deployed-state.mjs --gate --baseline "$sha" --problem "" \
  *     --migrations-changed 0 --migration-preapproved false --environment production
+ *   node tools/verify-deployed-state.mjs --gate --baseline "$sha" --problem "" \
+ *     --migrations-changed 1 --migration-preapproved true --migration-evidence ok \
+ *     --environment production
+ *
+ * `--migration-evidence` is `ok` only when tools/verify-migration-report.mjs
+ * accepted the host's signed migration report for this commit and the artifact
+ * digest this dispatch approved. A migration-bearing release needs both the
+ * attestation and that evidence; the attestation alone no longer opens the gate.
  *
  * Every mode prints one JSON object on stdout. The verify mode exits 0 when a
  * baseline was authenticated, 1 when no baseline could be authenticated (the
@@ -534,7 +542,7 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
  * from production to staging cannot silently keep gating as production. When it
  * is not stated (`null`), the decision is exactly the one above.
  */
-export function evaluateGate({ baseline, problem, migrationsChanged, migrationPreapproved, environment = null }) {
+export function evaluateGate({ baseline, problem, migrationsChanged, migrationPreapproved, migrationEvidence = null, environment = null }) {
   if (environment !== null) {
     const stated = String(environment).trim().toLowerCase();
     if (!RELEASE_ENVIRONMENTS.includes(stated)) {
@@ -554,16 +562,29 @@ export function evaluateGate({ baseline, problem, migrationsChanged, migrationPr
   const baselineSha = typeof baseline === 'string' ? baseline.trim() : '';
   const baselineKnown = SHA_RE.test(baselineSha) && statedProblem === '';
   const preapproved = migrationPreapproved === true || migrationPreapproved === 'true';
+  // The attestation is the owner's statement; the evidence is the host's signed
+  // report that the approved migration artifact was applied to this commit's
+  // database. An attestation alone is exactly the gap this gate closes: it used
+  // to be a checkbox with nothing behind it.
+  const evidence = migrationEvidence === null || migrationEvidence === undefined ? null : String(migrationEvidence).trim().toLowerCase();
+  const evidenceOk = evidence === 'ok';
   if (baselineKnown && !migrationsChanged) {
     return { allowed: true, highRisk: false, reason: `no migration file changed since the authenticated deployed commit ${baselineSha}` };
   }
-  if (preapproved) {
+  if (preapproved && evidenceOk) {
     return {
       allowed: true,
       highRisk: true,
       reason: migrationsChanged
-        ? 'migration files changed since the deployed commit; the operator attested that production was backed up and migrated by hand'
-        : `the deployed baseline is unknown (${statedProblem || 'no authenticated baseline'}); the operator attested that production was backed up and migrated by hand`,
+        ? 'migration files changed since the deployed commit; a verified host migration report proves the approved artifact was applied'
+        : `the deployed baseline is unknown (${statedProblem || 'no authenticated baseline'}); a verified host migration report proves the approved artifact was applied`,
+    };
+  }
+  if (preapproved) {
+    return {
+      allowed: false,
+      highRisk: true,
+      reason: `the operator attested that the database was migrated, but no verified host migration report proves it (evidence: ${evidence || 'missing'}). Build the migration artifact from this commit, run it on the host after the backup, and rerun this dispatch.`,
     };
   }
   if (!baselineKnown) {
@@ -619,6 +640,10 @@ if (invokedDirectly) {
         problem: typeof args.problem === 'string' ? args.problem : '',
         migrationsChanged: String(args['migrations-changed'] ?? '0') === '1',
         migrationPreapproved: String(args['migration-preapproved'] ?? 'false'),
+        // The verified host migration report, read by the caller: `ok` only when
+        // tools/verify-migration-report.mjs accepted it for this commit and the
+        // artifact digest this dispatch approved.
+        migrationEvidence: typeof args['migration-evidence'] === 'string' ? args['migration-evidence'] : null,
         // `--environment` without a value is stated-but-empty, not unstated.
         environment: args.environment === true ? '' : (typeof args.environment === 'string' ? args.environment : null),
       });

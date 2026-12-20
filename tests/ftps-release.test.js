@@ -1981,7 +1981,21 @@ test('a forged or legacy mirror cannot open the migration gate', async () => {
 
   // Only the operator's own attestation still lets a High Risk release through,
   // and it never turns it into a low risk one.
-  const attested = evaluateGate({ baseline: forgedVerdict.baseline, problem: forgedVerdict.problem, migrationsChanged: true, migrationPreapproved: true });
+  const attestedWithoutEvidence = evaluateGate({
+    baseline: forgedVerdict.baseline,
+    problem: forgedVerdict.problem,
+    migrationsChanged: true,
+    migrationPreapproved: true,
+  });
+  assert.equal(attestedWithoutEvidence.allowed, false, 'an owner checkbox alone cannot prove a database migration');
+
+  const attested = evaluateGate({
+    baseline: forgedVerdict.baseline,
+    problem: forgedVerdict.problem,
+    migrationsChanged: true,
+    migrationPreapproved: true,
+    migrationEvidence: 'ok',
+  });
   assert.equal(attested.allowed, true);
   assert.equal(attested.highRisk, true);
 });
@@ -2148,7 +2162,7 @@ function makeGateRepo() {
 }
 
 /** Run the shipped gate block against that repository. */
-function runMigrationGate(repo, { sha, preapproved = false, pathPrefix, problem = '' }) {
+function runMigrationGate(repo, { sha, preapproved = false, pathPrefix, problem = '', migrationEvidence = 'missing' }) {
   const runner = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-runner-'));
   fs.mkdirSync(path.join(runner, 'release'));
   fs.writeFileSync(
@@ -2178,6 +2192,7 @@ function runMigrationGate(repo, { sha, preapproved = false, pathPrefix, problem 
       PREVIOUS_SHA: repo.baseline,
       BASELINE_PROBLEM: problem,
       MIGRATION_PREAPPROVED: preapproved ? 'true' : 'false',
+      MIGRATION_EVIDENCE: migrationEvidence,
     },
   });
   return {
@@ -2229,7 +2244,7 @@ test('a whitespace-only BASELINE_PROBLEM does not hide an authenticated baseline
   assert.doesNotMatch(clean.stdout + clean.stderr, /\(\s*\)/, 'no message renders an empty reason');
 });
 
-test('a migration change since the deployed commit needs the operator attestation', () => {
+test('a migration change needs both the operator attestation and verified host evidence', () => {
   const repo = makeGateRepo();
   writeFile(repo.dir, 'backend/src/database/migrations/002-extra.js', 'module.exports = {};\n');
   repo.git('add', '-A');
@@ -2241,9 +2256,14 @@ test('a migration change since the deployed commit needs the operator attestatio
   assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=1$/m);
   assert.match(blocked.stdout, /002-extra\.js/, 'the operator sees which migration files changed');
 
-  const attested = runMigrationGate(repo, { sha, preapproved: true });
+  const attestedWithoutEvidence = runMigrationGate(repo, { sha, preapproved: true });
+  assert.equal(attestedWithoutEvidence.status, 1, attestedWithoutEvidence.stdout + attestedWithoutEvidence.stderr);
+  assert.match(attestedWithoutEvidence.stdout + attestedWithoutEvidence.stderr, /no verified host migration report/i);
+
+  const attested = runMigrationGate(repo, { sha, preapproved: true, migrationEvidence: 'ok' });
   assert.equal(attested.status, 0, attested.stdout + attested.stderr);
   assert.match(attested.summary, /changes migration files/);
+  assert.match(attested.summary, /verified host migration report/i);
 });
 
 test('a failing git diff blocks the release instead of reading as no change', () => {
@@ -2270,7 +2290,11 @@ test('a failing git diff blocks the release instead of reading as no change', ()
   assert.match(blocked.envFile, /^MIGRATIONS_CHANGED=0$/m);
 
   // Only the operator's own attestation lets it through, and it stays High Risk.
-  const attested = runMigrationGate(repo, { sha, preapproved: true, pathPrefix: shim });
+  const attestedWithoutEvidence = runMigrationGate(repo, { sha, preapproved: true, pathPrefix: shim });
+  assert.equal(attestedWithoutEvidence.status, 1, attestedWithoutEvidence.stdout + attestedWithoutEvidence.stderr);
+  assert.match(attestedWithoutEvidence.stdout + attestedWithoutEvidence.stderr, /no verified host migration report/i);
+
+  const attested = runMigrationGate(repo, { sha, preapproved: true, pathPrefix: shim, migrationEvidence: 'ok' });
   assert.equal(attested.status, 0, attested.stdout + attested.stderr);
   assert.match(attested.summary, /\*\*HIGH\*\*/);
   assert.match(attested.summary, /could not be computed/);

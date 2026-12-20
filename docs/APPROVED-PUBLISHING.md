@@ -25,11 +25,18 @@ the workflow therefore runs a **pre-flight** check
   the run stops before a single byte is uploaded;
 - prints only pass/fail and a reason, never the key itself.
 
-No input can skip these checks: `migration_preapproved` attests that migrations were applied by
-hand, and the preflight step does not read it at all. The **only** bootstrap is the genuine first
-release, when the host has no signed state yet: the preflight passes with a "no signed state
-yet" note, the deployed baseline is still unknown, and the migration gate still requires the
-operator's explicit `migration_preapproved` attestation before the release may proceed.
+No input can skip these checks: `migration_preapproved` attests that migrations were applied
+through the approved migration artifact, and the preflight step does not read it at all. The
+**only** bootstrap is the genuine first release, when the host has no signed state yet: the
+preflight passes with a "no signed state yet" note, the deployed baseline is still unknown, and
+the migration gate still requires both the operator's attestation and the host's signed migration
+report before the release may proceed.
+
+For a release that changes migrations, the attestation alone is no longer enough: the workflow
+reads `<staging>/migrations/migration-report.json`, requires its Ed25519 signature to verify with
+`STATE_SIGNING_PUBLIC_KEY`, and requires it to name this commit, the `migration_artifact_digest`
+this dispatch approved, and `xdars_exam` as the database it ran against. See
+[MIGRATION-ARTIFACT.md](MIGRATION-ARTIFACT.md).
 
 ## How a release travels
 
@@ -73,11 +80,14 @@ operator's explicit `migration_preapproved` attestation before the release may p
    commit. That manual dispatch is the approval gate; no GitHub Environment or paid reviewer
    feature is used.
 4. Check `migration_preapproved` only if this release **changes migration files** since the
-   deployed commit (or if no deployed baseline is known) and you have already made and verified a
-   production backup and applied them by hand. The gate diffs the migration files between the
-   deployed commit and the new one; it does not count every migration the package carries. If that
-   `git diff` cannot be computed, the change set is unknown: the gate stays closed exactly as it
-   does for an unknown baseline, and the run says so.
+   deployed commit (or if no deployed baseline is known), and put the artifact's approval digest
+   in `migration_artifact_digest`. That digest comes from the **Approved migration artifact** run
+   you dispatched for this commit; the migration itself is applied on the host by that artifact's
+   runner, after a verified backup (`docs/MIGRATION-ARTIFACT.md` §5). The gate diffs the migration
+   files between the deployed commit and the new one; it does not count every migration the
+   package carries. If that `git diff` cannot be computed, the change set is unknown: the gate
+   stays closed exactly as it does for an unknown baseline, and the run says so. Without a signed
+   host report for this commit and this digest, the gate refuses the release.
 5. Read the risk summary in the run summary. The baseline it diffs against is the commit the host
    agent **signed**, verified with the `STATE_SIGNING_PUBLIC_KEY` repository variable and matched to
    the newest publish run in which the publish **job** really ran and succeeded — a run whose job
@@ -204,7 +214,9 @@ created or touched.
   baseline object in the checkout (fetched from origin when it is missing), ancestry of the release
   commit and the migration diff — is made by `tools/resolve-migration-baseline.mjs`, so it is
   covered by tests, and a reason that is only whitespace is not a reason. This workflow never applies
-  migrations; the separate backup and migration runbook stays mandatory.
+  migrations. A migration-bearing release needs the host's signed migration report for this commit
+  and the approved artifact digest ([MIGRATION-ARTIFACT.md](MIGRATION-ARTIFACT.md)); the backup and
+  migration runbook stays mandatory.
 - The deployed baseline is read over FTP, from a file the FTP account can rewrite, so it is only
   used when the agent's Ed25519 signature over it verifies with the trusted public key **and** the
   state names the newest publish run in which the publish **job** itself ran and succeeded, as
