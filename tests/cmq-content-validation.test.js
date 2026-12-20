@@ -1,12 +1,16 @@
 'use strict';
 /*
  * CMQ content grounding: a question is only «مطابق منبع» when its own words are
- * found in the text of the uploaded document. Provenance, a confidence score
- * and a page number inside the page count are claims the extractor wrote, so an
- * invented question can carry all three — these tests pin that none of them
- * verifies anything, that every field is matched against the source text, that
- * the page and excerpt behind a verdict are kept, and that a structurally
- * broken or tampered archive still stops the whole package.
+ * found in the text the *server* extracted from the document the teacher
+ * uploaded.
+ *
+ * The trust boundary these tests pin: a CMQ package carries the questions and
+ * the page text it claims they came from in the same ZIP, so a fabricated
+ * package can fabricate both. Nothing inside the package — provenance, a
+ * confidence score, a page number, or `manifest.source.pages` — can verify a
+ * question; only the extraction bound to the uploaded file's SHA-256 can. When
+ * that extraction is missing, mismatched, incomplete or unreadable, nothing is
+ * verified and the question stays for the teacher.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,12 +21,28 @@ const Q = CM.CMQ;
 const R = CM.CMQReview;
 const S = CM.cmqSource;
 
-// The text the package carries for the uploaded document. Everything a question
-// claims must be found here to be verified.
-const SOURCE_PAGES = [
+// The text the *server* extracted from the uploaded PDF. This is the only
+// evidence a question can be verified against.
+const SERVER_PAGES = [
   { page: 1, text: 'فصل دوم: جمع و تفریق. در این فصل جمع عددهای طبیعی را تمرین می‌کنیم.' },
   { page: 2, text: 'حاصل ۲+۲ برابر ۴ است. تمرین ۱: حاصل ۲+۲ چند است؟ گزینه‌ها: ۳، ۴، ۵.' }
 ];
+
+// The SHA-256 of the uploaded bytes. Every evidence row names it.
+const FILE_HASH = 'a'.repeat(64);
+
+/** The extraction the server reports for the uploaded document. */
+function trustedSource(overrides) {
+  return Object.assign({
+    documentId: 'doc-0001',
+    fileHash: FILE_HASH,
+    fileName: 'jozve.pdf',
+    extractionStatus: 'complete',
+    pageCount: 4,
+    pages: SERVER_PAGES,
+    emptyPages: []
+  }, overrides || {});
+}
 
 function manifest(overrides) {
   return Object.assign({
@@ -35,8 +55,7 @@ function manifest(overrides) {
       pageCount: 4,
       subject: 'ریاضی',
       grade: 'ششم',
-      language: 'fa',
-      pages: SOURCE_PAGES
+      language: 'fa'
     },
     questionCount: 2
   }, overrides || {});
@@ -66,8 +85,8 @@ function buildPackage(questions, manifestOverrides) {
   ]);
 }
 
-async function validate(buffer) {
-  return Q.validatePackage(buffer);
+async function validate(buffer, source) {
+  return Q.validatePackage(buffer, { source: source === undefined ? trustedSource() : source });
 }
 
 test('one out-of-source question is rejected alone and the rest stay importable', async () => {
@@ -98,6 +117,7 @@ test('one out-of-source question is rejected alone and the rest stay importable'
   assert.equal(content.verified, 1);
   assert.equal(content.rejected, 1);
   assert.equal(content.sourcePages, 2, 'the report states how much source text was available');
+  assert.equal(content.sourceFileHash, FILE_HASH, 'the report names the file the evidence came from');
   assert.equal(content.rejectedQuestions.length, 1);
   assert.equal(content.rejectedQuestions[0].number, '2', 'the report names the rejected question number');
   assert.match(content.rejectedQuestions[0].reasons.join(' '), /منبع|مستند/, 'the report states the reason');
@@ -112,30 +132,42 @@ test('one out-of-source question is rejected alone and the rest stay importable'
   assert.equal(R.summarize(session).importable, 1);
 });
 
-test('an explicit claim with a valid page and invented facts is never verified', async () => {
+test('a fabricated question and its fabricated source.pages are never verified', async () => {
   setup();
+  // The attack this whole design exists for: the package invents a question and
+  // brings its own «evidence» page for it in the same ZIP. Both are consistent
+  // with each other and with nothing else.
+  const invented = 'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد.';
   const result = await validate(buildPackage([
     grounded({
       id: 'q-010',
       number: '10',
-      // Every self-declared marker of trust is present: explicit provenance, a
-      // high confidence and a page number inside the page count.
-      text: 'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد.',
+      text: invented,
       options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }],
       answer: { value: 'a', provenance: 'explicit' },
       page: 2,
       confidence: { overall: 0.99, text: 0.99, options: 0.99, answer: 0.99, score: 0.99 }
     })
-  ]));
+  ], {
+    source: {
+      fileName: 'jozve.pdf',
+      pageCount: 4,
+      subject: 'ریاضی',
+      grade: 'ششم',
+      pages: [{ page: 2, text: invented }]
+    }
+  }));
 
   assert.equal(result.ok, true);
+  // The package's own page text is ignored, and the warning says so.
+  assert.ok(result.warnings.some((row) => row.code === 'SOURCE_TEXT_IGNORED'));
   const draft = result.questions[0];
-  assert.notEqual(draft.content.verdict, 'verified', 'provenance and confidence are not evidence');
-  assert.equal(draft.content.verdict, 'rejected');
+  assert.equal(draft.content.verdict, 'rejected', 'self-consistent evidence inside the ZIP proves nothing');
   assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_TEXT_NOT_IN_SOURCE'));
   assert.equal(draft.content.evidence.text.state, 'missing');
+  assert.equal(draft.content.evidence.fileHash, FILE_HASH, 'the evidence names the uploaded file, not the package');
   assert.equal(result.stats.content.verified, 0);
-  assert.equal(result.stats.content.sourcePages, 2, 'the source text was available and was actually compared');
+  assert.equal(result.stats.content.sourcePages, 2, 'the real extraction was available and was compared');
 });
 
 test('an invented option keeps the question out of «verified» even when the text is in the source', async () => {
@@ -153,7 +185,6 @@ test('an invented option keeps the question out of «verified» even when the te
   assert.equal(result.ok, true);
   const draft = result.questions[0];
   assert.equal(draft.content.verdict, 'needs_review');
-  assert.notEqual(draft.content.verdict, 'verified');
   assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_OPTION_NOT_IN_SOURCE'));
   assert.equal(draft.content.evidence.text.state, 'matched', 'the question text itself was found');
   assert.equal(draft.content.evidence.options[2].state, 'missing', 'the invented option has no evidence');
@@ -164,34 +195,43 @@ test('an invented option keeps the question out of «verified» even when the te
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
 });
 
-test('a package without source text can not verify anything', async () => {
+test('without a server-side extraction nothing is verified, even when the package carries page text', async () => {
   setup();
   const bytes = buildPackage([grounded(), grounded({ id: 'q-002', number: '2', page: 3 })], {
-    source: { fileName: 'jozve.pdf', pageCount: 4, subject: 'ریاضی', grade: 'ششم', language: 'fa' }
+    source: {
+      fileName: 'jozve.pdf',
+      pageCount: 4,
+      subject: 'ریاضی',
+      grade: 'ششم',
+      language: 'fa',
+      pages: SERVER_PAGES
+    }
   });
-  const result = await validate(bytes);
+  const result = await validate(bytes, null);
   assert.equal(result.ok, true);
-  assert.ok(result.warnings.some((row) => row.code === 'SOURCE_TEXT_MISSING'), 'the missing text is reported');
   result.questions.forEach((draft) => {
     assert.equal(draft.content.verdict, 'needs_review');
-    assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_SOURCE_TEXT_MISSING'));
+    assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_SOURCE_UNVERIFIED'));
   });
   assert.equal(result.stats.content.verified, 0);
   assert.equal(result.stats.content.sourcePages, 0);
 });
 
-test('the page and excerpt behind a verdict are kept as evidence', async () => {
+test('the page and excerpt behind a verdict are kept, bound to the uploaded file', async () => {
   setup();
   const result = await validate(buildPackage([grounded()]));
   const evidence = result.questions[0].content.evidence;
   assert.equal(evidence.sourcePages, 2);
+  assert.equal(evidence.documentId, 'doc-0001');
+  assert.equal(evidence.fileHash, FILE_HASH, 'every verdict names the hash of the uploaded bytes');
+  assert.equal(evidence.extractionStatus, 'complete');
   assert.equal(evidence.text.state, 'matched');
   assert.equal(evidence.text.page, 2);
   assert.ok(evidence.text.excerpt.length > 0, 'the supporting excerpt is kept');
-  const page = SOURCE_PAGES.find((row) => row.page === 2).text;
+  const page = SERVER_PAGES.find((row) => row.page === 2).text;
   assert.ok(
     S.canonical(page).indexOf(S.canonical(evidence.text.excerpt)) >= 0,
-    'the excerpt is a real passage of the source page, not a summary'
+    'the excerpt is a real passage of the extracted page, not a summary'
   );
   assert.match(evidence.text.excerpt, /۲\+۲/, 'the excerpt keeps the document\'s own wording and digits');
   assert.equal(evidence.answer.state, 'matched', 'the correct option carries its own evidence');
@@ -199,7 +239,91 @@ test('the page and excerpt behind a verdict are kept as evidence', async () => {
   evidence.options.forEach((row) => assert.equal(row.state, 'matched'));
 });
 
-test('a question whose page carries no source text stays in review, never verified', async () => {
+test('a source-file hash mismatch keeps every question in review', async () => {
+  setup();
+  // The package says it was built from a different file than the one uploaded.
+  const result = await validate(
+    buildPackage([grounded()], {
+      source: { fileName: 'jozve.pdf', pageCount: 4, subject: 'ریاضی', grade: 'ششم', sha256: 'b'.repeat(64) }
+    }),
+    trustedSource()
+  );
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_SOURCE_HASH_MISMATCH'));
+  assert.equal(result.stats.content.verified, 0);
+});
+
+test('a matching claimed hash still verifies, so the check is not a blanket refusal', async () => {
+  setup();
+  const result = await validate(
+    buildPackage([grounded()], {
+      source: { fileName: 'jozve.pdf', pageCount: 4, subject: 'ریاضی', grade: 'ششم', sha256: FILE_HASH }
+    }),
+    trustedSource()
+  );
+  assert.equal(result.questions[0].content.verdict, 'verified');
+});
+
+test('a document without a hash grounds nothing', async () => {
+  setup();
+  const result = await validate(buildPackage([grounded()]), trustedSource({ fileHash: null }));
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_SOURCE_HASH_MISSING'));
+});
+
+test('an incomplete extraction never verifies a question, and names the pages it could not read', async () => {
+  setup();
+  const result = await validate(
+    buildPackage([grounded()]),
+    trustedSource({ extractionStatus: 'partial', emptyPages: [3, 4] })
+  );
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  const reason = draft.content.reasons.find((row) => row.code === 'CONTENT_SOURCE_EXTRACTION_INCOMPLETE');
+  assert.ok(reason, 'the incomplete extraction is reported');
+  assert.match(reason.message, /۳/, 'the unreadable pages are named');
+  assert.equal(result.stats.content.verified, 0);
+});
+
+test('a scanned image-only document grounds nothing', async () => {
+  setup();
+  const result = await validate(
+    buildPackage([grounded()]),
+    trustedSource({ extractionStatus: 'none', pages: [], emptyPages: [1, 2, 3, 4] })
+  );
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_SOURCE_EXTRACTION_INCOMPLETE'));
+});
+
+test('an unreadable document type grounds nothing', async () => {
+  setup();
+  const result = await validate(
+    buildPackage([grounded()]),
+    trustedSource({ extractionStatus: 'unsupported', pages: [], pageCount: 0 })
+  );
+  assert.equal(result.questions[0].content.verdict, 'needs_review');
+});
+
+test('altered page text breaks the match: only the real extraction counts', async () => {
+  setup();
+  // The same question, checked against an extraction whose page 2 no longer
+  // contains it — a document edited after the package was made.
+  const altered = [
+    { page: 1, text: SERVER_PAGES[0].text },
+    { page: 2, text: 'در این صفحه دربارهٔ آب و هوا و گیاهان صحبت شده است.' }
+  ];
+  const result = await validate(buildPackage([grounded()]), trustedSource({ pages: altered }));
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'rejected');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_TEXT_NOT_IN_SOURCE'));
+  assert.equal(result.stats.content.verified, 0);
+});
+
+test('a question whose page carries no extracted text stays in review, never verified', async () => {
   setup();
   const result = await validate(buildPackage([grounded({ page: 3 })]));
   assert.equal(result.ok, true);
@@ -222,7 +346,7 @@ test('an explanation the source does not contain is not treated as extracted con
   assert.equal(draft.content.evidence.explanation.state, 'missing');
 });
 
-test('a claimed page outside the source is a false claim and rejects that question only', async () => {
+test('a claimed page outside the document is a false claim and rejects that question only', async () => {
   setup();
   const result = await validate(buildPackage([
     grounded(),
@@ -263,12 +387,21 @@ test('fixing the answer in review clears the rejection for that question only', 
   const session = R.create(result);
   assert.equal(session.items[1].draft.content.verdict, 'rejected');
   // The teacher replaces the invented text with the real sentence and the right
-  // option: the question is re-grounded against the same source pages.
+  // option: the question is re-grounded against the same uploaded document.
   R.update(session, 'q-2', { text: 'حاصل ۲+۲ چند است؟', correct: 1 });
   assert.notEqual(session.items[1].draft.content.verdict, 'rejected');
   assert.equal(session.items[1].draft.content.verdict, 'verified');
   assert.equal(session.items[0].draft.content.verdict, 'verified', 'the other question is untouched');
   assert.equal(R.approve(session, 'q-2', 'h2').approved, true);
+});
+
+test('an edit can not borrow the package page text when the session has no extraction', async () => {
+  setup();
+  const result = await validate(buildPackage([grounded({ text: 'سؤال بی‌منبع' })]), null);
+  const session = R.create(result);
+  assert.equal(session.items[0].draft.content.verdict, 'needs_review');
+  R.update(session, 'q-1', { text: 'حاصل ۲+۲ چند است؟' });
+  assert.equal(session.items[0].draft.content.verdict, 'needs_review', 'still nothing to ground against');
 });
 
 test('a corrupted archive is still rejected as a whole', async () => {
@@ -304,4 +437,19 @@ test('a ZIP that is not a ZIP at all is refused before any question is read', as
   assert.equal(result.ok, false);
   assert.ok(result.errors.length > 0);
   assert.equal(result.questions.length, 0);
+});
+
+test('a package-level failure stays separate from per-question content verdicts', async () => {
+  setup();
+  const result = await validate(buildPackage([grounded()], {
+    integrity: { algorithm: 'sha256', questionsSha256: 'f'.repeat(64) }
+  }));
+  // The archive is refused as a whole (its own integrity check failed), and that
+  // failure is never rewritten as a content verdict about an individual
+  // question: the question itself is not blamed for a broken archive.
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((row) => row.code === 'INTEGRITY_MISMATCH'));
+  assert.equal(result.stats.content.total, 1);
+  assert.equal(result.stats.content.rejected, 0);
+  assert.equal(result.questions[0].content.verdict, 'verified');
 });

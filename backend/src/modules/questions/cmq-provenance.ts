@@ -117,6 +117,16 @@ export interface CmqProvenance {
   confirmation: CmqConfirmation | null;
   /** Extraction confidence, or null when the source stated none. */
   confidence: CmqConfidence | null;
+  /**
+   * What the server's own check found in the uploaded document, field by field:
+   * the document id, the SHA-256 of its bytes, and the page and excerpt behind
+   * the question, each option, the answer and the explanation.
+   *
+   * Written by the server on every approval and import from the document it
+   * extracted itself. A package, a create body or an edit body can never supply
+   * one — `sanitizeCmqProvenance` reads it back only from storage.
+   */
+  sourceEvidence: Record<string, any> | null;
   /** Server clock at the moment the question was written. */
   importedAt: string;
   /** Server-side id of the import request that created the question. */
@@ -124,6 +134,14 @@ export interface CmqProvenance {
 }
 
 export interface CmqStampOptions {
+  /**
+   * The extraction of the uploaded document this question is grounded in — the
+   * hash of the exact bytes and the page text the server read from them. It is
+   * supplied by the server from the review's document, never by a request body.
+   */
+  source?: Record<string, any> | null;
+  /** The source hash the package claims, compared with the uploaded file's. */
+  claimedHash?: string | null;
   /** Server-generated id of the import request this row belongs to. */
   importBatchId?: string | null;
   /** Server clock override (tests). */
@@ -214,6 +232,45 @@ function normalizeExtraction(raw: unknown): CmqExtraction | null {
   const promptVersion = text(raw.promptVersion, LIMITS.extraction);
   if (!provider && !model && !promptVersion) return null;
   return { provider: provider || '', model: model || '', promptVersion: promptVersion || '' };
+}
+
+/**
+ * A stored evidence block, bounded. Only read back from storage
+ * (`preserveTimestamps`), never from a request: the evidence is the server's own
+ * measurement and a client must not be able to hand one in.
+ */
+function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
+  if (!isPlainObject(raw)) return null;
+  const verdict = String(raw.verdict || '');
+  if (verdict !== 'verified' && verdict !== 'needs_review' && verdict !== 'rejected') return null;
+  const row = (value: unknown) => {
+    if (!isPlainObject(value)) return null;
+    const page = Number(value.page);
+    return {
+      state: String(value.state || 'none').slice(0, 20),
+      page: Number.isInteger(page) && page > 0 && page <= LIMITS.page ? page : null,
+      excerpt: String(value.excerpt || '').slice(0, 300)
+    };
+  };
+  return {
+    verdict,
+    documentId: text(raw.documentId, 64),
+    fileHash: HASH.test(String(raw.fileHash || '')) ? String(raw.fileHash).toLowerCase() : null,
+    extractionStatus: text(raw.extractionStatus, 20),
+    pages: Number.isFinite(Number(raw.pages)) ? Math.max(0, Math.min(2000, Number(raw.pages))) : 0,
+    text: row(raw.text),
+    options: (Array.isArray(raw.options) ? raw.options : []).slice(0, 20).map((option: any, index: number) => ({
+      index: Number.isInteger(option && option.index) ? option.index : index,
+      text: String((option && option.text) || '').slice(0, 200),
+      ...(row(option) || { state: 'none', page: null, excerpt: '' })
+    })),
+    answer: row(raw.answer),
+    explanation: row(raw.explanation),
+    reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 12).map((reason: any) => ({
+      code: String((reason && reason.code) || '').slice(0, 60),
+      severity: String((reason && reason.severity) || 'warn').slice(0, 10)
+    }))
+  };
 }
 
 function normalizePage(raw: unknown): number | null {
@@ -397,6 +454,9 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
     provenance,
     confirmation,
     confidence,
+    // Read back from storage only. A request body cannot hand the server its own
+    // evidence: the controller writes this field from the document it extracted.
+    sourceEvidence: options.preserveTimestamps ? normalizeSourceEvidence(raw.sourceEvidence) : null,
     importedAt,
     importBatchId
   };

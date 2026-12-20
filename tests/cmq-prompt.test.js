@@ -91,18 +91,20 @@ test('the prompt asks for a per-question content report before the ZIP', () => {
   assert.match(text, /فقط سؤال‌های معتبر و تأییدشده در بستهٔ نهایی باشند/);
 });
 
-test('the prompt asks for the source page text that verification depends on', () => {
+test('the prompt says the app extracts the uploaded file itself, not the package page text', () => {
   const text = prompt.build();
-  assert.match(text, /## متن سند منبع در بسته \(source\.pages — لازم برای تطبیق خودکار\)/);
-  assert.match(text, /"pages": \[/);
-  assert.match(text, /"page": 1, "text"/);
-  assert.match(text, /متن صفحه را عیناً از فایل بنویس/);
-  assert.match(text, /اگر source\.pages را نگذاری، بسته پذیرفته می‌شود اما هیچ سؤالی «مطابق منبع» شمرده نمی‌شود/);
-  assert.match(text, /برچسب explicit و اطمینان بالا جای این متن را نمی‌گیرند/);
+  assert.match(text, /## شناسنامهٔ سند منبع در منیفست \(source\)/);
+  assert.match(text, /آرایهٔ source\.pages دیگر شاهد نیست/);
+  assert.match(text, /source\.sha256/);
+  assert.match(text, /برچسب explicit و اطمینان بالا جای این تطبیق را نمی‌گیرند/);
+  // The old instruction — put the page text in the package so the app can
+  // verify against it — must be gone: that text proves nothing.
+  assert.doesNotMatch(text, /لازم برای تطبیق خودکار/);
+  assert.doesNotMatch(text, /"pages": \[/);
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.6.0');
+  assert.equal(prompt.version, '1.7.0');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });

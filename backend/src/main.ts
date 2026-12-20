@@ -8,6 +8,7 @@ import { installBodyParsers } from './common/body-parsers';
 import { photoIngress } from './common/photo-ingress';
 import { gamePackageIngress, supportIngress } from './common/bulk-ingress';
 import { contentStudioIngress } from './common/content-studio-ingress';
+import { cmqSourceIngress } from './common/cmq-ingress';
 import { installStaticFrontend } from './common/static-frontend';
 import { corsOptions, originGuard } from './common/cors';
 import { ApiExceptionFilter } from './common/errors';
@@ -37,6 +38,9 @@ async function bootstrap() {
   app.use(supportIngress());
   app.use(gamePackageIngress());
   app.use(contentStudioIngress());
+  // The CMQ source-document upload has the same shape: a large body parsed
+  // before SessionGuard, so it is refused before a byte is buffered.
+  app.use(cmqSourceIngress());
   // Raw uploads and the smaller auth-body cap live in one shared module, so the
   // test server enforces exactly the same limits as this one.
   installBodyParsers(app);

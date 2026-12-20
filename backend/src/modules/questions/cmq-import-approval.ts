@@ -77,7 +77,12 @@ const CMQ_SOURCE_FIELDS = [
   'extraction',
   'sourceProvenance',
   'provenance',
-  'confidence'
+  'confidence',
+  // The server's own grounding result. It is deterministic for one question and
+  // one document, so including it binds the approval to the verdict that was in
+  // force when the teacher approved — a different document or a changed verdict
+  // no longer matches and the import is refused.
+  'sourceEvidence'
 ] as const;
 
 /** JSON with sorted object keys, so key order can never change the hash. */

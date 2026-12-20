@@ -121,7 +121,8 @@ export const CURRICULUM_LABELS: Record<string, string> = {
   learning_objective: 'هدف یادگیری'
 };
 
-export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+// One definition, in the shared PDF reader both the Content Studio and CMQ use.
+export { MAX_PDF_BYTES } from '../../common/pdf-text';
 
 /** How long a generation run owns a request before it is considered stale. */
 export const GENERATION_RUN_LEASE_MS = 10 * 60 * 1000;

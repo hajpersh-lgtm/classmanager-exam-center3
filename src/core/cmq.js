@@ -604,16 +604,21 @@
     if (!source.fileName && !raw.sourceFileName) {
       warnings.push(issue('MANIFEST_WARNING', 'نام سند منبع در بسته ثبت نشده است.', 'warn'));
     }
-    // Without the document's own text there is nothing to match a question
-    // against, so every question stays in review. That is a package-level
-    // warning about grounding, never a structural error.
-    if (!CM.cmqSource.normalizePages(source.pages).length) {
+    // Page text inside the package is a claim about the source, not the source:
+    // it arrives in the same ZIP as the questions, so a fabricated question can
+    // bring a fabricated «evidence» page with it. It is never used to ground
+    // anything — the app extracts the uploaded document itself and matches
+    // against that. The text is still counted, so a package that relies on it
+    // is told plainly that it will not be used.
+    const claimedPages = CM.cmqSource.normalizePages(source.pages).length;
+    if (claimedPages) {
       warnings.push(issue(
-        'SOURCE_TEXT_MISSING',
-        'متن سند منبع (source.pages) در بسته نیامده است؛ هیچ سؤالی با فایل بارگذاری‌شده تطبیق داده نمی‌شود و همه در وضعیت «نیازمند بررسی» می‌مانند.',
+        'SOURCE_TEXT_IGNORED',
+        'متن صفحه‌های همراه بسته (' + U.faNum(claimedPages) + ' صفحه) به‌عنوان شاهد پذیرفته نمی‌شود؛ تطبیق هر سؤال فقط با متنی انجام می‌شود که برنامه خودش از فایل بارگذاری‌شده استخراج می‌کند.',
         'warn'
       ));
     }
+    const claimedHash = String(source.sha256 || source.fileHash || '').trim().toLowerCase();
     const extraction = raw.extraction && typeof raw.extraction === 'object' ? raw.extraction : {};
     // The whole exam's mark, when the source states one. It is only ever
     // compared with the question scores: the package's total is never rewritten
@@ -634,10 +639,14 @@
         subject: U.safeText(source.subject || '', 60),
         grade: U.safeText(source.grade || '', 20),
         language: U.safeText(source.language || '', 20),
-        // The text of the uploaded document, page by page. It is what a
-        // question is actually matched against; without it nothing can be
-        // verified, only reviewed.
-        pages: CM.cmqSource.normalizePages(source.pages)
+        // The file hash the package *claims* for its source, when it states
+        // one. It is only ever compared with the hash of the file the teacher
+        // actually uploaded; a mismatch means the package was built from a
+        // different document, so nothing in it can be verified against this one.
+        sha256: /^[a-f0-9]{64}$/.test(claimedHash) ? claimedHash : null,
+        // Page text the package carries. Kept only to report that it is
+        // ignored as evidence — never passed to the matcher.
+        claimedPages: claimedPages
       },
       questionCount: toNumber(raw.questionCount),
       assetCount: toNumber(raw.assetCount),
@@ -897,6 +906,54 @@
   }
 
   /**
+   * Why the uploaded document can not ground this question, or `null` when it
+   * can. Every branch here means «needs the teacher», never «verified»: a
+   * document the app could not read is not evidence of anything, and the one
+   * thing a package must never be able to do is vouch for itself.
+   */
+  function groundingFailure(uploaded, claimedHash) {
+    if (!uploaded) {
+      return contentReason(
+        'CONTENT_SOURCE_UNVERIFIED',
+        'فایل اصلی منبع در دسترس نیست؛ محتوای این سؤال با سند بارگذاری‌شده تطبیق داده نشد و باید توسط معلم بررسی شود.',
+        'warn'
+      );
+    }
+    if (!uploaded.fileHash) {
+      return contentReason(
+        'CONTENT_SOURCE_HASH_MISSING',
+        'اثر انگشت (SHA-256) فایل منبع ثبت نشده است؛ شاهد متن به فایل مشخصی قابل ارجاع نیست و سؤال تأیید خودکار نمی‌شود.',
+        'warn'
+      );
+    }
+    if (claimedHash && claimedHash !== uploaded.fileHash) {
+      return contentReason(
+        'CONTENT_SOURCE_HASH_MISMATCH',
+        'اثر انگشت فایل منبعی که بسته اعلام می‌کند با فایل بارگذاری‌شده یکسان نیست؛ این بسته از سند دیگری ساخته شده و محتوای آن با این فایل تطبیق داده نشد.',
+        'warn'
+      );
+    }
+    if (uploaded.extractionStatus !== 'complete') {
+      const empty = uploaded.emptyPages.length
+        ? ' (صفحه‌های بدون متن: ' + uploaded.emptyPages.slice(0, 8).map((p) => U.faNum(p)).join('، ') + ')'
+        : '';
+      return contentReason(
+        'CONTENT_SOURCE_EXTRACTION_INCOMPLETE',
+        'متن کامل سند بارگذاری‌شده استخراج نشد' + empty + '؛ تا استخراج کامل، هیچ سؤالی به‌صورت خودکار تأیید نمی‌شود.',
+        'warn'
+      );
+    }
+    if (!uploaded.pages.length) {
+      return contentReason(
+        'CONTENT_SOURCE_TEXT_MISSING',
+        'از سند بارگذاری‌شده متنی استخراج نشد؛ محتوای این سؤال با فایل تطبیق داده نشد و باید توسط معلم بررسی شود.',
+        'warn'
+      );
+    }
+    return null;
+  }
+
+  /**
    * Checks one extracted question against the document it claims to come from.
    *
    * Nothing the package says *about itself* can verify a question: `explicit`
@@ -930,12 +987,28 @@
     const reasons = [];
     const page = toNumber(draft.page);
     const hasPage = page != null && page > 0;
-    const pageCount = toNumber(opts.pageCount);
+    // The extraction the app itself made of the uploaded file, if the caller
+    // has one. A package's own page text is never passed here: it travels in
+    // the same ZIP as the questions and proves nothing.
+    const uploaded = CM.cmqSource.normalizeSource(opts.source);
+    // The document's own page count wins over the manifest's claim.
+    const pageCount = uploaded && uploaded.pageCount ? uploaded.pageCount : toNumber(opts.pageCount);
     const manual = draft.type === 'essay' || draft.type === 'unsupported';
     const answerMissing = (draft.warnings || []).some((w) => w.code === 'ANSWER_MISSING' || w.code === 'INVALID_ANSWER');
     // What the source actually supported, field by field. It is stored on the
-    // draft so the teacher sees the page and the excerpt behind a verdict.
-    const evidence = { sourcePages: 0, text: null, options: [], answer: null, explanation: null };
+    // draft so the teacher sees the page and the excerpt behind a verdict, and
+    // it names the file it was taken from — the uploaded document's hash, not
+    // anything the package says about itself.
+    const evidence = {
+      sourcePages: 0,
+      documentId: uploaded ? uploaded.documentId : null,
+      fileHash: uploaded ? uploaded.fileHash : null,
+      extractionStatus: uploaded ? uploaded.extractionStatus : null,
+      text: null,
+      options: [],
+      answer: null,
+      explanation: null
+    };
 
     if (!manual) {
       if (answerMissing) {
@@ -974,15 +1047,17 @@
       reasons.push(contentReason('CONTENT_TYPE_UNSUPPORTED', 'نوع این سؤال در برنامه پشتیبانی نمی‌شود.', 'warn'));
     }
 
-    // ---- grounding against the document itself -------------------------------
-    const source = CM.cmqSource.index(opts.pages);
-    evidence.sourcePages = source.pages;
-    if (!source.pages) {
-      reasons.push(contentReason(
-        'CONTENT_SOURCE_TEXT_MISSING',
-        'متن سند منبع همراه بسته نیامده است؛ محتوای این سؤال با فایل بارگذاری‌شده تطبیق داده نشد و باید توسط معلم بررسی شود.',
-        'warn'
-      ));
+    // ---- grounding against the document the app itself read ------------------
+    // The only evidence accepted here is the text this app extracted from the
+    // file the teacher uploaded. A package's own page text, its provenance
+    // label, its confidence and its page number are all claims it makes about
+    // itself — a fabricated package can make every one of them — so when the
+    // uploaded file can not be checked the question is never verified.
+    const untrusted = groundingFailure(uploaded, String(opts.claimedHash || '').trim().toLowerCase());
+    const source = untrusted ? null : CM.cmqSource.index(uploaded.pages);
+    evidence.sourcePages = source ? source.pages : 0;
+    if (untrusted) {
+      reasons.push(untrusted);
     } else {
       const cited = hasPage ? page : null;
       if (cited != null && !source.byPage.has(cited)) {
@@ -1118,9 +1193,14 @@
       verified: 0,
       needsReview: 0,
       rejected: 0,
-      // How many pages of the source document the package actually carried:
+      // How many pages of the uploaded document the app itself extracted:
       // zero means no question could be matched against the file at all.
       sourcePages: 0,
+      // Which file the evidence belongs to — the hash of the uploaded bytes,
+      // never a value the package supplied.
+      sourceFileHash: null,
+      sourceDocumentId: null,
+      extractionStatus: null,
       rejectedQuestions: [],
       reviewQuestions: []
     };
@@ -1129,6 +1209,9 @@
       const content = draft.content || { verdict: CONTENT.needs_review, reasons: [] };
       const evidence = content.evidence || null;
       if (evidence && evidence.sourcePages > out.sourcePages) out.sourcePages = evidence.sourcePages;
+      if (evidence && evidence.fileHash && !out.sourceFileHash) out.sourceFileHash = evidence.fileHash;
+      if (evidence && evidence.documentId && !out.sourceDocumentId) out.sourceDocumentId = evidence.documentId;
+      if (evidence && evidence.extractionStatus && !out.extractionStatus) out.extractionStatus = evidence.extractionStatus;
       const row = {
         number: draft.number || U.faNum(index + 1),
         text: U.safeText(draft.text || '', 120),
@@ -1330,9 +1413,15 @@
       // package: a single out-of-source question is marked and kept out of the
       // import while the rest stay reviewable.
       draft.sourcePageCount = pageCount;
-      // The package's own page text is the only evidence a question can be
-      // verified against; it travels with the manifest for the whole batch.
-      draft.content = evaluateContent(draft, { pageCount: pageCount, pages: manifest.source ? manifest.source.pages : null });
+      // Grounding uses the extraction the app made of the uploaded document
+      // (`opts.source`), never the page text the package carries. Without it
+      // every question stays in review — which is the honest answer when the
+      // app has not read the file itself.
+      draft.content = evaluateContent(draft, {
+        pageCount: pageCount,
+        source: opts.source || null,
+        claimedHash: manifest.source ? manifest.source.sha256 : null
+      });
       draft.status = deriveStatus(draft, thresholds);
     });
 
@@ -1560,6 +1649,10 @@
     }
     return parseZip(bytes).then((parsed) => {
       const result = validateEntries(parsed.entries, options);
+      // The extraction of the uploaded document this package was checked
+      // against, so the review session and every later edit keep grounding
+      // against the same file instead of the package's own page text.
+      result.source = CM.cmqSource.normalizeSource(options && options.source);
       parsed.errors.forEach((err) => result.errors.push(err));
       if (result.errors.length) result.ok = false;
       const expected = result.manifest && result.manifest.integrity && result.manifest.integrity.questionsSha256;
@@ -1758,9 +1851,13 @@
     // Re-decide the content verdict for the edited question only; a teacher
     // confirmation is what can clear a rejected answer, never a silent default.
     if (next.content) {
-      // An edit is re-grounded against the same source pages, so fixing a
+      // An edit is re-grounded against the same uploaded document, so fixing a
       // question can earn evidence and a fabricated one can never keep it.
-      next.content = evaluateContent(next, { pageCount: next.sourcePageCount, pages: opts.pages || null });
+      next.content = evaluateContent(next, {
+        pageCount: next.sourcePageCount,
+        source: opts.source || null,
+        claimedHash: opts.claimedHash || null
+      });
     }
     next.status = deriveStatus(next);
     return next;

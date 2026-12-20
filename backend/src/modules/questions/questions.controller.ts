@@ -3,6 +3,8 @@ import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req,
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
+import { CmqSourceDocumentsService } from './cmq-source-documents.service';
+import { buildContentEvidence, CONTENT_REJECTED_MESSAGE } from './cmq-source-verify';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -65,6 +67,7 @@ export class QuestionsController {
     private readonly admin: PlatformAdminService,
     private readonly reauth: ReauthService,
     private readonly dedup: DedupService,
+    private readonly cmqSources: CmqSourceDocumentsService,
     private readonly dataSource: DataSource
   ) {}
 
@@ -250,6 +253,59 @@ export class QuestionsController {
     return rows.map((row) => this.view(row, false));
   }
 
+  // ------------------------------------------- CMQ source document (Server Mode)
+
+  /**
+   * Uploads the document a CMQ package was extracted from.
+   *
+   * This is the trust boundary. A package arrives as a ZIP that contains both
+   * the questions and the page text they claim to come from, so a fabricated
+   * package can contain fabricated «evidence» too. The server therefore reads
+   * the uploaded file itself: it hashes these exact bytes (SHA-256) and extracts
+   * the text of every page. That hash and that text are the only evidence a
+   * question can ever be verified against.
+   *
+   * Extraction runs here, synchronously, because the review that follows needs
+   * the text: the browser validates the package against the same extraction the
+   * server will re-check at approval and import time.
+   */
+  @Post('workspaces/:workspaceId/cmq-source-documents')
+  async uploadCmqSource(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const document = await this.cmqSources.ingest(workspaceId, actor, body);
+    await this.audit.record({
+      workspaceId,
+      actorUserId: actor,
+      action: 'cmq.source_document_uploaded',
+      entity: 'cmq_source_document',
+      entityId: document.id,
+      metadata: {
+        fileHash: document.fileHash,
+        extractionStatus: document.extractionStatus,
+        pageCount: document.pageCount
+      }
+    });
+    return { document: this.cmqSources.view(document, { withPages: true }) };
+  }
+
+  /** One stored source document, with the text the server extracted. */
+  @Get('workspaces/:workspaceId/cmq-source-documents/:documentId')
+  async readCmqSource(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('documentId') documentId: string
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const document = await this.cmqSources.load(workspaceId, documentId);
+    return { document: this.cmqSources.view(document, { withPages: true }) };
+  }
+
   // ------------------------------------------- CMQ import review (Server Mode)
 
   /**
@@ -268,16 +324,43 @@ export class QuestionsController {
   ) {
     const actor = userId(principal);
     await this.access.requireManager(actor, workspaceId);
+    // The document the questions will be grounded in. It must belong to this
+    // workspace; a review opened without one grounds nothing, which is exactly
+    // what every question will report.
+    const requested = String((body && body.sourceDocumentId) || '').trim();
+    let sourceDocumentId: string | null = null;
+    if (requested) {
+      if (!isUuid(requested)) throw errors.validation('شناسه سند منبع معتبر نیست.');
+      const document = await this.cmqSources.load(workspaceId, requested);
+      sourceDocumentId = document.id;
+    }
+    // The hash the package claims for its own source, if the client read one out
+    // of the manifest. It is only ever compared with the uploaded file's hash: a
+    // package built from a different document grounds nothing.
+    const claimed = String((body && body.sourceSha256) || '').trim().toLowerCase();
     const review = await this.reviews.save({
       workspaceId,
       teacherId: actor,
       sourceFile: String((body && body.sourceFile) || '').trim().slice(0, 180),
+      sourceDocumentId,
+      sourceClaimedHash: /^[a-f0-9]{64}$/.test(claimed) ? claimed : null,
       autoGradeOnly: !!(body && body.autoGradeOnly === true),
       status: 'open',
       importedCount: 0,
       expiresAt: new Date(Date.now() + IMPORT_REVIEW_TTL_MS)
     });
     return { review: this.reviewView(review) };
+  }
+
+  /**
+   * The document a review's questions are grounded in, as the shared matcher
+   * wants it: the stored hash and the server-extracted page text. `null` when
+   * the review has no document — every question then stays in review.
+   */
+  private async reviewSource(review: CmqImportReview): Promise<Record<string, any> | null> {
+    if (!review || !review.sourceDocumentId) return null;
+    const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
+    return this.cmqSources.source(document);
   }
 
   /** The approvals this teacher has given in this session (for resuming it). */
@@ -333,7 +416,14 @@ export class QuestionsController {
       throw errors.validation('محتوای سؤال برای تأیید ارسال نشده است.');
     }
     // Full validation: a question that can not be imported can not be approved.
-    const { draft, warnings } = await this.validate(question, actor, undefined, { importBatchId: review.id });
+    // The content check is re-run here against the review's uploaded document,
+    // so the approval records the server's verdict, not the browser's.
+    const { draft, warnings, content } = await this.validate(question, actor, undefined, {
+      importBatchId: review.id,
+      source: await this.reviewSource(review),
+      claimedHash: review.sourceClaimedHash
+    });
+    if (content && content.verdict === 'rejected') throw errors.validation(CONTENT_REJECTED_MESSAGE);
     this.assertAutoGradeOnlyDraft(review, draft);
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
@@ -461,6 +551,9 @@ export class QuestionsController {
     const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
     const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
     const warnings: Array<{ code: string; path: string; message: string }> = [];
+    // The document this import is grounded in, loaded once: every question is
+    // re-checked against it inside the loop below, exactly as it was at approval.
+    const source = await this.reviewSource(review);
     const prepared: Array<{ draftKey: string; payload: any; searchText: string }> = [];
     const seen = new Set<string>();
     for (const item of items) {
@@ -473,12 +566,15 @@ export class QuestionsController {
       }
       // The payload is re-validated from scratch: an approval proves the teacher
       // reviewed this content, never that the content is valid.
-      const { draft: payload, warnings: rowWarnings, searchText } = await this.validate(
+      const { draft: payload, warnings: rowWarnings, searchText, content } = await this.validate(
         item && item.question,
         actor,
         undefined,
-        { importBatchId }
+        { importBatchId, source, claimedHash: review.sourceClaimedHash }
       );
+      if (content && content.verdict === 'rejected') {
+        throw errors.validation(CONTENT_REJECTED_MESSAGE, { draftKey });
+      }
       this.assertAutoGradeOnlyDraft(review, payload);
       // Bound to the exact reviewed content: an edit after approval, a swapped
       // answer key or a different question changes the hash and no longer
@@ -637,6 +733,8 @@ export class QuestionsController {
     return {
       id: review.id,
       sourceFile: review.sourceFile,
+      sourceDocumentId: review.sourceDocumentId || null,
+      sourceClaimedHash: review.sourceClaimedHash || null,
       autoGradeOnly: review.autoGradeOnly === true,
       status: review.status,
       importedCount: review.importedCount,
@@ -1361,6 +1459,12 @@ export class QuestionsController {
         })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;
+    // Grounding is recomputed here, from the document the server extracted, and
+    // stored on the block. Whatever verdict the browser showed the teacher is
+    // never what the bank relies on: the server's own check decides, and the
+    // evidence it produces names the uploaded file's hash.
+    const content = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
+    if (cmq) draft.cmq = Object.assign({}, cmq, { sourceEvidence: content });
     Object.assign(draft, shared.taxonomy.classification(draft));
     // A confirmation this edit just established is audited by the caller. The
     // moment is unique to one confirmation, so comparing it tells a new review
@@ -1371,7 +1475,7 @@ export class QuestionsController {
     // recorded: the server has no usable signing key, so it refused to issue an
     // unprovable one. The caller reports it instead of implying a review landed.
     const confirmationUnavailable = !!(answerRewritten && reviewer && cmq && cmq.provenance !== 'teacher_confirmed');
-    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft), answerConfirmed, confirmationUnavailable };
+    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft), answerConfirmed, confirmationUnavailable, content };
   }
 
   /**

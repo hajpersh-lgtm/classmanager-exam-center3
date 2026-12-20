@@ -51,6 +51,14 @@ const sharedGames = require(path.join(repoRoot, 'src', 'core', 'shared-games.js'
 const html5Package = require(path.join(repoRoot, 'src', 'core', 'html5-package.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const html5Prompt = require(path.join(repoRoot, 'src', 'core', 'html5-prompt.js'));
+// The CMQ reader and its source matcher. The server re-runs the *same* content
+// validation the browser shows the teacher, against text it extracted itself
+// from the uploaded document, so an imported question is never grounded in the
+// page text its own package carries.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'cmq-source-evidence.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const cmq = require(path.join(repoRoot, 'src', 'core', 'cmq.js'));
 
 const CM = (globalThis as any).CM;
 
@@ -58,6 +66,8 @@ export const shared = {
   grading,
   gameEngine,
   sharedGames,
+  cmq,
+  cmqSource: CM.cmqSource,
   dedup: CM.dedup,
   html5Package,
   html5Prompt,

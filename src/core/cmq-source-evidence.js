@@ -2,9 +2,15 @@
  * CMQ source evidence — the part of content validation that needs the document
  * itself, not the extractor's opinion about it.
  *
- * A CMQ package carries the text of the uploaded source page by page
- * (`manifest.source.pages`: [{ page, text }]). This module turns that text into
- * a searchable index and answers one question for every field of a draft:
+ * The text it works on is the one the app extracted from the document the
+ * teacher uploaded — never text a CMQ package carries about itself. A package
+ * and its questions travel in the same ZIP, so a fabricated question can bring
+ * a fabricated «source» along; that is why `normalizeSource()` accepts only an
+ * extraction bound to the uploaded file's SHA-256, and why a package's
+ * `manifest.source.pages` is ignored as evidence.
+ *
+ * This module turns that text into a searchable index and answers one question
+ * for every field of a draft:
  *
  *   «آیا این متن واقعاً در همان صفحه‌ای که سؤال ادعا می‌کند آمده است؟»
  *
@@ -30,6 +36,11 @@
     maxTotalChars: 4000000,
     maxExcerpt: 280
   };
+
+  // What the extraction of the uploaded document itself reported. Only
+  // `complete` can ever ground a question: a partial extraction means some page
+  // of the file had no readable text, and an empty page can not prove anything.
+  const EXTRACTION_STATUS = ['complete', 'partial', 'none', 'unsupported'];
 
   // A field needs at least this share of its content words inside the text.
   const MIN_COVERAGE = 0.6;
@@ -130,6 +141,43 @@
     });
     pages.sort((a, b) => a.page - b.page);
     return pages;
+  }
+
+  /**
+   * The one descriptor a question may be grounded against: the text the *app
+   * itself* extracted from the document the teacher uploaded, bound to that
+   * file's SHA-256.
+   *
+   * Nothing a package carries can produce this object. `manifest.source.pages`
+   * lives inside the same ZIP as the questions, so a package can invent both a
+   * question and the «source» that supposedly contains it; matching one against
+   * the other proves only that the package is self-consistent. Only the server,
+   * reading the uploaded bytes, can say what the document actually contains.
+   *
+   * Returns `null` when there is no usable extraction, so a caller can never
+   * mistake «no document» for «document matched».
+   */
+  function normalizeSource(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const pages = normalizePages(raw.pages);
+    const declared = String(raw.extractionStatus == null ? '' : raw.extractionStatus);
+    const pageCount = toPageNumber(raw.pageCount);
+    const hash = String(raw.fileHash == null ? '' : raw.fileHash).trim().toLowerCase();
+    if (!pages.length && pageCount == null && EXTRACTION_STATUS.indexOf(declared) < 0) return null;
+    const emptyPages = [];
+    (Array.isArray(raw.emptyPages) ? raw.emptyPages : []).forEach((value) => {
+      const page = toPageNumber(value);
+      if (page != null && emptyPages.length < LIMITS.maxPages) emptyPages.push(page);
+    });
+    return {
+      documentId: String(raw.documentId == null ? '' : raw.documentId).slice(0, 64) || null,
+      fileHash: /^[a-f0-9]{64}$/.test(hash) ? hash : null,
+      fileName: String(raw.fileName == null ? '' : raw.fileName).slice(0, 200),
+      extractionStatus: EXTRACTION_STATUS.indexOf(declared) >= 0 ? declared : (pages.length ? 'partial' : 'none'),
+      pageCount: pageCount,
+      pages: pages,
+      emptyPages: emptyPages
+    };
   }
 
   // The index of one package's pages is built once and shared: the pages array
@@ -241,9 +289,11 @@
   CM.cmqSource = {
     LIMITS,
     MIN_COVERAGE,
+    EXTRACTION_STATUS,
     canonical,
     tokens,
     normalizePages,
+    normalizeSource,
     index,
     locate,
     excerptFor

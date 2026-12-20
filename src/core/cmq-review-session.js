@@ -52,6 +52,10 @@
       sourceFile: opts.sourceFile || '',
       autoGradeOnly: opts.autoGradeOnly === true,
       report: report || {},
+      // The extraction of the uploaded document this package was checked
+      // against. Edits are re-grounded against it, so a corrected question is
+      // judged against the real file and never against the package's claims.
+      source: (report && report.source) || null,
       items: items
     };
   }
@@ -105,7 +109,10 @@
     // is re-matched against the same source pages it was imported with.
     const manifest = session && session.report ? session.report.manifest : null;
     item.draft = Q.applyDraftPatch(item.draft, patch || {}, {
-      pages: manifest && manifest.source ? manifest.source.pages : null
+      // Re-grounded against the same uploaded document, never the package's
+      // own page text.
+      source: session && session.source ? session.source : null,
+      claimedHash: manifest && manifest.source ? manifest.source.sha256 : null
     });
     item.draft.status = Q.deriveStatus(item.draft);
     item.approved = false;

@@ -100,7 +100,10 @@
           D.badge(U.faNum(content.rejected) + ' ردشده', content.rejected ? 'red' : 'gray')
         ));
         if (!content.sourcePages) {
-          wrap.appendChild(D.notice('بسته متن سند منبع (source.pages) را همراه ندارد؛ هیچ سؤالی با فایل بارگذاری‌شده تطبیق داده نشد و همه در وضعیت «نیازمند بررسی» می‌مانند. برای تطبیق خودکار، بسته را با پرامپت نسخهٔ ' + CM.CMQ_PROMPT.version + ' بسازید که متن هر صفحهٔ منبع را هم می‌خواهد.', 'warn'));
+          // Grounding needs the text the app itself extracted from the uploaded
+          // document. The page text a package carries is not evidence, so in the
+          // offline app nothing can be verified — every question stays in review.
+          wrap.appendChild(D.notice('هیچ صفحه‌ای از سند بارگذاری‌شده در دسترس نیست؛ تطبیق سؤال با متن خودِ فایل فقط در نسخهٔ سروری و پس از بارگذاری سند منبع انجام می‌شود. تا آن زمان همهٔ سؤال‌ها «نیازمند بررسی» می‌مانند.', 'warn'));
         }
         if (content.rejectedQuestions.length) {
           const list = h('div', { class: 'cmq-rejected-list', style: { marginTop: '8px' } });

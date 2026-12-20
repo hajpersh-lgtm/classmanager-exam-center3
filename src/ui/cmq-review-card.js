@@ -206,12 +206,15 @@
     if (!evidence) return null;
     const box = h('div', { class: 'cmq-source-block cmq-evidence' }, h('b', { text: 'شاهد متن منبع' }));
     if (!evidence.sourcePages) {
-      box.appendChild(h('p', { class: 'tiny muted', text: 'متن سند منبع همراه بسته نیامده است؛ تطبیق سؤال با فایل انجام نشد.' }));
+      box.appendChild(h('p', { class: 'tiny muted', text: 'متن سند بارگذاری‌شده در دسترس نیست؛ تطبیق سؤال با فایل انجام نشد.' }));
       return box;
     }
     box.appendChild(h('p', {
       class: 'tiny muted',
-      text: 'تطبیق با متن ' + U.faNum(evidence.sourcePages) + ' صفحهٔ استخراج‌شده از فایل منبع انجام شده است.'
+      // The hash names the exact file the evidence came from: the uploaded
+      // document, not the page text the package carried about itself.
+      text: 'تطبیق با متن ' + U.faNum(evidence.sourcePages) + ' صفحهٔ استخراج‌شده از سند بارگذاری‌شده انجام شده است.' +
+        (evidence.fileHash ? ' (اثر انگشت ' + String(evidence.fileHash).slice(0, 12) + '…)' : '')
     }));
     const textLine = evidenceLine('متن سؤال', evidence.text);
     if (textLine) box.appendChild(textLine);

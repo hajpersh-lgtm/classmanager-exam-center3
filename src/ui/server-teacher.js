@@ -2299,9 +2299,29 @@
     return box;
   }
 
+  /** A picked file as base64, without its data-URL prefix. */
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('خواندن فایل ممکن نشد.'));
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function renderImport(body) {
     const prompt = CM.CMQ_PROMPT;
     const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input cmq-file-input' });
+    // The document the package was extracted from. The server reads it itself
+    // and returns the text it extracted; that text — never the page text inside
+    // the ZIP — is what every question is matched against.
+    const sourceInput = h('input', { type: 'file', accept: '.pdf,application/pdf', class: 'input cmq-file-input' });
+    let sourceDoc = null;
+    const sourceStatus = h('p', { class: 'tiny muted', text: 'برای تطبیق سؤال‌ها با متن خودِ فایل، سند منبع (PDF) را هم انتخاب کنید.' });
     const reportHost = h('div', { class: 'cmq-upload-report' });
     // This is the server-rendered CMQ screen used in Production. Keep essay questions by default.
     const promptChoice = h('input', { type: 'checkbox', checked: true });
@@ -2333,7 +2353,10 @@
       try {
         const bytes = await D.readFileBuffer(file);
         const parsed = await CM.CMQ.validatePackage(bytes, {
-          thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review }
+          thresholds: { high: CM.CMQ.THRESHOLDS.high, review: CM.CMQ.THRESHOLDS.review },
+          // The server's own extraction of the uploaded document. Without it
+          // every question stays in review, which is the honest result.
+          source: sourceDoc
         });
         // Oversized package images are re-encoded here when the browser can, so
         // they are not silently dropped from the reviewed question.
@@ -2347,6 +2370,12 @@
           return;
         }
         reportHost.appendChild(contentReportBox(parsed));
+        if (!sourceDoc) {
+          reportHost.appendChild(D.notice(
+            'سند منبع بارگذاری نشده است؛ بدون متن استخراج‌شده از فایل، هیچ سؤالی «مطابق منبع» علامت نمی‌خورد و همه نیازمند بررسی می‌مانند.',
+            'warn'
+          ));
+        }
         if (autoGradeOnly) {
           // Conversion mode: the questions that could not be converted are named
           // and stay unapprovable; the rest of the package is reviewed normally.
@@ -2355,7 +2384,7 @@
             reportHost.appendChild(ctx().infoBox('در حالت تبدیل خودکار، ' + U.faNum(conversionIssues.length) + ' سؤال قابل تأیید نیست: ' + messages(conversionIssues)));
           }
         }
-        await openReview(body, parsed, String(file.name || ''), autoGradeOnly);
+        await openReview(body, parsed, String(file.name || ''), autoGradeOnly, sourceDoc);
       } catch (error) {
         reportHost.textContent = '';
         reportHost.appendChild(ctx().errorBox(error.message || 'خواندن بسته ممکن نشد.'));
@@ -2364,13 +2393,39 @@
 
     fileInput.addEventListener('change', () => handleFile(fileInput.files && fileInput.files[0]));
 
+    sourceInput.addEventListener('change', async () => {
+      const file = sourceInput.files && sourceInput.files[0];
+      if (!file) return;
+      if (!/\.pdf$/i.test(String(file.name || ''))) {
+        sourceDoc = null;
+        sourceStatus.textContent = 'فقط فایل PDF به‌عنوان سند منبع پذیرفته می‌شود.';
+        return;
+      }
+      sourceStatus.textContent = 'در حال استخراج متن سند منبع در سرور…';
+      try {
+        const dataBase64 = await fileToBase64(file);
+        const result = await client().post(wsPath('/cmq-source-documents'), { fileName: file.name, dataBase64: dataBase64 });
+        sourceDoc = result.document;
+        const hash = String(sourceDoc.fileHash || '').slice(0, 12);
+        sourceStatus.textContent = sourceDoc.extractionStatus === 'complete'
+          ? 'سند منبع ثبت شد: ' + U.faNum(sourceDoc.pageCount) + ' صفحه · اثر انگشت ' + hash + '…'
+          : 'متن کامل سند منبع استخراج نشد (' + sourceDoc.extractionStatus + ')؛ سؤال‌ها «مطابق منبع» علامت نمی‌خورند و نیازمند بررسی می‌مانند.';
+      } catch (error) {
+        sourceDoc = null;
+        sourceStatus.textContent = error && error.message ? error.message : 'ثبت سند منبع ممکن نشد.';
+      }
+    });
+
     const drop = h('div', { class: 'cmq-drop' },
       h('div', { class: 'cmq-drop-icon' }, D.icon('upload', 26)),
       h('b', { text: 'بستهٔ CMQ را انتخاب کنید یا اینجا رها کنید' }),
       h('div', { class: 'inline', style: { justifyContent: 'center' } },
         D.button('انتخاب فایل ZIP', { icon: 'upload', onclick: () => fileInput.click() }),
+        D.button('انتخاب سند منبع (PDF)', { variant: 'secondary', small: true, icon: 'upload', onclick: () => sourceInput.click() }),
         D.infoTip('فایل ZIP شامل manifest.json، questions.json و پوشهٔ assets است (حداکثر ۲۰ مگابایت). اعتبارسنجی ساختار و امنیت در همین مرورگر انجام می‌شود؛ نتیجه فقط «قابل بازبینی» است، نه تأیید آموزشی.')
       ),
+      sourceStatus,
+      sourceInput,
       fileInput
     );
     ['dragenter', 'dragover'].forEach((type) => {
@@ -2447,10 +2502,17 @@
    * it, so an approval given here can never authorize an import from another
    * session, teacher or workspace.
    */
-  async function openReview(body, parsed, fileName, autoGradeOnly) {
+  async function openReview(body, parsed, fileName, autoGradeOnly, sourceDoc) {
     let review;
     try {
-      const created = await client().post(wsPath('/cmq-reviews'), { sourceFile: fileName, autoGradeOnly: autoGradeOnly === true });
+      const created = await client().post(wsPath('/cmq-reviews'), {
+        sourceFile: fileName,
+        // The document the review is grounded in, and the hash the package
+        // claims for its own source (compared with the uploaded file's hash).
+        sourceDocumentId: sourceDoc ? sourceDoc.id : null,
+        sourceSha256: parsed && parsed.manifest && parsed.manifest.source ? parsed.manifest.source.sha256 : null,
+        autoGradeOnly: autoGradeOnly === true
+      });
       review = created.review;
     } catch (error) {
       D.toast(error.message || 'شروع جلسه بازبینی ممکن نشد.', 'error');

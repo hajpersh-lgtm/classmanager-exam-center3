@@ -1408,6 +1408,20 @@ export class CmqImportReview {
   @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
   /** The package file the review started from, for the audit trail only. */
   @Column({ name: 'source_file', type: 'varchar', length: 180, default: '' }) sourceFile: string;
+  /**
+   * The document the teacher uploaded that this review's questions are
+   * grounded in. Chosen when the review is opened and never taken from a later
+   * request, so every approval and the import are checked against the same
+   * file — the one whose text the server extracted itself.
+   */
+  @Column({ name: 'source_document_id', type: 'uuid', nullable: true }) sourceDocumentId: string | null;
+  /**
+   * The SHA-256 the package claims for its own source, when it states one.
+   * Only ever compared with the uploaded document's hash: a mismatch means the
+   * package was built from a different file, so nothing in it can be verified
+   * against the one the teacher uploaded.
+   */
+  @Column({ name: 'source_claimed_hash', type: 'varchar', length: 64, nullable: true }) sourceClaimedHash: string | null;
   /** Server-enforced grading policy selected when this review session was opened. */
   @Column({ name: 'auto_grade_only', type: 'boolean', default: false }) autoGradeOnly: boolean;
   /** open | imported — a closed review can not approve anything more. */
@@ -1439,6 +1453,41 @@ export class CmqImportApproval {
   @Column({ type: 'int', default: 0 }) position: number;
   @Column({ name: 'approved_at', ...ts }) approvedAt: Date;
   @Column({ name: 'consumed_at', ...ts, nullable: true }) consumedAt: Date | null;
+}
+
+/**
+ * One uploaded source document, as the server itself read it.
+ *
+ * CMQ grounds every imported question in a document the *teacher* uploaded, not
+ * in the page text a package carries about itself: a package and its questions
+ * travel in the same ZIP, so a fabricated question can bring fabricated
+ * «evidence» along. `file_hash` is the SHA-256 of the exact bytes received, and
+ * `pages` is the text this server extracted from them — the only evidence a
+ * question can be verified against.
+ *
+ * The row is unique per workspace and hash, so re-uploading the same file reuses
+ * one record instead of creating a second identity for the same document.
+ */
+@Entity('cmq_source_documents')
+@Unique('cmq_source_documents_workspace_hash_uq', ['workspaceId', 'fileHash'])
+export class CmqSourceDocument {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'uploaded_by', type: 'uuid' }) uploadedBy: string;
+  @Column({ name: 'file_name', type: 'varchar', length: 200, default: '' }) fileName: string;
+  /** SHA-256 of the uploaded bytes: the identity every evidence row names. */
+  @Column({ name: 'file_hash', type: 'varchar', length: 64 }) fileHash: string;
+  @Column({ name: 'byte_size', type: 'int', default: 0 }) byteSize: number;
+  @Column({ name: 'page_count', type: 'int', default: 0 }) pageCount: number;
+  /** complete | partial | none | unsupported — only `complete` can verify anything. */
+  @Column({ name: 'extraction_status', type: 'varchar', length: 20, default: 'none' }) extractionStatus: string;
+  @Column({ name: 'extraction_reason', type: 'varchar', length: 40, nullable: true }) extractionReason: string | null;
+  /** Pages the extractor read no text from (scanned or empty). */
+  @Column({ name: 'empty_pages', type: 'jsonb', default: () => "'[]'" }) emptyPages: number[];
+  /** [{ page, text }] exactly as extracted from the uploaded bytes. */
+  @Column({ type: 'jsonb', default: () => "'[]'" }) pages: Array<{ page: number; text: string }>;
+  @Column({ name: 'char_count', type: 'int', default: 0 }) charCount: number;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 // ---------------------------------------------------- AI Content Studio

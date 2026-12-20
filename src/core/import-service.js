@@ -136,6 +136,9 @@
         updatedAt: U.nowIso(),
         status: 'review',
         manifest: result.manifest,
+        // The extraction of the uploaded document the package was validated
+        // against. Every later edit is re-grounded against it.
+        source: result.source || null,
         report: {
           warnings: result.warnings || [],
           ignored: result.ignored || [],
@@ -179,10 +182,11 @@
       const batch = requireEditableBatch(st, batchId);
       const index = findDraft(batch, draftId);
       const current = batch.questions[index];
-      // Re-grounded against the pages the batch's manifest carries, so an edit
-      // is validated against the same document the package came from.
+      // Re-grounded against the extraction of the uploaded document this batch
+      // was validated with, never the package's own page text.
       const next = Q.applyDraftPatch(current, patch, {
-        pages: batch.manifest && batch.manifest.source ? batch.manifest.source.pages : null
+        source: batch.source || null,
+        claimedHash: batch.manifest && batch.manifest.source ? batch.manifest.source.sha256 : null
       });
       next.id = current.id;
       next.order = current.order;
