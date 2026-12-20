@@ -89,7 +89,7 @@ those checks.
 | Losing the connection mid-run | Each migration runs in its own transaction (`transaction: 'each'`), the failure is recorded with the failing migration's name, the process exits 1, and the run is left resumable. |
 | A failed migration | The run stops, the ledger row is `failed`, earlier migrations stay applied (they are separate transactions), and the reason is recorded without the connection string. |
 | A missing or wrong backup | `--backup` must be a PostgreSQL custom-format dump (`PGDMP`), recent (24 h by default), and `pg_restore --list` must read it unless the operator passed `--backup-verified`. |
-| Secrets in logs, reports or the ledger | The connection string is redacted from every message, the report carries only database name, user and server version, and a test asserts the password never appears in output or in the report. |
+| Secrets in logs, reports or the ledger | The connection string is redacted from every message, the report carries only database name, user and server version, and a test asserts no connection URL is printed and that the password never appears outside the role name the report declares (a test server may use one word for both, as CI does). |
 
 ## 5. Runbook
 

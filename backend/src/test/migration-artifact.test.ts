@@ -519,7 +519,9 @@ exports.FailsOnPurpose1700000000002 = FailsOnPurpose1700000000002;
   ]);
   const out = path.join(dir, 'artifact');
   const url = connectionString(TARGET);
-  const secret = (url.match(/:\/\/([^:]+):([^@]+)@/) || [])[2] || 'cmec';
+  const credentials = url.match(/:\/\/([^:@/]+):([^@/]+)@/) || [];
+  const role = credentials[1] || '';
+  const password = credentials[2] || '';
   const result = runRunner(
     out,
     ['--approval', summary.manifestDigest, '--backup', backup, '--backup-verified', '--public-key', keys.publicFile, '--report-dir', path.join(dir, 'reports')],
@@ -532,7 +534,23 @@ exports.FailsOnPurpose1700000000002 = FailsOnPurpose1700000000002;
   assert.equal(result.report.payload.applied.length, 1, 'the migration before the failure stays applied');
 
   const serialized = JSON.stringify(result.report) + result.stdout + result.stderr;
-  assert.equal(serialized.includes(secret), false, 'the connection string must never appear in a report or in output');
+  // The report is meant to name the role it connected as (`database.user`, and the
+  // runner's own `target:` line), and a test server may legitimately use one word
+  // for both that role and its password — CI runs postgres/postgres. That word is
+  // then declared identity rather than a secret, so the password is only a
+  // findable credential when it differs from the role name.
+  if (password && password !== role) {
+    assert.equal(serialized.includes(password), false, 'the connection password must never appear in a report or in output');
+  }
+  // The failure message is where a database error would land, and a database error
+  // is the one message that can quote a credential — checked whatever the role is.
+  if (password) {
+    assert.equal(
+      String(result.report.payload.reason || '').includes(password),
+      false,
+      'the recorded failure message never quotes the password',
+    );
+  }
   assert.equal(/postgres(?:ql)?:\/\/[^"'\s]*@/.test(serialized), false, 'no connection URL may be printed');
 
   const { buildDataSource } = await import('../database/data-source');
