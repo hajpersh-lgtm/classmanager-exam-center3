@@ -321,11 +321,23 @@ export function buildMigrationArtifact(options) {
     `await import(${JSON.stringify(pathToFileURL(path.join(backendTree, 'dist/database/data-source.js')).href)});`,
     `await import(${JSON.stringify(pathToFileURL(path.join(backendTree, 'dist', RUNNER_PATH)).href)});`,
   ].join(' ');
-  const smoke = spawnSync(process.execPath, ['--input-type=module', '-e', smokeScript], { cwd: backendTree, encoding: 'utf8' });
+  const smoke = spawnSync(process.execPath, ['--input-type=module', '-e', smokeScript], {
+    cwd: backendTree,
+    encoding: 'utf8',
+    // TypeORM's transitive dependency graph can emit a sizeable diagnostic on
+    // an incomplete tree. The default 1 MiB spawnSync buffer can truncate the
+    // useful first error and leave only "Node.js v24..." in the report.
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 30000,
+  });
   if (smoke.status !== 0) {
-    const lines = String(smoke.stderr || smoke.stdout || '').trim().split('\n');
-    const detail = (lines.find((line) => /Cannot find module|SyntaxError|ERR_/.test(line)) || lines.slice(-2).join(' ')).trim();
-    throw new Error(`the artifact does not load on its own: ${detail || `exit ${smoke.status}`}`);
+    const output = [smoke.stderr, smoke.stdout].filter(Boolean).join('\n').trim();
+    const lines = output.split('\n').filter(Boolean);
+    const detail = [
+      smoke.error ? `spawn failed: ${smoke.error.message}` : '',
+      ...lines.slice(-20),
+    ].filter(Boolean).join('\n');
+    throw new Error(`the artifact does not load on its own (status ${smoke.status ?? 'unavailable'}, signal ${smoke.signal || 'none'}):\n${detail || 'no diagnostic output'}`);
   }
 
   /* 3. what was built, hashed */
