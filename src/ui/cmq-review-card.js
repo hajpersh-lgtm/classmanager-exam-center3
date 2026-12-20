@@ -1,10 +1,12 @@
 /*
  * The CMQ question review card, shared by the review screens.
  *
- * One card is the whole per-question review: the complete question with every
- * supported field editable, the answer key per type, formulas typeset by the
- * bundled offline renderer, the source document/page, provenance and confidence,
- * the attached images and every warning the package carried.
+ * The card is built for fast review of a long list: at rest it shows only the
+ * question number, its text, and small coloured badges for type, subject,
+ * marks, source validation and the teacher's own decision. The full editor —
+ * every supported field, the answer key per type, formulas, the source page,
+ * provenance, confidence and the attached images — opens for one question at a
+ * time from its «ویرایش» button and folds back after saving.
  *
  * The card only *collects* a patch and reports the teacher's actions through
  * callbacks; the caller applies it (`CM.CMQ.applyDraftPatch`) and persists the
@@ -26,6 +28,12 @@
     invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
   };
 
+  const CONTENT = {
+    verified: { label: 'مطابق منبع', tone: 'green' },
+    needs_review: { label: 'نیازمند بررسی منبع', tone: 'orange' },
+    rejected: { label: 'خارج از منبع', tone: 'red' }
+  };
+
   function pct(value) {
     return value == null ? '—' : U.faNum(Math.round(value * 100)) + '٪';
   }
@@ -33,6 +41,21 @@
   function statusChip(status) {
     const meta = STATUS[status] || STATUS.review;
     return h('span', { class: 'cmq-status cmq-status-' + status }, D.icon(meta.icon, 14), h('b', { text: meta.label }));
+  }
+
+  function contentChip(draft) {
+    const verdict = draft && draft.content ? draft.content.verdict : null;
+    if (!verdict) return null;
+    const meta = CONTENT[verdict] || CONTENT.needs_review;
+    return D.badge(meta.label, meta.tone);
+  }
+
+  function teacherChip(options) {
+    const opts = options || {};
+    if (opts.approved) return D.badge('تأییدشده', 'green');
+    if (opts.excluded) return D.badge('کنارگذاشته‌شده', 'gray');
+    if (Q.isContentRejected(opts.draft)) return D.badge('ردشده', 'red');
+    return D.badge('در انتظار بررسی', 'orange');
   }
 
   function optionLines(value) {
@@ -92,12 +115,12 @@
     const panel = h('aside', { class: 'cmq-source' });
     panel.appendChild(h('div', { class: 'cmq-source-head' },
       h('b', { text: 'منبع و اطمینان' }),
-      draft.page ? D.badge('صفحه ' + U.faNum(draft.page) + ' PDF', 'gray') : D.badge('صفحه نامشخص', 'gray')
+      draft.page ? D.badge('صفحه ' + U.faNum(draft.page) + ' فایل', 'gray') : D.badge('صفحه نامشخص', 'orange')
     ));
     panel.appendChild(h('div', { class: 'cmq-source-line' },
       h('span', { class: 'muted', text: 'منشأ پاسخ: ' }),
       D.badge(Q.PROVENANCE_LABELS[draft.provenance] || Q.PROVENANCE_LABELS.unknown,
-        draft.provenance === 'explicit' ? 'green' : draft.provenance === 'teacher_confirmed' ? 'violet' : draft.provenance === 'inferred' ? 'orange' : 'gray')
+        draft.provenance === 'explicit' ? 'green' : draft.provenance === 'teacher_confirmed' ? 'violet' : draft.provenance === 'inferred' ? 'orange' : 'red')
     ));
     if (draft.originalType && draft.originalType !== 'manual') {
       panel.appendChild(h('div', { class: 'cmq-source-line' },
@@ -132,6 +155,22 @@
     return panel;
   }
 
+  /** The reasons a question was rejected or needs a look, shown on the card. */
+  function contentReasons(draft) {
+    const reasons = (draft && draft.content && draft.content.reasons) || [];
+    if (!reasons.length) return null;
+    const rejected = Q.isContentRejected(draft);
+    const list = h('ul', { class: 'cmq-compact-reasons' });
+    reasons.forEach((reason) => {
+      if (!reason || !reason.message) return;
+      list.appendChild(h('li', { class: reason.severity === 'error' ? 'is-error' : 'is-warn', text: reason.message }));
+    });
+    return h('div', { class: 'cmq-compact-reason-box' + (rejected ? ' is-rejected' : '') },
+      D.icon(rejected ? 'x' : 'info', 15),
+      list
+    );
+  }
+
   /**
    * Renders one review card.
    *
@@ -143,31 +182,66 @@
     const opts = options || {};
     const q = opts.draft;
     const locked = opts.locked === true;
-    const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (opts.excluded ? ' is-excluded' : '') });
+    const rejected = Q.isContentRejected(q);
+    const card = h('article', {
+      class: 'cmq-q cmq-compact cmq-q-' + q.status +
+        (rejected ? ' is-rejected' : '') +
+        (opts.approved ? ' is-approved' : '') +
+        (opts.excluded ? ' is-excluded' : '')
+    });
 
-    const header = h('div', { class: 'cmq-q-head' },
-      h('div', { class: 'cmq-q-title' },
+    // ------------------------------------------------------------ compact view
+    const details = h('div', { class: 'cmq-compact-details', hidden: true });
+    const editBtn = D.button('ویرایش', {
+      variant: 'secondary',
+      small: true,
+      icon: 'edit',
+      disabled: locked,
+      title: 'باز کردن جزئیات این سؤال'
+    });
+    editBtn.setAttribute('aria-expanded', 'false');
+
+    const approveBtn = opts.approved
+      ? D.button('لغو تأیید', { variant: 'ghost', small: true, disabled: locked, onclick: () => opts.onApprove && opts.onApprove(false) })
+      : D.button('تأیید', {
+          small: true,
+          icon: 'check',
+          disabled: locked || rejected || q.status === 'invalid' || opts.excluded,
+          title: rejected ? 'این سؤال از نظر محتوایی رد شده است' : undefined,
+          onclick: () => opts.onApprove && opts.onApprove(true)
+        });
+
+    const compact = h('div', { class: 'cmq-compact-main' },
+      h('div', { class: 'cmq-compact-top' },
         h('span', { class: 'cmq-q-index', text: U.faNum((opts.index || 0) + 1) }),
-        h('div', null,
-          h('b', { text: q.number ? 'سؤال شماره ' + q.number : 'سؤال ' + U.faNum((opts.index || 0) + 1) }),
-          h('div', { class: 'tiny muted', text: 'شناسه بسته: ' + q.cmqId + ' · ' + (S.QUESTION_TYPES[q.type] ? S.QUESTION_TYPES[q.type].label : 'نوع نامشخص') })
+        h('div', { class: 'cmq-compact-title' },
+          h('p', { class: 'cmq-compact-text', text: q.text || '— متن سؤال در بسته نیامده —' }),
+          h('div', { class: 'cmq-compact-chips' },
+            D.badge(S.QUESTION_TYPES[q.type] ? S.QUESTION_TYPES[q.type].label : 'نوع نامشخص', 'violet'),
+            q.subject ? D.badge(q.subject, 'gray') : D.badge('درس نامشخص', 'gray'),
+            D.badge('بارم ' + (q.points == null ? '—' : U.faNum(q.points)), 'gray'),
+            q.number ? D.badge('شماره ' + q.number, 'gray') : null,
+            contentChip(q),
+            teacherChip({ draft: q, approved: opts.approved, excluded: opts.excluded })
+          )
         )
       ),
-      h('div', { class: 'cmq-q-badges' },
-        statusChip(q.status),
-        opts.approved ? D.badge('تأییدشده', 'green') : null,
-        opts.excluded ? D.badge('کنارگذاشته‌شده', 'gray') : null
-      ),
-      h('div', { class: 'cmq-q-tools' },
-        D.iconButton('up', 'انتقال به بالا', () => opts.onMove && opts.onMove(-1), 'cmq-move'),
-        D.iconButton('down', 'انتقال به پایین', () => opts.onMove && opts.onMove(1), 'cmq-move'),
-        D.iconButton(opts.excluded ? 'eye' : 'eyeOff', opts.excluded ? 'بازگرداندن به بازبینی' : 'کنارگذاشتن از ورود',
-          () => opts.onExclude && opts.onExclude(!opts.excluded), opts.excluded ? 'cmq-move' : 'danger')
+      contentReasons(q),
+      h('div', { class: 'cmq-compact-actions' },
+        editBtn,
+        approveBtn,
+        h('span', { class: 'cmq-compact-tools' },
+          D.iconButton('up', 'انتقال به بالا', () => opts.onMove && opts.onMove(-1), 'cmq-move'),
+          D.iconButton('down', 'انتقال به پایین', () => opts.onMove && opts.onMove(1), 'cmq-move'),
+          D.iconButton(opts.excluded ? 'eye' : 'eyeOff', opts.excluded ? 'بازگرداندن به بازبینی' : 'کنارگذاشتن از ورود',
+            () => opts.onExclude && opts.onExclude(!opts.excluded), opts.excluded ? 'cmq-move' : 'danger')
+        )
       )
     );
-    if (locked) header.querySelectorAll('button').forEach((button) => { button.disabled = true; });
-    card.appendChild(header);
+    if (locked) compact.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+    card.appendChild(compact);
 
+    // ------------------------------------------------------------ full editor
     const dirty = () => { if (opts.onDirty) opts.onDirty(); };
 
     const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
@@ -220,6 +294,16 @@
       dir: 'ltr',
       value: q.lessonTo == null ? '' : String(q.lessonTo),
       placeholder: 'تا درس (اختیاری)'
+    });
+    // The page the package claims: correcting it is how a false location is
+    // fixed without leaving the review.
+    const page = D.input({
+      type: 'number',
+      min: '1',
+      step: '1',
+      dir: 'ltr',
+      value: q.page == null ? '' : String(q.page),
+      placeholder: 'شماره صفحه'
     });
     const difficulty = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat(S.DIFFICULTIES.map((value) => ({ value: value, label: value }))),
@@ -279,7 +363,8 @@
           check, h('span', { text: U.faNum(i + 1) + '. ' + line })
         ));
       });
-      multiCorrectHost.appendChild(D.field('پاسخ‌های صحیح *', box, 'برای نمره کامل، دانش‌آموز باید دقیقاً همین مجموعه را انتخاب کند.'));
+      multiCorrectHost.appendChild(D.field('پاسخ‌های صحیح *', box, null,
+        'برای نمره کامل، دانش‌آموز باید دقیقاً همین مجموعه را انتخاب کند.'));
     }
     optionsArea.addEventListener('input', () => {
       syncCorrectOptions();
@@ -289,7 +374,7 @@
     syncMultiCorrect();
 
     const optionsBlock = h('div', { class: 'cmq-field-block' },
-      D.field('گزینه‌ها', optionsArea, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
+      D.field('گزینه‌ها', optionsArea, null, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
       D.field('گزینه صحیح', correct)
     );
     const acceptedBlock = h('div', { class: 'cmq-field-block' },
@@ -300,7 +385,7 @@
     );
     const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
     const matchingBlock = h('div', { class: 'cmq-field-block' },
-      D.field('جفت‌های تطبیق', pairs, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
+      D.field('جفت‌های تطبیق', pairs, null, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
         h('span', { text: 'ترتیب ستون دوم برای دانش‌آموز تصادفی شود.' })
       )
@@ -352,22 +437,26 @@
       numericBlock,
       grade ? h('div', { class: 'cmq-field-row' }, D.field('پایه', grade), D.field('درس', subject)) : D.field('درس', subject),
       h('div', { class: 'cmq-field-row' }, D.field('فصل', chapter), D.field('موضوع', topic)),
-      h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.')),
+      h('div', { class: 'cmq-field-row' },
+        D.field('شماره درس', lesson),
+        D.field('تا درس', lessonTo),
+        D.field('شماره صفحه در فایل', page, null, 'شمارهای که میگوید این سؤال از کدام صفحهٔ فایل منبع آمده است؛ مبنای تطبیق محتوا با منبع است.')
+      ),
       D.field('توضیح / معیار تصحیح', explanation),
-      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
+      D.field('فرمول‌ها (LaTeX)', formulas, null, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
     );
     if (q.type === 'unsupported') {
       fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
+    }
+    if (rejected) {
+      fields.insertBefore(D.notice('این سؤال از نظر محتوایی رد شده است و تا اصلاح و تأیید دوباره وارد بانک سؤال یا آزمون نمی‌شود. اگر محتوای آن با فایل منبع می‌خواند، متن، پاسخ یا شماره صفحه را اصلاح و ذخیره کنید.', 'warn'), fields.firstChild);
     }
 
     // Every field change marks the card dirty, so leaving the screen can warn
     // before an unsaved edit is lost.
     fields.addEventListener('input', dirty);
     fields.addEventListener('change', dirty);
-
-    const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
-    card.appendChild(body);
 
     function buildPatch() {
       const type = typeSelect.value;
@@ -380,6 +469,7 @@
         chapter: chapter.value,
         lesson: lesson.value === '' ? null : Number(lesson.value),
         lessonTo: lessonTo.value === '' ? null : Number(lessonTo.value),
+        page: page.value === '' ? null : Number(page.value),
         difficulty: difficulty.value,
         explanation: explanation.value,
         formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
@@ -413,27 +503,37 @@
       return patch;
     }
 
-    const saveBtn = D.button('ذخیره تغییرات', {
+    function setExpanded(open) {
+      details.hidden = !open;
+      card.classList.toggle('is-open', open);
+      editBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      editBtn.textContent = '';
+      editBtn.appendChild(D.icon('edit', 15));
+      editBtn.appendChild(document.createTextNode(open ? ' بستن' : ' ویرایش'));
+    }
+
+    editBtn.addEventListener('click', () => setExpanded(details.hidden));
+    card.classList.remove('is-open');
+
+    const saveBtn = D.button('ذخیره و بستن', {
       small: true,
       icon: 'check',
       disabled: locked,
-      onclick: () => opts.onSave && opts.onSave(buildPatch())
+      onclick: () => {
+        setExpanded(false);
+        if (opts.onSave) opts.onSave(buildPatch());
+      }
     });
+    const cancelBtn = D.button('انصراف', { variant: 'ghost', small: true, onclick: () => setExpanded(false) });
 
-    const approveBtn = opts.approved
-      ? D.button('لغو تأیید', { variant: 'secondary', small: true, disabled: locked, onclick: () => opts.onApprove && opts.onApprove(false) })
-      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid' || opts.excluded, onclick: () => opts.onApprove && opts.onApprove(true) });
-
-    const hint = opts.excluded
-      ? 'این سؤال کنار گذاشته شده و منتقل نمی‌شود.'
-      : q.status === 'invalid'
-        ? 'تا رفع خطاها تأیید ممکن نیست.'
-        : opts.approved
-          ? 'این سؤال برای انتقال به بانک آماده است.'
-          : 'پس از بازبینی، این سؤال را تأیید کنید.';
-    card.appendChild(h('div', { class: 'cmq-q-foot' }, saveBtn, approveBtn, h('span', { class: 'tiny muted', text: hint })));
+    const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
+    details.appendChild(body);
+    details.appendChild(h('div', { class: 'cmq-q-foot' }, saveBtn, cancelBtn,
+      h('span', { class: 'tiny muted', text: 'تغییرات فقط برای همین سؤال ذخیره می‌شود.' })
+    ));
+    card.appendChild(details);
     return card;
   }
 
-  CM.cmqReviewCard = { render: render, statusChip: statusChip };
+  CM.cmqReviewCard = { render: render, statusChip: statusChip, contentChip: contentChip };
 })(typeof window !== 'undefined' ? window : globalThis);

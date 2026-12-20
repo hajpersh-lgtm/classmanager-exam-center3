@@ -2255,10 +2255,54 @@
     }
   }
 
+  /**
+   * The content validation report: how many questions the uploaded document
+   * backs, which ones it does not, and why.
+   *
+   * It is per question on purpose — one out-of-source question is named and
+   * kept out, and the rest of the package stays reviewable.
+   */
+  function contentReportBox(report) {
+    const content = report && report.stats ? report.stats.content : null;
+    if (!content || !content.total) return null;
+    const box = h('div', { class: 'cmq-content-report' });
+    box.appendChild(h('div', { class: 'cmq-stat-row' },
+      h('div', { class: 'cmq-stat' }, h('strong', { text: U.faNum(content.total) }), h('span', { text: 'سؤال استخراج‌شده' })),
+      h('div', { class: 'cmq-stat is-ok' }, h('strong', { text: U.faNum(content.verified) }), h('span', { text: 'مطابق منبع' })),
+      h('div', { class: 'cmq-stat is-warn' }, h('strong', { text: U.faNum(content.needsReview) }), h('span', { text: 'نیازمند بررسی' })),
+      h('div', { class: 'cmq-stat is-bad' }, h('strong', { text: U.faNum(content.rejected) }), h('span', { text: 'ردشده' }))
+    ));
+    if (content.rejectedQuestions.length) {
+      const list = h('div', { class: 'cmq-rejected-list' });
+      list.appendChild(h('div', { class: 'inline' },
+        D.icon('x', 16),
+        h('b', { text: 'سؤال‌های ردشده؛ فقط همین سؤال‌ها وارد بستهٔ نهایی نمی‌شوند' })
+      ));
+      content.rejectedQuestions.forEach((row) => {
+        list.appendChild(h('div', { class: 'cmq-rejected-item' },
+          h('b', { text: 'سؤال ' + row.number }),
+          h('p', { text: row.reasons.join(' ') || 'محتوای این سؤال با فایل منبع تطبیق داده نشد.' })
+        ));
+      });
+      box.appendChild(list);
+    }
+    if (content.reviewQuestions.length) {
+      const list = h('ul', { class: 'cmq-issue-list is-warn' });
+      content.reviewQuestions.forEach((row) => {
+        list.appendChild(h('li', { text: 'سؤال ' + row.number + ': ' + (row.reasons.join(' ') || 'نیازمند بازبینی معلم است.') }));
+      });
+      box.appendChild(h('details', { class: 'cmq-details' },
+        h('summary', { text: 'سؤال‌های نیازمند بررسی معلم (' + U.faNum(content.reviewQuestions.length) + ')' }),
+        list
+      ));
+    }
+    return box;
+  }
+
   async function renderImport(body) {
     const prompt = CM.CMQ_PROMPT;
-    const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input' });
-    const reportHost = h('div');
+    const fileInput = h('input', { type: 'file', accept: '.zip,application/zip', class: 'input cmq-file-input' });
+    const reportHost = h('div', { class: 'cmq-upload-report' });
     // This is the server-rendered CMQ screen used in Production. Keep essay questions by default.
     const promptChoice = h('input', { type: 'checkbox', checked: true });
     const promptPreview = h('pre', { class: 'cmq-prompt' });
@@ -2284,7 +2328,7 @@
         D.toast('فقط بسته ZIP با پسوند ‎.zip‎ پذیرفته می‌شود.', 'error');
         return;
       }
-      const busy = D.notice('در حال بررسی ساختار و اعتبار بسته…', 'info');
+      const busy = D.notice('در حال بررسی ساختار، امنیت و تطبیق محتوا با فایل منبع…', 'info');
       reportHost.appendChild(busy);
       try {
         const bytes = await D.readFileBuffer(file);
@@ -2296,16 +2340,19 @@
         if (parsed.ok && CM.CMQ.optimizeAssets) await CM.CMQ.optimizeAssets(parsed);
         reportHost.textContent = '';
         if (!parsed.ok) {
+          // A structural or security failure still rejects the whole package.
           reportHost.appendChild(
             ctx().errorBox('بسته پذیرفته نشد (' + U.faNum((parsed.errors || []).length) + ' خطا): ' + messages(parsed.errors))
           );
           return;
         }
+        reportHost.appendChild(contentReportBox(parsed));
         if (autoGradeOnly) {
+          // Conversion mode: the questions that could not be converted are named
+          // and stay unapprovable; the rest of the package is reviewed normally.
           const conversionIssues = CM.CMQ.autoGradeConversionIssues(parsed.questions);
           if (conversionIssues.length) {
-            reportHost.appendChild(ctx().errorBox('حالت تبدیل خودکار پذیرفته نشد: ' + messages(conversionIssues) + '؛ فایل را اصلاح و دوباره بارگذاری کنید.'));
-            return;
+            reportHost.appendChild(ctx().infoBox('در حالت تبدیل خودکار، ' + U.faNum(conversionIssues.length) + ' سؤال قابل تأیید نیست: ' + messages(conversionIssues)));
           }
         }
         await openReview(body, parsed, String(file.name || ''), autoGradeOnly);
@@ -2317,30 +2364,73 @@
 
     fileInput.addEventListener('change', () => handleFile(fileInput.files && fileInput.files[0]));
 
+    const drop = h('div', { class: 'cmq-drop' },
+      h('div', { class: 'cmq-drop-icon' }, D.icon('upload', 26)),
+      h('b', { text: 'بستهٔ CMQ را انتخاب کنید یا اینجا رها کنید' }),
+      h('div', { class: 'inline', style: { justifyContent: 'center' } },
+        D.button('انتخاب فایل ZIP', { icon: 'upload', onclick: () => fileInput.click() }),
+        D.infoTip('فایل ZIP شامل manifest.json، questions.json و پوشهٔ assets است (حداکثر ۲۰ مگابایت). اعتبارسنجی ساختار و امنیت در همین مرورگر انجام می‌شود؛ نتیجه فقط «قابل بازبینی» است، نه تأیید آموزشی.')
+      ),
+      fileInput
+    );
+    ['dragenter', 'dragover'].forEach((type) => {
+      drop.addEventListener(type, (event) => {
+        event.preventDefault();
+        drop.classList.add('is-over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((type) => {
+      drop.addEventListener(type, (event) => {
+        event.preventDefault();
+        drop.classList.remove('is-over');
+      });
+    });
+    drop.addEventListener('drop', (event) => {
+      const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
+      handleFile(file);
+    });
+
     ctx().setView(body, [
-      ctx().pageHead('ورود از CMQ', 'بسته استاندارد سؤال را بررسی کنید؛ هیچ سؤالی بدون تأیید صریح شما به بانک سؤال منتقل نمی‌شود.', [
-        D.button('بانک سؤال', { variant: 'secondary', icon: 'bank', onclick: () => refresh('questions') })
-      ]),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' },
-          h('h3', { text: 'بسته CMQ' }),
+      h('div', { class: 'cmq-hero' },
+        h('div', { class: 'inline', style: { justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' } },
+          h('div', null,
+            h('h1', { text: 'ورود سؤال از CMQ' }),
+            h('p', { text: 'فایل آموزشی خود را بارگذاری کنید، سؤال‌ها را سریع بررسی و تأیید کنید و از همان‌ها آزمون بسازید. هیچ سؤالی بدون تأیید صریح شما وارد بانک سؤال یا آزمون نمی‌شود.' })
+          ),
+          D.button('بانک سؤال', { variant: 'secondary', small: true, icon: 'bank', onclick: () => refresh('questions') })
+        ),
+        h('div', { class: 'cmq-steps' },
+          h('div', { class: 'cmq-step' }, h('span', { class: 'cmq-step-num', text: '۱' }), h('b', { text: 'بارگذاری بسته' })),
+          h('div', { class: 'cmq-step' }, h('span', { class: 'cmq-step-num', text: '۲' }), h('b', { text: 'بررسی فشردهٔ سؤال‌ها' })),
+          h('div', { class: 'cmq-step' }, h('span', { class: 'cmq-step-num', text: '۳' }), h('b', { text: 'بانک سؤال یا آزمون مستقیم' }))
+        )
+      ),
+      h('section', { class: 'cmq-panel' },
+        h('div', { class: 'cmq-panel-head' },
+          h('div', null,
+            h('h3', { text: 'بستهٔ CMQ' }),
+            h('p', { text: 'فقط محتوایی که در همین فایل آمده وارد سؤال‌ها می‌شود؛ سؤال خارج از منبع جداگانه رد و گزارش می‌شود.' })
+          ),
           D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')
         ),
-        h('p', { class: 'muted', text: 'فایل ZIP شامل manifest.json، questions.json و پوشه assets. اعتبارسنجی در همین مرورگر انجام می‌شود و نتیجهٔ آن فقط «قابل بازبینی» است، نه تأیید آموزشی.' }),
-        fileInput,
+        drop,
         reportHost
       ),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' },
-          h('h3', { text: 'پرامپت استاندارد استخراج' }),
+      h('section', { class: 'cmq-panel' },
+        h('div', { class: 'cmq-panel-head' },
+          h('div', null,
+            h('h3', { text: 'پرامپت استاندارد استخراج' }),
+            h('p', { text: 'این پرامپت را همراه فایل در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بستهٔ CMQ همراه گزارش اعتبارسنجی است.' })
+          ),
           h('div', { class: 'inline' },
             D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => copyText(selectedPromptText()) }),
             D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + (promptChoice.checked ? '-keep-essay' : '-convert-essay') + '.txt', selectedPromptText(), 'text/plain') })
           )
         ),
-        h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بسته CMQ قابل بارگذاری است.' }),
-        h('label', { class: 'check' }, promptChoice, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
-        h('p', { class: 'tiny muted', text: 'این گزینه به‌صورت پیش‌فرض فعال است. با برداشتن آن، از هوش مصنوعی خواسته می‌شود سؤال‌های تشریحی را در صورت امکان به نوع قابل تصحیح خودکار تبدیل کند.' }),
+        h('div', { class: 'cmq-option-row' },
+          h('label', { class: 'check' }, promptChoice, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
+          D.infoTip('این گزینه به‌صورت پیش‌فرض فعال است. با برداشتن آن، از هوش مصنوعی خواسته می‌شود سؤال‌های تشریحی را در صورت امکان به نوع قابل تصحیح خودکار تبدیل کند؛ تبدیل هم فقط با محتوای همان فایل مجاز است.')
+        ),
         h('details', { class: 'cmq-details' },
           promptSummary,
           promptPreview
@@ -2374,6 +2464,7 @@
     { value: 'all', label: 'همه سؤال‌ها' },
     { value: 'pending', label: 'در انتظار تأیید' },
     { value: 'review', label: 'نیازمند بازبینی' },
+    { value: 'rejected', label: 'ردشده (خارج از منبع)' },
     { value: 'invalid', label: 'ناقص / نامعتبر' },
     { value: 'approved', label: 'تأییدشده' },
     { value: 'excluded', label: 'کنارگذاشته‌شده' }
@@ -2392,10 +2483,16 @@
     const filter = D.select(REVIEW_FILTERS, 'all');
     const summaryHost = h('div', { class: 'chip-row', style: { marginBottom: '10px' } });
     const progressHost = h('div', { class: 'muted small' });
+    const contentHost = h('div', { style: { marginTop: '10px' } });
     const listHost = h('div', { class: 'cmq-review-list' });
     const importButton = D.button('انتقال سؤال‌های تأییدشده', {
       icon: 'download',
       onclick: (event) => finalImport(event.currentTarget)
+    });
+    const examButton = D.button('ساخت آزمون از تأییدشده‌ها', {
+      variant: 'secondary',
+      icon: 'exam',
+      onclick: (event) => startDirectExam(event.currentTarget)
     });
     const backButton = D.button('بازگشت', {
       variant: 'ghost',
@@ -2424,6 +2521,7 @@
       if (value === 'all') return true;
       if (value === 'pending') return !item.approved && !item.excluded && item.draft.status !== 'invalid';
       if (value === 'review') return item.draft.status === 'review';
+      if (value === 'rejected') return CM.CMQ.isContentRejected(item.draft);
       if (value === 'invalid') return item.draft.status === 'invalid';
       if (value === 'approved') return item.approved;
       if (value === 'excluded') return item.excluded;
@@ -2435,21 +2533,28 @@
       summaryHost.textContent = '';
       D.append(summaryHost, [
         D.badge(U.faNum(counts.total) + ' سؤال', 'violet'),
-        D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
-        D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
-        D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
+        D.badge(U.faNum(counts.verified) + ' مطابق منبع', 'green'),
+        D.badge(U.faNum(counts.needsReview) + ' نیازمند بررسی', 'orange'),
+        counts.rejected ? D.badge(U.faNum(counts.rejected) + ' ردشده', 'red') : null,
         D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
-        D.badge(U.faNum(counts.excluded) + ' کنارگذاشته', counts.excluded ? 'gray' : 'gray'),
+        D.badge(U.faNum(counts.excluded) + ' کنارگذاشته', 'gray'),
         counts.imported ? D.badge(U.faNum(counts.imported) + ' منتقل‌شده', 'violet') : null
       ]);
       progressHost.textContent = counts.total
         ? 'پیشرفت بازبینی: ' + U.faNum(counts.approved + counts.excluded + counts.imported) + ' از ' + U.faNum(counts.total) +
-          ' سؤال تعیین تکلیف شده — ' + U.faNum(counts.importable) + ' سؤال آمادهٔ انتقال است.'
+          ' سؤال تعیین تکلیف شده — ' + U.faNum(counts.importable) + ' سؤال آمادهٔ انتقال یا ساخت آزمون است.'
         : '';
       importButton.textContent = '';
       importButton.appendChild(D.icon('download', 16));
       importButton.appendChild(document.createTextNode(' انتقال ' + U.faNum(counts.importable) + ' سؤال تأییدشده'));
       importButton.disabled = counts.importable === 0;
+      examButton.disabled = counts.importable === 0;
+      // The content report is recomputed from the current drafts, so fixing a
+      // question updates what the source backs.
+      const content = CM.CMQ.contentSummary(session.items.map((item) => item.draft));
+      contentHost.textContent = '';
+      const box = contentReportBox({ stats: { content: content } });
+      if (box) contentHost.appendChild(box);
       session.items.forEach((item) => {
         const node = cardByKey.get(item.key);
         if (node) node.style.display = matchesFilter(item) ? '' : 'none';
@@ -2515,9 +2620,21 @@
           D.toast('سؤال تأیید شد.', 'success');
         }
         refreshCard(item);
+        focusNextPending(item);
       } catch (error) {
         D.toast(error.message || 'تأیید سؤال انجام نشد.', 'error');
       }
+    }
+
+    /** After an approval, bring the next undecided question into view. */
+    function focusNextPending(item) {
+      const index = session.items.indexOf(item);
+      const next = session.items
+        .slice(index + 1)
+        .concat(session.items.slice(0, index))
+        .find((row) => !row.approved && !row.excluded && row.draft.status !== 'invalid' && !CM.CMQ.isContentRejected(row.draft));
+      const node = next && cardByKey.get(next.key);
+      if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
 
     async function revokeItem(item) {
@@ -2577,6 +2694,41 @@
       syncOrder();
     }
 
+    /**
+     * Transfers the approved questions to the bank and returns the stored rows,
+     * in the same order as `CM.CMQReview.payloads(session)` — the exam flow
+     * pairs each stored question with the reviewed draft by that order.
+     */
+    async function importApproved() {
+      // The API accepts a bounded batch; large or image-heavy packages are
+      // split by both count and payload size so one oversized request cannot
+      // fail the whole import. Every chunk still carries the session id, so
+      // each question is checked against its own approval.
+      const chunks = [];
+      let current = [];
+      let bytes = 0;
+      CM.CMQReview.payloads(session).forEach((payload) => {
+        const size = JSON.stringify(payload).length;
+        if (current.length && (current.length >= 20 || bytes + size > 3 * 1024 * 1024)) {
+          chunks.push(current);
+          current = [];
+          bytes = 0;
+        }
+        current.push(payload);
+        bytes += size;
+      });
+      if (current.length) chunks.push(current);
+      const stored = [];
+      const warnings = [];
+      for (const questions of chunks) {
+        const result = await client().post(wsPath('/questions/import'), { reviewId: session.reviewId, questions: questions });
+        (result.questions || []).forEach((row) => stored.push(row));
+        (result.warnings || []).forEach((row) => warnings.push(row));
+        CM.CMQReview.markImported(session, questions.map((row) => row.draftKey));
+      }
+      return { stored: stored, warnings: warnings };
+    }
+
     async function finalImport(button) {
       const items = CM.CMQReview.importable(session);
       if (!items.length) {
@@ -2586,42 +2738,17 @@
       const ok = await D.confirmDialog({
         title: 'انتقال به بانک سؤال',
         message: U.faNum(items.length) + ' سؤال تأییدشده به بانک سؤال اضافه می‌شود.',
-        detail: 'فقط سؤال‌هایی منتقل می‌شوند که خودتان تأیید کرده‌اید. سؤال‌های تأییدنشده، ناقص و کنارگذاشته‌شده منتقل نمی‌شوند و آزمون‌های منتشرشده تغییری نمی‌کنند.',
+        detail: 'فقط سؤال‌هایی منتقل می‌شوند که خودتان تأیید کرده‌اید. سؤال‌های تأییدنشده، ناقص، ردشده و کنارگذاشته‌شده منتقل نمی‌شوند و آزمون‌های منتشرشده تغییری نمی‌کنند.',
         confirmText: 'انتقال'
       });
       if (!ok) return;
       button.disabled = true;
-      let created = 0;
-      const warnings = [];
       try {
-        // The API accepts a bounded batch; large or image-heavy packages are
-        // split by both count and payload size so one oversized request cannot
-        // fail the whole import. Every chunk still carries the session id, so
-        // each question is checked against its own approval.
-        const chunks = [];
-        let current = [];
-        let bytes = 0;
-        CM.CMQReview.payloads(session).forEach((payload) => {
-          const size = JSON.stringify(payload).length;
-          if (current.length && (current.length >= 20 || bytes + size > 3 * 1024 * 1024)) {
-            chunks.push(current);
-            current = [];
-            bytes = 0;
-          }
-          current.push(payload);
-          bytes += size;
-        });
-        if (current.length) chunks.push(current);
-        for (const questions of chunks) {
-          const result = await client().post(wsPath('/questions/import'), { reviewId: session.reviewId, questions: questions });
-          created += result.created || questions.length;
-          (result.warnings || []).forEach((row) => warnings.push(row));
-          CM.CMQReview.markImported(session, questions.map((row) => row.draftKey));
-        }
-        D.toast(U.faNum(created) + ' سؤال به بانک سؤال افزوده شد.', 'success');
-        if (warnings.length) {
+        const result = await importApproved();
+        D.toast(U.faNum(result.stored.length) + ' سؤال به بانک سؤال افزوده شد.', 'success');
+        if (result.warnings.length) {
           D.toast(
-            U.faNum(warnings.length) + ' تصویر منتقل نشد (' + messages(warnings) + ')؛ آن را کوچک‌تر یا دستی پیوست کنید.',
+            U.faNum(result.warnings.length) + ' تصویر منتقل نشد (' + messages(result.warnings) + ')؛ آن را کوچک‌تر یا دستی پیوست کنید.',
             'error'
           );
         }
@@ -2635,26 +2762,202 @@
       }
     }
 
+    /**
+     * The second path after review: the approved questions become a new exam
+     * directly, without a detour through the question-bank screen. The questions
+     * are stored through the same import route as before (so the bank and the
+     * exam both have them), and the exam itself is created, previewed and
+     * published through the normal exam routes.
+     */
+    async function startDirectExam(button) {
+      const items = CM.CMQReview.importable(session);
+      if (!items.length) {
+        D.toast('هیچ سؤال تأییدشده‌ای برای ساخت آزمون وجود ندارد.', 'error');
+        return;
+      }
+      const ok = await D.confirmDialog({
+        title: 'ساخت آزمون از سؤال‌های تأییدشده',
+        message: U.faNum(items.length) + ' سؤال تأییدشده وارد بانک سؤال می‌شود و مستقیماً در یک آزمون جدید قرار می‌گیرد.',
+        detail: 'سؤال‌های تأییدنشده، ردشده و کنارگذاشته‌شده وارد آزمون نمی‌شوند. پس از ساخت پیش‌نویس، تنظیمات آزمون را کامل می‌کنید و پیش از انتشار پیش‌نمایش را می‌بینید.',
+        confirmText: 'ساخت آزمون'
+      });
+      if (!ok) return;
+      button.disabled = true;
+      try {
+        const result = await importApproved();
+        const plan = CM.CMQReview.examPlan(session, result.stored);
+        if (!plan.count) throw new Error('هیچ سؤالی برای ساخت آزمون آماده نشد.');
+        session.items.forEach((item) => refreshCard(item));
+        openDirectExam(plan);
+      } catch (error) {
+        D.toast(error.message || 'ساخت آزمون انجام نشد.', 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    /** Exam settings → preview → publish, all in one place. */
+    function openDirectExam(plan) {
+      const title = D.input({ value: plan.title, placeholder: 'عنوان آزمون' });
+      const grade = D.select(
+        [{ value: '', label: '— انتخاب نشده —' }].concat((S.GRADES || []).map((name) => ({ value: name, label: name }))),
+        plan.grade || ''
+      );
+      const subject = D.input({ value: plan.subject || '', placeholder: 'درس' });
+      const duration = D.input({ type: 'number', min: '0', step: '1', value: '30' });
+      const typeSelect = D.select([{ value: 'graded', label: 'نمره‌دار' }, { value: 'practice', label: 'تمرینی' }], 'graded');
+      const description = D.textarea({ rows: 2, placeholder: 'توضیح کوتاه (اختیاری)' });
+      const previewHost = h('div', { class: 'cmq-exam-preview' });
+      let examId = null;
+
+      const publishBtn = D.button('انتشار آزمون', { icon: 'check', disabled: true });
+      const previewBtn = D.button('پیش‌نمایش و انتشار', { variant: 'secondary', icon: 'eye' });
+
+      function examPayload() {
+        return {
+          title: title.value.trim(),
+          description: description.value.trim(),
+          grade: grade.value,
+          subject: subject.value.trim(),
+          durationMinutes: Number(duration.value) || 0,
+          type: typeSelect.value,
+          questions: plan.questions.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
+        };
+      }
+
+      function answerText(question) {
+        if (!question) return '';
+        if (question.type === 'mcq' && Array.isArray(question.options)) {
+          return String(question.options[Number(question.correct)] || '');
+        }
+        if (question.type === 'multi' && Array.isArray(question.correctIndexes)) {
+          return question.correctIndexes.map((i) => String((question.options || [])[i] || '')).join('، ');
+        }
+        if (question.type === 'tf') return question.correct === true ? 'درست' : question.correct === false ? 'نادرست' : '';
+        if (question.type === 'numeric') return question.numericAnswer == null ? '' : String(question.numericAnswer);
+        if (Array.isArray(question.acceptedAnswers)) return question.acceptedAnswers.join('، ');
+        if (Array.isArray(question.pairs)) return question.pairs.map((pair) => pair.left + ' → ' + pair.right).join('، ');
+        return '';
+      }
+
+      function renderPreview(preview) {
+        const exam = preview.exam || {};
+        const keys = new Map((preview.keys || []).map((row) => [row.id, row]));
+        previewHost.textContent = '';
+        previewHost.appendChild(h('div', { class: 'cmq-exam-summary' },
+          D.badge(U.faNum(plan.count) + ' سؤال', 'violet'),
+          D.badge('بارم کل ' + U.faNum(plan.total), 'green'),
+          D.badge(exam.title || title.value, 'gray'),
+          preview.draft ? D.badge('پیش‌نویس (منتشر نشده)', 'orange') : D.badge('منتشرشده', 'green')
+        ));
+        (exam.questions || []).forEach((question, index) => {
+          const key = answerText(keys.get(question.id));
+          previewHost.appendChild(h('div', { class: 'cmq-exam-q' },
+            h('span', { class: 'num', text: U.faNum(index + 1) }),
+            h('div', null,
+              h('p', { text: question.text || '' }),
+              key ? h('div', { class: 'key', text: 'پاسخ: ' + key }) : null
+            ),
+            h('span', { class: 'pts', text: 'بارم ' + U.faNum(question.points) })
+          ));
+        });
+      }
+
+      async function previewExam() {
+        if (!title.value.trim()) {
+          D.toast('عنوان آزمون الزامی است.', 'error');
+          return;
+        }
+        if (!plan.questions.length) {
+          D.toast('سؤالی برای این آزمون وجود ندارد.', 'error');
+          return;
+        }
+        previewBtn.disabled = true;
+        try {
+          if (!examId) {
+            const exam = await client().post(wsPath('/exams'), examPayload());
+            examId = exam.id;
+          }
+          const preview = await client().get('/exams/' + examId + '/preview');
+          renderPreview(preview);
+          publishBtn.disabled = false;
+          D.toast('پیش‌نمایش آماده است؛ پس از بررسی، آزمون را منتشر کنید.', 'success');
+        } catch (error) {
+          D.toast(error.message || 'پیش‌نمایش آزمون ممکن نشد.', 'error');
+        } finally {
+          previewBtn.disabled = false;
+        }
+      }
+
+      previewBtn.addEventListener('click', previewExam);
+      publishBtn.addEventListener('click', async () => {
+        if (!examId) return;
+        publishBtn.disabled = true;
+        try {
+          await client().post('/exams/' + examId + '/publish', {});
+          D.toast('آزمون منتشر شد.', 'success');
+          m.close();
+          refresh('exams');
+        } catch (error) {
+          D.toast(error.message || 'انتشار آزمون انجام نشد.', 'error');
+          publishBtn.disabled = false;
+        }
+      });
+
+      const m = D.modal({
+        title: 'آزمون جدید از سؤال‌های تأییدشده',
+        subtitle: 'تنظیمات آزمون را کامل کنید، پیش‌نمایش را ببینید و سپس منتشر کنید.',
+        wide: true,
+        footer: [
+          D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
+          previewBtn,
+          publishBtn
+        ]
+      });
+      D.append(m.body, [
+        h('div', { class: 'cmq-exam-summary' },
+          D.badge(U.faNum(plan.count) + ' سؤال تأییدشده', 'violet'),
+          D.badge('بارم کل ' + U.faNum(plan.total), 'green'),
+          plan.sourceFile ? D.badge('منبع: ' + plan.sourceFile, 'gray') : null
+        ),
+        h('div', { class: 'cmq-exam-grid' },
+          D.field('عنوان آزمون *', title),
+          h('div', { class: 'form-grid' }, D.field('پایه تحصیلی', grade), D.field('درس', subject)),
+          h('div', { class: 'form-grid' },
+            D.field('مدت (دقیقه)', duration, null, 'مدت زمان آزمون برای دانش‌آموز؛ صفر یعنی بدون محدودیت.'),
+            D.field('نوع آزمون', typeSelect)
+          ),
+          D.field('توضیح', description)
+        ),
+        h('div', { class: 'cmq-panel-head', style: { marginTop: '10px' } }, h('h3', { text: 'پیش‌نمایش آزمون' })),
+        previewHost
+      ]);
+    }
+
     filter.addEventListener('change', updateSummary);
 
     ctx().setView(body, [
       ctx().pageHead(
         'بازبینی بسته: ' + (session.sourceFile || 'CMQ'),
-        'هر سؤال را بازبینی، در صورت نیاز ویرایش و سپس صریحاً تأیید کنید؛ فقط سؤال‌های تأییدشده منتقل می‌شوند.',
+        'کارت‌ها فشرده‌اند؛ برای دیدن جزئیات فقط همان سؤال را باز کنید، تأیید کنید و به سؤال بعدی بروید. فقط سؤال‌های تأییدشده وارد بانک سؤال یا آزمون می‌شوند.',
         [backButton]
       ),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' },
-          h('h3', { text: 'خلاصهٔ بسته' }),
-          D.badge('جلسه بازبینی ' + String(review.id).slice(0, 8), 'gray'),
+      h('div', { class: 'cmq-panel' },
+        h('div', { class: 'cmq-panel-head' },
+          h('div', { class: 'inline' },
+            h('h3', { text: 'خلاصهٔ بسته' }),
+            D.infoTip('تعداد سؤال‌ها بر اساس تطبیق محتوا با فایل منبع دسته‌بندی شده است: «مطابق منبع» یعنی پاسخ و محل آن در فایل مستند است، «نیازمند بررسی» یعنی معلم باید تصمیم بگیرد، و «ردشده» یعنی محتوا با فایل نمی‌خواند و وارد بستهٔ نهایی نمی‌شود.'),
+            D.badge('جلسه بازبینی ' + String(review.id).slice(0, 8), 'gray')
+          ),
           filter
         ),
         summaryHost,
         progressHost,
+        contentHost,
         (session.report.warnings || []).length
           ? ctx().infoBox(U.faNum(session.report.warnings.length) + ' هشدار بسته: ' + messages(session.report.warnings))
           : null,
-        h('div', { class: 'btn-row', style: { marginTop: '10px' } }, importButton)
+        h('div', { class: 'btn-row', style: { marginTop: '12px' } }, importButton, examButton)
       ),
       listHost
     ]);

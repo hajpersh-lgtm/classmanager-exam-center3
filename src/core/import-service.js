@@ -72,9 +72,10 @@
   }
 
   function summarizeBatch(batch) {
-    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, approved: 0, committed: 0 };
+    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, approved: 0, committed: 0 };
     batch.questions.forEach((q) => {
       counts[q.status] = (counts[q.status] || 0) + 1;
+      if (Q.isContentRejected(q)) counts.rejected += 1;
       if (q.approved) counts.approved += 1;
       if (q.bankQuestionId) counts.committed += 1;
     });
@@ -240,6 +241,12 @@
       if (approved && draft.status === 'invalid') {
         U.fail('NOT_APPROVABLE', 'این سؤال هنوز ناقص است؛ ابتدا خطاهای مشخص‌شده را برطرف کنید.');
       }
+      // A question the uploaded source does not support is rejected on its own,
+      // never silently: the teacher sees the reason on the card.
+      if (approved && Q.isContentRejected(draft)) {
+        const reason = (draft.content.reasons || []).map((row) => row.message).filter(Boolean).join(' ');
+        U.fail('NOT_APPROVABLE', 'این سؤال از نظر محتوایی رد شده است و تأیید نمی‌شود؛ ' + reason);
+      }
       // A level nobody stated is never invented at the last step: the question
       // waits for the teacher instead of entering the bank as «آسان».
       if (approved && !draft.difficulty) {
@@ -259,7 +266,7 @@
       const batch = requireEditableBatch(st, batchId);
       let approved = 0;
       batch.questions.forEach((q) => {
-        if (q.status === 'high' && !q.approved) {
+        if (q.status === 'high' && !q.approved && !Q.isContentRejected(q)) {
           q.approved = true;
           q.approvedAt = U.nowIso();
           approved += 1;
@@ -456,7 +463,7 @@
     const batch = getBatch(batchId);
     if (!batch) U.fail('NOT_FOUND', 'بسته ورودی پیدا نشد.');
     if (batch.status === 'committed') U.fail('LOCKED', 'این بسته قبلاً به بانک سؤال منتقل شده است.');
-    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId);
+    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && !Q.isContentRejected(q));
     if (!approved.length) U.fail('EMPTY', 'هیچ سؤال تأییدشده‌ای برای انتقال به بانک وجود ندارد.');
 
     // The exam total is the reference the teacher stated. A batch whose marks do

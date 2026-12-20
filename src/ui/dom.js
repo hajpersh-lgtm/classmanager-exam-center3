@@ -229,12 +229,64 @@
     });
   }
 
-  function field(label, control, hint) {
+  function field(label, control, hint, tip) {
+    const labelNode = tip
+      ? h('span', { class: 'field-label-row' },
+          h('span', { class: 'field-label', text: label }),
+          infoTip(tip)
+        )
+      : h('span', { class: 'field-label', text: label });
     return h('label', { class: 'field' },
-      h('span', { class: 'field-label', text: label }),
+      labelNode,
       control,
-      hint ? h('span', { class: 'field-hint', text: hint }) : null
+      hint && !tip ? h('span', { class: 'field-hint', text: hint }) : null
     );
+  }
+
+  /**
+   * A small help icon that keeps a long explanation off the page until it is
+   * asked for. It opens on click/tap and closes on a second click, a click
+   * outside it, or Escape — the same on a mouse and on a touch screen.
+   */
+  function infoTip(text, options) {
+    const opts = options || {};
+    const label = opts.label || 'راهنما';
+    const pop = h('span', { class: 'info-tip-pop', role: 'tooltip', text: text });
+    const btn = h('button', {
+      type: 'button',
+      class: 'info-tip-btn',
+      'aria-label': label,
+      'aria-expanded': 'false',
+      title: label
+    }, icon('info', 14));
+    const wrap = h('span', { class: 'info-tip' }, btn, pop);
+    const setOpen = (open) => {
+      wrap.classList.toggle('is-open', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    btn.addEventListener('click', (event) => {
+      // Inside a <label> a click would also toggle the control it belongs to.
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(!wrap.classList.contains('is-open'));
+    });
+    pop.addEventListener('click', (event) => event.stopPropagation());
+    wrap._closeInfoTip = () => setOpen(false);
+    return wrap;
+  }
+
+  function closeInfoTips() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('.info-tip.is-open').forEach((node) => {
+      if (node._closeInfoTip) node._closeInfoTip();
+    });
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', closeInfoTips);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeInfoTips();
+    });
   }
 
   function input(props) {
@@ -557,6 +609,7 @@
       return openModals > 0;
     },
     field: field,
+    infoTip: infoTip,
     input: input,
     passwordToggle: passwordToggle,
     textarea: textarea,

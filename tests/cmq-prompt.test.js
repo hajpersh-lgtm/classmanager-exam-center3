@@ -36,12 +36,11 @@ test('turning the option off adds the conversion instruction and its rules', () 
   assert.match(text, /مفهوم علمی و آموزشی سؤال، سطح آن و بارم آن را تغییر نده/);
   assert.match(text, /پاسخ نامطمئن یا ساختگی ممنوع است/);
   assert.match(text, /گزینه‌های تازه و انحرافیِ علمی و بی‌ابهام ساخت/);
-  assert.match(text, /provenance برابر "inferred"/);
   assert.match(text, /هیچ استثنایی برای خروجی تشریحی وجود ندارد/);
   assert.match(text, /type برابر \"essay\" برای هیچ سؤال خروجی مجاز نیست/);
   assert.match(text, /ZIP نهایی نساز/);
   assert.match(text, /answer.value برابر null یا provenance برابر unknown برای سؤال تبدیل‌شده مجاز نیست/);
-  assert.match(text, /برای سؤال غیرتشریحی پاسخ نساز و provenance را "unknown" بگذار؛ اما برای سؤال تشریحیِ در حال تبدیل/);
+  assert.match(text, /برای سؤال غیرتشریحی پاسخ نساز و provenance را "unknown" بگذار؛ برای سؤال تشریحیِ در حال تبدیل هم پاسخ را فقط از کلید یا متن منبع بردار/);
   assert.doesNotMatch(text, /نبود کلید پاسخ: هیچ پاسخی نساز؛ provenance برابر "unknown" و warning بده/);
   assert.doesNotMatch(text, /آن را \"essay\" نگه دار/);
   assert.doesNotMatch(text, /تبدیل نکن؛ سؤال تشریحی با warning بهتر/);
@@ -68,8 +67,32 @@ test('the prompt asks for difficulty, marks, subject and lesson per question', (
   assert.match(text, /یک بلوک کوتاه و یک‌باره از پرسش‌ها/);
 });
 
+test('the prompt allows no source other than the uploaded document', () => {
+  const keep = prompt.build();
+  const convert = prompt.build({ essayStaysAsIs: false });
+  [keep, convert].forEach((text) => {
+    assert.match(text, /## منبع مطلق \(غیرقابل‌مذاکره\)/);
+    assert.match(text, /استفاده از دانش عمومی، حافظهٔ مدل، اینترنت، وب‌سایت یا هر منبع بیرونی/);
+    assert.match(text, /اگر در فایل بارگذاری‌شده وجود ندارد، نباید در سؤال، گزینه، پاسخ یا توضیح بیاید/);
+    assert.match(text, /دامنهٔ اطلاعات سؤال را گسترش نده/);
+    assert.match(text, /برچسب‌های explicit و inferred به‌تنهایی دلیل اعتبار نیستند/);
+    assert.doesNotMatch(text, /با دانش علمی معتبر و متناسب با پایهٔ تحصیلی مستقل حل کن/);
+    assert.doesNotMatch(text, /پاسخ را با دانش علمی معتبر حل کن/);
+  });
+});
+
+test('the prompt asks for a per-question content report before the ZIP', () => {
+  const text = prompt.build();
+  assert.match(text, /## اعتبارسنجی محتوایی و گزارش پیش از تحویل ZIP/);
+  assert.match(text, /خطای محتوایی یک سؤال، کل بسته را رد نمی‌کند/);
+  assert.match(text, /هیچ سؤالی بی‌صدا حذف نمی‌شود/);
+  assert.match(text, /تعداد کل سؤال‌های استخراج‌شده، تعداد تأییدشده، تعداد ردشده/);
+  assert.match(text, /خطاهای ساختاری و امنیتی همچنان کل بسته را متوقف می‌کنند/);
+  assert.match(text, /فقط سؤال‌های معتبر و تأییدشده در بستهٔ نهایی باشند/);
+});
+
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.4.1');
+  assert.equal(prompt.version, '1.5.0');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });

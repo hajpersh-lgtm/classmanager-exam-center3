@@ -20,6 +20,7 @@
   'use strict';
   const CM = (root.CM = root.CM || {});
   const Q = CM.CMQ;
+  const U = CM.util;
 
   function find(session, key) {
     const item = (session.items || []).find((row) => row.key === key);
@@ -61,6 +62,9 @@
       high: 0,
       review: 0,
       invalid: 0,
+      rejected: 0,
+      verified: 0,
+      needsReview: 0,
       approved: 0,
       excluded: 0,
       imported: 0,
@@ -70,6 +74,9 @@
       counts.total += 1;
       const status = item.draft.status;
       if (counts[status] != null) counts[status] += 1;
+      if (Q.isContentRejected(item.draft)) counts.rejected += 1;
+      else if (item.draft.content && item.draft.content.verdict === Q.CONTENT.verified) counts.verified += 1;
+      else counts.needsReview += 1;
       if (item.approved) counts.approved += 1;
       if (item.excluded) counts.excluded += 1;
       if (item.imported) counts.imported += 1;
@@ -80,6 +87,9 @@
 
   function isImportable(item, session) {
     if (!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid')) return false;
+    // A question whose content the source does not support is never imported,
+    // however it was approved before the verdict was known.
+    if (Q.isContentRejected(item.draft)) return false;
     if (session && session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return false;
     return true;
   }
@@ -106,6 +116,7 @@
     const item = find(session, key);
     if (item.imported) return { approved: false, reason: 'imported' };
     if (item.excluded) return { approved: false, reason: 'excluded' };
+    if (Q.isContentRejected(item.draft)) return { approved: false, reason: 'content_rejected' };
     if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
     if (session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return { approved: false, reason: 'auto_grade_required' };
     item.approved = true;
@@ -158,6 +169,50 @@
     }));
   }
 
+  /**
+   * The exam the approved questions turn into, without a detour through the
+   * question bank screen.
+   *
+   * `importedQuestions` is the array the import route returned, in the same
+   * order as `payloads(session)` — so every approved draft is paired with the
+   * bank question it just became. Only the importable drafts are planned, so a
+   * rejected, unapproved or excluded question can never reach the exam.
+   */
+  function examPlan(session, importedQuestions) {
+    const rows = Array.isArray(importedQuestions) ? importedQuestions : [];
+    const items = importable(session);
+    const questions = [];
+    items.forEach((item, index) => {
+      const stored = rows[index];
+      const questionId = stored && (stored.id || stored.questionId);
+      if (!questionId) return;
+      questions.push({
+        draftKey: item.key,
+        questionId: questionId,
+        points: Number(item.draft.points) || 0
+      });
+    });
+    const total = U.roundTo(questions.reduce((sum, row) => sum + row.points, 0), 2);
+    const manifest = (session.report && session.report.manifest) || {};
+    const source = manifest.source || {};
+    const subjects = {};
+    items.forEach((item) => {
+      const name = item.draft.subject || '';
+      if (name) subjects[name] = (subjects[name] || 0) + 1;
+    });
+    const subject = Object.keys(subjects).sort((a, b) => subjects[b] - subjects[a])[0] || '';
+    const base = String(session.sourceFile || source.fileName || '').replace(/\.(zip|pdf)$/i, '');
+    return {
+      count: questions.length,
+      total: total,
+      questions: questions,
+      title: base ? 'آزمون ' + base : 'آزمون از بستهٔ CMQ',
+      grade: source.grade || '',
+      subject: subject,
+      sourceFile: source.fileName || session.sourceFile || ''
+    };
+  }
+
   /** Marks the drafts a completed (chunked) import actually stored. */
   function markImported(session, keys) {
     const set = new Set(keys || []);
@@ -182,6 +237,7 @@
     move: move,
     importable: importable,
     payloads: payloads,
+    examPlan: examPlan,
     markImported: markImported
   };
 })(typeof window !== 'undefined' ? window : globalThis);

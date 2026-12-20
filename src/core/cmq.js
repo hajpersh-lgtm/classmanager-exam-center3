@@ -45,6 +45,17 @@
   const THRESHOLDS = { high: 0.85, review: 0.5 };
 
   const PROVENANCE = ['explicit', 'inferred', 'teacher_confirmed', 'unknown'];
+
+  /**
+   * Per-question content verdicts. They are deliberately separate from the
+   * package-level errors: a package can be structurally perfect while one of
+   * its questions is not backed by the uploaded document.
+   */
+  const CONTENT = {
+    verified: 'verified',
+    needs_review: 'needs_review',
+    rejected: 'rejected'
+  };
   const PROVENANCE_LABELS = {
     explicit: 'صریح در متن منبع',
     inferred: 'استنباط هوش مصنوعی',
@@ -838,6 +849,129 @@
     return 'review';
   }
 
+  function contentReason(code, message, severity) {
+    return { code: code, message: message, severity: severity || 'error' };
+  }
+
+  /**
+   * A content-rejected draft stays reviewable and editable — it is the teacher's
+   * record of what the package contained — but it can never be approved, so it
+   * never reaches the bank or an exam.
+   */
+  function isContentRejected(draft) {
+    return !!(draft && draft.content && draft.content.verdict === CONTENT.rejected);
+  }
+
+  /**
+   * Checks one extracted question against the document it claims to come from.
+   *
+   * The package alone can not prove that a sentence exists in the PDF, so this
+   * check works on what the package states about its own grounding — and it
+   * trusts none of it blindly:
+   *
+   *  - an answer whose origin is `unknown` is not in the source: the question is
+   *    rejected (its own options/explanation may carry the same invented data),
+   *  - an `inferred` answer was derived, not read, so it stays for the teacher,
+   *  - a location the source can not have (a page beyond its page count) is a
+   *    false claim about the document and rejects the question,
+   *  - a question with no recorded location can not be matched to the file, so
+   *    the teacher must look at it before it goes anywhere.
+   *
+   * `explicit` is a claim too, so it is never accepted on its own: it only
+   * yields `verified` together with a location inside the document.
+   */
+  function evaluateContent(draft, options) {
+    const opts = options || {};
+    if (!draft) {
+      return { verdict: CONTENT.rejected, reasons: [contentReason('CONTENT_EMPTY', 'سؤال ساختار معتبری ندارد.')], page: null };
+    }
+    const reasons = [];
+    const page = toNumber(draft.page);
+    const hasPage = page != null && page > 0;
+    const pageCount = toNumber(opts.pageCount);
+    const manual = draft.type === 'essay' || draft.type === 'unsupported';
+    const answerMissing = (draft.warnings || []).some((w) => w.code === 'ANSWER_MISSING' || w.code === 'INVALID_ANSWER');
+
+    if (!manual) {
+      if (answerMissing) {
+        reasons.push(contentReason(
+          'CONTENT_ANSWER_NOT_IN_SOURCE',
+          'پاسخ صحیح در فایل منبع پیدا نشد؛ سؤالی که پاسخش مستند نیست وارد بستهٔ نهایی نمی‌شود.'
+        ));
+      } else if (draft.provenance === 'unknown') {
+        reasons.push(contentReason(
+          'CONTENT_UNSOURCED_ANSWER',
+          'منشأ پاسخ در فایل بارگذاری‌شده مشخص نیست؛ ممکن است از دانش عمومی یا منبع بیرونی آمده باشد.'
+        ));
+      } else if (draft.provenance === 'inferred') {
+        reasons.push(contentReason(
+          'CONTENT_INFERRED_ANSWER',
+          'پاسخ در فایل به‌صورت صریح نیامده و استنباط شده است؛ پیش از ورود، تأیید معلم لازم است.',
+          'warn'
+        ));
+      }
+    }
+
+    if (!hasPage) {
+      reasons.push(contentReason(
+        'CONTENT_NO_LOCATION',
+        'محل سؤال در فایل منبع (شماره صفحه) ثبت نشده است؛ تطبیق با فایل ممکن نیست.',
+        'warn'
+      ));
+    } else if (pageCount != null && pageCount > 0 && page > pageCount) {
+      reasons.push(contentReason(
+        'CONTENT_PAGE_OUT_OF_RANGE',
+        'شماره صفحهٔ ' + U.faNum(page) + ' بیرون از محدودهٔ فایل منبع (' + U.faNum(pageCount) + ' صفحه) است؛ این ادعا با فایل نمی‌خواند.'
+      ));
+    }
+
+    if (draft.type === 'unsupported') {
+      reasons.push(contentReason('CONTENT_TYPE_UNSUPPORTED', 'نوع این سؤال در برنامه پشتیبانی نمی‌شود.', 'warn'));
+    }
+
+    const rejected = reasons.some((row) => row.severity === 'error');
+    return {
+      verdict: rejected ? CONTENT.rejected : reasons.length ? CONTENT.needs_review : CONTENT.verified,
+      reasons: reasons,
+      page: hasPage ? page : null
+    };
+  }
+
+  /** The validation report the teacher sees before anything is imported. */
+  function contentSummary(drafts) {
+    const rows = Array.isArray(drafts) ? drafts : [];
+    const out = {
+      total: rows.length,
+      verified: 0,
+      needsReview: 0,
+      rejected: 0,
+      rejectedQuestions: [],
+      reviewQuestions: []
+    };
+    rows.forEach((draft, index) => {
+      if (!draft) return;
+      const content = draft.content || { verdict: CONTENT.needs_review, reasons: [] };
+      const row = {
+        number: draft.number || U.faNum(index + 1),
+        text: U.safeText(draft.text || '', 120),
+        page: draft.page == null ? null : draft.page,
+        reasons: (content.reasons || []).map((reason) => reason.message)
+      };
+      if (content.verdict === CONTENT.rejected) {
+        out.rejected += 1;
+        out.rejectedQuestions.push(row);
+        return;
+      }
+      if (content.verdict === CONTENT.verified) {
+        out.verified += 1;
+        return;
+      }
+      out.needsReview += 1;
+      out.reviewQuestions.push(row);
+    });
+    return out;
+  }
+
   /**
    * Strict gate used when the teacher selected essay-to-auto-grade conversion.
    * A question must map to a type the live grader handles and pass the same
@@ -1002,6 +1136,7 @@
       warnings.push(issue('COUNT_MISMATCH', 'تعداد دارایی اعلام‌شده در manifest با بسته یکسان نیست.', 'warn'));
     }
 
+    const pageCount = manifest.source ? manifest.source.pageCount : null;
     drafts.forEach((draft) => {
       draft.assets = draft.assets.map((path) => assets.get(path)).filter(Boolean);
       draft.assets.forEach((asset) => {
@@ -1009,6 +1144,11 @@
           draft.warnings.push(issue('ASSET_NOT_PERSISTED', 'تصویر «' + asset.path + '» از سقف حجم مجاز بزرگ‌تر است و منتقل نشد؛ آن را کوچک‌تر یا دستی پیوست کنید.', 'warn'));
         }
       });
+      // Content grounding is decided per question and never rejects the
+      // package: a single out-of-source question is marked and kept out of the
+      // import while the rest stay reviewable.
+      draft.sourcePageCount = pageCount;
+      draft.content = evaluateContent(draft, { pageCount: pageCount });
       draft.status = deriveStatus(draft, thresholds);
     });
 
@@ -1026,6 +1166,7 @@
     const stats = summarize(drafts, assets);
     stats.score = score;
     stats.totalScore = manifest.totalScore;
+    stats.content = contentSummary(drafts);
     return report(errors, warnings, manifest, drafts, assets, ignored, stats, assetBytes);
   }
 
@@ -1069,6 +1210,8 @@
   }
 
   function report(errors, warnings, manifest, questions, assets, ignored, stats, assetBytes) {
+    const summary = stats || summarize(questions || [], assets);
+    if (!summary.content) summary.content = contentSummary(questions || []);
     return {
       ok: errors.length === 0,
       errors: errors,
@@ -1078,7 +1221,7 @@
       questions: questions || [],
       assets: assets || new Map(),
       assetBytes: assetBytes || new Map(),
-      stats: stats || summarize(questions || [], assets)
+      stats: summary
     };
   }
 
@@ -1305,6 +1448,9 @@
       edited: true,
       bankQuestionId: null
     };
+    // A question the teacher wrote themselves is grounded by their own review;
+    // it has no source page to match against.
+    draft.content = { verdict: CONTENT.verified, reasons: [], page: null, manual: true };
     draft.status = deriveStatus(draft);
     return draft;
   }
@@ -1396,6 +1542,12 @@
     }
     if (p.difficulty != null && CM.schema.DIFFICULTIES.indexOf(p.difficulty) >= 0) next.difficulty = p.difficulty;
     if (p.explanation != null) next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
+    // The teacher can correct the page the package claimed: a location the
+    // source can not have is what makes a question look out-of-source.
+    if (Object.prototype.hasOwnProperty.call(p, 'page')) {
+      const page = toNumber(p.page);
+      next.page = page != null && page > 0 ? page : null;
+    }
 
     const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
       p.pairs != null || p.numericAnswer != null || p.tolerance != null;
@@ -1410,6 +1562,11 @@
     }
     if (p.type != null && CM.schema.QUESTION_TYPES[p.type]) {
       next.warnings = (next.warnings || []).filter((w) => w.code !== 'TYPE_NOT_GRADABLE' && w.code !== 'UNSUPPORTED_TYPE');
+    }
+    // Re-decide the content verdict for the edited question only; a teacher
+    // confirmation is what can clear a rejected answer, never a silent default.
+    if (next.content) {
+      next.content = evaluateContent(next, { pageCount: next.sourcePageCount });
     }
     next.status = deriveStatus(next);
     return next;
@@ -1491,6 +1648,7 @@
     THRESHOLDS,
     PROVENANCE,
     PROVENANCE_LABELS,
+    CONTENT,
     CMQ_TYPES,
     APP_TYPE,
     parseZip,
@@ -1498,6 +1656,9 @@
     validatePackage,
     optimizeAssets,
     deriveStatus,
+    evaluateContent,
+    contentSummary,
+    isContentRejected,
     autoGradeConversionIssues,
     isAutoGradableDraft,
     createDraftQuestion,
