@@ -1011,15 +1011,22 @@
     };
 
     if (!manual) {
+      // A missing or unsourced answer keeps the question in review instead of
+      // rejecting it: the document may state the answer in words the matcher can
+      // not read, and the teacher's decision is what the review exists for. The
+      // hard rejection below is reserved for content the document does not
+      // contain at all — a question that was not extracted from this file.
       if (answerMissing) {
         reasons.push(contentReason(
           'CONTENT_ANSWER_NOT_IN_SOURCE',
-          'پاسخ صحیح در فایل منبع پیدا نشد؛ سؤالی که پاسخش مستند نیست وارد بستهٔ نهایی نمی‌شود.'
+          'پاسخ صحیح در فایل منبع پیدا نشد؛ درستی آن مستند نیست و تأیید معلم لازم است.',
+          'warn'
         ));
       } else if (draft.provenance === 'unknown') {
         reasons.push(contentReason(
           'CONTENT_UNSOURCED_ANSWER',
-          'منشأ پاسخ در فایل بارگذاری‌شده مشخص نیست؛ ممکن است از دانش عمومی یا منبع بیرونی آمده باشد.'
+          'منشأ پاسخ در فایل بارگذاری‌شده مشخص نیست؛ ممکن است از دانش عمومی یا منبع بیرونی آمده باشد.',
+          'warn'
         ));
       } else if (draft.provenance === 'inferred') {
         reasons.push(contentReason(

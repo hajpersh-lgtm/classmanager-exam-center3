@@ -2947,6 +2947,23 @@ input.runner-answer { min-height: 48px; }
 }
 .cmq-compact-actions .btn { min-height: 34px; }
 .cmq-compact-tools { display: flex; gap: 2px; margin-inline-start: auto; }
+/* The correct answer, readable on the compact card without opening the editor. */
+.cmq-answer {
+  display: grid; gap: 4px; padding: 8px 10px; border-radius: 10px;
+  background: var(--green-soft); border: 1px solid #cdeee1;
+}
+.cmq-answer.is-missing, .cmq-answer.is-unknown { background: var(--orange-soft); border-color: #f6dfb5; }
+.cmq-answer.is-manual { background: var(--violet-soft); border-color: var(--line-strong); }
+.cmq-answer-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cmq-answer-label { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.cmq-answer-body { display: grid; gap: 2px; }
+.cmq-answer-line {
+  margin: 0; font-size: 12px; line-height: 1.9; color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cmq-answer-line.is-empty { color: var(--orange); font-weight: 600; }
+.cmq-answer.is-manual .cmq-answer-line.is-empty { color: var(--violet); }
+.cmq-answer-note { margin: 0; font-size: 10.5px; line-height: 1.8; color: var(--muted); }
 .cmq-compact-reason-box {
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   border-radius: 10px; background: var(--orange-soft); color: var(--orange);

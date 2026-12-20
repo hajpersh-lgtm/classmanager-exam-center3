@@ -436,6 +436,10 @@
       )
     );
     card.appendChild(header);
+    // The correct answer, in the form its own question type answers in. The
+    // shared summary keeps this card and the server-mode review card showing
+    // exactly the same thing.
+    if (CM.cmqReviewCard && CM.cmqReviewCard.answerBlock) card.appendChild(CM.cmqReviewCard.answerBlock(q));
 
     const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
     const typeSelect = D.select(

@@ -146,8 +146,23 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 5. Roll back the newest CMQ policy migration first. It must remove
-    //    only its own column and leave the review table intact.
+    // 5. The newest migration is the uploaded source document a CMQ review is
+    //    grounded in. Its down drops the table and the two columns it added and
+    //    leaves the review table itself intact.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const sourceDocumentArtifacts = await dataSource.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cmq_import_reviews'
+          AND column_name IN ('source_document_id', 'source_claimed_hash')
+       UNION ALL
+       SELECT table_name, '' AS column_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_source_documents'`
+    );
+    assert.equal(sourceDocumentArtifacts.length, 0, 'source-document rollback removes its table and columns');
+
+    // 5b. Roll back the CMQ policy migration next. It must remove only its own
+    //     column and leave the review table intact.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const cmqPolicyColumn = await dataSource.query(
       `SELECT column_name FROM information_schema.columns

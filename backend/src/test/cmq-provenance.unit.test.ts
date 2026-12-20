@@ -139,6 +139,9 @@ test('client-supplied identity and unknown keys are never stored', () => {
       'page',
       'provenance',
       'questionId',
+      // The server's own grounding verdict: the file hash and page text it
+      // matched, stamped by the server, never by the client.
+      'sourceEvidence',
       'sourceFile',
       'sourceProvenance',
       'version'

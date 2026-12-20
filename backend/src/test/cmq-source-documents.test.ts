@@ -286,7 +286,8 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     const uploaded = await uploadSource(actor, pdf);
     const opened = await openReview(actor, { sourceDocumentId: uploaded.body.document.id });
     const refused = await approve(actor, opened.body.review.id, 'q-2', inventedQuestion());
-    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    // A content rejection is payload validation, which this API reports as 422.
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
     assert.match(String(refused.body.error?.message || ''), /پیدا نشد|استخراج نشده/);
   });
 
@@ -353,7 +354,7 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
       }
     });
     const approved = await approve(actor, opened.body.review.id, 'q-2', forged);
-    assert.equal(approved.status, 400, 'the forged verdict does not save the question from its own content');
+    assert.equal(approved.status, 422, 'the forged verdict does not save the question from its own content');
     assert.match(String(approved.body.error?.message || ''), /پیدا نشد|استخراج نشده/);
   });
 });

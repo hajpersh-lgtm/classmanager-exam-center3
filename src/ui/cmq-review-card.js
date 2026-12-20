@@ -58,6 +58,120 @@
     return D.badge('در انتظار بررسی', 'orange');
   }
 
+  // Persian option letters, the way a printed exam names its choices; a
+  // question with more options than letters falls back to the digit.
+  const OPTION_LETTERS = ['الف', 'ب', 'ج', 'د', 'ه', 'و', 'ز', 'ح', 'ط', 'ی', 'ک', 'ل', 'م', 'ن', 'س', 'ع', 'ف', 'ص', 'ق', 'ر'];
+
+  function optionLetter(index) {
+    return OPTION_LETTERS[index] || U.faNum(index + 1);
+  }
+
+  /**
+   * The correct answer of one draft, in the shape its own type answers in.
+   *
+   * The card has to be reviewable without opening the editor, so the answer is
+   * summarised here as text: every correct option with its letter and full
+   * text, the true/false value, the accepted answers, the pairs, the numeric
+   * value with its tolerance, or the rubric of a descriptive question. A draft
+   * without an answer says so explicitly — the answer area is never blank.
+   *
+   * `state` drives the tone: `ok` (answered), `missing` (no answer at all),
+   * `manual` (descriptive, graded by hand) and `unknown` (a type this build
+   * cannot summarise).
+   */
+  function answerSummary(draft) {
+    const q = draft || {};
+    const type = q.type;
+    const options = Array.isArray(q.options) ? q.options.map((option) => String(option == null ? '' : option)) : [];
+    const optionAt = (index) => (Number.isInteger(index) && index >= 0 && index < options.length ? options[index] : null);
+    const lines = [];
+    let label = 'پاسخ صحیح';
+    let state = 'ok';
+    let note = '';
+    let empty = 'پاسخ صحیح تعیین نشده است';
+
+    if (type === 'mcq') {
+      const text = optionAt(q.correct);
+      if (text == null) state = 'missing';
+      else lines.push('گزینهٔ «' + optionLetter(q.correct) + '» — ' + text);
+    } else if (type === 'multi') {
+      const indexes = (Array.isArray(q.correctIndexes) ? q.correctIndexes : []).filter((index) => optionAt(index) != null);
+      if (!indexes.length) state = 'missing';
+      if (indexes.length > 1) label = 'پاسخ‌های صحیح';
+      indexes.forEach((index) => lines.push('گزینهٔ «' + optionLetter(index) + '» — ' + options[index]));
+    } else if (type === 'tf') {
+      if (q.correct === true) lines.push('درست');
+      else if (q.correct === false) lines.push('نادرست');
+      else state = 'missing';
+    } else if (type === 'short' || type === 'fill') {
+      const answers = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [])
+        .map((answer) => String(answer == null ? '' : answer).trim())
+        .filter(Boolean);
+      label = 'پاسخ پذیرفته‌شده';
+      if (!answers.length) state = 'missing';
+      else lines.push(answers.join(' یا '));
+    } else if (type === 'essay') {
+      // A descriptive question has no key; what the package calls an
+      // explanation is a suggested rubric and is labelled as one.
+      label = 'معیار تصحیح (پیشنهادی)';
+      const rubric = String(q.explanation || '').trim();
+      if (rubric) {
+        lines.push(rubric);
+        note = 'این متن پیشنهادی است، نه کلید رسمی؛ تصحیح با نظر معلم انجام می‌شود.';
+      } else {
+        state = 'manual';
+        empty = 'پاسخ صحیح تعیین نشده است';
+        note = 'سؤال تشریحی است و کلید ندارد؛ تصحیح دستی انجام می‌شود.';
+      }
+    } else if (type === 'matching') {
+      const pairs = (q.pairs || []).filter((pair) => pair && (pair.left || pair.right));
+      label = 'جفت‌های درست';
+      if (!pairs.length) state = 'missing';
+      pairs.forEach((pair) => lines.push(String(pair.left || '') + ' ← ' + String(pair.right || '')));
+    } else if (type === 'numeric') {
+      if (q.numericAnswer == null || q.numericAnswer === '') state = 'missing';
+      else {
+        lines.push(U.faNum(q.numericAnswer));
+        const tolerance = Number(q.tolerance);
+        if (Number.isFinite(tolerance) && tolerance > 0) note = 'با خطای مجاز ± ' + U.faNum(tolerance);
+      }
+    } else {
+      state = 'unknown';
+      empty = 'پاسخ این نوع سؤال قابل نمایش نیست';
+      note = 'نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType || 'نامشخص') + '» پشتیبانی نمی‌شود؛ نوع سؤال را مشخص کنید.';
+    }
+
+    return {
+      state: state,
+      label: label,
+      lines: lines,
+      note: note,
+      empty: empty,
+      // A key the teacher typed is theirs, not the extractor's; the card says so
+      // beside the answer instead of letting it pass as extracted content.
+      edited: q.provenance === 'teacher_confirmed'
+    };
+  }
+
+  /** The answer summary as a compact block that is visible without expanding. */
+  function answerBlock(draft) {
+    const summary = answerSummary(draft);
+    const box = h('div', { class: 'cmq-answer is-' + summary.state });
+    box.appendChild(h('div', { class: 'cmq-answer-head' },
+      h('span', { class: 'cmq-answer-label', text: summary.label }),
+      summary.edited ? D.badge('ویرایش معلم', 'violet') : null
+    ));
+    if (summary.lines.length) {
+      const body = h('div', { class: 'cmq-answer-body' });
+      summary.lines.forEach((line) => body.appendChild(h('p', { class: 'cmq-answer-line', text: line })));
+      box.appendChild(body);
+    } else {
+      box.appendChild(h('p', { class: 'cmq-answer-line is-empty', text: summary.empty }));
+    }
+    if (summary.note) box.appendChild(h('p', { class: 'cmq-answer-note', text: summary.note }));
+    return box;
+  }
+
   function optionLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -296,6 +410,7 @@
           )
         )
       ),
+      answerBlock(q),
       evidenceQuote(q),
       contentReasons(q),
       h('div', { class: 'cmq-compact-actions' },
@@ -606,5 +721,11 @@
     return card;
   }
 
-  CM.cmqReviewCard = { render: render, statusChip: statusChip, contentChip: contentChip };
+  CM.cmqReviewCard = {
+    render: render,
+    statusChip: statusChip,
+    contentChip: contentChip,
+    answerSummary: answerSummary,
+    answerBlock: answerBlock
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
