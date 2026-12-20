@@ -167,6 +167,10 @@ export class CmqSourceDocumentsService {
         truncated = true;
         continue;
       }
+      // A clipped page is an incomplete extraction just like a skipped page.
+      // Never let a question that happens to occur after this boundary become
+      // `verified` against a silently truncated source.
+      if (text.length > MAX_PAGE_CHARS) truncated = true;
       const clipped = text.slice(0, MAX_PAGE_CHARS);
       chars += clipped.length;
       pages.push({ page: page.pageNumber, text: clipped });
