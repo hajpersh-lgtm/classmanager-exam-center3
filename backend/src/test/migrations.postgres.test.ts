@@ -146,9 +146,28 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 5. The newest migration is the uploaded source document a CMQ review is
-    //    grounded in. Its down drops the table and the two columns it added and
-    //    leaves the review table itself intact.
+    // 5. The newest migration adds the CMQ foreign keys. Its down removes only
+    //    the constraints and the one index it created; every row and every other
+    //    index stay exactly as they were.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const cmqConstraints = await dataSource.query(
+      `SELECT conname FROM pg_constraint WHERE conname IN (
+         'cmq_source_documents_workspace_fk','cmq_source_documents_uploaded_by_fk',
+         'cmq_import_reviews_workspace_fk','cmq_import_reviews_teacher_fk',
+         'cmq_import_reviews_source_document_fk','cmq_import_approvals_review_fk',
+         'cmq_import_approvals_workspace_fk','cmq_import_approvals_teacher_fk')`
+    );
+    assert.equal(cmqConstraints.length, 0, 'integrity rollback removes the CMQ foreign keys');
+    const sourceDocumentIndexAfterIntegrityRollback = await dataSource.query(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = 'cmq_import_reviews_source_document_idx'`
+    );
+    assert.equal(sourceDocumentIndexAfterIntegrityRollback.length, 0, 'and the index it added');
+
+    // 5b. Next is the uploaded source document a CMQ review is grounded in. Its
+    //     down drops the table and the two columns it added and leaves the
+    //     review table itself intact (the database is empty of CMQ rows here, so
+    //     the data-safety guard allows it).
     await dataSource.undoLastMigration({ transaction: 'each' });
     const sourceDocumentArtifacts = await dataSource.query(
       `SELECT table_name, column_name FROM information_schema.columns
@@ -161,7 +180,7 @@ test('migrations: a fresh database migrates completely and a second run applies 
     );
     assert.equal(sourceDocumentArtifacts.length, 0, 'source-document rollback removes its table and columns');
 
-    // 5b. Roll back the CMQ policy migration next. It must remove only its own
+    // 5c. Roll back the CMQ policy migration next. It must remove only its own
     //     column and leave the review table intact.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const cmqPolicyColumn = await dataSource.query(
@@ -242,13 +261,13 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The four migrations rolled back above are the newest four in the
-    // registry: content-revision, credentials, the CMQ review policy and the
-    // uploaded source document the review is grounded in.
+    // The five migrations rolled back above are the newest five in the
+    // registry: content-revision, credentials, the CMQ review policy, the
+    // uploaded source document the review is grounded in, and its foreign keys.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-4),
-      're-applying restores the content-revision, credential, CMQ policy and source-document migrations in order'
+      migrationNames.slice(-5),
+      're-applying restores the content-revision, credential, CMQ policy, source-document and integrity migrations in order'
     );
     const sourceAfterReapply = await dataSource.query(
       `SELECT content_revision, allow_internal_use, allow_derivative_creation,

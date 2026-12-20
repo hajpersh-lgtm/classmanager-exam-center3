@@ -85,7 +85,7 @@ Asset rules:
 | `createdAt` | recommended | ISO timestamp; unreadable value → warning |
 | `source.fileName` | recommended | original document name |
 | `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
-| `source.pages` | recommended | the text of the uploaded document, page by page: `[{ "page": 1, "text": "…" }]`. It is the **only** evidence a question can be verified against (section 7.1). Without it every question stays `needs_review` and a `SOURCE_TEXT_MISSING` warning is reported. Each page text is bounded to 20 000 characters, at most 2 000 pages and 4 000 000 characters in total |
+| `source.pages` | recommended, **not evidence** | the page text the package *claims* the questions came from: `[{ "page": 1, "text": "…" }]`. It is read for nothing: the questions and this text travel in the same archive, so a fabricated package can carry fabricated evidence for itself. Grounding uses the text the **server** extracted from the file the teacher uploaded (section 7.1). Each page text is bounded to 20 000 characters, at most 2 000 pages and 4 000 000 characters in total |
 | `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
 | `totalScore` (or `source.totalScore`) | optional | number `0 < totalScore ≤ 100`: the whole exam's mark when the source states one. It is only **compared** with the sum of the question scores; a disagreement is reported as `SCORE_TOTAL_MISMATCH` and the stated total is kept exactly. An unusable value is dropped with a warning, never guessed |
 | `assetCount` | optional | count of **referenced** assets; mismatch → warning |
@@ -213,15 +213,48 @@ moves the question out of `high` (the extraction confidence no longer describes 
 ### 7.1 Source grounding (content verdicts)
 
 `CMQ.evaluateContent` decides, per question, whether its content actually exists in the
-uploaded document. It reads **only** `manifest.source.pages`: `provenance: "explicit"`, a
-confidence score and a page number inside `pageCount` are claims the extractor wrote, and an
-invented question can carry all three, so none of them verifies anything.
+document the teacher uploaded. On the server the same matcher runs as
+`buildContentEvidence` (`backend/src/modules/questions/cmq-source-verify.ts`) against the text
+the **server** extracted, and the result is stored on the question as
+`questions.payload.cmq.sourceEvidence`.
 
-| Verdict | Label in UI | Rule |
-| --- | --- | --- |
-| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the source text, on the page the question records |
-| `needs_review` | نیازمند بررسی منبع | the source text does not settle it: the package carries no `source.pages`, the cited page carries no text, an option/answer/explanation was not found, a partial match, an `inferred` answer, or no recorded page. The teacher may approve it after reading the evidence |
-| `rejected` | خارج از منبع | the question text appears nowhere in the document, the answer is missing or of `unknown` provenance, or the page is beyond `pageCount`. It can never be approved |
+**The authoritative source is the uploaded document, as read by the server.**
+
+- The file uploaded through `POST /workspaces/:id/cmq-source-documents` is hashed (SHA-256)
+  and its pages are extracted server-side (`backend/src/common/pdf-text.ts`), then stored in
+  `cmq_source_documents`. The row is unique per workspace and hash, so re-uploading the same
+  bytes reuses one identity.
+- A review session binds to one document when it is opened
+  (`cmq_import_reviews.source_document_id`); every approval and the import are checked against
+  that same row, never against a document named by a later request.
+- **Page text supplied inside the ZIP (`manifest.source.pages`) is not authoritative and is
+  never evidence.** The questions and their supposed evidence arrive in the same archive, so a
+  package can be perfectly self-consistent and still fabricated. A package's
+  `manifest.source.sha256` is only ever *compared* with the uploaded file's hash; a mismatch
+  means nothing in the package can be verified against that file.
+- The extractor's own claims — `provenance: "explicit"`, a confidence score, a page number
+  inside `pageCount` — verify nothing on their own.
+
+An extraction is `complete` only when the text of every page was read. An image-only page, a
+page clipped at the per-page limit, or a document that exceeds the extraction budget makes the
+extraction `partial`; an unreadable file is `unsupported` and a file with no text at all is
+`none`. None of those ground anything: the matcher refuses to verify against an extraction it
+could not finish, so the question stays `needs_review` — a question that happens to occur after
+a silent truncation is never reported as `verified`.
+
+| Verdict | Label in UI | Rule | Approvable, importable, usable in an exam? |
+| --- | --- | --- | --- |
+| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the server-extracted text of the uploaded document, on the page the question records, from a `complete` extraction | **yes** — subject to every other validation rule |
+| `needs_review` | نیازمند بررسی منبع | the document does not settle it: no uploaded document, a hash mismatch with the package's claim, a `partial`/`none`/`unsupported` extraction, a cited page with no text, an option/answer/explanation that was not found or only partly matched, an `inferred` or `unknown` answer, or no recorded page | **no** |
+| `rejected` | خارج از منبع | the question text appears nowhere in the document, the answer is missing or of `unknown` provenance, or the page is beyond the document's page count | **no, never** |
+
+`needs_review` is not a soft state on the way into the bank. It means the document did not
+settle some part of the question, so there is nothing to approve yet: the teacher either
+corrects the question — an edit is re-grounded against the same document, so a corrected
+question can earn `verified` — or uploads the file the question really came from. A question
+without any uploaded document can therefore never be approved, imported or put in an exam; that
+is deliberate, and it is the case that matters most, because a package on its own proves
+nothing.
 
 Matching normalizes Persian/Arabic letters and digits, drops diacritics and zero-width marks,
 and ignores generic exam phrasing, so a shared «کدام گزینه» never counts as content. A short
@@ -232,6 +265,32 @@ field — is kept on `content.evidence` and shown in the review card.
 A content verdict never rejects the package: one out-of-source question is marked and kept out
 of the import while the rest stay reviewable. Package-level ZIP integrity, path and security
 failures still stop the whole package.
+
+### 7.2 Where the verdict is enforced
+
+The rule is enforced on the server at every path that moves a question, not only in the review
+screen. `needs_review` and `rejected` are refused at all four server boundaries:
+
+| Path | What it enforces |
+| --- | --- |
+| `POST /workspaces/:id/cmq-reviews/:reviewId/approvals` | the submitted draft is validated and re-grounded against the review's document; anything but `verified` is refused (`CONTENT_NEEDS_REVIEW_MESSAGE` / `CONTENT_REJECTED_MESSAGE`), and the approval stores the SHA-256 of the validated content |
+| `POST /workspaces/:id/questions/import` | every question is re-validated and re-grounded; the verdict must still be `verified` and the approval's content hash must match, so an approval recorded under an older policy (or against a document that has since changed or been deleted) authorizes nothing |
+| `POST/PATCH /workspaces/:id/exams`, `POST /exams/:id/duplicate` | each attached question is read under a share lock and must exist, belong to the workspace, be `active`, and — when it carries CMQ evidence — have a stored `verified` verdict, a content fingerprint that still matches the row, and a verdict the server can re-prove from the stored document |
+| `POST /exams/:id/publish` | the same checks inside the publishing transaction, before the snapshot is frozen, so a question archived or edited while publishing either waits or is refused |
+
+A question with no CMQ grounding block at all (written by hand, or imported before grounding
+existed) makes no claim about a source, so the CMQ policy does not apply to it; its eligibility
+is decided by the bank rules alone. A question that *does* carry a grounding block must satisfy
+the policy, and a block whose verdict is not `verified`, whose content fingerprint no longer
+matches the stored payload, or whose document is gone is refused.
+
+`contentFingerprint` is the SHA-256 of the reviewed content (text, options, answer, points,
+explanation, images) taken when the evidence was computed. It is what stops an edited row from
+borrowing an earlier approval: the exam route recomputes it from the stored payload.
+
+The review screen applies the same rule (`CMQReview.approve`, `CMQReview.isImportable`), so the
+teacher is never offered an action the server would refuse. That is a convenience, never the
+boundary: the browser's verdict is discarded and recomputed on the server.
 
 ## 8. Validation rules and limits
 
@@ -279,6 +338,31 @@ type is rejected with `422`, and an image that exceeds the budget is returned in
 response's `warnings` list so the teacher is told which file did not travel. Oversized images
 are first re-encoded in the browser (WebP/JPEG, downscaled only as far as needed); an image
 that still cannot fit keeps an explicit warning instead of disappearing.
+
+The same applies to grounding. A verdict, a document id, a file hash or an excerpt that arrives
+in a request body is discarded: `sourceEvidence` is written by the server only, from the
+document row the server itself created, and is read back from storage. A client can not hand
+the server its own evidence, name another workspace's document, or turn a `needs_review`
+question into an importable one.
+
+### 9.1 Offline (browser-only) import
+
+The offline workspace has no server-side extraction, so `CMQ.evaluateContent` finds no
+authoritative document and every question is `needs_review`. That is the honest result, and it
+means the offline workspace is a **package checker and editor**, not an import path: nothing
+can be approved there, and nothing can enter the bank or an exam from it. The legacy
+browser-only import screen (`src/ui/teacher-import.js`) is not part of the production bundle.
+Server mode is the only path into the question bank or an exam, and it always requires an
+uploaded document, a review session and a per-question approval (§7.2).
+
+### 9.2 Who may use a source document
+
+A source document belongs to the workspace that uploaded it. Uploading it, reading its
+extracted text and attaching it to a review all require the `owner` or `teacher` role in that
+workspace (`WorkspaceAccess.requireManager`), and every lookup is scoped by the workspace id
+from the route — a document of another workspace is indistinguishable from a missing one
+(`404`). A collaborator with the `assistant` role can do none of the three (`403`), and no
+route returns another workspace's document text.
 
 ## 10. Persisted provenance in server mode
 
@@ -381,3 +465,75 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 
 CMQ 1.0.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
 truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same version string.
+
+## 12. Data integrity, retention and rollback
+
+### 12.1 Relationships (migration `1700000004400-CmqIntegrityConstraints`)
+
+The grounding tables are related by foreign keys, so an inconsistent state is impossible
+rather than merely unlikely:
+
+| Relationship | On delete of the parent |
+| --- | --- |
+| `cmq_source_documents.workspace_id` → `workspaces` | `CASCADE` — a document belongs to its workspace and has no meaning outside it |
+| `cmq_source_documents.uploaded_by` → `users` | `RESTRICT` — an uploader is not hard-deleted while their documents exist (the application soft-deletes users) |
+| `cmq_import_reviews.workspace_id` → `workspaces` | `CASCADE` |
+| `cmq_import_reviews.teacher_id` → `users` | `CASCADE` — a review session is ephemeral (it expires on its own) |
+| `cmq_import_reviews.source_document_id` → `cmq_source_documents` | `SET NULL` — the session stays readable and grounds nothing, which is the honest state |
+| `cmq_import_approvals.review_id` → `cmq_import_reviews` | `CASCADE` — an approval has no meaning without the session that issued it |
+| `cmq_import_approvals.workspace_id` → `workspaces` | `CASCADE` |
+| `cmq_import_approvals.teacher_id` → `users` | `CASCADE` |
+
+Rows that would violate a constraint are repaired before it is added, and only where the repair
+loses nothing:
+
+- a review that names a document which no longer exists loses only that reference (its teacher,
+  its approvals and its other facts are untouched);
+- an approval whose review session is gone is deleted — it can authorize nothing, because the
+  session is what proves who approved what;
+- a document whose **workspace** is gone is *not* deleted. Its page text is the teacher's own
+  uploaded content, so the migration stops with the counts and instructions instead of
+  destroying it. Restore those workspaces, or delete the rows deliberately, then run it again.
+
+The indexes the migrations create are declared on the entities (`cmq_source_documents_owner_idx`,
+`cmq_import_reviews_owner_idx`, `cmq_import_reviews_expiry_idx`,
+`cmq_import_reviews_source_document_idx`, `cmq_import_approvals_owner_idx`), so the entity
+metadata and the migrated schema describe the same table.
+
+### 12.2 Rolling back the source-document migration (`1700000004300`)
+
+`cmq_source_documents` holds the only copy of the text the server extracted from files teachers
+uploaded — a question row does not contain it, so it can not be rebuilt. Its `down()` therefore
+refuses to run while any document or any review reference exists:
+
+```
+Refusing to roll back the CMQ source-document migration: it would permanently delete N uploaded
+source document(s) and the extracted page text of M review session(s) …
+```
+
+A refused rollback changes nothing (it runs in the migration's own transaction). To roll back
+deliberately:
+
+1. **Back up first.**
+   `pg_dump --table=cmq_source_documents --table=cmq_import_reviews --data-only <database> > cmq-source-documents-backup.sql`
+2. **Acknowledge the loss**, for the session or the database:
+   `ALTER DATABASE <database> SET cmq.allow_destructive_rollback = 'on'` (or
+   `SET cmq.allow_destructive_rollback = 'on'` on the session that runs the rollback).
+3. Run the rollback. Rolling forward again re-creates the schema.
+4. **Recovery:** restore the dump into the same schema after re-running the migrations up. Rows
+   keep their own uuids, so every document and review returns to its original place.
+
+A database with no CMQ rows (a fresh install, or a throwaway test database) rolls back without
+the acknowledgement, exactly as before.
+
+## 13. Where the policy lives (for a reviewer)
+
+| Concern | Code |
+| --- | --- |
+| server extraction, hashing, storage | `backend/src/modules/questions/cmq-source-documents.service.ts` |
+| verdict computation and the verdict policy | `backend/src/modules/questions/cmq-source-verify.ts` |
+| approval content hash and content fingerprint | `backend/src/modules/questions/cmq-import-approval.ts` |
+| approval / import enforcement | `backend/src/modules/questions/questions.controller.ts` |
+| exam attachment and publishing enforcement | `backend/src/modules/exams/exams.controller.ts`, `backend/src/modules/exams/exam-question-policy.ts` |
+| stored evidence shape | `backend/src/modules/questions/cmq-provenance.ts` |
+| relationships and rollback | `backend/src/database/migrations/1700000004300-CmqSourceDocuments.ts`, `1700000004400-CmqIntegrityConstraints.ts` |

@@ -108,14 +108,7 @@ function sha256(value: string): string {
  * canonicalization is already applied and two identical submissions hash
  * identically.
  */
-export function approvalContentHash(draft: any): string {
-  const source: Record<string, unknown> = {};
-  const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
-  if (cmq) {
-    CMQ_SOURCE_FIELDS.forEach((field) => {
-      source[field] = cmq[field] === undefined ? null : cmq[field];
-    });
-  }
+function contentPart(draft: any): Record<string, unknown> {
   const content: Record<string, unknown> = {};
   CONTENT_FIELDS.forEach((field) => {
     content[field] = draft && draft[field] !== undefined ? draft[field] : null;
@@ -136,8 +129,34 @@ export function approvalContentHash(draft: any): string {
     left: String((pair && pair.left) || ''),
     right: String((pair && pair.right) || '')
   }));
+  return content;
+}
+
+export function approvalContentHash(draft: any): string {
+  const source: Record<string, unknown> = {};
+  const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
+  if (cmq) {
+    CMQ_SOURCE_FIELDS.forEach((field) => {
+      source[field] = cmq[field] === undefined ? null : cmq[field];
+    });
+  }
+  const content = contentPart(draft);
   content.cmq = cmq ? source : null;
   return sha256(stableStringify(content));
+}
+
+/**
+ * The fingerprint of a question's reviewed content alone — everything a teacher
+ * can edit, and nothing about its provenance or the moment it was written.
+ *
+ * It is stored with the server's grounding evidence at import time and
+ * recomputed from the stored payload before the question may join an exam: a
+ * question whose text, options, answer, points or explanation changed after it
+ * was verified no longer matches, so its approval can not be borrowed by the
+ * edited row.
+ */
+export function questionContentFingerprint(draft: any): string {
+  return sha256(stableStringify(contentPart(draft)));
 }
 
 /** Whether a client-supplied draft key is usable, or the reason it is not. */

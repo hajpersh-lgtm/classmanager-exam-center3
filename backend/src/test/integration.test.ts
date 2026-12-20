@@ -29,6 +29,35 @@ import { AiProvider, AiProviderError, AiProviderRequest, AiProviderResponse } fr
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/support/zip.js'));
 
+/** UTF-16BE with a BOM, the encoding a PDF uses for non-Latin text runs. */
+function utf16Hex(text: string): string {
+  const bytes: number[] = [0xfe, 0xff];
+  for (const ch of text) {
+    const code = ch.codePointAt(0) || 0;
+    bytes.push((code >> 8) & 0xff, code & 0xff);
+  }
+  return Buffer.from(bytes).toString('hex');
+}
+
+/**
+ * A one-page PDF whose single text run carries `persianText`.
+ *
+ * The CMQ import route only accepts a question the server itself found in the
+ * document the teacher uploaded, so a fixture that imports a question has to
+ * upload the file that contains it.
+ */
+function textPdf(persianText: string): Buffer {
+  const content = `BT /F1 12 Tf 72 720 Td <${utf16Hex(persianText)}> Tj ET`;
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`
+  ];
+  return Buffer.from(`%PDF-1.4\n${objects.join('')}trailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
+}
+
 // The bootstrap endpoint reads the secret at call time, so setting it here is
 // enough even though the config module was imported above.
 const BOOTSTRAP_SECRET = 'integration-bootstrap-secret-2026-very-long';
@@ -1825,16 +1854,34 @@ test('Xdars API — integration', async (t) => {
       text: 'شکل زیر چه رنگی است؟',
       options: ['قرمز', 'آبی'],
       correct: 0,
+      cmq: {
+        sourceFile: 'colors.pdf',
+        questionId: 'q-1',
+        originalType: 'single_choice',
+        page: 1,
+        provenance: 'explicit'
+      },
       assets: [
         { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
         { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
       ]
     };
+    // The question is grounded in a document the teacher really uploaded: the
+    // import refuses anything the server can not find in that file.
+    const sourcePdf = textPdf('شکل زیر چه رنگی است؟ قرمز آبی');
+    const uploadedSource = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-source-documents`,
+      { fileName: 'colors.pdf', dataBase64: sourcePdf.toString('base64') },
+      state.teacher.accessToken
+    );
+    assert.equal(uploadedSource.status, 201, JSON.stringify(uploadedSource.body));
     const review = await api(
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/cmq-reviews`,
-      {},
+      { sourceFile: 'colors.pdf', sourceDocumentId: uploadedSource.body.document.id },
       state.teacher.accessToken
     );
     assert.equal(review.status, 201, JSON.stringify(review.body));

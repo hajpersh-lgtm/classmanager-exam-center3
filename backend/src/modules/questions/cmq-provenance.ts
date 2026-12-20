@@ -257,6 +257,12 @@ function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
     documentId: text(raw.documentId, 64),
     fileHash: HASH.test(String(raw.fileHash || '')) ? String(raw.fileHash).toLowerCase() : null,
     extractionStatus: text(raw.extractionStatus, 20),
+    // The fingerprint of the content this verdict was computed for. Only a
+    // SHA-256 digest is kept; anything else is dropped so a malformed or
+    // hand-written value can never pass as proof that the row is unchanged.
+    contentFingerprint: HASH.test(String(raw.contentFingerprint || ''))
+      ? String(raw.contentFingerprint).toLowerCase()
+      : null,
     pages: Number.isFinite(Number(raw.pages)) ? Math.max(0, Math.min(2000, Number(raw.pages))) : 0,
     text: row(raw.text),
     options: (Array.isArray(raw.options) ? raw.options : []).slice(0, 20).map((option: any, index: number) => ({

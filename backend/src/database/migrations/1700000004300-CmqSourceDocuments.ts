@@ -14,6 +14,27 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  *
  * Purely additive. Nothing is back-filled: a review opened before this version
  * has no document and simply grounds nothing, which is the honest state.
+ *
+ * Rollback policy (data-safe, see `docs/CMQ_STANDARD_SPEC.md` §12):
+ *
+ * The table holds the text the server extracted from files teachers uploaded,
+ * and the columns it adds are the binding between a review session and that
+ * document. Dropping them is not a schema-only operation — it destroys the only
+ * copy of that extracted content, which the application can not rebuild from a
+ * question row. `down()` therefore refuses to run while any document or any
+ * review reference exists, unless the operator explicitly acknowledges the loss
+ * with `cmq.allow_destructive_rollback = 'on'` for the session (or the database).
+ * A refused rollback changes nothing: it runs in the migration's own transaction,
+ * so the schema and every row are left exactly as they were.
+ *
+ * Before acknowledging, the operator must take a backup:
+ *
+ *   pg_dump --table=cmq_source_documents --table=cmq_import_reviews \
+ *           --data-only <database> > cmq-source-documents-backup.sql
+ *
+ * Recovery is that file restored into the same schema (after re-running the
+ * migrations up): the rows are keyed by their own uuid, so a restore puts every
+ * document and review back where it was.
  */
 export class CmqSourceDocuments1700000004300 implements MigrationInterface {
   name = 'CmqSourceDocuments1700000004300';
@@ -52,6 +73,32 @@ export class CmqSourceDocuments1700000004300 implements MigrationInterface {
   }
 
   public async down(q: QueryRunner): Promise<void> {
+    // The rollback destroys data the application can not regenerate, so it is
+    // refused unless the operator said so explicitly. Only a populated schema is
+    // gated: an empty database (a fresh install, or the migration test's
+    // throwaway one) rolls back exactly as before.
+    const [{ documents }] = await q.query(
+      `SELECT count(*)::int AS documents FROM cmq_source_documents`
+    );
+    const [{ reviews }] = await q.query(
+      `SELECT count(*)::int AS reviews
+         FROM cmq_import_reviews
+        WHERE source_document_id IS NOT NULL OR source_claimed_hash IS NOT NULL`
+    );
+    if (Number(documents) > 0 || Number(reviews) > 0) {
+      const [setting] = await q.query(
+        `SELECT current_setting('cmq.allow_destructive_rollback', true) AS flag`
+      );
+      if (String((setting && setting.flag) || '').trim().toLowerCase() !== 'on') {
+        throw new Error(
+          `Refusing to roll back the CMQ source-document migration: it would permanently delete ${documents} uploaded source document(s) ` +
+            `and the extracted page text of ${reviews} review session(s). Back them up first ` +
+            `(pg_dump --table=cmq_source_documents --table=cmq_import_reviews --data-only <database>), then, only if the loss is intended, ` +
+            `run with cmq.allow_destructive_rollback = 'on' (for example: ALTER DATABASE <database> SET cmq.allow_destructive_rollback = 'on'). ` +
+            'Nothing was changed by this attempt.'
+        );
+      }
+    }
     await q.query('ALTER TABLE cmq_import_reviews DROP COLUMN IF EXISTS source_claimed_hash');
     await q.query('ALTER TABLE cmq_import_reviews DROP COLUMN IF EXISTS source_document_id');
     await q.query('DROP TABLE IF EXISTS cmq_source_documents');

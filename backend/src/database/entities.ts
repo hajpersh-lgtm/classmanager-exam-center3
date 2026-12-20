@@ -1402,6 +1402,11 @@ export class BackupSetting {
  * workspace and teacher, and expires; nothing here is trusted from a client.
  */
 @Entity('cmq_import_reviews')
+// The indexes migration 1700000004300 and 1700000004400 create, declared here so
+// the entity metadata and the migrated schema describe the same table.
+@Index('cmq_import_reviews_owner_idx', ['workspaceId', 'teacherId'])
+@Index('cmq_import_reviews_expiry_idx', ['expiresAt'])
+@Index('cmq_import_reviews_source_document_idx', ['sourceDocumentId'], { where: 'source_document_id IS NOT NULL' })
 export class CmqImportReview {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
@@ -1443,6 +1448,7 @@ export class CmqImportReview {
  */
 @Entity('cmq_import_approvals')
 @Unique('cmq_import_approvals_review_draft_uq', ['reviewId', 'draftKey'])
+@Index('cmq_import_approvals_owner_idx', ['workspaceId', 'teacherId', 'reviewId'])
 export class CmqImportApproval {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'review_id', type: 'uuid' }) reviewId: string;
@@ -1470,6 +1476,7 @@ export class CmqImportApproval {
  */
 @Entity('cmq_source_documents')
 @Unique('cmq_source_documents_workspace_hash_uq', ['workspaceId', 'fileHash'])
+@Index('cmq_source_documents_owner_idx', ['workspaceId', 'createdAt'])
 export class CmqSourceDocument {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;

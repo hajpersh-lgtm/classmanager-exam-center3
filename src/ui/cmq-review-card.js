@@ -367,6 +367,10 @@
     const q = opts.draft;
     const locked = opts.locked === true;
     const rejected = Q.isContentRejected(q);
+    // Only a question the uploaded document fully settles can be approved. The
+    // server enforces the same rule, so the button is disabled rather than
+    // letting the request fail.
+    const verified = Q.isContentVerified(q);
     const card = h('article', {
       class: 'cmq-q cmq-compact cmq-q-' + q.status +
         (rejected ? ' is-rejected' : '') +
@@ -390,8 +394,12 @@
       : D.button('تأیید', {
           small: true,
           icon: 'check',
-          disabled: locked || rejected || q.status === 'invalid' || opts.excluded,
-          title: rejected ? 'این سؤال از نظر محتوایی رد شده است' : undefined,
+          disabled: locked || rejected || !verified || q.status === 'invalid' || opts.excluded,
+          title: rejected
+            ? 'این سؤال از نظر محتوایی رد شده است'
+            : !verified
+              ? 'تا زمانی که متن، گزینه‌ها، پاسخ و توضیح این سؤال در سند بارگذاری‌شده پیدا نشود، تأیید ممکن نیست.'
+              : undefined,
           onclick: () => opts.onApprove && opts.onApprove(true)
         });
 

@@ -1,0 +1,389 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { Client } from 'pg';
+
+/**
+ * CMQ questions inside exams.
+ *
+ * A question that sits in the bank is not automatically fit for an exam. This
+ * suite pins the server-side rule at every path that attaches a question to an
+ * exam — create, update, duplicate and publish:
+ *
+ *  - only a question whose CMQ verdict is `verified` for exactly its current
+ *    content may be attached,
+ *  - a `needs_review` question is refused even when a row carrying that verdict
+ *    already exists in the bank (an import made under an older policy, a
+ *    restored backup), so the exam route never inherits a weaker decision,
+ *  - an archived question is refused,
+ *  - a question edited after it was verified is refused until it is reviewed
+ *    and verified again,
+ *  - and the ordinary verified flow still creates, publishes and scores an exam.
+ *
+ * The checks run over real HTTP against the real app and a real PostgreSQL
+ * database, because the rule lives on the server and the client is not trusted.
+ */
+process.env.NATIONAL_CODE_HMAC_KEY =
+  process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-exam-national-code-hmac-key-2026';
+process.env.NATIONAL_CODE_ENC_KEY =
+  process.env.NATIONAL_CODE_ENC_KEY || 'cmq-exam-national-code-encryption-key-2026';
+process.env.CMQ_CONFIRMATION_HMAC_KEY =
+  process.env.CMQ_CONFIRMATION_HMAC_KEY || 'cmq-exam-confirmation-signing-root-2026';
+
+const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://******@localhost:55432/cmec_test';
+const DB_NAME = `cmec_cmq_exam_${process.pid}_${randomBytes(3).toString('hex')}_test`;
+
+function withDatabase(url: string, name: string): string {
+  const match = /^(postgres(?:ql)?:\/\/[^/]+\/)[^?]*(\?.*)?$/i.exec(url);
+  if (!match) throw new Error('DATABASE_URL_TEST must look like postgres://user:pass@host:5432/database');
+  return `${match[1]}${name}${match[2] || ''}`;
+}
+
+/** UTF-16BE with a BOM, the encoding a PDF uses for non-Latin text runs. */
+function utf16Hex(text: string): string {
+  const bytes: number[] = [0xfe, 0xff];
+  for (const ch of text) {
+    const code = ch.codePointAt(0) || 0;
+    bytes.push((code >> 8) & 0xff, code & 0xff);
+  }
+  return Buffer.from(bytes).toString('hex');
+}
+
+/** A one-page PDF whose single text run carries `persianText`. */
+function textPdf(persianText: string): Buffer {
+  const content = `BT /F1 12 Tf 72 720 Td <${utf16Hex(persianText)}> Tj ET`;
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`
+  ];
+  return Buffer.from(`%PDF-1.4\n${objects.join('')}trailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
+}
+
+const PDF_TEXT =
+  'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب. گزینه‌ها: جرم ضربدر شتاب، جرم تقسیم بر شتاب، شتاب تقسیم بر جرم.';
+
+/** A question the uploaded document really contains. */
+function groundedQuestion(overrides: Record<string, any> = {}) {
+  return {
+    type: 'mcq',
+    text: 'نیروی وارد بر جسم برابر است با',
+    grade: 'ششم',
+    subject: 'ریاضی',
+    chapter: 'فصل اول',
+    topic: 'نیرو',
+    difficulty: 'آسان',
+    points: 2,
+    options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب', 'شتاب تقسیم بر جرم'],
+    correct: 0,
+    cmq: {
+      sourceFile: 'physics-final.pdf',
+      questionId: 'q-1',
+      originalType: 'single_choice',
+      page: 1,
+      provenance: 'explicit',
+      confidence: { overall: 0.93, text: 0.95, options: 0.92, answer: 0.9, score: 0.88 }
+    },
+    ...overrides
+  };
+}
+
+test('CMQ questions can only join an exam while their source verdict holds', async (t) => {
+  const testUrl = withDatabase(BASE_URL, DB_NAME);
+  process.env.DATABASE_URL_TEST = testUrl;
+  process.env.DATABASE_URL = testUrl;
+
+  const admin = new Client({ connectionString: BASE_URL });
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE ${DB_NAME}`);
+  } catch (error: any) {
+    await admin.end();
+    throw new Error(`cannot create the CMQ exam test database (${error?.code || error?.message})`);
+  }
+
+  const helpers = await import('./helpers');
+  await helpers.prepareDatabase();
+  const ctx = await helpers.startApp();
+  t.after(async () => {
+    await ctx.app.close();
+    await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
+    await admin.end();
+  });
+
+  async function teacher(label: string) {
+    await helpers.resetAuthLimits(ctx);
+    const email = helpers.uniqueEmail('cmqexam');
+    const password = 'Secret12345';
+    const registered = await helpers.api(ctx, 'POST', '/auth/teacher/register', {
+      name: label,
+      email,
+      password,
+      workspaceName: label + ' workspace'
+    });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    await helpers.activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email, password });
+    assert.equal(login.status, 201, JSON.stringify(login.body));
+    return {
+      token: login.body.accessToken as string,
+      workspaceId: registered.body.workspace.id as string,
+      userId: registered.body.user.id as string
+    };
+  }
+
+  type Actor = { token: string; workspaceId: string; userId: string };
+
+  const pdf = textPdf(PDF_TEXT);
+  const pdfHash = createHash('sha256').update(pdf).digest('hex');
+
+  async function uploadSource(actor: Actor) {
+    const res = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-source-documents`,
+      { fileName: 'physics-final.pdf', dataBase64: pdf.toString('base64') },
+      actor.token
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.document.id as string;
+  }
+
+  /** Uploads the file, opens a review, approves the question and imports it. */
+  async function importVerifiedQuestion(actor: Actor): Promise<string> {
+    const documentId = await uploadSource(actor);
+    const opened = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews`,
+      { sourceFile: 'physics-final.pdf', sourceDocumentId: documentId },
+      actor.token
+    );
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const reviewId = opened.body.review.id;
+    const question = groundedQuestion();
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question },
+      actor.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/questions/import`,
+      { reviewId, questions: [{ draftKey: 'q-1', question }] },
+      actor.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.created, 1);
+    return imported.body.questions[0].id as string;
+  }
+
+  function createExam(actor: Actor, questionIds: string[], title = 'آزمون آزمایشی') {
+    return helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/exams`,
+      { title, questions: questionIds.map((questionId) => ({ questionId, points: 2 })) },
+      actor.token
+    );
+  }
+
+  await t.test('a verified question is imported and attached to an exam', async () => {
+    const actor = await teacher('آزمون معتبر');
+    const questionId = await importVerifiedQuestion(actor);
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'verified');
+    assert.equal(evidence.fileHash, pdfHash);
+    assert.match(String(evidence.contentFingerprint || ''), /^[a-f0-9]{64}$/, 'the evidence binds the verified content');
+
+    const created = await createExam(actor, [questionId]);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const exam = await helpers.api(ctx, 'GET', `/exams/${created.body.id}`, undefined, actor.token);
+    assert.equal(exam.status, 200, JSON.stringify(exam.body));
+    assert.deepEqual(
+      exam.body.questions.map((row: any) => row.questionId),
+      [questionId],
+      'the verified question is attached'
+    );
+  });
+
+  await t.test('a needs_review row already in the bank is refused by the exam route', async () => {
+    const actor = await teacher('نیازمند بررسی');
+    const documentId = await uploadSource(actor);
+    // A row exactly as an import made under the earlier policy would leave it:
+    // a stored `needs_review` verdict. The exam route may not inherit it.
+    const inserted = await ctx.dataSource.query(
+      `INSERT INTO questions (workspace_id, type, payload, status)
+       VALUES ($1, 'mcq', $2::jsonb, 'active') RETURNING id`,
+      [
+        actor.workspaceId,
+        JSON.stringify({
+          type: 'mcq',
+          text: 'نیروی وارد بر جسم برابر است با',
+          options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
+          correct: 0,
+          points: 1,
+          cmq: {
+            sourceFile: 'physics-final.pdf',
+            page: 1,
+            sourceProvenance: 'explicit',
+            provenance: 'explicit',
+            sourceEvidence: {
+              verdict: 'needs_review',
+              documentId,
+              fileHash: pdfHash,
+              contentFingerprint: 'd'.repeat(64),
+              reasons: [{ code: 'CONTENT_ANSWER_NOT_FOUND_IN_TEXT', severity: 'warn' }]
+            }
+          }
+        })
+      ]
+    );
+    const refused = await createExam(actor, [inserted[0].id], 'آزمون با سؤال نیازمند بررسی');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده/);
+    const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(exams[0].n, 0, 'a refused question leaves no empty exam behind');
+  });
+
+  await t.test('an archived question can not be attached or published', async () => {
+    const actor = await teacher('سؤال بایگانی');
+    const questionId = await importVerifiedQuestion(actor);
+    const draft = await createExam(actor, [questionId], 'آزمون بایگانی');
+    assert.equal(draft.status, 201, JSON.stringify(draft.body));
+
+    const archived = await helpers.api(ctx, 'DELETE', `/questions/${questionId}`, undefined, actor.token);
+    assert.equal(archived.status, 200, JSON.stringify(archived.body));
+
+    const refused = await createExam(actor, [questionId], 'آزمون با سؤال بایگانی‌شده');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /بایگانی/);
+
+    // Publishing re-checks the questions too: the draft that already held it can
+    // not freeze a snapshot of an archived question.
+    const published = await helpers.api(ctx, 'POST', `/exams/${draft.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 422, JSON.stringify(published.body));
+    const examRow = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [
+      draft.body.id
+    ]);
+    assert.equal(examRow[0].status, 'draft');
+    assert.equal(examRow[0].published_snapshot, null, 'no snapshot was written');
+  });
+
+  await t.test('a question edited after verification can not enter a new exam', async () => {
+    const actor = await teacher('ویرایش پس از تأیید');
+    const questionId = await importVerifiedQuestion(actor);
+    const edited = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${questionId}`,
+      { text: 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب' },
+      actor.token
+    );
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
+    assert.equal(
+      stored[0].payload.cmq.sourceEvidence.verdict,
+      'needs_review',
+      'an edit re-grounds the question and its verdict no longer claims the document'
+    );
+
+    const refused = await createExam(actor, [questionId], 'آزمون با سؤال ویرایش‌شده');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده|تغییر کرده/);
+  });
+
+  await t.test('a question of another workspace is refused', async () => {
+    const owner = await teacher('مالک آزمون');
+    const stranger = await teacher('فضای دیگر');
+    const questionId = await importVerifiedQuestion(owner);
+    const refused = await createExam(stranger, [questionId], 'آزمون با سؤال دیگری');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /فضای کاری/);
+  });
+
+  await t.test('a verified exam still publishes with its snapshot and scoring intact', async () => {
+    const actor = await teacher('انتشار معتبر');
+    const questionId = await importVerifiedQuestion(actor);
+    const created = await createExam(actor, [questionId], 'آزمون انتشار');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const preview = await helpers.api(ctx, 'GET', `/exams/${created.body.id}/preview`, undefined, actor.token);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.draft, true);
+
+    const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+    const snapshot = published.body.snapshot;
+    assert.equal(snapshot.questions.length, 1);
+    assert.equal(snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
+    assert.equal(Number(snapshot.totalScore), 2, 'the points stated on the exam are kept exactly');
+    assert.equal(Number(snapshot.questions[0].points), 2);
+  });
+
+  await t.test('an archive that commits while an exam is being created can not slip through', async () => {
+    const actor = await teacher('همزمانی');
+    const questionId = await importVerifiedQuestion(actor);
+
+    // A concurrent archive holds the question row's write lock while the exam
+    // request validates and attaches it. The exam transaction reads the row
+    // FOR SHARE, so it waits for that archive instead of validating a row that
+    // is about to change.
+    const runner = ctx.dataSource.createQueryRunner();
+    await runner.connect();
+    await runner.startTransaction();
+    await runner.query(`UPDATE questions SET status = 'archived' WHERE id = $1`, [questionId]);
+
+    const pending = createExam(actor, [questionId], 'آزمون همزمان');
+    let settled = false;
+    pending.then(() => {
+      settled = true;
+    }, () => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(settled, false, 'the exam request waits for the open archive transaction');
+
+    await runner.commitTransaction();
+    await runner.release();
+
+    const refused = await pending;
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /بایگانی/);
+    const exams = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1 AND title = $2`, [
+      actor.workspaceId,
+      'آزمون همزمان'
+    ]);
+    assert.equal(exams[0].n, 0, 'no exam was created from a question archived mid-request');
+  });
+
+  await t.test('duplicating an exam re-checks the questions it copies', async () => {
+    const actor = await teacher('تکثیر آزمون');
+    const questionId = await importVerifiedQuestion(actor);
+    const created = await createExam(actor, [questionId], 'آزمون اصلی');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const copy = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/duplicate`, {}, actor.token);
+    assert.equal(copy.status, 201, JSON.stringify(copy.body));
+    const copied = await helpers.api(ctx, 'GET', `/exams/${copy.body.id}`, undefined, actor.token);
+    assert.deepEqual(copied.body.questions.map((row: any) => row.questionId), [questionId]);
+
+    await helpers.api(ctx, 'DELETE', `/questions/${questionId}`, undefined, actor.token);
+    const refused = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/duplicate`, {}, actor.token);
+    assert.equal(
+      refused.status,
+      422,
+      `an archived question can not be copied into a new exam: ${JSON.stringify(refused.body)}`
+    );
+  });
+});

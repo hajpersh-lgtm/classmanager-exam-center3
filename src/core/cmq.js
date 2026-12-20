@@ -885,6 +885,18 @@
     return !!(draft && draft.content && draft.content.verdict === CONTENT.rejected);
   }
 
+  /**
+   * The only verdict that may be approved, imported or put in an exam.
+   *
+   * `needs_review` is not a soft state on the way in: it means the uploaded
+   * document did not settle some part of the question, so there is nothing to
+   * approve yet. The server applies the same rule, so this is the UI agreeing
+   * with the API rather than a rule of its own.
+   */
+  function isContentVerified(draft) {
+    return !!(draft && draft.content && draft.content.verdict === CONTENT.verified);
+  }
+
   /** One answer value, or the correct option text, that must be in the source. */
   function answerTexts(draft) {
     const options = Array.isArray(draft.options) ? draft.options : [];
@@ -1957,6 +1969,7 @@
     evaluateContent,
     contentSummary,
     isContentRejected,
+    isContentVerified,
     autoGradeConversionIssues,
     isAutoGradableDraft,
     createDraftQuestion,

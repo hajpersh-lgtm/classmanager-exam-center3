@@ -91,9 +91,10 @@
 
   function isImportable(item, session) {
     if (!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid')) return false;
-    // A question whose content the source does not support is never imported,
-    // however it was approved before the verdict was known.
-    if (Q.isContentRejected(item.draft)) return false;
+    // Only a question the uploaded document fully supports is imported. A
+    // rejected question is out, and so is one still awaiting the source review:
+    // an approval given before the verdict was known does not carry it in.
+    if (!Q.isContentVerified(item.draft)) return false;
     if (session && session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return false;
     return true;
   }
@@ -129,6 +130,9 @@
     if (item.imported) return { approved: false, reason: 'imported' };
     if (item.excluded) return { approved: false, reason: 'excluded' };
     if (Q.isContentRejected(item.draft)) return { approved: false, reason: 'content_rejected' };
+    // `needs_review` is not approvable: the document has not settled the
+    // question yet, and the server refuses the same state.
+    if (!Q.isContentVerified(item.draft)) return { approved: false, reason: 'content_needs_review' };
     if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
     if (session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return { approved: false, reason: 'auto_grade_required' };
     item.approved = true;

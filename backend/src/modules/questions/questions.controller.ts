@@ -4,7 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { CmqSourceDocumentsService } from './cmq-source-documents.service';
-import { buildContentEvidence, CONTENT_REJECTED_MESSAGE } from './cmq-source-verify';
+import { buildContentEvidence, contentVerdictBlocker } from './cmq-source-verify';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -268,6 +268,13 @@ export class QuestionsController {
    * Extraction runs here, synchronously, because the review that follows needs
    * the text: the browser validates the package against the same extraction the
    * server will re-check at approval and import time.
+   *
+   * Access: the document belongs to the workspace that uploaded it. Uploading,
+   * reading and attaching it all pass `requireManager`, so a workspace owner or
+   * teacher may use it and an `assistant` (or any other collaborator role) can
+   * not — neither by id nor by attaching it to a review. Every lookup is scoped
+   * by the workspace id from the route, so a document of another workspace is
+   * indistinguishable from a missing one.
    */
   @Post('workspaces/:workspaceId/cmq-source-documents')
   async uploadCmqSource(
@@ -293,7 +300,12 @@ export class QuestionsController {
     return { document: this.cmqSources.view(document, { withPages: true }) };
   }
 
-  /** One stored source document, with the text the server extracted. */
+  /**
+   * One stored source document, with the text the server extracted.
+   *
+   * Same access rule as the upload: an owner or teacher of this workspace only,
+   * and only for a document of this workspace.
+   */
   @Get('workspaces/:workspaceId/cmq-source-documents/:documentId')
   async readCmqSource(
     @CurrentPrincipal() principal: Principal,
@@ -423,7 +435,12 @@ export class QuestionsController {
       source: await this.reviewSource(review),
       claimedHash: review.sourceClaimedHash
     });
-    if (content && content.verdict === 'rejected') throw errors.validation(CONTENT_REJECTED_MESSAGE);
+    // Only a question the server could match completely against the uploaded
+    // document can be approved. `needs_review` is refused here, not left to the
+    // review screen: an approval is what the import consumes, so a verdict that
+    // is not `verified` must never produce one.
+    const blocked = contentVerdictBlocker(content);
+    if (blocked) throw errors.validation(blocked);
     this.assertAutoGradeOnlyDraft(review, draft);
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
@@ -572,8 +589,13 @@ export class QuestionsController {
         undefined,
         { importBatchId, source, claimedHash: review.sourceClaimedHash }
       );
-      if (content && content.verdict === 'rejected') {
-        throw errors.validation(CONTENT_REJECTED_MESSAGE, { draftKey });
+      // The same policy as approval, re-applied on the import itself: only a
+      // fully `verified` question enters the bank. An approval recorded under an
+      // older policy (or against a document that has since changed) therefore
+      // can not carry a `needs_review` question in.
+      const blocked = contentVerdictBlocker(content);
+      if (blocked) {
+        throw errors.validation(blocked, { draftKey });
       }
       this.assertAutoGradeOnlyDraft(review, payload);
       // Bound to the exact reviewed content: an edit after approval, a swapped

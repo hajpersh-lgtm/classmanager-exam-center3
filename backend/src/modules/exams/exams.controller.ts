@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { Exam, ExamAttempt, ExamQuestion, Question } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -10,7 +10,9 @@ import { shared } from '../../shared/engine';
 import { listResponse, parseListWindow, runListWindow } from '../../common/pagination';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
+import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
+import { CmqExamVerdict, cmqExamVerdict, examQuestionMessage } from './exam-question-policy';
 
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -24,6 +26,7 @@ export class ExamsController {
     private readonly access: WorkspaceAccess,
     private readonly audit: AuditService,
     private readonly dataSource: DataSource,
+    private readonly cmqSources: CmqSourceDocumentsService,
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ExamQuestion) private readonly links: Repository<ExamQuestion>,
     @InjectRepository(Question) private readonly questions: Repository<Question>,
@@ -62,10 +65,13 @@ export class ExamsController {
     await this.access.requireManager(userId, workspaceId);
     const title = String(body?.title || '').trim();
     if (!title) throw errors.validation('عنوان آزمون الزامی است.');
-    // Questions are validated first and written in the same transaction as the
-    // exam, so a rejected question never leaves an empty draft behind.
-    const list = await this.validateQuestionRows(workspaceId, body?.questions);
+    // The questions are validated inside the same transaction that writes the
+    // exam, under a share lock on every question row, so a rejected question
+    // never leaves an empty draft behind and a concurrent edit or archive of a
+    // chosen question waits for this transaction instead of slipping between the
+    // check and the write.
     const exam = await this.dataSource.transaction(async (tx) => {
+      const { list } = await this.validatedRows(tx, workspaceId, body?.questions);
       const saved = await tx.save(Exam, {
         workspaceId,
         title: title.slice(0, 200),
@@ -93,26 +99,34 @@ export class ExamsController {
     const userId = actor(principal);
     await this.access.requireManager(userId, exam.workspaceId);
 
-    const links = await this.links.find({ where: { examId: id }, order: { position: 'ASC' } });
-    const copy = await this.exams.save({
-      workspaceId: exam.workspaceId,
-      title: (exam.title + ' (کپی)').slice(0, 200),
-      description: exam.description,
-      grade: exam.grade,
-      subject: exam.subject,
-      durationMinutes: exam.durationMinutes,
-      type: exam.type,
-      settings: exam.settings,
-      status: 'draft',
-      createdBy: userId
+    // A copy attaches its questions exactly like a new exam does: every row is
+    // re-checked (still in this workspace, still active, still verified against
+    // its source) under a share lock before the link is written, so a copy can
+    // not carry a question that has since become unusable.
+    const copy = await this.dataSource.transaction(async (tx) => {
+      const links = await tx.getRepository(ExamQuestion).find({ where: { examId: id }, order: { position: 'ASC' } });
+      const saved = await tx.save(Exam, {
+        workspaceId: exam.workspaceId,
+        title: (exam.title + ' (کپی)').slice(0, 200),
+        description: exam.description,
+        grade: exam.grade,
+        subject: exam.subject,
+        durationMinutes: exam.durationMinutes,
+        type: exam.type,
+        settings: exam.settings,
+        status: 'draft',
+        createdBy: userId
+      });
+      if (links.length) {
+        const { list } = await this.validatedRows(
+          tx,
+          exam.workspaceId,
+          links.map((link) => ({ questionId: link.questionId, points: Number(link.points) }))
+        );
+        await this.writeQuestions(tx, saved.id, list);
+      }
+      return saved;
     });
-    if (links.length) {
-      await this.replaceQuestions(
-        exam.workspaceId,
-        copy.id,
-        links.map((link) => ({ questionId: link.questionId, points: Number(link.points) }))
-      );
-    }
     await this.audit.record({
       workspaceId: exam.workspaceId,
       actorUserId: userId,
@@ -140,20 +154,32 @@ export class ExamsController {
     await this.access.requireManager(userId, exam.workspaceId);
     if (exam.status !== 'draft') throw errors.conflict('آزمون منتشرشده قابل ویرایش نیست. ابتدا نسخه جدید بسازید.');
 
-    const list = body?.questions != null ? await this.validateQuestionRows(exam.workspaceId, body.questions) : null;
     await this.dataSource.transaction(async (tx) => {
+      // The draft is re-read under a write lock: a publish that commits while
+      // this request runs can not be overwritten by an edit that started before
+      // it, and the question rows are validated under the same transaction that
+      // replaces the links.
+      const locked = await tx
+        .getRepository(Exam)
+        .createQueryBuilder('exam')
+        .setLock('pessimistic_write')
+        .where('exam.id = :id', { id })
+        .getOne();
+      if (!locked) throw errors.notFound('آزمون پیدا نشد.');
+      if (locked.status !== 'draft') throw errors.conflict('آزمون منتشرشده قابل ویرایش نیست. ابتدا نسخه جدید بسازید.');
+      const list = body?.questions != null ? (await this.validatedRows(tx, locked.workspaceId, body.questions)).list : null;
       await tx.update(
         Exam,
         { id },
         {
-          title: body?.title != null ? String(body.title).trim().slice(0, 200) : exam.title,
-          description: body?.description != null ? String(body.description).slice(0, 4000) : exam.description,
-          grade: body?.grade != null ? String(body.grade).trim().slice(0, 60) : exam.grade,
-          subject: body?.subject != null ? String(body.subject).trim().slice(0, 120) : exam.subject,
+          title: body?.title != null ? String(body.title).trim().slice(0, 200) : locked.title,
+          description: body?.description != null ? String(body.description).slice(0, 4000) : locked.description,
+          grade: body?.grade != null ? String(body.grade).trim().slice(0, 60) : locked.grade,
+          subject: body?.subject != null ? String(body.subject).trim().slice(0, 120) : locked.subject,
           durationMinutes:
-            body?.durationMinutes != null ? Math.max(0, Math.floor(Number(body.durationMinutes) || 0)) : exam.durationMinutes,
-          type: body?.type === 'practice' || body?.type === 'graded' ? body.type : exam.type,
-          settings: body?.settings != null ? this.cleanSettings(body.settings) : exam.settings,
+            body?.durationMinutes != null ? Math.max(0, Math.floor(Number(body.durationMinutes) || 0)) : locked.durationMinutes,
+          type: body?.type === 'practice' || body?.type === 'graded' ? body.type : locked.type,
+          settings: body?.settings != null ? this.cleanSettings(body.settings) : locked.settings,
           updatedAt: new Date()
         }
       );
@@ -170,21 +196,42 @@ export class ExamsController {
     const userId = actor(principal);
     const ctx = await this.access.requireManager(userId, exam.workspaceId);
 
-    const links = await this.links.find({ where: { examId: id } });
-    if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار نیست.');
-    const bank = await this.questions.findByIds(links.map((l) => l.questionId));
-    if (bank.length !== links.length) throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
-    if (exam.status === 'published' && exam.publishedSnapshot) {
-      const attempts = await this.attempts.count({ where: { examId: id } });
-      if (attempts > 0) throw errors.conflict('این آزمون شرکت‌کننده دارد؛ نسخه منتشرشده تغییر نمی‌کند.');
-    }
-
     // Auto-grading rules are a workspace setting in the offline app; an exam
     // that carries its own rules keeps them, otherwise the workspace wins.
     const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
-    const snapshot = buildSnapshot(exam, links, bank, workspaceGrading);
-    if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
-    await this.exams.update({ id }, { status: 'published', publishedSnapshot: snapshot as any, publishedAt: new Date(), updatedAt: new Date() });
+    // Publishing freezes the exam into an immutable snapshot, so it re-validates
+    // every attached question in one transaction: the exam row is locked, the
+    // question rows are locked for the duration, and the snapshot is built from
+    // exactly the rows that were checked. A question edited, archived or
+    // un-grounded while the publish runs either waits for it or is refused.
+    const snapshot = await this.dataSource.transaction(async (tx) => {
+      const locked = await tx
+        .getRepository(Exam)
+        .createQueryBuilder('exam')
+        .setLock('pessimistic_write')
+        .where('exam.id = :id', { id })
+        .getOne();
+      if (!locked) throw errors.notFound('آزمون پیدا نشد.');
+      const links = await tx.getRepository(ExamQuestion).find({ where: { examId: id }, order: { position: 'ASC' } });
+      if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار نیست.');
+      if (locked.status === 'published' && locked.publishedSnapshot) {
+        const attempts = await tx.getRepository(ExamAttempt).count({ where: { examId: id } });
+        if (attempts > 0) throw errors.conflict('این آزمون شرکت‌کننده دارد؛ نسخه منتشرشده تغییر نمی‌کند.');
+      }
+      const { bank } = await this.validatedRows(
+        tx,
+        locked.workspaceId,
+        links.map((link) => ({ questionId: link.questionId, points: Number(link.points) }))
+      );
+      const built = buildSnapshot(locked, links, Array.from(bank.values()), workspaceGrading);
+      if (!(Number(built.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
+      await tx.update(
+        Exam,
+        { id },
+        { status: 'published', publishedSnapshot: built as any, publishedAt: new Date(), updatedAt: new Date() }
+      );
+      return built;
+    });
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.published', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }), true);
   }
@@ -241,21 +288,54 @@ export class ExamsController {
   }
 
   /**
-   * Validates the question rows before anything is written, so a rejected
-   * question never leaves a half-created (or half-updated) exam behind.
+   * Validates the question rows inside the caller's transaction and returns both
+   * the link list to write and the question rows it read.
+   *
+   * Every row is read with a share lock, so an edit or archive of a chosen
+   * question can not commit between this check and the write that attaches it —
+   * the race the exam route has to close. The row that was validated is the row
+   * that is attached, and the same rows are what a published snapshot is built
+   * from.
+   *
+   * What is checked, in order: the id is a question id, the question exists,
+   * it belongs to this workspace, it is still `active`, and — for a question
+   * that came from CMQ — its grounding verdict is still `verified` for exactly
+   * this content, re-proved against the source document the server extracted.
    */
-  private async validateQuestionRows(workspaceId: string, rows: any): Promise<Array<{ questionId: string; points: number }>> {
-    const list: any[] = Array.isArray(rows) ? rows : [];
-    for (const row of list) {
+  private async validatedRows(
+    manager: EntityManager,
+    workspaceId: string,
+    rows: any
+  ): Promise<{ list: Array<{ questionId: string; points: number }>; bank: Map<string, Question> }> {
+    const requested: any[] = Array.isArray(rows) ? rows : [];
+    for (const row of requested) {
       // A non-uuid id can never match a question, and letting it through only
       // makes Postgres log a failed query.
       if (!isUuid(row?.questionId)) throw errors.validation('سؤال انتخاب‌شده معتبر نیست.');
     }
-    const bank = list.length ? await this.questions.findByIds(list.map((r) => r.questionId)) : [];
-    return list.map((row) => {
-      const question = bank.find((q) => q.id === row.questionId);
+    if (!requested.length) return { list: [], bank: new Map() };
+    const ids = Array.from(new Set(requested.map((row) => String(row.questionId))));
+    const locked = await manager
+      .getRepository(Question)
+      .createQueryBuilder('q')
+      .setLock('pessimistic_read')
+      .where('q.id IN (:...ids)', { ids })
+      .getMany();
+    const bank = new Map(locked.map((row) => [row.id, row]));
+    // The uploaded document behind each CMQ verdict, read at most once per exam.
+    const sources = new Map<string, Record<string, any> | null>();
+    const list = [];
+    for (const row of requested) {
+      const question = bank.get(String(row.questionId));
       if (!question || question.workspaceId !== workspaceId) {
         throw errors.validation('سؤال انتخاب‌شده متعلق به این فضای کاری نیست.');
+      }
+      if (question.status !== 'active') {
+        throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در آزمون قرار داد.', { questionId: question.id });
+      }
+      const verdict = await this.cmqVerdict(question, sources);
+      if (verdict !== 'not_cmq' && verdict !== 'ok') {
+        throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
       }
       const points = Number(row.points);
       // A zero-point question is never intentional: it silently removes the
@@ -264,8 +344,34 @@ export class ExamsController {
       if (points > 100) throw errors.validation('بارم هر سؤال حداکثر ۱۰۰ است.');
       // The score is stored exactly as entered: a value stated by the source
       // document must not be rounded on its way into the exam.
-      return { questionId: row.questionId, points: points };
-    });
+      list.push({ questionId: question.id, points: points });
+    }
+    return { list, bank };
+  }
+
+  /**
+   * The CMQ policy for one question, decided on the server at attach time.
+   *
+   * The stored verdict and content fingerprint come from the payload the server
+   * wrote; the document they name is loaded from this workspace only, so a
+   * question can never be re-proved against another tenant's file. A question
+   * without a grounding block is an ordinary question and has no CMQ policy.
+   */
+  private async cmqVerdict(question: Question, sources: Map<string, Record<string, any> | null>): Promise<CmqExamVerdict> {
+    const payload: any = question.payload || {};
+    const evidence = payload.cmq && payload.cmq.sourceEvidence;
+    if (!evidence || typeof evidence !== 'object') return 'not_cmq';
+    // The cheap checks first: a verdict that is not `verified`, or a row whose
+    // content no longer matches the evidence, needs no document read.
+    const quick = cmqExamVerdict(payload, null);
+    if (quick !== 'document_missing') return quick;
+    const documentId = String(evidence.documentId || '');
+    if (!isUuid(documentId)) return 'document_missing';
+    if (!sources.has(documentId)) {
+      const document = await this.cmqSources.load(question.workspaceId, documentId).catch(() => null);
+      sources.set(documentId, document ? this.cmqSources.source(document) : null);
+    }
+    return cmqExamVerdict(payload, sources.get(documentId) || null);
   }
 
   private async writeQuestions(tx: any, examId: string, list: Array<{ questionId: string; points: number }>) {
@@ -278,13 +384,6 @@ export class ExamsController {
         points: String(list[index].points)
       });
     }
-  }
-
-  private async replaceQuestions(workspaceId: string, examId: string, rows: any) {
-    const list = await this.validateQuestionRows(workspaceId, rows);
-    await this.dataSource.transaction(async (tx) => {
-      await this.writeQuestions(tx, examId, list);
-    });
   }
 
   private cleanSettings(input: any) {

@@ -190,9 +190,11 @@ test('an invented option keeps the question out of «verified» even when the te
   assert.equal(draft.content.evidence.options[2].state, 'missing', 'the invented option has no evidence');
   assert.equal(draft.content.evidence.options[1].state, 'matched');
 
-  // A review-level miss is the teacher's call, not a silent drop.
+  // A review-level miss is not approvable: the question stays in review until
+  // the document settles it, and the server refuses the same state.
   const session = R.create(result);
-  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: false, reason: 'content_needs_review' });
+  assert.deepEqual(R.payloads(session), [], 'nothing is imported from a review-level miss');
 });
 
 test('without a server-side extraction nothing is verified, even when the package carries page text', async () => {
