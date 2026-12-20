@@ -1759,6 +1759,7 @@ export const ENTITIES = [
   BackupSetting,
   CmqImportReview,
   CmqImportApproval,
+  CmqSourceDocument,
   EducationalSource,
   EducationalSourceFile,
   EducationalSourcePage,
