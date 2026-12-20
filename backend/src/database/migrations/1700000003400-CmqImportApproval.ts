@@ -63,7 +63,38 @@ export class CmqImportApproval1700000003400 implements MigrationInterface {
     `);
   }
 
+  /**
+   * Rollback policy (data-safe, same gate as migration 43):
+   *
+   * `down()` drops `cmq_import_approvals` and `cmq_import_reviews`, which
+   * destroys every open review session and — with it — the approvals that are
+   * the only proof of who approved what, so it is refused while either table
+   * holds a row, unless the operator explicitly acknowledges the loss with
+   * `cmq.allow_destructive_rollback = 'on'`. A refused rollback changes
+   * nothing; the safe path is a `pg_dump` of the two tables first.
+   *
+   * This rollback also removes tables the *current* application code requires
+   * (every import-review endpoint reads them), so it is only valid together
+   * with a rollback of the code to a version that predates this migration —
+   * never as a schema-only operation on a live application.
+   */
   public async down(q: QueryRunner): Promise<void> {
+    const [{ reviews }] = await q.query(`SELECT count(*)::int AS reviews FROM cmq_import_reviews`);
+    const [{ approvals }] = await q.query(`SELECT count(*)::int AS approvals FROM cmq_import_approvals`);
+    if (Number(reviews) > 0 || Number(approvals) > 0) {
+      const [setting] = await q.query(
+        `SELECT current_setting('cmq.allow_destructive_rollback', true) AS flag`
+      );
+      if (String((setting && setting.flag) || '').trim().toLowerCase() !== 'on') {
+        throw new Error(
+          `Refusing to roll back the CMQ import-approval migration: it would permanently delete ${reviews} review session(s) ` +
+            `and ${approvals} approval(s), and an approval is the only proof of who approved what. Back them up first ` +
+            `(pg_dump --table=cmq_import_reviews --table=cmq_import_approvals --data-only <database>), then, only if the loss is intended, ` +
+            `run with cmq.allow_destructive_rollback = 'on' (for example: ALTER DATABASE <database> SET cmq.allow_destructive_rollback = 'on'). ` +
+            'Nothing was changed by this attempt.'
+        );
+      }
+    }
     await q.query('DROP TABLE IF EXISTS cmq_import_approvals');
     await q.query('DROP TABLE IF EXISTS cmq_import_reviews');
   }

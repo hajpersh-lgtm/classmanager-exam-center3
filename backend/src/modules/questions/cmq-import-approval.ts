@@ -132,12 +132,30 @@ function contentPart(draft: any): Record<string, unknown> {
   return content;
 }
 
+/**
+ * The evidence a content hash covers: the server's grounding result without the
+ * teacher's content-approval record.
+ *
+ * The approval is a fact about the *decision*, not about the content, and it is
+ * written onto the question at import — after this hash has been verified. It
+ * therefore must not be part of the hash, or the import that records it would
+ * change the very hash that authorized it. Everything else in the evidence (the
+ * verdict, the document, the file hash, the fingerprint and the reasons) stays
+ * covered, so a different document or a changed verdict still breaks the hash.
+ */
+function hashedEvidence(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value === undefined ? null : value;
+  const { approval, ...rest } = value as Record<string, unknown>;
+  return rest;
+}
+
 export function approvalContentHash(draft: any): string {
   const source: Record<string, unknown> = {};
   const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
   if (cmq) {
     CMQ_SOURCE_FIELDS.forEach((field) => {
-      source[field] = cmq[field] === undefined ? null : cmq[field];
+      const value = cmq[field] === undefined ? null : cmq[field];
+      source[field] = field === 'sourceEvidence' ? hashedEvidence(value) : value;
     });
   }
   const content = contentPart(draft);

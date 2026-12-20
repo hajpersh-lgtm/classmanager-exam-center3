@@ -911,9 +911,19 @@
    * file or not fully extracted, text or an option that was not found, an
    * answer or explanation the document does not contain, a page beyond the
    * document — is a source problem no approval can repair, so it always blocks.
+   * `CONTENT_TEXT_ON_OTHER_PAGE` sits here too: the text was found in the file
+   * (the reason carries the page it was really found on), so only the recorded
+   * page number is the extractor's mistake.
    */
   const SETTLED_BY_APPROVAL = [
     'CONTENT_NO_LOCATION',
+    // The question's own text was found in the uploaded file, but on a different
+    // page than the one the package recorded. The content exists in the source;
+    // only the extractor's page attribution is wrong, so this is the extractor's
+    // own uncertainty and the teacher's explicit approval settles it. It is not
+    // a missing-content reason: the excerpt and the page the matcher really found
+    // stay on the evidence, so the teacher sees what the document says.
+    'CONTENT_TEXT_ON_OTHER_PAGE',
     'CONTENT_ANSWER_NOT_IN_SOURCE',
     'CONTENT_UNSOURCED_ANSWER',
     'CONTENT_INFERRED_ANSWER'
@@ -1012,22 +1022,22 @@
    * Nothing the package says *about itself* can verify a question: `explicit`
    * provenance, a confidence score and a page number inside the page count are
    * claims the extractor wrote, and an invented question can carry all three.
-   * The only thing that verifies a question here is its own content being found
-   * in the source text the package carries for the uploaded file
-   * (`manifest.source.pages`, indexed by CM.cmqSource):
+   * The page text the package carries (`manifest.source.pages`) is not evidence
+   * either: it travels in the same ZIP as the questions, so a fabricated package
+   * can fabricate both. The only text this function grounds against is
+   * `options.source` — the extraction the app made of the document the teacher
+   * actually uploaded, named by that file's SHA-256:
    *
-   *  - the question text must be found in the source; when none of its content
-   *    words exist anywhere in the document, the question is rejected — it was
-   *    not taken from this file,
+   *  - the question text must be found in that extraction; when none of its
+   *    content words exist anywhere in the document, the question is rejected —
+   *    it was not taken from this file,
    *  - every option, the correct answer and the explanation are matched the
    *    same way; a field that is not found keeps the question in `needs_review`
    *    so the teacher decides, with the evidence and the excerpt in front of
    *    them,
-   *  - a package that carries no source text can not ground anything, so every
-   *    question stays `needs_review` — never `verified`,
-   *  - an answer whose origin is `unknown` (or missing) is rejected, an
-   *    `inferred` answer stays for the teacher, and a page the document can not
-   *    have rejects the question, exactly as before.
+   *  - without that extraction nothing can be grounded, so every question stays
+   *    `needs_review` — never `verified`,
+   *  - a page the document can not have rejects the question, exactly as before.
    *
    * The evidence — the page each field was found on and the excerpt that
    * supported it — is returned on `content.evidence` and shown during review.

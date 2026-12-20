@@ -441,6 +441,71 @@ test('a ZIP that is not a ZIP at all is refused before any question is read', as
   assert.equal(result.questions.length, 0);
 });
 
+// ---------------------------------------------------------------- page doubts
+//
+// A page number is the extractor's own reading of the file. When the question's
+// words *are* in the uploaded document but on a different page than the package
+// recorded, nothing about the content is missing — only the attribution is
+// wrong — so that doubt is the teacher's to settle. Content that is nowhere in
+// the document is a different fact entirely, and no approval can settle it.
+
+test('a question the file contains on another page is the extractor’s uncertainty, not missing content', async () => {
+  setup();
+  // The question really sits on page 2 of the extracted document; the package
+  // recorded page 1.
+  const result = await validate(buildPackage([grounded({ page: 1 })]));
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  const codes = draft.content.reasons.map((row) => row.code);
+  assert.deepEqual(codes, ['CONTENT_TEXT_ON_OTHER_PAGE'], 'the page is the only doubt');
+  assert.equal(draft.content.evidence.text.page, 2, 'the evidence keeps the page the text was really found on');
+  assert.match(String(draft.content.evidence.text.excerpt || ''), /۲\+۲|حاصل/, 'and the excerpt behind it');
+  assert.equal(Q.canApproveContent(draft.content), true, 'the teacher may settle a page attribution');
+
+  // The explicit per-question approval is what settles it, and the reasons stay
+  // on the record so the decision is visible afterwards.
+  const session = R.create(result);
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.equal(R.summarize(session).importable, 1);
+  assert.deepEqual(
+    session.items[0].draft.content.reasons.map((row) => row.code),
+    ['CONTENT_TEXT_ON_OTHER_PAGE'],
+    'the doubt is still shown after the approval'
+  );
+});
+
+test('content the document does not contain is never approvable, with or without an approval', async () => {
+  setup();
+  const result = await validate(buildPackage([
+    grounded({ text: 'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد.' }),
+    // A page the document does not have is a false claim about the source, not a
+    // page doubt.
+    grounded({ id: 'q-002', number: '2', page: 9 })
+  ]));
+  const [invented, outOfRange] = result.questions;
+  assert.equal(invented.content.verdict, 'rejected');
+  assert.ok(invented.content.reasons.some((row) => row.code === 'CONTENT_TEXT_NOT_IN_SOURCE'));
+  assert.equal(Q.canApproveContent(invented.content), false, 'missing content is never approvable');
+  assert.equal(outOfRange.content.verdict, 'rejected');
+  assert.equal(Q.canApproveContent(outOfRange.content), false, 'a page beyond the file is never approvable');
+
+  const session = R.create(result);
+  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: false, reason: 'content_rejected' });
+  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_rejected' });
+  assert.equal(R.summarize(session).importable, 0);
+});
+
+test('a question whose page the extractor could not record stays approvable', async () => {
+  setup();
+  const result = await validate(buildPackage([grounded({ page: null })]));
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_NO_LOCATION'));
+  assert.equal(Q.canApproveContent(draft.content), true);
+  const session = R.create(result);
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+});
+
 test('a package-level failure stays separate from per-question content verdicts', async () => {
   setup();
   const result = await validate(buildPackage([grounded()], {

@@ -165,6 +165,15 @@ export interface CmqStampOptions {
    * to. Taken from the stored row, never from a request body or a backup file.
    */
   questionRowId?: string | null;
+  /**
+   * The authenticated teacher whose explicit action approves this question's
+   * *content*. Only a route where that approval is the operation itself (the
+   * import of a reviewed package, or an explicit re-approval of a stored
+   * question) passes it, and only from the session — never from a request body.
+   * It is recorded only when the server's own re-grounding makes the content
+   * approvable, so it can never approve content the document contradicts.
+   */
+  approveContentBy?: string | null;
 }
 
 const LIMITS = {
@@ -235,6 +244,41 @@ function normalizeExtraction(raw: unknown): CmqExtraction | null {
 }
 
 /**
+ * The record of the teacher's explicit approval of a question's *content*.
+ *
+ * It is deliberately separate from `confirmation` (which is about the answer)
+ * and from the verdict (which says what the document settled). Only the server
+ * writes it, from an authenticated action: at import, and on an explicit
+ * re-approval of a stored question. It names the reviewer, the server clock and
+ * the content fingerprint it was given for, so an approval can never be
+ * inherited by content the teacher did not review.
+ */
+export interface CmqContentApproval {
+  by: string;
+  at: string;
+  verdict: 'verified' | 'needs_review';
+  contentFingerprint: string;
+}
+
+/**
+ * A stored content approval, or null when any part of it is missing or when it
+ * was given for other content than the evidence it is attached to.
+ */
+function normalizeContentApproval(raw: unknown, contentFingerprint: string | null): CmqContentApproval | null {
+  if (!isPlainObject(raw)) return null;
+  const by = text(raw.by, LIMITS.actor);
+  const at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : null;
+  const verdict = raw.verdict === 'verified' || raw.verdict === 'needs_review' ? raw.verdict : null;
+  const fingerprint = HASH.test(String(raw.contentFingerprint || ''))
+    ? String(raw.contentFingerprint).toLowerCase()
+    : null;
+  if (!by || !at || !verdict || !fingerprint) return null;
+  // An approval for other content authorizes nothing.
+  if (!contentFingerprint || fingerprint !== contentFingerprint) return null;
+  return { by, at, verdict, contentFingerprint: fingerprint };
+}
+
+/**
  * A stored evidence block, bounded. Only read back from storage
  * (`preserveTimestamps`), never from a request: the evidence is the server's own
  * measurement and a client must not be able to hand one in.
@@ -252,17 +296,22 @@ function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
       excerpt: String(value.excerpt || '').slice(0, 300)
     };
   };
+  // The fingerprint of the content this verdict was computed for. Only a
+  // SHA-256 digest is kept; anything else is dropped so a malformed or
+  // hand-written value can never pass as proof that the row is unchanged.
+  const contentFingerprint = HASH.test(String(raw.contentFingerprint || ''))
+    ? String(raw.contentFingerprint).toLowerCase()
+    : null;
   return {
     verdict,
     documentId: text(raw.documentId, 64),
     fileHash: HASH.test(String(raw.fileHash || '')) ? String(raw.fileHash).toLowerCase() : null,
     extractionStatus: text(raw.extractionStatus, 20),
-    // The fingerprint of the content this verdict was computed for. Only a
-    // SHA-256 digest is kept; anything else is dropped so a malformed or
-    // hand-written value can never pass as proof that the row is unchanged.
-    contentFingerprint: HASH.test(String(raw.contentFingerprint || ''))
-      ? String(raw.contentFingerprint).toLowerCase()
-      : null,
+    contentFingerprint,
+    // The teacher's explicit approval of exactly this content, when one was
+    // recorded. Read back from storage only, and only while it names this
+    // fingerprint: content that changed after the approval carries none.
+    approval: normalizeContentApproval(raw.approval, contentFingerprint),
     pages: Number.isFinite(Number(raw.pages)) ? Math.max(0, Math.min(2000, Number(raw.pages))) : 0,
     text: row(raw.text),
     options: (Array.isArray(raw.options) ? raw.options : []).slice(0, 20).map((option: any, index: number) => ({

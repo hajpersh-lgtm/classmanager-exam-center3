@@ -20,7 +20,9 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
-import { copyExamFromSnapshot } from './copy';
+import { cmqExamVerdict } from '../exams/exam-question-policy';
+import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
+import { copyExamFromSnapshot, questionPayload } from './copy';
 import { examContentHash as contentHash } from './hash';
 import { diffVersions, metaOfVersion } from './version-diff';
 import { DedupService } from '../dedup/dedup.service';
@@ -75,7 +77,8 @@ export class SharedExamsController {
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
     @InjectRepository(User) private readonly users: Repository<User>,
-    private readonly dedup: DedupService
+    private readonly dedup: DedupService,
+    private readonly cmqSources: CmqSourceDocumentsService
   ) {}
 
   // ------------------------------------------------------------------- browse
@@ -448,7 +451,8 @@ export class SharedExamsController {
             alreadyImported: true
           },
           created: null as Exam | null,
-          questions: [] as any[]
+          questions: [] as any[],
+          cmqBlocked: [] as Array<{ verdict: string; text: string }>
         };
       }
 
@@ -467,7 +471,24 @@ export class SharedExamsController {
         versionNumber: version ? version.version : Number(entry.currentVersion) || 1,
         previousExamId: null
       });
-      return { existing: null, created, questions };
+      // The CMQ policy is evaluated now, at the moment the exam is received, so
+      // a question whose source document stayed behind in the publishing
+      // workspace is reported to the receiving teacher instead of surfacing as a
+      // silent failure when the exam is published. The copy itself keeps the
+      // question's provenance: publishing re-checks it, and the question becomes
+      // usable as soon as this workspace has the same source file (the same
+      // bytes are recognised by their hash, never by access to another tenant's
+      // document).
+      const cmqBlocked: Array<{ verdict: string; text: string }> = [];
+      for (const raw of questions) {
+        const payload = questionPayload(raw || {});
+        const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
+        if (!evidence) continue;
+        const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
+        const verdict = cmqExamVerdict(payload, source);
+        if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
+      }
+      return { existing: null, created, questions, cmqBlocked };
     });
     if (outcome.existing) return outcome.existing;
     const created = outcome.created!;
@@ -486,7 +507,11 @@ export class SharedExamsController {
       title: created.title,
       status: created.status,
       questionCount: questions.length,
-      alreadyImported: false
+      alreadyImported: false,
+      // How many received questions the CMQ policy does not accept yet. The
+      // exam is a draft copy: these questions stay attached and are refused at
+      // publish time until this workspace has their source document.
+      cmqNeedsSource: outcome.cmqBlocked.length
     };
   }
 

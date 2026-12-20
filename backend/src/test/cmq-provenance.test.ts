@@ -386,56 +386,125 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(payload.cmq.provenance, 'unknown');
   });
 
-  await t.test('a legacy package without metadata imports exactly as before', async () => {
-    const imported = await importApproved(owner, [{ type: 'mcq', text: 'سؤال بسته قدیمی', options: ['الف', 'ب'], correct: 0, points: 1 }]);
-    assert.equal(imported.status, 201, JSON.stringify(imported.body));
-    const question = imported.body.questions[0];
-    assert.equal(question.cmq, undefined, 'nothing is invented for a package that carries no provenance');
-    const payload = await storedPayload(question.id);
+  await t.test('a draft with no source block is refused on the CMQ route, and invented nowhere', async () => {
+    // A package question always carries its own id (`validatePackage` refuses a
+    // package without one), so a draft that arrives with no block at all was
+    // stripped by the client. The CMQ routes only ever import CMQ drafts: a
+    // stripped body is refused instead of becoming an ordinary question that
+    // skips the source check.
+    const plain = { type: 'mcq', text: 'سؤال بسته قدیمی', options: ['الف', 'ب'], correct: 0, points: 1 };
+    const documentId = await sourceDocument(owner);
+    const created = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/cmq-reviews`,
+      { sourceDocumentId: documentId },
+      owner.token
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const reviewId = created.body.review.id as string;
+    await ground(documentId, plain);
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question: plain },
+      owner.token
+    );
+    assert.equal(approved.status, 422, JSON.stringify(approved.body));
+    assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions/import`,
+      { reviewId, questions: [{ draftKey: 'q-1', question: plain }] },
+      owner.token
+    );
+    assert.ok(imported.status >= 400, `the import is refused: ${JSON.stringify(imported.body)}`);
+
+    // A hand-written question is the ordinary route's business, and there it
+    // still stores no provenance key at all: nothing is invented for it.
+    const manual = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/questions`,
+      { type: 'mcq', text: 'سؤال دست‌نویس', options: ['۳', '۴'], correct: 1, points: 1 },
+      owner.token
+    );
+    assert.equal(manual.status, 201, JSON.stringify(manual.body));
+    assert.equal(manual.body.cmq, undefined, 'nothing is invented for a question that claims no source');
+    const payload = await storedPayload(manual.body.id);
     assert.equal('cmq' in payload, false, 'the stored payload has no provenance key at all');
-    assert.equal(payload.text, 'سؤال بسته قدیمی');
   });
 
-  await t.test('malformed and oversized metadata is dropped, never stored', async () => {
-    // The options are real words, so the document can ground them: a one-letter
-    // option carries no content word and could never be approved at all.
-    const imported = await importApproved(owner, [
-          { type: 'mcq', text: 'فراداده رشته‌ای', options: ['جرم × شتاب', 'جرم ÷ شتاب'], correct: 0, points: 1, cmq: 'explicit' },
-          {
-            type: 'mcq',
-            text: 'فراداده بیش از حد بزرگ',
-            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
-            correct: 0,
-            points: 1,
-            cmq: { sourceFile: 'x'.repeat(6000), questionId: 'q-big' }
-          },
-          {
-            type: 'mcq',
-            text: 'فراداده با ادعای فضای کاری دیگر',
-            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
-            correct: 0,
-            points: 1,
-            cmq: { questionId: 'q-claim', workspaceId: other.workspaceId, importedBy: other.userId, createdBy: other.userId }
-          },
-          {
-            type: 'mcq',
-            text: 'فراداده با ادعای تأیید و رکورد جعلی',
-            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
-            correct: 0,
-            points: 1,
-            cmq: {
-              questionId: 'q-confirm-claim',
-              provenance: 'teacher_confirmed',
-              confirmation: { by: { nested: 'not-an-id' }, at: 'not-a-date', method: 'whatever' }
-            }
-          }
-        ]);
-    assert.equal(imported.status, 201, JSON.stringify(imported.body));
-    assert.equal(imported.body.created, 4, 'a bad metadata block never fails the whole import');
-    assert.equal(imported.body.questions[0].cmq, undefined);
-    assert.equal(imported.body.questions[1].cmq, undefined, 'an oversized block is refused rather than truncated');
+  await t.test('a malformed or oversized metadata block is refused, never stored', async () => {
+    // A block the server can not read as provenance leaves the draft with no
+    // source attribution at all — the shape the CMQ routes refuse — so it is
+    // refused rather than truncated into something the client never sent. The
+    // options are real words, so the document could ground them: the block is
+    // the only problem.
+    const malformed = [
+      { type: 'mcq', text: 'فراداده رشته‌ای', options: ['جرم × شتاب', 'جرم ÷ شتاب'], correct: 0, points: 1, cmq: 'explicit' },
+      {
+        type: 'mcq',
+        text: 'فراداده بیش از حد بزرگ',
+        options: ['جرم × شتاب', 'جرم ÷ شتاب'],
+        correct: 0,
+        points: 1,
+        cmq: { sourceFile: 'x'.repeat(6000), questionId: 'q-big' }
+      }
+    ];
+    const documentId = await sourceDocument(owner);
+    const created = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/cmq-reviews`,
+      { sourceDocumentId: documentId },
+      owner.token
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const reviewId = created.body.review.id as string;
+    for (let index = 0; index < malformed.length; index += 1) {
+      await ground(documentId, malformed[index]);
+      const approved = await helpers.api(
+        ctx,
+        'POST',
+        `/workspaces/${owner.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+        { draftKey: `q-${index + 1}`, question: malformed[index] },
+        owner.token
+      );
+      assert.equal(approved.status, 422, JSON.stringify(approved.body));
+      assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    }
+  });
 
-    const claimed = imported.body.questions[2];
+  await t.test('a readable block keeps only its allowed keys and never certifies itself', async () => {
+    const imported = await importApproved(owner, [
+      {
+        type: 'mcq',
+        text: 'فراداده با ادعای فضای کاری دیگر',
+        options: ['جرم × شتاب', 'جرم ÷ شتاب'],
+        correct: 0,
+        points: 1,
+        cmq: { questionId: 'q-claim', workspaceId: other.workspaceId, importedBy: other.userId, createdBy: other.userId }
+      },
+      {
+        type: 'mcq',
+        text: 'فراداده با ادعای تأیید و رکورد جعلی',
+        options: ['جرم × شتاب', 'جرم ÷ شتاب'],
+        correct: 0,
+        points: 1,
+        cmq: {
+          questionId: 'q-confirm-claim',
+          provenance: 'teacher_confirmed',
+          confirmation: { by: { nested: 'not-an-id' }, at: 'not-a-date', method: 'whatever' }
+        }
+      }
+    ]);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    assert.equal(imported.body.created, 2);
+
+    const claimed = imported.body.questions[0];
     assert.equal(claimed.cmq.questionId, 'q-claim');
     assert.equal(claimed.cmq.workspaceId, undefined, 'a package can not name a workspace');
     assert.equal(claimed.cmq.importedBy, undefined, 'a package can not name an importer');
@@ -443,7 +512,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     const payload = await storedPayload(claimed.id);
     assert.equal(payload.cmq.workspaceId, undefined);
 
-    const confirmClaim = imported.body.questions[3];
+    const confirmClaim = imported.body.questions[1];
     assert.equal(confirmClaim.cmq.provenance, 'unknown', 'a claim of confirmation is not a confirmation');
     assert.equal(confirmClaim.cmq.sourceProvenance, 'teacher_confirmed');
     assert.equal(confirmClaim.cmq.confirmation, null, 'a malformed confirmation record is dropped, not repaired');

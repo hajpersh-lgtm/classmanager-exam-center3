@@ -162,7 +162,16 @@ test('migrations: a fresh database migrates completely and a second run applies 
       `SELECT indexname FROM pg_indexes
         WHERE schemaname = 'public' AND indexname = 'cmq_import_reviews_source_document_idx'`
     );
-    assert.equal(sourceDocumentIndexAfterIntegrityRollback.length, 0, 'and the index it added');
+    // The index is deliberately kept by that rollback: the column it serves is
+    // owned by the source-document migration (which still runs at this point),
+    // and the entity metadata declares the index, so dropping it would leave the
+    // entity and the schema disagreeing. It disappears with the column when that
+    // migration is rolled back below.
+    assert.equal(
+      sourceDocumentIndexAfterIntegrityRollback.length,
+      1,
+      'the index that serves the surviving source_document_id column stays'
+    );
 
     // 5b. Next is the uploaded source document a CMQ review is grounded in. Its
     //     down drops the table and the two columns it added and leaves the

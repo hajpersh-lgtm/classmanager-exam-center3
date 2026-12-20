@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
+  CmqSourceDocument,
   Exam,
   ExamQuestion,
   Question,
@@ -14,6 +15,7 @@ import {
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { DedupModule } from '../dedup/dedup.module';
+import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { SharedExamsController } from './shared-exams.controller';
 import { SharedExamUpdatesController } from './shared-exam-updates.controller';
 
@@ -28,12 +30,16 @@ import { SharedExamUpdatesController } from './shared-exam-updates.controller';
       ExamQuestion,
       Question,
       TeacherProfile,
-      User
+      User,
+      CmqSourceDocument
     ]),
     AuditModule,
     WorkspacesModule,
     DedupModule
   ],
-  controllers: [SharedExamsController, SharedExamUpdatesController]
+  controllers: [SharedExamsController, SharedExamUpdatesController],
+  // Read-only use of the uploaded CMQ source document: a received exam's CMQ
+  // questions are re-proved against a document this workspace itself uploaded.
+  providers: [CmqSourceDocumentsService]
 })
 export class SharedExamsModule {}

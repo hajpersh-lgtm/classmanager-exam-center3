@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+import { questionContentFingerprint } from '../modules/questions/cmq-import-approval';
 
 /**
  * CMQ questions inside exams.
@@ -185,6 +186,58 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     return imported.body.questions[0].id as string;
   }
 
+  /**
+   * A question the document contains but can not place on a page: the text,
+   * every option and the explanation are in the file, only the page number is
+   * the extractor's own uncertainty. Its verdict is `needs_review`, so it is
+   * approvable — and, until a teacher approves it, not usable in an exam.
+   */
+  async function importNeedsReviewQuestion(actor: Actor): Promise<string> {
+    const documentId = await uploadSource(actor);
+    const opened = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews`,
+      { sourceFile: 'physics-final.pdf', sourceDocumentId: documentId },
+      actor.token
+    );
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const reviewId = opened.body.review.id;
+    const question = groundedQuestion({
+      cmq: {
+        sourceFile: 'physics-final.pdf',
+        questionId: 'q-1',
+        originalType: 'single_choice',
+        page: null,
+        provenance: 'explicit',
+        confidence: { overall: 0.93, text: 0.95, options: 0.92, answer: 0.9, score: 0.88 }
+      }
+    });
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question },
+      actor.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/questions/import`,
+      { reviewId, questions: [{ draftKey: 'q-1', question }] },
+      actor.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    return imported.body.questions[0].id as string;
+  }
+
+  /** The stored evidence of one question, as the server wrote it. */
+  async function evidenceOf(questionId: string) {
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
+    return rows[0].payload.cmq.sourceEvidence;
+  }
+
   function createExam(actor: Actor, questionIds: string[], title = 'آزمون آزمایشی') {
     return helpers.api(
       ctx,
@@ -219,33 +272,39 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     const actor = await teacher('نیازمند بررسی');
     const documentId = await uploadSource(actor);
     // A row exactly as an import made under the earlier policy would leave it:
-    // a stored `needs_review` verdict. The exam route may not inherit it.
+    // a stored `needs_review` verdict whose content is the content it was
+    // computed for (so the fingerprint is not what refuses it). The exam route
+    // may not inherit it.
+    const payload = {
+      type: 'mcq',
+      text: 'نیروی وارد بر جسم برابر است با',
+      options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
+      correct: 0,
+      points: 1,
+      cmq: {
+        sourceFile: 'physics-final.pdf',
+        page: 1,
+        sourceProvenance: 'explicit',
+        provenance: 'explicit',
+        sourceEvidence: {
+          verdict: 'needs_review',
+          documentId,
+          fileHash: pdfHash,
+          contentFingerprint: questionContentFingerprint({
+            type: 'mcq',
+            text: 'نیروی وارد بر جسم برابر است با',
+            options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
+            correct: 0,
+            points: 1
+          }),
+          reasons: [{ code: 'CONTENT_ANSWER_NOT_FOUND_IN_TEXT', severity: 'warn' }]
+        }
+      }
+    };
     const inserted = await ctx.dataSource.query(
       `INSERT INTO questions (workspace_id, type, payload, status)
        VALUES ($1, 'mcq', $2::jsonb, 'active') RETURNING id`,
-      [
-        actor.workspaceId,
-        JSON.stringify({
-          type: 'mcq',
-          text: 'نیروی وارد بر جسم برابر است با',
-          options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
-          correct: 0,
-          points: 1,
-          cmq: {
-            sourceFile: 'physics-final.pdf',
-            page: 1,
-            sourceProvenance: 'explicit',
-            provenance: 'explicit',
-            sourceEvidence: {
-              verdict: 'needs_review',
-              documentId,
-              fileHash: pdfHash,
-              contentFingerprint: 'd'.repeat(64),
-              reasons: [{ code: 'CONTENT_ANSWER_NOT_FOUND_IN_TEXT', severity: 'warn' }]
-            }
-          }
-        })
-      ]
+      [actor.workspaceId, JSON.stringify(payload)]
     );
     const refused = await createExam(actor, [inserted[0].id], 'آزمون با سؤال نیازمند بررسی');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
@@ -390,5 +449,120 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
       422,
       `an archived question can not be copied into a new exam: ${JSON.stringify(refused.body)}`
     );
+  });
+
+  // ---------------------------------------------------- approvable is not approved
+
+  await t.test('a needs_review question that is only approvable is not exam-ready', async () => {
+    const actor = await teacher('قابل تأیید');
+    const questionId = await importNeedsReviewQuestion(actor);
+    const evidence = await evidenceOf(questionId);
+    assert.equal(evidence.verdict, 'needs_review');
+    assert.equal(evidence.reasons.map((row: any) => row.code).includes('CONTENT_NO_LOCATION'), true);
+
+    // The row as a write path that records no approval would leave it: the
+    // verdict is approvable, but no teacher has approved this content.
+    await ctx.dataSource.query(
+      `UPDATE questions SET payload = jsonb_set(payload, '{cmq,sourceEvidence,approval}', 'null'::jsonb) WHERE id = $1`,
+      [questionId]
+    );
+    assert.equal((await evidenceOf(questionId)).approval, null);
+
+    const refused = await createExam(actor, [questionId], 'آزمون بدون تأیید صریح');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(exams[0].n, 0, 'a question without an approval leaves no exam behind');
+  });
+
+  await t.test('an explicit re-approval of that content makes the question usable', async () => {
+    const actor = await teacher('تأیید صریح');
+    const questionId = await importNeedsReviewQuestion(actor);
+    await ctx.dataSource.query(
+      `UPDATE questions SET payload = jsonb_set(payload, '{cmq,sourceEvidence,approval}', 'null'::jsonb) WHERE id = $1`,
+      [questionId]
+    );
+    const approved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, actor.token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const evidence = await evidenceOf(questionId);
+    assert.equal(evidence.approval.by, actor.userId, 'the approval names the signed-in teacher');
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+
+    const created = await createExam(actor, [questionId], 'آزمون با تأیید صریح');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+  });
+
+  await t.test('changing the text, an option, the answer or the explanation voids the approval', async () => {
+    const actor = await teacher('ابطال تأیید');
+    const questionId = await importNeedsReviewQuestion(actor);
+    const edits: Array<[string, Record<string, any>]> = [
+      ['متن سؤال', { text: 'جرم ضربدر شتاب' }],
+      ['گزینه‌ها', { options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب', 'شتاب تقسیم بر جرم'] }],
+      ['پاسخ صحیح', { correct: 1 }],
+      ['توضیح', { explanation: 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب' }]
+    ];
+    for (const [label, body] of edits) {
+      const edited = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, body, actor.token);
+      assert.equal(edited.status, 200, `${label}: ${JSON.stringify(edited.body)}`);
+      const evidence = await evidenceOf(questionId);
+      assert.ok(!evidence.approval, `changing the ${label} must void the previous approval`);
+      const refused = await createExam(actor, [questionId], `آزمون پس از تغییر ${label}`);
+      assert.equal(refused.status, 422, `after changing the ${label}: ${JSON.stringify(refused.body)}`);
+      assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید|تأیید/);
+    }
+
+    // The corrected content can be approved again, and only then joins an exam.
+    const reapproved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, actor.token);
+    assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
+    const created = await createExam(actor, [questionId], 'آزمون پس از تأیید مجدد');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+  });
+
+  await t.test('a re-approval the document does not support is refused', async () => {
+    const actor = await teacher('تأیید نامعتبر');
+    const questionId = await importNeedsReviewQuestion(actor);
+    // An option the file does not contain: the re-approval must fail instead of
+    // recording an approval for content the document contradicts.
+    const refused = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${questionId}`,
+      { options: ['جرم ضربدر شتاب', 'وزن جسم در مدار', 'شتاب تقسیم بر جرم'], approveSource: true },
+      actor.token
+    );
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
+    assert.deepEqual(
+      stored[0].payload.options,
+      ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب', 'شتاب تقسیم بر جرم'],
+      'a refused re-approval saves nothing'
+    );
+    assert.ok(stored[0].payload.cmq.sourceEvidence.approval, 'the original approval is untouched');
+  });
+
+  await t.test('an edit the document still supports keeps a verified question usable', async () => {
+    const actor = await teacher('ویرایش معتبر');
+    const questionId = await importVerifiedQuestion(actor);
+    const edited = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${questionId}`,
+      { text: 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب' },
+      actor.token
+    );
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    const evidence = await evidenceOf(questionId);
+    assert.equal(evidence.verdict, 'verified', 'a correction the file supports keeps its verdict');
+    assert.equal(evidence.fileHash, pdfHash);
+
+    const created = await createExam(actor, [questionId], 'آزمون پس از ویرایش معتبر');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب');
   });
 });

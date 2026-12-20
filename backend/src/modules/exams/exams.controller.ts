@@ -361,17 +361,21 @@ export class ExamsController {
     const payload: any = question.payload || {};
     const evidence = payload.cmq && payload.cmq.sourceEvidence;
     if (!evidence || typeof evidence !== 'object') return 'not_cmq';
-    // The cheap checks first: a verdict that is not `verified`, or a row whose
-    // content no longer matches the evidence, needs no document read.
+    // The cheap checks first: a verdict that is not `verified`, a row whose
+    // content no longer matches the evidence, or a question no teacher approved
+    // needs no document read.
     const quick = cmqExamVerdict(payload, null);
     if (quick !== 'document_missing') return quick;
-    const documentId = String(evidence.documentId || '');
-    if (!isUuid(documentId)) return 'document_missing';
-    if (!sources.has(documentId)) {
-      const document = await this.cmqSources.load(question.workspaceId, documentId).catch(() => null);
-      sources.set(documentId, document ? this.cmqSources.source(document) : null);
+    // The source is read inside this workspace only. A question that came from
+    // another workspace names a document this one can not open; the service then
+    // looks for the same file bytes among this workspace's own uploads, so a
+    // received question becomes usable exactly when this teacher has the same
+    // source file — never by inheriting access to someone else's document.
+    const key = `${question.workspaceId}:${String(evidence.documentId || '')}:${String(evidence.fileHash || '')}`;
+    if (!sources.has(key)) {
+      sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
     }
-    return cmqExamVerdict(payload, sources.get(documentId) || null);
+    return cmqExamVerdict(payload, sources.get(key) || null);
   }
 
   private async writeQuestions(tx: any, examId: string, list: Array<{ questionId: string; points: number }>) {

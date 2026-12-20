@@ -242,11 +242,23 @@ extraction `partial`; an unreadable file is `unsupported` and a file with no tex
 could not finish, so the question stays `needs_review` — a question that happens to occur after
 a silent truncation is never reported as `verified`.
 
-| Verdict | Label in UI | Rule | Approvable, importable, usable in an exam? |
-| --- | --- | --- | --- |
-| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the server-extracted text of the uploaded document, on the page the question records, from a `complete` extraction | **yes** — subject to every other validation rule |
-| `needs_review` | نیازمند بررسی منبع | the document did not settle it, for one of two different kinds of reason — see below | **only when every reason is the extractor's own uncertainty** |
-| `rejected` | خارج از منبع | the question text appears nowhere in the document, the answer is missing or of `unknown` provenance, or the page is beyond the document's page count | **no, never** |
+| Verdict | Label in UI | Rule | Approvable? | Importable / usable in an exam? |
+| --- | --- | --- | --- | --- |
+| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the server-extracted text of the uploaded document, from a `complete` extraction | yes | **yes** — subject to every other validation rule |
+| `needs_review` | نیازمند بررسی منبع | the document did not settle it, for one of two different kinds of reason — see below | **only when every reason is the extractor's own uncertainty** | the import needs that explicit approval, and an exam needs it too — see §7.2 |
+| `rejected` | خارج از منبع | an error-level reason: the question text appears nowhere in the document (`CONTENT_TEXT_NOT_IN_SOURCE`), an option is not in the document (`CONTENT_OPTION_NOT_IN_SOURCE`), the recorded page is beyond the document's page count (`CONTENT_PAGE_OUT_OF_RANGE`), or the draft has no readable content (`CONTENT_EMPTY`) | **no, never** | **no, never** |
+
+Three facts are deliberately kept apart, because collapsing them is how a review turns into a
+rubber stamp:
+
+1. **the content is approvable** — `CM.cmq.canApproveContent(evidence)`: the document settled
+   the content, or left only the extractor's own uncertainty;
+2. **the teacher explicitly approved it** — a server-written record on the question
+   (`cmq.sourceEvidence.approval`, §10), created by an authenticated teacher action;
+3. **the question is exam-ready** — `verified` content, or `needs_review` content that a teacher
+   approved. `canApproveContent === true` alone never makes a question exam-ready: a
+   `needs_review` question is merely *approvable*, and until an approval is recorded it is
+   refused by every exam route.
 
 A `needs_review` verdict carries its reasons, and the reasons fall into two kinds that the
 shared rule `CM.cmq.canApproveContent` tells apart. That one function is the whole policy: the
@@ -257,25 +269,31 @@ the review screen and the server can not drift.
   missing file hash, a hash that does not match the package's claim, a `partial`/`none`/
   `unsupported` extraction, no extractable text, a cited page the document does not have, a page
   beyond the page count, or question text, an option or an explanation that was not found in the
-  document. No approval can repair these: the teacher either corrects the question — an edit is
-  re-grounded against the same document, so a corrected question can earn `verified` — or
-  uploads the file the question really came from. A question without any uploaded document can
-  therefore never be approved, imported or put in an exam; that is deliberate, and it is the
-  case that matters most, because a package on its own proves nothing.
+  document (`CONTENT_TEXT_NOT_IN_SOURCE`, `CONTENT_OPTION_NOT_IN_SOURCE`,
+  `CONTENT_TEXT_PARTIAL`, `CONTENT_OPTION_*`, `CONTENT_EXPLANATION_NOT_IN_SOURCE`). No approval
+  can repair these: the teacher either corrects the question — an edit is re-grounded against the
+  same document, so a corrected question can earn `verified` — or uploads the file the question
+  really came from. A question without any uploaded document can therefore never be approved,
+  imported or put in an exam; that is deliberate, and it is the case that matters most, because a
+  package on its own proves nothing.
 - **Only the extractor's own reading is uncertain.** The question text, every option and the
   explanation were all found in the uploaded file, but the extractor could not say where the
-  question sits (`CONTENT_NO_LOCATION`) or could not read the answer as written — it was not
-  found (`CONTENT_ANSWER_NOT_IN_SOURCE`), came with no origin (`CONTENT_UNSOURCED_ANSWER`) or
-  was inferred (`CONTENT_INFERRED_ANSWER`). None of these says the content is absent, and
-  locating the question and confirming its answer is exactly what the review is for, so the
-  teacher's explicit per-question approval settles them. The reasons stay on the record and in
-  the review card, so the decision is visible afterwards.
+  question sits (`CONTENT_NO_LOCATION`), found the question's words on a **different page** than
+  the one the package recorded (`CONTENT_TEXT_ON_OTHER_PAGE`), or could not read the answer as
+  written — it was not found (`CONTENT_ANSWER_NOT_IN_SOURCE`), came with no origin
+  (`CONTENT_UNSOURCED_ANSWER`) or was inferred (`CONTENT_INFERRED_ANSWER`). None of these says
+  the content is absent: for a page doubt the evidence keeps the page and the excerpt the matcher
+  really found, so the teacher sees the document's own wording next to the recorded page, and
+  locating the question and confirming its answer is exactly what the review is for. The
+  teacher's explicit per-question approval settles them, the reasons stay on the record and in
+  the review card, and the evidence is never rewritten to hide the difference.
 
 `canApproveContent` returns true for `verified`, false for `rejected`, and for `needs_review`
-true only when every reason is one of the four above; a `needs_review` verdict with no recorded
+true only when every reason is one of the five above; a `needs_review` verdict with no recorded
 reason claims nothing and is not approvable either. A question approved this way is
 `needs_review` in the stored evidence, not relabelled `verified`: the verdict still says what
-the document settled, and the approval row is what authorizes the import.
+the document settled. The approval row authorizes the import, and the approval recorded on the
+question at import is what makes the same question usable in an exam (§7.2).
 
 Matching normalizes Persian/Arabic letters and digits, drops diacritics and zero-width marks,
 and ignores generic exam phrasing, so a shared «کدام گزینه» never counts as content. A short
@@ -292,20 +310,45 @@ failures still stop the whole package.
 The rule is enforced on the server at every path that moves a question, not only in the review
 screen. `rejected` is refused everywhere, and `needs_review` is refused wherever any reason is
 a source problem rather than the extractor's uncertainty — the same `canApproveContent` call at
-all four server boundaries:
+every server boundary:
 
 | Path | What it enforces |
 | --- | --- |
 | `POST /workspaces/:id/cmq-reviews/:reviewId/approvals` | the submitted draft is validated and re-grounded against the review's document; `canApproveContent` must pass (`CONTENT_NEEDS_REVIEW_MESSAGE` / `CONTENT_REJECTED_MESSAGE` otherwise), and the approval stores the SHA-256 of the validated content |
-| `POST /workspaces/:id/questions/import` | every question is re-validated and re-grounded; `canApproveContent` must still pass and the approval's content hash must match, so an approval recorded under an older policy (or against a document that has since changed or been deleted) authorizes nothing |
-| `POST/PATCH /workspaces/:id/exams`, `POST /exams/:id/duplicate` | each attached question is read under a share lock and must exist, belong to the workspace, be `active`, and — when it carries CMQ evidence — have stored evidence that passes `canApproveContent`, a content fingerprint that still matches the row, and a verdict the server can re-prove from the stored document |
+| `POST /workspaces/:id/questions/import` | every question is re-validated and re-grounded; `canApproveContent` must still pass and the approval's content hash must match, so an approval recorded under an older policy (or against a document that has since changed or been deleted) authorizes nothing. The question is then stamped with the teacher's explicit content approval (§10) |
+| `POST/PATCH /workspaces/:id/exams`, `POST /exams/:id/duplicate` | each attached question is read under a share lock and must exist, belong to the workspace, be `active`, and — when it carries CMQ evidence — have stored evidence that passes `canApproveContent`, a content fingerprint that still matches the row, a verdict the server can re-prove from the stored document, and, for a `needs_review` verdict, the teacher's recorded approval |
 | `POST /exams/:id/publish` | the same checks inside the publishing transaction, before the snapshot is frozen, so a question archived or edited while publishing either waits or is refused |
+| `POST /workspaces/:id/shared-exams/:id/import` | the received copy is evaluated as it is created: the response reports `cmqNeedsSource`, the number of received questions this workspace can not ground yet, and those questions are refused at publish until the same source file is uploaded here (§7.3) |
+| `PATCH /questions/:id` | the edit is re-grounded against the question's own document, and a stored approval survives only while the content fingerprint is unchanged |
 
-A question with no CMQ grounding block at all (written by hand, or imported before grounding
+**The CMQ routes decide by route and session, never by the payload.** The approval and import
+routes exist only to move questions out of a CMQ review, so every draft they receive is a CMQ
+draft: the content gate is applied unconditionally, and a body whose `cmq` block was omitted,
+`null`, empty, of the wrong type or unreadably large is refused with
+`CMQ_SOURCE_BLOCK_MISSING_MESSAGE` instead of falling through to the ordinary-question rules.
+A real package question always carries its own id (`validatePackage` refuses a package without
+one), so a draft with no block can only be a client that removed it. Hand-written questions are
+not affected: they are created through `POST /workspaces/:id/questions`, which stores no block
+and applies no CMQ policy.
+
+**A question with no grounding block at all** (written by hand, or imported before grounding
 existed) makes no claim about a source, so the CMQ policy does not apply to it; its eligibility
 is decided by the bank rules alone. A question that *does* carry a grounding block must satisfy
 the policy, and a block that `canApproveContent` refuses, whose content fingerprint no longer
-matches the stored payload, or whose document is gone is refused.
+matches the stored payload, whose approval is missing for a `needs_review` verdict, or whose
+document is gone is refused.
+
+**Approval is recorded, and it is invalidated by a change.** The import writes
+`cmq.sourceEvidence.approval = { by, at, verdict, contentFingerprint }` from the authenticated
+teacher and the server clock; no request body can supply one, and `withContentApproval` only
+records it when the server's own re-grounding passes. Any edit that changes the reviewed content
+(text, options, the answer, points, the explanation, images) produces a different fingerprint,
+so the approval is not carried over — the question falls back to `needs_review` and the exam
+routes refuse it until it is approved again. The previous approval record is never rewritten: it
+stays in the audit log (`cmq.question_source_approved`), and the row simply stops claiming it.
+An explicit re-approval is `PATCH /questions/:id` with `approveSource: true`: the teacher's
+action, the session's identity, and the server's own re-grounding — a re-approval the document
+does not support is refused and saves nothing.
 
 `contentFingerprint` is the SHA-256 of the reviewed content (text, options, answer, points,
 explanation, images) taken when the evidence was computed. It is what stops an edited row from
@@ -320,6 +363,28 @@ repaired the way the file has it stays usable — while an edit that leaves the 
 The review screen applies the same rule (`CMQReview.approve`, `CMQReview.isImportable`), so the
 teacher is never offered an action the server would refuse. That is a convenience, never the
 boundary: the browser's verdict is discarded and recomputed on the server.
+
+### 7.3 CMQ questions through the shared exam bank
+
+A published exam freezes its questions — including their `cmq` block — into a snapshot, and a
+receiving workspace gets brand-new question rows from it (`backend/src/modules/shared-exams/copy.ts`).
+The source document does **not** travel: it belongs to the publishing workspace, and every
+document read is scoped by workspace id, so a copied `documentId` grants no access in the
+receiving workspace (the route answers `404`, exactly like a missing document).
+
+That leaves one honest state and one secure way out of it:
+
+- The copy keeps its provenance, its evidence and its recorded approval, so the CMQ policy still
+  applies to it — a received question never becomes an ordinary question.
+- The import route evaluates the policy as the copy is created and returns `cmqNeedsSource`, the
+  number of received questions this workspace can not ground yet. Publishing such an exam is
+  refused with `document_missing` («سند منبع این سؤال در این فضای کاری در دسترس نیست …»), so
+  nothing breaks silently and no question is dropped from the exam behind the teacher's back.
+- The question becomes usable exactly when this workspace has uploaded the **same bytes**: the
+  source lookup falls back from the document id to the evidence's own `fileHash`, and a matching
+  row is this workspace's own upload of the same file (`CmqSourceDocumentsService.sourceForEvidence`).
+  A different file does not satisfy it, and the verdict is re-proved against the local extraction.
+- Ordinary, non-CMQ questions are untouched by any of this.
 
 ## 8. Validation rules and limits
 

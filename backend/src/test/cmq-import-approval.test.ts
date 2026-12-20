@@ -925,7 +925,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     );
   });
 
-  await t.test('the offline-style flow is unchanged through the new gate', async () => {
+  await t.test('a draft that arrives without its source block is refused, not treated as ordinary', async () => {
     const reviewId = await openReview(owner, 'offline.pdf');
     const plain = plainQuestion();
     const claimed = cmqQuestion({
@@ -937,25 +937,33 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         confirmation: { by: owner.userId, at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
       }
     });
-    assert.equal((await approve(owner, reviewId, 'q-1', plain)).status, 201);
+    // A CMQ review route receives CMQ drafts only. A body that carries no source
+    // block is refused instead of becoming an ordinary question that skips the
+    // source check — the shape a client would use to dodge it.
+    const plainApproved = await approve(owner, reviewId, 'q-1', plain);
+    assert.equal(plainApproved.status, 422, JSON.stringify(plainApproved.body));
+    assert.match(String(plainApproved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    // With no approval there is nothing to import either: the draft is refused
+    // before anything is written.
+    const plainImported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: plain }]);
+    assert.ok(plainImported.status >= 400, `the import is refused: ${JSON.stringify(plainImported.body)}`);
+
+    // A package that *does* carry its block is unaffected, and a self-asserted
+    // confirmation in it is still not a confirmation.
     assert.equal((await approve(owner, reviewId, 'q-2', claimed)).status, 201);
-
-    const res = await importBatch(owner, reviewId, [
-      { draftKey: 'q-1', question: plain },
-      { draftKey: 'q-2', question: claimed }
-    ]);
+    const res = await importBatch(owner, reviewId, [{ draftKey: 'q-2', question: claimed }]);
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal(res.body.created, 2);
+    assert.equal(res.body.created, 1);
 
-    const plainPayload = await storedPayload(res.body.questions[0].id);
-    assert.equal('cmq' in plainPayload, false, 'a package without metadata still stores no provenance block');
-    assert.equal(plainPayload.text, 'سؤال ساده بدون فراداده');
-    assert.equal(res.body.questions[0].cmq, undefined, 'the response invents no block either');
-
-    const claimedPayload = await storedPayload(res.body.questions[1].id);
+    const claimedPayload = await storedPayload(res.body.questions[0].id);
     assert.equal(claimedPayload.cmq.provenance, 'unknown', 'a claimed confirmation is still not a confirmation');
     assert.equal(claimedPayload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim itself is preserved');
     assert.equal(claimedPayload.cmq.confirmation, null, 'the forged record never reached the database');
+    assert.equal(
+      claimedPayload.cmq.sourceEvidence.approval.by,
+      owner.userId,
+      'the teacher’s explicit approval of the content is recorded'
+    );
   });
 
   await t.test('R1/R2 behaviour still holds on imported rows', async () => {

@@ -4,7 +4,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
 import { CmqSourceDocumentsService } from './cmq-source-documents.service';
-import { buildContentEvidence, contentVerdictBlocker } from './cmq-source-verify';
+import {
+  buildContentEvidence,
+  carryContentApproval,
+  cmqRouteContentBlocker,
+  contentVerdictBlocker,
+  withContentApproval
+} from './cmq-source-verify';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -121,13 +127,14 @@ export class QuestionsController {
     const actor = userId(principal);
     const admin = await this.admin.superAdminOrNull(actor);
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
+    // An explicit re-approval of the (possibly edited) content. It is a teacher
+    // action, not a client claim: the content is re-grounded by the server and
+    // the approval is recorded only if that check makes it approvable.
+    const approveSource = body && body.approveSource === true;
     // The stored payload is passed as the baseline: an edit can never rewrite
     // the provenance or confidence the import recorded.
-    const { draft: payload, warnings, searchText, answerConfirmed, confirmationUnavailable } = await this.validate(
-      Object.assign({}, row.payload, body),
-      actor,
-      row.payload,
-      {
+    const { draft: payload, warnings, searchText, answerConfirmed, confirmationUnavailable, content, contentApprovalRecorded } =
+      await this.validate(Object.assign({}, row.payload, body), actor, row.payload, {
         // The confirmation is bound to this question's own row id and to the
         // signed-in teacher. This is the only route that issues one.
         questionRowId: id,
@@ -137,9 +144,15 @@ export class QuestionsController {
         // teacher's correction still has to be proved by the file, so a typo
         // fixed in the source keeps its verdict while an edit that leaves the
         // source becomes `needs_review` instead of silently keeping an old one.
-        source: await this.questionSource(row.workspaceId, row.payload)
-      }
-    );
+        source: await this.questionSource(row.workspaceId, row.payload),
+        approveContentBy: approveSource ? actor : null
+      });
+    // A re-approval that the document does not support is refused outright: the
+    // edit is not saved either, so the row keeps the state it was in.
+    if (approveSource) {
+      const refused = cmqRouteContentBlocker(payload, content);
+      if (refused) throw errors.validation(refused);
+    }
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
     const rejected = row.publishStatus === 'rejected';
@@ -163,6 +176,18 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
+    // An explicit approval of the source-grounded content is its own event, so
+    // the audit trail records who approved which content of which question.
+    if (contentApprovalRecorded) {
+      await this.audit.record({
+        workspaceId: row.workspaceId,
+        actorUserId: actor,
+        action: 'cmq.question_source_approved',
+        entity: 'question',
+        entityId: id,
+        metadata: { verdict: content.verdict, contentFingerprint: content.contentFingerprint }
+      });
+    }
     // A review that confirmed the answer is its own event: the row says who
     // confirmed it and when, and the audit trail says it happened.
     if (answerConfirmed) {
@@ -468,19 +493,18 @@ export class QuestionsController {
     // `needs_review` only because the extractor could not place the question or
     // read its answer is exactly what this explicit approval settles.
     //
-    // The policy is the CMQ package's own: a question that carries no CMQ block
-    // makes no claim about a source (a hand-written question, or one from a
-    // package without metadata), so it is decided by the ordinary validation
-    // rules above instead of being refused for evidence it never claimed.
+    // This route exists only to approve a draft of a CMQ review, so the gate is
+    // applied to every draft it receives. Whether a request is CMQ is decided by
+    // the route and the review session it names — never by the payload — so a
+    // request that omits, nulls or empties the `cmq` block is refused instead of
+    // falling through to the ordinary-question rules.
     // The session's own policy is checked first: a conversion-only session
     // refuses an essay or an unsourced answer for that reason, which is the
     // fact the teacher can act on, instead of reporting the source verdict the
     // same draft would also fail.
     this.assertAutoGradeOnlyDraft(review, draft);
-    if (draft.cmq) {
-      const blocked = contentVerdictBlocker(content);
-      if (blocked) throw errors.validation(blocked);
-    }
+    const blocked = cmqRouteContentBlocker(draft, content);
+    if (blocked) throw errors.validation(blocked);
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
       ? body.position
@@ -629,18 +653,18 @@ export class QuestionsController {
         { importBatchId, source, claimedHash: review.sourceClaimedHash }
       );
       // The same policy as approval, re-applied on the import itself: only a
-      // fully `verified` question enters the bank. An approval recorded under an
-      // older policy (or against a document that has since changed) therefore
-      // can not carry a `needs_review` question in. As at approval, a question
-      // with no CMQ block claims no source and is judged by the ordinary rules.
+      // question the document can carry enters the bank. An approval recorded
+      // under an older policy (or against a document that has since changed)
+      // therefore can not carry a `needs_review` question in.
+      // The gate is unconditional, exactly as at approval: this route only ever
+      // imports CMQ drafts, and a request that strips the `cmq` block must not
+      // become an ordinary question that skips the source check.
       // The session policy is reported before the source verdict, exactly as at
       // approval: both refuse, and the session's own rule is the clearer reason.
       this.assertAutoGradeOnlyDraft(review, payload);
-      if (payload.cmq) {
-        const blocked = contentVerdictBlocker(content);
-        if (blocked) {
-          throw errors.validation(blocked, { draftKey });
-        }
+      const blocked = cmqRouteContentBlocker(payload, content);
+      if (blocked) {
+        throw errors.validation(blocked, { draftKey });
       }
       // Bound to the exact reviewed content: an edit after approval, a swapped
       // answer key or a different question changes the hash and no longer
@@ -648,6 +672,13 @@ export class QuestionsController {
       if (approvalContentHash(payload) !== approval.contentHash) {
         throw errors.conflict('محتوای این سؤال پس از تأیید تغییر کرده است؛ دوباره بازبینی و تأیید کنید.', { draftKey });
       }
+      // The teacher's explicit approval — proven by the approval row just
+      // verified — is recorded on the question itself, after the hash check so
+      // it never enters what the hash covers. The exam route reads it to tell
+      // «approvable» apart from «approved»: a `needs_review` question whose
+      // content only the teacher could settle is usable in an exam only because
+      // this record exists.
+      payload.cmq = Object.assign({}, payload.cmq, { sourceEvidence: withContentApproval(content, actor) });
       rowWarnings.forEach((warning) => warnings.push(warning));
       prepared.push({ draftKey, payload, searchText });
     }
@@ -1529,7 +1560,24 @@ export class QuestionsController {
     // stored on the block. Whatever verdict the browser showed the teacher is
     // never what the bank relies on: the server's own check decides, and the
     // evidence it produces names the uploaded file's hash.
-    const content = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
+    const computed = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
+    // A stored approval belongs to one exact content, so it is carried onto the
+    // new evidence only while the content fingerprint is unchanged: an edit that
+    // rewrites the text, an option, the answer, the points or the explanation
+    // drops it and the question must be approved again. The previous approval is
+    // never rewritten — the audit log keeps that decision.
+    const carried = carryContentApproval(
+      existing && existing.cmq && existing.cmq.sourceEvidence,
+      computed,
+      shared.cmq.canApproveContent(computed)
+    );
+    // A new approval is recorded only when this operation is the teacher's
+    // explicit approval *and* the server's own re-grounding makes the content
+    // approvable, so a request can never approve content the document
+    // contradicts. An existing approval for the same content is kept as it is.
+    const approver = stamp.approveContentBy || null;
+    const contentApprovalRecorded = !!approver && !carried.approval && shared.cmq.canApproveContent(carried);
+    const content: any = contentApprovalRecorded ? withContentApproval(carried, approver as string) : carried;
     if (cmq) draft.cmq = Object.assign({}, cmq, { sourceEvidence: content });
     Object.assign(draft, shared.taxonomy.classification(draft));
     // A confirmation this edit just established is audited by the caller. The
@@ -1541,7 +1589,15 @@ export class QuestionsController {
     // recorded: the server has no usable signing key, so it refused to issue an
     // unprovable one. The caller reports it instead of implying a review landed.
     const confirmationUnavailable = !!(answerRewritten && reviewer && cmq && cmq.provenance !== 'teacher_confirmed');
-    return { draft, warnings: media.warnings, searchText: shared.taxonomy.searchText(draft), answerConfirmed, confirmationUnavailable, content };
+    return {
+      draft,
+      warnings: media.warnings,
+      searchText: shared.taxonomy.searchText(draft),
+      answerConfirmed,
+      confirmationUnavailable,
+      content,
+      contentApprovalRecorded
+    };
   }
 
   /**

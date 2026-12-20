@@ -25,11 +25,30 @@ export interface CmqEvidenceField {
   excerpt: string;
 }
 
+export interface CmqContentApproval {
+  /** The authenticated teacher whose explicit action approved the content. */
+  by: string;
+  /** Server clock at the moment of the approval. */
+  at: string;
+  /** The verdict the approval was recorded for. */
+  verdict: 'verified' | 'needs_review';
+  /** The content fingerprint the approval was given for. */
+  contentFingerprint: string;
+}
+
 export interface CmqSourceEvidence {
   verdict: 'verified' | 'needs_review' | 'rejected';
   documentId: string | null;
   fileHash: string | null;
   extractionStatus: string | null;
+  /**
+   * The teacher's explicit approval of exactly this content, when one was
+   * recorded. Separate from the verdict (what the document settled) and from
+   * `cmq.confirmation` (which confirms the *answer*): a question may be
+   * approvable without having been approved, and only an approval makes a
+   * `needs_review` question usable in an exam.
+   */
+  approval?: CmqContentApproval | null;
   /**
    * SHA-256 of the reviewed content (text, options, answer, points,
    * explanation, images) at the moment this evidence was computed. It never
@@ -153,4 +172,82 @@ export function contentVerdictBlocker(content: { verdict?: string; reasons?: any
   if (content && shared.cmq.canApproveContent(content)) return null;
   if (content && content.verdict === 'rejected') return CONTENT_REJECTED_MESSAGE;
   return CONTENT_NEEDS_REVIEW_MESSAGE;
+}
+
+/** The blocking message for a CMQ draft that carries no source block at all. */
+export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
+  'این سؤال اطلاعات منبع CMQ را همراه ندارد؛ سؤالی که از بستهٔ CMQ وارد می‌شود باید بلوک منبع خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
+
+/**
+ * The gate every CMQ-only route applies to a submitted draft.
+ *
+ * Whether a request belongs to the CMQ flow is decided by the route and by the
+ * server-side review session it names — never by the payload. The approval and
+ * import routes exist only to move questions out of a CMQ review, so every
+ * draft they receive is a CMQ draft: a request whose `cmq` block was omitted,
+ * nulled or emptied is refused here instead of falling through to the ordinary
+ * question rules, and the content verdict is always the one the server
+ * recomputed against the review's own document.
+ */
+export function cmqRouteContentBlocker(draft: any, content: { verdict?: string; reasons?: any[] } | null | undefined): string | null {
+  const cmq = draft && typeof draft === 'object' ? draft.cmq : null;
+  const meaningful = !!cmq && typeof cmq === 'object' && !Array.isArray(cmq) && Object.keys(cmq).length > 0;
+  if (!meaningful) return CMQ_SOURCE_BLOCK_MISSING_MESSAGE;
+  return contentVerdictBlocker(content);
+}
+
+/**
+ * Whether the stored evidence carries the teacher's explicit approval of the
+ * content it was computed for. A stored approval for other content (an edited
+ * row, a copied block) authorizes nothing.
+ */
+export function cmqContentApproved(evidence: any): boolean {
+  const approval = evidence && typeof evidence === 'object' ? evidence.approval : null;
+  if (!approval || typeof approval !== 'object') return false;
+  if (typeof approval.by !== 'string' || !approval.by.trim()) return false;
+  if (typeof approval.at !== 'string' || Number.isNaN(Date.parse(approval.at))) return false;
+  const fingerprint = typeof evidence.contentFingerprint === 'string' ? evidence.contentFingerprint : '';
+  return !!fingerprint && approval.contentFingerprint === fingerprint;
+}
+
+/** The same evidence with the teacher's explicit content approval recorded on it. */
+export function withContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
+  content: T,
+  by: string,
+  at: Date = new Date()
+): T & { approval: CmqContentApproval } {
+  return {
+    ...content,
+    approval: {
+      by,
+      at: at.toISOString(),
+      verdict: content.verdict === 'verified' ? 'verified' : 'needs_review',
+      contentFingerprint: String(content.contentFingerprint || '')
+    }
+  };
+}
+
+/**
+ * Carries a stored approval onto freshly computed evidence.
+ *
+ * An approval is given for one exact content, so it survives only while the
+ * content fingerprint is unchanged: an edit that rewrites the text, an option,
+ * the answer, the points or the explanation produces a different fingerprint and
+ * the approval is dropped, leaving the question to be approved again. The
+ * previous approval is never rewritten — it is simply not carried, and the audit
+ * trail of the original approval stays in the audit log.
+ */
+export function carryContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
+  previous: any,
+  next: T,
+  approvable: boolean
+): T {
+  const approval = previous && typeof previous === 'object' ? previous.approval : null;
+  // Content the document no longer settles carries no approval either: the
+  // approval was given for a verdict that no longer holds.
+  if (!approval || !next || !approvable || next.verdict === 'rejected') return next;
+  const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
+  const after = typeof next.contentFingerprint === 'string' ? next.contentFingerprint : '';
+  if (!before || before !== after) return next;
+  return { ...next, approval };
 }
