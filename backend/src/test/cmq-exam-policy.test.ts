@@ -16,8 +16,9 @@ import { Client } from 'pg';
  *    already exists in the bank (an import made under an older policy, a
  *    restored backup), so the exam route never inherits a weaker decision,
  *  - an archived question is refused,
- *  - a question edited after it was verified is refused until it is reviewed
- *    and verified again,
+ *  - an edit is re-grounded against the same document: a correction the file
+ *    still supports keeps its verdict, and one it can not prove is refused
+ *    until the question is reviewed and verified again,
  *  - and the ordinary verified flow still creates, publishes and scores an exam.
  *
  * The checks run over real HTTP against the real app and a real PostgreSQL
@@ -282,11 +283,15 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
   await t.test('a question edited after verification can not enter a new exam', async () => {
     const actor = await teacher('ویرایش پس از تأیید');
     const questionId = await importVerifiedQuestion(actor);
+    // An invented distractor: the document carries the other options, not this
+    // one, so the edit re-grounds to `needs_review`. A wording the file really
+    // contains would keep the verdict instead — the edit is re-grounded, never
+    // simply invalidated.
     const edited = await helpers.api(
       ctx,
       'PATCH',
       `/questions/${questionId}`,
-      { text: 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب' },
+      { options: ['جرم ضربدر شتاب', 'وزن جسم در مدار', 'شتاب تقسیم بر جرم'] },
       actor.token
     );
     assert.equal(edited.status, 200, JSON.stringify(edited.body));

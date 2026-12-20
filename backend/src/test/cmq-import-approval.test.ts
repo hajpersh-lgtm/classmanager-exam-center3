@@ -679,10 +679,11 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const changedAnswer = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: cmqQuestion({ correct: 1 }) }]);
     assert.equal(changedAnswer.status, 409, JSON.stringify(changedAnswer.body));
     assert.equal(changedAnswer.body.error.code, 'CONFLICT');
-    // Changed text under the same draft key.
-    const changedText = await importBatch(owner, reviewId, [
-      { draftKey: 'q-1', question: cmqQuestion({ text: 'متن تغییر‌یافته پس از تأیید معلم' }) }
-    ]);
+    // Changed text under the same draft key: the document still proves it — the
+    // sentence is in the file — but it is not the content the teacher approved.
+    const changedTextQuestion = cmqQuestion({ text: 'متن تغییر‌یافته پس از تأیید معلم' });
+    await ground(documentByReview.get(reviewId) || '', changedTextQuestion);
+    const changedText = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: changedTextQuestion }]);
     assert.equal(changedText.status, 409, JSON.stringify(changedText.body));
     assert.equal(await questionCount(), before, 'no row was written for changed content');
     assert.equal(await approvalCount(reviewId), 1, 'a refused import does not consume the approval');

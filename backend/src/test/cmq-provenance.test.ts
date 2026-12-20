@@ -343,6 +343,10 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     assert.equal(auditRows[0].actor_user_id, owner.userId);
     const confirmedAt = confirmed.body.cmq.confirmation.at;
 
+    // An edit is re-grounded against the document the question came from, so the
+    // new wording has to be in that file for the question to stay usable.
+    const sourceDocumentId = (await storedPayload(importedId)).cmq.sourceEvidence.documentId;
+    await ground(sourceDocumentId, { text: 'متن تازه', cmq: { page: 4 } });
     const downgrade = await helpers.api(
       ctx,
       'PATCH',
@@ -393,12 +397,14 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('malformed and oversized metadata is dropped, never stored', async () => {
+    // The options are real words, so the document can ground them: a one-letter
+    // option carries no content word and could never be approved at all.
     const imported = await importApproved(owner, [
-          { type: 'mcq', text: 'فراداده رشته‌ای', options: ['الف', 'ب'], correct: 0, points: 1, cmq: 'explicit' },
+          { type: 'mcq', text: 'فراداده رشته‌ای', options: ['جرم × شتاب', 'جرم ÷ شتاب'], correct: 0, points: 1, cmq: 'explicit' },
           {
             type: 'mcq',
             text: 'فراداده بیش از حد بزرگ',
-            options: ['الف', 'ب'],
+            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
             correct: 0,
             points: 1,
             cmq: { sourceFile: 'x'.repeat(6000), questionId: 'q-big' }
@@ -406,7 +412,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
           {
             type: 'mcq',
             text: 'فراداده با ادعای فضای کاری دیگر',
-            options: ['الف', 'ب'],
+            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
             correct: 0,
             points: 1,
             cmq: { questionId: 'q-claim', workspaceId: other.workspaceId, importedBy: other.userId, createdBy: other.userId }
@@ -414,7 +420,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
           {
             type: 'mcq',
             text: 'فراداده با ادعای تأیید و رکورد جعلی',
-            options: ['الف', 'ب'],
+            options: ['جرم × شتاب', 'جرم ÷ شتاب'],
             correct: 0,
             points: 1,
             cmq: {

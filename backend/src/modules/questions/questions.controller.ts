@@ -127,9 +127,18 @@ export class QuestionsController {
       Object.assign({}, row.payload, body),
       actor,
       row.payload,
-      // The confirmation is bound to this question's own row id and to the
-      // signed-in teacher. This is the only route that issues one.
-      { questionRowId: id, confirmedBy: actor }
+      {
+        // The confirmation is bound to this question's own row id and to the
+        // signed-in teacher. This is the only route that issues one.
+        questionRowId: id,
+        confirmedBy: actor,
+        // The edit is re-grounded against the same document the question was
+        // imported from, exactly as an edit inside the review screen is. The
+        // teacher's correction still has to be proved by the file, so a typo
+        // fixed in the source keeps its verdict while an edit that leaves the
+        // source becomes `needs_review` instead of silently keeping an old one.
+        source: await this.questionSource(row.workspaceId, row.payload)
+      }
     );
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
@@ -375,6 +384,23 @@ export class QuestionsController {
     return this.cmqSources.source(document);
   }
 
+  /**
+   * The document a bank question was grounded in, for re-grounding an edit.
+   *
+   * `null` when the row carries no evidence, or when the document it names is
+   * gone: the question then simply stays in review instead of the edit failing.
+   */
+  private async questionSource(workspaceId: string, payload: any): Promise<Record<string, any> | null> {
+    const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
+    const documentId = evidence && typeof evidence.documentId === 'string' ? evidence.documentId : '';
+    if (!documentId) return null;
+    try {
+      return this.cmqSources.source(await this.cmqSources.load(workspaceId, documentId));
+    } catch (error) {
+      return null;
+    }
+  }
+
   /** The approvals this teacher has given in this session (for resuming it). */
   @Get('workspaces/:workspaceId/cmq-reviews/:reviewId')
   async readCmqReview(
@@ -435,10 +461,12 @@ export class QuestionsController {
       source: await this.reviewSource(review),
       claimedHash: review.sourceClaimedHash
     });
-    // Only a question the server could match completely against the uploaded
-    // document can be approved. `needs_review` is refused here, not left to the
-    // review screen: an approval is what the import consumes, so a verdict that
-    // is not `verified` must never produce one.
+    // Only a question the uploaded document can carry can be approved, and the
+    // decision is the shared `canApproveContent` rule, not the browser's. A
+    // verdict the document itself contradicts is refused here, not left to the
+    // review screen: an approval is what the import consumes. A verdict left at
+    // `needs_review` only because the extractor could not place the question or
+    // read its answer is exactly what this explicit approval settles.
     //
     // The policy is the CMQ package's own: a question that carries no CMQ block
     // makes no claim about a source (a hand-written question, or one from a
