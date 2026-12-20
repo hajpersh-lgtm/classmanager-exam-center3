@@ -623,6 +623,15 @@ jobs:
               "- Commit: `" + manifest.commit + "`",
               "- Files in the release: " + manifest.fileCount,
               "- Migration attestation: " + (process.env.MIGRATION_PREAPPROVED === "true" ? "provided" : "not required"),
+              // The gate above refuses a migration-bearing release unless the
+              // signed host report verified, so the summary must say that it did:
+              // an attestation alone must never read as the evidence itself. A
+              // release with no migration change states that no host report was
+              // needed instead of implying one existed.
+              "- Host migration report: " +
+                (process.env.MIGRATION_EVIDENCE === "ok"
+                  ? "verified host migration report for this commit and artifact"
+                  : "none (" + (process.env.MIGRATION_EVIDENCE || "missing") + ")"),
               "- Workflow run: `" + (manifest.workflowRun || "unknown") + "`",
               "",
               "This workflow only runs after the explicit production-publish confirmation.",
