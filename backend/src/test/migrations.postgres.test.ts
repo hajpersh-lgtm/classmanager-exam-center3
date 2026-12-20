@@ -242,10 +242,13 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
+    // The four migrations rolled back above are the newest four in the
+    // registry: content-revision, credentials, the CMQ review policy and the
+    // uploaded source document the review is grounded in.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-3),
-      're-applying restores the content-revision, credential and CMQ policy migrations in order'
+      migrationNames.slice(-4),
+      're-applying restores the content-revision, credential, CMQ policy and source-document migrations in order'
     );
     const sourceAfterReapply = await dataSource.query(
       `SELECT content_revision, allow_internal_use, allow_derivative_creation,

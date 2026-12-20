@@ -3988,11 +3988,20 @@ test('Xdars API — integration', async (t) => {
     assert.equal(duplicate.status, 409);
     assert.equal(JSON.stringify(duplicate.body).includes(state.ncStudent.nationalCode), false);
 
+    // Identity is the stored HMAC of the code, not its last four digits. The
+    // fixture students this suite creates get codes from a random base, so a
+    // count by `national_code_last4` can match an unrelated student and fail
+    // for a reason that has nothing to do with the rule under test.
     const rows = await ctx.dataSource.query(
-      'SELECT count(*)::int AS n FROM students WHERE national_code_hmac IS NOT NULL AND national_code_last4 = $1',
-      ['5679']
+      'SELECT count(*)::int AS n FROM students WHERE national_code_hmac = $1',
+      [nationalCodeHmac(state.ncStudent.nationalCode)]
     );
-    assert.equal(rows[0].n, 1);
+    assert.equal(rows[0].n, 1, 'the code belongs to exactly one student row across the platform');
+    const intruding = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM students WHERE workspace_id = $1 AND national_code_last4 = $2',
+      [other.workspace.id, '5679']
+    );
+    assert.equal(intruding[0].n, 0, 'the refused duplicate left no student behind in the second workspace');
   });
 
   await t.test('a student joins a second teacher only through a one-time invitation', async () => {

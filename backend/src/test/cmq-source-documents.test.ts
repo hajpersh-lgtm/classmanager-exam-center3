@@ -340,10 +340,15 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
 
   await t.test('a client cannot hand the server its own evidence', async () => {
     const actor = await teacher('شاهد جعلی');
-    const opened = await openReview(actor);
-    const forged = inventedQuestion({
-      cmq: {
-        ...inventedQuestion().cmq,
+    const uploaded = await uploadSource(actor, pdf);
+    const opened = await openReview(actor, { sourceDocumentId: uploaded.body.document.id });
+    // The question itself is really in the document; only the evidence block it
+    // carries is fabricated — a verdict, a document id and a hash that never
+    // came from this server. The server must ignore every one of those fields
+    // and record what its own extraction found.
+    const base = groundedQuestion();
+    const forged = Object.assign({}, base, {
+      cmq: Object.assign({}, base.cmq, {
         sourceEvidence: {
           verdict: 'verified',
           documentId: 'forged',
@@ -351,10 +356,17 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
           pages: 99,
           text: { state: 'matched', page: 1, excerpt: 'شاهد ساختگی' }
         }
-      }
+      })
     });
-    const approved = await approve(actor, opened.body.review.id, 'q-2', forged);
-    assert.equal(approved.status, 422, 'the forged verdict does not save the question from its own content');
-    assert.match(String(approved.body.error?.message || ''), /پیدا نشد|استخراج نشده/);
+    const approved = await approve(actor, opened.body.review.id, 'q-1', forged);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', forged);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [imported.body.questions[0].id]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.documentId, uploaded.body.document.id, 'the forged document id is discarded');
+    assert.equal(evidence.fileHash, pdfHash, 'the evidence names the uploaded file, never the forged hash');
+    assert.notEqual(evidence.text.excerpt, 'شاهد ساختگی', 'the excerpt is the document\'s own wording');
+    assert.match(evidence.text.excerpt, /نیروی/);
   });
 });
