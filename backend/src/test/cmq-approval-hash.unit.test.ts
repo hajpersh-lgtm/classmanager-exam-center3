@@ -68,6 +68,7 @@ test('the approval hash covers every reviewed content field', () => {
     ['points', 2],
     ['scoreState', 'missing'],
     ['formulas', ['\\frac{1}{2}']],
+    ['mediaUrl', 'https://example.invalid/replaced-image.png'],
     ['grade', 'پنجم'],
     ['branch', 'ریاضی'],
     ['field', 'تجربی'],
