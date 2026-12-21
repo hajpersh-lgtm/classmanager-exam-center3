@@ -13,6 +13,7 @@ import {
   verifyRestoredCmqProvenance
 } from '../modules/questions/cmq-provenance';
 import { config, cmqConfirmationKeyProblem } from '../config';
+import { carryContentApproval, cmqContentApproved } from '../modules/questions/cmq-source-verify';
 
 // The confirmation signature needs a server-side key; the suite uses a fixed one.
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -734,5 +735,37 @@ test('the key fingerprint identifies the loaded key without disclosing it', () =
   });
   withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
     assert.equal(config.cmqConfirmationKeyFingerprint, dedicated, 'the same key always has the same fingerprint');
+  });
+});
+
+
+test('a content approval is recognized and carried only with its valid signature and original row', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const approval = {
+      by: REVIEW.by,
+      at: REVIEW.at,
+      verdict: 'needs_review' as const,
+      contentFingerprint: HASH
+    };
+    const evidence = { verdict: 'needs_review', contentFingerprint: HASH, approval: {
+      ...approval,
+      signature: signContentApproval('row-1', approval)
+    } };
+    assert.equal(cmqContentApproved(evidence, 'row-1'), true);
+    assert.equal(cmqContentApproved(evidence, 'row-2'), false);
+    assert.equal(cmqContentApproved(evidence), false);
+
+    const next = { verdict: 'needs_review', contentFingerprint: HASH };
+    assert.ok(carryContentApproval(evidence, next, true, 'row-1').approval);
+    assert.equal(carryContentApproval(evidence, next, true, 'row-2').approval, undefined);
+    assert.equal(carryContentApproval(evidence, next, true).approval, undefined);
+    assert.equal(
+      carryContentApproval(evidence, { ...next, contentFingerprint: 'b'.repeat(64) }, true, 'row-1').approval,
+      undefined
+    );
+    const forged = { ...evidence, approval: { ...evidence.approval, signature: 'f'.repeat(64) } };
+    assert.equal(cmqContentApproved(forged, 'row-1'), false);
+    assert.equal(carryContentApproval(forged, next, true, 'row-1').approval, undefined);
+    assert.equal(carryContentApproval(evidence, next, false, 'row-1').approval, undefined);
   });
 });
