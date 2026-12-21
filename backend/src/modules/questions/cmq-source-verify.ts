@@ -87,6 +87,10 @@ function contentDraft(draft: any, cmq: any): Record<string, any> {
     numericAnswer: draft && draft.numericAnswer,
     acceptedAnswers: draft && draft.acceptedAnswers,
     explanation: draft && draft.explanation,
+    // CMQ source verification is text-only. Preserve media in the draft so the
+    // shared matcher can explicitly refuse media it cannot prove against the PDF.
+    mediaUrl: draft && draft.mediaUrl,
+    assets: Array.isArray(draft && draft.assets) ? draft.assets : [],
     page: Number.isInteger(page) && page > 0 ? page : null,
     // The answer origin the package claimed. The matcher never trusts it, but
     // an `unknown` origin still means «the teacher must look at this».
