@@ -64,11 +64,16 @@ function restoredPayload(payload: unknown, questionRowId: string): RestoredPaylo
   }
   const row: Record<string, any> = { ...(payload as Record<string, any>) };
   if (!('cmq' in row)) return { payload: row, confirmation: 'none', approval: 'none' };
+  const hasCmqBlock = Object.prototype.hasOwnProperty.call(row, 'cmq');
   const cmq = row.cmq && typeof row.cmq === 'object' ? row.cmq : null;
   const claimedConfirmation = !!(cmq && cmq.confirmation);
   const claimedApproval = !!(cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' && cmq.sourceEvidence.approval);
   const provenance = verifyRestoredCmqProvenance(row.cmq, questionRowId);
   if (provenance) row.cmq = provenance;
+  // A malformed/null CMQ block is still a CMQ claim, not permission to fall
+  // back to ordinary-question rules. Preserve a server-side invalid marker so
+  // exam and publication gates refuse it pending a fresh source-grounded review.
+  else if (hasCmqBlock) row.cmq = { invalidSourceBlock: true };
   else delete row.cmq;
   let confirmation: RestoredConfirmation = 'none';
   if (claimedConfirmation) confirmation = provenance?.provenance === 'teacher_confirmed' ? 'restored' : 'dropped';
