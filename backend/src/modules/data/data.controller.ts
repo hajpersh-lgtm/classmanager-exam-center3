@@ -21,6 +21,8 @@ import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { verifyRestoredCmqProvenance } from '../questions/cmq-provenance';
+import { registerQuestion } from '../questions/cmq-question-registry';
+import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { config } from '../../config';
 
 /**
@@ -378,6 +380,37 @@ export class DataController {
           .execute();
         const inserted = Array.isArray(result.raw) ? result.raw.length : result.identifiers.length;
         summary.questions += inserted;
+        // The registry entry for the restored row. A backup file is untrusted
+        // input and this format carries no signature over its questions, so a
+        // restored question is registered `cmq` when it still carries a CMQ
+        // block and `legacy_unclassified` otherwise — never `ordinary`. The
+        // absence of the marker in an unsigned file is exactly the fact that can
+        // not be trusted: a backup is JSON a workspace manager can edit, so the
+        // marker may have been stripped before the file was uploaded. An
+        // unclassified row may sit in a draft but is refused at exam publish
+        // until a teacher records what it is.
+        if (inserted) {
+          const restoredBlock = (restored.payload as any)?.cmq;
+          const claimsCmq =
+            !!restored.payload &&
+            typeof restored.payload === 'object' &&
+            Object.prototype.hasOwnProperty.call(restored.payload, 'cmq');
+          const evidence =
+            restoredBlock && typeof restoredBlock === 'object' && restoredBlock.sourceEvidence &&
+            typeof restoredBlock.sourceEvidence === 'object'
+              ? restoredBlock.sourceEvidence
+              : null;
+          await registerQuestion(tx, {
+            questionId: String(row?.id || ''),
+            workspaceId,
+            classification: claimsCmq ? 'cmq' : 'legacy_unclassified',
+            classificationSource: 'restore',
+            reviewStatus: claimsCmq ? 'needs_review' : 'unclassified',
+            sourceDocumentId: evidence ? String(evidence.documentId || '') || null : null,
+            sourceDocumentHash: evidence ? String(evidence.fileHash || '') || null : null,
+            contentFingerprint: questionContentFingerprint(restored.payload)
+          });
+        }
         if (restored.confirmation === 'restored') summary.confirmationsRestored += 1;
         else if (restored.confirmation === 'dropped') summary.confirmationsDropped += 1;
         if (restored.approval === 'restored') summary.approvalsRestored += 1;

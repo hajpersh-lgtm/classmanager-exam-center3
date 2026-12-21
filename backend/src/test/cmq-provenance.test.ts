@@ -922,7 +922,21 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     );
     assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
     const tamperedPayload = await storedPayload(tamperedId);
-    assert.equal('cmq' in tamperedPayload, false, 'an oversized provenance block in a backup is not stored');
+    // The oversized block itself is never stored — but the row does not become
+    // an ordinary question either. It keeps a fail-closed marker, so the exam
+    // gate refuses it until a fresh source-grounded review replaces it. Asserting
+    // only that the key is gone would have accepted exactly the silent downgrade
+    // this suite exists to prevent.
+    assert.deepEqual(
+      tamperedPayload.cmq,
+      { invalidSourceBlock: true },
+      'an oversized provenance block is replaced by a fail-closed marker, never stored verbatim'
+    );
+    assert.equal(
+      JSON.stringify(tamperedPayload.cmq).includes('z'.repeat(100)),
+      false,
+      'none of the tampered payload survives'
+    );
   });
 
   await t.test('a backup restores the source claim and the confirmation separately', async () => {

@@ -15,10 +15,19 @@ import { ApiExceptionFilter } from './common/errors';
 import { UuidParamsInterceptor } from './common/uuid-params.interceptor';
 import { aiPayloadGuard } from './modules/ai/ai-payload';
 import { assertConfig, config } from './config';
+import { DataSource } from 'typeorm';
+import { signUnsignedRegistryRows } from './modules/questions/cmq-question-registry';
 
 async function bootstrap() {
   assertConfig();
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  // The CMQ registry migration back-fills rows from SQL, where no signing key is
+  // available, so it leaves them unsigned and the application treats them as
+  // unclassified. This one idempotent pass signs them with the server's key, so
+  // a pre-existing CMQ question keeps its gate and a pre-existing unmarked
+  // question stays explicitly unclassified. Without a configured key it signs
+  // nothing, which is the same fail-closed state as an unsigned row.
+  await signUnsignedRegistryRows(app.get(DataSource));
   // Single-process deployment (cPanel/LiteSpeed): the same process serves the
   // built page, so page requests are answered before helmet and the body
   // parsers — otherwise the API's own CSP would be added to every page response.

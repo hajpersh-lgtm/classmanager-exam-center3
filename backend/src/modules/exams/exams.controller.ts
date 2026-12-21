@@ -13,6 +13,11 @@ import { AuditService } from '../audit/audit.service';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
 import { CmqExamVerdict, cmqExamVerdict, examQuestionMessage } from './exam-question-policy';
+import {
+  CmqClassification,
+  effectiveClassification,
+  readRegistry
+} from '../questions/cmq-question-registry';
 
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -221,7 +226,8 @@ export class ExamsController {
       const { bank } = await this.validatedRows(
         tx,
         locked.workspaceId,
-        links.map((link) => ({ questionId: link.questionId, points: Number(link.points) }))
+        links.map((link) => ({ questionId: link.questionId, points: Number(link.points) })),
+        'publish'
       );
       const built = buildSnapshot(locked, links, Array.from(bank.values()), workspaceGrading);
       if (!(Number(built.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
@@ -305,7 +311,8 @@ export class ExamsController {
   private async validatedRows(
     manager: EntityManager,
     workspaceId: string,
-    rows: any
+    rows: any,
+    mode: 'draft' | 'publish' = 'draft'
   ): Promise<{ list: Array<{ questionId: string; points: number }>; bank: Map<string, Question> }> {
     const requested: any[] = Array.isArray(rows) ? rows : [];
     for (const row of requested) {
@@ -322,6 +329,11 @@ export class ExamsController {
       .where('q.id IN (:...ids)', { ids })
       .getMany();
     const bank = new Map(locked.map((row) => [row.id, row]));
+    // What each question *is*, read from the registry inside this same
+    // transaction. The payload can not downgrade it: a question registered as
+    // CMQ keeps the full gate even if its `cmq` block has been stripped, and a
+    // question with no usable registry row is unclassified rather than ordinary.
+    const registry = await readRegistry(manager, workspaceId, ids);
     // The uploaded document behind each CMQ verdict, read at most once per exam.
     const sources = new Map<string, Record<string, any> | null>();
     const list = [];
@@ -333,10 +345,13 @@ export class ExamsController {
       if (question.status !== 'active') {
         throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در آزمون قرار داد.', { questionId: question.id });
       }
-      const verdict = await this.cmqVerdict(question, sources);
-      if (verdict !== 'not_cmq' && verdict !== 'ok') {
-        throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
-      }
+      const classification = effectiveClassification(registry.get(question.id), question.payload, workspaceId);
+      const verdict = await this.cmqVerdict(question, sources, classification);
+      // An unclassified row may sit in a draft so a teacher can keep working,
+      // but it can not be part of a published exam: publishing is the moment the
+      // question becomes exam content for students.
+      const usable = verdict === 'ok' || verdict === 'not_cmq' || (verdict === 'unclassified' && mode !== 'publish');
+      if (!usable) throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
       const points = Number(row.points);
       // A zero-point question is never intentional: it silently removes the
       // question from the exam total. The question bank enforces the same rule.
@@ -354,18 +369,29 @@ export class ExamsController {
    *
    * The stored verdict and content fingerprint come from the payload the server
    * wrote; the document they name is loaded from this workspace only, so a
-   * question can never be re-proved against another tenant's file. A question
-   * without a grounding block is an ordinary question and has no CMQ policy.
+   * question can never be re-proved against another tenant's file.
+   *
+   * What the question *is* comes from the registry, never from the payload. This
+   * method used to short-circuit to `not_cmq` whenever `payload.cmq.sourceEvidence`
+   * was missing, which made deleting one field the way to turn a CMQ question
+   * into an ordinary one — the exact fail-open this gate exists to prevent. It
+   * now delegates every classification to the shared policy.
    */
-  private async cmqVerdict(question: Question, sources: Map<string, Record<string, any> | null>): Promise<CmqExamVerdict> {
+  private async cmqVerdict(
+    question: Question,
+    sources: Map<string, Record<string, any> | null>,
+    classification: CmqClassification
+  ): Promise<CmqExamVerdict> {
     const payload: any = question.payload || {};
-    const evidence = payload.cmq && payload.cmq.sourceEvidence;
-    if (!evidence || typeof evidence !== 'object') return 'not_cmq';
+    // Not CMQ: the policy answers `not_cmq` (ordinary) or `unclassified` (no
+    // evidence either way), and there is no document to read.
+    if (classification !== 'cmq') return cmqExamVerdict(payload, null, question.id, classification);
     // The cheap checks first: a verdict that is not `verified`, a row whose
     // content no longer matches the evidence, or a question no teacher approved
     // needs no document read.
-    const quick = cmqExamVerdict(payload, null, question.id);
+    const quick = cmqExamVerdict(payload, null, question.id, classification);
     if (quick !== 'document_missing') return quick;
+    const evidence = payload.cmq.sourceEvidence;
     // The source is read inside this workspace only. A question that came from
     // another workspace names a document this one can not open; the service then
     // looks for the same file bytes among this workspace's own uploads, so a
@@ -375,7 +401,7 @@ export class ExamsController {
     if (!sources.has(key)) {
       sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
     }
-    return cmqExamVerdict(payload, sources.get(key) || null, question.id);
+    return cmqExamVerdict(payload, sources.get(key) || null, question.id, classification);
   }
 
   private async writeQuestions(tx: any, examId: string, list: Array<{ questionId: string; points: number }>) {

@@ -1,13 +1,21 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { buildContentEvidence, cmqContentApproved } from '../questions/cmq-source-verify';
+import type { CmqClassification } from '../questions/cmq-question-registry';
 
 /**
- * Whether one question may be attached to an exam.
+ * Whether one question may be attached to an exam, and whether it may be
+ * published.
  *
  * A question in the bank is not automatically an exam question. The exam route
  * has to answer, on the server and at the moment of the write:
  *
+ *  - **what is this question?** The classification comes from the CMQ question
+ *    registry, not from the payload. A missing `payload.cmq` key is not proof of
+ *    anything: it is the exact fact an attacker removes. `cmq` keeps the full
+ *    gate below; `ordinary` is a question the server created through the
+ *    ordinary path; `legacy_unclassified` is a row with no evidence either way
+ *    and is refused at publish;
  *  - does the question still exist and belong to this workspace (checked by the
  *    caller, which reads it under a share lock),
  *  - is it still `active`, or has it been archived,
@@ -25,9 +33,11 @@ import { buildContentEvidence, cmqContentApproved } from '../questions/cmq-sourc
  * fingerprint and the verdict come from the payload the server stored, and the
  * verdict is recomputed here from the document the server itself extracted.
  *
- * A question with no CMQ grounding block at all is an ordinary hand-written (or
- * legacy-imported) question: it makes no claim about a source, so the CMQ policy
- * does not apply to it and its eligibility is decided by the bank rules alone.
+ * Two entry points, because the two decisions differ in exactly one place: a
+ * legacy row may not reach a **publishable exam** (`cmqExamVerdict`), but it is
+ * not the CMQ gate's business when a teacher shares their own ordinary question
+ * to the bank (`cmqBankVerdict`). Neither treats an unclassified row as CMQ
+ * evidence, and neither lets a `cmq` row skip the gate.
  */
 
 export type CmqExamVerdict =
@@ -37,7 +47,8 @@ export type CmqExamVerdict =
   | 'needs_approval'
   | 'rejected'
   | 'changed'
-  | 'document_missing';
+  | 'document_missing'
+  | 'unclassified';
 
 /**
  * Whether the document settled this content — the same rule the approval and
@@ -67,7 +78,7 @@ function approvalProven(evidence: any, questionRowId: string): boolean {
 }
 
 /**
- * Whether this evidence may be used in an exam.
+ * The CMQ gate itself, for a question the registry says is CMQ.
  *
  * Three independent facts, in this order:
  *
@@ -88,21 +99,12 @@ function approvalProven(evidence: any, questionRowId: string): boolean {
  *     backup file or a received shared-exam copy can carry one, and it
  *     authorizes nothing here until it verifies.
  */
-export function cmqExamVerdict(
-  payload: any,
-  source: Record<string, any> | null,
-  questionRowId: string
-): CmqExamVerdict {
-  const hasCmqBlock =
-    !!payload &&
-    typeof payload === 'object' &&
-    Object.prototype.hasOwnProperty.call(payload, 'cmq');
-  if (!hasCmqBlock) return 'not_cmq';
-
-  // Presence, not shape, establishes that this row claims CMQ origin. A null,
-  // primitive, array or malformed object must never downgrade it to an ordinary
-  // question.
-  const cmq = payload.cmq;
+function cmqGate(payload: any, source: Record<string, any> | null, questionRowId: string): CmqExamVerdict {
+  // The registry says this row is CMQ. A marker that is missing, null, a
+  // primitive, an array or a malformed object can not downgrade it to an
+  // ordinary question: it is a CMQ row whose grounding block is gone, which is
+  // precisely the state that must fail closed.
+  const cmq = payload && typeof payload === 'object' ? payload.cmq : undefined;
   if (!cmq || typeof cmq !== 'object' || Array.isArray(cmq)) return 'needs_review';
   const stored =
     cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' && !Array.isArray(cmq.sourceEvidence)
@@ -133,6 +135,62 @@ export function cmqExamVerdict(
   return 'ok';
 }
 
+/**
+ * The verdict for a question being attached to an exam or published with one.
+ *
+ * `classification` is the registry's answer, and it decides which rule applies:
+ *
+ *  - `ordinary` — no CMQ policy at all (`not_cmq`), and the bank rules alone
+ *    decide;
+ *  - `cmq` — the full gate above, whatever the payload looks like now;
+ *  - `legacy_unclassified` (or anything unrecognised) — `unclassified`: it may
+ *    sit in a draft, but it can not reach a publishable exam until a teacher
+ *    records what it is.
+ *
+ * A caller that has no registry row passes `undefined`; the answer then comes
+ * from the payload alone, which can only ever be `cmq` or `unclassified`. It is
+ * never `not_cmq`, so an unread registry can not turn a question ordinary.
+ */
+export function cmqExamVerdict(
+  payload: any,
+  source: Record<string, any> | null,
+  questionRowId: string,
+  classification?: CmqClassification
+): CmqExamVerdict {
+  const kind: CmqClassification =
+    classification === 'cmq' || classification === 'ordinary' || classification === 'legacy_unclassified'
+      ? classification
+      : payload && typeof payload === 'object' && Object.prototype.hasOwnProperty.call(payload, 'cmq')
+        ? 'cmq'
+        : 'legacy_unclassified';
+  if (kind === 'ordinary') return 'not_cmq';
+  if (kind === 'legacy_unclassified') return 'unclassified';
+  return cmqGate(payload, source, questionRowId);
+}
+
+/**
+ * The verdict for a question a teacher is sharing to the cross-workspace bank.
+ *
+ * Same CMQ gate, but a `legacy_unclassified` row is not the CMQ gate's business:
+ * it claims no source, exactly like an ordinary one, and blocking it here would
+ * stop every pre-registry question from being shared without making anything
+ * safer — the publishable-exam decision is where an unclassified row is refused.
+ */
+export function cmqBankVerdict(
+  payload: any,
+  source: Record<string, any> | null,
+  questionRowId: string,
+  classification?: CmqClassification
+): CmqExamVerdict {
+  if (classification === 'ordinary' || classification === 'legacy_unclassified') return 'not_cmq';
+  const claimsCmq =
+    !!payload &&
+    typeof payload === 'object' &&
+    Object.prototype.hasOwnProperty.call(payload, 'cmq');
+  if (classification !== 'cmq' && !claimsCmq) return 'not_cmq';
+  return cmqGate(payload, source, questionRowId);
+}
+
 /** The teacher-facing reason a question can not join an exam. */
 export function examQuestionMessage(verdict: CmqExamVerdict): string {
   switch (verdict) {
@@ -146,6 +204,8 @@ export function examQuestionMessage(verdict: CmqExamVerdict): string {
       return 'محتوای این سؤال پس از تأیید منبع تغییر کرده است؛ باید دوباره بازبینی و تأیید شود.';
     case 'document_missing':
       return 'سند منبع این سؤال در این فضای کاری در دسترس نیست؛ صحت آن دوباره قابل بررسی نیست، بنابراین در آزمون قرار نمی‌گیرد. همان فایل منبع را در این فضای کاری بارگذاری کنید تا سؤال دوباره بررسی شود.';
+    case 'unclassified':
+      return 'این سؤال در سوابق سرور طبقه‌بندی نشده است، بنابراین در آزمون قابل انتشار قرار نمی‌گیرد. ابتدا سؤال‌های قدیمی بانک را طبقه‌بندی کنید.';
     default:
       return 'این سؤال برای استفاده در آزمون معتبر نیست.';
   }

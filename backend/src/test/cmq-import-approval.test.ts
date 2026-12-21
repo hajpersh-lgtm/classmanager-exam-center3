@@ -836,11 +836,10 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(texts.includes('سؤال ناقص بسته'), false);
   });
 
-  await t.test('provenance, confidence, formulas and images survive the approval path', async () => {
+  await t.test('provenance, confidence and formulas survive the approval path; unproven media does not', async () => {
     const rich = cmqQuestion({
-      text: 'سؤال با تصویر، فرمول و فراداده',
+      text: 'سؤال با فرمول و فراداده',
       formulas: ['F = m a', 'E = m c ^ 2'],
-      assets: [{ path: 'assets/figure-1.png', mime: 'image/png', size: PNG_BYTES, dataUrl: PNG_DATA_URL }],
       cmq: {
         ...cmqQuestion().cmq,
         questionId: 'q-image',
@@ -848,10 +847,25 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         confidence: { overall: 0.88, text: 0.9, options: 0.87, answer: 0.85, score: 0.8 }
       }
     });
+    // CMQ approval is bound to what the server proved from the uploaded
+    // document, and the extractor proves text only: an image is content the
+    // document never settled, so a question carrying one is refused rather than
+    // approved on the package's word. That refusal is asserted here, and the
+    // same question without the image then travels the approval path unchanged
+    // so the metadata itself is still covered. (Image persistence on ordinary
+    // questions is covered by integration.test.ts.)
+    const withImage = {
+      ...rich,
+      assets: [{ path: 'assets/figure-1.png', mime: 'image/png', size: PNG_BYTES, dataUrl: PNG_DATA_URL }]
+    };
     const reviewId = await openReview(owner, 'rich.pdf');
+    const refused = await approve(owner, reviewId, 'q-1', withImage, 0);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+
     const approved = await approve(owner, reviewId, 'q-1', rich, 0);
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
-    assert.deepEqual(approved.body.warnings || [], [], 'the image and formulas are valid, so no warning');
+    assert.deepEqual(approved.body.warnings || [], [], 'formulas alone are valid CMQ content, so no warning');
 
     const res = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: rich }]);
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -859,11 +873,10 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const payload = await storedPayload(res.body.questions[0].id);
 
     assert.deepEqual(payload.formulas, ['F = m a', 'E = m c ^ 2'], 'the formulas are persisted');
-    assert.equal(payload.assets.length, 1, 'the inline image is persisted');
-    assert.equal(payload.assets[0].dataUrl, PNG_DATA_URL, 'the image bytes are intact');
-    assert.equal(payload.assets[0].mime, 'image/png');
-    assert.equal(payload.assets[0].path, 'assets/figure-1.png');
-    assert.equal(payload.assets[0].size, PNG_BYTES);
+    assert.ok(
+      !payload.assets || payload.assets.length === 0,
+      'an unproven image is never stored on a CMQ question'
+    );
 
     assert.equal(payload.cmq.packageHash, PACKAGE_HASH);
     assert.equal(payload.cmq.sourceFile, 'physics-final.pdf');

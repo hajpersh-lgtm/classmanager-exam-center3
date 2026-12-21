@@ -43,6 +43,7 @@ import { ContentStudioProviderCredentials1700000004100 } from './1700000004100-C
 import { CmqAutoGradeOnlyReviewMode1700000004200 } from './1700000004200-CmqAutoGradeOnlyReviewMode';
 import { CmqSourceDocuments1700000004300 } from './1700000004300-CmqSourceDocuments';
 import { CmqIntegrityConstraints1700000004400 } from './1700000004400-CmqIntegrityConstraints';
+import { CmqQuestionRegistry1700000004500 } from './1700000004500-CmqQuestionRegistry';
 
 /**
  * The one migration registry.
@@ -97,5 +98,6 @@ export const MIGRATIONS = [
   ContentStudioProviderCredentials1700000004100,
   CmqAutoGradeOnlyReviewMode1700000004200,
   CmqSourceDocuments1700000004300,
-  CmqIntegrityConstraints1700000004400
+  CmqIntegrityConstraints1700000004400,
+  CmqQuestionRegistry1700000004500
 ];

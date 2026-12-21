@@ -2,6 +2,8 @@ import { EntityManager } from 'typeorm';
 import { Exam, ExamQuestion, Question, SharedExamImport } from '../../database/entities';
 import { shared } from '../../shared/engine';
 import { carryCmqProvenance } from '../questions/cmq-provenance';
+import { registerQuestion } from '../questions/cmq-question-registry';
+import { questionContentFingerprint } from '../questions/cmq-import-approval';
 
 /**
  * Turning a frozen bank snapshot into an exam inside a receiving workspace.
@@ -72,6 +74,21 @@ export async function copyExamFromSnapshot(tx: EntityManager, snapshot: any, inp
       publishStatus: 'private',
       bankVersion: 1,
       createdBy: input.userId
+    });
+    // A received question is a brand-new row, so it gets its own registry entry:
+    // a CMQ question stays CMQ in this workspace (and keeps the full source
+    // gate), and a question that carries no CMQ block can only have reached the
+    // bank through the publish gate, which refuses anything unclassified — so
+    // `ordinary` here is a decision the server already made, not an assumption.
+    await registerQuestion(tx, {
+      questionId: saved.id,
+      workspaceId: input.workspaceId,
+      classification: payload.cmq ? 'cmq' : 'ordinary',
+      classificationSource: 'copy',
+      reviewStatus: payload.cmq ? 'needs_review' : 'approved',
+      sourceDocumentId: payload.cmq && payload.cmq.sourceEvidence ? String(payload.cmq.sourceEvidence.documentId || '') || null : null,
+      sourceDocumentHash: payload.cmq && payload.cmq.sourceEvidence ? String(payload.cmq.sourceEvidence.fileHash || '') || null : null,
+      contentFingerprint: questionContentFingerprint(payload)
     });
     const points = Number((questions[index] || {}).points);
     await tx.insert(ExamQuestion, {

@@ -28,7 +28,14 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
-import { cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import { cmqBankVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import {
+  CmqClassification,
+  CmqClassificationSource,
+  effectiveClassification,
+  readRegistry,
+  registerQuestion
+} from './cmq-question-registry';
 import {
   answerChanged,
   carryCmqProvenance,
@@ -43,6 +50,7 @@ import {
   approvalExpired,
   IMPORT_REVIEW_TTL_MS,
   MAX_IMPORT_QUESTIONS,
+  questionContentFingerprint,
   readDraftKey
 } from './cmq-import-approval';
 
@@ -121,6 +129,12 @@ export class QuestionsController {
       bankVersion: 1,
       createdBy: actor
     });
+    // The server, not the payload, records what this question is. A request that
+    // *claims* CMQ origin is registered `cmq` even when its block was unusable:
+    // a claim the server could not read must not be laundered into an ordinary
+    // question, it must stay gated until a real source grounds it.
+    const claimsCmq = !!body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'cmq');
+    await this.registerClassification(row, claimsCmq ? 'cmq' : 'ordinary', 'server_create');
     await this.audit.record({ workspaceId, actorUserId: actor, action: 'question.created', entity: 'question', entityId: row.id });
     return { ...this.view(row), warnings };
   }
@@ -246,10 +260,15 @@ export class QuestionsController {
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
     const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
     delete payload.clientId;
+    // What the source row is, decided before its block is rewritten: a copy of a
+    // CMQ question is a CMQ question, and dropping the block below must not turn
+    // the copy into an ordinary one.
+    const sourceClassification = await this.classificationOf(row);
     // A copy is a new row, so a confirmation signed for the source row can never
     // verify here: the copy keeps the attribution and starts unconfirmed.
     const provenance = carryCmqProvenance(payload.cmq);
     if (provenance) payload.cmq = provenance;
+    else if (sourceClassification === 'cmq') payload.cmq = { invalidSourceBlock: true };
     else delete payload.cmq;
     Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
@@ -264,6 +283,10 @@ export class QuestionsController {
       bankVersion: 1,
       createdBy: actor
     });
+    // The copy inherits the source's classification, never its approval: the
+    // approval signature is bound to the source row, so the copy starts
+    // approvable-but-unapproved until a teacher reviews it again.
+    await this.registerClassification(copy, sourceClassification, 'copy');
     await this.audit.record({
       workspaceId: row.workspaceId,
       actorUserId: actor,
@@ -308,6 +331,74 @@ export class QuestionsController {
     if (!ids.length) return [];
     const rows = await this.questions.find({ where: { workspaceId, id: In(ids), status: 'active' } });
     return rows.map((row) => this.view(row, false));
+  }
+
+  /**
+   * Records a teacher's classification decision for unclassified legacy rows.
+   *
+   * The registry back-fill could not prove what a pre-registry question was, so
+   * it recorded `legacy_unclassified` rather than guessing `ordinary`. Such a
+   * row may sit in a draft but is refused at exam publish and at bank
+   * publication. This is the only route that resolves it, and it resolves it the
+   * only honest way available: as an explicit, attributed, audited decision by a
+   * workspace manager. There is no cryptographic evidence about the row's past
+   * to check, so the record of who decided is the evidence.
+   *
+   * It can not be used to launder a CMQ question: a row the registry already
+   * holds as `cmq` is refused, and so is a row whose payload still carries a CMQ
+   * marker (the payload fallback makes that `cmq` too). The classification only
+   * ever moves `legacy_unclassified` → `ordinary`, one direction, and the
+   * database trigger refuses the opposite move for a `cmq` row.
+   */
+  @Post('workspaces/:workspaceId/questions/classify-legacy')
+  async classifyLegacy(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const ids: string[] = Array.isArray(body?.questionIds)
+      ? Array.from(new Set<string>(body.questionIds.filter((value: unknown) => isUuid(value)).map((value: unknown) => String(value)))).slice(0, 500)
+      : [];
+    if (!ids.length) throw errors.validation('هیچ سؤالی برای طبقه‌بندی انتخاب نشده است.');
+    const rows = await this.questions.find({ where: { workspaceId, id: In(ids) } });
+    if (rows.length !== ids.length) throw errors.validation('یکی از سؤال‌های انتخاب‌شده در این فضای کاری پیدا نشد.');
+
+    let classified = 0;
+    const skipped: Array<{ questionId: string; reason: string }> = [];
+    await this.dataSource.transaction(async (tx) => {
+      const registry = await readRegistry(tx, workspaceId, ids);
+      for (const row of rows) {
+        const classification = effectiveClassification(registry.get(row.id), row.payload, workspaceId);
+        if (classification !== 'legacy_unclassified') {
+          // Already decided, or a CMQ row that can never be reclassified here.
+          skipped.push({ questionId: row.id, reason: classification === 'cmq' ? 'cmq' : 'already_classified' });
+          continue;
+        }
+        await registerQuestion(tx, {
+          questionId: row.id,
+          workspaceId,
+          classification: 'ordinary',
+          classificationSource: 'teacher_classification',
+          reviewStatus: 'approved',
+          contentFingerprint: questionContentFingerprint(row.payload)
+        });
+        await this.audit.record(
+          {
+            workspaceId,
+            actorUserId: actor,
+            action: 'cmq.question_classified_ordinary',
+            entity: 'question',
+            entityId: row.id,
+            metadata: { previous: 'legacy_unclassified' }
+          },
+          tx
+        );
+        classified += 1;
+      }
+    });
+    return { classified, skipped };
   }
 
   // ------------------------------------------- CMQ source document (Server Mode)
@@ -790,6 +881,10 @@ export class QuestionsController {
           bankVersion: 1,
           createdBy: actor
         });
+        // The registry row is written in this same transaction: a question that
+        // arrives from a CMQ source is CMQ from the moment it exists, and no
+        // later edit, copy or restore can turn it ordinary by dropping the block.
+        await this.registerClassification(row, 'cmq', 'import', tx);
         created.push(this.view(row));
       }
       // A consumed approval leaves no permanent record: the import itself is the
@@ -972,6 +1067,15 @@ export class QuestionsController {
     if (existing) return { ...this.view(existing), alreadyImported: true };
     const payload: any = JSON.parse(JSON.stringify(source.payload || {}));
     delete payload.clientId;
+    // A received question is a new row, so nothing signed for the source row can
+    // verify here: the copy keeps the attribution and the source facts, but it
+    // starts unconfirmed and unapproved until this workspace's teacher reviews
+    // it. Its classification, however, travels — a CMQ question stays CMQ.
+    const sourceClassification = await this.classificationOf(source);
+    const provenance = carryCmqProvenance(payload.cmq);
+    if (provenance) payload.cmq = provenance;
+    else if (sourceClassification === 'cmq') payload.cmq = { invalidSourceBlock: true };
+    else delete payload.cmq;
     Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
       workspaceId,
@@ -985,6 +1089,7 @@ export class QuestionsController {
       bankVersion: 1,
       createdBy: actor
     });
+    await this.registerClassification(copy, sourceClassification, 'copy');
     await this.audit.record({
       workspaceId,
       actorUserId: actor,
@@ -1005,21 +1110,11 @@ export class QuestionsController {
     const actor = userId(principal);
     await this.access.requireManager(actor, row.workspaceId);
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
-    // Publishing a bank question is also a public CMQ boundary. Re-prove any
-    // CMQ row here; a missing evidence block must not turn it into an ordinary
-    // question, and a valid block must still resolve to this workspace's source.
-    const cmqPayload: any = row.payload || {};
-    if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
-      const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object'
-        ? cmqPayload.cmq.sourceEvidence
-        : null;
-      let verdict = cmqExamVerdict(cmqPayload, null, row.id);
-      if (verdict === 'document_missing') {
-        const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
-        verdict = cmqExamVerdict(cmqPayload, source, row.id);
-      }
-      if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
-    }
+    // Publishing a bank question is a public CMQ boundary: the shared check asks
+    // the registry what this question is, so removing its `cmq` block can not
+    // walk it past the gate, and a valid block must still resolve to this
+    // workspace's own source document.
+    await this.assertBankPublishable(row);
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
@@ -1220,20 +1315,9 @@ export class QuestionsController {
     if (action !== 'reject' && action !== 'restore') throw errors.validation('عملیات بازبینی معتبر نیست.');
     const note = requiredReason(body?.reason != null ? body.reason : body?.note);
     if (action === 'restore') {
-      // Restoring a moderated question republishes it. Re-run the same CMQ
-      // source proof as every other publication path before changing visibility.
-      const cmqPayload: any = row.payload || {};
-      if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
-        const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object' && !Array.isArray(cmqPayload.cmq)
-          ? cmqPayload.cmq.sourceEvidence
-          : null;
-        let verdict = cmqExamVerdict(cmqPayload, null, row.id);
-        if (verdict === 'document_missing') {
-          const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
-          verdict = cmqExamVerdict(cmqPayload, source, row.id);
-        }
-        if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
-      }
+      // Restoring a moderated question republishes it, so it runs the same
+      // registry-aware publication check as every other route.
+      await this.assertBankPublishable(row);
     }
     // The legacy queue and the unified centre settle together: the moderation
     // centre shows the same decision instead of a report that stays open.
@@ -1418,20 +1502,9 @@ export class QuestionsController {
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
-    // Platform-admin sharing is a publication boundary too. It must enforce
-    // exactly the same server-side CMQ proof as the teacher publication route.
-    const cmqPayload: any = row.payload || {};
-    if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
-      const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object'
-        ? cmqPayload.cmq.sourceEvidence
-        : null;
-      let verdict = cmqExamVerdict(cmqPayload, null, row.id);
-      if (verdict === 'document_missing') {
-        const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
-        verdict = cmqExamVerdict(cmqPayload, source, row.id);
-      }
-      if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
-    }
+    // Platform-admin sharing is a publication boundary too, so it runs the very
+    // same registry-aware check as the teacher publication route.
+    await this.assertBankPublishable(row);
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
@@ -1625,6 +1698,86 @@ export class QuestionsController {
       .andWhere('q.source_question_id IS NOT NULL')
       .getRawMany();
     return new Set(rows.map((row) => row.source));
+  }
+
+  /**
+   * What this question is, according to the server's own registry.
+   *
+   * The payload is deliberately not the authority: `effectiveClassification`
+   * believes a registry row only when its signature verifies, and falls back to
+   * what the payload can justify — which is `cmq` or `legacy_unclassified`,
+   * never `ordinary`. Reading it inside the caller's transaction keeps the
+   * decision and the write on the same snapshot.
+   */
+  private async classificationOf(row: Question, manager?: EntityManager): Promise<CmqClassification> {
+    const registry = await readRegistry(manager || this.dataSource.manager, row.workspaceId, [row.id]);
+    return effectiveClassification(registry.get(row.id), row.payload, row.workspaceId);
+  }
+
+  /**
+   * Records the classification of a question the server just wrote.
+   *
+   * Called from every path that creates a question row, so a question is never
+   * left with no registry entry: `ordinary` for a question built through the
+   * ordinary route, `cmq` for one that arrived from a CMQ source. Without a
+   * usable signing key no row is written at all — an unsigned row would be a
+   * claim, not a classification — and the question stays `legacy_unclassified`,
+   * which refuses it at exam publish rather than silently trusting it.
+   */
+  private async registerClassification(
+    row: Question,
+    classification: CmqClassification,
+    source: CmqClassificationSource,
+    manager?: EntityManager
+  ): Promise<void> {
+    const payload: any = row.payload || {};
+    const block = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq) ? payload.cmq : null;
+    const evidence = block && block.sourceEvidence && typeof block.sourceEvidence === 'object' ? block.sourceEvidence : null;
+    await registerQuestion(manager || this.dataSource.manager, {
+      questionId: row.id,
+      workspaceId: row.workspaceId,
+      classification,
+      classificationSource: source,
+      reviewStatus: classification === 'cmq' ? 'needs_review' : classification === 'ordinary' ? 'approved' : 'unclassified',
+      sourceDocumentId: evidence && evidence.documentId ? String(evidence.documentId) : null,
+      sourceDocumentHash: evidence && evidence.fileHash ? String(evidence.fileHash) : null,
+      contentFingerprint: questionContentFingerprint(payload)
+    });
+  }
+
+  /**
+   * The bank-publication CMQ boundary, in one place.
+   *
+   * Every route that makes a question visible outside its workspace — the
+   * teacher publish, the moderation restore and the platform-admin share — runs
+   * exactly this check. It asks the registry what the question is, so a CMQ row
+   * whose `cmq` block was removed is still gated, and it uses the bank verdict,
+   * which leaves an ordinary or unclassified row to the bank rules (an
+   * unclassified row is refused at *exam* publish, not here).
+   */
+  private async assertBankPublishable(row: Question): Promise<void> {
+    const classification = await this.classificationOf(row);
+    // A row the server can not classify is not distributable: sharing it would
+    // hand another workspace a question whose CMQ status nobody established, and
+    // that copy would inherit the uncertainty as a brand-new row. One explicit,
+    // audited classification decision unblocks it.
+    if (classification === 'legacy_unclassified') {
+      throw errors.validation(
+        'این سؤال در سوابق سرور طبقه‌بندی نشده است و پیش از انتشار در بانک مشترک باید طبقه‌بندی شود.',
+        { questionId: row.id, code: 'CMQ_UNCLASSIFIED' }
+      );
+    }
+    const payload: any = row.payload || {};
+    const block = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq) ? payload.cmq : null;
+    const evidence = block && block.sourceEvidence && typeof block.sourceEvidence === 'object' ? block.sourceEvidence : null;
+    let verdict = cmqBankVerdict(payload, null, row.id, classification);
+    if (verdict === 'document_missing') {
+      const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
+      verdict = cmqBankVerdict(payload, source, row.id, classification);
+    }
+    if (verdict !== 'ok' && verdict !== 'not_cmq') {
+      throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
+    }
   }
 
   /**

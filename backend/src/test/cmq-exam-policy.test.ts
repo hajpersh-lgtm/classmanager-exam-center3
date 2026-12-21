@@ -42,7 +42,18 @@ test('malformed CMQ markers never downgrade a question to ordinary content', () 
       `malformed CMQ marker ${String(cmq)} must fail closed`
     );
   }
-  assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id), 'not_cmq');
+  // A payload with no marker proves nothing on its own: only the registry can
+  // establish that a question is ordinary, so an unclassified caller is never
+  // `not_cmq`. This is the fail-open this suite exists to pin shut.
+  assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id), 'unclassified');
+  assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id, 'legacy_unclassified'), 'unclassified');
+  // The registry is the authority in both directions.
+  assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id, 'ordinary'), 'not_cmq');
+  assert.equal(
+    cmqExamVerdict({ text: 'سؤال' }, null, id, 'cmq'),
+    'needs_review',
+    'a CMQ row keeps its gate even when its marker was removed'
+  );
 });
 
 const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://******@localhost:55432/cmec_test';

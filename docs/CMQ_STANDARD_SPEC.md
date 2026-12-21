@@ -738,3 +738,156 @@ the acknowledgement, exactly as before.
 | exam attachment and publishing enforcement | `backend/src/modules/exams/exams.controller.ts`, `backend/src/modules/exams/exam-question-policy.ts` |
 | stored evidence shape | `backend/src/modules/questions/cmq-provenance.ts` |
 | relationships and rollback | `backend/src/database/migrations/1700000004300-CmqSourceDocuments.ts`, `1700000004400-CmqIntegrityConstraints.ts` |
+
+## 14. The question registry (migration `1700000004500`)
+
+Everything above describes what the server *proves* about a question it imported. This section
+describes the record of **what a question is**, which is a different question and used to be
+answered the wrong way.
+
+### 14.1 Why the payload is not the authority
+
+Until this migration, "is this question CMQ?" was answered from the question's own payload: a
+`cmq` key meant CMQ, and its absence meant ordinary. That is fail-open. The payload is editable
+JSON, and every one of these paths could remove the key:
+
+- an edit body (`PATCH /questions/:id`),
+- a workspace backup file, which is JSON a workspace manager can write,
+- a restore (`POST /workspaces/:id/import`),
+- a copy or a shared-bank receipt,
+- a moderation or admin path,
+- a direct statement.
+
+A single removed key turned a source-grounded question into an ordinary one, and the exam route
+then had no reason to apply the CMQ gate at all. Removing one field was the whole attack.
+
+### 14.2 Classification
+
+`cmq_question_registry` holds one row per `(workspace_id, question_id)`. The workspace is part
+of the key because a workspace backup keeps the ids it exported, so the same question id can
+legitimately arrive in a second workspace as a separate instance.
+
+| Classification | Meaning | Exam attach | Exam publish |
+| --- | --- | --- | --- |
+| `cmq` | came from a CMQ source | full CMQ gate (§7.1) | full CMQ gate |
+| `ordinary` | the server created it through the ordinary path | bank rules only | bank rules only |
+| `legacy_unclassified` | no evidence either way | allowed, so a draft can be built | **refused** |
+
+`legacy_unclassified` is what a pre-registry row with no marker, a question restored from an
+unsigned backup, or a row written by something other than this server looks like. It is
+**not** ordinary, and it is not CMQ: it is unknown, and an unknown question does not become
+exam content for students.
+
+### 14.3 Trust order
+
+`effectiveClassification()` in `backend/src/modules/questions/cmq-question-registry.ts` is the
+only decision point:
+
+1. a row whose HMAC signature verifies, in this workspace, not tombstoned, is the authority;
+2. a signed `ordinary` row whose payload still carries a `cmq` key is a contradiction and
+   resolves **against** the row (treated as `cmq`);
+3. anything else — no row, an unsigned row, a tombstoned row, another workspace's row — falls
+   back to what the payload can justify, which is `cmq` (marker present) or
+   `legacy_unclassified` (marker absent). It is never `ordinary`.
+
+Rule 3 is why a hand-written registry row buys nothing: the migration back-fills rows from SQL,
+where no signing key is available, so it leaves them unsigned, and the application treats them
+exactly like a missing row until a server process signs them.
+
+### 14.4 Signature and canonicalization
+
+The signature is `HMAC-SHA256` over `canonicalJson([...])` of the label `cmq-registry-v1`, the
+question id, workspace id, classification, classification source, source document id, source
+document hash, content fingerprint, review status and schema version.
+
+- **Canonicalization.** `backend/src/common/canonical-json.ts` is the single canonical form used
+  by every CMQ digest — the content fingerprint, the approval content hash, the confirmation
+  and content-approval signatures, the registry signature. It is *not* RFC 8785 JCS: numbers
+  keep JavaScript's own `JSON.stringify` rendering. It sorts object keys, drops `undefined`
+  values and renders array holes as `null`, so key order can never change a digest.
+- **Key separation.** The registry key is derived from the deployment's CMQ root secret
+  (`CMQ_CONFIRMATION_HMAC_KEY`, falling back to `NATIONAL_CODE_HMAC_KEY`) under the label
+  `cmq-registry-v1`. The confirmation key uses `cmq-confirmation-v1` and the content approval
+  uses its own `cmq-approval-v1` input label, so no signature is accepted where another is
+  expected. `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` is accepted for verification only, so a
+  rotation does not invalidate history.
+- **Comparison.** Every candidate key is compared with `crypto.timingSafeEqual` and the loop
+  never short-circuits on the match.
+- **Fail closed.** With no usable key, `signRegistryRow` returns `null` and `registerQuestion`
+  writes no row at all. The question then stays `legacy_unclassified` and is refused at exam
+  publish, rather than being silently trusted.
+
+### 14.5 Write paths
+
+| Path | Classification written | Source |
+| --- | --- | --- |
+| `POST /workspaces/:id/questions` | `cmq` if the request claimed CMQ origin, else `ordinary` | `server_create` |
+| `POST /workspaces/:id/questions/import` (CMQ bulk import) | `cmq` | `import` |
+| `POST /questions/:id/duplicate` | the source row's classification | `copy` |
+| `POST /workspaces/:id/questions/from-shared/:id` | the source row's classification | `copy` |
+| shared-exam receipt (`copyExamFromSnapshot`) | `cmq` if the copied payload carries a block, else `ordinary` | `copy` |
+| `POST /workspaces/:id/import` (backup restore) | `cmq` if the restored payload carries a block, else `legacy_unclassified` | `restore` |
+| `POST /workspaces/:id/questions/classify-legacy` | `ordinary`, only from `legacy_unclassified` | `teacher_classification` |
+| migration back-fill | `cmq` if the payload carried the key, else `legacy_unclassified` | `migration_backfill` |
+
+A request that *claims* CMQ origin is registered `cmq` even when its block was unusable. A claim
+the server could not read must not be laundered into an ordinary question.
+
+### 14.6 Where the gate reads it
+
+| Decision | Code | Registry-aware |
+| --- | --- | --- |
+| attach a question to an exam (create/update/duplicate) | `exams.controller.ts` → `validatedRows(..., 'draft')` | yes |
+| publish an exam | `exams.controller.ts` → `validatedRows(..., 'publish')` | yes |
+| publish a question to the question bank | `questions.controller.ts` → `assertBankPublishable` | yes |
+| moderation restore / admin share | the same `assertBankPublishable` | yes |
+| publish an exam to the shared exam bank | `shared-exams.controller.ts` | yes |
+
+The classification is read inside the same transaction, under the same row locks, as the write it
+authorises, so a concurrent edit can not slip between the decision and the act.
+
+### 14.7 Deletion and tombstones
+
+The registry has **no foreign key to `questions`**, deliberately: `ON DELETE CASCADE` would let
+a question delete destroy the only independent record of what it was.
+
+- a `BEFORE DELETE` trigger on `questions` marks the registry row `tombstoned` with the moment
+  and `question_deleted` as the reason;
+- a guard trigger on `cmq_question_registry` refuses to delete a row that is not tombstoned,
+  refuses to change the row's question or workspace identity, and refuses to downgrade a `cmq`
+  classification to anything else.
+
+### 14.8 Back-fill and rollback
+
+`up()` back-fills in one statement and deletes nothing: `cmq` where the payload still carries the
+key, `legacy_unclassified` everywhere else, `ON CONFLICT DO NOTHING` so a re-run never touches a
+row the application has already classified. It then `RAISE NOTICE`s the three counts.
+
+`down()` drops the triggers and the table and does **not** refuse, because the registry is a
+*derived* record: re-applying `up()` rebuilds every row from the payloads exactly as the back-fill
+would (`cmq` where the marker is still there, `legacy_unclassified` everywhere else), so a rollback
+and a re-apply is a safe round trip and loses no security property — an unknown row is refused at
+publish either way. What it discards is the *decisions* the application recorded (a teacher's
+`classify-legacy` answer, the tombstones of deleted questions); those are in the audit log. Copy
+the table first if its exact contents matter:
+
+```
+pg_dump --table=cmq_question_registry --data-only <database> > cmq-registry-backup.sql
+```
+
+### 14.9 What this does not do
+
+- It does not sign workspace backups. A `cmec-server-backup` file is still unsigned JSON, so
+  this work makes a tampered restore **harmless** (the restored question is `legacy_unclassified`
+  or `cmq`, never silently ordinary, and is refused at publish) but it does not make a tampered
+  restore **detectable**. See `docs/CMQ_THREAT_MODEL.md` §4.
+- It does not stop a database owner. See the threat model.
+
+### 14.10 Tests
+
+```
+backend/src/test/cmq-question-registry.test.ts   the registry, its signature and the gate
+backend/src/test/cmq-exam-policy.test.ts         the CMQ gate at attach, edit, duplicate, publish
+backend/src/test/cmq-provenance.test.ts          provenance, confirmations, backup/restore
+backend/src/test/cmq-import-approval.test.ts     approval → import
+```

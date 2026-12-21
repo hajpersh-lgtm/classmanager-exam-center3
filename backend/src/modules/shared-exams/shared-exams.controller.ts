@@ -20,7 +20,8 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
-import { cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import { cmqBankVerdict, cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import { effectiveClassification, readRegistry } from '../questions/cmq-question-registry';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { copyExamFromSnapshot } from './copy';
 import { examContentHash as contentHash } from './hash';
@@ -187,6 +188,9 @@ export class SharedExamsController {
         throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
       }
 
+      // What each question is, read from the registry in this same transaction
+      // and under the same locks as the rows themselves.
+      const registry = await readRegistry(tx, workspaceId, ids);
       const sources = new Map<string, Record<string, any> | null>();
       for (const question of bankQuestions as Question[]) {
         if (question.workspaceId !== workspaceId) {
@@ -196,23 +200,31 @@ export class SharedExamsController {
           throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در بانک آزمون منتشر کرد.', { questionId: question.id });
         }
         const payload: any = question.payload || {};
-        // A CMQ provenance block without its evidence is not an ordinary
-        // question: the bank publication must fail closed instead of silently
-        // skipping the source gate when evidence was stripped from a backup or row.
-        if (!Object.prototype.hasOwnProperty.call(payload, 'cmq')) continue;
+        // What the question is comes from the registry, never from whether its
+        // `cmq` block survived: a CMQ row whose evidence was stripped from a
+        // backup or a row is refused here instead of being skipped as ordinary.
+        const classification = effectiveClassification(registry.get(question.id), payload, question.workspaceId);
+        if (classification === 'legacy_unclassified') {
+          throw errors.validation(
+            'این سؤال در سوابق سرور طبقه‌بندی نشده است و پیش از انتشار در بانک آزمون باید طبقه‌بندی شود.',
+            { questionId: question.id, code: 'CMQ_UNCLASSIFIED' }
+          );
+        }
         const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
           ? payload.cmq.sourceEvidence
           : null;
-        const quick = cmqExamVerdict(payload, null, question.id);
+        const quick = cmqBankVerdict(payload, null, question.id, classification);
         let verdict = quick;
         if (quick === 'document_missing') {
           const key = `${question.workspaceId}:${String(evidence.documentId || '')}:${String(evidence.fileHash || '')}`;
           if (!sources.has(key)) {
             sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
           }
-          verdict = cmqExamVerdict(payload, sources.get(key) || null, question.id);
+          verdict = cmqBankVerdict(payload, sources.get(key) || null, question.id, classification);
         }
-        if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
+        if (verdict !== 'ok' && verdict !== 'not_cmq') {
+          throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
+        }
       }
 
       const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;

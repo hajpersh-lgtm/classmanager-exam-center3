@@ -1497,6 +1497,61 @@ export class CmqSourceDocument {
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
+/**
+ * The server's own record of what one question is: CMQ, ordinary, or an
+ * unclassified legacy row.
+ *
+ * This exists because a question's CMQ identity must not depend on its own
+ * editable payload. Inferring "ordinary" from a missing `payload.cmq` key is
+ * fail-open: an edit body, a backup file, a restore, a copy or a direct
+ * statement can remove that key and hand a source-grounded question to the exam
+ * builder as an ordinary one. The registry is written by the server, read under
+ * the same transaction as the decision it feeds, and signed with a
+ * domain-separated HMAC so a hand-written row proves nothing.
+ *
+ * There is deliberately **no foreign key to `questions`**: a cascade would let a
+ * question delete destroy the only independent record of what it was. A
+ * `BEFORE DELETE` trigger on `questions` tombstones the row instead, and a guard
+ * trigger refuses an untombstoned delete and a `cmq` → anything downgrade.
+ * See migration 1700000004500.
+ */
+@Entity('cmq_question_registry')
+// Unique per workspace, not per question id: a workspace backup keeps the ids
+// it exported, so the same id may legitimately arrive in a second workspace and
+// each instance needs its own row.
+@Unique('cmq_question_registry_question_uq', ['workspaceId', 'questionId'])
+@Index('cmq_question_registry_workspace_idx', ['workspaceId', 'classification'])
+export class CmqQuestionRegistry {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  /** The question this row describes. Unique, and never a foreign key. */
+  @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  /** cmq | ordinary | legacy_unclassified. */
+  @Column({ type: 'varchar', length: 24 }) classification: string;
+  /** Which server path wrote the classification: server_create, import, copy, restore, migration_backfill, teacher_classification. */
+  @Column({ name: 'classification_source', type: 'varchar', length: 32, default: 'server_create' })
+  classificationSource: string;
+  @Column({ name: 'source_document_id', type: 'uuid', nullable: true }) sourceDocumentId: string | null;
+  @Column({ name: 'source_document_hash', type: 'varchar', length: 64, nullable: true }) sourceDocumentHash: string | null;
+  @Column({ name: 'content_fingerprint', type: 'varchar', length: 64, nullable: true }) contentFingerprint: string | null;
+  /** approved | needs_review | unclassified | pending. */
+  @Column({ name: 'review_status', type: 'varchar', length: 24, default: 'pending' }) reviewStatus: string;
+  @Column({ name: 'schema_version', type: 'int', default: 1 }) schemaVersion: number;
+  /**
+   * The server's HMAC over the row's identity and classification, under the
+   * `cmq-registry-v1` label. `null` on a row the migration back-filled (no key
+   * reaches SQL) and on a row written by something other than this server;
+   * neither is trusted as a classification.
+   */
+  @Column({ type: 'varchar', length: 64, nullable: true }) signature: string | null;
+  /** active | tombstoned — a deleted question leaves its row behind, tombstoned. */
+  @Column({ type: 'varchar', length: 16, default: 'active' }) lifecycle: string;
+  @Column({ name: 'tombstoned_at', ...ts, nullable: true }) tombstonedAt: Date | null;
+  @Column({ name: 'tombstone_reason', type: 'varchar', length: 120, nullable: true }) tombstoneReason: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
 // ---------------------------------------------------- AI Content Studio
 //
 // Everything here belongs to the super-admin-only Xdars AI Content Studio.
@@ -1767,6 +1822,7 @@ export const ENTITIES = [
   CmqImportReview,
   CmqImportApproval,
   CmqSourceDocument,
+  CmqQuestionRegistry,
   EducationalSource,
   EducationalSourceFile,
   EducationalSourcePage,
