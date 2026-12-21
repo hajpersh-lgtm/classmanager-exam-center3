@@ -1,6 +1,6 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from './cmq-import-approval';
-import { signContentApproval } from './cmq-provenance';
+import { signContentApproval, verifyContentApprovalSignature } from './cmq-provenance';
 import type { CmqContentApproval } from './cmq-provenance';
 
 export type { CmqContentApproval };
@@ -213,13 +213,14 @@ export function cmqRouteContentBlocker(draft: any, content: { verdict?: string; 
  * content it was computed for. A stored approval for other content (an edited
  * row, a copied block) authorizes nothing.
  */
-export function cmqContentApproved(evidence: any): boolean {
+export function cmqContentApproved(evidence: any, questionRowId?: string | null): boolean {
   const approval = evidence && typeof evidence === 'object' ? evidence.approval : null;
   if (!approval || typeof approval !== 'object') return false;
   if (typeof approval.by !== 'string' || !approval.by.trim()) return false;
   if (typeof approval.at !== 'string' || Number.isNaN(Date.parse(approval.at))) return false;
   const fingerprint = typeof evidence.contentFingerprint === 'string' ? evidence.contentFingerprint : '';
-  return !!fingerprint && approval.contentFingerprint === fingerprint;
+  if (!fingerprint || approval.contentFingerprint !== fingerprint) return false;
+  return !!questionRowId && verifyContentApprovalSignature(questionRowId, approval);
 }
 
 /**
@@ -298,7 +299,8 @@ export function preserveSourceEvidence<T extends CmqSourceEvidence>(previous: an
 export function carryContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
   previous: any,
   next: T,
-  approvable: boolean
+  approvable: boolean,
+  questionRowId?: string | null
 ): T {
   const approval = previous && typeof previous === 'object' ? previous.approval : null;
   // Content the document no longer settles carries no approval either: the
@@ -307,5 +309,6 @@ export function carryContentApproval<T extends { verdict?: string; contentFinger
   const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
   const after = typeof next.contentFingerprint === 'string' ? next.contentFingerprint : '';
   if (!before || before !== after) return next;
+  if (!questionRowId || !verifyContentApprovalSignature(questionRowId, approval)) return next;
   return { ...next, approval };
 }
