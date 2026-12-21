@@ -227,6 +227,46 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
   const cmqExamId = await examWith(designer, [cmqQuestionId], 'آزمون منبع‌دار');
   const cmqEntryId = await publishToBank(designer, cmqExamId);
 
+  await t.test('republishing a CMQ exam after its approved question changes is refused', async () => {
+    const before = await ctx.dataSource.query(
+      'SELECT count(*)::int AS count FROM shared_exam_versions WHERE shared_exam_id = $1',
+      [cmqEntryId]
+    );
+    assert.equal(Number(before[0].count), 1);
+
+    const changed = await ctx.dataSource.query(
+      `UPDATE questions
+          SET payload = jsonb_set(payload, '{text}', to_jsonb($2::text), false)
+        WHERE id = $1
+        RETURNING id`,
+      [cmqQuestionId, 'متن دستکاری‌شده بدون تطبیق با سند منبع']
+    );
+    assert.equal(changed.length, 1);
+
+    const refused = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${designer.workspaceId}/shared-exams`,
+      { examId: cmqExamId, field: 'ریاضی و فیزیک', chapter: 'نیرو', topic: 'نیرو', difficulty: 'متوسط' },
+      designer.token
+    );
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /محتوای این سؤال پس از تأیید منبع تغییر کرده است/);
+
+    const after = await ctx.dataSource.query(
+      'SELECT count(*)::int AS count FROM shared_exam_versions WHERE shared_exam_id = $1',
+      [cmqEntryId]
+    );
+    assert.equal(Number(after[0].count), 1, 'a rejected publication must not create a new bank version');
+    const frozen = await ctx.dataSource.query(
+      `SELECT snapshot->'questions'->0->>'text' AS text
+         FROM shared_exams
+        WHERE id = $1`,
+      [cmqEntryId]
+    );
+    assert.equal(frozen[0].text, 'نیروی وارد بر جسم برابر است با', 'the already-published immutable snapshot stays unchanged');
+  });
+
   const designerDocumentId = String(
     (await ctx.dataSource.query('SELECT id FROM cmq_source_documents WHERE workspace_id = $1', [designer.workspaceId]))[0]
       .id
