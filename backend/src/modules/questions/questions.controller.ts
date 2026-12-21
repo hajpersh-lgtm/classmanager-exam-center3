@@ -28,6 +28,7 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
+import { cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
 import {
   answerChanged,
   carryCmqProvenance,
@@ -1004,6 +1005,19 @@ export class QuestionsController {
     const actor = userId(principal);
     await this.access.requireManager(actor, row.workspaceId);
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
+    // Publishing a bank question is also a public CMQ boundary. Re-prove any
+    // CMQ row here; a missing evidence block must not turn it into an ordinary
+    // question, and a valid block must still resolve to this workspace's source.
+    const cmqPayload: any = row.payload || {};
+    if (cmqPayload.cmq && typeof cmqPayload.cmq === 'object' && !Array.isArray(cmqPayload.cmq)) {
+      const evidence = cmqPayload.cmq.sourceEvidence;
+      let verdict = cmqExamVerdict(cmqPayload, null, row.id);
+      if (verdict === 'document_missing') {
+        const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
+        verdict = cmqExamVerdict(cmqPayload, source, row.id);
+      }
+      if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
+    }
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
