@@ -769,16 +769,31 @@ export class SharedExamsController {
 
   /**
    * The bank entry of one source exam, created on its first publication.
-   * A concurrent first publication loses the unique index and simply reads the
-   * row the winner inserted.
+   * A concurrent first publication loses `shared_exams_source_uq` and simply
+   * reads the row the winner inserted.
+   *
+   * The insert runs inside a savepoint because a unique violation aborts the
+   * whole transaction in PostgreSQL: without it the losing request could not
+   * read the winner's row — every later statement in its transaction would fail
+   * with 25P02 — and a double click would answer 500 instead of publishing the
+   * same entry.
    */
   private async entryForPublish(tx: EntityManager, workspaceId: string, examId: string): Promise<SharedExam> {
     const repo = tx.getRepository(SharedExam);
     const found = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
     if (found) return found;
+    await tx.query('SAVEPOINT shared_exam_entry');
     try {
-      return await repo.save({ workspaceId, sourceExamId: examId, status: 'published', currentVersion: 0 } as any);
+      const created = await repo.save({
+        workspaceId,
+        sourceExamId: examId,
+        status: 'published',
+        currentVersion: 0
+      } as any);
+      await tx.query('RELEASE SAVEPOINT shared_exam_entry');
+      return created;
     } catch (error: any) {
+      await tx.query('ROLLBACK TO SAVEPOINT shared_exam_entry');
       if (error?.code === '23505') {
         const again = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
         if (again) return again;

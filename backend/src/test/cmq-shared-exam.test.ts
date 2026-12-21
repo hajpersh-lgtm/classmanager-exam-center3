@@ -228,20 +228,36 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
   const cmqEntryId = await publishToBank(designer, cmqExamId);
 
   await t.test('republishing a CMQ exam after its approved question changes is refused', async () => {
-    const before = await ctx.dataSource.query(
-      'SELECT count(*)::int AS count FROM shared_exam_versions WHERE shared_exam_id = $1',
+    // The baseline the assertions below compare against: the one version the
+    // first publication froze, and the snapshot the bank currently serves.
+    const versionsBefore = await ctx.dataSource.query(
+      'SELECT id, version, content_hash FROM shared_exam_versions WHERE shared_exam_id = $1 ORDER BY version',
       [cmqEntryId]
     );
-    assert.equal(Number(before[0].count), 1);
+    assert.equal(versionsBefore.length, 1, 'the first publication froze exactly one version');
+    const frozenVersionId = String(versionsBefore[0].id);
+    const frozenHash = String(versionsBefore[0].content_hash);
+    const entryBefore = await ctx.dataSource.query(
+      'SELECT snapshot, current_version, content_hash, status FROM shared_exams WHERE id = $1',
+      [cmqEntryId]
+    );
+    assert.equal(Number(entryBefore[0].current_version), 1);
 
-    const changed = await ctx.dataSource.query(
+    // A write that can reach the question row but not the server's signing key:
+    // the stored text no longer matches the content the approval was signed for.
+    const tamperedText = 'متن دستکاری‌شده بدون تطبیق با سند منبع';
+    await ctx.dataSource.query(
       `UPDATE questions
           SET payload = jsonb_set(payload, '{text}', to_jsonb($2::text), false)
-        WHERE id = $1
-        RETURNING id`,
-      [cmqQuestionId, 'متن دستکاری‌شده بدون تطبیق با سند منبع']
+        WHERE id = $1`,
+      [cmqQuestionId, tamperedText]
     );
-    assert.equal(changed.length, 1);
+    // TypeORM answers an UPDATE with [rows, affectedRows], so the tamper is
+    // proved by reading the row back rather than by that return value.
+    const tampered = await ctx.dataSource.query('SELECT payload->>\'text\' AS text FROM questions WHERE id = $1', [
+      cmqQuestionId
+    ]);
+    assert.equal(tampered[0].text, tamperedText, 'the stored question really carries the changed text now');
 
     const refused = await helpers.api(
       ctx,
@@ -253,18 +269,26 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
     assert.match(String(refused.body.error?.message || ''), /محتوای این سؤال پس از تأیید منبع تغییر کرده است/);
 
-    const after = await ctx.dataSource.query(
-      'SELECT count(*)::int AS count FROM shared_exam_versions WHERE shared_exam_id = $1',
+    const versionsAfter = await ctx.dataSource.query(
+      'SELECT id, version, content_hash FROM shared_exam_versions WHERE shared_exam_id = $1 ORDER BY version',
       [cmqEntryId]
     );
-    assert.equal(Number(after[0].count), 1, 'a rejected publication must not create a new bank version');
-    const frozen = await ctx.dataSource.query(
-      `SELECT snapshot->'questions'->0->>'text' AS text
-         FROM shared_exams
-        WHERE id = $1`,
+    assert.equal(versionsAfter.length, 1, 'a rejected publication must not create a new bank version');
+    assert.equal(String(versionsAfter[0].id), frozenVersionId, 'the frozen version row is the same one');
+    assert.equal(String(versionsAfter[0].content_hash), frozenHash, 'its content hash was not rewritten');
+    const entryAfter = await ctx.dataSource.query(
+      'SELECT snapshot, current_version, content_hash, status FROM shared_exams WHERE id = $1',
       [cmqEntryId]
     );
-    assert.equal(frozen[0].text, 'نیروی وارد بر جسم برابر است با', 'the already-published immutable snapshot stays unchanged');
+    assert.deepEqual(entryAfter[0].snapshot, entryBefore[0].snapshot, 'the published snapshot stays byte for byte what it was');
+    assert.equal(Number(entryAfter[0].current_version), 1, 'the entry still points at its first version');
+    assert.equal(String(entryAfter[0].content_hash), String(entryBefore[0].content_hash));
+    assert.equal(entryAfter[0].status, entryBefore[0].status);
+    assert.equal(
+      entryAfter[0].snapshot.questions[0].text,
+      'نیروی وارد بر جسم برابر است با',
+      'the already-published immutable snapshot stays unchanged'
+    );
   });
 
   const designerDocumentId = String(

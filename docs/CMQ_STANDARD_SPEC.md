@@ -377,6 +377,15 @@ receiving workspace (the route answers `404`, exactly like a missing document).
 
 That leaves one honest state and one secure way out of it:
 
+- Publication to the bank is the last re-check, and it happens before anything is frozen:
+  `POST /workspaces/:id/shared-exams` reads the exam, its links and every question under share
+  locks, recomputes the verdict with each question's own row id (`cmqExamVerdict`), and refuses
+  the whole request with `422` when any question is not `ok` — a changed fingerprint, an approval
+  this server did not sign for that row, a `needs_review` question nobody approved, a `rejected`
+  verdict or a source document that is no longer readable. The snapshot is built from those same
+  locked rows, so the content that is checked is the content that is frozen, and a refused
+  publication writes no version row and rewrites neither the entry nor its snapshot. One unusable
+  question refuses the entire exam: nothing is frozen partially.
 - The copy keeps its provenance, its evidence and its recorded approval, so the CMQ policy still
   applies to it — a received question never becomes an ordinary question.
 - The import route evaluates the policy as the copy is created and returns `cmqNeedsSource`, the
