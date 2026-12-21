@@ -713,6 +713,39 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
   });
 
+  await t.test('removing CMQ source evidence does not turn the question into an ordinary question', async () => {
+    const actor = await teacher('شواهد حذف‌شده');
+    const questionId = await importVerifiedQuestion(actor);
+    await ctx.dataSource.query(
+      "UPDATE questions SET payload = payload #- '{cmq,sourceEvidence}' WHERE id = $1",
+      [questionId]
+    );
+
+    const refused = await createExam(actor, [questionId], 'آزمون بدون شواهد منبع');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+    assert.equal(await examCount(actor), 0, 'a CMQ row without evidence never reaches an exam');
+  });
+
+  await t.test('a CMQ question cannot be published to the question bank after its evidence is removed', async () => {
+    const actor = await teacher('انتشار بدون شواهد');
+    const questionId = await importVerifiedQuestion(actor);
+    await ctx.dataSource.query(
+      "UPDATE questions SET payload = payload #- '{cmq,sourceEvidence}' WHERE id = $1",
+      [questionId]
+    );
+
+    const refused = await helpers.api(ctx, 'POST', `/questions/${questionId}/publish`, {}, actor.token);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+    const rows = await ctx.dataSource.query(
+      'SELECT visibility, publish_status FROM questions WHERE id = $1',
+      [questionId]
+    );
+    assert.equal(rows[0].visibility, 'private');
+    assert.equal(rows[0].publish_status, 'private');
+  });
+
   // ------------------------------------------------------- the approval's proof
 
   /** Rewrites one field of the stored approval, leaving the rest in place. */
