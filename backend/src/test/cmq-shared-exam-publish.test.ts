@@ -295,6 +295,21 @@ test('the shared bank freezes a CMQ question only while the server can still vou
     assert.equal(String(versions[0].id), String(first.id), 'the frozen version is the same row');
   });
 
+  await t.test('a CMQ exam cannot be published when its source evidence was removed', async () => {
+    const actor = await teacher('انتشار بدون شواهد');
+    const questionId = await importQuestion(actor);
+    const examId = await examWith(actor, [questionId], 'آزمون بدون شواهد منبع');
+    await ctx.dataSource.query(
+      "UPDATE questions SET payload = payload #- '{cmq,sourceEvidence}' WHERE id = $1",
+      [questionId]
+    );
+
+    const refused = await publishAttempt(actor, examId);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+    assert.equal(await entriesFor(examId), 0, 'no shared-bank entry is created without CMQ evidence');
+  });
+
   await t.test('changing approved content after approval is refused', async () => {
     // Each field is part of the reviewed content, so each one alone has to void
     // the approval the question was published with.
