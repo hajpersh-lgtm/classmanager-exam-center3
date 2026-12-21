@@ -1048,6 +1048,17 @@
       return { verdict: CONTENT.rejected, reasons: [contentReason('CONTENT_EMPTY', 'سؤال ساختار معتبری ندارد.')], page: null, evidence: null };
     }
     const reasons = [];
+    // The current server extractor proves text only; it does not compare an
+    // attached image or external media URL with pixels in the uploaded PDF.
+    // Such media must therefore stay out of verified/approvable CMQ content.
+    const hasUnverifiedMedia = !!String(draft.mediaUrl || '').trim() ||
+      (Array.isArray(draft.assets) && draft.assets.length > 0);
+    if (hasUnverifiedMedia) {
+      reasons.push(contentReason(
+        'CONTENT_MEDIA_NOT_VERIFIED',
+        'رسانه یا تصویر این سؤال با سند PDF تطبیق داده نشده است؛ تا زمانی که خود رسانه از منبع قابل اثبات نباشد، این سؤال قابل تأیید نیست.'
+      ));
+    }
     const page = toNumber(draft.page);
     const hasPage = page != null && page > 0;
     // The extraction the app itself made of the uploaded file, if the caller
