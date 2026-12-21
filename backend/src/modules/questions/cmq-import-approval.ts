@@ -58,6 +58,9 @@ const CONTENT_FIELDS = [
   'scoreState',
   'explanation',
   'formulas',
+  // Legacy/direct media URLs are reviewed content too; changing one must void
+  // the approval even when the binary assets array is unchanged.
+  'mediaUrl',
   'grade',
   'branch',
   'field',
