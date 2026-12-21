@@ -756,16 +756,16 @@ test('a content approval is recognized and carried only with its valid signature
     assert.equal(cmqContentApproved(evidence), false);
 
     const next = { verdict: 'needs_review', contentFingerprint: HASH };
-    assert.ok(carryContentApproval(evidence, next, true, 'row-1').approval);
-    assert.equal(carryContentApproval(evidence, next, true, 'row-2').approval, undefined);
-    assert.equal(carryContentApproval(evidence, next, true).approval, undefined);
+    assert.ok((carryContentApproval(evidence, next, true, 'row-1') as any).approval);
+    assert.equal((carryContentApproval(evidence, next, true, 'row-2') as any).approval, undefined);
+    assert.equal((carryContentApproval(evidence, next, true) as any).approval, undefined);
     assert.equal(
-      carryContentApproval(evidence, { ...next, contentFingerprint: 'b'.repeat(64) }, true, 'row-1').approval,
+      (carryContentApproval(evidence, { ...next, contentFingerprint: 'b'.repeat(64) }, true, 'row-1') as any).approval,
       undefined
     );
     const forged = { ...evidence, approval: { ...evidence.approval, signature: 'f'.repeat(64) } };
     assert.equal(cmqContentApproved(forged, 'row-1'), false);
-    assert.equal(carryContentApproval(forged, next, true, 'row-1').approval, undefined);
-    assert.equal(carryContentApproval(evidence, next, false, 'row-1').approval, undefined);
+    assert.equal((carryContentApproval(forged, next, true, 'row-1') as any).approval, undefined);
+    assert.equal((carryContentApproval(evidence, next, false, 'row-1') as any).approval, undefined);
   });
 });
