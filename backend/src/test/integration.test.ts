@@ -1840,67 +1840,25 @@ test('Xdars API — integration', async (t) => {
     assert.equal(other.body.length, 0, 'another student never sees this assignment');
   });
 
-  await t.test('CMQ question images travel with the question into the student snapshot', async () => {
+  await t.test('ordinary question images travel with the question into the student snapshot', async () => {
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
       'base64'
     );
     const dataUrl = 'data:image/png;base64,' + png.toString('base64');
-    // The import route only stores questions the teacher approved one by one in
-    // a review session, so this fixture opens a session and approves the draft
-    // first — exactly what the review screen does.
-    const imageDraft = {
+    const created = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
       type: 'mcq',
       text: 'شکل زیر چه رنگی است؟',
       options: ['قرمز', 'آبی'],
       correct: 0,
-      cmq: {
-        sourceFile: 'colors.pdf',
-        questionId: 'q-1',
-        originalType: 'single_choice',
-        page: 1,
-        provenance: 'explicit'
-      },
       assets: [
         { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
         { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
       ]
-    };
-    // The question is grounded in a document the teacher really uploaded: the
-    // import refuses anything the server can not find in that file.
-    const sourcePdf = textPdf('شکل زیر چه رنگی است؟ قرمز آبی');
-    const uploadedSource = await api(
-      ctx,
-      'POST',
-      `/workspaces/${state.workspaceId}/cmq-source-documents`,
-      { fileName: 'colors.pdf', dataBase64: sourcePdf.toString('base64') },
-      state.teacher.accessToken
-    );
-    assert.equal(uploadedSource.status, 201, JSON.stringify(uploadedSource.body));
-    const review = await api(
-      ctx,
-      'POST',
-      `/workspaces/${state.workspaceId}/cmq-reviews`,
-      { sourceFile: 'colors.pdf', sourceDocumentId: uploadedSource.body.document.id },
-      state.teacher.accessToken
-    );
-    assert.equal(review.status, 201, JSON.stringify(review.body));
-    const reviewId = review.body.review.id as string;
-    const approval = await api(
-      ctx,
-      'POST',
-      `/workspaces/${state.workspaceId}/cmq-reviews/${reviewId}/approvals`,
-      { draftKey: 'q-1', question: imageDraft },
-      state.teacher.accessToken
-    );
-    assert.equal(approval.status, 201, JSON.stringify(approval.body));
-    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
-      reviewId,
-      questions: [{ draftKey: 'q-1', question: imageDraft }]
     }, state.teacher.accessToken);
-    assert.equal(imported.status, 201, JSON.stringify(imported.body));
-    const question = imported.body.questions[0];
-    assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const question = created.body;
+    assert.equal(question.assets[0].dataUrl, dataUrl, 'the question image is stored with the question');
 
     // A bank list row reports the image count and never carries the bytes, so
     // the card can show "۱ تصویر" without downloading the inline data URL.
