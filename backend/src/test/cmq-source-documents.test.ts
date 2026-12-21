@@ -67,13 +67,13 @@ function textPdf(persianText: string): Buffer {
 function manyPagePdf(count: number): Buffer {
   const kids = Array.from({ length: count }, (_, index) => `${index + 3} 0 R`).join(' ');
   const objects = [
-    '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
-    `2 0 obj\\n<< /Type /Pages /Kids [${kids}] /Count ${count} >>\\nendobj\\n`,
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${count} >>\nendobj\n`,
     ...Array.from({ length: count }, (_, index) =>
-      `${index + 3} 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\\nendobj\\n`
+      `${index + 3} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n`
     )
   ];
-  return Buffer.from(`%PDF-1.4\\n${objects.join('')}trailer\\n<< /Root 1 0 R >>\\n%%EOF\\n`, 'latin1');
+  return Buffer.from(`%PDF-1.4\n${objects.join('')}trailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
 }
 
 test('PDF page limits are enforced before any page content is extracted', () => {
