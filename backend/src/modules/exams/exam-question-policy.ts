@@ -1,7 +1,6 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { buildContentEvidence, cmqContentApproved } from '../questions/cmq-source-verify';
-import { verifyContentApprovalSignature } from '../questions/cmq-provenance';
 
 /**
  * Whether one question may be attached to an exam.
