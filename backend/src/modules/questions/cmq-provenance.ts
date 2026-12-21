@@ -687,16 +687,20 @@ export function mergeCmqProvenance(
  * verbatim; the copy relationship itself is recorded by the row's own
  * `sourceQuestionId`/`sourceSharedExamId`, never by rewriting provenance.
  *
- * A confirmation does not travel: its signature is bound to the *source* row,
- * so on a brand-new row it could never verify. The copy therefore keeps the
- * claim (`sourceProvenance`) and starts as `unknown` instead of inheriting a
- * confirmation no teacher made for it.
+ * Neither a confirmation nor a content approval travels: both signatures are
+ * bound to the *source* row, so on a brand-new row they could never verify.
+ * The copy therefore keeps the claim (`sourceProvenance`), the evidence and its
+ * fingerprint, but starts as `unknown` with no approval instead of inheriting a
+ * review no teacher made for it.
  */
 export function carryCmqProvenance(source: unknown): CmqProvenance | null {
   const block = sanitizeCmqProvenance(source, { preserveTimestamps: true });
   if (!block) return null;
-  if (block.provenance !== 'teacher_confirmed') return block;
-  return { ...block, provenance: 'unknown', confirmation: null };
+  const carried = block.sourceEvidence
+    ? { ...block, sourceEvidence: { ...block.sourceEvidence, approval: null } }
+    : block;
+  if (carried.provenance !== 'teacher_confirmed') return carried;
+  return { ...carried, provenance: 'unknown', confirmation: null };
 }
 
 /**

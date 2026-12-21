@@ -1,6 +1,6 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from './cmq-import-approval';
-import { signContentApproval } from './cmq-provenance';
+import { signContentApproval, verifyContentApprovalSignature } from './cmq-provenance';
 import type { CmqContentApproval } from './cmq-provenance';
 
 export type { CmqContentApproval };
@@ -200,15 +200,18 @@ export function cmqRouteContentBlocker(draft: any, content: { verdict?: string; 
 /**
  * Whether the stored evidence carries the teacher's explicit approval of the
  * content it was computed for. A stored approval for other content (an edited
- * row, a copied block) authorizes nothing.
+ * row, a copied block) authorizes nothing, and the approval must prove itself
+ * with the server's signature bound to this exact question row: an unsigned,
+ * forged or re-targeted approval is never treated as a review.
  */
-export function cmqContentApproved(evidence: any): boolean {
+export function cmqContentApproved(evidence: any, questionRowId?: string | null): boolean {
   const approval = evidence && typeof evidence === 'object' ? evidence.approval : null;
   if (!approval || typeof approval !== 'object') return false;
   if (typeof approval.by !== 'string' || !approval.by.trim()) return false;
   if (typeof approval.at !== 'string' || Number.isNaN(Date.parse(approval.at))) return false;
   const fingerprint = typeof evidence.contentFingerprint === 'string' ? evidence.contentFingerprint : '';
-  return !!fingerprint && approval.contentFingerprint === fingerprint;
+  if (!fingerprint || approval.contentFingerprint !== fingerprint) return false;
+  return !!questionRowId && verifyContentApprovalSignature(questionRowId, approval);
 }
 
 /**
@@ -242,14 +245,18 @@ export function withContentApproval<T extends { verdict?: string; contentFingerp
  * An approval is given for one exact content, so it survives only while the
  * content fingerprint is unchanged: an edit that rewrites the text, an option,
  * the answer, the points or the explanation produces a different fingerprint and
- * the approval is dropped, leaving the question to be approved again. The
- * previous approval is never rewritten — it is simply not carried, and the audit
- * trail of the original approval stays in the audit log.
+ * the approval is dropped, leaving the question to be approved again. It must
+ * also still verify against this question row: an approval copied from another
+ * row, or one whose signature does not prove this content, is dropped instead
+ * of being carried and blocking a fresh approval. The previous approval is never
+ * rewritten — it is simply not carried, and the audit trail of the original
+ * approval stays in the audit log.
  */
 export function carryContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
   previous: any,
   next: T,
-  approvable: boolean
+  approvable: boolean,
+  questionRowId?: string | null
 ): T {
   const approval = previous && typeof previous === 'object' ? previous.approval : null;
   // Content the document no longer settles carries no approval either: the
@@ -258,5 +265,6 @@ export function carryContentApproval<T extends { verdict?: string; contentFinger
   const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
   const after = typeof next.contentFingerprint === 'string' ? next.contentFingerprint : '';
   if (!before || before !== after) return next;
+  if (!questionRowId || !verifyContentApprovalSignature(questionRowId, approval)) return next;
   return { ...next, approval };
 }

@@ -416,15 +416,20 @@ export class QuestionsController {
   /**
    * The document a bank question was grounded in, for re-grounding an edit.
    *
-   * `null` when the row carries no evidence, or when the document it names is
-   * gone: the question then simply stays in review instead of the edit failing.
+   * The document id the evidence names is tried first. A copied question that
+   * arrived from another workspace names a document this workspace can not
+   * read; the lookup falls back to the same file bytes among this workspace's
+   * own uploads, exactly as the exam gate does, so the copy can be re-approved
+   * once the teacher has the same source file here.
+   *
+   * `null` when the row carries no evidence, or when the document is gone: the
+   * question then simply stays in review instead of the edit failing.
    */
   private async questionSource(workspaceId: string, payload: any): Promise<Record<string, any> | null> {
     const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
-    const documentId = evidence && typeof evidence.documentId === 'string' ? evidence.documentId : '';
-    if (!documentId) return null;
+    if (!evidence || typeof evidence !== 'object') return null;
     try {
-      return this.cmqSources.source(await this.cmqSources.load(workspaceId, documentId));
+      return await this.cmqSources.sourceForEvidence(workspaceId, evidence);
     } catch (error) {
       return null;
     }
@@ -930,6 +935,12 @@ export class QuestionsController {
     if (existing) return { ...this.view(existing), alreadyImported: true };
     const payload: any = JSON.parse(JSON.stringify(source.payload || {}));
     delete payload.clientId;
+    // A copy is a new row, so a confirmation or content approval signed for the
+    // source row can never verify here: the copy keeps the attribution and
+    // evidence but starts unconfirmed and unapproved.
+    const provenance = carryCmqProvenance(payload.cmq);
+    if (provenance) payload.cmq = provenance;
+    else delete payload.cmq;
     Object.assign(payload, shared.taxonomy.classification(payload));
     const copy = await this.questions.save({
       workspaceId,
@@ -1584,7 +1595,8 @@ export class QuestionsController {
     const carried = carryContentApproval(
       existing && existing.cmq && existing.cmq.sourceEvidence,
       computed,
-      shared.cmq.canApproveContent(computed)
+      shared.cmq.canApproveContent(computed),
+      stamp.questionRowId || null
     );
     // A new approval is recorded only when this operation is the teacher's
     // explicit approval *and* the server's own re-grounding makes the content

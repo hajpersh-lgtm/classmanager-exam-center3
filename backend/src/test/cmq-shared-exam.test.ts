@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+import { cmqContentApproved } from '../modules/questions/cmq-source-verify';
+import { verifyContentApprovalSignature } from '../modules/questions/cmq-provenance';
 
 /**
  * CMQ questions through the shared exam bank.
@@ -179,6 +181,39 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     return imported.body.questions[0].id as string;
   }
 
+  /** Uploads the file, reviews, approves and imports one needs_review question. */
+  async function importNeedsReviewQuestion(actor: Actor): Promise<string> {
+    const documentId = await uploadSource(actor, pdf);
+    const opened = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews`,
+      { sourceFile: 'physics-final.pdf', sourceDocumentId: documentId },
+      actor.token
+    );
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const reviewId = opened.body.review.id;
+    const base = groundedQuestion();
+    const question = { ...base, cmq: { ...base.cmq, page: null } };
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question },
+      actor.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/questions/import`,
+      { reviewId, questions: [{ draftKey: 'q-1', question }] },
+      actor.token
+    );
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    return imported.body.questions[0].id as string;
+  }
+
   async function ordinaryQuestion(actor: Actor, text: string) {
     const created = await helpers.api(
       ctx,
@@ -303,5 +338,81 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.equal(published.body.status, 'published');
     assert.equal(published.body.snapshot.questions.length, 1);
     assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
+  });
+
+  await t.test('a received needs_review question does not inherit the designer’s approval', async () => {
+    const designerQuestionId = await importNeedsReviewQuestion(designer);
+    const original = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [designerQuestionId]);
+    const originalEvidence = original[0].payload.cmq.sourceEvidence;
+    assert.equal(originalEvidence.verdict, 'needs_review');
+    assert.match(String(originalEvidence.approval?.signature || ''), /^[a-f0-9]{64}$/, 'the designer approval is signed');
+    assert.equal(cmqContentApproved(originalEvidence, designerQuestionId), true);
+
+    const designerExamId = await examWith(designer, [designerQuestionId], 'آزمون نیازمند تأیید');
+    const entryId = await publishToBank(designer, designerExamId);
+
+    const approvalEvents = async (workspaceId: string) =>
+      (await ctx.dataSource.query(
+        "SELECT count(*)::int AS n FROM audit_events WHERE workspace_id = $1 AND action = 'cmq.question_source_approved'",
+        [workspaceId]
+      ))[0].n as number;
+    const receiverAuditBaseline = await approvalEvents(receiver.workspaceId);
+
+    const received = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/shared-exams/${entryId}/import`,
+      {},
+      receiver.token
+    );
+    assert.equal(received.status, 201, JSON.stringify(received.body));
+    assert.ok(received.body.cmqNeedsSource >= 1, 'the received copy is not exam-ready');
+    const copy = await helpers.api(ctx, 'GET', `/exams/${received.body.examId}`, undefined, receiver.token);
+    assert.equal(copy.status, 200, JSON.stringify(copy.body));
+    const copyId = copy.body.questions[0].questionId as string;
+    assert.notEqual(copyId, designerQuestionId);
+
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [copyId]);
+    const copyEvidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(copyEvidence.approval, null, 'the database holds no transferred approval on the new UUID');
+    assert.equal(copyEvidence.verdict, 'needs_review', 'the evidence is preserved');
+    assert.equal(copyEvidence.contentFingerprint, originalEvidence.contentFingerprint);
+    assert.equal(cmqContentApproved(copyEvidence, copyId), false, 'the old approval is not recognized for the copy');
+    assert.equal(await approvalEvents(receiver.workspaceId), receiverAuditBaseline, 'importing a copy records no approval event');
+
+    const refused = await helpers.api(ctx, 'POST', `/exams/${received.body.examId}/publish`, {}, receiver.token);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    const refusedRow = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [
+      received.body.examId
+    ]);
+    assert.equal(refusedRow[0].status, 'draft', 'nothing was published');
+    assert.equal(refusedRow[0].published_snapshot, null);
+    assert.equal(await approvalEvents(receiver.workspaceId), receiverAuditBaseline, 'a refused publish records no approval event');
+
+    // The receiver already uploaded the same source bytes earlier in this suite,
+    // so the copied question can be re-grounded and re-approved in this workspace.
+    const reapproved = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${copyId}`,
+      { approveSource: true },
+      receiver.token
+    );
+    assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
+    const after = (await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [copyId]))[0].payload.cmq
+      .sourceEvidence;
+    assert.equal(after.approval.by, receiver.userId, 'the approval names the receiving teacher');
+    assert.match(String(after.approval.signature), /^[a-f0-9]{64}$/);
+    assert.notEqual(after.approval.signature, originalEvidence.approval.signature, 'a new signature is issued for the new row');
+    assert.equal(verifyContentApprovalSignature(copyId, after.approval), true, 'it verifies for the copy');
+    assert.equal(verifyContentApprovalSignature(designerQuestionId, after.approval), false, 'and not for the designer row');
+    assert.equal(cmqContentApproved(after, copyId), true);
+    assert.equal(await approvalEvents(receiver.workspaceId), receiverAuditBaseline + 1, 'the re-approval is audited exactly once');
+
+    const published = await helpers.api(ctx, 'POST', `/exams/${received.body.examId}/publish`, {}, receiver.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+    assert.equal(published.body.snapshot.questions.length, 1);
   });
 });

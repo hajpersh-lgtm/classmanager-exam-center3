@@ -13,6 +13,7 @@ import {
   verifyRestoredCmqProvenance
 } from '../modules/questions/cmq-provenance';
 import { config, cmqConfirmationKeyProblem } from '../config';
+import { carryContentApproval, cmqContentApproved } from '../modules/questions/cmq-source-verify';
 
 // The confirmation signature needs a server-side key; the suite uses a fixed one.
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -519,6 +520,63 @@ test('a restored block without an approval stays approvable but not approved', (
   assert.equal(restored.sourceEvidence!.approval, null);
   assert.equal(restored.sourceEvidence!.verdict, 'needs_review');
   assert.equal(restored.sourceEvidence!.contentFingerprint, APPROVAL.contentFingerprint);
+});
+
+test('a content approval counts only while its signature verifies for this row and content', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const evidence = verifyRestoredCmqProvenance(approvedBlock(), 'row-1')!.sourceEvidence!;
+    assert.equal(cmqContentApproved(evidence, 'row-1'), true, 'a genuine signed approval is recognized');
+    assert.equal(cmqContentApproved(evidence, 'row-2'), false, 'the same approval is not valid for another row');
+    assert.equal(cmqContentApproved(evidence, null), false, 'without a row to bind to it proves nothing');
+    assert.equal(
+      cmqContentApproved({ ...evidence, contentFingerprint: 'd'.repeat(64) }, 'row-1'),
+      false,
+      'a changed fingerprint voids the approval'
+    );
+    assert.equal(
+      cmqContentApproved({ ...evidence, approval: { ...evidence.approval, signature: 'f'.repeat(64) } }, 'row-1'),
+      false,
+      'a wrong signature proves nothing'
+    );
+    assert.equal(
+      cmqContentApproved({ ...evidence, approval: { ...evidence.approval, signature: null } }, 'row-1'),
+      false,
+      'an unsigned approval proves nothing'
+    );
+  });
+});
+
+test('a copy drops a signed content approval but keeps the evidence it was given for', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const stored = verifyRestoredCmqProvenance(approvedBlock(), 'row-1')!;
+    const copy = carryCmqProvenance(stored)!;
+    assert.equal(copy.sourceEvidence!.approval, null, 'no signed approval travels to the new row');
+    assert.equal(copy.sourceEvidence!.verdict, 'needs_review', 'the verdict stays with the copied content');
+    assert.equal(copy.sourceEvidence!.contentFingerprint, APPROVAL.contentFingerprint);
+    assert.equal(cmqContentApproved(copy.sourceEvidence, 'row-2'), false, 'the copy is not approved');
+  });
+});
+
+test('a stored approval is carried only while its signature verifies for this row', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const stored = verifyRestoredCmqProvenance(approvedBlock(), 'row-1')!;
+    const next = { verdict: 'needs_review', contentFingerprint: APPROVAL.contentFingerprint };
+    const kept: any = carryContentApproval(stored.sourceEvidence, next, true, 'row-1');
+    assert.ok(kept.approval, 'a valid approval for this row is carried');
+    const otherRow: any = carryContentApproval(stored.sourceEvidence, next, true, 'row-2');
+    assert.equal(otherRow.approval, undefined, 'an approval signed for another row is not carried');
+    const noRow: any = carryContentApproval(stored.sourceEvidence, next, true, null);
+    assert.equal(noRow.approval, undefined, 'without a row id nothing is carried');
+    const changed: any = carryContentApproval(stored.sourceEvidence, { ...next, contentFingerprint: 'd'.repeat(64) }, true, 'row-1');
+    assert.equal(changed.approval, undefined, 'changed content drops the approval');
+    const forged: any = carryContentApproval(
+      { ...stored.sourceEvidence, approval: { ...stored.sourceEvidence!.approval, signature: 'f'.repeat(64) } },
+      next,
+      true,
+      'row-1'
+    );
+    assert.equal(forged.approval, undefined, 'a forged signature is dropped instead of carried');
+  });
 });
 
 test('the approval signature and the answer confirmation never verify for each other', () => {

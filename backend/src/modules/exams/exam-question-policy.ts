@@ -63,7 +63,11 @@ function contentSettled(evidence: any): boolean {
  *     evidence must match the stored content, so an edit, a restore or another
  *     write path voids it and the question has to be approved again.
  */
-export function cmqExamVerdict(payload: any, source: Record<string, any> | null): CmqExamVerdict {
+export function cmqExamVerdict(
+  payload: any,
+  source: Record<string, any> | null,
+  questionRowId?: string | null
+): CmqExamVerdict {
   const cmq = payload && typeof payload.cmq === 'object' && payload.cmq ? payload.cmq : null;
   const stored = cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' ? cmq.sourceEvidence : null;
   // No grounding block: nothing was claimed, so nothing has to be re-proved.
@@ -76,7 +80,10 @@ export function cmqExamVerdict(payload: any, source: Record<string, any> | null)
     return 'changed';
   }
   if (!contentSettled(stored)) return 'needs_review';
-  const approved = cmqContentApproved(stored);
+  // An approval counts only when its server signature verifies against this
+  // question row: a copied row, a forged backup or an edited fingerprint
+  // carries an approval that proves nothing.
+  const approved = cmqContentApproved(stored, questionRowId);
   // Approvable is not approved: a `needs_review` verdict exists precisely
   // because the document left something for the teacher to decide.
   if (stored.verdict !== 'verified' && !approved) return 'needs_approval';

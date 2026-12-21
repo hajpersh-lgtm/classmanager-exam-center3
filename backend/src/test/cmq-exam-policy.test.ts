@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 import { questionContentFingerprint } from '../modules/questions/cmq-import-approval';
+import { cmqContentApproved } from '../modules/questions/cmq-source-verify';
+import { verifyContentApprovalSignature } from '../modules/questions/cmq-provenance';
 
 /**
  * CMQ questions inside exams.
@@ -494,6 +496,93 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
     assert.equal(published.status, 201, JSON.stringify(published.body));
+  });
+
+  await t.test('a copied question does not inherit its approval and needs a fresh signature', async () => {
+    const actor = await teacher('کپی تأییدیه');
+    const sourceId = await importNeedsReviewQuestion(actor);
+    const before = await evidenceOf(sourceId);
+    assert.equal(before.verdict, 'needs_review');
+    assert.match(String(before.approval?.signature || ''), /^[a-f0-9]{64}$/, 'the source approval is signed');
+    assert.equal(cmqContentApproved(before, sourceId), true, 'the source approval is valid for the source row');
+
+    const approvalEvents = async () =>
+      (await ctx.dataSource.query(
+        "SELECT count(*)::int AS n FROM audit_events WHERE workspace_id = $1 AND action = 'cmq.question_source_approved'",
+        [actor.workspaceId]
+      ))[0].n as number;
+    const auditBaseline = await approvalEvents();
+
+    const duplicated = await helpers.api(ctx, 'POST', `/questions/${sourceId}/duplicate`, {}, actor.token);
+    assert.equal(duplicated.status, 201, JSON.stringify(duplicated.body));
+    const copyId = duplicated.body.id as string;
+    assert.notEqual(copyId, sourceId);
+
+    const copyEvidence = await evidenceOf(copyId);
+    assert.equal(copyEvidence.approval, null, 'the database holds no transferred approval on the copied row');
+    assert.equal(copyEvidence.verdict, 'needs_review', 'the evidence itself is preserved');
+    assert.equal(copyEvidence.contentFingerprint, before.contentFingerprint);
+    assert.equal(cmqContentApproved(copyEvidence, copyId), false, 'the old approval is not recognized for the new row');
+    assert.equal(await approvalEvents(), auditBaseline, 'copying records no approval audit event');
+
+    // Without a new approval the copy can not join an exam.
+    const refusedCreate = await createExam(actor, [copyId], 'آزمون با کپی بدون تأیید');
+    assert.equal(refusedCreate.status, 422, JSON.stringify(refusedCreate.body));
+    assert.match(String(refusedCreate.body.error?.message || ''), /صریحاً تأیید/);
+
+    // A draft that already holds the copy is refused at publish too, and writes no snapshot.
+    const draft = await createExam(actor, [sourceId], 'آزمون کپی');
+    assert.equal(draft.status, 201, JSON.stringify(draft.body));
+    await ctx.dataSource.query('UPDATE exam_questions SET question_id = $1 WHERE exam_id = $2', [copyId, draft.body.id]);
+    const refusedPublish = await helpers.api(ctx, 'POST', `/exams/${draft.body.id}/publish`, {}, actor.token);
+    assert.equal(refusedPublish.status, 422, JSON.stringify(refusedPublish.body));
+    assert.match(String(refusedPublish.body.error?.message || ''), /صریحاً تأیید/);
+    const refusedRow = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [draft.body.id]);
+    assert.equal(refusedRow[0].status, 'draft');
+    assert.equal(refusedRow[0].published_snapshot, null, 'nothing was published');
+    assert.equal(await approvalEvents(), auditBaseline, 'a refused publish records no approval event');
+
+    // The teacher re-approves the copy: a new signature bound to the new row.
+    const reapproved = await helpers.api(ctx, 'PATCH', `/questions/${copyId}`, { approveSource: true }, actor.token);
+    assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
+    const after = await evidenceOf(copyId);
+    assert.equal(after.approval.by, actor.userId, 'the approval names the signed-in teacher');
+    assert.match(String(after.approval.signature), /^[a-f0-9]{64}$/);
+    assert.notEqual(after.approval.signature, before.approval.signature, 'the new signature is bound to the new row');
+    assert.equal(verifyContentApprovalSignature(copyId, after.approval), true, 'it verifies for the copy');
+    assert.equal(verifyContentApprovalSignature(sourceId, after.approval), false, 'and not for the source row');
+    assert.equal(cmqContentApproved(after, copyId), true);
+    assert.equal(await approvalEvents(), auditBaseline + 1, 'the re-approval is audited exactly once');
+
+    const published = await helpers.api(ctx, 'POST', `/exams/${draft.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+    assert.equal(published.body.snapshot.questions.length, 1);
+  });
+
+  await t.test('changing the stored fingerprint voids a signed approval', async () => {
+    const actor = await teacher('تغییر اثر انگشت');
+    const questionId = await importNeedsReviewQuestion(actor);
+    const evidence = await evidenceOf(questionId);
+    assert.equal(cmqContentApproved(evidence, questionId), true, 'the imported approval starts valid');
+
+    // Rewrite the fingerprint the approval sits on without re-signing it.
+    const tampered = 'd'.repeat(64);
+    await ctx.dataSource.query(
+      `UPDATE questions
+          SET payload = jsonb_set(
+            jsonb_set(payload, '{cmq,sourceEvidence,contentFingerprint}', to_jsonb($2::text)),
+            '{cmq,sourceEvidence,approval,contentFingerprint}', to_jsonb($2::text)
+          )
+        WHERE id = $1`,
+      [questionId, tampered]
+    );
+    const stored = await evidenceOf(questionId);
+    assert.equal(stored.contentFingerprint, tampered);
+    assert.equal(cmqContentApproved(stored, questionId), false, 'the old signature does not cover the new fingerprint');
+    assert.equal(verifyContentApprovalSignature(questionId, stored.approval), false);
+    const refused = await createExam(actor, [questionId], 'آزمون با اثر انگشت تغییرکرده');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
   });
 
   await t.test('changing the text, an option, the answer or the explanation voids the approval', async () => {

@@ -377,8 +377,12 @@ receiving workspace (the route answers `404`, exactly like a missing document).
 
 That leaves one honest state and one secure way out of it:
 
-- The copy keeps its provenance, its evidence and its recorded approval, so the CMQ policy still
-  applies to it — a received question never becomes an ordinary question.
+- The copy keeps its provenance and its evidence (the verdict and content fingerprint), so the
+  CMQ policy still applies to it — a received question never becomes an ordinary question. A
+  recorded content approval does **not** travel: its signature is bound to the source row id, so
+  the copy starts unapproved and a `needs_review` question needs the receiving teacher's explicit
+  re-approval (`PATCH /questions/:id` with `approveSource: true`), re-grounded against this
+  workspace's own upload of the same bytes, before it can join an exam.
 - The import route evaluates the policy as the copy is created and returns `cmqNeedsSource`, the
   number of received questions this workspace can not ground yet. Publishing such an exam is
   refused with `document_missing` («سند منبع این سؤال در این فضای کاری در دسترس نیست …»), so
@@ -556,11 +560,16 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   supply one. The audit trail names each one: an import records `questions.imported` with
   `{ count, reviewId }`, so the session the approvals came from is identified, and a re-approval
   records `cmq.question_source_approved` with the verdict and the fingerprint it was given for.
-- **An approval does not survive a change.** An edit that rewrites any content field produces a
-  different fingerprint, so the approval is not carried onto the re-grounded evidence
+- **An approval does not survive a change or a copy.** An edit that rewrites any content field
+  produces a different fingerprint, so the approval is not carried onto the re-grounded evidence
   (`carryContentApproval`) and the question has to be approved again; a stored approval whose
   fingerprint does not match the evidence it sits on is dropped on read
-  (`normalizeContentApproval`), so it authorizes nothing.
+  (`normalizeContentApproval`), so it authorizes nothing. `carryContentApproval` and the exam gate
+  (`cmqContentApproved` via `cmqExamVerdict`) also verify the HMAC signature against the current
+  question row id, so an unsigned, forged or copied approval is never recognized — and a dropped
+  invalid approval can not block a fresh re-approval. Copy routes (`carryCmqProvenance` in
+  duplicate, shared-bank import and shared-exam receipt) drop the approval outright, leaving the
+  new row unapproved.
 - **The approval is outside the hash that authorized it.** The import approval hash deliberately
   excludes `sourceEvidence.approval` (`hashedEvidence` in
   `backend/src/modules/questions/cmq-import-approval.ts`), so recording the approval at import can
@@ -612,12 +621,13 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
-- **Copies keep the attribution, never the confirmation.** Duplicating a question and receiving a
-  shared exam carry the original block over; the copy relationship is the row's
-  `source_question_id`/`source_shared_exam_id`, never a rewrite of the provenance. A confirmation
-  does not travel: its signature is bound to the source row id, so on a new row it could never
-  verify. The copy keeps the claim in `sourceProvenance` and starts as `unknown` instead of
-  inheriting a confirmation no teacher made for it.
+- **Copies keep the attribution, never the confirmation or approval.** Duplicating a question,
+  importing a shared-bank question and receiving a shared exam carry the original block over; the
+  copy relationship is the row's `source_question_id`/`source_shared_exam_id`, never a rewrite of
+  the provenance. A confirmation or content approval does not travel: its signature is bound to
+  the source row id, so on a new row it could never verify. The copy keeps the claim in
+  `sourceProvenance` and the evidence (verdict and fingerprint) but starts as `unknown` with
+  `approval: null` instead of inheriting a review no teacher made for it.
 - **Frozen and hidden where it should be.** A published exam snapshot keeps the block it was
   published with (and so does each student attempt). It is never part of the content hash used
   for duplicate detection, never indexed for search, never shown in the shared bank, and never

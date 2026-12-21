@@ -485,7 +485,9 @@ export class SharedExamsController {
         const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
         if (!evidence) continue;
         const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
-        const verdict = cmqExamVerdict(payload, source);
+        // The copy has no row id yet and carries no transferred approval, so
+        // its own exam gate re-checks the signature against the new row later.
+        const verdict = cmqExamVerdict(payload, source, null);
         if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
       }
       return { existing: null, created, questions, cmqBlocked };
