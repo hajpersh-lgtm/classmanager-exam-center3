@@ -199,8 +199,10 @@ export class SharedExamsController {
         // A CMQ provenance block without its evidence is not an ordinary
         // question: the bank publication must fail closed instead of silently
         // skipping the source gate when evidence was stripped from a backup or row.
-        if (!payload.cmq || typeof payload.cmq !== 'object') continue;
-        const evidence = payload.cmq.sourceEvidence;
+        if (!Object.prototype.hasOwnProperty.call(payload, 'cmq')) continue;
+        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
+          ? payload.cmq.sourceEvidence
+          : null;
         const quick = cmqExamVerdict(payload, null, question.id);
         let verdict = quick;
         if (quick === 'document_missing') {
@@ -551,9 +553,13 @@ export class SharedExamsController {
       const cmqBlocked: Array<{ verdict: string; text: string }> = [];
       for (const question of await copiedQuestions(tx, created.id)) {
         const payload: any = question.payload || {};
-        const evidence = payload.cmq && payload.cmq.sourceEvidence;
-        if (!evidence) continue;
-        const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
+        if (!Object.prototype.hasOwnProperty.call(payload, 'cmq')) continue;
+        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
+          ? payload.cmq.sourceEvidence
+          : null;
+        const source = evidence
+          ? await this.cmqSources.sourceForEvidence(workspaceId, evidence)
+          : null;
         const verdict = cmqExamVerdict(payload, source, question.id);
         if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
       }
