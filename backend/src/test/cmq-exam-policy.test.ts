@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 import { questionContentFingerprint } from '../modules/questions/cmq-import-approval';
+import { cmqExamVerdict } from '../modules/exams/exam-question-policy';
 
 /**
  * CMQ questions inside exams.
@@ -31,6 +32,18 @@ process.env.NATIONAL_CODE_ENC_KEY =
   process.env.NATIONAL_CODE_ENC_KEY || 'cmq-exam-national-code-encryption-key-2026';
 process.env.CMQ_CONFIRMATION_HMAC_KEY =
   process.env.CMQ_CONFIRMATION_HMAC_KEY || 'cmq-exam-confirmation-signing-root-2026';
+
+test('malformed CMQ markers never downgrade a question to ordinary content', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  for (const cmq of [null, 'forged', 7, [], false]) {
+    assert.equal(
+      cmqExamVerdict({ text: 'سؤال', cmq }, null, id),
+      'needs_review',
+      `malformed CMQ marker ${String(cmq)} must fail closed`
+    );
+  }
+  assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id), 'not_cmq');
+});
 
 const BASE_URL = process.env.DATABASE_URL_TEST || 'postgres://******@localhost:55432/cmec_test';
 const DB_NAME = `cmec_cmq_exam_${process.pid}_${randomBytes(3).toString('hex')}_test`;
