@@ -199,7 +199,7 @@ export class SharedExamsController {
         // A CMQ provenance block without its evidence is not an ordinary
         // question: the bank publication must fail closed instead of silently
         // skipping the source gate when evidence was stripped from a backup or row.
-        if (!payload.cmq || typeof payload.cmq !== 'object' || Array.isArray(payload.cmq)) continue;
+        if (!payload.cmq || typeof payload.cmq !== 'object') continue;
         const evidence = payload.cmq.sourceEvidence;
         const quick = cmqExamVerdict(payload, null, question.id);
         let verdict = quick;
