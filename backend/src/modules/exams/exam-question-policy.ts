@@ -95,8 +95,12 @@ export function cmqExamVerdict(
 ): CmqExamVerdict {
   const cmq = payload && typeof payload.cmq === 'object' && payload.cmq ? payload.cmq : null;
   const stored = cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' ? cmq.sourceEvidence : null;
-  // No grounding block: nothing was claimed, so nothing has to be re-proved.
-  if (!stored) return 'not_cmq';
+  // A row that still carries CMQ provenance but has lost its server evidence is
+  // not an ordinary question. Treat a stripped/null evidence block as an
+  // ungrounded CMQ question and fail closed; only a row with no CMQ block at all
+  // follows the ordinary-question policy.
+  if (!cmq) return 'not_cmq';
+  if (!stored) return 'needs_review';
   if (stored.verdict === 'rejected') return 'rejected';
   // Evidence that can not be tied to the current content is not proof of
   // anything: the row was edited, restored or written by another path after the
