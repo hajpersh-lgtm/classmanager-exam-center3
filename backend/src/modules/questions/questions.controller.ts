@@ -1009,7 +1009,7 @@ export class QuestionsController {
     // CMQ row here; a missing evidence block must not turn it into an ordinary
     // question, and a valid block must still resolve to this workspace's source.
     const cmqPayload: any = row.payload || {};
-    if (cmqPayload.cmq && typeof cmqPayload.cmq === 'object' && !Array.isArray(cmqPayload.cmq)) {
+    if (cmqPayload.cmq && typeof cmqPayload.cmq === 'object') {
       const evidence = cmqPayload.cmq.sourceEvidence;
       let verdict = cmqExamVerdict(cmqPayload, null, row.id);
       if (verdict === 'document_missing') {
