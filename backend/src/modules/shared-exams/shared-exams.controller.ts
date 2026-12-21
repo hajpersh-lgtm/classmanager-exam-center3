@@ -20,7 +20,7 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
-import { cmqExamVerdict } from '../exams/exam-question-policy';
+import { cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { copyExamFromSnapshot } from './copy';
 import { examContentHash as contentHash } from './hash';
@@ -157,17 +157,62 @@ export class SharedExamsController {
     const ctx = await this.access.requireManager(user, workspaceId);
     const examId = String(body?.examId || '');
     if (!isUuid(examId)) throw errors.validation('آزمون انتخاب‌شده معتبر نیست.');
-    const exam = await this.exams.findOne({ where: { id: examId } });
-    if (!exam || exam.workspaceId !== workspaceId) throw errors.notFound('آزمون پیدا نشد.');
-    if (exam.status === 'archived') throw errors.conflict('آزمون بایگانی‌شده قابل انتشار در بانک نیست.');
+    // Read and validate the source exam, its links and every question under
+    // share locks. The snapshot is built from those exact locked rows, so a
+    // concurrent edit can neither slip between CMQ verification and snapshot
+    // creation nor publish content that was never verified.
+    const snapshot = await this.dataSource.transaction(async (tx) => {
+      await tx.query('SELECT id FROM exams WHERE id = $1 AND workspace_id = $2 FOR SHARE', [examId, workspaceId]);
+      const exam = await tx.getRepository(Exam).findOne({ where: { id: examId, workspaceId } });
+      if (!exam) throw errors.notFound('آزمون پیدا نشد.');
+      if (exam.status === 'archived') throw errors.conflict('آزمون بایگانی‌شده قابل انتشار در بانک نیست.');
 
-    const links = await this.links.find({ where: { examId }, order: { position: 'ASC' } });
-    if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار در بانک نیست.');
-    const bankQuestions = await this.questions.findByIds(links.map((link) => link.questionId));
-    if (bankQuestions.length !== links.length) throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
+      const links = await tx.getRepository(ExamQuestion)
+        .createQueryBuilder('link')
+        .setLock('pessimistic_read')
+        .where('link.exam_id = :examId', { examId })
+        .orderBy('link.position', 'ASC')
+        .getMany();
+      if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار در بانک نیست.');
 
-    const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
-    const snapshot = buildSnapshot(exam, links, bankQuestions, workspaceGrading);
+      const ids = Array.from(new Set(links.map((link) => link.questionId)));
+      const lockedQuestions = await tx.getRepository(Question)
+        .createQueryBuilder('question')
+        .setLock('pessimistic_read')
+        .where('question.id IN (:...ids)', { ids })
+        .getMany();
+      const byId = new Map(lockedQuestions.map((question) => [question.id, question]));
+      const bankQuestions = links.map((link) => byId.get(link.questionId));
+      if (bankQuestions.some((question) => !question)) {
+        throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
+      }
+
+      const sources = new Map<string, Record<string, any> | null>();
+      for (const question of bankQuestions as Question[]) {
+        if (question.workspaceId !== workspaceId) {
+          throw errors.validation('یکی از سؤال‌های آزمون متعلق به این فضای کاری نیست.');
+        }
+        if (question.status !== 'active') {
+          throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در بانک آزمون منتشر کرد.', { questionId: question.id });
+        }
+        const payload: any = question.payload || {};
+        const evidence = payload.cmq && payload.cmq.sourceEvidence;
+        if (!evidence || typeof evidence !== 'object') continue;
+        const quick = cmqExamVerdict(payload, null, question.id);
+        let verdict = quick;
+        if (quick === 'document_missing') {
+          const key = `${question.workspaceId}:${String(evidence.documentId || '')}:${String(evidence.fileHash || '')}`;
+          if (!sources.has(key)) {
+            sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
+          }
+          verdict = cmqExamVerdict(payload, sources.get(key) || null, question.id);
+        }
+        if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
+      }
+
+      const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
+      return buildSnapshot(exam, links, bankQuestions as Question[], workspaceGrading);
+    });
     if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
 
     // Read before the transaction so an omitted field falls back to what the
