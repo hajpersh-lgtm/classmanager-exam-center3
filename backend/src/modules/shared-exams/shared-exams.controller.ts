@@ -161,7 +161,7 @@ export class SharedExamsController {
     // share locks. The snapshot is built from those exact locked rows, so a
     // concurrent edit can neither slip between CMQ verification and snapshot
     // creation nor publish content that was never verified.
-    const snapshot = await this.dataSource.transaction(async (tx) => {
+    const { exam, snapshot } = await this.dataSource.transaction(async (tx) => {
       await tx.query('SELECT id FROM exams WHERE id = $1 AND workspace_id = $2 FOR SHARE', [examId, workspaceId]);
       const exam = await tx.getRepository(Exam).findOne({ where: { id: examId, workspaceId } });
       if (!exam) throw errors.notFound('آزمون پیدا نشد.');
@@ -211,7 +211,7 @@ export class SharedExamsController {
       }
 
       const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
-      return buildSnapshot(exam, links, bankQuestions as Question[], workspaceGrading);
+      return { exam, snapshot: buildSnapshot(exam, links, bankQuestions as Question[], workspaceGrading) };
     });
     if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
 
