@@ -145,6 +145,34 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
   // verdict asserted on a package here is the one the routes apply to it.
   const { shared } = await import('../shared/engine');
   const { CONTENT_REJECTED_MESSAGE } = await import('../modules/questions/cmq-source-verify');
+  await t.test('media not proved by the PDF can never be approved as CMQ content', () => {
+    const question = groundedQuestion();
+    const result = shared.cmq.evaluateContent(
+      {
+        text: question.text,
+        type: question.type,
+        options: question.options,
+        correct: question.correct,
+        page: 1,
+        provenance: 'explicit',
+        mediaUrl: 'https://example.invalid/unverified-image.png',
+        assets: []
+      },
+      {
+        pageCount: 1,
+        source: {
+          documentId: 'doc-1',
+          fileHash: 'a'.repeat(64),
+          extractionStatus: 'complete',
+          pageCount: 1,
+          pages: [{ page: 1, text: PDF_TEXT }]
+        }
+      }
+    );
+    assert.equal(result.verdict, 'needs_review');
+    assert.ok(result.reasons.some((row: any) => row.code === 'CONTENT_MEDIA_NOT_VERIFIED'));
+    assert.equal(shared.cmq.canApproveContent(result), false, 'teacher approval cannot replace missing media evidence');
+  });
   await helpers.prepareDatabase();
   const ctx = await helpers.startApp();
   t.after(async () => {
