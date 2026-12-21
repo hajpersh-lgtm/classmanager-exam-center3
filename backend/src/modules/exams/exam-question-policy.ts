@@ -61,8 +61,10 @@ function contentSettled(evidence: any): boolean {
  * key nothing verifies either, so the answer is no.
  */
 function approvalProven(evidence: any, questionRowId: string): boolean {
-  if (!questionRowId || !cmqContentApproved(evidence)) return false;
-  return verifyContentApprovalSignature(questionRowId, evidence.approval);
+  // Pass the row id into the shared verifier: it checks both the approval
+  // record and its HMAC against this exact question row. Calling it without
+  // the id always fails closed, even for a valid signed approval.
+  return !!questionRowId && cmqContentApproved(evidence, questionRowId);
 }
 
 /**
