@@ -175,6 +175,17 @@ export function contentVerdictBlocker(content: { verdict?: string; reasons?: any
 export const CONTENT_APPROVAL_UNAVAILABLE_MESSAGE =
   'کلید امضای سرور برای ثبت تأیید معلم در دسترس نیست؛ این سؤال در بانک ذخیره شد اما تأیید آن ثبت نشد و تا تأیید دوباره در آزمون قرار نمی‌گیرد.';
 
+/**
+ * What the teacher is told when a re-approval can not be re-proved.
+ *
+ * Approving content is a claim that this workspace's own document still contains
+ * it. When that document is gone, unreadable, or belongs to another workspace,
+ * there is nothing left to re-read the content against, so no approval is
+ * issued — not even from evidence stored earlier for the same text.
+ */
+export const CONTENT_SOURCE_UNAVAILABLE_MESSAGE =
+  'سند منبع این سؤال در دسترس نیست یا قابل بازخوانی نیست؛ تأیید محتوا فقط زمانی ثبت می‌شود که همان سند در همین فضای کاری دوباره خوانده و محتوا با آن تطبیق داده شود.';
+
 /** The blocking message for a CMQ draft that carries no source block at all. */
 export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
   'این سؤال اطلاعات منبع CMQ را همراه ندارد؛ سؤالی که از بستهٔ CMQ وارد می‌شود باید بلوک منبع خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
