@@ -1219,6 +1219,22 @@ export class QuestionsController {
     const action = String(body?.action || '');
     if (action !== 'reject' && action !== 'restore') throw errors.validation('عملیات بازبینی معتبر نیست.');
     const note = requiredReason(body?.reason != null ? body.reason : body?.note);
+    if (action === 'restore') {
+      // Restoring a moderated question republishes it. Re-run the same CMQ
+      // source proof as every other publication path before changing visibility.
+      const cmqPayload: any = row.payload || {};
+      if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
+        const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object' && !Array.isArray(cmqPayload.cmq)
+          ? cmqPayload.cmq.sourceEvidence
+          : null;
+        let verdict = cmqExamVerdict(cmqPayload, null, row.id);
+        if (verdict === 'document_missing') {
+          const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
+          verdict = cmqExamVerdict(cmqPayload, source, row.id);
+        }
+        if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
+      }
+    }
     // The legacy queue and the unified centre settle together: the moderation
     // centre shows the same decision instead of a report that stays open.
     const unifiedStatus = action === 'reject' ? 'accepted' : 'rejected';
