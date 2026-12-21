@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+
+// The repository's own ZIP writer, so the packages this suite validates are real
+// archives rather than a hand-rolled imitation of one.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { buildZip, entry } = require(path.join(__dirname, '../../../tests/support/zip.js'));
 
 /**
  * CMQ source grounding on real PostgreSQL.
@@ -135,6 +141,10 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
   }
 
   const helpers = await import('./helpers');
+  // The same engine and the same blocking message the server uses, so the
+  // verdict asserted on a package here is the one the routes apply to it.
+  const { shared } = await import('../shared/engine');
+  const { CONTENT_REJECTED_MESSAGE } = await import('../modules/questions/cmq-source-verify');
   await helpers.prepareDatabase();
   const ctx = await helpers.startApp();
   t.after(async () => {
@@ -204,6 +214,83 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
       { reviewId, questions: [{ draftKey, question }] },
       actor.token
     );
+  }
+
+  /** The descriptor the server grounds against, as the document route reports it. */
+  function documentSource(document: any) {
+    return {
+      documentId: document.id,
+      fileHash: document.fileHash,
+      fileName: document.fileName,
+      extractionStatus: document.extractionStatus,
+      pageCount: document.pageCount,
+      pages: document.pages,
+      emptyPages: document.emptyPages
+    };
+  }
+
+  /**
+   * A real CMQ package — the ZIP a teacher's exporter writes — carrying these
+   * questions and the page text the package claims they came from.
+   */
+  function cmqPackage(questions: any[], source: Record<string, any>): Buffer {
+    return buildZip([
+      entry(
+        'manifest.json',
+        JSON.stringify({
+          format: 'classmanager-cmq',
+          schemaVersion: '1.0.0',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          generator: 'cmq-source-documents-suite',
+          source,
+          questionCount: questions.length
+        })
+      ),
+      entry('questions.json', JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.0.0', questions }))
+    ]);
+  }
+
+  /** `groundedQuestion` in package form: word for word the uploaded PDF's own. */
+  function packageGroundedQuestion() {
+    return {
+      id: 'q-1',
+      number: '1',
+      type: 'single_choice',
+      text: 'نیروی وارد بر جسم برابر است با',
+      options: [
+        { id: 'a', text: 'جرم ضربدر شتاب' },
+        { id: 'b', text: 'جرم تقسیم بر شتاب' },
+        { id: 'c', text: 'شتاب تقسیم بر جرم' }
+      ],
+      answer: { value: 'a', provenance: 'explicit' },
+      score: 2,
+      subject: 'ریاضی',
+      difficulty: 'easy',
+      page: 1,
+      confidence: { overall: 0.93, text: 0.95, options: 0.92, answer: 0.9, score: 0.88 },
+      warnings: []
+    };
+  }
+
+  /** `inventedQuestion` in package form: text the uploaded PDF never contains. */
+  function packageInventedQuestion() {
+    return {
+      id: 'q-2',
+      number: '2',
+      type: 'single_choice',
+      text: 'پایتخت استرالیا کانبرا است',
+      options: [
+        { id: 'a', text: 'کانبرا' },
+        { id: 'b', text: 'سیدنی' }
+      ],
+      answer: { value: 'a', provenance: 'explicit' },
+      score: 1,
+      subject: 'ریاضی',
+      difficulty: 'easy',
+      page: 1,
+      confidence: { overall: 0.99, text: 0.99, options: 0.99, answer: 0.99, score: 0.99 },
+      warnings: []
+    };
   }
 
   const pdf = textPdf(PDF_TEXT);
@@ -450,5 +537,98 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(evidence.fileHash, pdfHash, 'the evidence names the uploaded file, never the forged hash');
     assert.notEqual(evidence.text.excerpt, 'شاهد ساختگی', 'the excerpt is the document\'s own wording');
     assert.match(evidence.text.excerpt, /نیروی/);
+  });
+
+  await t.test('a self-consistent package that ships fabricated page text in manifest.source.pages is not verified', async () => {
+    const actor = await teacher('صفحات ساختگی');
+    const uploaded = await uploadSource(actor, pdf);
+    const documentId = uploaded.body.document.id;
+
+    // The package is consistent with itself: it carries a question the uploaded
+    // file never contains, and a «source page» that holds the question, its
+    // options and its answer — so matching the question against the package's
+    // own text would say «verified». It even claims the hash of the file that
+    // was really uploaded.
+    const fabricated =
+      'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد. گزینه‌ها: کانبرا، سیدنی.';
+    const result = await shared.cmq.validatePackage(
+      cmqPackage([packageInventedQuestion()], {
+        fileName: 'physics-final.pdf',
+        pageCount: 1,
+        sha256: pdfHash,
+        pages: [{ page: 1, text: fabricated }]
+      }),
+      { source: documentSource(uploaded.body.document) }
+    );
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    // The package is told, in its own validation report, that its page text is
+    // not evidence — so the review screen can not present it as one.
+    assert.ok(
+      result.warnings.some((row: any) => row.code === 'SOURCE_TEXT_IGNORED'),
+      'the package validation warns that its page text is ignored'
+    );
+    // The verdict is the uploaded PDF's, and that PDF does not contain the
+    // question: nothing in the package can vouch for it.
+    assert.notEqual(result.questions[0].content.verdict, 'verified', 'a self-consistent package is still not a source');
+    assert.equal(result.stats.content.verified, 0);
+
+    // The server's own routes apply the same verdict: the approval is refused
+    // as a content rejection and the import then has no approval to consume.
+    const opened = await openReview(actor, { sourceDocumentId: documentId, sourceSha256: pdfHash });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const refused = await approve(actor, opened.body.review.id, 'q-2', inventedQuestion());
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.equal(String(refused.body.error?.message || ''), CONTENT_REJECTED_MESSAGE);
+
+    const imported = await importOne(actor, opened.body.review.id, 'q-2', inventedQuestion());
+    assert.equal(imported.status, 403, 'without an approval the import is refused too');
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(rows[0].n, 0, 'nothing reached the question bank');
+  });
+
+  await t.test('changing the submitted page text without changing the PDF never moves the verdict', async () => {
+    const actor = await teacher('صفحات ارسالی');
+    const uploaded = await uploadSource(actor, pdf);
+    const documentId = uploaded.body.document.id;
+    const source = documentSource(uploaded.body.document);
+
+    // The same correct question, the same uploaded PDF, and two packages that
+    // disagree with it: one denies the question, one says something unrelated.
+    // Neither can move the verdict, because neither text is read as evidence.
+    const variants = ['پایتخت استرالیا کانبرا است.', 'متن نامرتبط دیگری که در فایل بارگذاری‌شده نیست.'];
+    const verdicts: string[] = [];
+    for (const text of variants) {
+      const result = await shared.cmq.validatePackage(
+        cmqPackage([packageGroundedQuestion()], {
+          fileName: 'physics-final.pdf',
+          pageCount: 1,
+          sha256: pdfHash,
+          pages: [{ page: 1, text }]
+        }),
+        { source }
+      );
+      assert.equal(result.ok, true, JSON.stringify(result.errors));
+      assert.ok(result.warnings.some((row: any) => row.code === 'SOURCE_TEXT_IGNORED'));
+      verdicts.push(result.questions[0].content.verdict);
+    }
+    assert.deepEqual(verdicts, ['verified', 'verified'], 'the submitted page text does not move the verdict');
+
+    // The server reaches that same verdict through its own routes and stores the
+    // PDF's own excerpt as the evidence — nothing the package said about itself.
+    const opened = await openReview(actor, { sourceDocumentId: documentId, sourceSha256: pdfHash });
+    const question = groundedQuestion();
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [imported.body.questions[0].id]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'verified');
+    assert.equal(evidence.documentId, documentId);
+    assert.equal(evidence.fileHash, pdfHash);
+    assert.match(evidence.text.excerpt, /نیروی/, 'the excerpt is the PDF\'s own wording');
+    assert.doesNotMatch(evidence.text.excerpt, /کانبرا/, 'nothing the submitted pages said reached the evidence');
   });
 });
