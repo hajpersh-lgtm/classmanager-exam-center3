@@ -93,13 +93,21 @@ export function cmqExamVerdict(
   source: Record<string, any> | null,
   questionRowId: string
 ): CmqExamVerdict {
-  const cmq = payload && typeof payload.cmq === 'object' && payload.cmq ? payload.cmq : null;
-  const stored = cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' ? cmq.sourceEvidence : null;
-  // A row that still carries CMQ provenance but has lost its server evidence is
-  // not an ordinary question. Treat a stripped/null evidence block as an
-  // ungrounded CMQ question and fail closed; only a row with no CMQ block at all
-  // follows the ordinary-question policy.
-  if (!cmq) return 'not_cmq';
+  const hasCmqBlock =
+    !!payload &&
+    typeof payload === 'object' &&
+    Object.prototype.hasOwnProperty.call(payload, 'cmq');
+  if (!hasCmqBlock) return 'not_cmq';
+
+  // Presence, not shape, establishes that this row claims CMQ origin. A null,
+  // primitive, array or malformed object must never downgrade it to an ordinary
+  // question.
+  const cmq = payload.cmq;
+  if (!cmq || typeof cmq !== 'object' || Array.isArray(cmq)) return 'needs_review';
+  const stored =
+    cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' && !Array.isArray(cmq.sourceEvidence)
+      ? cmq.sourceEvidence
+      : null;
   if (!stored) return 'needs_review';
   if (stored.verdict === 'rejected') return 'rejected';
   // Evidence that can not be tied to the current content is not proof of
