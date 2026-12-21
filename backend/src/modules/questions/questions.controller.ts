@@ -439,10 +439,9 @@ export class QuestionsController {
    */
   private async questionSource(workspaceId: string, payload: any): Promise<Record<string, any> | null> {
     const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
-    const documentId = evidence && typeof evidence.documentId === 'string' ? evidence.documentId : '';
-    if (!documentId) return null;
+    if (!evidence || typeof evidence !== 'object') return null;
     try {
-      return this.cmqSources.source(await this.cmqSources.load(workspaceId, documentId));
+      return await this.cmqSources.sourceForEvidence(workspaceId, evidence);
     } catch (error) {
       return null;
     }
@@ -1642,7 +1641,8 @@ export class QuestionsController {
     const carried = carryContentApproval(
       existing && existing.cmq && existing.cmq.sourceEvidence,
       preserved,
-      shared.cmq.canApproveContent(preserved)
+      shared.cmq.canApproveContent(preserved),
+      stamp.questionRowId || null
     );
     // A new approval is recorded only when this operation is the teacher's
     // explicit approval *and* the server's own re-grounding makes the content
