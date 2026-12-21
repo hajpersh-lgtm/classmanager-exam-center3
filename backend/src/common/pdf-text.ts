@@ -39,6 +39,16 @@ export interface PdfTextResult {
 
 /** The largest PDF the API accepts anywhere. */
 export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+/** Refuse pathological page trees before walking or extracting their streams. */
+export const MAX_PDF_PAGES = 400;
+/** Per-stream and aggregate decompressed byte budgets for one PDF extraction. */
+export const MAX_PDF_STREAM_BYTES = 8 * 1024 * 1024;
+export const MAX_PDF_DECODED_BYTES = 32 * 1024 * 1024;
+
+interface DecodeBudget {
+  remaining: number;
+  cache: Map<number, string>;
+}
 
 interface PdfObject {
   id: number;
@@ -76,7 +86,14 @@ export function extractPdfText(buffer: Buffer, maxBytes: number = MAX_PDF_BYTES)
 
   const pageIds = pageOrder(objects);
   if (!pageIds.length) throw new Error('PDF_INVALID');
+  // Do not extract hundreds or thousands of pages and only then discover that
+  // CMQ will store at most 400. Reject before any content stream is inflated.
+  if (pageIds.length > MAX_PDF_PAGES) throw new Error('PDF_TOO_MANY_PAGES');
 
+  // One shared budget covers every content stream and every ToUnicode CMap in
+  // the document. The cache prevents a shared font CMap from being charged and
+  // decompressed once per page.
+  const budget: DecodeBudget = { remaining: MAX_PDF_DECODED_BYTES, cache: new Map() };
   const pages: PdfTextPage[] = [];
   let currentChapter = '';
   let currentSection = '';
@@ -89,9 +106,9 @@ export function extractPdfText(buffer: Buffer, maxBytes: number = MAX_PDF_BYTES)
     const streams: string[] = [];
     for (const id of contentIds) {
       const obj = objects.get(id);
-      if (obj && obj.stream) streams.push(decodeStream(obj));
+      if (obj && obj.stream) streams.push(decodeStream(obj, budget));
     }
-    const fonts = fontMaps(objects, pageObj.body);
+    const fonts = fontMaps(objects, pageObj.body, budget);
     const { text } = extractText(streams.join('\n'), fonts);
     const cleaned = cleanText(text);
     const hasImage = pageHasImage(objects, pageObj.body) || /\/Subtype\s*\/Image\b/.test(streams.join('\n'));
@@ -146,27 +163,48 @@ function readObjects(buffer: Buffer): Map<number, PdfObject> {
   return map;
 }
 
-function decodeStream(obj: PdfObject): string {
+function decodeStream(obj: PdfObject, budget: DecodeBudget): string {
   if (!obj.stream) return '';
+  const cached = budget.cache.get(obj.id);
+  if (cached !== undefined) return cached;
   const dict = obj.body;
-  if (/\/Subtype\s*\/Image\b/.test(dict)) return '';
+  if (/\/Subtype\s*\/Image\b/.test(dict)) {
+    budget.cache.set(obj.id, '');
+    return '';
+  }
+  const limit = Math.min(MAX_PDF_STREAM_BYTES, budget.remaining);
+  if (limit <= 0) {
+    budget.cache.set(obj.id, '');
+    return '';
+  }
   let data = obj.stream;
   if (/\/FlateDecode\b/.test(dict)) {
     try {
-      // 64 MB cap protects the process from a decompression bomb.
-      data = zlib.inflateSync(data, { maxOutputLength: 64 * 1024 * 1024 });
+      data = zlib.inflateSync(data, { maxOutputLength: limit });
     } catch {
       try {
-        data = zlib.inflateRawSync(data, { maxOutputLength: 64 * 1024 * 1024 });
+        data = zlib.inflateRawSync(data, { maxOutputLength: limit });
       } catch {
+        // A stream exceeding either budget is skipped, never partially decoded.
+        budget.cache.set(obj.id, '');
         return '';
       }
     }
   } else if (/\/Filter\b/.test(dict) && !/\/ASCIIHexDecode\b/.test(dict)) {
     // Unknown/unsupported filters are skipped rather than misread.
-    if (!/\/FlateDecode\b/.test(dict)) return '';
+    if (!/\/FlateDecode\b/.test(dict)) {
+      budget.cache.set(obj.id, '');
+      return '';
+    }
   }
-  return data.toString('latin1');
+  if (data.length > limit) {
+    budget.cache.set(obj.id, '');
+    return '';
+  }
+  budget.remaining -= data.length;
+  const decoded = data.toString('latin1');
+  budget.cache.set(obj.id, decoded);
+  return decoded;
 }
 
 function pageOrder(objects: Map<number, PdfObject>): number[] {
@@ -211,7 +249,7 @@ function contentRefs(body: string): number[] {
   return refs.map((ref) => Number(ref.split(/\s+/)[0]));
 }
 
-function fontMaps(objects: Map<number, PdfObject>, pageBody: string): Map<string, Map<number, string>> {
+function fontMaps(objects: Map<number, PdfObject>, pageBody: string, budget: DecodeBudget): Map<string, Map<number, string>> {
   const result = new Map<string, Map<number, string>>();
   const resources = /\/Resources\s*<<([\s\S]*?)>>/.exec(pageBody);
   const fontBlock = resources ? /\/Font\s*<<([\s\S]*?)>>/.exec(resources[1]) : null;
@@ -225,7 +263,7 @@ function fontMaps(objects: Map<number, PdfObject>, pageBody: string): Map<string
     if (!toUnicode) continue;
     const cmapObj = objects.get(Number(toUnicode[1]));
     if (!cmapObj || !cmapObj.stream) continue;
-    const cmap = decodeStream(cmapObj);
+    const cmap = decodeStream(cmapObj, budget);
     const map = new Map<number, string>();
     const bfchar = /beginbfchar([\s\S]*?)endbfchar/g;
     let block: RegExpExecArray | null;
