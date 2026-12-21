@@ -565,4 +565,151 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     assert.equal(published.status, 201, JSON.stringify(published.body));
     assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با جرم ضربدر شتاب');
   });
+
+  // ------------------------------------- the three real paths, and a positive
+
+  /**
+   * The stored evidence with the teacher's approval removed, exactly as a write
+   * path that never recorded one leaves it: a restore of a row older than the
+   * approval, an administrative fix, a hand-written correction.
+   */
+  async function dropApproval(questionId: string) {
+    await ctx.dataSource.query(
+      `UPDATE questions SET payload = jsonb_set(payload, '{cmq,sourceEvidence,approval}', 'null'::jsonb) WHERE id = $1`,
+      [questionId]
+    );
+  }
+
+  /** An ordinary hand-written question: it claims no source, so no CMQ policy. */
+  async function ordinaryQuestion(actor: Actor, text: string) {
+    const created = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/questions`,
+      { type: 'mcq', text, options: ['۳', '۴'], correct: 1, points: 1, grade: 'ششم', subject: 'ریاضی' },
+      actor.token
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body.id as string;
+  }
+
+  /** Freezes an exam into the shared bank, the way its designer publishes it. */
+  async function publishToBank(actor: Actor, examId: string) {
+    const published = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/shared-exams`,
+      { examId, field: 'ریاضی و فیزیک', chapter: 'نیرو', topic: 'نیرو', difficulty: 'متوسط' },
+      actor.token
+    );
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    return published.body.id as string;
+  }
+
+  await t.test('a needs_review question without its approval is not added directly to an exam', async () => {
+    const actor = await teacher('افزودن مستقیم');
+    const questionId = await importNeedsReviewQuestion(actor);
+    assert.equal((await evidenceOf(questionId)).verdict, 'needs_review');
+    await dropApproval(questionId);
+
+    const refused = await createExam(actor, [questionId], 'آزمون افزودن مستقیم');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(exams[0].n, 0, 'the refused question leaves no exam behind');
+  });
+
+  await t.test('a needs_review question without its approval can not join a shared exam copy', async () => {
+    const designer = await teacher('طراح آزمون مشترک');
+    const receiver = await teacher('گیرندهٔ آزمون مشترک');
+    const designed = await createExam(designer, [await ordinaryQuestion(designer, 'حاصل ۲ + ۲ چند است؟')], 'آزمون بانک');
+    assert.equal(designed.status, 201, JSON.stringify(designed.body));
+    const entryId = await publishToBank(designer, designed.body.id);
+
+    const received = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/shared-exams/${entryId}/import`,
+      {},
+      receiver.token
+    );
+    assert.equal(received.status, 201, JSON.stringify(received.body));
+    const copy = await helpers.api(ctx, 'GET', `/exams/${received.body.examId}`, undefined, receiver.token);
+    assert.equal(copy.status, 200, JSON.stringify(copy.body));
+    const original = copy.body.questions.map((row: any) => ({ questionId: row.questionId, points: Number(row.points) }));
+
+    // The receiver's own CMQ question, whose approval is gone: the shared copy
+    // is a draft like any other, and the same policy decides what may join it.
+    const questionId = await importNeedsReviewQuestion(receiver);
+    await dropApproval(questionId);
+    const refused = await helpers.api(
+      ctx,
+      'PATCH',
+      `/exams/${received.body.examId}`,
+      { questions: original.concat([{ questionId, points: 2 }]) },
+      receiver.token
+    );
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+
+    const after = await helpers.api(ctx, 'GET', `/exams/${received.body.examId}`, undefined, receiver.token);
+    assert.deepEqual(
+      after.body.questions.map((row: any) => row.questionId),
+      original.map((row: any) => row.questionId),
+      'the shared copy keeps exactly the questions it had'
+    );
+  });
+
+  await t.test('publishing an exam whose question lost its approval is refused', async () => {
+    const actor = await teacher('انتشار بدون تأیید');
+    const questionId = await importNeedsReviewQuestion(actor);
+    // Attached while the approval is still in force, so the draft itself is
+    // legitimate; the approval then goes away (a restore of an older row, an
+    // administrative write). Publishing re-checks every attached question.
+    const created = await createExam(actor, [questionId], 'آزمون انتشار بدون تأیید');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    await dropApproval(questionId);
+
+    const refused = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    const row = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [
+      created.body.id
+    ]);
+    assert.equal(row[0].status, 'draft');
+    assert.equal(row[0].published_snapshot, null, 'no snapshot was frozen');
+  });
+
+  await t.test('content that no longer matches its evidence fingerprint is refused', async () => {
+    const actor = await teacher('اثر انگشت');
+    const questionId = await importVerifiedQuestion(actor);
+    // A write that changes the content without re-grounding it — a hand-written
+    // SQL fix, a restore that skipped the re-grounding step — leaves evidence
+    // that still describes the old content. The fingerprint is what says so.
+    await ctx.dataSource.query(
+      `UPDATE questions SET payload = jsonb_set(payload, '{text}', to_jsonb($2::text)) WHERE id = $1`,
+      [questionId, 'متن دیگری که در سند بارگذاری‌شده نیست']
+    );
+    const refused = await createExam(actor, [questionId], 'آزمون با اثر انگشت ناسازگار');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تغییر کرده/);
+  });
+
+  await t.test('a signed approval still adds the question to an exam and publishes it', async () => {
+    const actor = await teacher('مسیر مثبت');
+    const questionId = await importNeedsReviewQuestion(actor);
+    const evidence = await evidenceOf(questionId);
+    assert.equal(evidence.verdict, 'needs_review');
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+    assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'the approval is signed by the server');
+
+    const created = await createExam(actor, [questionId], 'آزمون مسیر مثبت');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+    assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
+  });
 });
