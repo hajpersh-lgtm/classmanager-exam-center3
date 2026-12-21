@@ -1,6 +1,7 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { buildContentEvidence, cmqContentApproved } from '../questions/cmq-source-verify';
+import { verifyContentApprovalSignature } from '../questions/cmq-provenance';
 
 /**
  * Whether one question may be attached to an exam.
@@ -48,6 +49,23 @@ function contentSettled(evidence: any): boolean {
 }
 
 /**
+ * Whether the stored evidence carries an approval this server can prove for
+ * *this* question row.
+ *
+ * `cmqContentApproved` only says the record is complete and names the same
+ * content fingerprint; it can not tell a teacher's approval from a copied one.
+ * The signature is what binds the approval to the row, the fingerprint, the
+ * verdict, the reviewer and the moment, so an approval lifted from another row
+ * — a restore of an older backup, a shared-exam copy, a hand-written payload —
+ * verifies nowhere and authorizes nothing. Without a row id or a usable signing
+ * key nothing verifies either, so the answer is no.
+ */
+function approvalProven(evidence: any, questionRowId: string): boolean {
+  if (!questionRowId || !cmqContentApproved(evidence)) return false;
+  return verifyContentApprovalSignature(questionRowId, evidence.approval);
+}
+
+/**
  * Whether this evidence may be used in an exam.
  *
  * Three independent facts, in this order:
@@ -61,9 +79,19 @@ function contentSettled(evidence: any): boolean {
  *     approvable is never the same as being approved;
  *  3. **the approval still describes this content** — the fingerprint in the
  *     evidence must match the stored content, so an edit, a restore or another
- *     write path voids it and the question has to be approved again.
+ *     write path voids it and the question has to be approved again;
+ *  4. **this server issued that approval for this row** — the record has to
+ *     carry an `cmq-approval-v1` signature that verifies against the question's
+ *     own row id, its content fingerprint, its verdict, the reviewer and the
+ *     moment. A record that is merely well-shaped proves nothing: a payload, a
+ *     backup file or a received shared-exam copy can carry one, and it
+ *     authorizes nothing here until it verifies.
  */
-export function cmqExamVerdict(payload: any, source: Record<string, any> | null): CmqExamVerdict {
+export function cmqExamVerdict(
+  payload: any,
+  source: Record<string, any> | null,
+  questionRowId: string
+): CmqExamVerdict {
   const cmq = payload && typeof payload.cmq === 'object' && payload.cmq ? payload.cmq : null;
   const stored = cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' ? cmq.sourceEvidence : null;
   // No grounding block: nothing was claimed, so nothing has to be re-proved.
@@ -76,7 +104,7 @@ export function cmqExamVerdict(payload: any, source: Record<string, any> | null)
     return 'changed';
   }
   if (!contentSettled(stored)) return 'needs_review';
-  const approved = cmqContentApproved(stored);
+  const approved = approvalProven(stored, questionRowId);
   // Approvable is not approved: a `needs_review` verdict exists precisely
   // because the document left something for the teacher to decide.
   if (stored.verdict !== 'verified' && !approved) return 'needs_approval';

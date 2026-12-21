@@ -691,12 +691,22 @@ export function mergeCmqProvenance(
  * so on a brand-new row it could never verify. The copy therefore keeps the
  * claim (`sourceProvenance`) and starts as `unknown` instead of inheriting a
  * confirmation no teacher made for it.
+ *
+ * A content approval does not travel either, for the same reason: it is signed
+ * over the source row too. The copy keeps the verdict and every source fact, so
+ * the new row is still approvable, but it starts unapproved — an approval this
+ * row could never prove would both look like a review and keep the copy's own
+ * teacher from recording one.
  */
 export function carryCmqProvenance(source: unknown): CmqProvenance | null {
   const block = sanitizeCmqProvenance(source, { preserveTimestamps: true });
   if (!block) return null;
-  if (block.provenance !== 'teacher_confirmed') return block;
-  return { ...block, provenance: 'unknown', confirmation: null };
+  const carried: CmqProvenance = {
+    ...block,
+    sourceEvidence: block.sourceEvidence ? { ...block.sourceEvidence, approval: null } : null
+  };
+  if (block.provenance !== 'teacher_confirmed') return carried;
+  return { ...carried, provenance: 'unknown', confirmation: null };
 }
 
 /**

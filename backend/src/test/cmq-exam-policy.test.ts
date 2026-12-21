@@ -712,4 +712,135 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     assert.equal(published.body.status, 'published');
     assert.equal(published.body.snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
   });
+
+  // ------------------------------------------------------- the approval's proof
+
+  /** Rewrites one field of the stored approval, leaving the rest in place. */
+  async function tamperApproval(questionId: string, field: string, value: string) {
+    await ctx.dataSource.query(
+      `UPDATE questions
+          SET payload = jsonb_set(payload, ARRAY['cmq','sourceEvidence','approval',$2::text], to_jsonb($3::text))
+        WHERE id = $1`,
+      [questionId, field, value]
+    );
+  }
+
+  async function examCount(actor: Actor): Promise<number> {
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    return rows[0].n;
+  }
+
+  await t.test('a tampered approval signature is refused and no exam is created', async () => {
+    const actor = await teacher('امضای دستکاری‌شده');
+    const questionId = await importNeedsReviewQuestion(actor);
+    const evidence = await evidenceOf(questionId);
+    assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'the server signed the approval');
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+
+    // A write that can reach the payload but not the server's key: the approval
+    // still names this row and this exact content, so every check short of the
+    // signature passes. The signature is what has to refuse it.
+    await tamperApproval(questionId, 'signature', 'f'.repeat(64));
+
+    const refused = await createExam(actor, [questionId], 'آزمون با امضای دستکاری‌شده');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.equal(await examCount(actor), 0, 'an approval this server can not prove leaves no exam behind');
+  });
+
+  await t.test('an approval signed for another row is refused', async () => {
+    const actor = await teacher('ردیف دیگر');
+    const questionId = await importNeedsReviewQuestion(actor);
+    // The same content and the same evidence on a second row, exactly what a
+    // copy or a hand-written insert produces. Only the row id differs, so the
+    // fingerprint still matches and the record is still well-shaped; the
+    // signature is bound to the row it was issued for.
+    const copied = await ctx.dataSource.query(
+      `INSERT INTO questions (workspace_id, type, payload, status)
+       SELECT workspace_id, type, payload, 'active' FROM questions WHERE id = $1 RETURNING id`,
+      [questionId]
+    );
+    const otherId = copied[0].id as string;
+
+    const own = await createExam(actor, [questionId], 'آزمون با تأیید همین ردیف');
+    assert.equal(own.status, 201, JSON.stringify(own.body));
+
+    const refused = await createExam(actor, [otherId], 'آزمون با تأیید ردیف دیگر');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.equal(await examCount(actor), 1, 'only the row that owns the approval reached an exam');
+  });
+
+  await t.test('a tampered approval fingerprint is refused', async () => {
+    const actor = await teacher('اثر انگشت تأیید');
+    const questionId = await importNeedsReviewQuestion(actor);
+    // The approval now claims different content than the evidence it sits on.
+    await tamperApproval(questionId, 'contentFingerprint', 'a'.repeat(64));
+    const evidence = await evidenceOf(questionId);
+    assert.notEqual(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+
+    const refused = await createExam(actor, [questionId], 'آزمون با اثر انگشت تأیید');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.equal(await examCount(actor), 0, 'a mismatched approval leaves no exam behind');
+  });
+
+  await t.test('rewriting the reviewer, the moment or the verdict voids the approval', async () => {
+    const fields: Array<[string, string]> = [
+      ['by', 'user-attacker'],
+      ['at', '2030-01-01T00:00:00.000Z'],
+      ['verdict', 'verified']
+    ];
+    for (const [field, value] of fields) {
+      const actor = await teacher(`تأیید ${field}`);
+      const questionId = await importNeedsReviewQuestion(actor);
+      // The signature covers the reviewer, the moment and the verdict as well as
+      // the row and the fingerprint, so none of them can be rewritten under it.
+      await tamperApproval(questionId, field, value);
+      const refused = await createExam(actor, [questionId], `آزمون با تأیید ${field}`);
+      assert.equal(refused.status, 422, `${field}: ${JSON.stringify(refused.body)}`);
+      assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+      assert.equal(await examCount(actor), 0, `${field}: no exam was created`);
+    }
+  });
+
+  await t.test('a received copy can not borrow the designer’s approval', async () => {
+    const designer = await teacher('طراح تأییدشده');
+    const receiver = await teacher('گیرندهٔ تأیید');
+    const questionId = await importNeedsReviewQuestion(designer);
+    const designed = await createExam(designer, [questionId], 'آزمون نیازمند تأیید');
+    assert.equal(designed.status, 201, JSON.stringify(designed.body));
+    const entryId = await publishToBank(designer, designed.body.id);
+
+    const received = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/shared-exams/${entryId}/import`,
+      {},
+      receiver.token
+    );
+    assert.equal(received.status, 201, JSON.stringify(received.body));
+
+    // The same bytes in this workspace settle the source, but not the review: a
+    // copy is a new row, so the designer's approval — signed for the designer's
+    // row — proves nothing here.
+    await uploadSource(receiver);
+    const refused = await helpers.api(ctx, 'POST', `/exams/${received.body.examId}/publish`, {}, receiver.token);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    const row = await ctx.dataSource.query('SELECT status FROM exams WHERE id = $1', [received.body.examId]);
+    assert.equal(row[0].status, 'draft', 'nothing was published');
+
+    // This workspace's own teacher can approve the copy, and only then is it
+    // usable — the copy is refused, not broken.
+    const copy = await helpers.api(ctx, 'GET', `/exams/${received.body.examId}`, undefined, receiver.token);
+    const copiedId = copy.body.questions[0].questionId as string;
+    const approved = await helpers.api(ctx, 'PATCH', `/questions/${copiedId}`, { approveSource: true }, receiver.token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const published = await helpers.api(ctx, 'POST', `/exams/${received.body.examId}/publish`, {}, receiver.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+  });
 });

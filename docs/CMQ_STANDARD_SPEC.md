@@ -591,6 +591,15 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   signed therefore needs one re-approval per question: its approval can not be told apart from a
   forged one. A restore never turns a question into an approved one on its own, and a forged
   approval never produces an approval event.
+- **The exam gate proves the approval, not just its shape.** Every path that attaches a question to
+  an exam — create, update, duplicate, publish and the shared-bank receipt — recomputes the verdict
+  with the question's own row id and keeps the approval only when `cmq-approval-v1` verifies against
+  it: the row id, the content fingerprint, the verdict, the reviewer and the moment (`approvalProven`
+  in `backend/src/modules/exams/exam-question-policy.ts`). An approval whose signature is missing,
+  altered, or was issued for another row — a copy, a backup of a different row, a hand-written
+  payload — is treated as no approval, so a `needs_review` question stays `needs_approval` and the
+  exam request is refused. A copy never inherits the source row's approval (`carryCmqProvenance`),
+  so the receiving workspace's teacher approves the received question again.
 - **No key, no confirmation.** If no usable signing key is configured (nothing at all, or a
   dedicated key that is present but shorter than 32 characters — which is never silently replaced
   by another secret) the server issues no confirmation: the answer edit is still saved, the answer

@@ -364,7 +364,7 @@ export class ExamsController {
     // The cheap checks first: a verdict that is not `verified`, a row whose
     // content no longer matches the evidence, or a question no teacher approved
     // needs no document read.
-    const quick = cmqExamVerdict(payload, null);
+    const quick = cmqExamVerdict(payload, null, question.id);
     if (quick !== 'document_missing') return quick;
     // The source is read inside this workspace only. A question that came from
     // another workspace names a document this one can not open; the service then
@@ -375,7 +375,7 @@ export class ExamsController {
     if (!sources.has(key)) {
       sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
     }
-    return cmqExamVerdict(payload, sources.get(key) || null);
+    return cmqExamVerdict(payload, sources.get(key) || null, question.id);
   }
 
   private async writeQuestions(tx: any, examId: string, list: Array<{ questionId: string; points: number }>) {

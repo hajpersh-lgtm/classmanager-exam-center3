@@ -22,7 +22,7 @@ import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
 import { cmqExamVerdict } from '../exams/exam-question-policy';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
-import { copyExamFromSnapshot, questionPayload } from './copy';
+import { copyExamFromSnapshot } from './copy';
 import { examContentHash as contentHash } from './hash';
 import { diffVersions, metaOfVersion } from './version-diff';
 import { DedupService } from '../dedup/dedup.service';
@@ -30,6 +30,21 @@ import { DedupService } from '../dedup/dedup.service';
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+/**
+ * The question rows a received exam was built from, in exam order.
+ *
+ * A copy is a set of brand-new rows, so the CMQ policy has to be judged on these
+ * ids — never on the ids of the bank rows the snapshot was frozen from, whose
+ * signatures can not vouch for a row this workspace just created.
+ */
+async function copiedQuestions(tx: EntityManager, examId: string): Promise<Question[]> {
+  const links = await tx.getRepository(ExamQuestion).find({ where: { examId }, order: { position: 'ASC' } });
+  if (!links.length) return [];
+  const rows = await tx.getRepository(Question).findByIds(links.map((link) => link.questionId));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return links.map((link) => byId.get(link.questionId)).filter((row): row is Question => !!row);
 }
 
 /** The three difficulty values the question bank already uses. */
@@ -479,13 +494,19 @@ export class SharedExamsController {
       // usable as soon as this workspace has the same source file (the same
       // bytes are recognised by their hash, never by access to another tenant's
       // document).
+      //
+      // The verdict is judged on the rows that were just created, with their own
+      // ids: a received question is a brand-new row, so an approval the designer
+      // signed for the bank row is an approval for *another* row and proves
+      // nothing here. Such a question stays `needs_approval` until this
+      // workspace's teacher approves the content again.
       const cmqBlocked: Array<{ verdict: string; text: string }> = [];
-      for (const raw of questions) {
-        const payload = questionPayload(raw || {});
-        const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
+      for (const question of await copiedQuestions(tx, created.id)) {
+        const payload: any = question.payload || {};
+        const evidence = payload.cmq && payload.cmq.sourceEvidence;
         if (!evidence) continue;
         const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
-        const verdict = cmqExamVerdict(payload, source);
+        const verdict = cmqExamVerdict(payload, source, question.id);
         if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
       }
       return { existing: null, created, questions, cmqBlocked };
