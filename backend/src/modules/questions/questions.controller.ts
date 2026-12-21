@@ -10,6 +10,7 @@ import {
   cmqRouteContentBlocker,
   CONTENT_APPROVAL_UNAVAILABLE_MESSAGE,
   contentVerdictBlocker,
+  preserveSourceEvidence,
   withContentApproval
 } from './cmq-source-verify';
 import { SessionGuard } from '../auth/session.guard';
@@ -1281,7 +1282,15 @@ export class QuestionsController {
       Object.assign({}, row.payload, body),
       admin.id,
       row.payload,
-      { questionRowId: id }
+      {
+        questionRowId: id,
+        // The edit is re-grounded against the same document the question was
+        // imported from, exactly as a teacher edit is, so the stored evidence
+        // keeps naming the file it came from instead of being replaced by an
+        // unsourced result. Moderation is not a review of the content, so no
+        // `confirmedBy` and no `approveContentBy` is passed.
+        source: await this.questionSource(row.workspaceId, row.payload)
+      }
     );
     await this.questions.update(
       { id },
@@ -1576,6 +1585,14 @@ export class QuestionsController {
     // never what the bank relies on: the server's own check decides, and the
     // evidence it produces names the uploaded file's hash.
     const computed = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
+    // An edit that could not re-open the source document (an administrative
+    // edit, a workspace whose document row was removed) must not erase the
+    // evidence that names it: the stored source identity survives, and only
+    // content that really changed gives up its verdict.
+    const preserved = preserveSourceEvidence(
+      existing && existing.cmq && existing.cmq.sourceEvidence,
+      computed
+    );
     // A stored approval belongs to one exact content, so it is carried onto the
     // new evidence only while the content fingerprint is unchanged: an edit that
     // rewrites the text, an option, the answer, the points or the explanation
@@ -1583,8 +1600,8 @@ export class QuestionsController {
     // never rewritten — the audit log keeps that decision.
     const carried = carryContentApproval(
       existing && existing.cmq && existing.cmq.sourceEvidence,
-      computed,
-      shared.cmq.canApproveContent(computed)
+      preserved,
+      shared.cmq.canApproveContent(preserved)
     );
     // A new approval is recorded only when this operation is the teacher's
     // explicit approval *and* the server's own re-grounding makes the content

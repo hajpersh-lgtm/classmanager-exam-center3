@@ -237,6 +237,44 @@ export function withContentApproval<T extends { verdict?: string; contentFingerp
 }
 
 /**
+ * Keeps the stored source evidence when an edit could not resolve the document.
+ *
+ * A question that was grounded once names the document it was read from and the
+ * SHA-256 of exactly those bytes. An edit that does not re-open that document —
+ * an administrative edit, a workspace whose document row was removed — computes
+ * evidence with no source at all, and that result proves nothing about the file.
+ * Writing it over the stored evidence would erase which document the question
+ * came from and turn a settled question into an unsourced one.
+ *
+ * So when the fresh evidence names no document and the stored one does:
+ *
+ *  - unchanged content (the same fingerprint) keeps the whole stored evidence:
+ *    the verdict, the excerpts and the approval all still describe this exact
+ *    text, and nothing was re-read that could contradict them;
+ *  - changed content keeps only the source identity (document id, file hash,
+ *    extraction status and page count). The verdict is not carried: the document
+ *    was never re-read, so the question stays in review until it is.
+ */
+export function preserveSourceEvidence<T extends CmqSourceEvidence>(previous: any, next: T): T {
+  if (!previous || typeof previous !== 'object') return next;
+  const documentId = typeof previous.documentId === 'string' && previous.documentId ? previous.documentId : null;
+  const fileHash = typeof previous.fileHash === 'string' && previous.fileHash ? previous.fileHash : null;
+  if (!documentId && !fileHash) return next;
+  // The source was resolved: the fresh result already names the document it was
+  // grounded in, so it is the authoritative one.
+  if (!next || next.documentId || next.fileHash) return next;
+  const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
+  if (before && before === next.contentFingerprint) return { ...previous };
+  return {
+    ...next,
+    documentId,
+    fileHash,
+    extractionStatus: typeof previous.extractionStatus === 'string' ? previous.extractionStatus : next.extractionStatus,
+    pages: Number.isInteger(previous.pages) ? previous.pages : next.pages
+  };
+}
+
+/**
  * Carries a stored approval onto freshly computed evidence.
  *
  * An approval is given for one exact content, so it survives only while the
