@@ -196,8 +196,11 @@ export class SharedExamsController {
           throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در بانک آزمون منتشر کرد.', { questionId: question.id });
         }
         const payload: any = question.payload || {};
-        const evidence = payload.cmq && payload.cmq.sourceEvidence;
-        if (!evidence || typeof evidence !== 'object') continue;
+        // A CMQ provenance block without its evidence is not an ordinary
+        // question: the bank publication must fail closed instead of silently
+        // skipping the source gate when evidence was stripped from a backup or row.
+        if (!payload.cmq || typeof payload.cmq !== 'object' || Array.isArray(payload.cmq)) continue;
+        const evidence = payload.cmq.sourceEvidence;
         const quick = cmqExamVerdict(payload, null, question.id);
         let verdict = quick;
         if (quick === 'document_missing') {
