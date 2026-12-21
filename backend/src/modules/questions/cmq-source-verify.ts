@@ -175,6 +175,17 @@ export function contentVerdictBlocker(content: { verdict?: string; reasons?: any
 export const CONTENT_APPROVAL_UNAVAILABLE_MESSAGE =
   'کلید امضای سرور برای ثبت تأیید معلم در دسترس نیست؛ این سؤال در بانک ذخیره شد اما تأیید آن ثبت نشد و تا تأیید دوباره در آزمون قرار نمی‌گیرد.';
 
+/**
+ * What the teacher is told when a re-approval can not be re-proved.
+ *
+ * Approving content is a claim that this workspace's own document still contains
+ * it. When that document is gone, unreadable, or belongs to another workspace,
+ * there is nothing left to re-read the content against, so no approval is
+ * issued — not even from evidence stored earlier for the same text.
+ */
+export const CONTENT_SOURCE_UNAVAILABLE_MESSAGE =
+  'سند منبع این سؤال در دسترس نیست یا قابل بازخوانی نیست؛ تأیید محتوا فقط زمانی ثبت می‌شود که همان سند در همین فضای کاری دوباره خوانده و محتوا با آن تطبیق داده شود.';
+
 /** The blocking message for a CMQ draft that carries no source block at all. */
 export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
   'این سؤال اطلاعات منبع CMQ را همراه ندارد؛ سؤالی که از بستهٔ CMQ وارد می‌شود باید بلوک منبع خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
@@ -237,6 +248,44 @@ export function withContentApproval<T extends { verdict?: string; contentFingerp
   };
   const signature = questionRowId ? signContentApproval(questionRowId, approval) : null;
   return { ...content, approval: signature ? { ...approval, signature } : null };
+}
+
+/**
+ * Keeps the stored source evidence when an edit could not resolve the document.
+ *
+ * A question that was grounded once names the document it was read from and the
+ * SHA-256 of exactly those bytes. An edit that does not re-open that document —
+ * an administrative edit, a workspace whose document row was removed — computes
+ * evidence with no source at all, and that result proves nothing about the file.
+ * Writing it over the stored evidence would erase which document the question
+ * came from and turn a settled question into an unsourced one.
+ *
+ * So when the fresh evidence names no document and the stored one does:
+ *
+ *  - unchanged content (the same fingerprint) keeps the whole stored evidence:
+ *    the verdict, the excerpts and the approval all still describe this exact
+ *    text, and nothing was re-read that could contradict them;
+ *  - changed content keeps only the source identity (document id, file hash,
+ *    extraction status and page count). The verdict is not carried: the document
+ *    was never re-read, so the question stays in review until it is.
+ */
+export function preserveSourceEvidence<T extends CmqSourceEvidence>(previous: any, next: T): T {
+  if (!previous || typeof previous !== 'object') return next;
+  const documentId = typeof previous.documentId === 'string' && previous.documentId ? previous.documentId : null;
+  const fileHash = typeof previous.fileHash === 'string' && previous.fileHash ? previous.fileHash : null;
+  if (!documentId && !fileHash) return next;
+  // The source was resolved: the fresh result already names the document it was
+  // grounded in, so it is the authoritative one.
+  if (!next || next.documentId || next.fileHash) return next;
+  const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
+  if (before && before === next.contentFingerprint) return { ...previous };
+  return {
+    ...next,
+    documentId,
+    fileHash,
+    extractionStatus: typeof previous.extractionStatus === 'string' ? previous.extractionStatus : next.extractionStatus,
+    pages: Number.isInteger(previous.pages) ? previous.pages : next.pages
+  };
 }
 
 /**
