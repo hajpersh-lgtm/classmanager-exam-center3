@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+import { extractPdfText, MAX_PDF_PAGES } from '../common/pdf-text';
 
 // The repository's own ZIP writer, so the packages this suite validates are real
 // archives rather than a hand-rolled imitation of one.
@@ -61,6 +62,23 @@ function textPdf(persianText: string): Buffer {
   ];
   return Buffer.from(`%PDF-1.4\n${objects.join('')}trailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
 }
+
+/** A page-tree-only PDF used to prove the page limit is enforced before extraction. */
+function manyPagePdf(count: number): Buffer {
+  const kids = Array.from({ length: count }, (_, index) => `${index + 3} 0 R`).join(' ');
+  const objects = [
+    '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
+    `2 0 obj\\n<< /Type /Pages /Kids [${kids}] /Count ${count} >>\\nendobj\\n`,
+    ...Array.from({ length: count }, (_, index) =>
+      `${index + 3} 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\\nendobj\\n`
+    )
+  ];
+  return Buffer.from(`%PDF-1.4\\n${objects.join('')}trailer\\n<< /Root 1 0 R >>\\n%%EOF\\n`, 'latin1');
+}
+
+test('PDF page limits are enforced before any page content is extracted', () => {
+  assert.throws(() => extractPdfText(manyPagePdf(MAX_PDF_PAGES + 1)), /PDF_TOO_MANY_PAGES/);
+});
 
 /** A PDF whose only content is an image: the text layer a scan has. */
 function scannedPdf(): Buffer {
