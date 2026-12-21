@@ -27,6 +27,15 @@ export function questionPayload(source: any) {
   // import ledger, so the payload's attribution is never rewritten.
   const provenance = carryCmqProvenance(source.cmq);
   if (provenance) draft.cmq = provenance;
+  else if (source && typeof source === 'object' && Object.prototype.hasOwnProperty.call(source, 'cmq')) {
+    // The snapshot claimed CMQ but its block did not survive sanitization (too
+    // large, malformed, or carrying nothing usable). The question is still CMQ:
+    // dropping the block would turn a source-grounded question into an ordinary
+    // one in the receiving workspace. Keep an invalid marker so the exam gate
+    // refuses it until a teacher re-grounds it — the same fallback the duplicate
+    // and shared-question paths already use.
+    draft.cmq = { invalidSourceBlock: true };
+  }
   Object.assign(draft, shared.taxonomy.classification(draft));
   return draft;
 }

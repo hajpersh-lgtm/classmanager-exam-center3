@@ -151,6 +151,20 @@ test('workspace restore — student answers survive export and import', async (t
   const imported = async (workspaceId: string, token: string, backup: any) =>
     api(ctx, 'POST', `/workspaces/${workspaceId}/import`, { backup, confirm: true }, token);
 
+  /**
+   * An exported file turned into the unsigned version 2 shape these cases need:
+   * a backup taken before the manifest existed, or a file a workspace manager
+   * edited by hand. A signed version 3 file can not be edited — its manifest
+   * detects that — so these cases downgrade it first, which is exactly the file
+   * an attacker would present.
+   */
+  const unsigned = (file: any) => {
+    const copy = JSON.parse(JSON.stringify(file));
+    copy.version = 2;
+    delete copy.manifest;
+    return copy;
+  };
+
   const answersOf = (attemptIds: string[]) =>
     ctx.dataSource.query(
       `SELECT attempt_id, question_id, answer, flagged FROM exam_answers
@@ -306,7 +320,7 @@ test('workspace restore — student answers survive export and import', async (t
 
   await t.test('a backup made before the fix still imports and deletes nothing', async () => {
     const exported = await api(ctx, 'GET', `/workspaces/${owner.teacher.workspaceId}/export`, undefined, owner.teacher.token);
-    const legacy = JSON.parse(JSON.stringify(exported.body));
+    const legacy = unsigned(exported.body);
     delete legacy.answers;
     const result = await imported(owner.teacher.workspaceId, owner.teacher.token, legacy);
     assert.equal(result.status, 201, JSON.stringify(result.body));
@@ -318,7 +332,7 @@ test('workspace restore — student answers survive export and import', async (t
 
   await t.test('an answer for another workspace’s attempt is refused', async () => {
     const exported = await api(ctx, 'GET', `/workspaces/${owner.teacher.workspaceId}/export`, undefined, owner.teacher.token);
-    const crafted = JSON.parse(JSON.stringify(exported.body));
+    const crafted = unsigned(exported.body);
     crafted.answers.push({
       id: randomUUID(),
       attemptId: stranger.attemptId,
@@ -341,7 +355,7 @@ test('workspace restore — student answers survive export and import', async (t
 
   await t.test('a failing import rolls the whole restore back', async () => {
     const exported = await api(ctx, 'GET', `/workspaces/${owner.teacher.workspaceId}/export`, undefined, owner.teacher.token);
-    const broken = JSON.parse(JSON.stringify(exported.body));
+    const broken = unsigned(exported.body);
     const newClassId = randomUUID();
     broken.classes.push({ id: newClassId, workspaceId: owner.teacher.workspaceId, name: 'Rolled back class' });
     // The students insert happens before the answers: an id that is not a uuid

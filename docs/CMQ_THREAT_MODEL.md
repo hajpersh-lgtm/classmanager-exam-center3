@@ -69,7 +69,11 @@ every gate re-reads its inputs from the database inside the transaction that per
 
 This is the case the registry was built for.
 
-A `cmec-server-backup` file is unsigned JSON. An attacker can:
+A version 1/2 `cmec-server-backup` file is unsigned JSON. A version 3 file carries a manifest
+signed with a key that never leaves the server, so the edits below are **detected** and the
+import is refused before it writes anything (`backend/src/modules/data/backup-manifest.ts`).
+For an unsigned file the same edits are still made harmless rather than detected. In either
+case an attacker can:
 
 - remove `payload.cmq` from a question,
 - remove or alter the stored approval,
@@ -87,9 +91,12 @@ What happens now:
 | question id changed | an approval or confirmation signed for the old row verifies nowhere |
 | source document hash changed | the verdict is recomputed against the real document and disagrees |
 
-**Stopped by:** application layer, on the *effect* rather than on detection. A tampered backup
-is not rejected as a file; it is made unable to produce a publishable question. The distinction
-matters and is stated plainly in §4.
+**Stopped by:** the signed manifest (version 3) *detects* every edit — a changed payload, id,
+workspace, section, manifest entry or signature fails verification and the restore is refused
+with `422` and writes nothing. For an unsigned version 1/2 file the application layer still acts
+on the *effect* rather than on detection: the restored question is classified from what the file
+can prove and can never be promoted to ordinary. The distinction matters and is stated plainly
+in §4.
 
 ### 3.5 A user reaching into another workspace
 
@@ -140,12 +147,15 @@ verified.
 
 These are honest gaps, not oversights to be papered over.
 
-1. **Workspace backups are not signed.** There is no `Backup Format V3` manifest. A tampered
-   backup is not *detected*; it is made *harmless*: the restored question is classified from what
-   the file can prove (a `cmq` block, or nothing), never promoted to ordinary, and is refused at
-   exam publish. An attacker who edits a backup can still lose or corrupt their own workspace's
-   data — that is a data-integrity problem, not a CMQ-classification one, and closing it needs a
-   signed manifest over the whole file.
+1. **Older backups are still unsigned, and a signature is not freshness.** Version 3 signs the
+   whole file (see §3.4), but a version 1/2 file still imports and is only made *harmless*: its
+   restored questions are classified from what the file can prove (a `cmq` block, or nothing),
+   never promoted to ordinary, and refused at exam publish. Two limits remain even for version 3:
+   the signature proves the file was produced by this server and not edited since, but not that
+   it is recent — a valid file replayed after the workspace changed still verifies, which is why
+   a restore is an idempotent insert by id and never an overwrite; and a file signed under a
+   different deployment's root secret can not be verified, so it is refused rather than restored
+   as if it were unsigned.
 2. **`cmec-server-backup` does not export `exam_questions`, `cmq_source_documents` or
    `cmq_import_approvals`.** A restore therefore never carries a source document, so a restored
    CMQ question can not be re-grounded until the teacher uploads the file again. This is

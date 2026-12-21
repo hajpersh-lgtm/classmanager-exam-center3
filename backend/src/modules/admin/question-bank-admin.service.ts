@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { PlatformAdminService } from './admin.service';
 import { PERMISSIONS } from './permissions';
 import { safeHistoryMetadata } from './teacher-directory.service';
+import { assertBankPublishable } from '../questions/cmq-bank-gate';
 
 interface Meta {
   ip?: string;
@@ -228,6 +229,15 @@ export class QuestionBankAdminService {
 
     if (action === 'approve' || action === 'restore') {
       if (previous.publishStatus === 'published') throw errors.conflict('این سؤال از قبل در بانک رسمی منتشر شده است.');
+      // Publishing from the moderation centre is publishing: it runs the same
+      // registry-aware bank gate as the teacher publish and admin share routes,
+      // inside this transaction, so the moderation queue is not a way around the
+      // CMQ policy.
+      await assertBankPublishable(tx, {
+        id: row.id as string,
+        workspaceId: row.workspace_id as string,
+        payload: row.payload
+      });
       await tx.query(
         `UPDATE questions
             SET publish_status = 'published', moderation_note = '', updated_at = now()

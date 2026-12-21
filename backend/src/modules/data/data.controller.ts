@@ -21,7 +21,14 @@ import { errors } from '../../common/errors';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { verifyRestoredCmqProvenance } from '../questions/cmq-provenance';
-import { registerQuestion } from '../questions/cmq-question-registry';
+import { readRegistry, registerQuestion } from '../questions/cmq-question-registry';
+import {
+  BackupManifestError,
+  MANIFEST_VERSION,
+  buildWorkspaceManifest,
+  verifyWorkspaceManifest,
+  type VerifiedManifest
+} from './backup-manifest';
 import { questionContentFingerprint } from '../questions/cmq-import-approval';
 import { config } from '../../config';
 
@@ -30,7 +37,7 @@ import { config } from '../../config';
  * student rows. Version 1 files still import: they simply carry no memberships.
  */
 const EXPORT_VERSION = 2;
-const IMPORT_VERSIONS = [1, 2];
+const IMPORT_VERSIONS = [1, 2, MANIFEST_VERSION];
 const ENROLLMENT_STATUSES = ['active', 'pending', 'rejected', 'removed'];
 
 function teacher(principal: Principal): string {
@@ -229,7 +236,7 @@ export class DataController {
 
     await this.audit.record({ workspaceId, actorUserId: userId, action: 'workspace.exported', entity: 'workspace', entityId: workspaceId });
 
-    return {
+    const payload: Record<string, any> = {
       format: 'cmec-server-backup',
       version: EXPORT_VERSION,
       applicationVersion: config.version,
@@ -253,6 +260,21 @@ export class DataController {
       grading,
       results
     };
+
+    // Format 3: the signed manifest the restore verifies. It carries the origin
+    // workspace, a digest of every section and, per question, its payload digest
+    // and registry record. Without a signing key the export stays on version 2
+    // rather than shipping a manifest it can not sign.
+    const registry = await readRegistry(this.dataSource.manager, workspaceId, questions.map((row) => row.id));
+    const manifest = buildWorkspaceManifest({
+      workspaceId,
+      applicationVersion: config.version,
+      payload,
+      questions,
+      registry: Array.from(registry.values())
+    });
+    if (!manifest) return payload;
+    return { ...payload, version: MANIFEST_VERSION, manifest };
   }
 
   /**
@@ -267,6 +289,20 @@ export class DataController {
     const payload = body?.backup;
     if (!payload || payload.format !== 'cmec-server-backup' || !IMPORT_VERSIONS.includes(Number(payload.version))) {
       throw errors.validation('فایل پشتیبان معتبر نیست یا نسخه آن پشتیبانی نمی‌شود.');
+    }
+
+    // A version 3 file carries a signed manifest. It is verified in full — the
+    // signature, the workspace, every section digest, the question set and each
+    // question's payload digest — BEFORE the transaction opens, so a tampered
+    // file writes nothing at all instead of being partially restored.
+    let verified: VerifiedManifest | null = null;
+    if (Number(payload.version) === MANIFEST_VERSION) {
+      try {
+        verified = verifyWorkspaceManifest(payload);
+      } catch (error) {
+        if (error instanceof BackupManifestError) throw errors.validation(error.message);
+        throw error;
+      }
     }
 
     const summary = {
@@ -291,7 +327,11 @@ export class DataController {
       // server's own signature proves it for this question and this content;
       // an unsigned, edited or re-targeted one is dropped and reported here.
       approvalsRestored: 0,
-      approvalsDropped: 0
+      approvalsDropped: 0,
+      // Whether the file carried a signed manifest that verified. A version 1/2
+      // file restores too, but its questions can only ever be unclassified —
+      // never ordinary — because the file itself proves nothing about them.
+      manifestVerified: !!verified
     };
 
     await this.dataSource.transaction(async (tx) => {
@@ -349,6 +389,32 @@ export class DataController {
         await enrollmentRepo.insert({ ...values, id: idTaken ? undefined : values.id });
         summary.enrollments += 1;
       }
+      // A question id is the database's primary key for the whole server, so a
+      // restore can not blindly insert it: the same id may already belong to a
+      // row of the destination workspace (a re-import — idempotent) or to a row
+      // of a *different* workspace (restoring the same installation's backup
+      // into a second workspace). `orIgnore()` used to swallow both cases
+      // silently, which meant a restore into another workspace reported success
+      // while writing none of its questions. The two cases are now told apart:
+      // an id this workspace already owns is skipped, and an id another
+      // workspace owns refuses the whole import before anything is written,
+      // because the server can not both preserve that identity and put it in
+      // this workspace.
+      const backupQuestionIds = rows(payload.questions)
+        .map((row) => String(row?.id || ''))
+        .filter((id) => UUID_PATTERN.test(id));
+      const existingQuestions = backupQuestionIds.length
+        ? await tx.find(Question, { where: { id: In(backupQuestionIds) }, select: ['id', 'workspaceId'] })
+        : [];
+      const ownQuestionIds = new Set(
+        existingQuestions.filter((row) => row.workspaceId === workspaceId).map((row) => row.id)
+      );
+      const foreignQuestion = existingQuestions.find((row) => row.workspaceId !== workspaceId);
+      if (foreignQuestion) {
+        throw errors.conflict(
+          'شناسه یکی از سؤال‌های این فایل پشتیبان به فضای کاری دیگری تعلق دارد؛ بازیابی متوقف شد و هیچ داده‌ای نوشته نشد.'
+        );
+      }
       for (const row of rows(payload.questions)) {
         // A backup is untrusted input: it may restore question content, but it
         // can never restore a shared/published state (that is a server decision
@@ -356,6 +422,16 @@ export class DataController {
         // block is re-validated against this row's id, so a confirmation the
         // server did not sign for this question is dropped, not trusted.
         const restored = restoredPayload(row.payload, String(row?.id || ''));
+        if (ownQuestionIds.has(String(row?.id || ''))) {
+          // This workspace already holds this row: a re-import changes nothing
+          // and, in particular, never rewrites the registry entry that records
+          // what the question is.
+          if (restored.confirmation === 'restored') summary.confirmationsRestored += 1;
+          else if (restored.confirmation === 'dropped') summary.confirmationsDropped += 1;
+          if (restored.approval === 'restored') summary.approvalsRestored += 1;
+          else if (restored.approval === 'dropped') summary.approvalsDropped += 1;
+          continue;
+        }
         const result = await tx
           .createQueryBuilder()
           .insert()
@@ -400,14 +476,37 @@ export class DataController {
             typeof restoredBlock.sourceEvidence === 'object'
               ? restoredBlock.sourceEvidence
               : null;
+          // The classification a signed manifest recorded at export time is the
+          // server's own statement and survives the round trip; an unsigned file
+          // can only fall back to what its payload claims, which is never
+          // `ordinary`. Either way a CMQ question keeps the source-grounded gate.
+          const signedRegistry = verified?.byQuestionId.get(String(row?.id || ''))?.registry || null;
+          let classification: 'cmq' | 'ordinary' | 'legacy_unclassified' = claimsCmq
+            ? 'cmq'
+            : 'legacy_unclassified';
+          if (signedRegistry) {
+            if (signedRegistry.classification === 'cmq' || claimsCmq) classification = 'cmq';
+            else if (signedRegistry.classification === 'ordinary') classification = 'ordinary';
+            else classification = 'legacy_unclassified';
+          }
           await registerQuestion(tx, {
             questionId: String(row?.id || ''),
             workspaceId,
-            classification: claimsCmq ? 'cmq' : 'legacy_unclassified',
+            classification,
             classificationSource: 'restore',
-            reviewStatus: claimsCmq ? 'needs_review' : 'unclassified',
-            sourceDocumentId: evidence ? String(evidence.documentId || '') || null : null,
-            sourceDocumentHash: evidence ? String(evidence.fileHash || '') || null : null,
+            // A CMQ question restored from a file is never "verified": the source
+            // document does not travel with the backup, so there is nothing to
+            // check the content against until a teacher re-approves it.
+            reviewStatus:
+              classification === 'cmq' ? 'needs_review' : classification === 'ordinary' ? 'approved' : 'unclassified',
+            // The document id belongs to the source workspace and is not part of
+            // the file; the hash is kept as a reference for the re-review.
+            sourceDocumentId: null,
+            sourceDocumentHash: signedRegistry?.sourceDocumentHash
+              ? signedRegistry.sourceDocumentHash
+              : evidence
+                ? String(evidence.fileHash || '') || null
+                : null,
             contentFingerprint: questionContentFingerprint(restored.payload)
           });
         }

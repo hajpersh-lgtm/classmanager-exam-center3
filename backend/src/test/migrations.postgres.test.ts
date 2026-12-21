@@ -146,7 +146,28 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 5. The newest migration adds the CMQ foreign keys. Its down removes only
+    // 4b. The newest migration is the CMQ question registry. Its down removes
+    //     the table, both of its triggers and both of its functions, and it
+    //     leaves every `questions` row untouched. Re-applying `up()` rebuilds
+    //     the registry from the payloads — step 6 runs that path.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const registryArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_question_registry'
+       UNION ALL
+       SELECT tgname FROM pg_trigger
+        WHERE tgname IN ('cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg')
+       UNION ALL
+       SELECT proname FROM pg_proc
+        WHERE proname IN ('cmq_question_registry_guard', 'cmq_question_tombstone_registry')`
+    );
+    assert.deepEqual(
+      registryArtifacts.map((row: any) => row.name),
+      [],
+      'registry rollback removes its table, its triggers and its functions'
+    );
+
+    // 5. Next is the CMQ foreign-key migration. Its down removes only
     //    the constraints and the one index it created; every row and every other
     //    index stay exactly as they were.
     await dataSource.undoLastMigration({ transaction: 'each' });
@@ -270,13 +291,27 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The five migrations rolled back above are the newest five in the
-    // registry: content-revision, credentials, the CMQ review policy, the
-    // uploaded source document the review is grounded in, and its foreign keys.
+    // The six migrations rolled back above are the newest six in the registry:
+    // content-revision, credentials, the CMQ review policy, the uploaded source
+    // document the review is grounded in, its foreign keys, and the CMQ question
+    // registry.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-5),
-      're-applying restores the content-revision, credential, CMQ policy, source-document and integrity migrations in order'
+      migrationNames.slice(-6),
+      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity and registry migrations in order'
+    );
+    // The registry round trip rebuilds the table and both of its triggers.
+    const rebuiltRegistry = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_question_registry'
+       UNION ALL
+       SELECT tgname FROM pg_trigger
+        WHERE tgname IN ('cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg')`
+    );
+    assert.deepEqual(
+      rebuiltRegistry.map((row: any) => row.name).sort(),
+      ['cmq_question_registry', 'cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg'],
+      're-applying rebuilds the registry table and both of its triggers'
     );
     const sourceAfterReapply = await dataSource.query(
       `SELECT content_revision, allow_internal_use, allow_derivative_creation,

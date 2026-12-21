@@ -36,6 +36,7 @@ import {
   readRegistry,
   registerQuestion
 } from './cmq-question-registry';
+import { assertBankPublishable as assertBankPublishableWith } from './cmq-bank-gate';
 import {
   answerChanged,
   carryCmqProvenance,
@@ -191,16 +192,21 @@ export class QuestionsController {
       if (!content.approval) throw errors.validation(CONTENT_APPROVAL_UNAVAILABLE_MESSAGE);
     }
     // A rejected question stays out of the shared bank until the teacher
-    // explicitly publishes it again; a published question keeps its status.
+    // explicitly publishes it again; a published question keeps its status —
+    // except a CMQ one. Its bank listing vouches for the content it was
+    // published with, and an edit replaces that content, so the row leaves the
+    // bank and has to pass the publication gate again.
     const rejected = row.publishStatus === 'rejected';
+    const withdrawFromBank =
+      row.publishStatus === 'published' && (await this.classificationOf(row)) === 'cmq';
     await this.questions.update(
       { id },
       {
         payload,
         searchText,
         type: payload.type,
-        visibility: rejected ? 'private' : row.visibility,
-        publishStatus: rejected ? 'private' : row.publishStatus,
+        visibility: rejected || withdrawFromBank ? 'private' : row.visibility,
+        publishStatus: rejected || withdrawFromBank ? 'private' : row.publishStatus,
         moderationNote: rejected ? '' : row.moderationNote,
         bankVersion: (row.bankVersion || 1) + 1,
         updatedAt: new Date()
@@ -376,7 +382,7 @@ export class QuestionsController {
           skipped.push({ questionId: row.id, reason: classification === 'cmq' ? 'cmq' : 'already_classified' });
           continue;
         }
-        await registerQuestion(tx, {
+        const written = await registerQuestion(tx, {
           questionId: row.id,
           workspaceId,
           classification: 'ordinary',
@@ -384,6 +390,13 @@ export class QuestionsController {
           reviewStatus: 'approved',
           contentFingerprint: questionContentFingerprint(row.payload)
         });
+        if (!written) {
+          // No signing key: the decision could not be recorded, so nothing is
+          // counted and no audit event claims a classification that does not
+          // exist. The question stays unclassified and the caller is told.
+          skipped.push({ questionId: row.id, reason: 'classification_unavailable' });
+          continue;
+        }
         await this.audit.record(
           {
             workspaceId,
@@ -1755,29 +1768,12 @@ export class QuestionsController {
    * which leaves an ordinary or unclassified row to the bank rules (an
    * unclassified row is refused at *exam* publish, not here).
    */
-  private async assertBankPublishable(row: Question): Promise<void> {
-    const classification = await this.classificationOf(row);
-    // A row the server can not classify is not distributable: sharing it would
-    // hand another workspace a question whose CMQ status nobody established, and
-    // that copy would inherit the uncertainty as a brand-new row. One explicit,
-    // audited classification decision unblocks it.
-    if (classification === 'legacy_unclassified') {
-      throw errors.validation(
-        'این سؤال در سوابق سرور طبقه‌بندی نشده است و پیش از انتشار در بانک مشترک باید طبقه‌بندی شود.',
-        { questionId: row.id, code: 'CMQ_UNCLASSIFIED' }
-      );
-    }
-    const payload: any = row.payload || {};
-    const block = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq) ? payload.cmq : null;
-    const evidence = block && block.sourceEvidence && typeof block.sourceEvidence === 'object' ? block.sourceEvidence : null;
-    let verdict = cmqBankVerdict(payload, null, row.id, classification);
-    if (verdict === 'document_missing') {
-      const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
-      verdict = cmqBankVerdict(payload, source, row.id, classification);
-    }
-    if (verdict !== 'ok' && verdict !== 'not_cmq') {
-      throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
-    }
+  private async assertBankPublishable(row: Question, manager?: EntityManager): Promise<void> {
+    await assertBankPublishableWith(manager || this.dataSource.manager, {
+      id: row.id,
+      workspaceId: row.workspaceId,
+      payload: row.payload
+    });
   }
 
   /**

@@ -253,6 +253,37 @@ export const config = {
       .filter((value) => value.length >= MIN_NATIONAL_CODE_KEY_LENGTH)
       .map(deriveRegistryKey);
   },
+  /**
+   * The HMAC key that signs a workspace backup's manifest (format version 3).
+   *
+   * The manifest is the server's own statement about the file: which questions
+   * it contains, what each question's payload was, and which classification the
+   * registry held for it. Without it a backup is untrusted input whose marker
+   * can be stripped before upload, so a restore could only ever treat its
+   * questions as unclassified. Derived from the same root secret as the other
+   * CMQ keys but under its own label (`cmec-backup-v3`), so a backup signature
+   * can never be accepted as a registry signature, a confirmation or an
+   * approval. `null` means the key is unavailable: an export then falls back to
+   * the unsigned version 2 format rather than shipping a manifest it can not
+   * sign.
+   */
+  get cmqBackupKey(): Buffer | null {
+    const root = cmqRootKey();
+    return root ? deriveBackupKey(root.root) : null;
+  },
+  /** Root secrets a manifest signed *before* a rotation may still verify against. */
+  get cmqBackupPreviousKeys(): Buffer[] {
+    return String(process.env.CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS || '')
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter((value) => value.length >= MIN_NATIONAL_CODE_KEY_LENGTH)
+      .map(deriveBackupKey);
+  },
+  /** A short, non-reversible label for the active backup key, safe to print. */
+  get cmqBackupKeyFingerprint(): string | null {
+    const key = this.cmqBackupKey;
+    return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 12) : null;
+  },
   version: APP_VERSION,
   apiVersion: 'v1',
   gameContentTokenCleanupMinutes: resolveTokenCleanupMinutes(),
@@ -321,6 +352,14 @@ function deriveConfirmationKey(root: string): Buffer {
 /** The registry key: same root secret, different label, different key. */
 function deriveRegistryKey(root: string): Buffer {
   return crypto.createHmac('sha256', root).update(CMQ_REGISTRY_KEY_LABEL).digest();
+}
+
+/** Domain-separation label for the workspace-backup manifest key. */
+const CMQ_BACKUP_KEY_LABEL = 'cmec-backup-v3';
+
+/** The backup-manifest key: same root secret, its own label. */
+function deriveBackupKey(root: string): Buffer {
+  return crypto.createHmac('sha256', root).update(CMQ_BACKUP_KEY_LABEL).digest();
 }
 
 /**

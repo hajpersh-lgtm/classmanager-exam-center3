@@ -319,7 +319,7 @@ test('CMQ registry — a question keeps its identity when its payload does not',
     const exam = await createExam(owner, [created.body.id], 'آزمون عادی');
     assert.equal(exam.status, 201, JSON.stringify(exam.body));
     const published = await helpers.api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, owner.token);
-    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.equal(published.status, 201, JSON.stringify(published.body));
   });
 
   // 2. The core attack: strip the marker from an imported CMQ question.
@@ -349,7 +349,7 @@ test('CMQ registry — a question keeps its identity when its payload does not',
   });
 
   await t.test('replacing the marker with null, a string, a number or an array still fails closed', async () => {
-    for (const marker of ['null', "'forged'", '7', '[]', 'false']) {
+    for (const marker of ['null', "'forged'", '7', "'[]'::jsonb", 'false']) {
       await ctx.dataSource.query(`UPDATE questions SET payload = payload || jsonb_build_object('cmq', ${marker}) WHERE id = $1`, [
         cmqId
       ]);
@@ -416,19 +416,44 @@ test('CMQ registry — a question keeps its identity when its payload does not',
       false,
       'the exported question carries no cmq marker'
     );
+    // The signed format is covered by cmq-backup-v3.test.ts. This case is the
+    // *unsigned* file a teacher may still hold: version 2, no manifest, so the
+    // file itself proves nothing about its questions.
+    const unsigned = JSON.parse(JSON.stringify(backup.body));
+    unsigned.version = 2;
+    delete unsigned.manifest;
+
+    // The clean-restore case: the source question is deleted after the backup
+    // was taken, so its id is free on this server. The restore must write the
+    // question under the id the file carries — that is the identity the file's
+    // provenance and approval are signed over. (Its registry row in the source
+    // workspace stays behind as a tombstone, which is the audit trail.)
+    await ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [backup.body.questions[0].id]);
 
     const receiver = await teacher('Registry Receiver');
     const restored = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${receiver.workspaceId}/import`,
-      { confirm: true, backup: backup.body },
+      { confirm: true, backup: unsigned },
       receiver.token
     );
     assert.equal(restored.status, 201, JSON.stringify(restored.body));
-    assert.equal(restored.body.imported.questions, 1);
+    assert.equal(restored.body.imported.questions, 1, 'a free id restores the question under its own id');
+    assert.equal(restored.body.imported.manifestVerified, false, 'the file carries no signature to verify');
 
     const restoredId = String(backup.body.questions[0].id);
+    // Importing the same file again is idempotent: nothing is inserted and the
+    // registry entry the first import wrote is not rewritten.
+    const again = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/import`,
+      { confirm: true, backup: unsigned },
+      receiver.token
+    );
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(again.body.imported.questions, 0, 'a re-import of the same file inserts nothing');
     const row = await registryRow(receiver.workspaceId, restoredId);
     assert.ok(row, 'the restore writes a registry row');
     assert.equal(
@@ -461,7 +486,61 @@ test('CMQ registry — a question keeps its identity when its payload does not',
     assert.ok(after.signature);
 
     const published = await helpers.api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, receiver.token);
-    assert.equal(published.status, 200, JSON.stringify(published.body));
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+  });
+
+  await t.test('a question id that belongs to another workspace refuses the whole restore', async () => {
+    // A question id is the server-wide primary key, so a backup restored into a
+    // second workspace of the same installation carries an id that is still in
+    // use. Silently dropping the row (the old `orIgnore()` behaviour) reported a
+    // successful restore that wrote none of its questions; the server now
+    // refuses the import before writing anything.
+    const source = await teacher('Registry Collision Source');
+    const created = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${source.workspaceId}/questions`,
+      {
+        type: 'mcq',
+        text: 'سؤال فضای کاری مبدأ',
+        grade: 'ششم',
+        subject: 'مطالعات',
+        options: ['الف', 'ب', 'ج'],
+        correct: 0,
+        points: 1
+      },
+      source.token
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const backup = await helpers.api(ctx, 'GET', `/workspaces/${source.workspaceId}/export`, undefined, source.token);
+    assert.equal(backup.status, 200, JSON.stringify(backup.body));
+
+    const target = await teacher('Registry Collision Target');
+    const refused = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${target.workspaceId}/import`,
+      { confirm: true, backup: backup.body },
+      target.token
+    );
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /فضای کاری دیگری/);
+
+    const targetQuestions = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1',
+      [target.workspaceId]
+    );
+    assert.equal(targetQuestions[0].n, 0, 'the refused import wrote nothing');
+    const targetRegistry = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM cmq_question_registry WHERE workspace_id = $1',
+      [target.workspaceId]
+    );
+    assert.equal(targetRegistry[0].n, 0, 'the refused import wrote no registry row');
+    // The source workspace still owns its row: a restore never moves it.
+    const sourceQuestion = await ctx.dataSource.query('SELECT workspace_id FROM questions WHERE id = $1', [
+      created.body.id
+    ]);
+    assert.equal(sourceQuestion[0].workspace_id, source.workspaceId);
   });
 
   await t.test('classifying a CMQ question as ordinary is refused', async () => {
