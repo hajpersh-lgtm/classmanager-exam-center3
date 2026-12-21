@@ -1009,8 +1009,10 @@ export class QuestionsController {
     // CMQ row here; a missing evidence block must not turn it into an ordinary
     // question, and a valid block must still resolve to this workspace's source.
     const cmqPayload: any = row.payload || {};
-    if (cmqPayload.cmq && typeof cmqPayload.cmq === 'object') {
-      const evidence = cmqPayload.cmq.sourceEvidence;
+    if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
+      const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object'
+        ? cmqPayload.cmq.sourceEvidence
+        : null;
       let verdict = cmqExamVerdict(cmqPayload, null, row.id);
       if (verdict === 'document_missing') {
         const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
@@ -1400,6 +1402,20 @@ export class QuestionsController {
     const row = await this.questions.findOne({ where: { id } });
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
+    // Platform-admin sharing is a publication boundary too. It must enforce
+    // exactly the same server-side CMQ proof as the teacher publication route.
+    const cmqPayload: any = row.payload || {};
+    if (Object.prototype.hasOwnProperty.call(cmqPayload, 'cmq')) {
+      const evidence = cmqPayload.cmq && typeof cmqPayload.cmq === 'object'
+        ? cmqPayload.cmq.sourceEvidence
+        : null;
+      let verdict = cmqExamVerdict(cmqPayload, null, row.id);
+      if (verdict === 'document_missing') {
+        const source = await this.cmqSources.sourceForEvidence(row.workspaceId, evidence);
+        verdict = cmqExamVerdict(cmqPayload, source, row.id);
+      }
+      if (verdict !== 'ok') throw errors.validation(examQuestionMessage(verdict), { questionId: row.id });
+    }
     const normalized = shared.schema.normalizeQuestionDraft(row.payload);
     const problems = shared.schema.validateQuestionDraft(normalized);
     if (problems.length) throw errors.validation(problems[0], problems);
