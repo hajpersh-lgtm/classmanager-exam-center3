@@ -895,7 +895,13 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.notEqual(payload.cmq.provenance, 'teacher_confirmed');
     assert.equal(payload.cmq.confirmation, null, 'approving a question confirms no answer');
     assert.equal(payload.cmq.sourceProvenance, 'explicit');
-    assert.equal(JSON.stringify(payload.cmq).includes('signature'), false);
+    // The content approval is signed — it is a teacher decision a workspace
+    // backup must not be able to forge — but that is still not an answer
+    // confirmation: no confirmation record exists and the answer state is not
+    // `teacher_confirmed`. The only signature on the block belongs to the
+    // approval.
+    assert.equal(payload.cmq.confirmation, null);
+    assert.match(payload.cmq.sourceEvidence.approval.signature, /^[a-f0-9]{64}$/);
 
     // And nothing was claimed in the audit trail either.
     assert.equal(await auditCount('question.answer_confirmed', id), 0);

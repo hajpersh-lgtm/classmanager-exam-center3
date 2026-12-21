@@ -8,6 +8,7 @@ import {
   buildContentEvidence,
   carryContentApproval,
   cmqRouteContentBlocker,
+  CONTENT_APPROVAL_UNAVAILABLE_MESSAGE,
   contentVerdictBlocker,
   withContentApproval
 } from './cmq-source-verify';
@@ -152,6 +153,9 @@ export class QuestionsController {
     if (approveSource) {
       const refused = cmqRouteContentBlocker(payload, content);
       if (refused) throw errors.validation(refused);
+      // An approval the server could not sign is not an approval: reporting
+      // success would claim a review the exam gate can never honour.
+      if (!content.approval) throw errors.validation(CONTENT_APPROVAL_UNAVAILABLE_MESSAGE);
     }
     // A rejected question stays out of the shared bank until the teacher
     // explicitly publishes it again; a published question keeps its status.
@@ -634,7 +638,7 @@ export class QuestionsController {
     // The document this import is grounded in, loaded once: every question is
     // re-checked against it inside the loop below, exactly as it was at approval.
     const source = await this.reviewSource(review);
-    const prepared: Array<{ draftKey: string; payload: any; searchText: string }> = [];
+    const prepared: Array<{ draftKey: string; payload: any; searchText: string; rowId: string }> = [];
     const seen = new Set<string>();
     for (const item of items) {
       const draftKey = readDraftKey(item && item.draftKey);
@@ -678,9 +682,18 @@ export class QuestionsController {
       // «approvable» apart from «approved»: a `needs_review` question whose
       // content only the teacher could settle is usable in an exam only because
       // this record exists.
-      payload.cmq = Object.assign({}, payload.cmq, { sourceEvidence: withContentApproval(content, actor) });
+      // The row id is minted here so the approval can be signed over it before
+      // the insert: the signature binds this teacher's review to this question
+      // and this exact content, and a backup file can never move it to another
+      // row. Without a signing key nothing is recorded and the teacher is told.
+      const rowId = randomUUID();
+      const evidence = withContentApproval(content, actor, new Date(), rowId);
+      if (!evidence.approval) {
+        warnings.push({ code: 'CONTENT_APPROVAL_UNSIGNED', path: '', message: CONTENT_APPROVAL_UNAVAILABLE_MESSAGE });
+      }
+      payload.cmq = Object.assign({}, payload.cmq, { sourceEvidence: evidence });
       rowWarnings.forEach((warning) => warnings.push(warning));
-      prepared.push({ draftKey, payload, searchText });
+      prepared.push({ draftKey, payload, searchText, rowId });
     }
     // One transaction: either every approved question is stored and its approval
     // consumed, or nothing at all is written.
@@ -723,6 +736,8 @@ export class QuestionsController {
       const created: any[] = [];
       for (const item of prepared) {
         const row = await tx.getRepository(Question).save({
+          // The id the approval was signed over, minted by the server above.
+          id: item.rowId,
           workspaceId,
           type: item.payload.type,
           payload: item.payload,
@@ -1576,8 +1591,14 @@ export class QuestionsController {
     // approvable, so a request can never approve content the document
     // contradicts. An existing approval for the same content is kept as it is.
     const approver = stamp.approveContentBy || null;
-    const contentApprovalRecorded = !!approver && !carried.approval && shared.cmq.canApproveContent(carried);
-    const content: any = contentApprovalRecorded ? withContentApproval(carried, approver as string) : carried;
+    const shouldApprove = !!approver && !carried.approval && shared.cmq.canApproveContent(carried);
+    // The approval is signed over this question's own row, so only a stored row
+    // can carry one: without a row id or a usable signing key nothing is
+    // recorded, and the caller reports that instead of claiming a review landed.
+    const content: any = shouldApprove
+      ? withContentApproval(carried, approver as string, new Date(), stamp.questionRowId || null)
+      : carried;
+    const contentApprovalRecorded = shouldApprove && !!content.approval;
     if (cmq) draft.cmq = Object.assign({}, cmq, { sourceEvidence: content });
     Object.assign(draft, shared.taxonomy.classification(draft));
     // A confirmation this edit just established is audited by the caller. The

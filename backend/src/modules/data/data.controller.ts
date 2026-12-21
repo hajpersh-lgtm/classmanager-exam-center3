@@ -42,6 +42,8 @@ interface RestoredPayload {
   payload: unknown;
   /** Whether a teacher confirmation in the file survived or was rejected. */
   confirmation: RestoredConfirmation;
+  /** Whether the teacher's content approval in the file survived or was rejected. */
+  approval: RestoredConfirmation;
 }
 
 /**
@@ -58,17 +60,25 @@ interface RestoredPayload {
  */
 function restoredPayload(payload: unknown, questionRowId: string): RestoredPayload {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { payload, confirmation: 'none' };
+    return { payload, confirmation: 'none', approval: 'none' };
   }
   const row: Record<string, any> = { ...(payload as Record<string, any>) };
-  if (!('cmq' in row)) return { payload: row, confirmation: 'none' };
-  const claimedConfirmation = !!(row.cmq && typeof row.cmq === 'object' && row.cmq.confirmation);
+  if (!('cmq' in row)) return { payload: row, confirmation: 'none', approval: 'none' };
+  const cmq = row.cmq && typeof row.cmq === 'object' ? row.cmq : null;
+  const claimedConfirmation = !!(cmq && cmq.confirmation);
+  const claimedApproval = !!(cmq && cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' && cmq.sourceEvidence.approval);
   const provenance = verifyRestoredCmqProvenance(row.cmq, questionRowId);
   if (provenance) row.cmq = provenance;
   else delete row.cmq;
   let confirmation: RestoredConfirmation = 'none';
   if (claimedConfirmation) confirmation = provenance?.provenance === 'teacher_confirmed' ? 'restored' : 'dropped';
-  return { payload: row, confirmation };
+  // The teacher's content approval is trusted only when the server's own
+  // signature verifies for this question row and this exact content; the restore
+  // rule above drops an unsigned, edited or re-targeted record. A dropped
+  // approval leaves the question approvable but not approved.
+  const kept = provenance && provenance.sourceEvidence && provenance.sourceEvidence.approval;
+  const approval: RestoredConfirmation = claimedApproval ? (kept ? 'restored' : 'dropped') : 'none';
+  return { payload: row, confirmation, approval };
 }
 
 /**
@@ -269,7 +279,12 @@ export class DataController {
       // restored confirmation is historical: it keeps its original reviewer and
       // moment and never counts as a new review (see the audit event below).
       confirmationsRestored: 0,
-      confirmationsDropped: 0
+      confirmationsDropped: 0,
+      // The teacher's explicit content approval. It is restored only when the
+      // server's own signature proves it for this question and this content;
+      // an unsigned, edited or re-targeted one is dropped and reported here.
+      approvalsRestored: 0,
+      approvalsDropped: 0
     };
 
     await this.dataSource.transaction(async (tx) => {
@@ -351,10 +366,43 @@ export class DataController {
             sourceQuestionId: null
           })
           .orIgnore()
+          // Only rows the conflict clause let through come back, so the summary
+          // and the restore audit below describe what this import really wrote
+          // rather than what the file asked for.
+          .returning(['id'])
           .execute();
-        summary.questions += result.identifiers.length;
+        const inserted = Array.isArray(result.raw) ? result.raw.length : result.identifiers.length;
+        summary.questions += inserted;
         if (restored.confirmation === 'restored') summary.confirmationsRestored += 1;
         else if (restored.confirmation === 'dropped') summary.confirmationsDropped += 1;
+        if (restored.approval === 'restored') summary.approvalsRestored += 1;
+        else if (restored.approval === 'dropped') summary.approvalsDropped += 1;
+        // A restored approval is a historical teacher decision that a backup
+        // carried, not a new one: the audit row names the original reviewer and
+        // moment and the restoring manager as the actor. It is written only for
+        // an approval the server's signature proved, and only when this import
+        // actually inserted the row — a re-import of an existing question
+        // changes nothing, so it records nothing. A forged approval therefore
+        // never produces an approval event.
+        const approval = (restored.payload as any)?.cmq?.sourceEvidence?.approval;
+        if (restored.approval === 'restored' && approval && inserted) {
+          await this.audit.record(
+            {
+              workspaceId,
+              actorUserId: userId,
+              action: 'cmq.question_source_approval_restored',
+              entity: 'question',
+              entityId: String(row?.id || ''),
+              metadata: {
+                approvedBy: approval.by,
+                approvedAt: approval.at,
+                verdict: approval.verdict,
+                contentFingerprint: approval.contentFingerprint
+              }
+            },
+            tx
+          );
+        }
       }
       for (const row of rows(payload.games)) {
         const result = await tx

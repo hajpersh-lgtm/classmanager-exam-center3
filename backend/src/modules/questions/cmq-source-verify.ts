@@ -1,5 +1,9 @@
 import { shared } from '../../shared/engine';
 import { questionContentFingerprint } from './cmq-import-approval';
+import { signContentApproval } from './cmq-provenance';
+import type { CmqContentApproval } from './cmq-provenance';
+
+export type { CmqContentApproval };
 
 /**
  * Server-side content grounding for one CMQ question.
@@ -23,17 +27,6 @@ export interface CmqEvidenceField {
   state: string;
   page: number | null;
   excerpt: string;
-}
-
-export interface CmqContentApproval {
-  /** The authenticated teacher whose explicit action approved the content. */
-  by: string;
-  /** Server clock at the moment of the approval. */
-  at: string;
-  /** The verdict the approval was recorded for. */
-  verdict: 'verified' | 'needs_review';
-  /** The content fingerprint the approval was given for. */
-  contentFingerprint: string;
 }
 
 export interface CmqSourceEvidence {
@@ -174,6 +167,14 @@ export function contentVerdictBlocker(content: { verdict?: string; reasons?: any
   return CONTENT_NEEDS_REVIEW_MESSAGE;
 }
 
+/**
+ * What the teacher is told when the server can not sign a content approval: the
+ * question is stored, but it is not approved and can not join an exam until the
+ * operator configures the signing key and the teacher approves it again.
+ */
+export const CONTENT_APPROVAL_UNAVAILABLE_MESSAGE =
+  'کلید امضای سرور برای ثبت تأیید معلم در دسترس نیست؛ این سؤال در بانک ذخیره شد اما تأیید آن ثبت نشد و تا تأیید دوباره در آزمون قرار نمی‌گیرد.';
+
 /** The blocking message for a CMQ draft that carries no source block at all. */
 export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
   'این سؤال اطلاعات منبع CMQ را همراه ندارد؛ سؤالی که از بستهٔ CMQ وارد می‌شود باید بلوک منبع خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
@@ -210,21 +211,29 @@ export function cmqContentApproved(evidence: any): boolean {
   return !!fingerprint && approval.contentFingerprint === fingerprint;
 }
 
-/** The same evidence with the teacher's explicit content approval recorded on it. */
+/**
+ * The same evidence with the teacher's explicit content approval recorded on it.
+ *
+ * The approval is signed with the server's CMQ key over this question row and
+ * this exact content fingerprint, so a workspace backup file can never carry a
+ * forged one onto another row. Without a row id or a usable key nothing is
+ * recorded (`approval: null`): an unsigned approval would look like a review
+ * while proving nothing, exactly as with answer confirmations.
+ */
 export function withContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
   content: T,
   by: string,
-  at: Date = new Date()
-): T & { approval: CmqContentApproval } {
-  return {
-    ...content,
-    approval: {
-      by,
-      at: at.toISOString(),
-      verdict: content.verdict === 'verified' ? 'verified' : 'needs_review',
-      contentFingerprint: String(content.contentFingerprint || '')
-    }
+  at: Date = new Date(),
+  questionRowId?: string | null
+): T & { approval: CmqContentApproval | null } {
+  const approval: Pick<CmqContentApproval, 'by' | 'at' | 'verdict' | 'contentFingerprint'> = {
+    by,
+    at: at.toISOString(),
+    verdict: content.verdict === 'verified' ? 'verified' : 'needs_review',
+    contentFingerprint: String(content.contentFingerprint || '')
   };
+  const signature = questionRowId ? signContentApproval(questionRowId, approval) : null;
+  return { ...content, approval: signature ? { ...approval, signature } : null };
 }
 
 /**

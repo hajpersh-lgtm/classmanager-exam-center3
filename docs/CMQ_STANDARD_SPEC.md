@@ -339,9 +339,10 @@ matches the stored payload, whose approval is missing for a `needs_review` verdi
 document is gone is refused.
 
 **Approval is recorded, and it is invalidated by a change.** The import writes
-`cmq.sourceEvidence.approval = { by, at, verdict, contentFingerprint }` from the authenticated
-teacher and the server clock; no request body can supply one, and `withContentApproval` only
-records it when the server's own re-grounding passes. Any edit that changes the reviewed content
+`cmq.sourceEvidence.approval = { by, at, verdict, contentFingerprint, signature }` from the
+authenticated teacher and the server clock; no request body can supply one, and
+`withContentApproval` only records it when the server's own re-grounding passes and it can sign
+it (§10). Any edit that changes the reviewed content
 (text, options, the answer, points, the explanation, images) produces a different fingerprint,
 so the approval is not carried over — the question falls back to `needs_review` and the exam
 routes refuse it until it is approved again. The previous approval record is never rewritten or
@@ -495,7 +496,13 @@ publishing and backup/restore instead of living only in the review screen.
     "answer": { "state": "found", "page": 4, "excerpt": "…" },
     "explanation": { "state": "found", "page": 4, "excerpt": "…" },
     "reasons": [ { "code": "CONTENT_NO_LOCATION", "severity": "warn" } ],
-    "approval": { "by": "teacher uuid", "at": "…", "verdict": "verified", "contentFingerprint": "…" }
+    "approval": {
+      "by": "teacher uuid",           // the signed-in teacher who approved this content
+      "at": "…",                      // server clock
+      "verdict": "verified",          // the verdict the approval was recorded for
+      "contentFingerprint": "…",      // the exact content the approval covers
+      "signature": "…"                // HMAC over row id, fingerprint, verdict, reviewer and moment
+    }
   }
 }
 ```
@@ -541,7 +548,8 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   may join an exam, so a row edited after it was verified no longer matches.
 - **Approvable is not approved.** `sourceEvidence.approval` is the teacher's explicit approval of
   exactly that content: who approved it (`by`, from the session), when (the server clock), the
-  verdict it was recorded for, and the fingerprint it covers. Only two routes write it — the import
+  verdict it was recorded for, the fingerprint it covers, and an HMAC `signature` binding all of
+  that to the question's own row id (§10). Only two routes write it — the import
   of a reviewed package, from the approval row it has just verified, and an explicit re-approval of
   a stored question (`PATCH /questions/:id` with `approveSource: true`, refused and saved nowhere
   when the server's own re-grounding does not make the content approvable). No request body can
@@ -569,12 +577,29 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   original reviewer and moment, and the restore is never reported as a new teacher review (no
   `question.answer_confirmed` event is emitted). The signing secret never appears in the backup,
   a response or a downloadable file.
+- **A backup can not forge an approval.** The teacher's content approval is signed with the same
+  server key under its own `cmq-approval-v1` label, over the question's row id, the content
+  fingerprint, the verdict, the reviewer and the moment. A workspace restore keeps an approval only
+  when that signature verifies against the row it is restored to and the content it names; an
+  unsigned, re-signed, hand-edited or re-targeted record is dropped while the verdict, the evidence
+  and `sourceProvenance` are preserved — the question restores as *approvable*, not approved, and
+  the exam routes refuse it until a teacher approves it again. A genuine export/import round trip
+  keeps the approval with its original reviewer and moment, records it in the audit trail as
+  `cmq.question_source_approval_restored` (the restoring manager is the actor, the original
+  reviewer and fingerprint are in the metadata) inside the same transaction as the insert, and a
+  re-import of a row that already exists records nothing. A backup exported before approvals were
+  signed therefore needs one re-approval per question: its approval can not be told apart from a
+  forged one. A restore never turns a question into an approved one on its own, and a forged
+  approval never produces an approval event.
 - **No key, no confirmation.** If no usable signing key is configured (nothing at all, or a
   dedicated key that is present but shorter than 32 characters — which is never silently replaced
   by another secret) the server issues no confirmation: the answer edit is still saved, the answer
   state and `sourceProvenance` stay as they were, no audit event is written, and the response
   carries the `CMQ_CONFIRMATION_UNAVAILABLE` warning. An unsigned `teacher_confirmed` record would
-  look verified while proving nothing, so it is never stored.
+  look verified while proving nothing, so it is never stored. The same key signs content approvals:
+  without it an import still stores the question but records no approval and warns
+  `CONTENT_APPROVAL_UNSIGNED`, and an explicit re-approval (`approveSource: true`) is refused with
+  that message instead of silently approving nothing.
 - **Rotation is safe.** Signatures made before a rotation keep verifying while the old root secret
   is listed in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`; new confirmations are always signed with the
   current key. A rotation that drops the old root without that list does not corrupt anything — the
