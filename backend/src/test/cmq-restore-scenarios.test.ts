@@ -1149,35 +1149,36 @@ test('workspace restore scenarios: idempotence, chaining, collisions and rollbac
   });
 
   await t.test('12. a failure in the middle of a restore rolls everything back', async () => {
-    // The same file downgraded to the unsigned format, with one broken exam
-    // row. Questions are written before exams, so the failure lands after the
-    // remap has already written rows: the whole transaction must disappear.
-    const broken = clone(backup);
-    broken.version = 2;
-    delete broken.manifest;
-    broken.exams.push({
-      id: randomUUID(),
-      workspaceId: owner.workspaceId,
-      title: 'ردیف خراب',
-      // `status` cannot break this insert: the restore rewrites it to `draft`
-      // so no file can mint a published exam. `duration_minutes` is a plain int
-      // column that is spread through untouched, so a non-numeric value makes
-      // PostgreSQL reject the row — after the classes, memberships and
-      // questions of the same file have already been written.
-      durationMinutes: 'not-a-number',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    });
-
+    // The destination already holds an unrelated exam row at the id the restore
+    // derives for the file's exam. Questions and their registry records are
+    // written before the exams, so the restore refuses there — after the
+    // classes, memberships, questions and registry rows of the same file are
+    // already inside the transaction. Every one of them must disappear, and the
+    // row that refused the restore must be left exactly as it was. The refusal
+    // is the application's own guard, so nothing is written that PostgreSQL
+    // would then reject.
     const receiver = await teacher('Scenario Rollback');
-    const failed = await importInto(receiver, broken);
+    const occupantId = derivedId(receiver.workspaceId, backup.exams[0].id);
+    await rowsIn(
+      `INSERT INTO exams (id, workspace_id, title, status, duration_minutes)
+       VALUES ($1, $2, 'آزمون از پیش موجود', 'draft', 10)`,
+      [occupantId, receiver.workspaceId]
+    );
+
+    const failed = await importInto(receiver, backup);
     assert.notEqual(failed.status, 201, 'a restore that fails half-way is not reported as success');
 
     const counts = await workspaceCounts(receiver.workspaceId);
     assert.equal(counts.classes, 0, 'the classes written before the failure are rolled back');
+    assert.equal(counts.enrollments, 0, 'no membership survives the rolled-back restore');
     assert.equal(counts.questions, 0, 'the questions written before the failure are rolled back');
     assert.equal(counts.registry, 0, 'no registry record survives the rolled-back restore');
-    assert.equal(counts.enrollments, 0, 'no membership survives the rolled-back restore');
-    assert.equal(counts.exams, 0, 'no exam row survives either');
+    assert.equal(counts.exams, 1, 'only the unrelated row that refused the restore is left');
+    assert.equal(counts.assignments, 0, 'no assignment survives the rolled-back restore');
+    assert.equal(counts.attempts, 0, 'no attempt survives the rolled-back restore');
+
+    const [occupant] = await rowsIn('SELECT title, status FROM exams WHERE id = $1', [occupantId]);
+    assert.equal(occupant.title, 'آزمون از پیش موجود', 'the occupant is neither overwritten nor removed');
+    assert.equal(occupant.status, 'draft', 'the occupant keeps its own status');
   });
 });

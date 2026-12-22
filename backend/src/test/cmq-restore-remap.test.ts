@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { verifyRegistrySignature } from '../modules/questions/cmq-question-registry';
 
@@ -77,6 +77,23 @@ function cmqQuestion() {
 }
 
 const clone = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+/**
+ * The id the restore derives for a row whose source id is taken: a mirror of
+ * `restoredId` in the data controller, kept here so a test can name the exact
+ * row a restore will write — and occupy it — before the restore runs.
+ */
+function derivedId(workspaceId: string, sourceId: string): string {
+  const hex = createHash('sha256')
+    .update(`cmec-restore:${workspaceId}:${sourceId}`)
+    .digest('hex')
+    .slice(0, 32)
+    .split('');
+  hex[12] = '8';
+  hex[16] = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  const s = hex.join('');
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+}
 
 test('a CMQ question restored into another workspace is re-keyed and re-proven, never laundered', async (t) => {
   const testUrl = withDatabase(BASE_URL, DB_NAME);
@@ -489,29 +506,22 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
   });
 
   await t.test('a failure in the middle of the remap rolls the whole restore back', async () => {
-    // The same file, downgraded to the unsigned format a hand-edited backup has,
-    // with one broken exam row. The questions are inserted before the exams, so
-    // the failure lands after the remap has already written rows: the whole
-    // transaction must disappear, not just the failing statement.
-    const broken = clone(backup);
-    broken.version = 2;
-    delete broken.manifest;
-    broken.exams.push({
-      id: randomUUID(),
-      workspaceId: owner.workspaceId,
-      title: 'ردیف خراب',
-      // `status` cannot break this insert: the restore rewrites it to `draft`
-      // so no file can mint a published exam. `duration_minutes` is a plain int
-      // column that is spread through untouched, so a non-numeric value makes
-      // PostgreSQL reject the row — after the questions and their registry
-      // records have already been written by the same transaction.
-      durationMinutes: 'not-a-number',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    });
-
+    // The destination already holds an unrelated exam row at the id the remap
+    // derives for the file's exam. The questions and their registry records are
+    // written before the exams, so the restore refuses there — after the remap
+    // has already written rows: the whole transaction must disappear, not just
+    // the refused statement, and the occupant must be left untouched. The
+    // refusal is the application's own guard, so nothing is written that
+    // PostgreSQL would then reject.
     const third = await teacher('Remap Rollback');
-    const failed = await importInto(third, broken);
+    const occupantId = derivedId(third.workspaceId, backup.exams[0].id);
+    await ctx.dataSource.query(
+      `INSERT INTO exams (id, workspace_id, title, status, duration_minutes)
+       VALUES ($1, $2, 'آزمون از پیش موجود', 'draft', 10)`,
+      [occupantId, third.workspaceId]
+    );
+
+    const failed = await importInto(third, backup);
     assert.notEqual(failed.status, 201, 'a restore that fails half-way is not reported as success');
 
     const questions = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
@@ -526,6 +536,9 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
     const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
       third.workspaceId
     ]);
-    assert.equal(exams[0].n, 0, 'no exam row survives either');
+    assert.equal(exams[0].n, 1, 'only the unrelated row that refused the restore is left');
+    const [occupant] = await ctx.dataSource.query('SELECT title, status FROM exams WHERE id = $1', [occupantId]);
+    assert.equal(occupant.title, 'آزمون از پیش موجود', 'the occupant is neither overwritten nor removed');
+    assert.equal(occupant.status, 'draft', 'the occupant keeps its own status');
   });
 });
