@@ -342,11 +342,16 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     assert.equal(orphanCountBefore, 4, 'the four orphans are all that is wrong with the data');
 
     // The repair must complete instead of aborting, and re-apply only what was
-    // rolled back — the constraints, then the registry that builds on them.
+    // rolled back — the constraints, the registry that builds on them, and the
+    // answer confirmations that follow it.
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      ['CmqIntegrityConstraints1700000004400', 'CmqQuestionRegistry1700000004500'],
+      [
+        'CmqIntegrityConstraints1700000004400',
+        'CmqQuestionRegistry1700000004500',
+        'CmqAnswerConfirmations1700000004600'
+      ],
       'the migrations complete and are the only ones re-applied'
     );
 
@@ -469,7 +474,11 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      ['CmqIntegrityConstraints1700000004400', 'CmqQuestionRegistry1700000004500'],
+      [
+        'CmqIntegrityConstraints1700000004400',
+        'CmqQuestionRegistry1700000004500',
+        'CmqAnswerConfirmations1700000004600'
+      ],
       'the second repair completes too'
     );
 
@@ -617,9 +626,10 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       [
         'CmqSourceDocuments1700000004300',
         'CmqIntegrityConstraints1700000004400',
-        'CmqQuestionRegistry1700000004500'
+        'CmqQuestionRegistry1700000004500',
+        'CmqAnswerConfirmations1700000004600'
       ],
-      'the three migrations are the ones re-applied'
+      'the four migrations are the ones re-applied'
     );
     const constraints = await dataSource.query(
       `SELECT count(*)::int AS n FROM pg_constraint WHERE conname LIKE 'cmq_%_fk'`
