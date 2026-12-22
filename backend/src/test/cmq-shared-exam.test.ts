@@ -291,6 +291,97 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     );
   });
 
+  await t.test('accepting a shared update keeps CMQ provenance and never transfers approval to the new question row', async () => {
+    // First receive the current CMQ version so publishing a changed version
+    // creates a real, workspace-scoped update notice for this receiver.
+    const first = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/shared-exams/${cmqEntryId}/import`,
+      {},
+      receiver.token
+    );
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    const previousExamId = String(first.body.examId);
+
+    const edited = await helpers.api(ctx, 'PATCH', `/exams/${cmqExamId}`, {
+      title: 'آزمون منبع‌دار — نسخه دوم'
+    }, designer.token);
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+
+    const republished = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${designer.workspaceId}/shared-exams`,
+      { examId: cmqExamId, field: 'ریاضی و فیزیک', chapter: 'نیرو', topic: 'نیرو', difficulty: 'متوسط' },
+      designer.token
+    );
+    assert.equal(republished.status, 201, JSON.stringify(republished.body));
+    assert.equal(republished.body.version, 2);
+
+    const notices = await helpers.api(
+      ctx,
+      'GET',
+      `/workspaces/${receiver.workspaceId}/shared-updates`,
+      undefined,
+      receiver.token
+    );
+    assert.equal(notices.status, 200, JSON.stringify(notices.body));
+    const notice = notices.body.items.find((item: any) => item.sharedExamId === cmqEntryId && item.status === 'pending');
+    assert.ok(notice, 'the receiving workspace gets the CMQ version notice');
+
+    const accepted = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${receiver.workspaceId}/shared-updates/${notice.id}/accept`,
+      {},
+      receiver.token
+    );
+    assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+    assert.equal(accepted.body.status, 'draft');
+    assert.notEqual(accepted.body.examId, previousExamId);
+
+    const successor = await helpers.api(ctx, 'GET', `/exams/${accepted.body.examId}`, undefined, receiver.token);
+    assert.equal(successor.status, 200, JSON.stringify(successor.body));
+    assert.equal(successor.body.status, 'draft');
+    assert.equal(successor.body.questions.length, 1);
+
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      successor.body.questions[0].questionId
+    ]);
+    assert.ok(stored[0].payload.cmq, 'the CMQ classification marker survives acceptance');
+    assert.ok(stored[0].payload.cmq.sourceEvidence, 'source evidence is carried to the receiving copy');
+    assert.equal(stored[0].payload.cmq.sourceEvidence.fileHash, pdfHash);
+    assert.equal(
+      stored[0].payload.cmq.sourceEvidence.approval?.signature,
+      (await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [cmqQuestionId]))[0].payload.cmq.sourceEvidence.approval.signature,
+      'the snapshot evidence is carried, but the row-bound signature cannot authorize a different question row'
+    );
+
+    const withoutLocalSource = await helpers.api(
+      ctx,
+      'POST',
+      `/exams/${accepted.body.examId}/publish`,
+      {},
+      receiver.token
+    );
+    assert.equal(withoutLocalSource.status, 422, JSON.stringify(withoutLocalSource.body));
+    assert.match(String(withoutLocalSource.body.error?.message || ''), /سند منبع این سؤال/);
+
+    // Re-uploading the exact source bytes in the receiving workspace is the
+    // only way to re-prove the source across the tenant boundary.
+    await uploadSource(receiver, pdf);
+    const withLocalSource = await helpers.api(
+      ctx,
+      'POST',
+      `/exams/${accepted.body.examId}/publish`,
+      {},
+      receiver.token
+    );
+    assert.equal(withLocalSource.status, 201, JSON.stringify(withLocalSource.body));
+    assert.equal(withLocalSource.body.status, 'published');
+  });
+
   const designerDocumentId = String(
     (await ctx.dataSource.query('SELECT id FROM cmq_source_documents WHERE workspace_id = $1', [designer.workspaceId]))[0]
       .id
