@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PDF capture</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="grow">
+        <h1>PDF capture</h1>
+        <p class="muted" id="subtitle">Parsed locally</p>
+      </div>
+      <span class="pill" id="health">checking…</span>
+    </header>
+
+    <div class="actions">
+      <button id="capture-tab" class="btn primary">Capture this tab</button>
+      <button id="refresh" class="btn">Refresh</button>
+      <button id="clear" class="btn danger">Clear all</button>
+    </div>
+
+    <p class="hint" id="hint"></p>
+
+    <main class="layout">
+      <aside class="list" id="list" aria-label="Captured documents"></aside>
+      <section class="detail" id="detail">
+        <p class="empty">Open a PDF in your app, or use “Capture this tab”.</p>
+      </section>
+    </main>
+
+    <script src="panel.js"></script>
+  </body>
+</html>
