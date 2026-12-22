@@ -39,6 +39,9 @@ function question(overrides) {
     score: 1,
     difficulty: 'medium',
     subject: 'ریاضی',
+    // The chapter is one of the mandatory fields: a question that does not
+    // state one (and no topic either) is incomplete and can not be approved.
+    chapter: 'فصل دوم: جمع و تفریق',
     confidence: { overall: 0.9, text: 0.9, options: 0.9, answer: 0.9, score: 0.9 }
   }, overrides || {});
 }
@@ -52,6 +55,20 @@ function pack(questions, manifestOverrides) {
 
 function warningCodes(rows) {
   return (rows || []).map((row) => row.code);
+}
+
+/**
+ * The package states one grade for the whole file; a question's own grade is
+ * the teacher's, recorded in the review form. Setting it through the same
+ * service call the form makes is what turns a validated draft into a question
+ * that carries every mandatory field, so the only thing left to refuse an
+ * approval is the field the test is about.
+ */
+function recordGrade(batch, grade) {
+  batch.questions.forEach((row) => {
+    CM.ImportService.updateDraftQuestion(batch.id, row.id, { grade: grade || 'ششم' });
+  });
+  return CM.ImportService.getBatch(batch.id);
 }
 
 // ------------------------------------------------------------------ difficulty
@@ -76,12 +93,18 @@ test('a level the source does not state stays empty and needs review', async () 
 test('the teacher can set the level, and nothing is invented before that', async () => {
   setup();
   const result = await CM.CMQ.validatePackage(pack([question({ difficulty: undefined })]));
-  const batch = CM.ImportService.createBatch(result, { fileName: 'no-difficulty.cmq.zip', size: 512 });
+  const batch = recordGrade(CM.ImportService.createBatch(result, { fileName: 'no-difficulty.cmq.zip', size: 512 }));
   const draft = batch.questions[0];
 
   assert.throws(
     () => CM.ImportService.setApproval(batch.id, draft.id, true),
-    /سطح دشواری/,
+    (err) => {
+      // The level is the only mandatory field still missing, and the refusal
+      // names it through the same rule the review button uses.
+      assert.equal(err.code, 'NOT_APPROVABLE');
+      assert.match(err.message, /فیلدهای ناقص: سطح دشواری/);
+      return true;
+    },
     'approval is refused while the level is empty'
   );
   assert.equal(CM.CMQ.toServerPayload(draft, result).difficulty, '', 'the payload never fabricates «آسان»');
@@ -234,14 +257,14 @@ test('the teacher can edit the lesson range during review', () => {
 test('the lesson number survives the trip into the question bank', async () => {
   setup();
   const result = await CM.CMQ.validatePackage(pack([question({ lesson: 3, lessonTo: 5 })]));
-  const batch = CM.ImportService.createBatch(result, { fileName: 'lesson.cmq.zip', size: 512 });
+  const batch = recordGrade(CM.ImportService.createBatch(result, { fileName: 'lesson.cmq.zip', size: 512 }));
   CM.ImportService.setApproval(batch.id, batch.questions[0].id, true);
   const commit = CM.ImportService.commitApproved(batch.id);
   assert.equal(commit.created, 1);
   const stored = CM.Service.listQuestions({})[0];
   assert.equal(stored.lesson, 3);
   assert.equal(stored.lessonTo, 5);
-  assert.equal(stored.chapter, '', 'the chapter stays its own field');
+  assert.equal(stored.chapter, 'فصل دوم: جمع و تفریق', 'the chapter stays its own field');
 });
 
 test('the shared bank projection carries the lesson number', () => {

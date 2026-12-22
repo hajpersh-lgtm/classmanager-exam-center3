@@ -91,20 +91,38 @@ test('the prompt asks for a per-question content report before the ZIP', () => {
   assert.match(text, /فقط سؤال‌های معتبر و تأییدشده در بستهٔ نهایی باشند/);
 });
 
-test('the prompt says the app extracts the uploaded file itself, not the package page text', () => {
-  const text = prompt.build();
-  assert.match(text, /## شناسنامهٔ سند منبع در منیفست \(source\)/);
-  assert.match(text, /آرایهٔ source\.pages دیگر شاهد نیست/);
-  assert.match(text, /source\.sha256/);
-  assert.match(text, /برچسب explicit و اطمینان بالا جای این تطبیق را نمی‌گیرند/);
-  // The old instruction — put the page text in the package so the app can
-  // verify against it — must be gone: that text proves nothing.
-  assert.doesNotMatch(text, /لازم برای تطبیق خودکار/);
-  assert.doesNotMatch(text, /"pages": \[/);
+test('the prompt collects the package information from the teacher instead of claiming the app extracts the file', () => {
+  const stated = prompt.build({ packageInfo: { grade: 'ششم', subject: 'ریاضی', chapter: 'فصل ۲ — کسرها' } });
+  const bare = prompt.build();
+  // The package information is what the teacher states before generating the
+  // file, and the assistant must copy it verbatim — never invent it.
+  assert.match(stated, /## اطلاعات قطعی این بسته \(از معلم\)/);
+  assert.match(stated, /این مقادیر را عیناً در manifest\.source \(grade و subject\) و در فیلد grade و subject و chapter تک‌تک سؤال‌ها ثبت کن/);
+  assert.match(stated, /پایه تحصیلی: «ششم»/);
+  assert.match(stated, /درس: «ریاضی»/);
+  assert.match(stated, /فصل یا مبحث: «فصل ۲ — کسرها»/);
+  // What the teacher did not state is asked for before any output, not guessed.
+  assert.match(bare, /اگر پایه در پرامپت و در فایل مشخص نیست، پیش از هر خروجی و فقط یک بار از معلم بپرس/);
+  assert.match(bare, /## پرسش‌های تکمیلی از معلم/);
+  assert.match(bare, /فیلدهای اجباری که اگر مشخص نیستند باید پرسیده شوند: پایه تحصیلی، درس، فصل یا مبحث، بارم کل آزمون و محدودهٔ درس/);
+  assert.equal(bare.indexOf('پایه تحصیلی: «'), -1);
+  [bare, stated].forEach((text) => {
+    // The teacher's own review is the final decision, so the prompt must not
+    // claim the app extracts or verifies the uploaded file itself, and must not
+    // ask for the package page text as a stand-in: that text proves nothing.
+    assert.match(text, /تأیید نهایی را خودِ معلم انجام می‌دهد/);
+    assert.match(text, /هیچ فیلدی را برای «اثبات از منبع» یا «تطبیق با فایل» پر نکن/);
+    assert.match(text, /## شناسنامهٔ سند منبع در منیفست \(source\)/);
+    assert.match(text, /آرایهٔ source\.pages لازم نیست/);
+    assert.match(text, /source\.sha256/);
+    assert.doesNotMatch(text, /لازم برای تطبیق خودکار/);
+    assert.doesNotMatch(text, /"pages": \[/);
+  });
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.7.0');
+  assert.equal(prompt.version, '1.8.0');
+  assert.notEqual(prompt.version, '1.7.0', 'the policy change ships under a new prompt version');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ essayStaysAsIs: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
@@ -116,7 +134,20 @@ test('the production CMQ screen uses one essay-choice builder for copy, download
   const screen = ui.slice(start, end);
   assert.ok(start >= 0 && end > start, 'the server-rendered CMQ import screen exists');
   assert.match(screen, /const promptChoice = h\('input', \{ type: 'checkbox', checked: true \}\)/, 'the option starts enabled');
-  assert.match(screen, /prompt\.build\(\{ essayStaysAsIs: promptChoice\.checked \}\)/, 'the selected state changes the actual prompt');
+  assert.match(
+    screen,
+    /prompt\.build\(\{ essayStaysAsIs: promptChoice\.checked, packageInfo: packageInfo\(\) \}\)/,
+    'the selected state and the stated package information build the actual prompt'
+  );
+  // The package information is the teacher's own input, collected on the same
+  // screen and required before the prompt is copied or downloaded.
+  assert.match(
+    screen,
+    /const packageInfo = \(\) => \(\{\s*grade: infoGrade\.value,\s*subject: infoSubject\.value\.trim\(\),\s*chapter: infoChapter\.value\.trim\(\)\s*\}\);/,
+    'the screen collects grade, subject and chapter from the teacher'
+  );
+  assert.match(screen, /if \(!info\.grade\) return/, 'the grade is a mandatory package field');
+  assert.match(screen, /if \(!info\.subject\) return/, 'the subject is a mandatory package field');
   assert.match(screen, /copyText\(selectedPromptText\(\)\)/, 'copy uses the selected prompt');
   assert.match(screen, /selectedPromptText\(\), 'text\/plain'\)/, 'download uses the selected prompt');
   assert.match(screen, /promptPreview\.textContent = selectedPromptText\(\)/, 'preview uses the selected prompt');

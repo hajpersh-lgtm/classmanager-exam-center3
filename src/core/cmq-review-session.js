@@ -34,9 +34,17 @@
     // The manifest's grade is the review's starting value; the teacher may
     // correct it per question and the corrected value is what gets imported.
     const manifestGrade = report && report.manifest && report.manifest.source ? report.manifest.source.grade : '';
+    // The package information the teacher stated before generating the file.
+    // It fills a question the package left blank — the package-level grade is
+    // never invented, it is the teacher's own answer — and a value the question
+    // already carries always wins.
+    const info = opts.packageInfo || {};
+    const fallbackGrade = info.grade || manifestGrade || '';
     const items = (report && report.questions ? report.questions : []).map((draft, index) => {
       draft.order = index;
-      if (!draft.grade) draft.grade = manifestGrade || '';
+      if (!draft.grade) draft.grade = fallbackGrade;
+      if (!draft.subject && info.subject) draft.subject = info.subject;
+      if (!draft.chapter && !draft.topic && info.chapter) draft.chapter = info.chapter;
       draft.status = Q.deriveStatus(draft);
       return {
         key: 'q-' + (index + 1),
@@ -52,10 +60,6 @@
       sourceFile: opts.sourceFile || '',
       autoGradeOnly: opts.autoGradeOnly === true,
       report: report || {},
-      // The extraction of the uploaded document this package was checked
-      // against. Edits are re-grounded against it, so a corrected question is
-      // judged against the real file and never against the package's claims.
-      source: (report && report.source) || null,
       items: items
     };
   }
@@ -66,9 +70,8 @@
       high: 0,
       review: 0,
       invalid: 0,
-      rejected: 0,
-      verified: 0,
-      needsReview: 0,
+      complete: 0,
+      incomplete: 0,
       approved: 0,
       excluded: 0,
       imported: 0,
@@ -78,9 +81,8 @@
       counts.total += 1;
       const status = item.draft.status;
       if (counts[status] != null) counts[status] += 1;
-      if (Q.isContentRejected(item.draft)) counts.rejected += 1;
-      else if (item.draft.content && item.draft.content.verdict === Q.CONTENT.verified) counts.verified += 1;
-      else counts.needsReview += 1;
+      if (Q.isTeacherApprovable(item.draft)) counts.complete += 1;
+      else counts.incomplete += 1;
       if (item.approved) counts.approved += 1;
       if (item.excluded) counts.excluded += 1;
       if (item.imported) counts.imported += 1;
@@ -91,10 +93,9 @@
 
   function isImportable(item, session) {
     if (!(item && item.approved && !item.excluded && !item.imported && item.draft && item.draft.status !== 'invalid')) return false;
-    // Only a question the uploaded document settled is imported. A rejected
-    // question is out, and so is one whose content the document did not settle:
-    // an approval given before the verdict was known does not carry it in.
-    if (!Q.isApprovable(item.draft)) return false;
+    // Only a complete question the teacher approved is imported. An approval
+    // given before the question was finished does not carry it in.
+    if (!Q.isTeacherApprovable(item.draft)) return false;
     if (session && session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return false;
     return true;
   }
@@ -106,15 +107,10 @@
    */
   function update(session, key, patch) {
     const item = find(session, key);
-    // The session's report carries the package manifest, so an edited question
-    // is re-matched against the same source pages it was imported with.
-    const manifest = session && session.report ? session.report.manifest : null;
-    item.draft = Q.applyDraftPatch(item.draft, patch || {}, {
-      // Re-grounded against the same uploaded document, never the package's
-      // own page text.
-      source: session && session.source ? session.source : null,
-      claimedHash: manifest && manifest.source ? manifest.source.sha256 : null
-    });
+    // The edit is validated by the same function the offline workspace uses, and
+    // it is not compared with any document: the teacher's own review is what
+    // decides, and no PDF, extracted text or match verdict takes part here.
+    item.draft = Q.applyDraftPatch(item.draft, patch || {});
     item.draft.status = Q.deriveStatus(item.draft);
     item.approved = false;
     item.approvalHash = null;
@@ -129,12 +125,12 @@
     const item = find(session, key);
     if (item.imported) return { approved: false, reason: 'imported' };
     if (item.excluded) return { approved: false, reason: 'excluded' };
-    if (Q.isContentRejected(item.draft)) return { approved: false, reason: 'content_rejected' };
-    // The document has to have settled the content. A `needs_review` verdict
-    // that only records what the extractor could not settle (the answer's
-    // origin, the question's page) is exactly what this approval settles, and
-    // the server applies the same rule.
-    if (!Q.isApprovable(item.draft)) return { approved: false, reason: 'content_needs_review' };
+    // The teacher approves a complete question. No source document is involved:
+    // what blocks an approval is a missing mandatory field, and the reason names
+    // it so the screen can show exactly that field.
+    if (!Q.isTeacherApprovable(item.draft)) {
+      return { approved: false, reason: 'incomplete', missing: Q.missingMandatoryFields(item.draft) };
+    }
     if (item.draft.status === 'invalid') return { approved: false, reason: 'invalid' };
     if (session.autoGradeOnly && !Q.isAutoGradableDraft(item.draft)) return { approved: false, reason: 'auto_grade_required' };
     item.approved = true;

@@ -428,7 +428,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
       owner.token
     );
     assert.equal(approved.status, 422, JSON.stringify(approved.body));
-    assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    assert.match(String(approved.body.error?.message || ''), /هویت CMQ/);
     const imported = await helpers.api(
       ctx,
       'POST',
@@ -490,15 +490,21 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         owner.token
       );
       assert.equal(approved.status, 422, JSON.stringify(approved.body));
-      assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+      assert.match(String(approved.body.error?.message || ''), /هویت CMQ/);
     }
   });
 
   await t.test('a readable block keeps only its allowed keys and never certifies itself', async () => {
+    // Approval is bound to complete content, so these drafts carry the full
+    // mandatory set; the claims under test are the ones inside the `cmq` block.
     const imported = await importApproved(owner, [
       {
         type: 'mcq',
         text: 'فراداده با ادعای فضای کاری دیگر',
+        grade: 'ششم',
+        subject: 'ریاضی',
+        chapter: 'فصل اول',
+        difficulty: 'آسان',
         options: ['جرم × شتاب', 'جرم ÷ شتاب'],
         correct: 0,
         points: 1,
@@ -507,6 +513,10 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
       {
         type: 'mcq',
         text: 'فراداده با ادعای تأیید و رکورد جعلی',
+        grade: 'ششم',
+        subject: 'ریاضی',
+        chapter: 'فصل اول',
+        difficulty: 'آسان',
         options: ['جرم × شتاب', 'جرم ÷ شتاب'],
         correct: 0,
         points: 1,
@@ -693,6 +703,31 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
   });
 
   await t.test('the shared bank hides provenance and a shared copy keeps it', async () => {
+    // The bank publish gate is approval-based, not document-based: this question
+    // was edited after its import approval, so publishing it as-is is refused
+    // until a teacher approves the current content again.
+    const unapprovedPublish = await helpers.api(ctx, 'POST', `/questions/${importedId}/publish`, {}, owner.token);
+    assert.equal(unapprovedPublish.status, 422, JSON.stringify(unapprovedPublish.body));
+    assert.match(String(unapprovedPublish.body.error?.message || ''), /تأیید معلم/);
+
+    // The managed repair: one explicit review decision, signed by the server
+    // over this row and the current content fingerprint.
+    const reapproved = await helpers.api(
+      ctx,
+      'POST',
+      `/questions/${importedId}/review`,
+      { decision: 'approved' },
+      owner.token
+    );
+    assert.equal(reapproved.status, 201, JSON.stringify(reapproved.body));
+    assert.equal(reapproved.body.provenance.status, 'approved', 'the bank reports the fresh approval');
+    assert.equal(reapproved.body.cmq.sourceEvidence.approval.by, owner.userId, 'the approval names the teacher');
+    assert.match(
+      reapproved.body.cmq.sourceEvidence.approval.signature,
+      /^[a-f0-9]{64}$/,
+      'and the server signed it'
+    );
+
     const published = await helpers.api(ctx, 'POST', `/questions/${importedId}/publish`, {}, owner.token);
     assert.equal(published.status, 201, JSON.stringify(published.body));
 

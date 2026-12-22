@@ -39,43 +39,15 @@
     return S.newId('draftq');
   }
 
-  function thresholdsOf(ws) {
-    const settings = (ws && ws.settings && ws.settings.cmq) || {};
-    const high = Number(settings.high);
-    const review = Number(settings.review);
-    return {
-      high: high > 0 && high <= 1 ? high : Q.THRESHOLDS.high,
-      review: review > 0 && review < 1 ? review : Q.THRESHOLDS.review
-    };
-  }
-
-  function getSettings() {
-    const ws = activeWorkspace();
-    return Object.assign({ promptVersion: CM.CMQ_PROMPT ? CM.CMQ_PROMPT.version : null }, thresholdsOf(ws));
-  }
-
-  function saveSettings(patch) {
-    CM.auth.requireTeacher();
-    const p = patch || {};
-    const current = getSettings();
-    const high = p.high == null ? current.high : Number(p.high);
-    const review = p.review == null ? current.review : Number(p.review);
-    if (!(high > 0 && high <= 1) || !(review > 0 && review < high)) {
-      U.fail('VALIDATION', 'آستانه‌ها باید بین ۰ و ۱ و آستانه اطمینان بالا بزرگ‌تر از آستانه بازبینی باشد.');
-    }
-    return store().update((st) => {
-      const ws = activeWorkspace(st);
-      ws.settings = U.mergeKeepUnknown(ws.settings, { cmq: { high: high, review: review } });
-      ws.updatedAt = U.nowIso();
-      return { high: high, review: review };
-    });
-  }
-
   function summarizeBatch(batch) {
-    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, approved: 0, committed: 0 };
+    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, incomplete: 0, approved: 0, committed: 0 };
     batch.questions.forEach((q) => {
       counts[q.status] = (counts[q.status] || 0) + 1;
+      // `rejected` is a legacy content verdict kept for old packages; the count
+      // that decides the workflow now is how many questions are still missing a
+      // mandatory field and therefore can not be approved yet.
       if (Q.isContentRejected(q)) counts.rejected += 1;
+      if (!Q.isTeacherApprovable(q)) counts.incomplete += 1;
       if (q.approved) counts.approved += 1;
       if (q.bankQuestionId) counts.committed += 1;
     });
@@ -115,9 +87,15 @@
     if (!result || !result.ok) U.fail('VALIDATION', 'بسته معتبر نیست؛ ابتدا خطاهای گزارش را برطرف کنید.');
     const meta = fileMeta || {};
     return store().update((st) => {
+      // The package states its own grade; a draft that carries none starts with
+      // that value, exactly as the server payload already does. Nothing is
+      // invented — a package that states no grade leaves the field empty, and the
+      // mandatory-field rule then refuses approval until the teacher fills it.
+      const manifestGrade = result.manifest && result.manifest.source ? result.manifest.source.grade : '';
       const questions = result.questions.map((draft, index) => Object.assign({}, draft, {
         id: newDraftId(),
         order: index,
+        grade: draft.grade || manifestGrade || '',
         assets: (draft.assets || []).map((asset) => ({
           path: asset.path,
           mime: asset.mime,
@@ -136,9 +114,6 @@
         updatedAt: U.nowIso(),
         status: 'review',
         manifest: result.manifest,
-        // The extraction of the uploaded document the package was validated
-        // against. Every later edit is re-grounded against it.
-        source: result.source || null,
         report: {
           warnings: result.warnings || [],
           ignored: result.ignored || [],
@@ -182,12 +157,9 @@
       const batch = requireEditableBatch(st, batchId);
       const index = findDraft(batch, draftId);
       const current = batch.questions[index];
-      // Re-grounded against the extraction of the uploaded document this batch
-      // was validated with, never the package's own page text.
-      const next = Q.applyDraftPatch(current, patch, {
-        source: batch.source || null,
-        claimedHash: batch.manifest && batch.manifest.source ? batch.manifest.source.sha256 : null
-      });
+      // The edit is validated by the shared schema and nothing else: it is not
+      // compared with a document, a page or a match verdict.
+      const next = Q.applyDraftPatch(current, patch);
       next.id = current.id;
       next.order = current.order;
       next.cmqId = current.cmqId;
@@ -249,55 +221,19 @@
       if (approved && draft.status === 'invalid') {
         U.fail('NOT_APPROVABLE', 'این سؤال هنوز ناقص است؛ ابتدا خطاهای مشخص‌شده را برطرف کنید.');
       }
-      // A question the uploaded source does not support is rejected on its own,
-      // never silently: the teacher sees the reason on the card.
-      if (approved && Q.isContentRejected(draft)) {
-        const reason = (draft.content.reasons || []).map((row) => row.message).filter(Boolean).join(' ');
-        U.fail('NOT_APPROVABLE', 'این سؤال از نظر محتوایی رد شده است و تأیید نمی‌شود؛ ' + reason);
-      }
-      // A level nobody stated is never invented at the last step: the question
-      // waits for the teacher instead of entering the bank as «آسان».
-      if (approved && !draft.difficulty) {
-        U.fail('NOT_APPROVABLE', 'سطح دشواری این سؤال مشخص نشده است؛ ابتدا آن را انتخاب کنید.');
+      // Approval is the teacher's decision about a complete question: no source
+      // document is required and a content verdict never overrides it. An
+      // incomplete question is refused here with the fields it still needs, so
+      // the same rule decides the button in the browser and this call.
+      if (approved && !Q.isTeacherApprovable(draft)) {
+        const missing = Q.missingMandatoryFields(draft).map((row) => row.label).join('، ');
+        U.fail('NOT_APPROVABLE', 'این سؤال کامل نیست و تأیید نمی‌شود؛ فیلدهای ناقص: ' + missing);
       }
       draft.approved = !!approved;
       draft.approvedAt = approved ? U.nowIso() : null;
       batch.updatedAt = U.nowIso();
       return { approved: draft.approved, status: draft.status };
     }, { reason: 'cmq-approval' });
-  }
-
-  /** Bulk approval covers only questions the validator already marked clean. */
-  function approveHighConfidence(batchId) {
-    CM.auth.requireTeacher();
-    return store().update((st) => {
-      const batch = requireEditableBatch(st, batchId);
-      let approved = 0;
-      batch.questions.forEach((q) => {
-        if (q.status === 'high' && !q.approved && !Q.isContentRejected(q)) {
-          q.approved = true;
-          q.approvedAt = U.nowIso();
-          approved += 1;
-        }
-      });
-      batch.updatedAt = U.nowIso();
-      return { approved: approved };
-    }, { reason: 'cmq-bulk-approval' });
-  }
-
-  /** Re-derives every review state after the thresholds were changed. */
-  function revalidateBatch(batchId) {
-    CM.auth.requireTeacher();
-    return store().update((st) => {
-      const batch = requireEditableBatch(st, batchId);
-      const thresholds = thresholdsOf(activeWorkspace(st));
-      batch.questions.forEach((q) => {
-        q.status = Q.deriveStatus(q, thresholds);
-        if (q.status === 'invalid') q.approved = false;
-      });
-      batch.updatedAt = U.nowIso();
-      return summarizeBatch(batch);
-    }, { reason: 'cmq-revalidated' });
   }
 
   /**
@@ -314,9 +250,10 @@
   }
 
   /**
-   * The rows the allocation helpers work on. A score the PDF stated, or one on
-   * a question the teacher already approved (or that is already in the bank),
-   * is their decision and is never redistributed.
+   * The rows the allocation helpers work on. A score on a question the teacher
+   * already approved (or that is already in the bank) is their decision and is
+   * never redistributed; every other score is theirs to change, including one
+   * the package stated.
    */
   function scoreRows(batch) {
     return batch.questions.map((q) => ({
@@ -327,7 +264,7 @@
       answer: q.answer,
       explanation: q.explanation,
       acceptedAnswers: q.acceptedAnswers,
-      locked: q.scoreState === 'pdf' || q.approved === true || !!q.bankQuestionId
+      locked: q.approved === true || !!q.bankQuestionId
     }));
   }
 
@@ -378,15 +315,14 @@
       const plan = planScores(batch, mode);
       if (!plan.ok) U.fail('SCORE_ALLOCATION', ALLOCATION_MESSAGES[plan.reason] || 'توزیع بارم انجام نشد.');
       const byId = new Map(plan.rows.map((row) => [row.id, row.points]));
-      const thresholds = thresholdsOf(activeWorkspace(st));
       let applied = 0;
       batch.questions.forEach((q) => {
         const points = byId.get(q.id);
         if (points == null || points === q.points) return;
         q.points = points;
-        q.scoreState = q.scoreState === 'pdf' ? 'pdf' : 'teacher';
+        q.scoreState = 'teacher';
         q.warnings = (q.warnings || []).filter((w) => w.code !== 'SCORE_MISSING' && w.code !== 'SCORE_INVALID');
-        q.status = Q.deriveStatus(q, thresholds);
+        q.status = Q.deriveStatus(q);
         applied += 1;
       });
       batch.updatedAt = U.nowIso();
@@ -471,7 +407,7 @@
     const batch = getBatch(batchId);
     if (!batch) U.fail('NOT_FOUND', 'بسته ورودی پیدا نشد.');
     if (batch.status === 'committed') U.fail('LOCKED', 'این بسته قبلاً به بانک سؤال منتقل شده است.');
-    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && !Q.isContentRejected(q));
+    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && Q.isTeacherApprovable(q));
     if (!approved.length) U.fail('EMPTY', 'هیچ سؤال تأییدشده‌ای برای انتقال به بانک وجود ندارد.');
 
     // The exam total is the reference the teacher stated. A batch whose marks do
@@ -537,8 +473,6 @@
 
   CM.ImportService = {
     BATCH_STATUS,
-    getSettings,
-    saveSettings,
     listBatches,
     getBatch,
     createBatch,
@@ -548,8 +482,6 @@
     deleteDraftQuestion,
     moveDraftQuestion,
     setApproval,
-    approveHighConfidence,
-    revalidateBatch,
     totalScoreOf,
     setTotalScore,
     previewScores,

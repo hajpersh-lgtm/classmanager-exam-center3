@@ -7,22 +7,26 @@ import { Client } from 'pg';
  * CMQ source evidence across edits.
  *
  * A question that was grounded once names the document it was read from and the
- * SHA-256 of exactly those bytes. That identity is not something an edit may
- * throw away: an administrative edit does not re-open the source, and a
- * workspace that deleted the document row can not produce it again, so evidence
- * computed without a source proves nothing about the file and must never be
- * written over the stored one.
+ * SHA-256 of exactly those bytes. That record is history: an edit opens no
+ * document at all — no file is loaded, extracted or compared with the content —
+ * so an edit has no new verdict to record and the stored one is never recomputed
+ * or replaced. Deleting the document row, or naming a document of another
+ * workspace, therefore changes nothing the edit reads.
  *
  * What is pinned here, against real PostgreSQL:
  *
  *  - an administrative edit that leaves the reviewed content alone keeps the
- *    document, the file hash, the verdict and the teacher's approval;
- *  - an edit that really changes the content keeps the source identity but
- *    gives up the approval, and the verdict stays conservative;
- *  - deleting the source document row does not erase the document id or the
- *    file hash the question was grounded in;
- *  - after the approval is lost, a source-grounded re-approval works and the
- *    signature it issues is valid for this question and this content;
+ *    document, the file hash, the excerpts, the verdict and the teacher's
+ *    approval;
+ *  - an edit that really changes the content keeps that whole record as history,
+ *    re-binds only the content fingerprint and gives up the approval, so the
+ *    question has to be approved again;
+ *  - deleting the source document row erases neither the document id nor the
+ *    file hash, and the verdict is not replaced by an unsourced result;
+ *  - a document belonging to another workspace is neither read nor needed: the
+ *    edit and the re-approval both work and the record is untouched;
+ *  - a re-approval issues a signature that verifies for this question row and
+ *    exactly this content, and is audited as the teacher's decision;
  *  - a question outside the CMQ flow is untouched by any of it.
  */
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -193,7 +197,22 @@ test('CMQ source evidence survives edits that do not re-read the document', asyn
     return rows[0].payload.cmq && rows[0].payload.cmq.sourceEvidence;
   }
 
+  async function payloadOf(id: string) {
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [id]);
+    return rows[0].payload;
+  }
+
+  /** How many teacher approvals this question is audited for. */
+  async function approvalAudits(id: string): Promise<number> {
+    const rows = await ctx.dataSource.query(
+      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'cmq.question_approved' AND entity_id = $1`,
+      [id]
+    );
+    return rows[0].n;
+  }
+
   const provenance = await import('../modules/questions/cmq-provenance');
+  const { questionContentFingerprint } = await import('../modules/questions/cmq-import-approval');
   const pdf = textPdf(PDF_TEXT);
   const pdfHash = createHash('sha256').update(pdf).digest('hex');
 
@@ -268,7 +287,7 @@ test('CMQ source evidence survives edits that do not re-read the document', asyn
 
   // --------------------------------------------- (b) real content change
 
-  await t.test('a real content change keeps the source but drops the approval', async () => {
+  await t.test('a real content change keeps the record as history and drops the approval', async () => {
     const edited = await adminPatch(questionId, { points: 3 });
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
 
@@ -279,26 +298,43 @@ test('CMQ source evidence survives edits that do not re-read the document', asyn
     assert.equal(evidence.pages, 1);
     assert.notEqual(evidence.contentFingerprint, initial.contentFingerprint, 'the reviewed content changed');
     assert.ok(!evidence.approval, 'an approval belongs to one exact content');
-    assert.equal(evidence.verdict, 'verified', 'the document was re-read and still grounds the corrected content');
+    // No document was opened for this edit, so the verdict is not recomputed: it
+    // stays the record of what the file settled when it was read.
+    assert.equal(evidence.verdict, 'verified', 'the verdict is history and an edit never recomputes it');
   });
 
-  // ------------------------------------- (d) source-grounded re-approval
+  // --------------------------------------------- (d) teacher re-approval
 
-  await t.test('after the approval falls, a source-grounded re-approval works and is signed', async () => {
+  await t.test('a re-approval opens no document, is signed and is audited as the teacher decision', async () => {
     const reapproved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
     assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
 
     const evidence = await evidenceOf(questionId);
-    assert.equal(evidence.verdict, 'verified', 'the document really does contain the corrected content');
+    assert.equal(evidence.verdict, 'verified', 'the re-approval recomputes no verdict');
     assert.equal(evidence.documentId, documentId);
     assert.ok(evidence.approval, 'the explicit re-approval was recorded');
     assert.equal(evidence.approval.by, owner.userId);
     assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
     assert.equal(
+      evidence.contentFingerprint,
+      questionContentFingerprint(await payloadOf(questionId)),
+      'the fingerprint the approval names is the fingerprint of the stored content'
+    );
+    assert.equal(
       provenance.verifyContentApprovalSignature(questionId, evidence.approval),
       true,
       'the approval is signed for this question row and this exact content'
     );
+
+    // The audit trail names the teacher's decision about the question, and the
+    // content it was given for — not a document match.
+    assert.equal(await approvalAudits(questionId), 1, 'the decision is audited exactly once');
+    const events = await ctx.dataSource.query(
+      `SELECT metadata FROM audit_events WHERE action = 'cmq.question_approved' AND entity_id = $1`,
+      [questionId]
+    );
+    assert.equal(events[0].metadata.decision, 'approved');
+    assert.equal(events[0].metadata.contentFingerprint, evidence.contentFingerprint);
   });
 
   // ----------------------------------- (c) the source document row is gone
@@ -330,7 +366,54 @@ test('CMQ source evidence survives edits that do not re-read the document', asyn
     assert.equal(evidence.extractionStatus, 'complete');
     assert.equal(evidence.pages, 1);
     assert.ok(!evidence.approval, 'an approval belongs to one exact content');
-    assert.notEqual(evidence.verdict, 'verified', 'a document that was not re-read settles nothing');
+    assert.equal(evidence.verdict, 'verified', 'a deleted document does not downgrade a record the edit never read');
+  });
+
+  // --------------------- (e) the document belongs to another workspace
+
+  await t.test('a document of another workspace is neither read nor needed by an edit or its approval', async () => {
+    // A second workspace uploads its own document and the question below names
+    // it — what a question moved between workspaces looks like: the evidence
+    // keeps the sender's document id, and this workspace can not read it.
+    const other = await teacher('مالک دیگر');
+    const foreign = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${other.workspaceId}/cmq-source-documents`,
+      { fileName: 'foreign-source.pdf', dataBase64: pdf.toString('base64') },
+      other.token
+    );
+    assert.equal(foreign.status, 201, JSON.stringify(foreign.body));
+    const foreignDocumentId = foreign.body.document.id as string;
+
+    const before = await payloadOf(questionId);
+    before.cmq.sourceEvidence.documentId = foreignDocumentId;
+    await ctx.dataSource.query('UPDATE questions SET payload = $2::jsonb WHERE id = $1', [questionId, JSON.stringify(before)]);
+    assert.equal((await evidenceOf(questionId)).documentId, foreignDocumentId);
+
+    const edited = await adminPatch(questionId, { points: 5 });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    const editedEvidence = await evidenceOf(questionId);
+    assert.equal(editedEvidence.documentId, foreignDocumentId, 'the identity the question carries is kept as it stands');
+    assert.equal(editedEvidence.fileHash, pdfHash, 'so is the hash of the bytes it was read from');
+    assert.equal(editedEvidence.verdict, 'verified', 'an unreadable document is no reason to recompute a verdict');
+    assert.ok(!editedEvidence.approval, 'the approval still falls with the content it was given for');
+
+    const reapproved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
+    assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
+    const evidence = await evidenceOf(questionId);
+    assert.ok(evidence.approval, 'the teacher approves the content without reaching for the document');
+    assert.equal(
+      provenance.verifyContentApprovalSignature(questionId, evidence.approval),
+      true,
+      'the approval is signed for this row and this exact content'
+    );
+    assert.equal(evidence.contentFingerprint, questionContentFingerprint(await payloadOf(questionId)));
+
+    // The other workspace's document is untouched and still belongs to it.
+    const rows = await ctx.dataSource.query('SELECT workspace_id FROM cmq_source_documents WHERE id = $1', [foreignDocumentId]);
+    assert.equal(rows.length, 1, 'the other workspace document is neither copied nor consumed');
+    assert.equal(rows[0].workspace_id, other.workspaceId);
   });
 
   // --------------------------------------------- a question outside CMQ

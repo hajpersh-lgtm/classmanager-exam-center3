@@ -22,7 +22,11 @@ const { buildZip, entry } = require(path.join(__dirname, '../../../tests/support
  * those exact bytes, extracts the text itself, and every question is compared
  * against that extraction. The evidence stored with the question names the file
  * hash, the page and the excerpt. When the document is missing, mismatched,
- * unreadable or only partly readable, nothing is verified.
+ * unreadable or only partly readable, nothing is verified — and the verdict
+ * records exactly that. What the verdict no longer does is gate: the approval
+ * is the teacher's decision about a complete question, so the routes refuse an
+ * incomplete or block-less draft and an import with no approval bound to the
+ * exact reviewed content — never a mismatched or missing document.
  */
 process.env.NATIONAL_CODE_HMAC_KEY =
   process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-source-national-code-hmac-key-2026';
@@ -159,10 +163,9 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
   }
 
   const helpers = await import('./helpers');
-  // The same engine and the same blocking message the server uses, so the
-  // verdict asserted on a package here is the one the routes apply to it.
+  // The same engine the server uses, so the verdict asserted on a package here
+  // is the one the server itself computes for it.
   const { shared } = await import('../shared/engine');
-  const { CONTENT_REJECTED_MESSAGE } = await import('../modules/questions/cmq-source-verify');
   await t.test('media not proved by the PDF can never be approved as CMQ content', () => {
     const question = groundedQuestion();
     const result = shared.cmq.evaluateContent(
@@ -248,6 +251,16 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
       'POST',
       `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals`,
       { draftKey, question },
+      actor.token
+    );
+  }
+
+  async function revoke(actor: Actor, reviewId: string, draftKey: string) {
+    return helpers.api(
+      ctx,
+      'DELETE',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals/${draftKey}`,
+      undefined,
       actor.token
     );
   }
@@ -414,17 +427,43 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     evidence.options.forEach((row: any) => assert.equal(row.state, 'matched'));
   });
 
-  await t.test('an invented question is refused even with explicit provenance and a high confidence', async () => {
+  await t.test('an invented question is refused while it is incomplete, and approved only by the teacher', async () => {
     const actor = await teacher('سؤال جعلی');
     const uploaded = await uploadSource(actor, pdf);
     const opened = await openReview(actor, { sourceDocumentId: uploaded.body.document.id });
+    // The package's own claims — explicit provenance, maximum confidence — are
+    // not what the approval route reads. The question is missing a mandatory
+    // field (فصل یا مبحث), and an incomplete question is refused outright,
+    // with or without a document that contains it.
     const refused = await approve(actor, opened.body.review.id, 'q-2', inventedQuestion());
-    // A content rejection is payload validation, which this API reports as 422.
+    // An incomplete draft is payload validation, which this API reports as 422.
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /پیدا نشد|استخراج نشده/);
+    assert.match(String(refused.body.error?.message || ''), /کامل نیست/);
+    assert.match(String(refused.body.error?.message || ''), /فصل یا مبحث/);
+    // Without an approval there is nothing to import either.
+    const notImported = await importOne(actor, opened.body.review.id, 'q-2', inventedQuestion());
+    assert.equal(notImported.status, 403, JSON.stringify(notImported.body));
+
+    // Completing the draft is the teacher's own decision, and the decision no
+    // longer reads the document at all: the same invented question, which the
+    // uploaded PDF never contains, is approved and imported once it is
+    // complete. The verdict the server computed — that the document does not
+    // contain this text — is still recorded on the row; it just gates nothing.
+    const completed = inventedQuestion({ chapter: 'فصل اول' });
+    const approved = await approve(actor, opened.body.review.id, 'q-2', completed);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-2', completed);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'rejected', 'the server still records that the document lacks this text');
+    assert.ok(evidence.approval, 'the recorded approval is the teacher’s, not the verdict’s');
+    assert.equal(evidence.approval.by, actor.userId);
   });
 
-  await t.test('a package claiming a different source hash grounds nothing and cannot be approved', async () => {
+  await t.test('a package claiming a different source hash is recorded as unverified, and the approval still binds to the exact reviewed content', async () => {
     const actor = await teacher('هش ناسازگار');
     const uploaded = await uploadSource(actor, pdf);
     const opened = await openReview(actor, {
@@ -434,41 +473,78 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(opened.status, 201, JSON.stringify(opened.body));
     assert.equal(opened.body.review.sourceClaimedHash, 'b'.repeat(64));
 
-    // The package claims a different source, so nothing in it can be verified
-    // against the file the teacher uploaded — not even a question that happens
-    // to occur in that file. `needs_review` is not approvable, so no approval
-    // exists and the import is refused with it.
-    const refused = await approve(actor, opened.body.review.id, 'q-1', groundedQuestion());
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده/);
+    // The claimed hash no longer decides anything by itself: what the gate
+    // reads is the teacher's approval of a complete draft. Before that approval
+    // exists the import is refused, so nothing reaches the bank unapproved.
+    const unapproved = await importOne(actor, opened.body.review.id, 'q-1', groundedQuestion());
+    assert.equal(unapproved.status, 403, JSON.stringify(unapproved.body));
+    const before = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(before[0].n, 0, 'nothing reached the question bank');
+
+    // The teacher approves the draft exactly as submitted. The package's hash
+    // claim disagrees with the uploaded file, and the server records that
+    // disagreement in the stored verdict — but the verdict gates nothing, so
+    // the approval goes through.
+    const approved = await approve(actor, opened.body.review.id, 'q-1', groundedQuestion());
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    // What the approval does bind to is the exact reviewed content: the same
+    // draft key sent with different content after the approval is refused
+    // before anything is written, and the approval survives to import the
+    // draft the teacher actually reviewed.
+    const changed = groundedQuestion({ points: 3 });
+    const refused = await importOne(actor, opened.body.review.id, 'q-1', changed);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تأیید تغییر کرده/);
 
     const imported = await importOne(actor, opened.body.review.id, 'q-1', groundedQuestion());
-    assert.equal(imported.status, 403, 'without an approval the import is refused too');
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
-    assert.equal(rows[0].n, 0, 'nothing reached the question bank');
+    assert.equal(rows[0].n, 1, 'only the reviewed draft entered the question bank');
+
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'needs_review', 'the mismatch is recorded, never rewarded with «verified»');
+    assert.ok(evidence.reasons.some((row: any) => row.code === 'CONTENT_SOURCE_HASH_MISMATCH'));
+    assert.equal(evidence.fileHash, pdfHash, 'the evidence still names the file that was really uploaded');
+    assert.equal(evidence.approval.by, actor.userId, 'the approval is the teacher’s, not the package’s');
   });
 
-  await t.test('a review without a document verifies nothing and cannot be approved', async () => {
+  await t.test('a review without a document grounds nothing, and the gate is still the teacher’s approval', async () => {
     const actor = await teacher('بدون سند');
     const opened = await openReview(actor);
     assert.equal(opened.body.review.sourceDocumentId, null);
     const question = groundedQuestion();
-    // The browser can not vouch for this question either: without a document
-    // every verdict is `needs_review`, and that verdict is refused on the server.
-    const refused = await approve(actor, opened.body.review.id, 'q-1', question);
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده/);
+    // Without an approval the import is refused: nothing reaches the bank
+    // unapproved, with or without a document.
+    const unapproved = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(unapproved.status, 403, JSON.stringify(unapproved.body));
+
+    // The approval no longer needs a document either: the teacher's decision
+    // about a complete draft is what the gate reads. The review's lack of a
+    // document is still recorded — the stored verdict says nothing was
+    // grounded — but it stops nothing.
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
     const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
-    assert.equal(imported.status, 403, 'an unapproved question is not imported');
-    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
-      actor.workspaceId
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
     ]);
-    assert.equal(rows[0].n, 0, 'nothing reached the question bank');
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'needs_review', 'with no document nothing was grounded, and that is what is stored');
+    assert.equal(evidence.documentId, null);
+    assert.equal(evidence.fileHash, null);
+    assert.equal(evidence.approval.by, actor.userId, 'the approval is the teacher’s, recorded without any document');
   });
 
-  await t.test('an approval stops authorizing an import once its source document is gone', async () => {
+  await t.test('a deleted document does not void the approval it was never a condition of', async () => {
     const actor = await teacher('سند حذف‌شده');
     const uploaded = await uploadSource(actor, pdf);
     const documentId = uploaded.body.document.id;
@@ -478,8 +554,11 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
 
     // The document is removed after the approval. The review keeps its session
-    // but no longer names a source (ON DELETE SET NULL), so the import can not
-    // re-prove the verdict and refuses — the approval alone is not enough.
+    // but no longer names a source (ON DELETE SET NULL). The teacher's approval
+    // is a decision about the content they reviewed, and the grounding evidence
+    // is history that travels beside it: losing the file changes what the row
+    // can say about its origin, never whether the approval still authorizes the
+    // import.
     await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE id = $1', [documentId]);
     const review = await ctx.dataSource.query('SELECT source_document_id FROM cmq_import_reviews WHERE id = $1', [
       opened.body.review.id
@@ -487,12 +566,18 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(review[0].source_document_id, null, 'the session survives without a dangling document reference');
 
     const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
-    assert.equal(imported.status, 422, JSON.stringify(imported.body));
-    assert.match(String(imported.body.error?.message || ''), /کاملاً تطبیق داده نشده/);
-    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.documentId, null, 'the row carries the grounding it really has');
+    assert.equal(evidence.approval.by, actor.userId, 'the approval the import was authorized by is recorded on the row');
+    assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'and it is signed by the server');
+    const after = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
-    assert.equal(rows[0].n, 0, 'the approved question did not enter the bank');
+    assert.equal(after[0].n, 1, 'the approved question entered the bank');
   });
 
   await t.test('a collaborator without a manager role can neither read nor attach a source document', async () => {
@@ -618,20 +703,41 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.notEqual(result.questions[0].content.verdict, 'verified', 'a self-consistent package is still not a source');
     assert.equal(result.stats.content.verified, 0);
 
-    // The server's own routes apply the same verdict: the approval is refused
-    // as a content rejection and the import then has no approval to consume.
+    // The server's own routes apply the same policy the verdict reports: the
+    // package's page text was never evidence, and the gate is the teacher's
+    // approval of a complete draft. The invented question is incomplete, so
+    // the approval is refused outright — and with no approval the import is
+    // refused too.
     const opened = await openReview(actor, { sourceDocumentId: documentId, sourceSha256: pdfHash });
     assert.equal(opened.status, 201, JSON.stringify(opened.body));
     const refused = await approve(actor, opened.body.review.id, 'q-2', inventedQuestion());
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.equal(String(refused.body.error?.message || ''), CONTENT_REJECTED_MESSAGE);
+    assert.match(String(refused.body.error?.message || ''), /کامل نیست/);
 
-    const imported = await importOne(actor, opened.body.review.id, 'q-2', inventedQuestion());
-    assert.equal(imported.status, 403, 'without an approval the import is refused too');
-    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+    const notImported = await importOne(actor, opened.body.review.id, 'q-2', inventedQuestion());
+    assert.equal(notImported.status, 403, 'without an approval the import is refused too');
+    const empty = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
-    assert.equal(rows[0].n, 0, 'nothing reached the question bank');
+    assert.equal(empty[0].n, 0, 'nothing reached the question bank');
+
+    // Completing the draft makes it the teacher's decision — and the decision
+    // no longer reads the document at all. The server's own measurement is
+    // still stored (the uploaded PDF does not contain this text, so the
+    // verdict stays «rejected»), but it gates nothing: the approval the
+    // teacher gave is what let the question in.
+    const completed = inventedQuestion({ chapter: 'فصل اول' });
+    const approved = await approve(actor, opened.body.review.id, 'q-2', completed);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-2', completed);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'rejected', 'the fabricated page text never became evidence');
+    assert.ok(evidence.approval, 'the approval is the teacher’s, recorded despite the verdict');
+    assert.equal(evidence.approval.by, actor.userId);
   });
 
   await t.test('changing the submitted page text without changing the PDF never moves the verdict', async () => {
@@ -676,5 +782,155 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(evidence.fileHash, pdfHash);
     assert.match(evidence.text.excerpt, /نیروی/, 'the excerpt is the PDF\'s own wording');
     assert.doesNotMatch(evidence.text.excerpt, /کانبرا/, 'nothing the submitted pages said reached the evidence');
+  });
+
+  // ---------------------------------------------------------------------------
+  // The approval decision stands on the teacher, not on a file. Each case below
+  // removes one thing the old policy needed — the document itself, its bytes, its
+  // text, a resolvable reference to it, a verdict that agreed with the question —
+  // and the teacher's approval still authorizes the import.
+  // ---------------------------------------------------------------------------
+
+  await t.test('a review with no document at all is approved and imported', async () => {
+    const actor = await teacher('بدون سند');
+    const opened = await openReview(actor, {});
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const question = groundedQuestion();
+
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.documentId, null, 'there was no document to ground it in');
+    assert.equal(evidence.approval.by, actor.userId, 'the teacher approval is recorded');
+    assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'and signed by the server');
+  });
+
+  await t.test('a withdrawn approval on a document-less review lets nothing into the bank', async () => {
+    const actor = await teacher('پس‌گرفتن بدون سند');
+    const opened = await openReview(actor, {});
+    const question = groundedQuestion();
+    assert.equal((await approve(actor, opened.body.review.id, 'q-1', question)).status, 201);
+
+    // Withdrawing the approval needs no document either: it removes the only
+    // thing that authorizes the import, so the draft stays out of the bank.
+    const revoked = await revoke(actor, opened.body.review.id, 'q-1');
+    assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+    assert.equal(revoked.body.ok, true);
+    const refused = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(rows[0].n, 0, 'a withdrawn approval authorizes nothing');
+
+    // The teacher may approve the same reviewed content again; the import then
+    // goes through, still without any document.
+    assert.equal((await approve(actor, opened.body.review.id, 'q-1', question)).status, 201);
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    assert.equal(stored[0].payload.cmq.sourceEvidence.documentId, null);
+    assert.equal(stored[0].payload.cmq.sourceEvidence.approval.by, actor.userId);
+  });
+
+  await t.test('a document deleted before the approval does not refuse it', async () => {
+    const actor = await teacher('حذف پیش از تأیید');
+    const uploaded = await uploadSource(actor, pdf);
+    const documentId = uploaded.body.document.id;
+    const opened = await openReview(actor, { sourceDocumentId: documentId });
+    await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE id = $1', [documentId]);
+
+    const question = groundedQuestion();
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    assert.equal(rows[0].payload.cmq.sourceEvidence.approval.by, actor.userId);
+  });
+
+  await t.test('an unreadable document grounds nothing and blocks nothing', async () => {
+    const actor = await teacher('سند ناخوانا');
+    const uploaded = await uploadSource(actor, Buffer.from('این یک PDF نیست'), 'notes.pdf');
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+    const document = uploaded.body.document;
+    assert.notEqual(document.extractionStatus, 'complete', 'the server could not read the file');
+    const opened = await openReview(actor, { sourceDocumentId: document.id });
+
+    const question = groundedQuestion();
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.approval.by, actor.userId);
+    assert.equal(evidence.documentId, document.id, 'the history still names the file the question came from');
+  });
+
+  await t.test('a document reference this workspace can not resolve does not refuse the import', async () => {
+    const owner = await teacher('مالک');
+    const foreign = await teacher('فضای دیگر');
+    const uploaded = await uploadSource(foreign, pdf);
+    const opened = await openReview(owner, {});
+    // The review names a document of another workspace: the server's own lookup
+    // is workspace-scoped, so it can not read it. That must resolve to "no
+    // history", never to a refused approval or import.
+    await ctx.dataSource.query('UPDATE cmq_import_reviews SET source_document_id = $1 WHERE id = $2', [
+      uploaded.body.document.id,
+      opened.body.review.id
+    ]);
+
+    const question = groundedQuestion();
+    const approved = await approve(owner, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(owner, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.documentId, null, 'nothing was read across the workspace boundary');
+    assert.equal(evidence.approval.by, owner.userId);
+  });
+
+  await t.test('a rejected verdict claimed by the client is not a condition either', async () => {
+    const actor = await teacher('verdict نامعتبر');
+    const opened = await openReview(actor, {});
+    const base = groundedQuestion();
+    const question = groundedQuestion({
+      cmq: Object.assign({}, base.cmq, {
+        sourceEvidence: {
+          verdict: 'rejected',
+          documentId: '00000000-0000-4000-8000-000000000000',
+          fileHash: 'f'.repeat(64),
+          reasons: [{ code: 'CONTENT_MISSING', severity: 'error' }]
+        }
+      })
+    });
+
+    const approved = await approve(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = rows[0].payload.cmq.sourceEvidence;
+    assert.notEqual(evidence.verdict, 'rejected', 'the verdict is the server\'s, never the client\'s');
+    assert.notEqual(evidence.documentId, '00000000-0000-4000-8000-000000000000', 'and so is the document identity');
+    assert.equal(evidence.approval.by, actor.userId, 'while the teacher approval is recorded as given');
   });
 });

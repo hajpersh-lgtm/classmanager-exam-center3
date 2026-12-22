@@ -15,11 +15,9 @@ import { CmqSourceDocumentsService } from './cmq-source-documents.service';
 import {
   buildContentEvidence,
   carryContentApproval,
-  CMQ_SOURCE_BLOCK_MISSING_MESSAGE,
+  cmqMandatoryBlocker,
   cmqRouteContentBlocker,
   CONTENT_APPROVAL_UNAVAILABLE_MESSAGE,
-  CONTENT_SOURCE_UNAVAILABLE_MESSAGE,
-  contentVerdictBlocker,
   preserveSourceEvidence,
   withContentApproval
 } from './cmq-source-verify';
@@ -157,17 +155,13 @@ export class QuestionsController {
     const admin = await this.admin.superAdminOrNull(actor);
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
     // An explicit re-approval of the (possibly edited) content. It is a teacher
-    // action, not a client claim: the content is re-grounded by the server and
-    // the approval is recorded only if that check makes it approvable.
+    // action, not a client claim: the content must be complete and the server
+    // must be able to sign the approval for this row and this exact content.
     const approveSource = body && body.approveSource === true;
-    // A re-approval is a fresh claim that this workspace's own document still
-    // contains the content, so the document is resolved strictly here: it has to
-    // exist — or exist again, with exactly the same bytes — in this workspace.
-    // Evidence stored earlier is what a re-approval re-establishes, never what
-    // it may lean on.
-    const source = approveSource
-      ? await this.approvalSource(row.workspaceId, row.payload)
-      : await this.questionSource(row.workspaceId, row.payload);
+    // Editing a question opens no document. Nothing here loads, extracts or
+    // compares a source file with the content, so the historical evidence the
+    // question carries is preserved exactly as it stands and the verdict it
+    // records is never recomputed.
     // The stored payload is passed as the baseline: an edit can never rewrite
     // the provenance or confidence the import recorded.
     const { draft: payload, warnings, searchText, answerConfirmed, confirmationUnavailable, content, contentApprovalRecorded } =
@@ -176,26 +170,18 @@ export class QuestionsController {
         // signed-in teacher. This is the only route that issues one.
         questionRowId: id,
         confirmedBy: actor,
-        // The edit is re-grounded against the same document the question was
-        // imported from, exactly as an edit inside the review screen is. The
-        // teacher's correction still has to be proved by the file, so a typo
-        // fixed in the source keeps its verdict while an edit that leaves the
-        // source becomes `needs_review` instead of silently keeping an old one.
-        source,
+        // No `source` is passed: this route reads no document, so it has no new
+        // verdict to compute. The approval below is given for the content, and
+        // an approval that no longer matches the edited content is dropped by
+        // its fingerprint, never by a verdict.
         approveContentBy: approveSource ? actor : null
       });
-    // A re-approval that the document does not support is refused outright: the
-    // edit is not saved either, so the row keeps the state it was in.
+    // A re-approval of an incomplete question is refused outright: the edit is
+    // not saved either, so the row keeps the state it was in. No source document
+    // is required — the teacher is approving the content they just reviewed.
     if (approveSource) {
-      const refused = cmqRouteContentBlocker(payload, content);
-      if (refused) throw errors.validation(refused);
-      // The verdict behind this approval must be the one computed from the
-      // document re-read above: evidence that names another (or no) document
-      // proves nothing about it, and preserved metadata is never a substitute
-      // for reading the file.
-      if (!content.documentId || !source || content.documentId !== source.documentId) {
-        throw errors.validation(CONTENT_SOURCE_UNAVAILABLE_MESSAGE);
-      }
+      const incomplete = cmqMandatoryBlocker(payload);
+      if (incomplete) throw errors.validation(incomplete);
       // An approval the server could not sign is not an approval: reporting
       // success would claim a review the exam gate can never honour.
       if (!content.approval) throw errors.validation(CONTENT_APPROVAL_UNAVAILABLE_MESSAGE);
@@ -228,16 +214,18 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
-    // An explicit approval of the source-grounded content is its own event, so
-    // the audit trail records who approved which content of which question.
+    // The teacher's own decision is its own event, so the audit trail records
+    // who approved exactly which content of which question. It is named after
+    // the decision — an approval of the question — and not after a source
+    // document, because no document took part in it.
     if (contentApprovalRecorded) {
       await this.audit.record({
         workspaceId: row.workspaceId,
         actorUserId: actor,
-        action: 'cmq.question_source_approved',
+        action: 'cmq.question_approved',
         entity: 'question',
         entityId: id,
-        metadata: { verdict: content.verdict, contentFingerprint: content.contentFingerprint }
+        metadata: { decision: 'approved', contentFingerprint: content.contentFingerprint }
       });
     }
     // A review that confirmed the answer is its own event: the row says who
@@ -535,55 +523,23 @@ export class QuestionsController {
   }
 
   /**
-   * The document a review's questions are grounded in, as the shared matcher
-   * wants it: the stored hash and the server-extracted page text. `null` when
-   * the review has no document — every question then stays in review.
+   * The document a review's questions were grounded in, for the record only.
+   *
+   * The shared matcher wants the stored hash and the server-extracted page text,
+   * and that is what the import writes beside the approval as history. It is
+   * never a condition: a review with no document, a document row that is gone
+   * (or one this workspace can not read) and a document whose extraction failed
+   * all resolve to `null`, so a question keeps the verdict it can prove instead
+   * of the import being refused.
    */
   private async reviewSource(review: CmqImportReview): Promise<Record<string, any> | null> {
     if (!review || !review.sourceDocumentId) return null;
-    const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
-    return this.cmqSources.source(document);
-  }
-
-  /**
-   * The document a bank question was grounded in, for re-grounding an edit.
-   *
-   * `null` when the row carries no evidence, or when the document it names is
-   * gone: the question then simply stays in review instead of the edit failing.
-   */
-  private async questionSource(workspaceId: string, payload: any): Promise<Record<string, any> | null> {
-    const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
-    if (!evidence || typeof evidence !== 'object') return null;
     try {
-      return await this.cmqSources.sourceForEvidence(workspaceId, evidence);
+      const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
+      return this.cmqSources.source(document);
     } catch (error) {
       return null;
     }
-  }
-
-  /**
-   * The source document an explicit approval must be re-proved against.
-   *
-   * Unlike `questionSource`, this never answers `null`: approving content is a
-   * claim that this workspace's own document still contains it, so a request
-   * that can not produce that document is refused instead of being grounded in
-   * the metadata stored earlier. The document is read from the server's own
-   * store, inside this workspace only — the id the evidence names first, and
-   * failing that a document of this workspace with exactly the same bytes, which
-   * is the same source uploaded again after its row was removed. A document of
-   * another workspace is indistinguishable from a missing one.
-   */
-  private async approvalSource(workspaceId: string, payload: any): Promise<Record<string, any>> {
-    const cmq = payload && payload.cmq;
-    if (!cmq || typeof cmq !== 'object' || Array.isArray(cmq) || !Object.keys(cmq).length) {
-      throw errors.validation(CMQ_SOURCE_BLOCK_MISSING_MESSAGE);
-    }
-    const evidence = cmq.sourceEvidence;
-    const documentId = evidence && typeof evidence.documentId === 'string' ? evidence.documentId : '';
-    if (!documentId || !isUuid(documentId)) throw errors.validation(CONTENT_SOURCE_UNAVAILABLE_MESSAGE);
-    const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
-    if (!source) throw errors.validation(CONTENT_SOURCE_UNAVAILABLE_MESSAGE);
-    return source;
   }
 
   /** The approvals this teacher has given in this session (for resuming it). */  @Get('workspaces/:workspaceId/cmq-reviews/:reviewId')
@@ -637,33 +593,29 @@ export class QuestionsController {
     if (!question || typeof question !== 'object') {
       throw errors.validation('محتوای سؤال برای تأیید ارسال نشده است.');
     }
-    // Full validation: a question that can not be imported can not be approved.
-    // The content check is re-run here against the review's uploaded document,
-    // so the approval records the server's verdict, not the browser's.
-    const { draft, warnings, content } = await this.validate(question, actor, undefined, {
-      importBatchId: review.id,
-      source: await this.reviewSource(review),
-      claimedHash: review.sourceClaimedHash
+    // Full validation of the question the teacher is approving. This route does
+    // not open the review's document at all: no PDF, no extracted text, no file
+    // hash and no match verdict takes part in the decision. Approving is the
+    // teacher's judgement about a complete question, and the grounding evidence
+    // a row may carry is history written by the import — never a condition here.
+    const { draft, warnings } = await this.validate(question, actor, undefined, {
+      importBatchId: review.id
     });
-    // Only a question the uploaded document can carry can be approved, and the
-    // decision is the shared `canApproveContent` rule, not the browser's. A
-    // verdict the document itself contradicts is refused here, not left to the
-    // review screen: an approval is what the import consumes. A verdict left at
-    // `needs_review` only because the extractor could not place the question or
-    // read its answer is exactly what this explicit approval settles.
+    // The teacher approves a complete question. Nothing here asks for a source
+    // document, a PDF, extracted text or a match verdict: the approval is the
+    // teacher's own decision, and the only content rule is the product's
+    // mandatory-field contract.
     //
     // This route exists only to approve a draft of a CMQ review, so the gate is
     // applied to every draft it receives. Whether a request is CMQ is decided by
     // the route and the review session it names — never by the payload — so a
     // request that omits, nulls or empties the `cmq` block is refused instead of
     // falling through to the ordinary-question rules.
-    // The session's own policy is checked first: a conversion-only session
-    // refuses an essay or an unsourced answer for that reason, which is the
-    // fact the teacher can act on, instead of reporting the source verdict the
-    // same draft would also fail.
     this.assertAutoGradeOnlyDraft(review, draft);
-    const blocked = cmqRouteContentBlocker(draft, content);
+    const blocked = cmqRouteContentBlocker(draft);
     if (blocked) throw errors.validation(blocked);
+    const incomplete = cmqMandatoryBlocker(draft);
+    if (incomplete) throw errors.validation(incomplete);
     const contentHash = approvalContentHash(draft);
     const position = Number.isInteger(body && body.position) && body.position >= 0 && body.position < 10000
       ? body.position
@@ -790,8 +742,11 @@ export class QuestionsController {
     const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
     const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
     const warnings: Array<{ code: string; path: string; message: string }> = [];
-    // The document this import is grounded in, loaded once: every question is
-    // re-checked against it inside the loop below, exactly as it was at approval.
+    // The document this import was grounded in, loaded once for the record: the
+    // evidence it produces is history written beside the approval. A review with
+    // no document, a document row that is gone and one that failed extraction
+    // all resolve to `null`, and the import goes on — the teacher's approval is
+    // what authorizes it, never the file.
     const source = await this.reviewSource(review);
     const prepared: Array<{ draftKey: string; payload: any; searchText: string; rowId: string }> = [];
     const seen = new Set<string>();
@@ -812,18 +767,18 @@ export class QuestionsController {
         { importBatchId, source, claimedHash: review.sourceClaimedHash }
       );
       // The same policy as approval, re-applied on the import itself: only a
-      // question the document can carry enters the bank. An approval recorded
-      // under an older policy (or against a document that has since changed)
-      // therefore can not carry a `needs_review` question in.
-      // The gate is unconditional, exactly as at approval: this route only ever
-      // imports CMQ drafts, and a request that strips the `cmq` block must not
-      // become an ordinary question that skips the source check.
-      // The session policy is reported before the source verdict, exactly as at
-      // approval: both refuse, and the session's own rule is the clearer reason.
+      // complete question enters the bank, and the approval must still name this
+      // exact content. The gate is unconditional, exactly as at approval: this
+      // route only ever imports CMQ drafts, and a request that strips the `cmq`
+      // block must not become an ordinary question that skips the check.
       this.assertAutoGradeOnlyDraft(review, payload);
-      const blocked = cmqRouteContentBlocker(payload, content);
+      const blocked = cmqRouteContentBlocker(payload);
       if (blocked) {
         throw errors.validation(blocked, { draftKey });
+      }
+      const incomplete = cmqMandatoryBlocker(payload);
+      if (incomplete) {
+        throw errors.validation(incomplete, { draftKey });
       }
       // Bound to the exact reviewed content: an edit after approval, a swapped
       // answer key or a different question changes the hash and no longer
@@ -993,10 +948,6 @@ export class QuestionsController {
     const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short']);
     if (!draft || !gradableTypes.has(String(draft.type || ''))) {
       throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال تشریحی یا پشتیبانی‌نشده رد شد.');
-    }
-    const provenance = draft.cmq && draft.cmq.provenance;
-    if (provenance !== 'explicit' && provenance !== 'inferred') {
-      throw errors.validation('حالت تبدیل خودکار منشأ پاسخ نامشخص یا تأییدنشده را نمی‌پذیرد؛ پاسخ باید صریحاً از منبع آمده یا با استدلال علمی استنباط شده باشد.');
     }
   }
 
@@ -1231,6 +1182,79 @@ export class QuestionsController {
     return this.view(await this.questions.findOneOrFail({ where: { id } }));
   }
 
+  /**
+   * Records a teacher's review decision on a CMQ bank question.
+   *
+   * This is the panel's «تأیید / رد / نیازمند اصلاح»: the teacher reviews the
+   * question itself and decides. No source document is read, requested or
+   * compared — the decision is theirs, and the server only proves that it was
+   * made by this teacher, for this question and for exactly this content.
+   *
+   *  - `approved` signs an approval over the row id and the content fingerprint
+   *    and refuses an incomplete question outright,
+   *  - `rejected` and `needs_edit` drop any earlier approval and record the
+   *    decision, so the question leaves every exam until it is reviewed again.
+   *
+   * Only a CMQ question can be reviewed here; an ordinary question has no CMQ
+   * policy and needs none.
+   */
+  @Post('questions/:id/review')
+  async reviewBankQuestion(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() body: any) {
+    const actor = userId(principal);
+    const row = await this.questions.findOne({ where: { id } });
+    if (!row) throw errors.notFound('سؤال پیدا نشد.');
+    await this.access.requireManager(actor, row.workspaceId);
+    if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل بازبینی نیست.');
+    const decision = String((body && body.decision) || '');
+    if (decision !== 'approved' && decision !== 'rejected' && decision !== 'needs_edit') {
+      throw errors.validation('تصمیم بازبینی معتبر نیست.');
+    }
+    const registry = await readRegistry(this.dataSource.manager, row.workspaceId, [id]);
+    const classification = effectiveClassification(registry.get(id), row.payload, row.workspaceId);
+    if (classification !== 'cmq') {
+      throw errors.validation('این سؤال سؤال CMQ نیست و بازبینی معلم لازم ندارد.');
+    }
+    if (decision === 'approved') {
+      const incomplete = cmqMandatoryBlocker(shared.schema.normalizeQuestionDraft(row.payload));
+      if (incomplete) throw errors.validation(incomplete);
+      const { draft } = await this.validate(row.payload, actor, row.payload, {
+        approveContentBy: actor,
+        questionRowId: id
+      });
+      const evidence: any = draft.cmq && draft.cmq.sourceEvidence;
+      if (!evidence || !evidence.approval) {
+        throw errors.validation(CONTENT_APPROVAL_UNAVAILABLE_MESSAGE);
+      }
+      await this.questions.update({ id }, { payload: draft, updatedAt: new Date() });
+    } else {
+      // The decision is written onto the stored block as-is: it only ever
+      // removes authority, so no field of the question is re-normalized here.
+      const payload: any = JSON.parse(JSON.stringify(row.payload || {}));
+      payload.cmq = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq) ? payload.cmq : {};
+      const previous =
+        payload.cmq.sourceEvidence && typeof payload.cmq.sourceEvidence === 'object' && !Array.isArray(payload.cmq.sourceEvidence)
+          ? payload.cmq.sourceEvidence
+          : {};
+      payload.cmq.sourceEvidence = Object.assign({}, previous, {
+        approval: null,
+        review: { status: decision, by: actor, at: new Date().toISOString() }
+      });
+      await this.questions.update({ id }, { payload, updatedAt: new Date() });
+    }
+    await this.audit.record({
+      workspaceId: row.workspaceId,
+      actorUserId: actor,
+      action: 'cmq.question_reviewed',
+      entity: 'question',
+      entityId: id,
+      metadata: { decision }
+    });
+    const updated = await this.questions.findOneOrFail({ where: { id } });
+    const fresh = await readRegistry(this.dataSource.manager, row.workspaceId, [id]);
+    const kind = effectiveClassification(fresh.get(id), updated.payload, row.workspaceId);
+    return Object.assign(this.view(updated), { provenance: cmqProvenanceStatus(updated.payload, id, kind) });
+  }
+
   // --------------------------------------------------------- reports/moderation
 
   @Post('questions/:id/report')
@@ -1461,13 +1485,11 @@ export class QuestionsController {
       admin.id,
       row.payload,
       {
-        questionRowId: id,
-        // The edit is re-grounded against the same document the question was
-        // imported from, exactly as a teacher edit is, so the stored evidence
-        // keeps naming the file it came from instead of being replaced by an
-        // unsourced result. Moderation is not a review of the content, so no
-        // `confirmedBy` and no `approveContentBy` is passed.
-        source: await this.questionSource(row.workspaceId, row.payload)
+        questionRowId: id
+        // No `source` is passed: moderation opens no document either. The stored
+        // evidence keeps naming the file it came from, with the verdict it
+        // settled, because nothing re-reads it. Moderation is not a review of
+        // the content, so no `confirmedBy` and no `approveContentBy` is passed.
       }
     );
     await this.questions.update(
@@ -1723,59 +1745,14 @@ export class QuestionsController {
     const classifications = new Map<string, CmqClassification>(
       rows.map((row) => [row.id, effectiveClassification(registry.get(row.id), row.payload, workspaceId)])
     );
-    const evidenceOf = (row: Question) => {
-      const evidence = (row.payload as any)?.cmq?.sourceEvidence;
-      return evidence && typeof evidence === 'object' && !Array.isArray(evidence) ? evidence : null;
-    };
-    const documentIds: string[] = [];
-    const fileHashes: string[] = [];
-    for (const row of rows) {
-      if (classifications.get(row.id) !== 'cmq') continue;
-      const evidence = evidenceOf(row);
-      if (!evidence) continue;
-      if (isUuid(evidence.documentId)) documentIds.push(String(evidence.documentId));
-      const hash = typeof evidence.fileHash === 'string' ? evidence.fileHash.toLowerCase() : '';
-      if (/^[a-f0-9]{64}$/.test(hash)) fileHashes.push(hash);
-    }
-    // Ids and hashes both name the same document; a set of the values this
-    // workspace can actually read answers the gate's question for every row.
-    const readable = new Set<string>();
-    if (documentIds.length || fileHashes.length) {
-      const conditions: string[] = [];
-      const parameters: Record<string, any> = { workspaceId };
-      if (documentIds.length) {
-        conditions.push('d.id IN (:...documentIds)');
-        parameters.documentIds = Array.from(new Set(documentIds));
-      }
-      if (fileHashes.length) {
-        conditions.push('d.file_hash IN (:...fileHashes)');
-        parameters.fileHashes = Array.from(new Set(fileHashes));
-      }
-      const documents = await this.dataSource
-        .getRepository(CmqSourceDocument)
-        .createQueryBuilder('d')
-        .select(['d.id', 'd.fileHash'])
-        .where('d.workspace_id = :workspaceId', { workspaceId })
-        .andWhere(`(${conditions.join(' OR ')})`, parameters)
-        .getMany();
-      for (const document of documents) {
-        readable.add(document.id);
-        readable.add(document.fileHash);
-      }
-    }
     return rows.map((row) => {
       const registryRow = registry.get(row.id);
       const classification = classifications.get(row.id) as CmqClassification;
-      const evidence = evidenceOf(row);
-      const sourceAvailable =
-        !!evidence &&
-        ((isUuid(evidence.documentId) && readable.has(String(evidence.documentId))) ||
-          (typeof evidence.fileHash === 'string' && readable.has(String(evidence.fileHash).toLowerCase())));
       return {
         ...this.view(row, false),
         cmqClassification: classification,
         cmqReviewStatus: registryRow && verifyRegistrySignature(registryRow) ? registryRow.reviewStatus : null,
-        cmqProvenance: cmqProvenanceStatus(row.payload, row.id, classification, sourceAvailable)
+        cmqProvenance: cmqProvenanceStatus(row.payload, row.id, classification)
       };
     });
   }
@@ -1899,15 +1876,15 @@ export class QuestionsController {
         })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;
-    // Grounding is recomputed here, from the document the server extracted, and
-    // stored on the block. Whatever verdict the browser showed the teacher is
-    // never what the bank relies on: the server's own check decides, and the
-    // evidence it produces names the uploaded file's hash.
+    // Grounding is computed here from the document the server itself extracted,
+    // and only the import path supplies one. Whatever verdict the browser showed
+    // the teacher is never what the bank relies on: the server's own check
+    // decides, and the evidence it produces names the uploaded file's hash.
     const computed = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
-    // An edit that could not re-open the source document (an administrative
-    // edit, a workspace whose document row was removed) must not erase the
-    // evidence that names it: the stored source identity survives, and only
-    // content that really changed gives up its verdict.
+    // An edit opens no document at all, so it has no new verdict to record: the
+    // stored record is carried forward as history — the document, the file hash,
+    // the excerpts and the verdict that file settled — and only the content
+    // fingerprint moves with the content, dropping the approval when it changes.
     const preserved = preserveSourceEvidence(
       existing && existing.cmq && existing.cmq.sourceEvidence,
       computed
@@ -1917,18 +1894,21 @@ export class QuestionsController {
     // rewrites the text, an option, the answer, the points or the explanation
     // drops it and the question must be approved again. The previous approval is
     // never rewritten — the audit log keeps that decision.
+    // Approval is a fact about a complete question, not about a source document:
+    // the teacher reviewed it and every mandatory field is present.
+    const complete = shared.cmq.missingMandatoryFields(draft).length === 0;
     const carried = carryContentApproval(
       existing && existing.cmq && existing.cmq.sourceEvidence,
       preserved,
-      shared.cmq.canApproveContent(preserved),
+      complete,
       stamp.questionRowId || null
     );
     // A new approval is recorded only when this operation is the teacher's
-    // explicit approval *and* the server's own re-grounding makes the content
-    // approvable, so a request can never approve content the document
-    // contradicts. An existing approval for the same content is kept as it is.
+    // explicit approval and the question is complete, so a request can never
+    // approve a question with a mandatory field missing. An existing approval
+    // for the same content is kept as it is.
     const approver = stamp.approveContentBy || null;
-    const shouldApprove = !!approver && !carried.approval && shared.cmq.canApproveContent(carried);
+    const shouldApprove = !!approver && !carried.approval && complete;
     // The approval is signed over this question's own row, so only a stored row
     // can carry one: without a row id or a usable signing key nothing is
     // recorded, and the caller reports that instead of claiming a review landed.
@@ -1936,6 +1916,11 @@ export class QuestionsController {
       ? withContentApproval(carried, approver as string, new Date(), stamp.questionRowId || null)
       : carried;
     const contentApprovalRecorded = shouldApprove && !!content.approval;
+    // The teacher's decision is recorded beside the approval, so the bank can
+    // show «تأییدشده» and a rejection survives an edit that keeps the content.
+    if (contentApprovalRecorded) {
+      content.review = { status: 'approved', by: approver, at: content.approval.at };
+    }
     if (cmq) draft.cmq = Object.assign({}, cmq, { sourceEvidence: content });
     Object.assign(draft, shared.taxonomy.classification(draft));
     // A confirmation this edit just established is audited by the caller. The

@@ -210,18 +210,9 @@ export class SharedExamsController {
             { questionId: question.id, code: 'CMQ_UNCLASSIFIED' }
           );
         }
-        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
-          ? payload.cmq.sourceEvidence
-          : null;
-        const quick = cmqBankVerdict(payload, null, question.id, classification);
-        let verdict = quick;
-        if (quick === 'document_missing') {
-          const key = `${question.workspaceId}:${String(evidence.documentId || '')}:${String(evidence.fileHash || '')}`;
-          if (!sources.has(key)) {
-            sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
-          }
-          verdict = cmqBankVerdict(payload, sources.get(key) || null, question.id, classification);
-        }
+        // The gate reads the registry classification and the teacher's approval;
+        // no source document is opened for it.
+        const verdict = cmqBankVerdict(payload, null, question.id, classification);
         if (verdict !== 'ok' && verdict !== 'not_cmq') {
           throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
         }
@@ -566,13 +557,9 @@ export class SharedExamsController {
       for (const question of await copiedQuestions(tx, created.id)) {
         const payload: any = question.payload || {};
         if (!Object.prototype.hasOwnProperty.call(payload, 'cmq')) continue;
-        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
-          ? payload.cmq.sourceEvidence
-          : null;
-        const source = evidence
-          ? await this.cmqSources.sourceForEvidence(workspaceId, evidence)
-          : null;
-        const verdict = cmqExamVerdict(payload, source, question.id);
+        // The copy is a new row, so only this workspace's own approval of it
+        // counts; the source document is never consulted.
+        const verdict = cmqExamVerdict(payload, null, question.id);
         if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
       }
       return { existing: null, created, questions, cmqBlocked };

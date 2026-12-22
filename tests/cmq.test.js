@@ -60,6 +60,7 @@ function tfQuestion(overrides) {
     answer: { value: true, provenance: 'explicit' },
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل دوم',
     difficulty: 'medium',
     page: 3,
     confidence: { overall: 0.9, text: 0.9, answer: 0.9, score: 0.9 },
@@ -261,6 +262,7 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
     answer: { value: null, provenance: 'explicit' },
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل اول',
     difficulty: 'easy',
     page: 1,
     assets: [],
@@ -318,6 +320,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
   const base = {
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل اول',
     difficulty: 'medium',
     page: 1,
     assets: [],
@@ -700,12 +703,23 @@ test('an incomplete draft cannot be approved', async () => {
   assert.throws(() => CM.ImportService.setApproval(batch.id, broken.id, true), /ناقص/);
 });
 
-test('bulk approval covers only high-confidence questions', async () => {
+test('no bulk or confidence-driven approval exists; only the teacher approves', async () => {
   const { batch } = await importedBatch();
+  // The APIs that approved a question, or re-grouped the review states, from the
+  // extractor's own confidence are gone. Approval is the teacher's decision
+  // about a complete question, and no other path can grant one.
+  assert.equal(CM.ImportService.approveHighConfidence, undefined);
+  assert.equal(CM.ImportService.revalidateBatch, undefined);
+  assert.equal(CM.ImportService.saveSettings, undefined);
+  assert.equal(CM.ImportService.getSettings, undefined);
+
   const low = batch.questions[1];
   CM.ImportService.updateDraftQuestion(batch.id, low.id, { text: 'زمین مسطح است.' });
-  const result = CM.ImportService.approveHighConfidence(batch.id);
-  assert.equal(result.approved, 1);
+  assert.equal(CM.ImportService.getBatch(batch.id).questions.filter((q) => q.approved).length, 0);
+
+  // The explicit teacher approval is the only thing that approves: the question
+  // whose extraction was confident stays unapproved until the teacher says so.
+  CM.ImportService.setApproval(batch.id, batch.questions[0].id, true);
   const current = CM.ImportService.getBatch(batch.id);
   assert.equal(current.questions.filter((q) => q.approved).length, 1);
   assert.equal(current.questions.find((q) => q.id === low.id).approved, false);
@@ -758,15 +772,6 @@ test('an unreviewed batch can be discarded', async () => {
   CM.ImportService.discardBatch(batch.id);
   assert.equal(CM.ImportService.listBatches().length, 0);
   assert.equal(CM.Service.listQuestions({}).length, 0);
-});
-
-test('confidence thresholds are configurable and re-derive review states', async () => {
-  const { batch } = await importedBatch();
-  assert.equal(CM.ImportService.summarizeBatch(batch).high, 2);
-  CM.ImportService.saveSettings({ high: 0.99, review: 0.4 });
-  CM.ImportService.revalidateBatch(batch.id);
-  assert.equal(CM.ImportService.summarizeBatch(CM.ImportService.getBatch(batch.id)).high, 0);
-  assert.throws(() => CM.ImportService.saveSettings({ high: 0.3, review: 0.8 }), /آستانه/);
 });
 
 // --------------------------------------------------- bank / snapshot integrity

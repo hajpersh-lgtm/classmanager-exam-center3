@@ -11,6 +11,15 @@
  * question; only the extraction bound to the uploaded file's SHA-256 can. When
  * that extraction is missing, mismatched, incomplete or unreadable, nothing is
  * verified and the question stays for the teacher.
+ *
+ * Approval itself is a different, deliberately narrower gate: a question is
+ * approvable when (a) every mandatory field is present — grade, subject,
+ * chapter/topic, difficulty, a supported type, text, a usable score and the
+ * type's own answer/options — and (b) the teacher explicitly approves it. No
+ * source document, PDF, extracted text or match verdict takes part in that
+ * decision any more; the grounding verdict stays on the record, but it no
+ * longer blocks approval. What the approval gate still refuses is a question
+ * that is not whole.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -78,6 +87,16 @@ function grounded(overrides) {
   }, overrides || {});
 }
 
+/**
+ * A question that carries every mandatory field the approval gate requires, so
+ * nothing about the question itself is missing and only the teacher's own
+ * decision is left. The grade is filled in at review time from the manifest,
+ * exactly as the review session does.
+ */
+function complete(overrides) {
+  return grounded(Object.assign({ chapter: 'فصل دوم: جمع و تفریق' }, overrides || {}));
+}
+
 function buildPackage(questions, manifestOverrides) {
   return buildZip([
     entry('manifest.json', JSON.stringify(manifest(Object.assign({ questionCount: questions.length }, manifestOverrides || {})))),
@@ -92,13 +111,14 @@ async function validate(buffer, source) {
 test('one out-of-source question is rejected alone and the rest stay importable', async () => {
   setup();
   const result = await validate(buildPackage([
-    grounded(),
-    grounded({
+    complete(),
+    complete({
       id: 'q-002',
       number: '2',
       text: 'پایتخت استرالیا کدام شهر است؟',
       options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }],
-      answer: { value: 'a', provenance: 'unknown' }
+      answer: { value: 'a', provenance: 'unknown' },
+      score: null
     })
   ]));
 
@@ -122,12 +142,18 @@ test('one out-of-source question is rejected alone and the rest stay importable'
   assert.equal(content.rejectedQuestions[0].number, '2', 'the report names the rejected question number');
   assert.match(content.rejectedQuestions[0].reasons.join(' '), /منبع|مستند/, 'the report states the reason');
 
-  // Review: the valid question can be approved and imported, the rejected one
-  // can not — and nothing is removed silently.
+  // Review: the refusal is per-question and names the field it is about. The
+  // second question has no usable score, so it is not whole and the teacher
+  // can not approve it — while the complete first question is approved and
+  // imported, and nothing is removed silently.
   const session = R.create(result);
-  assert.equal(R.summarize(session).rejected, 1);
+  assert.equal(R.summarize(session).incomplete, 1);
+  assert.equal(R.summarize(session).complete, 1);
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
-  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_rejected' });
+  const refused = R.approve(session, 'q-2', 'h2');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['points']);
   assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
   assert.equal(R.summarize(session).importable, 1);
 });
@@ -173,7 +199,7 @@ test('a fabricated question and its fabricated source.pages are never verified',
 test('an invented option keeps the question out of «verified» even when the text is in the source', async () => {
   setup();
   const result = await validate(buildPackage([
-    grounded({
+    complete({
       id: 'q-011',
       number: '11',
       options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: 'کانبرا' }],
@@ -190,11 +216,30 @@ test('an invented option keeps the question out of «verified» even when the te
   assert.equal(draft.content.evidence.options[2].state, 'missing', 'the invented option has no evidence');
   assert.equal(draft.content.evidence.options[1].state, 'matched');
 
-  // A review-level miss is not approvable: the question stays in review until
-  // the document settles it, and the server refuses the same state.
+  // The grounding doubt stays on the record, but it no longer gates approval:
+  // a complete question is the teacher's decision, so it is approved and
+  // imported even though one option was not found in the document.
   const session = R.create(result);
-  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: false, reason: 'content_needs_review' });
-  assert.deepEqual(R.payloads(session), [], 'nothing is imported from a review-level miss');
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
+
+  // What the server still refuses is a question that is not whole: an option
+  // question with a single option has no usable distractor, so it can not be
+  // approved, with or without a source document.
+  const thin = await validate(buildPackage([
+    complete({
+      id: 'q-012',
+      number: '12',
+      options: [{ id: 'a', text: '۴' }],
+      answer: { value: 'a', provenance: 'explicit' }
+    })
+  ]));
+  const thinSession = R.create(thin);
+  const refused = R.approve(thinSession, 'q-1', 'h1');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['options']);
+  assert.deepEqual(R.payloads(thinSession), [], 'nothing is imported from an incomplete question');
 });
 
 test('without a server-side extraction nothing is verified, even when the package carries page text', async () => {
@@ -383,16 +428,24 @@ test('an inferred answer stays reviewable but never counts as verified', async (
 test('fixing the answer in review clears the rejection for that question only', async () => {
   setup();
   const result = await validate(buildPackage([
-    grounded(),
-    grounded({ id: 'q-002', number: '2', text: 'سؤال بی‌منبع', answer: { value: 'a', provenance: 'unknown' } })
+    complete(),
+    complete({ id: 'q-002', number: '2', text: 'سؤال بی‌منبع', answer: { value: null, provenance: 'unknown' } })
   ]));
   const session = R.create(result);
   assert.equal(session.items[1].draft.content.verdict, 'rejected');
+  // Without an answer the question is not whole: the refusal names the field
+  // itself, it does not blame the document.
+  const refused = R.approve(session, 'q-2', 'h2');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['answer']);
   // The teacher replaces the invented text with the real sentence and the right
-  // option: the question is re-grounded against the same uploaded document.
+  // option. The edit is not compared with any document: the approval rests on the
+  // teacher's decision about a complete question, so the rejection is cleared for
+  // that question only and nothing is re-read to prove it.
   R.update(session, 'q-2', { text: 'حاصل ۲+۲ چند است؟', correct: 1 });
   assert.notEqual(session.items[1].draft.content.verdict, 'rejected');
-  assert.equal(session.items[1].draft.content.verdict, 'verified');
+  assert.notEqual(session.items[1].draft.content.verdict, 'verified', 'no document is re-read on an edit');
   assert.equal(session.items[0].draft.content.verdict, 'verified', 'the other question is untouched');
   assert.equal(R.approve(session, 'q-2', 'h2').approved, true);
 });
@@ -453,18 +506,19 @@ test('a question the file contains on another page is the extractor’s uncertai
   setup();
   // The question really sits on page 2 of the extracted document; the package
   // recorded page 1.
-  const result = await validate(buildPackage([grounded({ page: 1 })]));
+  const result = await validate(buildPackage([complete({ page: 1 })]));
   const draft = result.questions[0];
   assert.equal(draft.content.verdict, 'needs_review');
   const codes = draft.content.reasons.map((row) => row.code);
   assert.deepEqual(codes, ['CONTENT_TEXT_ON_OTHER_PAGE'], 'the page is the only doubt');
   assert.equal(draft.content.evidence.text.page, 2, 'the evidence keeps the page the text was really found on');
   assert.match(String(draft.content.evidence.text.excerpt || ''), /۲\+۲|حاصل/, 'and the excerpt behind it');
-  assert.equal(Q.canApproveContent(draft.content), true, 'the teacher may settle a page attribution');
 
-  // The explicit per-question approval is what settles it, and the reasons stay
-  // on the record so the decision is visible afterwards.
+  // The page attribution is the extractor's own uncertainty, so nothing about
+  // the question itself is missing: the teacher's explicit approval settles it,
+  // and the reasons stay on the record so the decision is visible afterwards.
   const session = R.create(result);
+  assert.equal(Q.isTeacherApprovable(session.items[0].draft), true, 'the question itself is complete');
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
   assert.equal(R.summarize(session).importable, 1);
   assert.deepEqual(
@@ -474,36 +528,48 @@ test('a question the file contains on another page is the extractor’s uncertai
   );
 });
 
-test('content the document does not contain is never approvable, with or without an approval', async () => {
+test('a complete question out of the document is approvable; an incomplete one is not', async () => {
   setup();
   const result = await validate(buildPackage([
-    grounded({ text: 'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد.' }),
+    // The question's words are nowhere in the uploaded document: the grounding
+    // report says so, and keeps saying so on the record.
+    complete({ text: 'پایتخت استرالیا کانبرا است و در سال ۱۹۱۳ بنیان گذاشته شد.' }),
     // A page the document does not have is a false claim about the source, not a
     // page doubt.
-    grounded({ id: 'q-002', number: '2', page: 9 })
+    complete({ id: 'q-002', number: '2', page: 9, score: null })
   ]));
   const [invented, outOfRange] = result.questions;
   assert.equal(invented.content.verdict, 'rejected');
   assert.ok(invented.content.reasons.some((row) => row.code === 'CONTENT_TEXT_NOT_IN_SOURCE'));
-  assert.equal(Q.canApproveContent(invented.content), false, 'missing content is never approvable');
+  assert.equal(Q.canApproveContent(invented.content), false, 'the grounding verdict refuses both');
   assert.equal(outOfRange.content.verdict, 'rejected');
-  assert.equal(Q.canApproveContent(outOfRange.content), false, 'a page beyond the file is never approvable');
+  assert.equal(Q.canApproveContent(outOfRange.content), false, 'a page beyond the file is refused too');
 
+  // Approval is no longer the document's decision: a complete question is
+  // approvable even when nothing in it was found in the source. What still
+  // blocks an approval is a missing mandatory field — the second question has
+  // no usable score, so the teacher can not approve it.
   const session = R.create(result);
-  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: false, reason: 'content_rejected' });
-  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_rejected' });
-  assert.equal(R.summarize(session).importable, 0);
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true, 'approval is the teacher\'s own decision');
+  const refused = R.approve(session, 'q-2', 'h2');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['points']);
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
+  assert.equal(R.summarize(session).importable, 1);
 });
 
 test('a question whose page the extractor could not record stays approvable', async () => {
   setup();
-  const result = await validate(buildPackage([grounded({ page: null })]));
+  const result = await validate(buildPackage([complete({ page: null })]));
   const draft = result.questions[0];
   assert.equal(draft.content.verdict, 'needs_review');
   assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_NO_LOCATION'));
-  assert.equal(Q.canApproveContent(draft.content), true);
+  assert.equal(Q.canApproveContent(draft.content), true, 'the verdict carries nothing the teacher can not settle');
   const session = R.create(result);
+  assert.equal(Q.isTeacherApprovable(session.items[0].draft), true, 'the question itself is complete');
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.equal(R.summarize(session).importable, 1);
 });
 
 test('a package-level failure stays separate from per-question content verdicts', async () => {

@@ -944,8 +944,103 @@
     return reasons.every((row) => SETTLED_BY_APPROVAL.indexOf(row && row.code) >= 0);
   }
 
+  /**
+   * The mandatory fields of one CMQ question, in the order the teacher reads
+   * them. They are the product contract, not a suggestion: a question missing
+   * any of them is incomplete and can not be approved, imported or examined.
+   *
+   * The teacher's approval is a decision about the question itself, so nothing
+   * here depends on a source document, a PDF, extracted text or a match verdict.
+   */
+  const MANDATORY_LABELS = {
+    grade: 'پایه تحصیلی',
+    subject: 'درس',
+    chapter: 'فصل یا مبحث',
+    difficulty: 'سطح دشواری',
+    type: 'نوع سؤال',
+    text: 'متن سؤال',
+    points: 'بارم',
+    options: 'گزینه‌ها',
+    answer: 'پاسخ صحیح'
+  };
+
+  function trimmed(value) {
+    return String(value == null ? '' : value).trim();
+  }
+
+  function hasOptionText(option) {
+    if (option && typeof option === 'object') return !!trimmed(option.text);
+    return !!trimmed(option);
+  }
+
+  /**
+   * Every mandatory field this question is missing, each with a Persian reason
+   * the review screen shows verbatim on the field itself.
+   *
+   * The shape is the normalized question (what the server stores and what the
+   * review draft carries), so the same function decides the rule in the browser
+   * and on the server.
+   */
+  function missingMandatoryFields(draft) {
+    const q = draft || {};
+    const missing = [];
+    const add = (field, message) => missing.push({ field: field, label: MANDATORY_LABELS[field] || field, message: message });
+    if (CM.schema.GRADES.indexOf(trimmed(q.grade)) < 0) {
+      add('grade', 'پایه تحصیلی این سؤال مشخص نیست؛ یکی از پایه‌های اول تا دوازدهم را انتخاب کنید.');
+    }
+    if (!trimmed(q.subject)) add('subject', 'درس این سؤال مشخص نیست.');
+    if (!trimmed(q.chapter) && !trimmed(q.topic)) add('chapter', 'فصل یا مبحث این سؤال مشخص نیست.');
+    if (CM.schema.DIFFICULTIES.indexOf(trimmed(q.difficulty)) < 0) add('difficulty', 'سطح دشواری این سؤال مشخص نیست.');
+    if (!q.type || !CM.schema.QUESTION_TYPES[q.type]) add('type', 'نوع این سؤال مشخص یا پشتیبانی‌شده نیست.');
+    if (!trimmed(q.text)) add('text', 'متن سؤال خالی است.');
+    const score = CM.scoring.readScore(q.points);
+    if (score.state !== 'ok' || !(Number(score.value) > 0)) {
+      add('points', 'بارم سؤال باید عددی و بزرگ‌تر از صفر باشد.');
+    }
+    const options = Array.isArray(q.options) ? q.options : [];
+    const usableOptions = options.filter(hasOptionText);
+    if (q.type === 'mcq') {
+      if (usableOptions.length < 2) add('options', 'سؤال تک‌گزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= usableOptions.length) {
+        add('answer', 'گزینهٔ صحیح این سؤال مشخص نیست.');
+      }
+    } else if (q.type === 'multi') {
+      if (usableOptions.length < 2) add('options', 'سؤال چندگزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      const indexes = Array.isArray(q.correctIndexes) ? q.correctIndexes : [];
+      if (!indexes.length || indexes.some((index) => index < 0 || index >= usableOptions.length)) {
+        add('answer', 'پاسخ‌های صحیح این سؤال مشخص نیست.');
+      }
+    } else if (q.type === 'tf') {
+      if (q.correct !== true && q.correct !== false) add('answer', 'پاسخ درست یا نادرست این سؤال مشخص نیست.');
+    } else if (q.type === 'matching') {
+      const pairs = (Array.isArray(q.pairs) ? q.pairs : []).filter((pair) => pair && trimmed(pair.left) && trimmed(pair.right));
+      if (pairs.length < 2) add('answer', 'سؤال تطبیق باید دست‌کم دو جفت کامل داشته باشد.');
+    } else if (q.type === 'numeric') {
+      if (q.numericAnswer == null || !Number.isFinite(Number(q.numericAnswer))) add('answer', 'پاسخ عددی صحیح این سؤال مشخص نیست.');
+    } else if (q.type === 'short' || q.type === 'fill') {
+      const answers = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).filter((value) => trimmed(value));
+      if (!answers.length) add('answer', 'برای این سؤال دست‌کم یک پاسخ پذیرفته‌شده لازم است.');
+    }
+    return missing;
+  }
+
+  /**
+   * Whether a teacher may approve this question now. Approval is the teacher's
+   * own review of a complete question — a source document is never required,
+   * and its absence blocks nothing.
+   */
+  function isTeacherApprovable(draft) {
+    return !!draft && missingMandatoryFields(draft).length === 0;
+  }
+
+  /**
+   * Kept as the single name the review screens already call: a draft is
+   * approvable when it is complete. The old rule — "the uploaded document must
+   * have settled the content" — is deliberately gone, because approving a
+   * question is the teacher's decision, not the file's.
+   */
   function isApprovable(draft) {
-    return !!(draft && draft.content && canApproveContent(draft.content));
+    return isTeacherApprovable(draft);
   }
 
   /** One answer value, or the correct option text, that must be in the source. */
@@ -2034,6 +2129,8 @@
     isContentRejected,
     isContentVerified,
     canApproveContent,
+    missingMandatoryFields,
+    isTeacherApprovable,
     isApprovable,
     autoGradeConversionIssues,
     isAutoGradableDraft,

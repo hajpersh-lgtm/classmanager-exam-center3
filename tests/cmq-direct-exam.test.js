@@ -4,6 +4,13 @@
  * become one exam without a second trip through the question-bank screen. The
  * plan carries the exact bank question ids the import returned, the reviewed
  * marks, and nothing the teacher did not approve.
+ *
+ * Approval is the teacher's own decision about a complete question: what gates
+ * it is the mandatory-field contract (grade, subject, chapter or topic,
+ * difficulty, supported type, text, points, and the type's answer and options),
+ * not a source document, a PDF or a match verdict. An incomplete question can
+ * not be approved, so it can never reach the bank or an exam — not even with a
+ * stale approval flag from an earlier edit.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,7 +36,9 @@ function mcq(overrides) {
     correct: 1,
     points: 2,
     scoreState: 'pdf',
+    grade: 'ششم',
     subject: 'ریاضی',
+    chapter: 'جمع و تفریق',
     difficulty: 'آسان',
     page: 2,
     provenance: 'explicit',
@@ -45,11 +54,16 @@ test('approved questions go into one exam with the right count and total points'
   const session = R.create(reportOf([
     mcq({ cmqId: 'q-1' }),
     mcq({ cmqId: 'q-2', text: 'سؤال دوم', points: 3 }),
-    mcq({ cmqId: 'q-3', text: 'سؤال سوم', points: 5 })
+    // q-3 is missing a mandatory field (its chapter), so the teacher's
+    // approval is refused and it never enters the plan.
+    mcq({ cmqId: 'q-3', text: 'سؤال سوم', points: 5, chapter: '' })
   ]));
-  R.approve(session, 'q-1', 'h1');
-  R.approve(session, 'q-2', 'h2');
-  // q-3 is left unapproved on purpose.
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+  assert.equal(R.approve(session, 'q-2', 'h2').approved, true);
+  const refused = R.approve(session, 'q-3', 'h3');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['chapter']);
 
   const plan = R.examPlan(session, [{ id: 'bank-1' }, { id: 'bank-2' }]);
   assert.equal(plan.count, 2);
@@ -61,19 +75,19 @@ test('approved questions go into one exam with the right count and total points'
   assert.equal(plan.subject, 'ریاضی');
 });
 
-test('a content-rejected question never reaches the exam, even if it was approved before', () => {
+test('an incomplete question never reaches the exam, even if it was approved before', () => {
   setup();
   const session = R.create(reportOf([
     mcq({ cmqId: 'q-1' }),
-    mcq({
-      cmqId: 'q-2',
-      text: 'سؤال خارج از منبع',
-      content: { verdict: 'rejected', reasons: [{ code: 'CONTENT_UNSOURCED_ANSWER', message: 'منبع پاسخ مشخص نیست.', severity: 'error' }] }
-    })
+    mcq({ cmqId: 'q-2', text: 'سؤال بی‌سطح', difficulty: '' })
   ]));
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
-  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_rejected' });
-  // Simulate a stale approval that survived an earlier edit.
+  const refused = R.approve(session, 'q-2', 'h2');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['difficulty']);
+  // Simulate a stale approval that survived an earlier edit: an approval given
+  // for a question that is incomplete now carries nothing into the exam.
   session.items[1].approved = true;
 
   const plan = R.examPlan(session, [{ id: 'bank-1' }, { id: 'bank-2' }]);
@@ -90,7 +104,13 @@ test('excluded and edited questions are not in the exam plan', () => {
   ]));
   R.approve(session, 'q-1', 'h1');
   R.approve(session, 'q-2', 'h2');
+  // An edit always withdraws the approval it was given for; the teacher has to
+  // approve the edited question again before it can be imported.
+  R.update(session, 'q-2', { text: 'متن ویرایش‌شده' });
+  assert.equal(session.items[1].approved, false, 'the edit withdrew the approval');
+  assert.equal(R.approve(session, 'q-2', 'h2b').approved, true);
   R.exclude(session, 'q-2', true);
+  assert.equal(session.items[1].approved, false, 'the exclusion withdrew the approval too');
 
   const plan = R.examPlan(session, [{ id: 'bank-1' }]);
   assert.equal(plan.count, 1);

@@ -7,15 +7,18 @@ import { Client } from 'pg';
  * The CMQ gate on the shared bank publication route.
  *
  * `POST /workspaces/:workspaceId/shared-exams` freezes an exam into the bank, so
- * it is the last moment at which a question's source can still be re-checked.
- * The route has to refuse, before any version exists, a question whose
+ * it is the last moment at which a question's approval can still be re-checked.
+ * Approval is the teacher's decision about a complete question, signed by the
+ * server over the question row id and the content fingerprint; a source
+ * document, a PDF or a match verdict is not part of the decision. The route has
+ * to refuse, before any version exists, a question whose
  *
  *  - approved content is no longer the stored content (text, options, the answer
  *    and the explanation all move the fingerprint),
  *  - approval is not one this server signed for this exact question row,
- *  - evidence was never approved by the teacher,
- *  - evidence verdict the document itself rejected,
- *  - source document is no longer readable in the publishing workspace,
+ *  - approval is missing, or the teacher's own recorded decision rejects the
+ *    question,
+ *  - mandatory fields are missing, so no approval could have covered it,
  *
  * and one unusable question refuses the whole publication: no version, no
  * rewritten snapshot, no entry at all. Two concurrent publications can neither
@@ -295,10 +298,13 @@ test('the shared bank freezes a CMQ question only while the server can still vou
     assert.equal(String(versions[0].id), String(first.id), 'the frozen version is the same row');
   });
 
-  await t.test('a CMQ exam cannot be published when its source evidence was removed', async () => {
+  await t.test('a CMQ exam cannot be published when its approval record is gone', async () => {
     const actor = await teacher('انتشار بدون شواهد');
     const questionId = await importQuestion(actor);
     const examId = await examWith(actor, [questionId], 'آزمون بدون شواهد منبع');
+    // The evidence block is where the signed approval lives, so stripping it —
+    // a restore of an older row, an administrative write — removes the approval
+    // with it, whatever source facts the block also carried.
     await ctx.dataSource.query(
       "UPDATE questions SET payload = payload #- '{cmq,sourceEvidence}' WHERE id = $1",
       [questionId]
@@ -306,8 +312,8 @@ test('the shared bank freezes a CMQ question only while the server can still vou
 
     const refused = await publishAttempt(actor, examId);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
-    assert.equal(await entriesFor(examId), 0, 'no shared-bank entry is created without CMQ evidence');
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
+    assert.equal(await entriesFor(examId), 0, 'no shared-bank entry is created without the approval');
   });
 
   await t.test('changing approved content after approval is refused', async () => {
@@ -371,7 +377,7 @@ test('the shared bank freezes a CMQ question only while the server can still vou
 
     const refused = await publishAttempt(actor, examId);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     assert.equal((await versionsOf(entryId)).length, before.length, 'a refused publication adds no version');
   });
 
@@ -396,7 +402,7 @@ test('the shared bank freezes a CMQ question only while the server can still vou
 
     const refused = await publishAttempt(actor, examId);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const after = await versionsOf(entryId);
     assert.equal(after.length, before.length, 'the borrowed approval added no version');
     assert.equal(String(after[0].id), String(before[0].id), 'the frozen version is the same row');
@@ -419,37 +425,63 @@ test('the shared bank freezes a CMQ question only while the server can still vou
 
     const refused = await publishAttempt(actor, examId);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     assert.equal(await entriesFor(examId), 0, 'a question without its approval leaves no bank entry');
   });
 
-  await t.test('evidence the document itself rejected is refused', async () => {
+  await t.test('a stored document verdict is history; the teacher’s rejection is what refuses', async () => {
     const actor = await teacher('سند ردشده');
     const questionId = await importQuestion(actor);
     const examId = await examWith(actor, [questionId], 'آزمون سند ردشده');
+    // The extraction verdict is not the decision any more: relabelling it alone —
+    // a stale record, an administrative write — leaves the signed approval in
+    // force, because the approval was the teacher's decision, not the file's.
     await ctx.dataSource.query(
       `UPDATE questions
           SET payload = jsonb_set(payload, '{cmq,sourceEvidence,verdict}', to_jsonb($2::text))
         WHERE id = $1`,
       [questionId, 'rejected']
     );
+    assert.equal((await payloadOf(questionId)).cmq.sourceEvidence.verdict, 'rejected');
+
+    const stillPublished = await publishAttempt(actor, examId);
+    assert.equal(stillPublished.status, 201, JSON.stringify(stillPublished.body));
+    assert.equal(await entriesFor(examId), 1, 'a relabelled verdict does not unmake the approval');
+
+    // What refuses publication is the teacher's own recorded decision: a review
+    // that rejected this question stands until the question is reviewed again.
+    await ctx.dataSource.query(
+      `UPDATE questions
+          SET payload = jsonb_set(
+                payload,
+                '{cmq,sourceEvidence,review}',
+                jsonb_build_object('status', $2::text, 'by', 'fixture-teacher', 'at', to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SSOF')),
+                true
+              )
+        WHERE id = $1`,
+      [questionId, 'rejected']
+    );
+    const after = await payloadOf(questionId);
+    assert.equal(after.cmq.sourceEvidence.review.status, 'rejected', 'the stored decision really changed');
 
     const refused = await publishAttempt(actor, examId);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /در سند بارگذاری‌شده پیدا نشد/);
-    assert.equal(await entriesFor(examId), 0);
+    assert.match(String(refused.body.error?.message || ''), /معلم رد کرده/);
+    assert.equal(await entriesFor(examId), 1, 'the rejection added no bank entry');
   });
 
-  await t.test('deleting the source document refuses publication', async () => {
+  await t.test('publishing does not depend on the source document row', async () => {
     const actor = await teacher('سند حذف‌شده');
     const questionId = await importQuestion(actor);
     const examId = await examWith(actor, [questionId], 'آزمون سند حذف‌شده');
     await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE workspace_id = $1', [actor.workspaceId]);
 
-    const refused = await publishAttempt(actor, examId);
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /سند منبع این سؤال/);
-    assert.equal(await entriesFor(examId), 0, 'a question whose source is gone leaves no bank entry');
+    // The approval is signed over the row id and the content fingerprint; the
+    // document it was once read from is history, and its row can disappear
+    // without unmaking the approval it grounded.
+    const published = await publishAttempt(actor, examId);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(await entriesFor(examId), 1, 'the signed approval alone carries the publication');
   });
 
   await t.test('one unusable question refuses the whole publication', async () => {
