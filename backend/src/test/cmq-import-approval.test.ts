@@ -1019,7 +1019,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     // source check — the shape a client would use to dodge it.
     const plainApproved = await approve(owner, reviewId, 'q-1', plain);
     assert.equal(plainApproved.status, 422, JSON.stringify(plainApproved.body));
-    assert.match(String(plainApproved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    assert.match(String(plainApproved.body.error?.message || ''), /هویت CMQ/);
     // With no approval there is nothing to import either: the draft is refused
     // before anything is written.
     const plainImported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: plain }]);

@@ -428,7 +428,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
       owner.token
     );
     assert.equal(approved.status, 422, JSON.stringify(approved.body));
-    assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    assert.match(String(approved.body.error?.message || ''), /هویت CMQ/);
     const imported = await helpers.api(
       ctx,
       'POST',
@@ -490,7 +490,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         owner.token
       );
       assert.equal(approved.status, 422, JSON.stringify(approved.body));
-      assert.match(String(approved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+      assert.match(String(approved.body.error?.message || ''), /هویت CMQ/);
     }
   });
 

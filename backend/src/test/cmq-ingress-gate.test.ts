@@ -229,14 +229,14 @@ test('a CMQ draft can not skip the source check by dropping its cmq block', asyn
 
     const refused = await approve(actor, reviewId, stripped);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    assert.match(String(refused.body.error?.message || ''), /هویت CMQ/);
 
     // Even with a real approval for this draft, the import itself refuses the
     // stripped body: the approval authorizes content, never a different shape.
     assert.equal((await approve(actor, reviewId, valid)).status, 201);
     const imported = await importOne(actor, reviewId, stripped);
     assert.equal(imported.status, 422, JSON.stringify(imported.body));
-    assert.match(String(imported.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    assert.match(String(imported.body.error?.message || ''), /هویت CMQ/);
     assert.equal(await questionCount(actor), 0, 'nothing entered the bank');
     // The refusal consumed nothing: the approved draft still imports.
     assert.equal((await importOne(actor, reviewId, valid)).status, 201);
@@ -252,10 +252,10 @@ test('a CMQ draft can not skip the source check by dropping its cmq block', asyn
       const question = { ...valid, cmq: value };
       const refused = await approve(actor, reviewId, question);
       assert.equal(refused.status, 422, `cmq=${JSON.stringify(value)}: ${JSON.stringify(refused.body)}`);
-      assert.match(String(refused.body.error?.message || ''), /اطلاعات منبع CMQ/);
+      assert.match(String(refused.body.error?.message || ''), /هویت CMQ/);
       const imported = await importOne(actor, reviewId, question);
       assert.equal(imported.status, 422, `import with cmq=${JSON.stringify(value)}`);
-      assert.match(String(imported.body.error?.message || ''), /اطلاعات منبع CMQ/);
+      assert.match(String(imported.body.error?.message || ''), /هویت CMQ/);
     }
     assert.equal(await questionCount(actor), 0, 'nothing entered the bank');
   });
