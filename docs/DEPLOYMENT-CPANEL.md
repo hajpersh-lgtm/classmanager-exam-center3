@@ -222,7 +222,7 @@ stops the process with an explanatory message instead of serving with a weakened
 
 The schema and the runtime queries were measured against real servers, not assumed:
 
-| Version | Migrations (42) | Full backend suite | Least-privilege owner (non-superuser) |
+| Version | Migrations (46) | Full backend suite | Least-privilege owner (non-superuser) |
 | --- | --- | --- | --- |
 | 12 | — | — | **not supported**: `gen_random_uuid()` is a core function only from 13 |
 | 13 | applied | 203/203 | **passes** |
@@ -364,11 +364,13 @@ proven serving again (§10). That rollback does not touch the database — see �
    process environment and a built `backend/dist/database/run-migrations.js`; it refuses
    an unset URL and requires explicit confirmation for a real database. Never commit or
    print database credentials.
-5. **Verify** the migration ledger. A fresh database has 42 registered migrations. For
-   the Content Studio release, the seven new names ending at
-   `ContentStudioProviderCredentials1700000004100` must be recorded after the existing
-   `CmqImportApproval1700000003400` baseline. See §1.4 of `docs/MIGRATION.md` for the
-   complete expected list.
+5. **Verify** the migration ledger. A fresh database has 46 registered migrations. When
+   upgrading from the `CmqImportApproval1700000003400` baseline, verify all eleven subsequent
+   migrations: the seven Content Studio migrations ending at
+   `ContentStudioProviderCredentials1700000004100`, followed by the four CMQ migrations
+   `CmqAutoGradeOnlyReviewMode1700000004200`, `CmqSourceDocuments1700000004300`,
+   `CmqIntegrityConstraints1700000004400` and `CmqQuestionRegistry1700000004500`.
+   See §1 of `docs/MIGRATION.md` for the complete registry and order.
 6. **Restart and verify** the application only after schema verification. Check
    `https://exam.xdars.ir/api/v1/health/ready` and `/api/v1/health`. Health proves the
    running commit, not that the database schema is current.
@@ -650,7 +652,7 @@ In order, on the host:
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
 5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
-6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all pending migrations (42 total on a fresh database; seven new ones for the current Content Studio change) (§8).
+6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all pending migrations (46 total on a fresh database; eleven after the `CmqImportApproval1700000003400` baseline: seven Content Studio and four CMQ migrations) (§8).
 7. Application started; `/api/v1/health/ready` is `200` and `/api/v1/health` reports the released commit (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
 9. First sign-in forces the password change; `GET /api/v1/admin/overview` then answers `200` (§9.3).

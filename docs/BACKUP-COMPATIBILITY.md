@@ -78,13 +78,13 @@ Version 1 files (no `enrollments`) still import; they simply restore no membersh
 - The supported restore target is a fresh installation or the same workspace. Importing into a
   different existing workspace reuses rows by id, so class/exam references keep pointing at
   the rows that already exist.
-- **A question id that another workspace already owns refuses the whole import** (`409`,
-  nothing written). A question id is the server-wide primary key, so a backup restored into a
-  second workspace of the same installation carries ids that are still in use. The server can
-  not both preserve that identity and put the question in another workspace, and silently
-  dropping the rows (the previous behaviour) reported a successful restore that wrote none of
-  its questions. Restore into a fresh installation, or into the same workspace (which is
-  idempotent), instead.
+- **A question id already owned by another workspace is deterministically re-keyed**, not
+  rejected with `409`. The new UUID is derived from the destination workspace id and the
+  exported question id; references in the restored data and exam snapshots are remapped to it.
+  Re-importing the same backup into that workspace therefore resolves to the same id and is
+  idempotent. If that derived id is already occupied by an unrelated row (rather than the
+  identical row from an earlier restore), the import is refused with `422`; the transaction
+  rolls back, and the pre-existing row is neither overwritten nor deleted.
 
 ### Restoring memberships, and what a restore can re-activate
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalJson } from '../../common/canonical-json';
 
 /**
  * R3 — the server-side import approval gate.
@@ -88,17 +89,6 @@ const CMQ_SOURCE_FIELDS = [
   'sourceEvidence'
 ] as const;
 
-/** JSON with sorted object keys, so key order can never change the hash. */
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return '[' + value.map((item) => stableStringify(item)).join(',') + ']';
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort();
-  return '{' + keys.map((key) => JSON.stringify(key) + ':' + stableStringify(record[key])).join(',') + '}';
-}
-
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
@@ -163,7 +153,7 @@ export function approvalContentHash(draft: any): string {
   }
   const content = contentPart(draft);
   content.cmq = cmq ? source : null;
-  return sha256(stableStringify(content));
+  return sha256(canonicalJson(content));
 }
 
 /**
