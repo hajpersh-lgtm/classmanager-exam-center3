@@ -205,11 +205,28 @@ export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
  * question rules, and the content verdict is always the one the server
  * recomputed against the review's own document.
  */
-export function cmqRouteContentBlocker(draft: any, content: { verdict?: string; reasons?: any[] } | null | undefined): string | null {
+export function cmqRouteContentBlocker(draft: any): string | null {
   const cmq = draft && typeof draft === 'object' ? draft.cmq : null;
   const meaningful = !!cmq && typeof cmq === 'object' && !Array.isArray(cmq) && Object.keys(cmq).length > 0;
   if (!meaningful) return CMQ_SOURCE_BLOCK_MISSING_MESSAGE;
-  return contentVerdictBlocker(content);
+  return null;
+}
+
+/**
+ * The one completeness gate every approval, import and bank-review path applies.
+ *
+ * A teacher approves a *complete* question. This is the product's mandatory
+ * field contract (`CM.cmq.missingMandatoryFields`), the same rule the review
+ * screen shows on the card, so the button and the server can never disagree.
+ * Nothing here looks at a source document: the approval is the teacher's
+ * decision about the question, not the file's.
+ */
+export function cmqMandatoryBlocker(draft: any): string | null {
+  const missing = shared.cmq.missingMandatoryFields(draft);
+  const rows = Array.isArray(missing) ? missing : [];
+  if (!rows.length) return null;
+  const labels = rows.map((row: any) => row.label).filter(Boolean);
+  return `این سؤال کامل نیست؛ این فیلدها باید تکمیل شوند: ${labels.join('، ')}.`;
 }
 
 /**
@@ -303,13 +320,13 @@ export function preserveSourceEvidence<T extends CmqSourceEvidence>(previous: an
 export function carryContentApproval<T extends { verdict?: string; contentFingerprint?: string }>(
   previous: any,
   next: T,
-  approvable: boolean,
+  complete: boolean,
   questionRowId?: string | null
 ): T {
   const approval = previous && typeof previous === 'object' ? previous.approval : null;
-  // Content the document no longer settles carries no approval either: the
-  // approval was given for a verdict that no longer holds.
-  if (!approval || !next || !approvable || next.verdict === 'rejected') return next;
+  // A question that is no longer complete carries no approval: there is nothing
+  // a teacher could still be said to have approved.
+  if (!approval || !next || !complete) return next;
   const before = typeof previous.contentFingerprint === 'string' ? previous.contentFingerprint : '';
   const after = typeof next.contentFingerprint === 'string' ? next.contentFingerprint : '';
   if (!before || before !== after) return next;

@@ -156,22 +156,65 @@
    * The server's own verdict about one bank question, as a teacher reads it.
    *
    * Both the state and the reason come from the API (`cmqProvenance`), which
-   * reads them from the CMQ registry and this workspace's source documents —
-   * never from the row's own payload. A question whose marker was stripped
-   * still shows as CMQ, and a question the server can not vouch for says why it
-   * can not be used yet, in the same words the exam and bank gates refuse it
-   * with.
+   * reads them from the CMQ registry and the teacher's own approval — never
+   * from the row's own payload. A question whose marker was stripped still
+   * shows as CMQ, and a question the server can not vouch for says why it can
+   * not be used yet, in the same words the exam and bank gates refuse it with.
    */
   const PROVENANCE_LABELS = {
     ordinary: { label: 'سؤال عادی', tone: 'gray' },
-    verified: { label: 'تأییدشده', tone: 'green' },
-    needs_review: { label: 'نیازمند بازبینی', tone: 'orange' },
+    approved: { label: 'تأییدشده', tone: 'green' },
     needs_approval: { label: 'در انتظار تأیید', tone: 'orange' },
     changed: { label: 'تغییرکرده پس از تأیید', tone: 'orange' },
-    invalid: { label: 'نامعتبر', tone: 'red' },
-    missing_source: { label: 'منبع ناموجود', tone: 'red' },
+    rejected: { label: 'ردشده', tone: 'red' },
+    incomplete: { label: 'ناقص', tone: 'red' },
     unclassified: { label: 'طبقه‌بندی‌نشده', tone: 'violet' }
   };
+
+  /**
+   * The teacher's own review decision on a CMQ question.
+   *
+   * Approving here is the whole workflow: the teacher reads the card and
+   * decides. No source document is uploaded, selected or compared, and the
+   * server signs the approval over exactly this content, so any later edit
+   * voids it.
+   */
+  function reviewActions(row, reload) {
+    const view = provenanceView(row);
+    if (view.status === 'ordinary' || view.status === 'unclassified') return null;
+    const approved = view.status === 'approved';
+    const decide = (decision) => () => {
+      D.confirmDialog({
+        title: decision === 'approved' ? 'تأیید سؤال' : 'رد سؤال',
+        message: decision === 'approved'
+          ? 'این سؤال با محتوای فعلی و بر اساس بررسی خودتان تأیید شود؟'
+          : 'این سؤال رد شود؟ تا بازبینی و تأیید دوباره در آزمون قرار نمی‌گیرد.',
+        detail: decision === 'approved'
+          ? 'تأیید برای همین متن، گزینه‌ها، پاسخ و بارم ثبت می‌شود؛ هر تغییر بعدی آن را باطل می‌کند.'
+          : '',
+        danger: decision !== 'approved',
+        confirmText: decision === 'approved' ? 'تأیید' : 'رد سؤال'
+      }).then((ok) => {
+        if (!ok) return;
+        return ctx().withBusy(null, async () => {
+          try {
+            await client().post('/questions/' + row.id + '/review', { decision: decision });
+            D.toast(decision === 'approved' ? 'سؤال تأیید شد.' : 'سؤال رد شد.', 'success');
+            if (reload) reload();
+          } catch (error) {
+            D.toast(error.message || 'ثبت بازبینی انجام نشد.', 'error');
+          }
+        })();
+      });
+    };
+    return D.button(approved ? 'رد سؤال' : 'تأیید سؤال', {
+      variant: approved ? 'ghost' : 'secondary',
+      small: true,
+      icon: approved ? 'x' : 'check',
+      title: view.reason || '',
+      onclick: decide(approved ? 'rejected' : 'approved')
+    });
+  }
 
   function provenanceView(row) {
     const status = (row && row.cmqProvenance && row.cmqProvenance.status) || 'unclassified';
@@ -1095,6 +1138,7 @@
           h(
             'div',
             { class: 'bank-actions' },
+            reviewActions(row, () => show('personal')),
             D.button('ویرایش', { variant: 'ghost', small: true, icon: 'edit', onclick: () => openForm(row, () => show('personal')) }),
             row.assetCount
               ? D.button('تصاویر', { variant: 'ghost', small: true, icon: 'eye', onclick: () => ctx().withBusy(null, () => openAssets(row))() })

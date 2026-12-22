@@ -299,6 +299,23 @@ function normalizeContentApproval(raw: unknown, contentFingerprint: string | nul
  * (`preserveTimestamps`), never from a request: the evidence is the server's own
  * measurement and a client must not be able to hand one in.
  */
+/**
+ * The teacher's review decision stored beside the approval: who decided, when,
+ * and whether the question was approved, rejected or sent back for an edit.
+ *
+ * It is bounded and shape-checked like every other stored record. An `approved`
+ * decision proves nothing by itself — only the signed approval authorizes — but
+ * a `rejected` or `needs_edit` decision always removes authority, so carrying it
+ * through a backup or an edit is safe.
+ */
+function normalizeReviewDecision(raw: unknown): Record<string, any> | null {
+  if (!isPlainObject(raw)) return null;
+  const status = String(raw.status || '');
+  if (status !== 'approved' && status !== 'rejected' && status !== 'needs_edit') return null;
+  const at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : null;
+  return { status, by: text(raw.by, LIMITS.actor), at };
+}
+
 function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
   if (!isPlainObject(raw)) return null;
   const verdict = String(raw.verdict || '');
@@ -320,6 +337,11 @@ function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
     : null;
   return {
     verdict,
+    // The teacher's own review decision, beside the approval. It is read back
+    // from storage only; `approved` here never authorizes anything on its own —
+    // the exam gate requires the signed approval — while `rejected` and
+    // `needs_edit` only ever remove authority.
+    review: normalizeReviewDecision(raw.review),
     documentId: text(raw.documentId, 64),
     fileHash: HASH.test(String(raw.fileHash || '')) ? String(raw.fileHash).toLowerCase() : null,
     extractionStatus: text(raw.extractionStatus, 20),
