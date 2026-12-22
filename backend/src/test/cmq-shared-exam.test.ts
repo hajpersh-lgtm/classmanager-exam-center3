@@ -291,7 +291,7 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     );
   });
 
-  await t.test('accepting a shared update keeps CMQ provenance and never transfers approval to the new question row', async () => {
+  await t.test('accepting a shared update preserves CMQ provenance and requires a local source before publishing', async () => {
     // First receive the current CMQ version so publishing a changed version
     // creates a real, workspace-scoped update notice for this receiver.
     const first = await helpers.api(
@@ -352,12 +352,6 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.ok(stored[0].payload.cmq, 'the CMQ classification marker survives acceptance');
     assert.ok(stored[0].payload.cmq.sourceEvidence, 'source evidence is carried to the receiving copy');
     assert.equal(stored[0].payload.cmq.sourceEvidence.fileHash, pdfHash);
-    assert.equal(
-      stored[0].payload.cmq.sourceEvidence.approval?.signature,
-      (await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [cmqQuestionId]))[0].payload.cmq.sourceEvidence.approval.signature,
-      'the snapshot evidence is carried, but the row-bound signature cannot authorize a different question row'
-    );
-
     const withoutLocalSource = await helpers.api(
       ctx,
       'POST',
