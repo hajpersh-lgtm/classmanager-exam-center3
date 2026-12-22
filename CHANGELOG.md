@@ -32,14 +32,6 @@ versioning.
   نوشته نمی‌شود. ترتیب معکوس هم پوشش دارد: تأییدی که پس از گرفتن قفل جلسه برسد، جلسه را بسته
   می‌یابد و چیزی را تغییر نمی‌دهد. (`backend/src/modules/questions/questions.controller.ts`،
   `backend/src/test/cmq-answer-confirmation-race.test.ts`)
-- **رکوردهای تأیید پاسخ قید ارجاعی گرفتند.** جدول `cmq_answer_confirmations` بدون کلید خارجی
-  ساخته شده بود، پس یک رکورد می‌توانست از جلسه، کارگاه یا معلم خودش جان سالم به در ببرد. مهاجرت
-  افزودنی `1700000004700-CmqAnswerConfirmationIntegrity` سه کلید `review_id`، `workspace_id` و
-  `teacher_id` را با `ON DELETE CASCADE` اضافه می‌کند، پیش از افزودن آن‌ها رکوردهای یتیم را
-  می‌شمارد و در صورت وجود، بدون حذف یا بازنویسی هیچ سطری با پیام روشن متوقف می‌شود؛ اجرای دوباره
-  هم‌گرا می‌شود و بازگشت آن فقط سه کلید را برمی‌دارد.
-  (`backend/src/database/migrations/1700000004700-CmqAnswerConfirmationIntegrity.ts`،
-  `backend/src/test/cmq-migration-integrity.test.ts`)
 - **شروع هم‌زمان آزمون دیگر خطای «تضاد پایگاه داده» نمی‌دهد.** `AttemptsService.start` ابتدا
   وجودِ Attempt را می‌خواند و بعد درج می‌کرد؛ دو درخواست هم‌زمان (دوبار لمس، تلاش دوباره پس از
   پاسخِ کند) هر دو از خواندن عبور می‌کردند و دومی روی قید یکتای
