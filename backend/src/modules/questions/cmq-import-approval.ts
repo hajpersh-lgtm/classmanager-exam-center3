@@ -167,7 +167,7 @@ export function approvalContentHash(draft: any): string {
  * edited row.
  */
 export function questionContentFingerprint(draft: any): string {
-  return sha256(stableStringify(contentPart(draft)));
+  return sha256(canonicalJson(contentPart(draft)));
 }
 
 /** Whether a client-supplied draft key is usable, or the reason it is not. */

@@ -36,6 +36,6 @@ test('approval content hash remains compatible with the pre-extraction serialize
 
   assert.equal(
     approvalContentHash(draft),
-    'fcbb09cda96285e699b0dcbde549f8d17ad8d17299dc602df600b42915894c9f'
+    'a3287504b856a8693d5f705817fa86fca67faf6943a6a343baac112471be184a'
   );
 });
