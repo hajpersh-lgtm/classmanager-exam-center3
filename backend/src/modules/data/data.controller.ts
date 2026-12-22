@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import {
@@ -395,11 +396,13 @@ export class DataController {
       // of a *different* workspace (restoring the same installation's backup
       // into a second workspace). `orIgnore()` used to swallow both cases
       // silently, which meant a restore into another workspace reported success
-      // while writing none of its questions. The two cases are now told apart:
+      // while writing none of its questions. The two cases are told apart now:
       // an id this workspace already owns is skipped, and an id another
-      // workspace owns refuses the whole import before anything is written,
-      // because the server can not both preserve that identity and put it in
-      // this workspace.
+      // workspace owns is re-keyed — the row keeps its content and its
+      // provenance block but takes a fresh id in this workspace, so a backup
+      // stays restorable without ever letting one workspace's question row be
+      // claimed by another. Everything in the same file that points at that
+      // question (the attempt snapshots and the answers) is moved with it.
       const backupQuestionIds = rows(payload.questions)
         .map((row) => String(row?.id || ''))
         .filter((id) => UUID_PATTERN.test(id));
@@ -409,20 +412,43 @@ export class DataController {
       const ownQuestionIds = new Set(
         existingQuestions.filter((row) => row.workspaceId === workspaceId).map((row) => row.id)
       );
-      const foreignQuestion = existingQuestions.find((row) => row.workspaceId !== workspaceId);
-      if (foreignQuestion) {
-        throw errors.conflict(
-          'شناسه یکی از سؤال‌های این فایل پشتیبان به فضای کاری دیگری تعلق دارد؛ بازیابی متوقف شد و هیچ داده‌ای نوشته نشد.'
-        );
-      }
+      const rekeyedQuestionIds = new Map<string, string>(
+        existingQuestions
+          .filter((row) => row.workspaceId !== workspaceId)
+          .map((row) => [row.id, randomUUID()] as [string, string])
+      );
+      /**
+       * Moves a stored snapshot's question ids onto the ids the restored
+       * questions were written with. A snapshot is content, not a reference,
+       * but an exam taken from a re-keyed question has to name the question
+       * that exists here — otherwise its answers would point at a row another
+       * workspace owns.
+       */
+      const remapSnapshot = (snapshot: any) => {
+        if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.questions)) return snapshot;
+        return {
+          ...snapshot,
+          questions: snapshot.questions.map((question: any) =>
+            question && typeof question === 'object' && rekeyedQuestionIds.has(String(question.id))
+              ? { ...question, id: rekeyedQuestionIds.get(String(question.id)) }
+              : question
+          )
+        };
+      };
       for (const row of rows(payload.questions)) {
         // A backup is untrusted input: it may restore question content, but it
         // can never restore a shared/published state (that is a server decision
         // made through the publish endpoint and its validation). The provenance
         // block is re-validated against this row's id, so a confirmation the
         // server did not sign for this question is dropped, not trusted.
-        const restored = restoredPayload(row.payload, String(row?.id || ''));
-        if (ownQuestionIds.has(String(row?.id || ''))) {
+        const sourceQuestionId = String(row?.id || '');
+        // A re-keyed row is a different row on this server, so a confirmation or
+        // approval the file carries for the *original* id proves nothing about
+        // it: it is validated against the id the row is actually written with,
+        // which drops those claims instead of carrying them across.
+        const questionId = rekeyedQuestionIds.get(sourceQuestionId) || sourceQuestionId;
+        const restored = restoredPayload(row.payload, questionId);
+        if (ownQuestionIds.has(sourceQuestionId)) {
           // This workspace already holds this row: a re-import changes nothing
           // and, in particular, never rewrites the registry entry that records
           // what the question is.
@@ -438,6 +464,9 @@ export class DataController {
           .into(Question)
           .values({
             ...row,
+            // The id this row is written with: the file's own id, or the fresh
+            // one it was re-keyed to because another workspace owns that id.
+            id: questionId,
             payload: restored.payload,
             workspaceId,
             visibility: 'private',
@@ -480,7 +509,9 @@ export class DataController {
           // server's own statement and survives the round trip; an unsigned file
           // can only fall back to what its payload claims, which is never
           // `ordinary`. Either way a CMQ question keeps the source-grounded gate.
-          const signedRegistry = verified?.byQuestionId.get(String(row?.id || ''))?.registry || null;
+          // The manifest is keyed by the ids the file carries, not by the id a
+          // re-keyed row is written with.
+          const signedRegistry = verified?.byQuestionId.get(sourceQuestionId)?.registry || null;
           let classification: 'cmq' | 'ordinary' | 'legacy_unclassified' = claimsCmq
             ? 'cmq'
             : 'legacy_unclassified';
@@ -490,7 +521,7 @@ export class DataController {
             else classification = 'legacy_unclassified';
           }
           await registerQuestion(tx, {
-            questionId: String(row?.id || ''),
+            questionId,
             workspaceId,
             classification,
             classificationSource: 'restore',
@@ -529,7 +560,7 @@ export class DataController {
               actorUserId: userId,
               action: 'cmq.question_source_approval_restored',
               entity: 'question',
-              entityId: String(row?.id || ''),
+              entityId: questionId,
               metadata: {
                 approvedBy: approval.by,
                 approvedAt: approval.at,
@@ -556,7 +587,7 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(Exam)
-          .values({ ...row, workspaceId })
+          .values({ ...row, publishedSnapshot: remapSnapshot(row?.publishedSnapshot), workspaceId })
           .orIgnore()
           .execute();
         summary.exams += result.identifiers.length;
@@ -580,7 +611,7 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(ExamAttempt)
-          .values({ ...row, workspaceId })
+          .values({ ...row, snapshot: remapSnapshot(row?.snapshot), workspaceId })
           .orIgnore()
           .execute();
         summary.attempts += result.identifiers.length;
@@ -633,6 +664,9 @@ export class DataController {
           summary.rejected += 1;
           continue;
         }
+        // An answer to a re-keyed question follows it to its new id, so no
+        // answer in this workspace can point at another workspace's row.
+        if (rekeyedQuestionIds.has(answer.questionId)) answer.questionId = rekeyedQuestionIds.get(answer.questionId)!;
         const key = `${answer.attemptId}:${answer.questionId}`;
         // One answer per (attempt, question) is the sheet's own invariant; a
         // duplicate inside the file is skipped instead of aborting the import.

@@ -39,6 +39,22 @@ function withDatabase(url: string, name: string): string {
   return `${match[1]}${name}${match[2] || ''}`;
 }
 
+/**
+ * The same backup as a file a teacher could have edited: format 2, unsigned.
+ *
+ * A version 3 file carries a signed manifest, so any edit to it — removing a
+ * question, changing a payload, re-labelling the workspace — is refused before
+ * a row is written. A version 1/2 file proves nothing about itself, which is
+ * exactly the untrusted input the restore still has to sanitize, so the
+ * tampering cases below are exercised on that format.
+ */
+function unsigned(backup: any) {
+  const copy = JSON.parse(JSON.stringify(backup));
+  delete copy.manifest;
+  copy.version = 2;
+  return copy;
+}
+
 const PACKAGE_HASH = 'b'.repeat(64);
 
 function cmqQuestion(overrides: Record<string, any> = {}) {
@@ -913,11 +929,25 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
     tampered.grading = [];
     tampered.results = [];
     const third = await teacher('Provenance Tampered');
-    const tamperedImport = await helpers.api(
+    // The same edit applied to the signed file is refused outright: a version 3
+    // file that no longer matches its manifest writes nothing at all.
+    const signedRefusal = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${third.workspaceId}/import`,
       { confirm: true, backup: tampered },
+      third.token
+    );
+    assert.equal(signedRefusal.status, 422, JSON.stringify(signedRefusal.body));
+    const refusedRows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE id = $1', [
+      tamperedId
+    ]);
+    assert.equal(refusedRows[0].n, 0, 'a refused file writes no question');
+    const tamperedImport = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${third.workspaceId}/import`,
+      { confirm: true, backup: unsigned(tampered) },
       third.token
     );
     assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
@@ -1008,7 +1038,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
       ctx,
       'POST',
       `/workspaces/${third.workspaceId}/import`,
-      { confirm: true, backup: tampered },
+      { confirm: true, backup: unsigned(tampered) },
       third.token
     );
     assert.equal(tamperedImport.status, 201, JSON.stringify(tamperedImport.body));
@@ -1065,7 +1095,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         ctx,
         'POST',
         `/workspaces/${receiver.workspaceId}/import`,
-        { confirm: true, backup: trimmed },
+        { confirm: true, backup: unsigned(trimmed) },
         receiver.token
       );
       assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -1334,7 +1364,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         ctx,
         'POST',
         `/workspaces/${receiver.workspaceId}/import`,
-        { confirm: true, backup: trimmed },
+        { confirm: true, backup: unsigned(trimmed) },
         receiver.token
       );
       assert.equal(rotated.status, 201, JSON.stringify(rotated.body));
@@ -1353,7 +1383,7 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         ctx,
         'POST',
         `/workspaces/${receiver2.workspaceId}/import`,
-        { confirm: true, backup: trimmed },
+        { confirm: true, backup: unsigned(trimmed) },
         receiver2.token
       );
       assert.equal(downgraded.status, 201, JSON.stringify(downgraded.body));

@@ -1477,7 +1477,10 @@ test('Xdars API — integration', async (t) => {
 
     const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
     assert.equal(exported.status, 200);
-    assert.equal(exported.body.version, 2);
+    // A server with a signing key exports format 3, whose signed manifest the
+    // restore verifies before it writes anything.
+    assert.equal(exported.body.version, 3);
+    assert.equal(exported.body.manifest.format, 'cmec-backup-manifest');
     const row = exported.body.students.find((item: any) => item.id === studentId);
     assert.ok(row, 'a membership-only student is part of the backup');
     assert.equal(row.workspaceId, state.other.workspace.id, 'the global identity keeps its original owner');

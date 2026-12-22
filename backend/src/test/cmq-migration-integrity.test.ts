@@ -269,6 +269,25 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
   let orphanApprovalNoWorkspaceId = '';
 
   /**
+   * Rolls back to the source-document migration, undoing the integrity
+   * constraints and everything applied after them — the state a drifted
+   * database is in, and the state the repair migration has to cope with. The
+   * registry migration is newer than the constraints, so one
+   * `undoLastMigration` no longer reaches them.
+   */
+  async function undoThroughIntegrityConstraints(): Promise<string[]> {
+    const undone: string[] = [];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const last = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1');
+      const name = String(last[0]?.name || '');
+      if (!name || name === 'CmqSourceDocuments1700000004300') return undone;
+      await dataSource.undoLastMigration({ transaction: 'each' });
+      undone.push(name);
+    }
+    throw new Error('could not roll back to the source-document migration');
+  }
+
+  /**
    * (Re-)insert the four orphans directly, with no foreign keys in the way. An
    * empty id means "mint one"; a known id means the idempotency run re-creates
    * exactly the row that was quarantined before.
@@ -306,7 +325,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
   await t.test('the quarantine run archives and deletes every orphan without touching a valid row', async () => {
     // Remove the integrity migration's constraints so the orphans can be
     // inserted directly — exactly the state a drifted database is in.
-    await dataSource.undoLastMigration({ transaction: 'each' });
+    await undoThroughIntegrityConstraints();
 
     await insertOrphans();
 
@@ -322,12 +341,13 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const orphanCountBefore = await count(ORPHAN_COUNT_SQL);
     assert.equal(orphanCountBefore, 4, 'the four orphans are all that is wrong with the data');
 
-    // The repair must complete instead of aborting, and re-apply only itself.
+    // The repair must complete instead of aborting, and re-apply only what was
+    // rolled back — the constraints, then the registry that builds on them.
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      ['CmqIntegrityConstraints1700000004400'],
-      'the migration completes and is the only one re-applied'
+      ['CmqIntegrityConstraints1700000004400', 'CmqQuestionRegistry1700000004500'],
+      'the migrations complete and are the only ones re-applied'
     );
 
     // The orphans are gone from their tables...
@@ -440,7 +460,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     );
     assert.equal(archiveBefore.length, 4, 'the first repair left four archived rows');
 
-    await dataSource.undoLastMigration({ transaction: 'each' });
+    await undoThroughIntegrityConstraints();
     // The same four orphans, with the same ids, drift in again — the archive's
     // unique key and its ON CONFLICT DO NOTHING must keep them from being
     // archived (or counted) a second time.
@@ -449,7 +469,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      ['CmqIntegrityConstraints1700000004400'],
+      ['CmqIntegrityConstraints1700000004400', 'CmqQuestionRegistry1700000004500'],
       'the second repair completes too'
     );
 
@@ -556,9 +576,9 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const documentsBefore = await count('SELECT count(*)::int AS n FROM cmq_source_documents');
     assert.ok(documentsBefore > 0, 'the database is populated');
 
-    // Undo the newest migration (the foreign keys) first: the source-document
-    // rollback is the one under test here.
-    await dataSource.undoLastMigration({ transaction: 'each' });
+    // Undo everything applied after the source-document migration first: the
+    // source-document rollback is the one under test here.
+    await undoThroughIntegrityConstraints();
 
     await assert.rejects(
       () => dataSource.undoLastMigration({ transaction: 'each' }),
@@ -594,12 +614,17 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      ['CmqSourceDocuments1700000004300', 'CmqIntegrityConstraints1700000004400'],
-      'the two migrations are the ones re-applied'
+      [
+        'CmqSourceDocuments1700000004300',
+        'CmqIntegrityConstraints1700000004400',
+        'CmqQuestionRegistry1700000004500'
+      ],
+      'the three migrations are the ones re-applied'
     );
     const constraints = await dataSource.query(
       `SELECT count(*)::int AS n FROM pg_constraint WHERE conname LIKE 'cmq_%_fk'`
     );
-    assert.equal(constraints[0].n, 8, 'and their foreign keys come back with them');
+    // Eight keys from the integrity migration plus the registry's workspace key.
+    assert.equal(constraints[0].n, 9, 'and their foreign keys come back with them');
   });
 });
