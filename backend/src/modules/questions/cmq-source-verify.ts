@@ -20,7 +20,13 @@ export type { CmqContentApproval };
  * names the file it was taken from: the document id and the SHA-256 of the exact
  * bytes, plus the page and excerpt behind every field. Only `verified` means the
  * question was found in the uploaded document; anything the server could not
- * read keeps the question in `needs_review`.
+ * read leaves the question in `needs_review`.
+ *
+ * This evidence is history, not a gate. It records what a document once settled
+ * and it can be missing, stale or unfavourable; no approval, import or exam path
+ * reads its verdict to decide anything. What authorizes a question is the
+ * teacher's signed approval of its content, and what a question needs to be
+ * approved is every mandatory field.
  */
 
 export interface CmqEvidenceField {
@@ -148,19 +154,14 @@ export const CONTENT_APPROVAL_UNAVAILABLE_MESSAGE =
   'کلید امضای سرور برای ثبت تأیید معلم در دسترس نیست؛ این سؤال در بانک ذخیره شد اما تأیید آن ثبت نشد و تا تأیید دوباره در آزمون قرار نمی‌گیرد.';
 
 /**
- * What the teacher is told when a re-approval can not be re-proved.
+ * The blocking message for a draft that carries no CMQ block at all.
  *
- * Approving content is a claim that this workspace's own document still contains
- * it. When that document is gone, unreadable, or belongs to another workspace,
- * there is nothing left to re-read the content against, so no approval is
- * issued — not even from evidence stored earlier for the same text.
+ * It names the identity block, not a source document: the block says which CMQ
+ * question this is, and dropping it would let a request leave the CMQ flow and
+ * become an ordinary question.
  */
-export const CONTENT_SOURCE_UNAVAILABLE_MESSAGE =
-  'سند منبع این سؤال در دسترس نیست یا قابل بازخوانی نیست؛ تأیید محتوا فقط زمانی ثبت می‌شود که همان سند در همین فضای کاری دوباره خوانده و محتوا با آن تطبیق داده شود.';
-
-/** The blocking message for a CMQ draft that carries no source block at all. */
-export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
-  'این سؤال اطلاعات منبع CMQ را همراه ندارد؛ سؤالی که از بستهٔ CMQ وارد می‌شود باید بلوک منبع خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
+export const CMQ_IDENTITY_BLOCK_MISSING_MESSAGE =
+  'این سؤال هویت CMQ خود را همراه ندارد؛ سؤالی که از مسیر بازبینی CMQ می‌آید باید بلوک cmq خود را داشته باشد و حذف آن، سؤال را به سؤال عادی تبدیل نمی‌کند.';
 
 /**
  * The gate every CMQ-only route applies to a submitted draft.
@@ -177,7 +178,7 @@ export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
 export function cmqRouteContentBlocker(draft: any): string | null {
   const cmq = draft && typeof draft === 'object' ? draft.cmq : null;
   const meaningful = !!cmq && typeof cmq === 'object' && !Array.isArray(cmq) && Object.keys(cmq).length > 0;
-  if (!meaningful) return CMQ_SOURCE_BLOCK_MISSING_MESSAGE;
+  if (!meaningful) return CMQ_IDENTITY_BLOCK_MISSING_MESSAGE;
   return null;
 }
 

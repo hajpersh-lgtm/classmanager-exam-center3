@@ -158,9 +158,11 @@ export class QuestionsController {
     // action, not a client claim: the content is re-grounded by the server and
     // the approval is recorded only if that check makes it approvable.
     const approveSource = body && body.approveSource === true;
-    // Historical grounding, when this question still names a document this
-    // workspace can read. It travels with the evidence and is never a condition:
-    // the approval is the teacher's decision about the content.
+    // Historical grounding for the edit path, when this question still names a
+    // document this workspace can read. It feeds the evidence the edit records
+    // and nothing else: the approval branch below reads neither it nor the
+    // verdict it produces, so a question whose document is gone can still be
+    // edited and approved.
     const source = await this.questionSource(row.workspaceId, row.payload);
     // The stored payload is passed as the baseline: an edit can never rewrite
     // the provenance or confidence the import recorded.
@@ -171,10 +173,12 @@ export class QuestionsController {
         questionRowId: id,
         confirmedBy: actor,
         // The edit is re-grounded against the same document the question was
-        // imported from, exactly as an edit inside the review screen is. The
-        // teacher's correction still has to be proved by the file, so a typo
-        // fixed in the source keeps its verdict while an edit that leaves the
-        // source becomes `needs_review` instead of silently keeping an old one.
+        // imported from, exactly as an edit inside the review screen is. That is
+        // bookkeeping for the recorded history — a typo fixed in the source keeps
+        // its verdict, an edit that leaves the source becomes `needs_review` —
+        // and it decides nothing: the approval below is given for the content,
+        // and an approval that no longer matches the edited content is dropped by
+        // its fingerprint, not by a verdict.
         source,
         approveContentBy: approveSource ? actor : null
       });
@@ -523,14 +527,23 @@ export class QuestionsController {
   }
 
   /**
-   * The document a review's questions are grounded in, as the shared matcher
-   * wants it: the stored hash and the server-extracted page text. `null` when
-   * the review has no document — every question then stays in review.
+   * The document a review's questions were grounded in, for the record only.
+   *
+   * The shared matcher wants the stored hash and the server-extracted page text,
+   * and that is what the import writes beside the approval as history. It is
+   * never a condition: a review with no document, a document row that is gone
+   * (or one this workspace can not read) and a document whose extraction failed
+   * all resolve to `null`, so a question keeps the verdict it can prove instead
+   * of the import being refused.
    */
   private async reviewSource(review: CmqImportReview): Promise<Record<string, any> | null> {
     if (!review || !review.sourceDocumentId) return null;
-    const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
-    return this.cmqSources.source(document);
+    try {
+      const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
+      return this.cmqSources.source(document);
+    } catch (error) {
+      return null;
+    }
   }
 
   /**
@@ -600,13 +613,13 @@ export class QuestionsController {
     if (!question || typeof question !== 'object') {
       throw errors.validation('محتوای سؤال برای تأیید ارسال نشده است.');
     }
-    // Full validation: a question that can not be imported can not be approved.
-    // The content check is re-run here against the review's uploaded document,
-    // so the approval records the server's verdict, not the browser's.
-    const { draft, warnings, content } = await this.validate(question, actor, undefined, {
-      importBatchId: review.id,
-      source: await this.reviewSource(review),
-      claimedHash: review.sourceClaimedHash
+    // Full validation of the question the teacher is approving. This route does
+    // not open the review's document at all: no PDF, no extracted text, no file
+    // hash and no match verdict takes part in the decision. Approving is the
+    // teacher's judgement about a complete question, and the grounding evidence
+    // a row may carry is history written by the import — never a condition here.
+    const { draft, warnings } = await this.validate(question, actor, undefined, {
+      importBatchId: review.id
     });
     // The teacher approves a complete question. Nothing here asks for a source
     // document, a PDF, extracted text or a match verdict: the approval is the
@@ -749,8 +762,11 @@ export class QuestionsController {
     const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
     const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
     const warnings: Array<{ code: string; path: string; message: string }> = [];
-    // The document this import is grounded in, loaded once: every question is
-    // re-checked against it inside the loop below, exactly as it was at approval.
+    // The document this import was grounded in, loaded once for the record: the
+    // evidence it produces is history written beside the approval. A review with
+    // no document, a document row that is gone and one that failed extraction
+    // all resolve to `null`, and the import goes on — the teacher's approval is
+    // what authorizes it, never the file.
     const source = await this.reviewSource(review);
     const prepared: Array<{ draftKey: string; payload: any; searchText: string; rowId: string }> = [];
     const seen = new Set<string>();
