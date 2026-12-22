@@ -125,7 +125,7 @@ test('manifest metadata is generated from the final package, not the available t
   assert.match(text, /اگر امکان محاسبه SHA-256 نداری، فیلد integrity را حذف کن/);
   const manifest = text.slice(text.indexOf('## manifest.json'), text.indexOf('## شناسنامهٔ سند منبع'));
   assert.match(manifest, /\"questionCount\": 1/);
-  assert.match(manifest, /\"assetCount\": 1/);
+  assert.match(manifest, /\"assetCount\": 0/);
   assert.match(manifest, /\"totalScore\": 20/);
   assert.match(manifest, /\"questionTypes\": \[\"single_choice\"\]/);
   const questions = text.slice(text.indexOf('## questions.json'), text.indexOf('## انواع سؤال و شکل answer.value'));
