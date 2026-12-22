@@ -827,7 +827,10 @@ test('workspace restore scenarios: idempotence, chaining, collisions and rollbac
     assert.equal(answers.length, sourceBefore.answers.length);
     for (const row of answers) {
       assert.ok(preCreated.attempts.includes(row.attempt_id), 'the answer sits on the pre-existing attempt');
-      assert.ok(map.has(row.question_id), 'the answer names the question id the file carries');
+      assert.ok(
+        preCreated.questions.includes(row.question_id),
+        'the answer names the question id the file carries'
+      );
     }
     assert.deepEqual(
       answers.map((row: any) => row.answer).sort((a: any, b: any) => a - b),
@@ -1156,7 +1159,12 @@ test('workspace restore scenarios: idempotence, chaining, collisions and rollbac
       id: randomUUID(),
       workspaceId: owner.workspaceId,
       title: 'ردیف خراب',
-      status: 'x'.repeat(40),
+      // `status` cannot break this insert: the restore rewrites it to `draft`
+      // so no file can mint a published exam. `duration_minutes` is a plain int
+      // column that is spread through untouched, so a non-numeric value makes
+      // PostgreSQL reject the row — after the classes, memberships and
+      // questions of the same file have already been written.
+      durationMinutes: 'not-a-number',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });

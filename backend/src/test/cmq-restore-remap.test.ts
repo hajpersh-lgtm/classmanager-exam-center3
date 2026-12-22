@@ -301,9 +301,10 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
   // The exam and the attempt are re-keyed the same way, because their ids are
   // the same server-wide primary keys. They are read from this workspace rather
   // than by the file's ids, which is the whole point of the remap.
-  const [targetExam] = await ctx.dataSource.query('SELECT id, published_snapshot FROM exams WHERE workspace_id = $1', [
-    receiver.workspaceId
-  ]);
+  const [targetExam] = await ctx.dataSource.query(
+    'SELECT id, status, published_snapshot, published_at FROM exams WHERE workspace_id = $1',
+    [receiver.workspaceId]
+  );
   const [targetAttempt] = await ctx.dataSource.query(
     'SELECT id, snapshot FROM exam_attempts WHERE workspace_id = $1',
     [receiver.workspaceId]
@@ -418,12 +419,16 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
     assert.equal(published.status, 422, JSON.stringify(published.body));
   });
 
-  await t.test('exam and attempt snapshots name the new question id', async () => {
+  await t.test('the restored exam carries no publication and the attempt snapshot names the new question id', async () => {
     assert.ok(targetExam, 'the exam travelled with the backup');
     assert.notEqual(targetExam.id, exam.body.id, 'the exam row was re-keyed instead of colliding with the source');
-    const snapshotIds = (targetExam.published_snapshot.questions || []).map((question: any) => question.id);
-    assert.deepEqual(snapshotIds, [targetQuestionId], 'the published snapshot points at the restored row');
-    assert.equal(snapshotIds.includes(sourceQuestionId), false, 'no snapshot names the old id');
+    // A restore never carries a publication: the exam arrives as a draft whose
+    // snapshot is empty, so publishing it again has to pass the publish gate
+    // (which re-reads the CMQ registry) instead of inheriting an approval the
+    // file merely claims.
+    assert.equal(targetExam.status, 'draft', 'the restored exam is a draft');
+    assert.equal(targetExam.published_snapshot, null, 'the file’s published snapshot is not restored');
+    assert.equal(targetExam.published_at, null, 'the file’s publication moment is not restored');
 
     assert.ok(targetAttempt, 'the attempt travelled with the backup');
     assert.notEqual(targetAttempt.id, attemptId, 'the attempt row was re-keyed too');
@@ -495,7 +500,12 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
       id: randomUUID(),
       workspaceId: owner.workspaceId,
       title: 'ردیف خراب',
-      status: 'x'.repeat(40),
+      // `status` cannot break this insert: the restore rewrites it to `draft`
+      // so no file can mint a published exam. `duration_minutes` is a plain int
+      // column that is spread through untouched, so a non-numeric value makes
+      // PostgreSQL reject the row — after the questions and their registry
+      // records have already been written by the same transaction.
+      durationMinutes: 'not-a-number',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });
