@@ -73,6 +73,60 @@ function writtenRows(result: any): number {
   return Array.isArray(result.raw) ? result.raw.length : result.identifiers.length;
 }
 
+/**
+ * Value equality for one stored column against the value this restore would
+ * write. Timestamps arrive as ISO strings inside the file and as `Date`
+ * objects from the database, numeric columns come back as strings, and JSON
+ * columns keep no key order, so both sides are normalized before comparing.
+ */
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a instanceof Date || b instanceof Date) {
+    const left = a instanceof Date ? a.toISOString() : a;
+    const right = b instanceof Date ? b.toISOString() : b;
+    return sameJsonValue(left, right);
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    if (typeof a === 'number' || typeof b === 'number') {
+      const left = Number(a);
+      const right = Number(b);
+      if (Number.isFinite(left) && Number.isFinite(right)) return left === right;
+    }
+    return String(a ?? null) === String(b ?? null);
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    return a.length === other.length && a.every((item, index) => sameJsonValue(item, other[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => key in right && sameJsonValue(left[key], right[key]));
+}
+
+/**
+ * Whether a row already stored under a re-keyed target id is the previous copy
+ * of the same incoming row, or an unrelated occupant of that id.
+ *
+ * The id a restore mints for a colliding row is deterministic — that is what
+ * makes a repeated restore a no-op — so it can be occupied too: a row of the
+ * destination workspace (or of a third one) may already hold the derived id
+ * while carrying entirely different content. `orIgnore()` skips both cases
+ * alike, and a silently skipped row is a lost row behind a successful report.
+ * The comparison covers exactly the columns this restore writes, so the
+ * previous copy of the same row still matches and the repeat stays idempotent,
+ * while any other occupant makes the whole restore fail (see the caller).
+ */
+function sameStoredRow(incoming: Record<string, unknown>, stored: Record<string, unknown> | null): boolean {
+  if (!stored) return false;
+  return Object.keys(incoming).every((key) => {
+    if (incoming[key] === undefined) return true;
+    return sameJsonValue(incoming[key], stored[key]);
+  });
+}
+
 function teacher(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
@@ -394,6 +448,29 @@ export class DataController {
         );
       };
       const moved = (map: Map<string, string>, id: any): any => map.get(String(id)) || id;
+      /**
+       * A re-keyed row is written under an id this restore computed, so that id
+       * can already be taken by a row that has nothing to do with this backup.
+       * The stored row is compared with the values this restore would write:
+       * the same content is the previous copy of a repeated restore and stays a
+       * no-op, while any other occupant refuses the whole restore inside its
+       * transaction — the pre-existing row is neither overwritten nor silently
+       * starved, and nothing half-written survives.
+       */
+      const assertRekeyTargetIsOwnCopy = async (
+        repository: any,
+        values: Record<string, any>,
+        sourceId: unknown
+      ) => {
+        const targetId = String(values?.id ?? '');
+        if (!UUID_PATTERN.test(targetId) || targetId === String(sourceId ?? '')) return;
+        const stored = await tx.getRepository(repository).findOne({ where: { id: targetId } });
+        if (stored && !sameStoredRow(values, stored as unknown as Record<string, unknown>)) {
+          throw errors.validation(
+            'شناسهٔ یکی از ردیف‌های فایل پشتیبان پیش‌تر توسط دادهٔ دیگری اشغال شده است؛ بازیابی متوقف شد تا هیچ داده‌ای بازنویسی یا حذف نشود.'
+          );
+        }
+      };
       const classIds = await freshIds(ClassRoom, rows(payload.classes));
       const gameIds = await freshIds(WorkspaceGame, rows(payload.games));
       const examIds = await freshIds(Exam, rows(payload.exams));
@@ -418,11 +495,13 @@ export class DataController {
       const attemptAllowed = (id: unknown) => existingAttemptIds.has(String(id)) || payloadAttemptIds.has(String(id));
 
       for (const row of rows(payload.classes)) {
+        const values = { ...row, id: moved(classIds, row?.id), workspaceId };
+        await assertRekeyTargetIsOwnCopy(ClassRoom, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(ClassRoom)
-          .values({ ...row, id: moved(classIds, row?.id), workspaceId })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
@@ -525,25 +604,27 @@ export class DataController {
           else if (restored.approval === 'dropped') summary.approvalsDropped += 1;
           continue;
         }
+        const values = {
+          ...row,
+          // The id this row is written with: the file's own id, or the fresh
+          // one it was re-keyed to because another workspace owns that id.
+          id: questionId,
+          payload: restored.payload,
+          workspaceId,
+          visibility: 'private',
+          publishStatus: 'private',
+          sharedAt: null,
+          sharedBy: null,
+          reportCount: 0,
+          moderationNote: '',
+          sourceQuestionId: null
+        };
+        await assertRekeyTargetIsOwnCopy(Question, values, sourceQuestionId);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Question)
-          .values({
-            ...row,
-            // The id this row is written with: the file's own id, or the fresh
-            // one it was re-keyed to because another workspace owns that id.
-            id: questionId,
-            payload: restored.payload,
-            workspaceId,
-            visibility: 'private',
-            publishStatus: 'private',
-            sharedAt: null,
-            sharedBy: null,
-            reportCount: 0,
-            moderationNote: '',
-            sourceQuestionId: null
-          })
+          .values(values)
           .orIgnore()
           // Only rows the conflict clause let through come back, so the summary
           // and the restore audit below describe what this import really wrote
@@ -640,44 +721,64 @@ export class DataController {
         }
       }
       for (const row of rows(payload.games)) {
+        const values = { ...row, id: moved(gameIds, row?.id), workspaceId };
+        await assertRekeyTargetIsOwnCopy(WorkspaceGame, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(WorkspaceGame)
-          .values({ ...row, id: moved(gameIds, row?.id), workspaceId })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
         summary.games += writtenRows(result);
       }
       for (const row of rows(payload.exams)) {
+        const values = {
+          ...row,
+          id: moved(examIds, row?.id),
+          workspaceId,
+          // A restore never carries a publication.
+          //
+          // `status`, `publishedSnapshot` and `publishedAt` in the file are a
+          // claim by whoever wrote it, and only a version-3 manifest is signed.
+          // Spreading them in let an edited version-1/2 backup mint an exam that
+          // is already `published` with content the publish gate never
+          // approved: `exam_assignments` only checks `status === 'published'`
+          // and an attempt is served from that snapshot, so the CMQ registry
+          // read inside the publish transaction (`validatedRows`) never ran.
+          // The restored exam is therefore a draft; publishing it again goes
+          // through the endpoint that re-reads the registry, exactly as a
+          // restored question comes back private and unapproved.
+          status: 'draft',
+          publishedSnapshot: null,
+          publishedAt: null
+        };
+        await assertRekeyTargetIsOwnCopy(Exam, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Exam)
-          .values({
-            ...row,
-            id: moved(examIds, row?.id),
-            publishedSnapshot: remapSnapshot(row?.publishedSnapshot),
-            workspaceId
-          })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
         summary.exams += writtenRows(result);
       }
       for (const row of rows(payload.assignments)) {
+        const values = {
+          ...row,
+          id: moved(assignmentIds, row?.id),
+          examId: moved(examIds, row?.examId),
+          classId: moved(classIds, row?.classId),
+          workspaceId
+        };
+        await assertRekeyTargetIsOwnCopy(ExamAssignment, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(ExamAssignment)
-          .values({
-            ...row,
-            id: moved(assignmentIds, row?.id),
-            examId: moved(examIds, row?.examId),
-            classId: moved(classIds, row?.classId),
-            workspaceId
-          })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
@@ -689,18 +790,20 @@ export class DataController {
           summary.rejected += 1;
           continue;
         }
+        const values = {
+          ...row,
+          id: moved(attemptIds, row?.id),
+          examId,
+          assignmentId: moved(assignmentIds, row?.assignmentId),
+          snapshot: remapSnapshot(row?.snapshot),
+          workspaceId
+        };
+        await assertRekeyTargetIsOwnCopy(ExamAttempt, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(ExamAttempt)
-          .values({
-            ...row,
-            id: moved(attemptIds, row?.id),
-            examId,
-            assignmentId: moved(assignmentIds, row?.assignmentId),
-            snapshot: remapSnapshot(row?.snapshot),
-            workspaceId
-          })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
@@ -712,11 +815,13 @@ export class DataController {
           summary.rejected += 1;
           continue;
         }
+        const values = { ...row, id: moved(gradingIds, row?.id), attemptId, workspaceId };
+        await assertRekeyTargetIsOwnCopy(GradingRecord, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(GradingRecord)
-          .values({ ...row, id: moved(gradingIds, row?.id), attemptId, workspaceId })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();
@@ -734,11 +839,23 @@ export class DataController {
           summary.rejected += 1;
           continue;
         }
+        const values = {
+          ...row,
+          id: moved(resultIds, row?.id),
+          attemptId,
+          // A published result also names its exam. The exam may have been
+          // re-keyed like every other row, so the reference follows it: leaving
+          // the file's id in place would point this workspace's result at
+          // another workspace's exam row.
+          examId: moved(examIds, row?.examId),
+          workspaceId
+        };
+        await assertRekeyTargetIsOwnCopy(PublishedResult, values, row?.id);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(PublishedResult)
-          .values({ ...row, id: moved(resultIds, row?.id), attemptId, workspaceId })
+          .values(values)
           .orIgnore()
           .returning(['id'])
           .execute();

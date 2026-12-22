@@ -8,7 +8,7 @@ Two migration paths exist and they are independent:
 
 ## 1. Server schema migrations
 
-Forty-three migrations are registered in `backend/src/database/migrations`, applied in registry
+Forty-six migrations are registered in `backend/src/database/migrations`, applied in registry
 order by `npm run migrate` (`node dist/database/run-migrations.js`). The runner records each
 applied migration in the `migrations` table and skips it afterwards. Each migration runs in
 its own transaction (`transaction: 'each'`): a failing migration rolls itself back and stops
@@ -30,6 +30,9 @@ the run, leaving earlier ones applied.
 | 40 | `1700000004000-ContentStudioContentRevision` | Independent source-content revisions and provenance backfill. |
 | 41 | `1700000004100-ContentStudioProviderCredentials` | Encrypted provider credentials and credential references in request/usage history. |
 | 42 | `1700000004200-CmqAutoGradeOnlyReviewMode` | Persists the CMQ conversion-only policy on its review session, so approval and import cannot be switched to ordinary mode by a modified request. |
+| 43 | `1700000004300-CmqSourceDocuments` | The uploaded source document a CMQ review is grounded in: the digest of the bytes the server read and the extracted text of every page. |
+| 44 | `1700000004400-CmqIntegrityConstraints` | Foreign keys and guards for those grounding tables, so a document cannot outlive its workspace and a review cannot cite a document that is gone. |
+| 45 | `1700000004500-CmqQuestionRegistry` | `cmq_question_registry`: the server's own record of each question's CMQ classification, outside the editable payload, back-filled from the payloads as `cmq` or `legacy_unclassified`. **The API reads this table during bootstrap**, so a release started before this migration is applied does not boot at all (§1.4.1). |
 
 The cPanel runtime does **not** apply migrations on startup: `deploy/cpanel/server.js` starts
 only the API. The GitHub production-publish workflow builds and uploads the release over FTPS;
@@ -259,6 +262,41 @@ migrations stay applied. The chain is resumable: inspect the error and schema, t
 after the cause is understood. The host execution step itself is
 [MIGRATION-ARTIFACT.md](MIGRATION-ARTIFACT.md) — a separate, signed artifact run by the owner —
 and it is validated on a scratch database, not yet on production.
+
+### 1.4.1 The migration runs before the release starts, never after
+
+**The pending migrations must be applied before the new release is started — before Passenger
+restarts into the new version.** The schema is no longer something the API only touches once it is
+serving requests: `backend/src/main.ts` calls `signUnsignedRegistryRows()` (line 30) inside
+`bootstrap()`, before the HTTP listener exists, and that function reads
+`cmq_question_registry`, the table `1700000004500-CmqQuestionRegistry` creates. A process started
+against a database that has not been migrated throws
+`42P01: relation "cmq_question_registry" does not exist`, exits, and answers nothing at all — not
+`/health`, not `/api/v1/health`, not `/api/v1/health/ready`. This is not a degraded start that a
+monitor can distinguish from a slow one: there is no start. A CI smoke test failed exactly this
+way, with that error, which is why the order is written down here rather than left to judgement.
+
+On the cPanel host the order has one practical consequence, because the release agent owns the
+restart. `deploy/cpanel/agent/apply-release.mjs` copies the files, writes `.deployed-sha`, touches
+`tmp/restart.txt` and probes health inside a single run, within one cron tick
+(`docs/FTPS-CRON-RELEASE.md` §*Applying, verifying, rolling back*). There is no pause between "the
+new files are on disk" and "Passenger starts the new code" in which an operator could still apply
+the migration, and the agent is not allowed to run SQL. So for a release that adds a migration the
+migration is applied **before the package is published**, not after it: `docs/MIGRATION-ARTIFACT.md`
+§5.3 before §5.5, or the §1.4 runbook above before the release is dispatched. The
+`migration_preapproved` input does not change the order — it is an attestation that the work is
+already done, not an executor (`docs/APPROVED-PUBLISHING.md`).
+
+If the order is inverted anyway, the agent behaves as designed: the probe never sees a `200` from
+readiness (the web server answers for an application that is not serving), the `startupError` field
+of the report carries the text that explains why, and the release is reported `rolled_back` with
+the previous files restored and the previous commit proven serving again. **That rollback restores
+files, not the schema.** A migration that did run stays applied, and one that did not run stays
+pending, so the recovery is to apply the pending migration and publish the same release again —
+the chain is resumable, so the runner continues at the first unapplied migration (§1.4) — not to
+undo anything in the database. If the schema itself is wrong, the recovery is the verified pre-release dump from §1.4
+step 2 (§1.5).
+
 ### 1.5 Rollback
 
 `1300` down is safe (it only converts `rejected` to `removed`). `1200` down is destructive: it
@@ -267,6 +305,14 @@ it fails while any `pending`/`rejected`/`deleted` user exists. Read
 [`ROLLBACK.md`](ROLLBACK.md) before running either. No down-migration command ships in the
 repository and the reverse path is not test-covered; the verified pre-upgrade dump is the
 supported recovery path.
+
+**Rolling the application back is not one of these operations, and it does not perform one.**
+Both the agent's automatic rollback after a failed health check and a manual return to the
+previous commit restore *files*; the schema stays exactly where the last migration run left it
+(§1.4.1). `4500`'s own `down()` drops the table and its triggers, and with them the
+classifications teachers recorded; it exists so a scratch database can be reverted, not as a
+release step, and no command in this repository invokes it. An operator who needs the table's
+contents first takes `pg_dump --table=cmq_question_registry --data-only`.
 
 ### 1.6 Tested on an isolated database
 

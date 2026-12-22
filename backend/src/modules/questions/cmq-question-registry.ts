@@ -306,6 +306,16 @@ export async function registerQuestion(
  * pre-existing unmarked question stays explicitly unclassified (it is never
  * promoted to `ordinary` here — that stays a teacher's recorded decision).
  *
+ * An unsigned row that claims `ordinary` is never signed: every server path
+ * that establishes `ordinary` writes the row and its signature in one step
+ * (`registerQuestion` refuses to write an unsigned row, and the migration
+ * back-fill never writes `ordinary`), so an unsigned `ordinary` row was not
+ * written by this server. Signing it here would hand that claim the authority
+ * the registry exists to withhold — the question would publish as ordinary with
+ * no recorded decision. The row stays unsigned, which keeps the question
+ * `legacy_unclassified` until a teacher records the classification (the one
+ * route that signs an `ordinary` row itself, `classify-legacy`).
+ *
  * Idempotent: a signed row is skipped. Safe to run on every boot.
  */
 export async function signUnsignedRegistryRows(manager: EntityManager): Promise<number> {
@@ -314,6 +324,8 @@ export async function signUnsignedRegistryRows(manager: EntityManager): Promise<
   const rows = await repository.find({ where: { signature: null as unknown as string } });
   let signed = 0;
   for (const row of rows) {
+    // See the header: an unsigned `ordinary` claim is never authenticated.
+    if (row.classification === 'ordinary') continue;
     const classification = (CMQ_CLASSIFICATIONS as readonly string[]).includes(row.classification)
       ? (row.classification as CmqClassification)
       : 'legacy_unclassified';

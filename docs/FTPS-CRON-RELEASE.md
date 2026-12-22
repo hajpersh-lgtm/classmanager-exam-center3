@@ -492,6 +492,10 @@ are the bytes that are unpacked.
    `.release-manifest.json` and `.deployed-sha` back exactly as they were, touch `tmp/restart.txt`
    again, and record `rolled_back` with the reason. Every rollback step is attempted even when an
    earlier one fails, and any step that could not be completed is listed in `rollbackErrors`.
+   **A rollback is files only.** It runs no SQL: a migration applied before this release stays
+   applied, one that was never applied stays pending, and the previous commit is then served
+   against the newer schema. The schema does not follow the files back
+   (`docs/MIGRATION.md` §1.4.1 and §1.5).
 7. On success: delete the archive (the manifest and report stay for audit) and write the signed
    `state.json` and the signed `deployed.json` mirror.
 
@@ -724,12 +728,22 @@ Set these in the cron command only if the host differs from the defaults — exc
     host — and can rewrite the `deployed.json` mirror, which the workflow already treats as "no
     baseline" and therefore High Risk. Neither can apply code: they are denial-of-service and
     risk-report effects, not a path to production.
-16. **The health check proves the code, not the schema.** A release reports `applied` when the
-    restarted process answers `/health/ready` and names the new commit in `deployedCommit`. The
-    probe does not compare the release's migration files with what the database has recorded, so a
-    publish whose hand-run migrations were skipped can still report `applied` against a schema that
-    is behind it. Running the migrations before the publish — and the `migration_preapproved`
-    attestation that goes with it — stays mandatory.
+16. **The health check proves the code, not the schema — and since the registry migration, a
+    skipped migration is a failed release rather than a silent drift.** A release reports `applied`
+    when the restarted process answers `/health/ready` and names the new commit in
+    `deployedCommit`. The probe never compares the release's migration files with what the database
+    has recorded, so it cannot tell a current schema from a stale one. What it *does* notice is a
+    process that does not start: the API reads `cmq_question_registry` during bootstrap
+    (`backend/src/main.ts`, `signUnsignedRegistryRows()`), so a package published before
+    `1700000004500-CmqQuestionRegistry` was applied throws
+    `42P01: relation "cmq_question_registry" does not exist` before it listens. Readiness then never
+    answers `200` — the web server answers for an application that is not serving — the run ends
+    `rolled_back` with that text in `startupError`, and the files go back while the schema stays as
+    it was. The agent cannot apply the migration for you (it never runs SQL), and it restarts inside
+    the same run in which it replaces the files, so the migration must be applied **before the
+    package is published**: running the migrations before the publish — and the
+    `migration_preapproved` attestation that goes with it — stays mandatory, and it is now the
+    difference between a release that serves and one that is rolled back.
 
 ## Readiness checklist before the first publish
 
