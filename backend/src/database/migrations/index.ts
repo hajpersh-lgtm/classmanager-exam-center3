@@ -45,6 +45,7 @@ import { CmqSourceDocuments1700000004300 } from './1700000004300-CmqSourceDocume
 import { CmqIntegrityConstraints1700000004400 } from './1700000004400-CmqIntegrityConstraints';
 import { CmqQuestionRegistry1700000004500 } from './1700000004500-CmqQuestionRegistry';
 import { CmqAnswerConfirmations1700000004600 } from './1700000004600-CmqAnswerConfirmations';
+import { CmqAnswerConfirmationIntegrity1700000004700 } from './1700000004700-CmqAnswerConfirmationIntegrity';
 
 /**
  * The one migration registry.
@@ -101,5 +102,6 @@ export const MIGRATIONS = [
   CmqSourceDocuments1700000004300,
   CmqIntegrityConstraints1700000004400,
   CmqQuestionRegistry1700000004500,
-  CmqAnswerConfirmations1700000004600
+  CmqAnswerConfirmations1700000004600,
+  CmqAnswerConfirmationIntegrity1700000004700
 ];

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { buildDataSource } from '../database/data-source';
 import { CmqImportApproval1700000003400 } from '../database/migrations/1700000003400-CmqImportApproval';
+import { CmqAnswerConfirmationIntegrity1700000004700 } from '../database/migrations/1700000004700-CmqAnswerConfirmationIntegrity';
 
 /**
  * The CMQ grounding tables: referential integrity, orphan quarantine and a
@@ -30,6 +31,13 @@ import { CmqImportApproval1700000003400 } from '../database/migrations/170000000
  *     and the import-approval migration (1700000003400) both refuse to destroy
  *     a populated database, leave every row and the schema untouched, and only
  *     proceed when the operator acknowledges the loss explicitly.
+ *
+ *  4. The answer-confirmation table (migration 1700000004700) is bound to its
+ *     session, workspace and teacher with CASCADE keys, re-applies without
+ *     touching a valid row, and — unlike the quarantine pass above — refuses to
+ *     apply at all when an orphan exists, because a confirmation is the only
+ *     proof of which teacher confirmed which answer. Its rollback drops the
+ *     three keys and keeps every row.
  */
 process.env.NATIONAL_CODE_HMAC_KEY =
   process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-migration-national-code-hmac-key-2026';
@@ -169,6 +177,195 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       /foreign key|violates/i,
       'the database refuses an approval whose session does not exist'
     );
+  });
+
+  // ------------------------------------------- answer-confirmation integrity
+  /**
+   * One valid answer confirmation: the workspace, its teacher, a review session
+   * and the record of a confirmed key, written the way the server writes it.
+   * `signature` only has to be a 64-character value here — the HMAC itself is
+   * proved by the CMQ import suites, this block is about the schema.
+   */
+  async function confirmedFixture(slug: string, teacherUserId?: string) {
+    const made = await fixture(slug);
+    const [confirmation] = await dataSource.query(
+      `INSERT INTO cmq_answer_confirmations
+         (review_id, workspace_id, teacher_id, draft_key, answer_fingerprint, content_hash, signature)
+       VALUES ($1, $2, $3, 'q-1', $4, $5, $6) RETURNING id`,
+      [made.review.id, made.workspace.id, teacherUserId || made.user.id, 'f'.repeat(64), 'a'.repeat(64), '0'.repeat(64)]
+    );
+    return { ...made, confirmation };
+  }
+
+  const confirmationRow = (id: string) =>
+    dataSource.query(
+      `SELECT id, review_id, workspace_id, teacher_id, draft_key, answer_fingerprint, content_hash,
+              confirmed_at, signature
+         FROM cmq_answer_confirmations WHERE id = $1`,
+      [id]
+    );
+
+  const confirmationKeys = async () =>
+    (
+      await dataSource.query(
+        `SELECT conname, confdeltype FROM pg_constraint
+          WHERE conname LIKE 'cmq_answer_confirmations_%_fk' ORDER BY conname`
+      )
+    ).map((row: any) => `${row.conname}:${row.confdeltype}`);
+
+  await t.test('the answer-confirmation foreign keys exist with the documented delete behaviour', async () => {
+    assert.deepEqual(
+      await confirmationKeys(),
+      [
+        'cmq_answer_confirmations_review_fk:c',
+        'cmq_answer_confirmations_teacher_fk:c',
+        'cmq_answer_confirmations_workspace_fk:c'
+      ],
+      'a confirmation goes with the session, the workspace and the teacher that issued it'
+    );
+  });
+
+  await t.test('an answer confirmation can not name a parent that does not exist', async () => {
+    const made = await fixture('confirmation-fk');
+    for (const [column, value] of [
+      ['review_id', 'review'],
+      ['workspace_id', 'workspace'],
+      ['teacher_id', 'teacher']
+    ] as Array<[string, string]>) {
+      const params: any[] = [made.review.id, made.workspace.id, made.user.id];
+      params[['review_id', 'workspace_id', 'teacher_id'].indexOf(column)] = randomUUID();
+      await assert.rejects(
+        () =>
+          dataSource.query(
+            `INSERT INTO cmq_answer_confirmations
+               (review_id, workspace_id, teacher_id, draft_key, answer_fingerprint, content_hash, signature)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [params[0], params[1], params[2], `q-dangling-${column}`, 'f'.repeat(64), 'a'.repeat(64), '0'.repeat(64)]
+          ),
+        /foreign key|violates/i,
+        `the database refuses a confirmation whose ${value} does not exist`
+      );
+    }
+  });
+
+  await t.test('a deleted session, workspace or teacher takes its answer confirmations with it', async () => {
+    // The session that issued the confirmation.
+    const byReview = await confirmedFixture('confirmation-review-cascade');
+    await dataSource.query('DELETE FROM cmq_import_reviews WHERE id = $1', [byReview.review.id]);
+    assert.equal(await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations WHERE id = $1', [byReview.confirmation.id]), 0, 'a confirmation can not outlive its session');
+
+    // The workspace the confirmation is scoped to.
+    const byWorkspace = await confirmedFixture('confirmation-workspace-cascade');
+    await dataSource.query('DELETE FROM cmq_source_documents WHERE workspace_id = $1', [byWorkspace.workspace.id]);
+    await dataSource.query('DELETE FROM workspaces WHERE id = $1', [byWorkspace.workspace.id]);
+    assert.equal(await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations WHERE id = $1', [byWorkspace.confirmation.id]), 0, 'a confirmation can not outlive its workspace');
+
+    // The teacher who confirmed it.
+    const byTeacher = await confirmedFixture('confirmation-teacher-cascade');
+    const [confirmer] = await dataSource.query(
+      `INSERT INTO users (name, email, password_hash) VALUES ('Confirming teacher', 'confirmer@example.test', 'x') RETURNING id`
+    );
+    await dataSource.query('UPDATE cmq_answer_confirmations SET teacher_id = $2 WHERE id = $1', [
+      byTeacher.confirmation.id,
+      confirmer.id
+    ]);
+    await dataSource.query('DELETE FROM users WHERE id = $1', [confirmer.id]);
+    assert.equal(await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations WHERE id = $1', [byTeacher.confirmation.id]), 0, 'a confirmation can not outlive the teacher it names');
+  });
+
+  await t.test('re-applying the answer-confirmation integrity migration keeps every valid row', async () => {
+    const made = await confirmedFixture('confirmation-idempotent');
+    const before = await confirmationRow(made.confirmation.id);
+    assert.equal(before.length, 1, 'the confirmation exists');
+
+    const migration = new CmqAnswerConfirmationIntegrity1700000004700();
+    for (let run = 1; run <= 2; run += 1) {
+      const runner = dataSource.createQueryRunner();
+      try {
+        await migration.up(runner);
+      } finally {
+        await runner.release();
+      }
+      assert.deepEqual(
+        await confirmationRow(made.confirmation.id),
+        before,
+        `run ${run} leaves the valid confirmation exactly as it was`
+      );
+    }
+    assert.equal((await confirmationKeys()).length, 3, 'and exactly the three keys are there');
+
+    // The tests below roll the chain back, and migration 46's rollback gate
+    // refuses to drop a populated table, so this fixture row is removed again.
+    await dataSource.query('DELETE FROM cmq_answer_confirmations WHERE id = $1', [made.confirmation.id]);
+  });
+
+  await t.test('rolling back the answer-confirmation integrity migration drops only its three keys', async () => {
+    const made = await confirmedFixture('confirmation-rollback');
+    const rowsBefore = await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations');
+    const migration = new CmqAnswerConfirmationIntegrity1700000004700();
+
+    let runner = dataSource.createQueryRunner();
+    try {
+      await migration.down(runner);
+    } finally {
+      await runner.release();
+    }
+    assert.deepEqual(await confirmationKeys(), [], 'the rollback removes the three keys');
+    assert.equal(
+      await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations'),
+      rowsBefore,
+      'and deletes no confirmation row'
+    );
+    assert.deepEqual((await confirmationRow(made.confirmation.id)).length, 1, 'the row itself is untouched');
+
+    // Without the keys the table accepts a dangling reference again — the state
+    // a drifted database is in. The migration must detect it, refuse to touch it
+    // and change nothing.
+    const [probe] = await dataSource.query(
+      `INSERT INTO cmq_answer_confirmations
+         (review_id, workspace_id, teacher_id, draft_key, answer_fingerprint, content_hash, signature)
+       VALUES (gen_random_uuid(), $1, $2, 'q-orphan', $3, $4, $5) RETURNING id`,
+      [made.workspace.id, made.user.id, 'e'.repeat(64), 'b'.repeat(64), '1'.repeat(64)]
+    );
+    runner = dataSource.createQueryRunner();
+    try {
+      await assert.rejects(
+        () => migration.up(runner),
+        (error: Error) => {
+          assert.match(error.message, /Refusing to add referential integrity to cmq_answer_confirmations/);
+          assert.match(error.message, /1 row\(s\) reference a parent that does not exist/);
+          assert.match(error.message, /1 review session\(s\), 0 workspace\(s\), 0 teacher\(s\)/);
+          assert.match(error.message, /Nothing was changed by this attempt\./);
+          return true;
+        },
+        'an orphan stops the migration with an actionable message'
+      );
+    } finally {
+      await runner.release();
+    }
+    assert.equal(
+      await count('SELECT count(*)::int AS n FROM cmq_answer_confirmations WHERE id = $1', [probe.id]),
+      1,
+      'the orphan is neither deleted nor rewritten'
+    );
+    assert.deepEqual(await confirmationKeys(), [], 'and no key was added');
+    assert.deepEqual((await confirmationRow(made.confirmation.id)).length, 1, 'the valid row is still there too');
+
+    // With the deliberate decision made (here: the probe is discarded), the
+    // migration applies and every valid row survives it.
+    await dataSource.query('DELETE FROM cmq_answer_confirmations WHERE id = $1', [probe.id]);
+    runner = dataSource.createQueryRunner();
+    try {
+      await migration.up(runner);
+    } finally {
+      await runner.release();
+    }
+    assert.equal((await confirmationKeys()).length, 3, 'the three keys are back');
+    assert.deepEqual((await confirmationRow(made.confirmation.id)).length, 1, 'and the valid confirmation survives');
+
+    // Migration 46's rollback gate refuses a populated table and the tests below
+    // roll the chain back, so the fixture row this block created goes again.
+    await dataSource.query('DELETE FROM cmq_answer_confirmations WHERE id = $1', [made.confirmation.id]);
   });
 
   await t.test('deleting a source document ungrounds its review and keeps the session', async () => {
@@ -350,7 +547,8 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       [
         'CmqIntegrityConstraints1700000004400',
         'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
+        'CmqAnswerConfirmations1700000004600',
+        'CmqAnswerConfirmationIntegrity1700000004700'
       ],
       'the migrations complete and are the only ones re-applied'
     );
@@ -477,7 +675,8 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       [
         'CmqIntegrityConstraints1700000004400',
         'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
+        'CmqAnswerConfirmations1700000004600',
+        'CmqAnswerConfirmationIntegrity1700000004700'
       ],
       'the second repair completes too'
     );
@@ -565,6 +764,14 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       gate = buildDataSource(withDatabase(BASE_URL, GATE_DB_NAME));
       await gate.initialize();
 
+      // The answer-confirmation keys are newer than the tables they reference, so
+      // an operator undoing the import-approval migration has to undo them first —
+      // the same order the chain applies them in. `DROP TABLE cmq_import_reviews`
+      // is otherwise refused because a foreign key depends on it.
+      runner = gate.createQueryRunner();
+      await new CmqAnswerConfirmationIntegrity1700000004700().down(runner);
+      await runner.release();
+
       runner = gate.createQueryRunner();
       await migration.down(runner);
       await runner.release();
@@ -627,14 +834,16 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
         'CmqSourceDocuments1700000004300',
         'CmqIntegrityConstraints1700000004400',
         'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
+        'CmqAnswerConfirmations1700000004600',
+        'CmqAnswerConfirmationIntegrity1700000004700'
       ],
-      'the four migrations are the ones re-applied'
+      'the five migrations are the ones re-applied'
     );
     const constraints = await dataSource.query(
       `SELECT count(*)::int AS n FROM pg_constraint WHERE conname LIKE 'cmq_%_fk'`
     );
-    // Eight keys from the integrity migration plus the registry's workspace key.
-    assert.equal(constraints[0].n, 9, 'and their foreign keys come back with them');
+    // Eight keys from the integrity migration, the registry's workspace key and
+    // the three answer-confirmation keys.
+    assert.equal(constraints[0].n, 12, 'and their foreign keys come back with them');
   });
 });

@@ -607,10 +607,28 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   another draft or another teacher proves nothing. Approval is refused (422) until the confirmation
   exists, the import re-checks it independently, and a successful import re-signs the confirmation
   over the new question row (exactly like an answer rewritten on a stored question) before consuming
-  the review-time row with the approval. The action is audited as `cmq.answer_confirmed` on the
-  review session. Offline there is no server to record it against: the teacher's own edit in their
+  the review-time row with the approval. An import never authorizes itself from a confirmation it
+  read before it took the session lock: the records are read again inside the import transaction,
+  under `pessimistic_write` and under the session lock it already holds, re-validated against the
+  locked review and the exact validated payload, and only those records are re-signed onto the new
+  rows. A confirmation that a concurrent `confirm` request replaced while the import waited is
+  therefore refused (422) instead of used, and the refused import writes no question and consumes
+  neither the approval nor the replacement — the reverse order is covered too: a confirmation that
+  arrives after the import holds the session lock finds the session closed and changes nothing
+  (`backend/src/test/cmq-answer-confirmation-race.test.ts`). The action is audited as
+  `cmq.answer_confirmed` on the review session. Offline there is no server to record it against: the teacher's own edit in their
   own workspace sets the local `answerConfirmed` flag, and `applyDraftPatch` clears it on any later
   answer edit in both modes, so a confirmation never outlives the key it was given for.
+- **A confirmation row is bound to its parents.** `cmq_answer_confirmations.review_id`,
+  `workspace_id` and `teacher_id` are foreign keys into `cmq_import_reviews`, `workspaces` and
+  `users` with `ON DELETE CASCADE`, added by the additive migration
+  `1700000004700-CmqAnswerConfirmationIntegrity` (migration 46 created the table without them). The
+  migration counts the rows a key would reject *before* it adds anything and, if it finds one,
+  aborts with the counts, the query that lists them and the two legitimate ways out, leaving the
+  schema and every row untouched: a confirmation is the only proof of which teacher confirmed which
+  answer, so it is never silently deleted or rewritten to fit. Re-running it converges on the same
+  three keys and touches no valid row; its rollback drops the three keys and keeps the table and
+  every row (`backend/src/test/cmq-migration-integrity.test.ts`).
 - **The grounding result is the server's own measurement (legacy).** `sourceEvidence` is written by the
   server, from the document it extracted itself when a review named one
   (`backend/src/modules/questions/cmq-source-verify.ts`):

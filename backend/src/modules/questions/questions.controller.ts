@@ -870,6 +870,10 @@ export class QuestionsController {
     // The answer confirmations this teacher recorded in this session, read once.
     // The automatic-mode gate below needs the one belonging to each draft, and it
     // is read from storage: the request can not hand the server a confirmation.
+    // This read only refuses an obviously unauthorized request early. It is not
+    // what authorizes the import: `confirmCmqAnswer` can replace a record while
+    // this request is still being validated, so the records that decide the
+    // import are read again, under a row lock, inside the transaction below.
     const confirmations = await this.answerConfirmations.find({
       where: { reviewId: review.id, workspaceId, teacherId: actor }
     });
@@ -886,8 +890,6 @@ export class QuestionsController {
       payload: any;
       searchText: string;
       rowId: string;
-      /** The re-signed answer confirmation to store on the new row, or null. */
-      answerConfirmation: { at: string; signature: string } | null;
     }> = [];
     const seen = new Set<string>();
     for (const item of items) {
@@ -942,32 +944,13 @@ export class QuestionsController {
         warnings.push({ code: 'CONTENT_APPROVAL_UNSIGNED', path: '', message: CONTENT_APPROVAL_UNAVAILABLE_MESSAGE });
       }
       payload.cmq = Object.assign({}, payload.cmq, { sourceEvidence: evidence });
-      // A key the teacher explicitly confirmed during this review keeps that
-      // confirmation on the question itself. It is re-signed over the row id
-      // minted here — exactly like an answer rewritten on a stored question — so
-      // the imported row names who confirmed the key, when and for what, and a
-      // backup file still can not move it to another row. Only a record that
-      // verified against this draft above is carried, and the block is written
-      // after the content hash has been checked, so it never changes what the
-      // approval authorized.
-      const reviewedAnswer = confirmedByKey.get(draftKey);
-      const answerConfirmedAt =
-        reviewedAnswer && this.answerConfirmationProves(review, draftKey, payload, reviewedAnswer)
-          ? new Date(reviewedAnswer.confirmedAt).toISOString()
-          : null;
-      const answerConfirmationSignature = answerConfirmedAt
-        ? signConfirmation(rowId, { by: actor, at: answerConfirmedAt, method: 'answer_change' })
-        : null;
+      // The answer confirmation is deliberately not settled here: a record read
+      // before the transaction can be replaced by `confirmCmqAnswer` while this
+      // request waits for the review lock, so nothing decided above may become
+      // the imported row's confirmation. The transaction re-reads the record it
+      // uses, under a row lock, and only that one is signed onto the new row.
       rowWarnings.forEach((warning) => warnings.push(warning));
-      prepared.push({
-        draftKey,
-        payload,
-        searchText,
-        rowId,
-        answerConfirmation: answerConfirmationSignature
-          ? { at: answerConfirmedAt as string, signature: answerConfirmationSignature }
-          : null
-      });
+      prepared.push({ draftKey, payload, searchText, rowId });
     }
     // One transaction: either every approved question is stored and its approval
     // consumed, or nothing at all is written.
@@ -1007,19 +990,59 @@ export class QuestionsController {
           });
         }
       }
+      // In the automatic mode an import needs a second authorization beside the
+      // content approval, so the answer confirmations are read here as well —
+      // under a row lock, inside the transaction and under the session lock it
+      // already holds. What this read sees is what decides: a confirmation that
+      // was replaced, invalidated or re-bound to another answer while this
+      // request waited for the lock is refused here, and the pre-transaction
+      // result never authorizes a row. `confirmCmqAnswer` takes the same session
+      // lock before it writes, so it can not slip a replacement in between this
+      // read and the commit, and the lock order (session, approvals,
+      // confirmations) is the one every route uses, so this can not deadlock.
+      const liveConfirmations = await tx
+        .getRepository(CmqAnswerConfirmation)
+        .createQueryBuilder('confirmation')
+        .setLock('pessimistic_write')
+        .where('confirmation.review_id = :reviewId', { reviewId: locked.id })
+        .andWhere('confirmation.workspace_id = :workspaceId', { workspaceId })
+        .andWhere('confirmation.teacher_id = :teacherId', { teacherId: actor })
+        .andWhere('confirmation.draft_key IN (:...draftKeys)', { draftKeys: prepared.map((item) => item.draftKey) })
+        .getMany();
+      const liveConfirmationsByKey = new Map(liveConfirmations.map((row) => [row.draftKey, row]));
+      // The automatic-mode provenance gate, re-decided on these records: a
+      // confirmation that is missing, replaced or no longer matching this exact
+      // key and content refuses the import before anything is written.
+      const verifiedConfirmations = new Map<string, CmqAnswerConfirmation>();
+      for (const item of prepared) {
+        const confirmation = liveConfirmationsByKey.get(item.draftKey);
+        this.assertAutoGradeOnlyDraft(locked, item.payload, item.draftKey, confirmation);
+        if (confirmation && this.answerConfirmationProves(locked, item.draftKey, item.payload, confirmation)) {
+          verifiedConfirmations.set(item.draftKey, confirmation);
+        }
+      }
       const created: any[] = [];
       for (const item of prepared) {
-        // The confirmed answer, written after the content hash above was checked:
-        // the block the approval authorized is untouched, and the row now carries
-        // the teacher's confirmation signed over its own id.
-        if (item.answerConfirmation) {
+        // A key the teacher confirmed in this session keeps that confirmation on
+        // the question itself, re-signed over the row id minted for it — exactly
+        // like an answer rewritten on a stored question — so the imported row
+        // names who confirmed the key, when and for what, and a backup file still
+        // can not move it to another row. Only the record verified above, inside
+        // this transaction, is signed; the block is written after the content
+        // hash was checked, so it never changes what the approval authorized.
+        const confirmed = verifiedConfirmations.get(item.draftKey);
+        const answerConfirmedAt = confirmed ? new Date(confirmed.confirmedAt).toISOString() : null;
+        const answerConfirmationSignature = answerConfirmedAt
+          ? signConfirmation(item.rowId, { by: actor, at: answerConfirmedAt, method: 'answer_change' })
+          : null;
+        if (answerConfirmedAt && answerConfirmationSignature) {
           item.payload.cmq = Object.assign({}, item.payload.cmq, {
             provenance: 'teacher_confirmed',
             confirmation: {
               by: actor,
-              at: item.answerConfirmation.at,
+              at: answerConfirmedAt,
               method: 'answer_change',
-              signature: item.answerConfirmation.signature
+              signature: answerConfirmationSignature
             }
           });
         }
