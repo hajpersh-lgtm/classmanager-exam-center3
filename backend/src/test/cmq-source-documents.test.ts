@@ -534,7 +534,7 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(evidence.approval.by, actor.userId, 'the approval is the teacher’s, recorded without any document');
   });
 
-  await t.test('an approval stops authorizing an import once the grounded evidence it was given for can no longer be reproduced', async () => {
+  await t.test('a deleted document does not void the approval it was never a condition of', async () => {
     const actor = await teacher('سند حذف‌شده');
     const uploaded = await uploadSource(actor, pdf);
     const documentId = uploaded.body.document.id;
@@ -544,39 +544,30 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
 
     // The document is removed after the approval. The review keeps its session
-    // but no longer names a source (ON DELETE SET NULL), so the import can not
-    // reproduce the grounding the approval was given for: the recomputed
-    // evidence no longer matches, and the import is refused before anything is
-    // written.
+    // but no longer names a source (ON DELETE SET NULL). The teacher's approval
+    // is a decision about the content they reviewed, and the grounding evidence
+    // is history that travels beside it: losing the file changes what the row
+    // can say about its origin, never whether the approval still authorizes the
+    // import.
     await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE id = $1', [documentId]);
     const review = await ctx.dataSource.query('SELECT source_document_id FROM cmq_import_reviews WHERE id = $1', [
       opened.body.review.id
     ]);
     assert.equal(review[0].source_document_id, null, 'the session survives without a dangling document reference');
 
-    const refused = await importOne(actor, opened.body.review.id, 'q-1', question);
-    assert.equal(refused.status, 409, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /تأیید تغییر کرده/);
-    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
-      actor.workspaceId
-    ]);
-    assert.equal(rows[0].n, 0, 'the approved question did not enter the bank');
-
-    // The refusal is about the changed grounding, not about the document as a
-    // gate: the teacher can simply approve the draft again — as it now stands,
-    // grounded in nothing — and the import goes through.
-    const again = await approve(actor, opened.body.review.id, 'q-1', question);
-    assert.equal(again.status, 201, JSON.stringify(again.body));
     const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
     assert.equal(imported.status, 201, JSON.stringify(imported.body));
     const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
       imported.body.questions[0].id
     ]);
-    assert.equal(stored[0].payload.cmq.sourceEvidence.documentId, null, 'the row carries the grounding it really has');
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.documentId, null, 'the row carries the grounding it really has');
+    assert.equal(evidence.approval.by, actor.userId, 'the approval the import was authorized by is recorded on the row');
+    assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'and it is signed by the server');
     const after = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
-    assert.equal(after[0].n, 1, 'the re-approved question entered the bank');
+    assert.equal(after[0].n, 1, 'the approved question entered the bank');
   });
 
   await t.test('a collaborator without a manager role can neither read nor attach a source document', async () => {

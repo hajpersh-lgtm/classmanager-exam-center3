@@ -81,12 +81,13 @@ const CMQ_SOURCE_FIELDS = [
   'extraction',
   'sourceProvenance',
   'provenance',
-  'confidence',
-  // The server's own grounding result. It is deterministic for one question and
-  // one document, so including it binds the approval to the verdict that was in
-  // force when the teacher approved — a different document or a changed verdict
-  // no longer matches and the import is refused.
-  'sourceEvidence'
+  'confidence'
+  // The grounding evidence is deliberately NOT hashed here. It is derived from a
+  // source document (its id, its hash, the verdict and the excerpts), so binding
+  // the approval to it would make a deleted, unreadable or re-uploaded document
+  // void a teacher's approval of content they already reviewed. The approval is
+  // a decision about the question and its provenance; the evidence is history
+  // that travels beside it and can never authorize or refuse anything.
 ] as const;
 
 function sha256(value: string): string {
@@ -136,19 +137,12 @@ function contentPart(draft: any): Record<string, unknown> {
  * verdict, the document, the file hash, the fingerprint and the reasons) stays
  * covered, so a different document or a changed verdict still breaks the hash.
  */
-function hashedEvidence(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value === undefined ? null : value;
-  const { approval, ...rest } = value as Record<string, unknown>;
-  return rest;
-}
-
 export function approvalContentHash(draft: any): string {
   const source: Record<string, unknown> = {};
   const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
   if (cmq) {
     CMQ_SOURCE_FIELDS.forEach((field) => {
-      const value = cmq[field] === undefined ? null : cmq[field];
-      source[field] = field === 'sourceEvidence' ? hashedEvidence(value) : value;
+      source[field] = cmq[field] === undefined ? null : cmq[field];
     });
   }
   const content = contentPart(draft);

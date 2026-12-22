@@ -352,9 +352,11 @@
 
   function sourcePanel(q) {
     const panel = h('aside', { class: 'cmq-source' });
+    // The panel shows what the package says about the question itself. It names
+    // no page, document or excerpt: approving is a decision about the question,
+    // not about a file, so the card never offers a document to check.
     panel.appendChild(h('div', { class: 'cmq-source-head' },
-      h('b', { text: 'منبع و اطمینان' }),
-      q.page ? D.badge('صفحه ' + U.faNum(q.page) + ' PDF', 'gray') : D.badge('صفحه نامشخص', 'gray')
+      h('b', { text: 'اطلاعات سؤال' })
     ));
     panel.appendChild(h('div', { class: 'cmq-source-line' },
       h('span', { class: 'muted', text: 'منشأ پاسخ: ' }),

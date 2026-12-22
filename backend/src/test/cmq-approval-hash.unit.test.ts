@@ -113,6 +113,28 @@ test('options and explanation are part of both the approval hash and the fingerp
   assert.notEqual(questionContentFingerprint(removed), baseFingerprint);
 });
 
+test('the grounding evidence never decides whether an approval still holds', () => {
+  // The evidence is derived from a source document — its id, its hash, the
+  // verdict and the excerpts. A teacher's approval is a decision about the
+  // content and the package provenance, so losing, replacing or re-reading the
+  // file must not change the hash the approval is bound to.
+  const cmq = (extra: Record<string, any>) => ({ questionId: 'q-1', provenance: 'explicit', ...extra });
+  const grounded = draft({
+    cmq: cmq({ sourceEvidence: { documentId: 'd-1', fileHash: 'b'.repeat(64), verdict: 'verified' } })
+  });
+  const ungrounded = draft({ cmq: cmq({}) });
+  const reuploaded = draft({
+    cmq: cmq({ sourceEvidence: { documentId: 'd-2', fileHash: 'c'.repeat(64), verdict: 'rejected' } })
+  });
+  assert.equal(approvalContentHash(ungrounded), approvalContentHash(grounded), 'a deleted document does not void the approval');
+  assert.equal(approvalContentHash(reuploaded), approvalContentHash(grounded), 'a re-uploaded document does not either');
+  assert.notEqual(
+    approvalContentHash(draft({ cmq: { questionId: 'q-2', provenance: 'explicit' } })),
+    approvalContentHash(ungrounded),
+    'while the package provenance the approval vouches for still binds it'
+  );
+});
+
 test('an image is hashed by its bytes and provenance does not touch the fingerprint', () => {
   const withImage = draft({
     assets: [{ path: 'assets/q-1.png', mime: 'image/png', size: 10, dataUrl: 'data:image/png;base64,AAAA' }]

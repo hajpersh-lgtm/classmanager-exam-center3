@@ -139,38 +139,6 @@ export function buildContentEvidence(
   };
 }
 
-/** The blocking message for a question the uploaded document does not contain. */
-export const CONTENT_REJECTED_MESSAGE =
-  'متن این سؤال در سند بارگذاری‌شده پیدا نشد؛ سؤالی که از فایل استخراج نشده به بانک سؤال منتقل نمی‌شود.';
-
-/**
- * The blocking message for a question the uploaded document does not settle.
- * The teacher can still repair it: an edit is re-grounded against the same
- * document, so a corrected question can earn a clean verdict.
- */
-export const CONTENT_NEEDS_REVIEW_MESSAGE =
-  'این سؤال با سند بارگذاری‌شده کاملاً تطبیق داده نشده است؛ تا زمانی که متن، گزینه‌ها، پاسخ و توضیح آن در همان فایل پیدا شود، تأیید و ورود آن ممکن نیست.';
-
-/**
- * The one policy every server path applies to a content verdict.
- *
- * A question may be approved, imported or attached to an exam when the document
- * settled its *content*: `verified`, or a `needs_review` whose only reasons are
- * facts the teacher's own explicit approval settles (where the question sits in
- * the file, and whether the answer was read or inferred). Content the document
- * does not contain — a missing or other file, text, an option, an answer or an
- * explanation that was not found — is refused, and so is a `rejected` verdict.
- *
- * The decision is the shared rule (`CM.cmq.canApproveContent`), so the review
- * screen and the server can not drift apart, and it is recomputed here from the
- * evidence the server itself produced, so a client can never hand in its own.
- */
-export function contentVerdictBlocker(content: { verdict?: string; reasons?: any[] } | null | undefined): string | null {
-  if (content && shared.cmq.canApproveContent(content)) return null;
-  if (content && content.verdict === 'rejected') return CONTENT_REJECTED_MESSAGE;
-  return CONTENT_NEEDS_REVIEW_MESSAGE;
-}
-
 /**
  * What the teacher is told when the server can not sign a content approval: the
  * question is stored, but it is not approved and can not join an exam until the
@@ -202,8 +170,9 @@ export const CMQ_SOURCE_BLOCK_MISSING_MESSAGE =
  * import routes exist only to move questions out of a CMQ review, so every
  * draft they receive is a CMQ draft: a request whose `cmq` block was omitted,
  * nulled or emptied is refused here instead of falling through to the ordinary
- * question rules, and the content verdict is always the one the server
- * recomputed against the review's own document.
+ * question rules. Nothing here reads a source document, a PDF, extracted text or
+ * a match verdict: the only thing this gate proves is that the draft still
+ * carries the CMQ identity of the question it claims to be.
  */
 export function cmqRouteContentBlocker(draft: any): string | null {
   const cmq = draft && typeof draft === 'object' ? draft.cmq : null;

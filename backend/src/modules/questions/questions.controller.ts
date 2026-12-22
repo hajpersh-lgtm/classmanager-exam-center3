@@ -15,12 +15,9 @@ import { CmqSourceDocumentsService } from './cmq-source-documents.service';
 import {
   buildContentEvidence,
   carryContentApproval,
-  CMQ_SOURCE_BLOCK_MISSING_MESSAGE,
   cmqMandatoryBlocker,
   cmqRouteContentBlocker,
   CONTENT_APPROVAL_UNAVAILABLE_MESSAGE,
-  CONTENT_SOURCE_UNAVAILABLE_MESSAGE,
-  contentVerdictBlocker,
   preserveSourceEvidence,
   withContentApproval
 } from './cmq-source-verify';
@@ -550,31 +547,6 @@ export class QuestionsController {
     } catch (error) {
       return null;
     }
-  }
-
-  /**
-   * The source document an explicit approval must be re-proved against.
-   *
-   * Unlike `questionSource`, this never answers `null`: approving content is a
-   * claim that this workspace's own document still contains it, so a request
-   * that can not produce that document is refused instead of being grounded in
-   * the metadata stored earlier. The document is read from the server's own
-   * store, inside this workspace only — the id the evidence names first, and
-   * failing that a document of this workspace with exactly the same bytes, which
-   * is the same source uploaded again after its row was removed. A document of
-   * another workspace is indistinguishable from a missing one.
-   */
-  private async approvalSource(workspaceId: string, payload: any): Promise<Record<string, any>> {
-    const cmq = payload && payload.cmq;
-    if (!cmq || typeof cmq !== 'object' || Array.isArray(cmq) || !Object.keys(cmq).length) {
-      throw errors.validation(CMQ_SOURCE_BLOCK_MISSING_MESSAGE);
-    }
-    const evidence = cmq.sourceEvidence;
-    const documentId = evidence && typeof evidence.documentId === 'string' ? evidence.documentId : '';
-    if (!documentId || !isUuid(documentId)) throw errors.validation(CONTENT_SOURCE_UNAVAILABLE_MESSAGE);
-    const source = await this.cmqSources.sourceForEvidence(workspaceId, evidence);
-    if (!source) throw errors.validation(CONTENT_SOURCE_UNAVAILABLE_MESSAGE);
-    return source;
   }
 
   /** The approvals this teacher has given in this session (for resuming it). */  @Get('workspaces/:workspaceId/cmq-reviews/:reviewId')
