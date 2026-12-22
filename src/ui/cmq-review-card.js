@@ -3,10 +3,11 @@
  *
  * The card is built for fast review of a long list: at rest it shows only the
  * question number, its text, and small coloured badges for type, subject,
- * marks, source validation and the teacher's own decision. The full editor —
- * every supported field, the answer key per type, formulas, confidence and the
+ * marks, the fields still missing and the teacher's own decision. The full
+ * editor — every supported field, the answer key per type, formulas and the
  * attached images — opens for one question at a time from its «ویرایش» button
- * and folds back after saving.
+ * and folds back after saving. No source document, page, excerpt, extraction
+ * confidence or match verdict is shown anywhere on it.
  *
  * The card only *collects* a patch and reports the teacher's actions through
  * callbacks; the caller applies it (`CM.CMQ.applyDraftPatch`) and persists the
@@ -27,10 +28,6 @@
     review: { label: 'نیازمند بازبینی', tone: 'orange', icon: 'eye' },
     invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
   };
-
-  function pct(value) {
-    return value == null ? '—' : U.faNum(Math.round(value * 100)) + '٪';
-  }
 
   function statusChip(status) {
     const meta = STATUS[status] || STATUS.review;
@@ -183,42 +180,13 @@
     return list;
   }
 
-  function confidencePanel(draft) {
-    const c = draft.confidence || {};
-    const rows = [
-      ['متن سؤال', c.text],
-      ['گزینه‌ها', c.options],
-      ['پاسخ صحیح', c.answer],
-      ['بارم', c.score],
-      ['تفسیر تصویر', c.image]
-    ].filter((row) => row[1] != null);
-    const wrap = h('div', { class: 'cmq-confidence' },
-      h('div', { class: 'cmq-confidence-head' },
-        h('span', { text: 'اطمینان استخراج' }),
-        h('b', { text: pct(c.overall) })
-      )
-    );
-    if (rows.length) {
-      const list = h('div', { class: 'cmq-confidence-rows' });
-      rows.forEach((row) => {
-        list.appendChild(h('div', { class: 'cmq-confidence-row' },
-          h('span', { text: row[0] }),
-          h('span', { class: 'cmq-bar' }, h('i', { style: { width: Math.round(row[1] * 100) + '%' } })),
-          h('em', { text: pct(row[1]) })
-        ));
-      });
-      wrap.appendChild(list);
-    }
-    return wrap;
-  }
-
   /**
    * The question's own information, beside the editor.
    *
-   * It shows what the extractor recorded about the question itself — its
-   * package type, how confident it was, its images, formulas and warnings. It
-   * deliberately shows no source document, page, excerpt or match status: the
-   * teacher reviews the question, not a PDF.
+   * It shows what the package recorded about the question itself — its package
+   * type, its images, formulas and warnings. It deliberately shows no source
+   * document, page, excerpt, extraction confidence or match status: the teacher
+   * reviews the question, not a PDF, and nothing here decides the approval.
    */
   function infoPanel(draft) {
     const panel = h('aside', { class: 'cmq-source' });
@@ -232,8 +200,6 @@
         h('span', { text: Q.CMQ_TYPES[draft.originalType] || draft.originalType })
       ));
     }
-    panel.appendChild(confidencePanel(draft));
-
     const gallery = D.assetGallery(draft.assets, { alt: 'تصویر سؤال' });
     if (gallery) {
       panel.appendChild(h('div', { class: 'cmq-source-block' }, h('b', { text: 'تصویرهای سؤال' }), gallery));
@@ -293,8 +259,13 @@
     // letting the request fail.
     const approvable = Q.isTeacherApprovable(q);
     const missing = Q.missingMandatoryFields(q);
+    // The card's own state is completeness and the teacher's decision, nothing
+    // else: a structurally unusable draft is red, a complete one green, a draft
+    // with a missing mandatory field orange. No extraction confidence and no
+    // source verdict reaches this class.
+    const stateClass = q.status === 'invalid' ? 'invalid' : (approvable ? 'high' : 'review');
     const card = h('article', {
-      class: 'cmq-q cmq-compact cmq-q-' + q.status +
+      class: 'cmq-q cmq-compact cmq-q-' + stateClass +
         (opts.approved ? ' is-approved' : '') +
         (opts.excluded ? ' is-excluded' : '')
     });
@@ -372,7 +343,7 @@
       placeholder: 'بارم'
     });
     const scoreHint = q.scoreState === 'pdf'
-      ? 'بارم اعلام‌شده در PDF (بدون تغییر)'
+      ? 'بارم اعلام‌شده در بسته؛ می‌توانید آن را تغییر دهید.'
       : q.scoreState === 'invalid'
         ? 'بارم بسته معتبر نبود؛ مقدار درست را وارد کنید.'
         : q.scoreState === 'missing'

@@ -18,10 +18,10 @@ const Q = CM.CMQ;
  * uploaded file.
  *
  * Approval no longer depends on that document: a draft still arrives with the
- * package's content verdict, and every edit is re-grounded against the same
- * page, but the verdict is package metadata — only a missing mandatory field
- * or the teacher's own decision blocks an approval. The fixture builds one page
- * that contains the questions it is asked about (plus a small shared
+ * package's content verdict, but the verdict is package metadata — only a
+ * missing mandatory field or the teacher's own decision blocks an approval, and
+ * an edit in review is never compared with that page. The fixture builds one
+ * page that contains the questions it is asked about (plus a small shared
  * vocabulary), which is what a real uploaded file would look like.
  */
 function reportOf(questions, extraText) {
@@ -187,7 +187,7 @@ test('review session — an invalid question can not be approved', () => {
   // it approvable, and only then.
   R.update(session, 'q-1', { options: ['۳', '۴'], correct: 0 });
   assert.equal(session.items[0].draft.status !== 'invalid', true);
-  assert.equal(session.items[0].draft.content.verdict, 'verified', 'the corrected question is re-grounded in the document');
+  assert.notEqual(session.items[0].draft.content.verdict, 'verified', 'no document is re-read when the teacher fixes a question');
   assert.equal(R.approve(session, 'q-1', 'hash-2').approved, true);
 
   // A complete draft that is invalid for another reason — an error warning on
@@ -319,4 +319,17 @@ test('review session — a teacher-corrected grade is the grade that is imported
   R.update(session, 'q-1', { grade: 'هفتم' });
   R.approve(session, 'q-1', 'h1');
   assert.equal(R.payloads(session)[0].question.grade, 'هفتم');
+});
+
+test('review session — changing a score the package stated is the teacher’s edit and drops the approval', () => {
+  setup();
+  const session = R.create(reportOf([mcq()]));
+  assert.equal(session.items[0].draft.scoreState, 'pdf', 'the package stated this score');
+  assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
+
+  const item = R.update(session, 'q-1', { points: 3 });
+  assert.equal(item.draft.points, 3);
+  assert.equal(item.draft.scoreState, 'teacher', 'the package no longer owns the score');
+  assert.equal(item.approved, false, 'the approval belonged to the previous content');
+  assert.equal(R.approve(session, 'q-1', 'h2').approved, true, 'the corrected question can be approved again');
 });

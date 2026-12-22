@@ -440,11 +440,12 @@ test('fixing the answer in review clears the rejection for that question only', 
   assert.equal(refused.reason, 'incomplete');
   assert.deepEqual(refused.missing.map((row) => row.field), ['answer']);
   // The teacher replaces the invented text with the real sentence and the right
-  // option: the question is re-grounded against the same uploaded document and
-  // the rejection is cleared for that question only.
+  // option. The edit is not compared with any document: the approval rests on the
+  // teacher's decision about a complete question, so the rejection is cleared for
+  // that question only and nothing is re-read to prove it.
   R.update(session, 'q-2', { text: 'حاصل ۲+۲ چند است؟', correct: 1 });
   assert.notEqual(session.items[1].draft.content.verdict, 'rejected');
-  assert.equal(session.items[1].draft.content.verdict, 'verified');
+  assert.notEqual(session.items[1].draft.content.verdict, 'verified', 'no document is re-read on an edit');
   assert.equal(session.items[0].draft.content.verdict, 'verified', 'the other question is untouched');
   assert.equal(R.approve(session, 'q-2', 'h2').approved, true);
 });

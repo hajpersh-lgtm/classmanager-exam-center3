@@ -146,9 +146,6 @@
         updatedAt: U.nowIso(),
         status: 'review',
         manifest: result.manifest,
-        // The extraction of the uploaded document the package was validated
-        // against. Every later edit is re-grounded against it.
-        source: result.source || null,
         report: {
           warnings: result.warnings || [],
           ignored: result.ignored || [],
@@ -192,12 +189,9 @@
       const batch = requireEditableBatch(st, batchId);
       const index = findDraft(batch, draftId);
       const current = batch.questions[index];
-      // Re-grounded against the extraction of the uploaded document this batch
-      // was validated with, never the package's own page text.
-      const next = Q.applyDraftPatch(current, patch, {
-        source: batch.source || null,
-        claimedHash: batch.manifest && batch.manifest.source ? batch.manifest.source.sha256 : null
-      });
+      // The edit is validated by the shared schema and nothing else: it is not
+      // compared with a document, a page or a match verdict.
+      const next = Q.applyDraftPatch(current, patch);
       next.id = current.id;
       next.order = current.order;
       next.cmqId = current.cmqId;
@@ -321,9 +315,10 @@
   }
 
   /**
-   * The rows the allocation helpers work on. A score the PDF stated, or one on
-   * a question the teacher already approved (or that is already in the bank),
-   * is their decision and is never redistributed.
+   * The rows the allocation helpers work on. A score on a question the teacher
+   * already approved (or that is already in the bank) is their decision and is
+   * never redistributed; every other score is theirs to change, including one
+   * the package stated.
    */
   function scoreRows(batch) {
     return batch.questions.map((q) => ({
@@ -334,7 +329,7 @@
       answer: q.answer,
       explanation: q.explanation,
       acceptedAnswers: q.acceptedAnswers,
-      locked: q.scoreState === 'pdf' || q.approved === true || !!q.bankQuestionId
+      locked: q.approved === true || !!q.bankQuestionId
     }));
   }
 
@@ -391,7 +386,7 @@
         const points = byId.get(q.id);
         if (points == null || points === q.points) return;
         q.points = points;
-        q.scoreState = q.scoreState === 'pdf' ? 'pdf' : 'teacher';
+        q.scoreState = 'teacher';
         q.warnings = (q.warnings || []).filter((w) => w.code !== 'SCORE_MISSING' && w.code !== 'SCORE_INVALID');
         q.status = Q.deriveStatus(q, thresholds);
         applied += 1;

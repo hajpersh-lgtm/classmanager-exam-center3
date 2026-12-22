@@ -255,6 +255,16 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     );
   }
 
+  async function revoke(actor: Actor, reviewId: string, draftKey: string) {
+    return helpers.api(
+      ctx,
+      'DELETE',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/approvals/${draftKey}`,
+      undefined,
+      actor.token
+    );
+  }
+
   async function importOne(actor: Actor, reviewId: string, draftKey: string, question: any) {
     return helpers.api(
       ctx,
@@ -799,6 +809,36 @@ test('CMQ source grounding — only the uploaded document verifies a question', 
     assert.equal(evidence.documentId, null, 'there was no document to ground it in');
     assert.equal(evidence.approval.by, actor.userId, 'the teacher approval is recorded');
     assert.match(String(evidence.approval.signature || ''), /^[a-f0-9]{64}$/, 'and signed by the server');
+  });
+
+  await t.test('a withdrawn approval on a document-less review lets nothing into the bank', async () => {
+    const actor = await teacher('پس‌گرفتن بدون سند');
+    const opened = await openReview(actor, {});
+    const question = groundedQuestion();
+    assert.equal((await approve(actor, opened.body.review.id, 'q-1', question)).status, 201);
+
+    // Withdrawing the approval needs no document either: it removes the only
+    // thing that authorizes the import, so the draft stays out of the bank.
+    const revoked = await revoke(actor, opened.body.review.id, 'q-1');
+    assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+    assert.equal(revoked.body.ok, true);
+    const refused = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    const rows = await ctx.dataSource.query('SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1', [
+      actor.workspaceId
+    ]);
+    assert.equal(rows[0].n, 0, 'a withdrawn approval authorizes nothing');
+
+    // The teacher may approve the same reviewed content again; the import then
+    // goes through, still without any document.
+    assert.equal((await approve(actor, opened.body.review.id, 'q-1', question)).status, 201);
+    const imported = await importOne(actor, opened.body.review.id, 'q-1', question);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    assert.equal(stored[0].payload.cmq.sourceEvidence.documentId, null);
+    assert.equal(stored[0].payload.cmq.sourceEvidence.approval.by, actor.userId);
   });
 
   await t.test('a document deleted before the approval does not refuse it', async () => {

@@ -2335,13 +2335,6 @@
   }
 
   /**
-   * The content validation report: how many questions the uploaded document
-   * backs, which ones it does not, and why.
-   *
-   * It is per question on purpose — one out-of-source question is named and
-   * kept out, and the rest of the package stays reviewable.
-   */
-  /**
    * The completeness report of a package.
    *
    * It counts how many questions are ready to approve and names the mandatory
@@ -2561,7 +2554,7 @@
         h('div', { class: 'cmq-panel-head' },
           h('div', null,
             h('h3', { text: 'بستهٔ CMQ' }),
-            h('p', { text: 'همهٔ سؤال‌ها از همین بسته خوانده می‌شوند و تأیید هر سؤال با تصمیم خود شما ثبت می‌شود؛ نیازی به بارگذاری سند منبع نیست.' })
+            h('p', { text: 'همهٔ سؤال‌ها از همین بسته خوانده می‌شوند و تأیید هر سؤال با تصمیم خود شما ثبت می‌شود.' })
           ),
           D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')
         ),
@@ -3077,8 +3070,7 @@
       D.append(m.body, [
         h('div', { class: 'cmq-exam-summary' },
           D.badge(U.faNum(plan.count) + ' سؤال تأییدشده', 'violet'),
-          D.badge('بارم کل ' + U.faNum(plan.total), 'green'),
-          plan.sourceFile ? D.badge('منبع: ' + plan.sourceFile, 'gray') : null
+          D.badge('بارم کل ' + U.faNum(plan.total), 'green')
         ),
         h('div', { class: 'cmq-exam-grid' },
           D.field('عنوان آزمون *', title),
@@ -3098,7 +3090,7 @@
 
     ctx().setView(body, [
       ctx().pageHead(
-        'بازبینی بسته: ' + (session.sourceFile || 'CMQ'),
+        'بازبینی بستهٔ CMQ',
         'کارت‌ها فشرده‌اند؛ برای دیدن جزئیات فقط همان سؤال را باز کنید، تأیید کنید و به سؤال بعدی بروید. فقط سؤال‌های تأییدشده وارد بانک سؤال یا آزمون می‌شوند.',
         [backButton]
       ),
@@ -3106,7 +3098,7 @@
         h('div', { class: 'cmq-panel-head' },
           h('div', { class: 'inline' },
             h('h3', { text: 'خلاصهٔ بسته' }),
-            D.infoTip('تعداد سؤال‌ها بر اساس کامل‌بودن فیلدهای اجباری دسته‌بندی شده است: «کامل» یعنی همهٔ فیلدهای اجباری پر است و آمادهٔ تأیید شماست، «نیازمند تکمیل» یعنی باید فیلدهای نام‌برده را کامل کنید. تأیید هر سؤال با تصمیم خود شما ثبت می‌شود و به سند منبع نیازی نیست.'),
+            D.infoTip('تعداد سؤال‌ها بر اساس کامل‌بودن فیلدهای اجباری دسته‌بندی شده است: «کامل» یعنی همهٔ فیلدهای اجباری پر است و آمادهٔ تأیید شماست، «نیازمند تکمیل» یعنی باید فیلدهای نام‌برده را کامل کنید. تأیید هر سؤال با تصمیم خود شما ثبت می‌شود.'),
             D.badge('جلسه بازبینی ' + String(review.id).slice(0, 8), 'gray')
           ),
           filter
@@ -3143,9 +3135,9 @@
     const data = exam || {};
     // The chosen questions keep an explicit order; it is sent as the array
     // order, which the server stores as each question's position.
-    // `locked` marks a score the PDF stated: it is preserved exactly and kept
-    // out of every automatic split/rebalance.
-    let chosen = (data.questions || []).map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0, locked: false }));
+    // Every score belongs to the teacher: nothing here is locked to the package
+    // or to any document, so a split or a rebalance may change all of them.
+    let chosen = (data.questions || []).map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }));
     const bankById = new Map(questions.map((row) => [row.id, row]));
 
     const title = D.input({ value: data.title || '', placeholder: 'عنوان آزمون' });
@@ -3260,8 +3252,7 @@
               }
               chosen.push({
                 questionId: question.id,
-                points: Number(question.points) || 1,
-                locked: question.scoreState === 'pdf'
+                points: Number(question.points) || 1
               });
               added += 1;
             });
@@ -3287,9 +3278,10 @@
 
     // ------------------------------------------------------- scoring (بارم‌بندی)
     // The exam total is the sum of the per-question points and is shown live.
-    // A score the PDF stated is locked: neither the even split nor the
-    // proportional rebalancing changes it. Both run only from a teacher action,
-    // and the score table is confirmed once more before publishing.
+    // Every score is the teacher's to change: the even split and the
+    // proportional rebalancing may touch any of them. Both run only from a
+    // teacher action, and the score table is confirmed once more before
+    // publishing.
     const DEFAULT_TOTAL = CM.scoring.DEFAULT_TOTAL;
     const scoreTotal = h('span', { class: 'badge badge-violet', text: '' });
     const scoreDiff = h('span', { class: 'badge', text: '' });
@@ -3299,10 +3291,6 @@
     function targetTotal() {
       const target = Number(targetInput.value) || 0;
       return target > 0 ? target : 0;
-    }
-
-    function lockedCount() {
-      return chosen.filter((row) => row.locked).length;
     }
 
     function chosenTotal() {
@@ -3330,24 +3318,22 @@
         scoreDiff.textContent = 'کمتر از هدف: ' + U.faNum(-diff);
         scoreDiff.className = 'badge badge-orange';
       }
-      const locked = lockedCount();
       scoreHint.textContent =
-        'بارم کل آزمون همان مجموع بارم سؤال‌هاست و پیش از انتشار، جدول بارم‌ها را تأیید می‌کنید.' +
-        (locked ? ' ' + U.faNum(locked) + ' بارم اعلام‌شده در PDF ثابت می‌ماند.' : '');
+        'بارم کل آزمون همان مجموع بارم سؤال‌هاست و پیش از انتشار، جدول بارم‌ها را تأیید می‌کنید.';
     }
 
     function guidance(reason) {
       switch (reason) {
         case 'TARGET_TOO_LOW':
-          return 'با بارم‌های ثابت و حداقل ۰٫۲۵ برای هر سؤال، رسیدن به این مجموع ممکن نیست؛ بارم کل هدف یا بارم سؤال‌ها را اصلاح کنید.';
+          return 'با حداقل ۰٫۲۵ برای هر سؤال، رسیدن به این مجموع ممکن نیست؛ بارم کل هدف یا بارم سؤال‌ها را اصلاح کنید.';
         case 'TARGET_TOO_HIGH':
           return 'با سقف ۱۰۰ برای هر سؤال، رسیدن به این مجموع ممکن نیست؛ بارم کل هدف را کم کنید.';
         case 'TARGET_INVALID':
-          return 'بارم‌های ثابت PDF از بارم کل هدف بیشتر است؛ بارم کل هدف را افزایش دهید.';
+          return 'بارم کل هدف معتبر نیست؛ یک عدد مثبت وارد کنید.';
         case 'TARGET_NOT_QUARTER':
           return 'برای تقسیم مساوی، بارم کل هدف را مضربی از ۰٫۲۵ وارد کنید.';
         case 'NO_ADJUSTABLE':
-          return 'همه سؤال‌ها بارم ثابت PDF دارند؛ بارم‌ها را دستی تعیین کنید.';
+          return 'سؤالی برای تقسیم خودکار در دسترس نیست؛ بارم‌ها را دستی تعیین کنید.';
         default:
           return 'بارم کل هدف یا بارم سؤال‌ها را اصلاح کنید.';
       }
@@ -3373,7 +3359,7 @@
     }
 
     // Suggests an even split of the target total in 0.25 steps. It runs only on
-    // the teacher's click, and a score the PDF stated stays untouched.
+    // the teacher's click and may change every score in the table.
     function suggestPoints() {
       if (!chosen.length) {
         D.toast('ابتدا سؤال اضافه کنید.', 'error');
@@ -3384,20 +3370,13 @@
         D.toast('بارم کل هدف را وارد کنید.', 'error');
         return;
       }
-      const adjustable = chosen.filter((row) => !row.locked);
-      if (!adjustable.length) {
-        D.toast(guidance('NO_ADJUSTABLE'), 'error');
-        return;
-      }
-      const lockedSum = chosen.filter((row) => row.locked).reduce((sum, row) => sum + (Number(row.points) || 0), 0);
-      const result = CM.scoring.evenSplit(target - lockedSum, adjustable.length);
+      const result = CM.scoring.evenSplit(target, chosen.length);
       if (!result.ok) {
         D.toast(guidance(result.reason), 'error');
         return;
       }
       let cursor = 0;
       chosen.forEach((row) => {
-        if (row.locked) return;
         row.points = result.points[cursor];
         cursor += 1;
       });
@@ -3428,9 +3407,6 @@
             return;
           }
           entry.points = scored.value;
-          // A manual change is the teacher taking control of this score, so it
-          // is no longer locked to the PDF value.
-          entry.locked = false;
           updateScoreSummary();
           rebalanceAfterEdit(index);
           drawChosen();
@@ -3448,7 +3424,6 @@
             h(
               'div',
               { class: 'inline' },
-              entry.locked ? D.badge('بارم PDF', 'green') : null,
               h('span', { class: 'muted small', text: 'بارم' }),
               points,
               D.iconButton('up', 'انتقال به بالا', () => moveChosen(index, -1)),
@@ -3471,25 +3446,13 @@
 
     drawChosen();
 
-    // The bank knows how each score was decided; a PDF score stays locked.
-    function syncLockedScores() {
-      chosen.forEach((entry) => {
-        const question = bankById.get(entry.questionId);
-        if (question) entry.locked = question.scoreState === 'pdf';
-      });
-    }
-
     // Fill in the text of already-chosen questions without loading the bank.
     async function hydrateChosen() {
       const missing = chosen.map((row) => row.questionId).filter((id) => id && !bankById.has(id));
-      if (!missing.length) {
-        syncLockedScores();
-        return;
-      }
+      if (!missing.length) return;
       try {
         const rows = await client().post(wsPath('/questions/lookup'), { ids: missing });
         rows.forEach((row) => bankById.set(row.id, row));
-        syncLockedScores();
         drawChosen();
       } catch (error) {
         /* a missing detail never blocks editing the exam */

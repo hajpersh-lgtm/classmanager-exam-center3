@@ -60,10 +60,6 @@
       sourceFile: opts.sourceFile || '',
       autoGradeOnly: opts.autoGradeOnly === true,
       report: report || {},
-      // The extraction of the uploaded document this package was checked
-      // against. Edits are re-grounded against it, so a corrected question is
-      // judged against the real file and never against the package's claims.
-      source: (report && report.source) || null,
       items: items
     };
   }
@@ -111,15 +107,10 @@
    */
   function update(session, key, patch) {
     const item = find(session, key);
-    // The session's report carries the package manifest, so an edited question
-    // is re-matched against the same source pages it was imported with.
-    const manifest = session && session.report ? session.report.manifest : null;
-    item.draft = Q.applyDraftPatch(item.draft, patch || {}, {
-      // Re-grounded against the same uploaded document, never the package's
-      // own page text.
-      source: session && session.source ? session.source : null,
-      claimedHash: manifest && manifest.source ? manifest.source.sha256 : null
-    });
+    // The edit is validated by the same function the offline workspace uses, and
+    // it is not compared with any document: the teacher's own review is what
+    // decides, and no PDF, extracted text or match verdict takes part here.
+    item.draft = Q.applyDraftPatch(item.draft, patch || {});
     item.draft.status = Q.deriveStatus(item.draft);
     item.approved = false;
     item.approvalHash = null;

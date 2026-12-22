@@ -13,25 +13,7 @@
   const I = CM.ImportService;
   const h = D.h;
 
-  const STATUS = {
-    high: { label: 'استخراج مطمئن', tone: 'green', icon: 'check' },
-    review: { label: 'نیازمند بازبینی', tone: 'orange', icon: 'eye' },
-    invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
-  };
-
   const filterState = {};
-
-  function pct(value) {
-    return value == null ? '—' : U.faNum(Math.round(value * 100)) + '٪';
-  }
-
-  function statusChip(status) {
-    const meta = STATUS[status] || STATUS.review;
-    return h('span', { class: 'cmq-status cmq-status-' + status },
-      D.icon(meta.icon, 14),
-      h('b', { text: meta.label })
-    );
-  }
 
   /** How this question will be marked once it is in the bank. */
   function gradingBadge(type) {
@@ -85,8 +67,6 @@
       const stats = result.stats;
       wrap.appendChild(h('div', { class: 'chip-row', style: { marginTop: '10px' } },
         D.badge(U.faNum(stats.questionCount) + ' سؤال', 'violet'),
-        D.badge(U.faNum(stats.byStatus.high || 0) + ' مطمئن', 'green'),
-        D.badge(U.faNum(stats.byStatus.review || 0) + ' نیازمند بازبینی', 'orange'),
         D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red'),
         D.badge(U.faNum(stats.assetCount || 0) + ' تصویر', 'gray')
       ));
@@ -315,39 +295,9 @@
     container.appendChild(listCard);
 
     container.appendChild(h('section', { class: 'card cmq-card-panel cmq-help' },
-      h('h3', { text: 'دو روش ورود سؤال' }),
-      h('p', { text: 'روش ۱ (فعال): استخراج با هوش مصنوعی به‌صورت دستی، تحویل بسته CMQ، بازبینی و تأیید معلم.' }),
-      h('p', { text: 'روش ۲ (آینده): بارگذاری مستقیم PDF و استخراج خودکار در سرور. این روش هنوز پیاده‌سازی نشده و در این نسخه هیچ استخراج خودکاری انجام نمی‌شود؛ معماری آن در مستندات مشخص شده است.' })
+      h('h3', { text: 'روش ورود سؤال' }),
+      h('p', { text: 'استخراج با هوش مصنوعی به‌صورت دستی، تحویل بسته CMQ، بازبینی و تأیید معلم. این برنامه هیچ سندی را بارگذاری، مقایسه یا تطبیق نمی‌دهد.' })
     ));
-  }
-
-  function confidencePanel(q) {
-    const c = q.confidence || {};
-    const rows = [
-      ['متن سؤال', c.text],
-      ['گزینه‌ها', c.options],
-      ['پاسخ صحیح', c.answer],
-      ['بارم', c.score],
-      ['تفسیر تصویر', c.image]
-    ].filter((row) => row[1] != null);
-    const wrap = h('div', { class: 'cmq-confidence' },
-      h('div', { class: 'cmq-confidence-head' },
-        h('span', { text: 'اطمینان استخراج' }),
-        h('b', { text: pct(c.overall) })
-      )
-    );
-    if (rows.length) {
-      const list = h('div', { class: 'cmq-confidence-rows' });
-      rows.forEach((row) => {
-        list.appendChild(h('div', { class: 'cmq-confidence-row' },
-          h('span', { text: row[0] }),
-          h('span', { class: 'cmq-bar' }, h('i', { style: { width: Math.round(row[1] * 100) + '%' } })),
-          h('em', { text: pct(row[1]) })
-        ));
-      });
-      wrap.appendChild(list);
-    }
-    return wrap;
   }
 
   function sourcePanel(q) {
@@ -358,18 +308,12 @@
     panel.appendChild(h('div', { class: 'cmq-source-head' },
       h('b', { text: 'اطلاعات سؤال' })
     ));
-    panel.appendChild(h('div', { class: 'cmq-source-line' },
-      h('span', { class: 'muted', text: 'منشأ پاسخ: ' }),
-      D.badge(Q.PROVENANCE_LABELS[q.provenance] || Q.PROVENANCE_LABELS.unknown,
-        q.provenance === 'explicit' ? 'green' : q.provenance === 'teacher_confirmed' ? 'violet' : q.provenance === 'inferred' ? 'orange' : 'gray')
-    ));
     if (q.originalType && q.originalType !== 'manual') {
       panel.appendChild(h('div', { class: 'cmq-source-line' },
         h('span', { class: 'muted', text: 'نوع در بسته: ' }),
         h('span', { text: Q.CMQ_TYPES[q.originalType] || q.originalType })
       ));
     }
-    panel.appendChild(confidencePanel(q));
 
     const gallery = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
     if (gallery) {
@@ -425,10 +369,10 @@
         )
       ),
       h('div', { class: 'cmq-q-badges' },
-        statusChip(q.status),
+        approvable ? D.badge('کامل و آمادهٔ تأیید', 'green') : D.badge('نیازمند تکمیل', 'orange'),
         gradingSlot,
         q.approved ? D.badge('تأییدشده', 'green') : null,
-        q.scoreState === 'pdf' || q.approved ? D.badge('بارم قفل', 'gray') : null,
+        q.approved ? D.badge('بارم تأییدشده', 'gray') : null,
         q.bankQuestionId ? D.badge('در بانک سؤال', 'violet') : null
       ),
       h('div', { class: 'cmq-q-tools' },
@@ -448,8 +392,8 @@
       Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
       q.type === 'unsupported' ? 'mcq' : q.type
     );
-    // A missing or unusable score stays empty so the teacher decides it; an
-    // exact score from the PDF is shown unchanged.
+    // A missing or unusable score stays empty so the teacher decides it; a score
+    // the package stated is filled in and stays editable.
     const points = D.input({
       type: 'number',
       min: '0.25',
@@ -460,7 +404,7 @@
       placeholder: 'بارم'
     });
     const scoreHint = q.scoreState === 'pdf'
-      ? 'بارم اعلام‌شده در PDF (بدون تغییر)'
+      ? 'بارم اعلام‌شده در بسته؛ می‌توانید آن را تغییر دهید.'
       : q.scoreState === 'invalid'
         ? 'بارم بسته معتبر نبود؛ مقدار درست را وارد کنید.'
         : q.scoreState === 'missing'
@@ -855,36 +799,6 @@
     ]);
   }
 
-  function openThresholds(batch) {
-    const settings = I.getSettings();
-    const high = D.input({ type: 'number', min: '0.05', max: '1', step: '0.05', dir: 'ltr', value: String(settings.high) });
-    const review = D.input({ type: 'number', min: '0.01', max: '0.99', step: '0.05', dir: 'ltr', value: String(settings.review) });
-    const m = D.modal({
-      title: 'آستانه‌های اطمینان',
-      subtitle: 'وضعیت «استخراج مطمئن» تنها وقتی تعیین می‌شود که همه شاخص‌های اطمینان از آستانه بالا بیشتر باشند و پاسخ در منبع صریح باشد.',
-      footer: [
-        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-        D.button('ذخیره و بازمحاسبه', {
-          onclick: () => {
-            try {
-              I.saveSettings({ high: Number(high.value), review: Number(review.value) });
-              I.revalidateBatch(batch.id);
-              m.close();
-              D.toast('آستانه‌ها ذخیره و وضعیت سؤال‌ها بازمحاسبه شد.', 'ok');
-              CM.shell.refresh();
-            } catch (err) {
-              D.toast(err.message || 'ذخیره آستانه‌ها انجام نشد.', 'error');
-            }
-          }
-        })
-      ]
-    });
-    D.append(m.body, [
-      h('div', { class: 'cmq-field-row' }, D.field('آستانه اطمینان بالا', high), D.field('آستانه بازبینی', review)),
-      h('p', { class: 'tiny muted', text: 'مقادیر بین ۰ و ۱ هستند؛ آستانه بالا باید بزرگ‌تر از آستانه بازبینی باشد. این تنظیمات در فضای کاری ذخیره می‌شوند.' })
-    ]);
-  }
-
   function renderReview(container, batch) {
     const counts = I.summarizeBatch(batch);
     const locked = batch.status === 'committed';
@@ -899,8 +813,6 @@
 
     const summary = h('div', { class: 'chip-row', style: { marginBottom: '14px' } },
       D.badge(U.faNum(counts.total) + ' سؤال', 'gray'),
-      D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
-      D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
       D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
       counts.incomplete ? D.badge(U.faNum(counts.incomplete) + ' نیازمند تکمیل', 'orange') : null,
       D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
@@ -987,7 +899,7 @@
         D.button('توزیع مجدد باقی‌مانده', { variant: 'secondary', small: true, disabled: !canAllocate, onclick: () => applyScores('remaining') }),
         D.button('تقسیم مساوی', { variant: 'ghost', small: true, disabled: !canAllocate, onclick: () => applyScores('even') })
       ),
-      h('p', { class: 'tiny muted', style: { marginTop: '6px' }, text: 'سؤال‌های تأییدشده و بارم‌های اعلام‌شده در PDF قفل هستند و در توزیع تغییر نمی‌کنند؛ بارم هر سؤال را هم می‌توانید دستی ویرایش کنید.' }),
+      h('p', { class: 'tiny muted', style: { marginTop: '6px' }, text: 'بارم سؤال‌های تأییدشده و منتقل‌شده در توزیع تغییر نمی‌کند؛ بارم بقیه را هم می‌توانید دستی ویرایش کنید.' }),
       scoreMismatch
         ? D.notice((teacherTotal
           ? 'مجموع بارم سؤال‌ها با بارم کل آزمون برابر نیست'
@@ -1000,23 +912,7 @@
     ));
 
     const actions = h('div', { class: 'cmq-actions' },
-      D.button('تأیید همه سؤال‌های مطمئن', {
-        variant: 'secondary',
-        small: true,
-        icon: 'check',
-        disabled: locked || counts.high <= counts.approved,
-        onclick: () => {
-          try {
-            const result = I.approveHighConfidence(batch.id);
-            D.toast(U.faNum(result.approved) + ' سؤال مطمئن تأیید شد.', 'ok');
-            CM.shell.refresh();
-          } catch (err) {
-            D.toast(err.message || 'تأیید گروهی انجام نشد.', 'error');
-          }
-        }
-      }),
       D.button('افزودن سؤال دستی', { variant: 'secondary', small: true, icon: 'plus', disabled: locked, onclick: () => openAddQuestion(batch) }),
-      D.button('آستانه‌های اطمینان', { variant: 'ghost', small: true, icon: 'filter', disabled: locked, onclick: () => openThresholds(batch) }),
       D.button('انتقال تأییدشده‌ها به بانک سؤال', {
         small: true,
         icon: 'download',

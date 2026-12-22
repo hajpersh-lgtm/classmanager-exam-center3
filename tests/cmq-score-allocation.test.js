@@ -202,7 +202,7 @@ test('the teacher states the exam total, and it outranks the package total', () 
   assert.equal(imports().totalScoreOf(imports().getBatch(batch.id)), 18);
 });
 
-test('the split never touches an approved question or a PDF score', () => {
+test('the split never touches an approved question, and a package score is adjustable', () => {
   const batch = batchOf([
     draft({ type: 'essay', difficulty: 'سخت', points: 4, scoreState: 'teacher', approved: true }),
     draft({ cmqId: 'q-2', number: '2', points: 2, scoreState: 'teacher' }),
@@ -213,10 +213,10 @@ test('the split never touches an approved question or a PDF score', () => {
   const after = imports().getBatch(batch.id);
   assert.equal(after.questions[0].points, 4, 'an approved score is the teacher’s decision');
   assert.equal(after.questions[0].approved, true, 'allocating never clears an approval');
-  assert.equal(after.questions[2].points, 2, 'a score stated by the PDF stays exact');
-  assert.equal(after.questions[2].scoreState, 'pdf');
+  assert.equal(after.questions[1].points + after.questions[2].points, 16, 'a score the package stated is redistributed like any other');
+  assert.equal(after.questions[2].scoreState, 'teacher', 'a redistributed score is the teacher’s own');
   assert.equal(sumOf(after.questions), 20);
-  assert.equal(result.applied, 1);
+  assert.equal(result.applied, 2);
 });
 
 test('a manual edit stays put until the teacher redistributes the remainder', () => {

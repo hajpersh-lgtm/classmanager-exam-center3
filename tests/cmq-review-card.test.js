@@ -12,7 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { byClass, buttons } = require('./support/content-admin-shim');
+const { byClass, buttons, findAll } = require('./support/content-admin-shim');
 const { CM } = require('./support/harness');
 
 const root = path.join(__dirname, '..');
@@ -92,6 +92,37 @@ test('review card — rendering never approves or saves anything by itself', () 
     onSave: (patch) => calls.push(['save', patch])
   });
   assert.deepEqual(calls, []);
+});
+
+test('review card — nothing on it comes from a document, a page or an extraction score', () => {
+  const card = renderCard(
+    completeDraft({
+      scoreState: 'pdf',
+      confidence: { overall: 0.42, text: 0.9, options: 0.8, answer: 0.7, score: 0.95, image: 0.3 },
+      sourceFile: 'physics-final.pdf',
+      page: 4,
+      content: {
+        verdict: 'rejected',
+        reasons: [{ code: 'CONTENT_SOURCE_MISMATCH', message: 'این متن در سند پیدا نشد.' }],
+        evidence: { documentId: 'doc-1', fileHash: 'a'.repeat(64), sourcePages: 4 }
+      }
+    })
+  );
+  const text = card.textContent;
+  // «تطبیق» alone is the matching question type's own wording («جفت‌های تطبیق»);
+  // what must never appear is a document, its page, its text or a verdict.
+  ['PDF', 'pdf', 'اطمینان', 'سند', 'تطبیق با سند', 'منبع'].forEach((word) => {
+    assert.equal(text.indexOf(word), -1, 'the card never shows «' + word + '»');
+  });
+  assert.equal(byClass(card, 'cmq-confidence').length, 0, 'no extraction-confidence block is rendered');
+});
+
+test('review card — a score the package stated is editable and named as the package’s', () => {
+  const card = renderCard(completeDraft({ scoreState: 'pdf', points: 2 }));
+  const points = findAll(card, (node) => node.tagName === 'INPUT' && String(node.value) === '2')[0];
+  assert.ok(points, 'the marks field is rendered with the package value');
+  assert.ok(!points.disabled, 'the teacher may change a score the package stated');
+  assert.ok(card.textContent.indexOf('بارم اعلام‌شده در بسته') >= 0, 'the hint names the package, not a PDF');
 });
 
 test('review card — the missing-fields notice lists exactly what the server requires', () => {

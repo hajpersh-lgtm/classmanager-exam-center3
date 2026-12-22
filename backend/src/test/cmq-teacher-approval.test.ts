@@ -359,6 +359,30 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
     );
   });
 
+  // -------------------------------------------------------------- 2b. needs edit
+
+  await t.test('a question sent back for editing loses its approval and stays out of exams', async () => {
+    const questionId = await createQuestion(owner, { text: 'سؤالی که معلم برای اصلاح برمی‌گرداند' });
+    const approved = await reviewDecision(owner, questionId, 'approved');
+    assert.ok([200, 201].includes(approved.status), JSON.stringify(approved.body));
+    assert.ok((await stored(questionId)).approval, 'the approval exists before the decision');
+
+    // «نیازمند اصلاح» is the third decision the panel offers, and it needs no
+    // document either: it only ever removes the authority the approval carried.
+    const needsEdit = await reviewDecision(owner, questionId, 'needs_edit');
+    assert.ok([200, 201].includes(needsEdit.status), JSON.stringify(needsEdit.body));
+    assert.notEqual(needsEdit.body.provenance.status, 'approved', 'a question sent back is not approved');
+
+    const { approval, review } = await stored(questionId);
+    assert.equal(approval, null, 'the earlier approval is dropped');
+    assert.equal(review && review.status, 'needs_edit');
+    assert.equal(review && review.by, owner.userId);
+
+    const exam = await createExam(owner, [questionId], 'آزمون سؤال نیازمند اصلاح');
+    assert.equal(exam.status, 422, JSON.stringify(exam.body));
+    assert.equal(await auditCount('cmq.question_reviewed', questionId), 2);
+  });
+
   // --------------------------------------------------------------- 3. incomplete
 
   await t.test('an incomplete question can not be approved — each refusal is explicit', async () => {

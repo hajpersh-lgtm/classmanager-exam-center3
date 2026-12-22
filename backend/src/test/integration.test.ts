@@ -2012,6 +2012,12 @@ test('Xdars API — integration', async (t) => {
       text,
       options: ['تأییدیه امضاشده', 'تأییدیه جعلی'],
       correct: 0,
+      // The mandatory package fields are required before any approval, and they
+      // are not what this test is about: it pins the signature, not completeness.
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل اول',
+      points: 1,
       cmq: {
         sourceFile: 'approval.pdf',
         questionId: 'q-approval',
