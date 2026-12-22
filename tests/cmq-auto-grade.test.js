@@ -158,6 +158,39 @@ test('the import door refuses a non-gradable draft that slipped past approval', 
   assert.equal(CM.Service.listQuestions({}).length, 0, 'nothing reached the bank');
 });
 
+test('the offline import door refuses a draft whose answer provenance was lost after approval', async () => {
+  setup();
+  const result = await validate(sixTypes());
+  const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
+  batch.questions.forEach((draft) => CM.ImportService.setApproval(batch.id, draft.id, true));
+  // A stored draft whose answer origin is no longer traceable — a tampered
+  // record, a package edited after approval — is refused at the bank door by
+  // the same rule the approval button applies.
+  CM.store.update((state) => {
+    const stored = state.imports.find((row) => row.id === batch.id);
+    stored.questions[0].provenance = 'unknown';
+  });
+  assert.throws(
+    () => CM.ImportService.commitApproved(batch.id),
+    (error) => error.code === 'NOT_AUTO_GRADABLE' && error.message.indexOf('منشأ پاسخ') >= 0
+  );
+  assert.equal(CM.Service.listQuestions({}).length, 0, 'nothing reached the bank');
+});
+
+test('the answer provenance gate accepts exactly the traceable origins', () => {
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'explicit' }), true);
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'inferred' }), true);
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed', edited: true }), true);
+  assert.equal(
+    CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed' }),
+    false,
+    'a package claim is not a teacher edit'
+  );
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'unknown' }), false);
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({}), false, 'a missing origin is unknown');
+  assert.equal(CM.CMQ.hasTraceableAnswerProvenance(null), false);
+});
+
 test('the ordinary mode still keeps and approves essays and short answers (requirements 11 to 13)', async () => {
   setup();
   const result = await validate(manualTypes());

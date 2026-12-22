@@ -115,3 +115,59 @@ test('the new-question defaults use the class grade before the profile grade', (
     'the class the teacher works in wins over the profile grade'
   );
 });
+
+test('the active class grade outranks the grade a previous form saved', () => {
+  defaults.remember('');
+  // A pair saved by an earlier question. It is a stored value, so it may only
+  // fill in when no class is in work.
+  defaults.rememberTaxonomy('پنجم', 'ریاضی');
+  const list = classes();
+  assert.deepEqual(
+    defaults.taxonomyDefaults({ profile: { grade: 'پنجم' } }, { classes: list, activeClassId: 'c-sixth-a' }),
+    { grade: 'ششم', subject: 'ریاضی' },
+    'a sixth-grade class in work beats the stored fifth-grade pair'
+  );
+  // The teacher switches to the fifth-grade class: the next form starts on
+  // fifth even though the stored pair still says sixth.
+  defaults.rememberTaxonomy('ششم', 'ریاضی');
+  assert.deepEqual(
+    defaults.taxonomyDefaults({ profile: { grade: 'ششم' } }, { classes: list, activeClassId: 'c-fifth' }),
+    { grade: 'پنجم', subject: 'ریاضی' },
+    'the changed active class replaces the stored grade'
+  );
+});
+
+test('without an active class the stored grade is the fallback, then the profile', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('ششم', 'ریاضی');
+  assert.deepEqual(
+    defaults.taxonomyDefaults({ profile: { grade: 'پنجم' } }, { classes: classes() }),
+    { grade: 'ششم', subject: 'ریاضی' },
+    'no class in work: the pair saved last is used'
+  );
+  defaults.rememberTaxonomy('', '');
+  assert.equal(
+    defaults.taxonomyDefaults({ profile: { grade: 'پنجم' } }, { classes: classes() }).grade,
+    'پنجم',
+    'and with nothing saved the profile grade remains the last resort'
+  );
+});
+
+test('an active class that is not in the list states no grade', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('', '');
+  const list = classes();
+  assert.equal(defaults.activeClassGrade({ classes: list, activeClassId: 'c-missing' }), '', 'an unknown id invents nothing');
+  assert.equal(defaults.activeClassGrade({ classes: list, activeClassId: 'c-fifth' }), 'پنجم');
+  assert.equal(defaults.defaultGrade({ classes: list, activeClassId: 'c-missing', workspace: { settings: { defaultGrade: 'ششم' } } }), 'ششم');
+});
+
+test('resolving the seeds never rewrites the context it read', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('ششم', 'ریاضی');
+  const list = classes();
+  const workspace = { settings: { defaultGrade: 'ششم' } };
+  const before = JSON.stringify({ list: list, workspace: workspace });
+  defaults.taxonomyDefaults({ profile: { grade: 'پنجم' } }, { classes: list, activeClassId: 'c-fifth', workspace: workspace });
+  assert.equal(JSON.stringify({ list: list, workspace: workspace }), before, 'a form value is never written back');
+});

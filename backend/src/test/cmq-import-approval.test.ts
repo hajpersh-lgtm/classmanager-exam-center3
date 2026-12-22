@@ -350,20 +350,24 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(shortApproval.status, 422, JSON.stringify(shortApproval.body));
     assert.match(JSON.stringify(shortApproval.body), /پاسخ کوتاه/, 'the server rejects short answer at approval');
 
-    // Approval no longer depends on a source verdict: an answer the extractor
-    // merely inferred is the teacher's to settle, and an explicit approval of
-    // complete content is enough. The approval itself is still a server-created
-    // record bound to the exact reviewed content.
+    // An answer whose origin is unknown can not pass this mode at all — not
+    // through a client-side checkbox, and not because a teacher approved the
+    // question. The gate reads the server's own sanitized block, so the refusal
+    // is the same for a direct API request that never touched the review screen.
     const unknownAnswer = cmqQuestion({
       cmq: { ...cmqQuestion().cmq, provenance: 'unknown' }
     });
     const unknownApproval = await approve(owner, reviewId, 'q-unknown', unknownAnswer, 1);
-    assert.equal(unknownApproval.status, 201, JSON.stringify(unknownApproval.body));
-    assert.match(
-      unknownApproval.body.approval.contentHash,
-      /^[a-f0-9]{64}$/,
-      'the approval binds the reviewed content even for an uncertain answer'
-    );
+    assert.equal(unknownApproval.status, 422, JSON.stringify(unknownApproval.body));
+    assert.match(JSON.stringify(unknownApproval.body), /منشأ پاسخ/, 'the refusal names the answer origin');
+
+    // A request that drops the provenance block altogether is the same case:
+    // an untraceable answer must not become an ordinary question that skips
+    // the check.
+    const strippedAnswer = cmqQuestion({ cmq: undefined });
+    const strippedApproval = await approve(owner, reviewId, 'q-stripped', strippedAnswer, 1);
+    assert.equal(strippedApproval.status, 422, JSON.stringify(strippedApproval.body));
+    assert.match(JSON.stringify(strippedApproval.body), /منشأ پاسخ/);
 
     const valid = cmqQuestion();
     const approved = await approve(owner, reviewId, 'q-valid', valid, 2);
@@ -380,6 +384,28 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     });
     const numericApproved = await approve(owner, reviewId, 'q-numeric', numeric, 3);
     assert.equal(numericApproved.status, 201, JSON.stringify(numericApproved.body));
+
+    // A key the teacher rewrote in the review screen arrives as the same
+    // `teacher_confirmed` claim the offline reader records. It is traceable — a
+    // human wrote it — so the automatic mode accepts it, while the stored row
+    // keeps the claim in `sourceProvenance` and never reports an unverifiable
+    // confirmation as the trusted state.
+    const editedAnswer = cmqQuestion({
+      cmq: { ...cmqQuestion().cmq, questionId: 'q-edited', provenance: 'teacher_confirmed' }
+    });
+    const editedApproval = await approve(owner, reviewId, 'q-edited', editedAnswer, 4);
+    assert.equal(editedApproval.status, 201, JSON.stringify(editedApproval.body));
+
+    // An approval for one content never authorizes another: swapping the answer
+    // for an untraceable one is refused by the same gate, before the content
+    // hash is even compared.
+    const swappedAnswerImport = await importBatch(owner, reviewId, [
+      { draftKey: 'q-valid', question: unknownAnswer }
+    ]);
+    assert.equal(swappedAnswerImport.status, 422, JSON.stringify(swappedAnswerImport.body));
+    assert.match(JSON.stringify(swappedAnswerImport.body), /منشأ پاسخ/);
+    assert.equal(await questionCount(owner.workspaceId), 0, 'the untraceable answer never reaches the bank');
+    assert.equal(await approvalCount(reviewId), 3, 'the refused import consumes no approval');
 
     // Even after valid questions were approved, a direct API caller cannot
     // replace one with an essay and rely on the client-side checkbox gate.
@@ -403,19 +429,28 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.ok(numericRow, 'the numeric question is stored as a numeric question');
     assert.equal(numericRow.numericAnswer, 42, 'the numeric answer survives server normalization');
 
-    // The uncertain draft imports too, on its own approval: the measured
-    // provenance is kept exactly as it was, and the approval recorded on the row
-    // is the server's own signature, not a client claim.
+    // The untraceable draft has no approval to spend: the approval route refused
+    // it, so the import door refuses it as well and writes nothing.
     const unknownImport = await importBatch(owner, reviewId, [
       { draftKey: 'q-unknown', question: unknownAnswer }
     ]);
-    assert.equal(unknownImport.status, 201, JSON.stringify(unknownImport.body));
-    assert.equal(unknownImport.body.created, 1);
-    const unknownPayload = await storedPayload(unknownImport.body.questions[0].id);
-    assert.equal(unknownPayload.cmq.provenance, 'unknown', 'an approval never upgrades the measured provenance');
-    assert.equal(unknownPayload.cmq.sourceEvidence.approval.by, owner.userId, 'the approval names the teacher');
+    assert.equal(unknownImport.status, 403, JSON.stringify(unknownImport.body));
+    assert.equal(await questionCount(owner.workspaceId), 2, 'only the two approved questions imported so far');
+
+    // The teacher-edited key imports on its own approval: the claim is kept
+    // exactly as the review stated it, and the approval recorded on the row is
+    // the server's own signature, not a client claim.
+    const editedImport = await importBatch(owner, reviewId, [
+      { draftKey: 'q-edited', question: editedAnswer }
+    ]);
+    assert.equal(editedImport.status, 201, JSON.stringify(editedImport.body));
+    assert.equal(editedImport.body.created, 1);
+    const editedPayload = await storedPayload(editedImport.body.questions[0].id);
+    assert.equal(editedPayload.cmq.provenance, 'unknown', 'a package claim never becomes the trusted state');
+    assert.equal(editedPayload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim is kept as the review stated it');
+    assert.equal(editedPayload.cmq.sourceEvidence.approval.by, owner.userId, 'the approval names the teacher');
     assert.match(
-      unknownPayload.cmq.sourceEvidence.approval.signature,
+      editedPayload.cmq.sourceEvidence.approval.signature,
       /^[a-f0-9]{64}$/,
       'and the server signed it'
     );

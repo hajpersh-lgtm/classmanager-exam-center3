@@ -254,7 +254,7 @@
       if (promptState.autoGradeOnly) {
         const blocked = Q.autoGradeConversionIssues(result.questions);
         if (blocked.length) {
-          host.appendChild(D.notice('در حالت کاملاً خودکار، ' + U.faNum(blocked.length) + ' سؤال تا اصلاح نوع یا ساختار پاسخ قابل تأیید نیست: ' + blocked.slice(0, 3).map((row) => row.message).join(' — '), 'warn'));
+          host.appendChild(D.notice('در حالت کاملاً خودکار، ' + U.faNum(blocked.length) + ' سؤال تا اصلاح نوع، ساختار یا منشأ پاسخ قابل تأیید نیست: ' + blocked.slice(0, 3).map((row) => row.message).join(' — '), 'warn'));
         }
       }
       const batch = I.createBatch(result, { fileName: name, size: file.size, autoGradeOnly: promptState.autoGradeOnly });
@@ -369,19 +369,18 @@
 
   // The grade the teacher's current class or workspace already states. It only
   // seeds a question that carries no grade of its own; the package's grade and
-  // the teacher's own choice always win over it.
-  let contextGradeCache = null;
+  // the teacher's own choice always win over it. It is resolved on every call:
+  // a grade cached from an earlier form would outrank the class the teacher
+  // switched to since.
   function contextGrade() {
-    if (contextGradeCache !== null) return contextGradeCache;
-    contextGradeCache = '';
     try {
       const classes = CM.Service && CM.Service.listClasses ? CM.Service.listClasses() : [];
       const workspace = CM.Service && CM.Service.getWorkspace ? CM.Service.getWorkspace() : null;
-      if (CM.teacherDefaults) contextGradeCache = CM.teacherDefaults.defaultGrade({ classes: classes, workspace: workspace }) || '';
+      if (!CM.teacherDefaults) return '';
+      return CM.teacherDefaults.defaultGrade({ classes: classes, workspace: workspace }) || '';
     } catch (err) {
-      contextGradeCache = '';
+      return '';
     }
-    return contextGradeCache;
   }
 
   function questionCard(batch, q, index, total) {

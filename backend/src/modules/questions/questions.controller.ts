@@ -46,6 +46,7 @@ import {
 import { assertBankPublishable as assertBankPublishableWith } from './cmq-bank-gate';
 import {
   answerChanged,
+  autoGradeAnswerTraceable,
   carryCmqProvenance,
   CmqStampOptions,
   confirmationSigningAvailable,
@@ -951,6 +952,16 @@ export class QuestionsController {
     const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric']);
     if (!draft || !gradableTypes.has(String(draft.type || ''))) {
       throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده رد شد.');
+    }
+    // The type alone is not enough: the answer's origin must be traceable. This
+    // is the same rule the review screen applies before it lets a teacher press
+    // approve, re-decided here on the server's own sanitized block, so a direct
+    // API request can not approve or import an answer the source never stated.
+    // The mode comes from the persisted review row, never from the request.
+    if (!autoGradeAnswerTraceable(draft.cmq)) {
+      throw errors.validation(
+        'حالت تبدیل خودکار سؤالی را که منشأ پاسخ آن نامشخص است نمی‌پذیرد؛ پاسخ باید از سند استخراج یا از همان سند استنباط شده باشد. این سؤال را در حالت تصحیح دستی وارد کنید.'
+      );
     }
   }
 

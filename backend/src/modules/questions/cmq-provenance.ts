@@ -54,6 +54,37 @@ export const CMQ_CONFIRMATION_METHODS = ['answer_change'] as const;
 export type CmqConfirmationMethod = (typeof CMQ_CONFIRMATION_METHODS)[number];
 
 /**
+ * Whether a sanitized provenance block states a traceable answer origin.
+ *
+ * The fully automatic CMQ mode accepts exactly the questions whose answer can
+ * be traced back to something: the document stated it (`explicit`), the same
+ * document supports it (`inferred`), or a teacher rewrote the key during review
+ * and the review screen sent that as a `teacher_confirmed` claim.
+ *
+ * The rule reads the server's own trusted state first and the package's claim
+ * second, because the sanitizer deliberately keeps a claim the server can not
+ * sign in `sourceProvenance` while leaving the trusted state `unknown`: a
+ * confirmation is bound to a question row that does not exist before the
+ * insert, so an imported claim can never be verified here.
+ *
+ * `unknown` — and a missing block, which means the same thing — is not
+ * traceable, so it is refused. This is the one predicate the approval boundary
+ * and the import boundary both apply (`assertAutoGradeOnlyDraft`), and it is
+ * the server's counterpart of the offline reader's
+ * `hasTraceableAnswerProvenance`.
+ */
+export function autoGradeAnswerTraceable(block: unknown): boolean {
+  if (!isPlainObject(block)) return false;
+  const trusted = normalizeState(block.provenance);
+  if (trusted === 'explicit' || trusted === 'inferred') return true;
+  // A confirmation the server itself recorded is proof on its own; an import
+  // never carries one, because no row exists to sign it over yet.
+  if (trusted === 'teacher_confirmed' && isPlainObject(block.confirmation)) return true;
+  // The claim the review screen sends when the teacher rewrote the key.
+  return normalizeState(block.sourceProvenance) === 'teacher_confirmed';
+}
+
+/**
  * The record of the authenticated teacher action that confirmed an answer.
  * Written by the server only — never accepted from a package or an edit body.
  */

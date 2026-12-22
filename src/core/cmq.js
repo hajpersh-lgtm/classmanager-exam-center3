@@ -1418,6 +1418,23 @@
   }
 
   /**
+   * Whether a draft's answer origin can carry a fully automatic question.
+   *
+   * The package states where its key came from: `explicit` (the document stated
+   * it), `inferred` (the same document supports it), or `teacher_confirmed` (a
+   * teacher rewrote the key in the review screen, which the review marks with
+   * `edited`). `unknown` means the answer has no traceable origin, so it can
+   * never be approved or imported in this mode — the same rule the server
+   * applies in `assertAutoGradeOnlyDraft`.
+   */
+  function hasTraceableAnswerProvenance(draft) {
+    const provenance = draft && draft.provenance;
+    return provenance === 'explicit' ||
+      provenance === 'inferred' ||
+      (provenance === 'teacher_confirmed' && draft.edited === true);
+  }
+
+  /**
    * Strict gate used when the teacher selected essay-to-auto-grade conversion.
    * A question must map to a type the live grader handles and pass the same
    * answer/score validation used by the review workspace. Inferred answers are
@@ -1437,14 +1454,9 @@
         return;
       }
       // A structurally valid answer is not enough: its origin must be
-      // traceable. AI-inferred answers remain reviewable, and a teacher may
-      // explicitly confirm an answer after editing it. Unknown provenance is
-      // never allowed through the conversion-only import gate.
-      const hasTrustedAnswerProvenance =
-        draft.provenance === 'explicit' ||
-        draft.provenance === 'inferred' ||
-        (draft.provenance === 'teacher_confirmed' && draft.edited === true);
-      if (!hasTrustedAnswerProvenance) {
+      // traceable. Unknown provenance is never allowed through the
+      // conversion-only approval and import gates.
+      if (!hasTraceableAnswerProvenance(draft)) {
         issues.push(issue('AUTO_GRADE_PROVENANCE_REQUIRED', 'منشأ پاسخ سؤال ' + number + ' نامشخص یا تأیید معلم آن قابل احراز نیست؛ پاسخ باید از منبع استخراج، به‌صورت علمی استنباط، یا در همین بازبینی توسط معلم تأیید شود.', 'error'));
         return;
       }
@@ -1465,7 +1477,7 @@
    * instead of a generic refusal.
    */
   const AUTO_GRADE_BLOCK_MESSAGE =
-    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال یا ساختار پاسخ آن باید اصلاح شود.';
+    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال، ساختار پاسخ یا منشأ پاسخ آن باید اصلاح شود.';
 
   /** Why this draft can not be approved in auto-grade mode, or `null`. */
   function autoGradeBlockReason(draft) {
@@ -2151,6 +2163,7 @@
     AUTO_GRADABLE_TYPES,
     AUTO_GRADE_BLOCK_MESSAGE,
     autoGradeConversionIssues,
+    hasTraceableAnswerProvenance,
     isAutoGradableDraft,
     autoGradeBlockReason,
     createDraftQuestion,
