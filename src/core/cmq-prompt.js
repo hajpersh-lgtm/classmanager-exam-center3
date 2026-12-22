@@ -33,7 +33,7 @@
 
   /**
    * The package information the teacher stated, as a section the assistant must
-   * copy verbatim into the manifest and into every question.
+   * copy into the manifest and the supported per-question fields.
    *
    * A mandatory field is never guessed: what the teacher stated is authoritative,
    * and what they did not state is asked for before any output is produced.
@@ -123,7 +123,10 @@
     "در حالت auto-grade هر سؤال نهایی باید یکی از شش نوع بالا، پاسخ معتبر و منشأ explicit یا inferred داشته باشد. فقط همان سؤال ناقص را حذف و گزارش کن.",
     "پس از نهایی‌شدن فهرست سؤال‌ها، questionCount، questionTypes و assetCount را بر اساس محتوای واقعاً نهایی محاسبه کن. questionTypes فقط انواعی را فهرست کند که حداقل یک سؤال از آن‌ها واقعاً در ZIP وجود دارد.",
     "در صورت باقی‌ماندن حداقل یک سؤال معتبر، ZIP را تولید کن؛ فقط اگر هیچ سؤال معتبری باقی نماند ZIP تولید نکن. خطاهای ساختاری یا امنیتی کل بسته همچنان مانع تحویل هستند."
-  ]; the source's own question types are kept, so essays
+  ];
+
+  /**
+   * The original-type mode: the source's own question types are kept, so essays
    * and short answers stay as they are and are marked for manual grading.
    */
   const KEEP_TYPES = [
