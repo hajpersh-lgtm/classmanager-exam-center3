@@ -292,29 +292,37 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
   });
 
   await t.test('accepting a shared update preserves CMQ provenance and requires a local source before publishing', async () => {
-    // First receive the current CMQ version so publishing a changed version
-    // creates a real, workspace-scoped update notice for this receiver.
-    const first = await helpers.api(
+    // Use dedicated workspaces and rows. Earlier cases intentionally tamper with
+    // the original question, and the later import assertions depend on a clean
+    // receiver that has not already imported this version.
+    const updateDesigner = await teacher('طراح به‌روزرسانی CMQ', 'مریم', 'حسینی');
+    const updateReceiver = await teacher('دریافت‌کننده به‌روزرسانی CMQ', 'علی', 'محمدی');
+    const updateQuestionId = await importVerifiedQuestion(updateDesigner);
+    const updateExamId = await examWith(updateDesigner, [updateQuestionId], 'آزمون منبع‌دار نسخه اول');
+    const updateEntryId = await publishToBank(updateDesigner, updateExamId);
+
+    const firstReceipt = await helpers.api(
       ctx,
       'POST',
-      `/workspaces/${receiver.workspaceId}/shared-exams/${cmqEntryId}/import`,
+      `/workspaces/${updateReceiver.workspaceId}/shared-exams/${updateEntryId}/import`,
       {},
-      receiver.token
+      updateReceiver.token
     );
-    assert.equal(first.status, 201, JSON.stringify(first.body));
-    const previousExamId = String(first.body.examId);
+    assert.equal(firstReceipt.status, 201, JSON.stringify(firstReceipt.body));
+    assert.equal(firstReceipt.body.cmqNeedsSource, 1);
+    const previousExamId = String(firstReceipt.body.examId);
 
-    const edited = await helpers.api(ctx, 'PATCH', `/exams/${cmqExamId}`, {
-      title: 'آزمون منبع‌دار — نسخه دوم'
-    }, designer.token);
+    const edited = await helpers.api(ctx, 'PATCH', `/exams/${updateExamId}`, {
+      title: 'آزمون منبع‌دار نسخه دوم'
+    }, updateDesigner.token);
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
 
     const republished = await helpers.api(
       ctx,
       'POST',
-      `/workspaces/${designer.workspaceId}/shared-exams`,
-      { examId: cmqExamId, field: 'ریاضی و فیزیک', chapter: 'نیرو', topic: 'نیرو', difficulty: 'متوسط' },
-      designer.token
+      `/workspaces/${updateDesigner.workspaceId}/shared-exams`,
+      { examId: updateExamId, field: 'ریاضی و فیزیک', chapter: 'نیرو', topic: 'نیرو', difficulty: 'متوسط' },
+      updateDesigner.token
     );
     assert.equal(republished.status, 201, JSON.stringify(republished.body));
     assert.equal(republished.body.version, 2);
@@ -322,26 +330,26 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     const notices = await helpers.api(
       ctx,
       'GET',
-      `/workspaces/${receiver.workspaceId}/shared-updates`,
+      `/workspaces/${updateReceiver.workspaceId}/shared-updates`,
       undefined,
-      receiver.token
+      updateReceiver.token
     );
     assert.equal(notices.status, 200, JSON.stringify(notices.body));
-    const notice = notices.body.items.find((item: any) => item.sharedExamId === cmqEntryId && item.status === 'pending');
+    const notice = notices.body.items.find((item: any) => item.sharedExamId === updateEntryId && item.status === 'pending');
     assert.ok(notice, 'the receiving workspace gets the CMQ version notice');
 
     const accepted = await helpers.api(
       ctx,
       'POST',
-      `/workspaces/${receiver.workspaceId}/shared-updates/${notice.id}/accept`,
+      `/workspaces/${updateReceiver.workspaceId}/shared-updates/${notice.id}/accept`,
       {},
-      receiver.token
+      updateReceiver.token
     );
     assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
     assert.equal(accepted.body.status, 'draft');
     assert.notEqual(accepted.body.examId, previousExamId);
 
-    const successor = await helpers.api(ctx, 'GET', `/exams/${accepted.body.examId}`, undefined, receiver.token);
+    const successor = await helpers.api(ctx, 'GET', `/exams/${accepted.body.examId}`, undefined, updateReceiver.token);
     assert.equal(successor.status, 200, JSON.stringify(successor.body));
     assert.equal(successor.body.status, 'draft');
     assert.equal(successor.body.questions.length, 1);
@@ -352,25 +360,26 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.ok(stored[0].payload.cmq, 'the CMQ classification marker survives acceptance');
     assert.ok(stored[0].payload.cmq.sourceEvidence, 'source evidence is carried to the receiving copy');
     assert.equal(stored[0].payload.cmq.sourceEvidence.fileHash, pdfHash);
+
     const withoutLocalSource = await helpers.api(
       ctx,
       'POST',
       `/exams/${accepted.body.examId}/publish`,
       {},
-      receiver.token
+      updateReceiver.token
     );
     assert.equal(withoutLocalSource.status, 422, JSON.stringify(withoutLocalSource.body));
     assert.match(String(withoutLocalSource.body.error?.message || ''), /سند منبع این سؤال/);
 
     // Re-uploading the exact source bytes in the receiving workspace is the
     // only way to re-prove the source across the tenant boundary.
-    await uploadSource(receiver, pdf);
+    await uploadSource(updateReceiver, pdf);
     const withLocalSource = await helpers.api(
       ctx,
       'POST',
       `/exams/${accepted.body.examId}/publish`,
       {},
-      receiver.token
+      updateReceiver.token
     );
     assert.equal(withLocalSource.status, 201, JSON.stringify(withLocalSource.body));
     assert.equal(withLocalSource.body.status, 'published');
