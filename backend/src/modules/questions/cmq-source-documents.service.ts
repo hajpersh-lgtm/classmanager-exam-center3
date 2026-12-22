@@ -96,31 +96,6 @@ export class CmqSourceDocumentsService {
   }
 
   /**
-   * The document behind stored evidence, resolved inside one workspace only.
-   *
-   * The document id the evidence names is tried first. A question that arrived
-   * from another workspace — an imported shared-bank question, a received shared
-   * exam — names a document this workspace can not read, so the lookup falls
-   * back to the evidence's own file hash: when this workspace has uploaded the
-   * exact same bytes, that document *is* the same source and the verdict can be
-   * re-proved against it. Nothing is ever read across a workspace boundary: the
-   * fallback is a workspace-scoped lookup of identical bytes, never an access
-   * right the sender handed over with the question.
-   */
-  async sourceForEvidence(workspaceId: string, evidence: any): Promise<Record<string, any> | null> {
-    if (!evidence || typeof evidence !== 'object') return null;
-    const id = typeof evidence.documentId === 'string' ? evidence.documentId : '';
-    if (id) {
-      const row = await this.documents.findOne({ where: { id, workspaceId } });
-      if (row) return this.source(row);
-    }
-    const fileHash = typeof evidence.fileHash === 'string' ? evidence.fileHash.toLowerCase() : '';
-    if (!/^[a-f0-9]{64}$/.test(fileHash)) return null;
-    const byHash = await this.documents.findOne({ where: { workspaceId, fileHash } });
-    return byHash ? this.source(byHash) : null;
-  }
-
-  /**
    * The descriptor the shared matcher grounds questions against. Everything in
    * it comes from the stored row — the hash of the uploaded bytes and the text
    * the server extracted — and nothing from a package.

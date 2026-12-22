@@ -333,7 +333,7 @@ The same two checks run at every server boundary:
 | --- | --- |
 | `POST /workspaces/:id/cmq-reviews/:reviewId/approvals` | the submitted draft is validated in full; the `cmq` block must be present and the mandatory-field rule must pass (`cmqMandatoryBlocker` otherwise), and the approval row stores the SHA-256 of the validated content |
 | `POST /workspaces/:id/questions/import` | every question is re-validated; the same block and mandatory-field gates apply again, the approval row is re-read inside the transaction under a lock, and its content hash must still match, so an approval recorded for other content authorizes nothing. The question is then stamped with the teacher's signed approval (§10) |
-| `PATCH /questions/:id` | an explicit re-approval (`approveSource: true`) is refused outright while a mandatory field is missing, and recorded only when the server can sign it; any other edit recomputes the content fingerprint, and a stored approval survives only while the fingerprint is unchanged |
+| `PATCH /questions/:id` | an explicit re-approval (`approveSource: true`) is refused outright while a mandatory field is missing, and recorded only when the server can sign it; the edit opens no document, so the stored evidence is kept as history and only the content fingerprint moves with the content — a stored approval survives only while that fingerprint is unchanged |
 | `POST /questions/:id/review` | the bank review decision: `approved` refuses an incomplete question and signs the approval over the row id and fingerprint; `rejected` and `needs_edit` drop any earlier approval and record the decision |
 | `POST/PATCH /workspaces/:id/exams`, `POST /exams/:id/duplicate` | each attached question is read under a share lock and must exist, belong to the workspace, be `active`, and — when the registry classifies it `cmq` — pass the CMQ gate: complete, carrying an approval this server signed for exactly this row, over a content fingerprint that still matches the payload, and not carrying the teacher's recorded rejection |
 | `POST /exams/:id/publish` | the same checks inside the publishing transaction, before the snapshot is frozen, so a question archived or edited while publishing either waits or is refused |
@@ -373,7 +373,7 @@ content (text, options, the answer, points, the explanation, images) produces a 
 fingerprint, so the approval is not carried over and the exam routes refuse the question until
 it is approved again. The previous approval record is never rewritten or edited away: the import
 it arrived with is audited (`questions.imported`, naming the review session), a re-approval is
-its own `cmq.question_source_approved` event, and the row simply stops claiming the old
+its own `cmq.question_approved` event, and the row simply stops claiming the old
 approval.
 An explicit re-approval is `PATCH /questions/:id` with `approveSource: true`: the teacher's
 action and the session's identity — a re-approval of an incomplete question is refused and saves
@@ -384,10 +384,13 @@ with the approval-unavailable message instead of silently approving nothing.
 explanation, images) taken when the evidence was computed. It is what stops an edited row from
 borrowing an earlier approval: the exam route recomputes it from the stored payload.
 
-An edit to a bank question (`PATCH /questions/:id`) recomputes the evidence, including the
-legacy verdict when the row still names a readable document, exactly like an edit inside the
-review screen. The verdict, whatever it says, is stored and never gates the row; the approval is
-the part that matters, and it survives only while the fingerprint is unchanged.
+An edit to a bank question (`PATCH /questions/:id`, and the moderation route
+`PATCH /admin/questions/:id`) opens no document: no file is loaded, extracted or compared with
+the content, so there is no new verdict to record. The stored evidence is carried forward exactly
+as it stands — the document id, the file hash, the excerpts and the verdict that file settled when
+it was read — and only `contentFingerprint` moves with the content. The verdict is therefore never
+recomputed by an edit, whatever it says, and it never gates the row; the approval is the part that
+matters, and it survives only while the fingerprint is unchanged.
 
 The review screen applies the same rule (`CMQReview.approve`, `CMQReview.isImportable`, both
 built on `CM.cmq.missingMandatoryFields`), so the teacher is never offered an action the server
@@ -605,10 +608,10 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   `approved`, which refuses an incomplete question the same way). No request body can supply
   one. The audit trail names each one: an import records `questions.imported` with
   `{ count, reviewId }`, so the session the approvals came from is identified; a re-approval
-  records `cmq.question_source_approved` with the verdict and the fingerprint it was given for;
+  records `cmq.question_approved` with the teacher's decision and the fingerprint it was given for;
   and a bank review decision records `cmq.question_reviewed` with the decision.
 - **An approval does not survive a change.** An edit that rewrites any content field produces a
-  different fingerprint, so the approval is not carried onto the re-grounded evidence
+  different fingerprint, so the approval is not carried onto the stored evidence
   (`carryContentApproval`) and the question has to be approved again; a stored approval whose
   fingerprint does not match the evidence it sits on is dropped on read
   (`normalizeContentApproval`), so it authorizes nothing.

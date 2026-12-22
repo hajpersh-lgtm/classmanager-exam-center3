@@ -305,8 +305,9 @@ export class ExamsController {
    *
    * What is checked, in order: the id is a question id, the question exists,
    * it belongs to this workspace, it is still `active`, and — for a question
-   * that came from CMQ — its grounding verdict is still `verified` for exactly
-   * this content, re-proved against the source document the server extracted.
+   * that came from CMQ — its content is complete, it carries an approval this
+   * server signed for exactly this row and this content, and it is not carrying
+   * the teacher's recorded rejection. No source document is opened.
    */
   private async validatedRows(
     manager: EntityManager,
@@ -334,8 +335,6 @@ export class ExamsController {
     // CMQ keeps the full gate even if its `cmq` block has been stripped, and a
     // question with no usable registry row is unclassified rather than ordinary.
     const registry = await readRegistry(manager, workspaceId, ids);
-    // The uploaded document behind each CMQ verdict, read at most once per exam.
-    const sources = new Map<string, Record<string, any> | null>();
     const list = [];
     for (const row of requested) {
       const question = bank.get(String(row.questionId));
@@ -346,7 +345,7 @@ export class ExamsController {
         throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در آزمون قرار داد.', { questionId: question.id });
       }
       const classification = effectiveClassification(registry.get(question.id), question.payload, workspaceId);
-      const verdict = await this.cmqVerdict(question, sources, classification);
+      const verdict = this.cmqVerdict(question, classification);
       // An unclassified row may sit in a draft so a teacher can keep working,
       // but it can not be part of a published exam: publishing is the moment the
       // question becomes exam content for students.
@@ -367,9 +366,9 @@ export class ExamsController {
   /**
    * The CMQ policy for one question, decided on the server at attach time.
    *
-   * The stored verdict and content fingerprint come from the payload the server
-   * wrote; the document they name is loaded from this workspace only, so a
-   * question can never be re-proved against another tenant's file.
+   * The stored approval and content fingerprint come from the payload the
+   * server wrote; no document is loaded, so nothing here can be re-proved
+   * against a file — and no question is blocked or cleared by one.
    *
    * What the question *is* comes from the registry, never from the payload. This
    * method used to short-circuit to `not_cmq` whenever `payload.cmq.sourceEvidence`
@@ -377,11 +376,7 @@ export class ExamsController {
    * into an ordinary one — the exact fail-open this gate exists to prevent. It
    * now delegates every classification to the shared policy.
    */
-  private async cmqVerdict(
-    question: Question,
-    sources: Map<string, Record<string, any> | null>,
-    classification: CmqClassification
-  ): Promise<CmqExamVerdict> {
+  private cmqVerdict(question: Question, classification: CmqClassification): CmqExamVerdict {
     const payload: any = question.payload || {};
     // The decision is the registry classification plus the teacher's own
     // approval of this exact content. No source document is read: a question is

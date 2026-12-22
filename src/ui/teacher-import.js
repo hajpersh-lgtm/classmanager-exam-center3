@@ -232,7 +232,7 @@
     host.appendChild(busy);
     try {
       const bytes = await D.readFileBuffer(file);
-      const result = await Q.validatePackage(bytes, { thresholds: I.getSettings() });
+      const result = await Q.validatePackage(bytes);
       // Oversized package images are re-encoded here when the browser can, so
       // they are not silently dropped from the reviewed question.
       if (result.ok && Q.optimizeAssets) await Q.optimizeAssets(result);
@@ -975,7 +975,6 @@
     const filter = filterState[batch.id] || 'all';
     const filters = [
       { id: 'all', label: 'همه' },
-      { id: 'high', label: 'مطمئن' },
       { id: 'review', label: 'نیازمند بازبینی' },
       { id: 'invalid', label: 'ناقص' },
       { id: 'approved', label: 'تأییدشده' }
@@ -999,7 +998,10 @@
     const visible = batch.questions.filter((q) => {
       if (filter === 'all') return true;
       if (filter === 'approved') return q.approved;
-      return q.status === filter;
+      if (filter === 'invalid') return q.status === 'invalid';
+      // «نیازمند بازبینی» is every usable question the teacher has not approved
+      // yet: the extraction's own confidence label groups nothing here.
+      return q.status !== 'invalid' && !q.approved;
     });
 
     const list = h('div', { class: 'cmq-list' });

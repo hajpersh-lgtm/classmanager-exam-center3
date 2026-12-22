@@ -308,12 +308,14 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
       'the signature verifies against this question row in this process'
     );
 
-    // The decision is audited, once, with the content it was given for.
-    assert.equal(await auditCount('cmq.question_source_approved', questionId), 1);
+    // The decision is audited, once, named after the teacher's decision and
+    // carrying the content it was given for.
+    assert.equal(await auditCount('cmq.question_approved', questionId), 1);
     const events = await ctx.dataSource.query(
-      `SELECT metadata FROM audit_events WHERE action = 'cmq.question_source_approved' AND entity_id = $1`,
+      `SELECT metadata FROM audit_events WHERE action = 'cmq.question_approved' AND entity_id = $1`,
       [questionId]
     );
+    assert.equal(events[0].metadata.decision, 'approved');
     assert.equal(events[0].metadata.contentFingerprint, approval.contentFingerprint);
 
     assert.equal(await sourceDocumentCount(owner.workspaceId), 0, 'still no document anywhere in the workspace');

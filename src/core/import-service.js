@@ -39,38 +39,6 @@
     return S.newId('draftq');
   }
 
-  function thresholdsOf(ws) {
-    const settings = (ws && ws.settings && ws.settings.cmq) || {};
-    const high = Number(settings.high);
-    const review = Number(settings.review);
-    return {
-      high: high > 0 && high <= 1 ? high : Q.THRESHOLDS.high,
-      review: review > 0 && review < 1 ? review : Q.THRESHOLDS.review
-    };
-  }
-
-  function getSettings() {
-    const ws = activeWorkspace();
-    return Object.assign({ promptVersion: CM.CMQ_PROMPT ? CM.CMQ_PROMPT.version : null }, thresholdsOf(ws));
-  }
-
-  function saveSettings(patch) {
-    CM.auth.requireTeacher();
-    const p = patch || {};
-    const current = getSettings();
-    const high = p.high == null ? current.high : Number(p.high);
-    const review = p.review == null ? current.review : Number(p.review);
-    if (!(high > 0 && high <= 1) || !(review > 0 && review < high)) {
-      U.fail('VALIDATION', 'آستانه‌ها باید بین ۰ و ۱ و آستانه اطمینان بالا بزرگ‌تر از آستانه بازبینی باشد.');
-    }
-    return store().update((st) => {
-      const ws = activeWorkspace(st);
-      ws.settings = U.mergeKeepUnknown(ws.settings, { cmq: { high: high, review: review } });
-      ws.updatedAt = U.nowIso();
-      return { high: high, review: review };
-    });
-  }
-
   function summarizeBatch(batch) {
     const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, incomplete: 0, approved: 0, committed: 0 };
     batch.questions.forEach((q) => {
@@ -268,39 +236,6 @@
     }, { reason: 'cmq-approval' });
   }
 
-  /** Bulk approval covers only questions the validator already marked clean. */
-  function approveHighConfidence(batchId) {
-    CM.auth.requireTeacher();
-    return store().update((st) => {
-      const batch = requireEditableBatch(st, batchId);
-      let approved = 0;
-      batch.questions.forEach((q) => {
-        if (q.status === 'high' && !q.approved && Q.isTeacherApprovable(q)) {
-          q.approved = true;
-          q.approvedAt = U.nowIso();
-          approved += 1;
-        }
-      });
-      batch.updatedAt = U.nowIso();
-      return { approved: approved };
-    }, { reason: 'cmq-bulk-approval' });
-  }
-
-  /** Re-derives every review state after the thresholds were changed. */
-  function revalidateBatch(batchId) {
-    CM.auth.requireTeacher();
-    return store().update((st) => {
-      const batch = requireEditableBatch(st, batchId);
-      const thresholds = thresholdsOf(activeWorkspace(st));
-      batch.questions.forEach((q) => {
-        q.status = Q.deriveStatus(q, thresholds);
-        if (q.status === 'invalid') q.approved = false;
-      });
-      batch.updatedAt = U.nowIso();
-      return summarizeBatch(batch);
-    }, { reason: 'cmq-revalidated' });
-  }
-
   /**
    * The exam total this batch is measured against: the teacher's own value
    * first, the package's stated total second, nothing at all when neither
@@ -380,7 +315,6 @@
       const plan = planScores(batch, mode);
       if (!plan.ok) U.fail('SCORE_ALLOCATION', ALLOCATION_MESSAGES[plan.reason] || 'توزیع بارم انجام نشد.');
       const byId = new Map(plan.rows.map((row) => [row.id, row.points]));
-      const thresholds = thresholdsOf(activeWorkspace(st));
       let applied = 0;
       batch.questions.forEach((q) => {
         const points = byId.get(q.id);
@@ -388,7 +322,7 @@
         q.points = points;
         q.scoreState = 'teacher';
         q.warnings = (q.warnings || []).filter((w) => w.code !== 'SCORE_MISSING' && w.code !== 'SCORE_INVALID');
-        q.status = Q.deriveStatus(q, thresholds);
+        q.status = Q.deriveStatus(q);
         applied += 1;
       });
       batch.updatedAt = U.nowIso();
@@ -539,8 +473,6 @@
 
   CM.ImportService = {
     BATCH_STATUS,
-    getSettings,
-    saveSettings,
     listBatches,
     getBatch,
     createBatch,
@@ -550,8 +482,6 @@
     deleteDraftQuestion,
     moveDraftQuestion,
     setApproval,
-    approveHighConfidence,
-    revalidateBatch,
     totalScoreOf,
     setTotalScore,
     previewScores,

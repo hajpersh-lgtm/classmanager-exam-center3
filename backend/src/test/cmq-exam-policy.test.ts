@@ -368,10 +368,11 @@ test('CMQ questions can only join an exam on a teacher’s signed approval', asy
   await t.test('a question edited after verification can not enter a new exam', async () => {
     const actor = await teacher('ویرایش پس از تأیید');
     const questionId = await importVerifiedQuestion(actor);
-    // An invented distractor: the document carries the other options, not this
-    // one, so the edit re-grounds to `needs_review`. A wording the file really
-    // contains would keep the verdict instead — the edit is re-grounded, never
-    // simply invalidated.
+    // An invented distractor the document does not carry. The edit opens no
+    // document, so it has no new verdict to record: the stored verdict stays the
+    // record of what the file settled when it was read. What the edit does change
+    // is the content fingerprint, and with it the approval — which is why the
+    // question can not enter a new exam until it is approved again.
     const edited = await helpers.api(
       ctx,
       'PATCH',
@@ -383,8 +384,8 @@ test('CMQ questions can only join an exam on a teacher’s signed approval', asy
     const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
     assert.equal(
       stored[0].payload.cmq.sourceEvidence.verdict,
-      'needs_review',
-      'an edit re-grounds the question and its verdict no longer claims the document'
+      'verified',
+      'the edit recomputes no verdict: what the document settled stays on the record'
     );
     assert.ok(
       !stored[0].payload.cmq.sourceEvidence.approval,

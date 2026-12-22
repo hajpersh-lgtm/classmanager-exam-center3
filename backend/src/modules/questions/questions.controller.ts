@@ -155,15 +155,13 @@ export class QuestionsController {
     const admin = await this.admin.superAdminOrNull(actor);
     if (!admin) await this.access.requireManager(actor, row.workspaceId);
     // An explicit re-approval of the (possibly edited) content. It is a teacher
-    // action, not a client claim: the content is re-grounded by the server and
-    // the approval is recorded only if that check makes it approvable.
+    // action, not a client claim: the content must be complete and the server
+    // must be able to sign the approval for this row and this exact content.
     const approveSource = body && body.approveSource === true;
-    // Historical grounding for the edit path, when this question still names a
-    // document this workspace can read. It feeds the evidence the edit records
-    // and nothing else: the approval branch below reads neither it nor the
-    // verdict it produces, so a question whose document is gone can still be
-    // edited and approved.
-    const source = await this.questionSource(row.workspaceId, row.payload);
+    // Editing a question opens no document. Nothing here loads, extracts or
+    // compares a source file with the content, so the historical evidence the
+    // question carries is preserved exactly as it stands and the verdict it
+    // records is never recomputed.
     // The stored payload is passed as the baseline: an edit can never rewrite
     // the provenance or confidence the import recorded.
     const { draft: payload, warnings, searchText, answerConfirmed, confirmationUnavailable, content, contentApprovalRecorded } =
@@ -172,14 +170,10 @@ export class QuestionsController {
         // signed-in teacher. This is the only route that issues one.
         questionRowId: id,
         confirmedBy: actor,
-        // The edit is re-grounded against the same document the question was
-        // imported from, exactly as an edit inside the review screen is. That is
-        // bookkeeping for the recorded history — a typo fixed in the source keeps
-        // its verdict, an edit that leaves the source becomes `needs_review` —
-        // and it decides nothing: the approval below is given for the content,
-        // and an approval that no longer matches the edited content is dropped by
-        // its fingerprint, not by a verdict.
-        source,
+        // No `source` is passed: this route reads no document, so it has no new
+        // verdict to compute. The approval below is given for the content, and
+        // an approval that no longer matches the edited content is dropped by
+        // its fingerprint, never by a verdict.
         approveContentBy: approveSource ? actor : null
       });
     // A re-approval of an incomplete question is refused outright: the edit is
@@ -220,16 +214,18 @@ export class QuestionsController {
       entity: 'question',
       entityId: id
     });
-    // An explicit approval of the source-grounded content is its own event, so
-    // the audit trail records who approved which content of which question.
+    // The teacher's own decision is its own event, so the audit trail records
+    // who approved exactly which content of which question. It is named after
+    // the decision — an approval of the question — and not after a source
+    // document, because no document took part in it.
     if (contentApprovalRecorded) {
       await this.audit.record({
         workspaceId: row.workspaceId,
         actorUserId: actor,
-        action: 'cmq.question_source_approved',
+        action: 'cmq.question_approved',
         entity: 'question',
         entityId: id,
-        metadata: { verdict: content.verdict, contentFingerprint: content.contentFingerprint }
+        metadata: { decision: 'approved', contentFingerprint: content.contentFingerprint }
       });
     }
     // A review that confirmed the answer is its own event: the row says who
@@ -541,22 +537,6 @@ export class QuestionsController {
     try {
       const document = await this.cmqSources.load(review.workspaceId, review.sourceDocumentId);
       return this.cmqSources.source(document);
-    } catch (error) {
-      return null;
-    }
-  }
-
-  /**
-   * The document a bank question was grounded in, for re-grounding an edit.
-   *
-   * `null` when the row carries no evidence, or when the document it names is
-   * gone: the question then simply stays in review instead of the edit failing.
-   */
-  private async questionSource(workspaceId: string, payload: any): Promise<Record<string, any> | null> {
-    const evidence = payload && payload.cmq && payload.cmq.sourceEvidence;
-    if (!evidence || typeof evidence !== 'object') return null;
-    try {
-      return await this.cmqSources.sourceForEvidence(workspaceId, evidence);
     } catch (error) {
       return null;
     }
@@ -1505,13 +1485,11 @@ export class QuestionsController {
       admin.id,
       row.payload,
       {
-        questionRowId: id,
-        // The edit is re-grounded against the same document the question was
-        // imported from, exactly as a teacher edit is, so the stored evidence
-        // keeps naming the file it came from instead of being replaced by an
-        // unsourced result. Moderation is not a review of the content, so no
-        // `confirmedBy` and no `approveContentBy` is passed.
-        source: await this.questionSource(row.workspaceId, row.payload)
+        questionRowId: id
+        // No `source` is passed: moderation opens no document either. The stored
+        // evidence keeps naming the file it came from, with the verdict it
+        // settled, because nothing re-reads it. Moderation is not a review of
+        // the content, so no `confirmedBy` and no `approveContentBy` is passed.
       }
     );
     await this.questions.update(
@@ -1898,15 +1876,15 @@ export class QuestionsController {
         })
       : sanitizeCmqProvenance((input || {}).cmq, stamp);
     if (cmq) draft.cmq = cmq;
-    // Grounding is recomputed here, from the document the server extracted, and
-    // stored on the block. Whatever verdict the browser showed the teacher is
-    // never what the bank relies on: the server's own check decides, and the
-    // evidence it produces names the uploaded file's hash.
+    // Grounding is computed here from the document the server itself extracted,
+    // and only the import path supplies one. Whatever verdict the browser showed
+    // the teacher is never what the bank relies on: the server's own check
+    // decides, and the evidence it produces names the uploaded file's hash.
     const computed = buildContentEvidence(draft, cmq, stamp.source || null, stamp.claimedHash || null);
-    // An edit that could not re-open the source document (an administrative
-    // edit, a workspace whose document row was removed) must not erase the
-    // evidence that names it: the stored source identity survives, and only
-    // content that really changed gives up its verdict.
+    // An edit opens no document at all, so it has no new verdict to record: the
+    // stored record is carried forward as history — the document, the file hash,
+    // the excerpts and the verdict that file settled — and only the content
+    // fingerprint moves with the content, dropping the approval when it changes.
     const preserved = preserveSourceEvidence(
       existing && existing.cmq && existing.cmq.sourceEvidence,
       computed

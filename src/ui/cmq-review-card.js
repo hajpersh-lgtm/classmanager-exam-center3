@@ -23,17 +23,6 @@
   const Q = CM.CMQ;
   const h = D.h;
 
-  const STATUS = {
-    high: { label: 'استخراج مطمئن', tone: 'green', icon: 'check' },
-    review: { label: 'نیازمند بازبینی', tone: 'orange', icon: 'eye' },
-    invalid: { label: 'ناقص یا نامعتبر', tone: 'red', icon: 'warning' }
-  };
-
-  function statusChip(status) {
-    const meta = STATUS[status] || STATUS.review;
-    return h('span', { class: 'cmq-status cmq-status-' + status }, D.icon(meta.icon, 14), h('b', { text: meta.label }));
-  }
-
   function teacherChip(options) {
     const opts = options || {};
     if (opts.approved) return D.badge('تأییدشده', 'green');
@@ -615,7 +604,6 @@
 
   CM.cmqReviewCard = {
     render: render,
-    statusChip: statusChip,
     missingFieldsNotice: missingFieldsNotice,
     answerSummary: answerSummary,
     answerBlock: answerBlock

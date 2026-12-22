@@ -22,7 +22,7 @@ mechanism, this one describes what the mechanism is worth.
 | the teacher's content approval | server-written, HMAC `cmq-approval-v1`, bound to the question row and content fingerprint |
 | the teacher's answer confirmation | server-written, HMAC `cmq-confirmation-v1`, bound to the question row |
 | **what the question is** | `cmq_question_registry`, HMAC `cmq-registry-v1` |
-| *(legacy)* the content verdict and its source-document evidence | recomputed from the stored payload and, when a review still names one, the stored document (`cmq-source-verify.ts`) — recorded and shown, relied on by no gate |
+| *(legacy)* the content verdict and its source-document evidence | computed once at import from the document the server extracted (`cmq-source-verify.ts`), then carried as history: an edit opens no document and recomputes no verdict, and no gate relies on it |
 
 The approval no longer depends on a source document, a PDF, server-side extraction or a match
 verdict, and nothing is uploaded to `cmq-source-documents` for approval purposes. No fact above
@@ -145,7 +145,7 @@ owns the database.
 Not a threat to the approval any more. The gate never re-proves a verdict against a document:
 it reads the registry classification, the teacher's signed approval and the content fingerprint,
 all of which live on the question's own row. A stored evidence block that names a document which
-has since been deleted — through an edit that could not re-open it, a restore into a workspace
+has since been deleted — through an edit (which never re-opens it), a restore into a workspace
 without the file, or a plain deletion — is carried as history and read by nothing. The question
 is neither blocked nor cleared by the missing document: what decides is whether the mandatory
 fields are present and whether a teacher of this workspace approved exactly this content for

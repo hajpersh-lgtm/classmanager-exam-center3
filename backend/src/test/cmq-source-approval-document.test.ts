@@ -206,7 +206,7 @@ test('CMQ approval signs the teacher’s decision about a complete question — 
 
   async function approvalAudits(id: string): Promise<number> {
     const rows = await ctx.dataSource.query(
-      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'cmq.question_source_approved' AND entity_id = $1`,
+      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'cmq.question_approved' AND entity_id = $1`,
       [id]
     );
     return rows[0].n;
