@@ -1,6 +1,0 @@
-fastapi>=0.115,<1
-uvicorn[standard]>=0.30,<1
-python-multipart>=0.0.9
-pymupdf>=1.24,<2
-# Fallback parser when PyMuPDF is unavailable.
-pypdf>=5.0,<6
