@@ -32,7 +32,17 @@ test('the default prompt never allows short_answer (requirement 2)', () => {
   assert.equal(text.indexOf('- short_answer:'), -1, 'short answer is not offered as a target type');
   assert.match(text, /دو نوع زیر در این حالت مطلقاً ممنوع‌اند: short_answer و essay/);
   assert.match(text, /حتی اگر پاسخ سؤال فقط یک واژه باشد، سؤال پاسخ کوتاه نساز/);
-  assert.match(text, /اگر حتی یک سؤال خروجی essay یا short_answer داشته باشد/);
+  assert.match(text, /هر سؤال خروجی که essay یا short_answer باشد.*فقط همان سؤال را از ZIP نهایی حذف کن/);
+});
+
+test('auto-grade mode keeps valid questions when an individual question cannot be converted', () => {
+  const text = prompt.build();
+  assert.match(text, /فقط همان سؤال را از ZIP نهایی حذف کن/);
+  assert.match(text, /سایر سؤال‌های معتبر را حفظ کن/);
+  assert.match(text, /questionCount، تعداد انواع سؤال، totalScore و مجموع بارم‌ها/);
+  assert.match(text, /اگر حداقل یک سؤال معتبر باقی مانده است، ZIP را با همان سؤال‌ها تولید کن/);
+  assert.match(text, /فقط اگر هیچ سؤال معتبری باقی نمانده است ZIP تولید نکن/);
+  assert.doesNotMatch(text, /اگر حتی یک سؤال خروجی essay یا short_answer داشته باشد.*ZIP نهایی را تولید نکن/);
 });
 
 test('the default prompt can not produce an essay output (requirement 3)', () => {
@@ -132,8 +142,8 @@ test('the package information the teacher states is copied verbatim', () => {
 });
 
 test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.9.0');
-  assert.notEqual(prompt.version, '1.8.0', 'the auto-grade policy ships under a new prompt version');
+  assert.equal(prompt.version, '1.9.1');
+  assert.notEqual(prompt.version, '1.9.0', 'the per-question rejection correction ships under a new prompt version');
   assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
   assert.ok(prompt.build({ autoGradeOnly: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
 });
