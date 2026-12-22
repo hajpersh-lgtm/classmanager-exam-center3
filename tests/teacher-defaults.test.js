@@ -83,3 +83,35 @@ test('a new question starts on the profile grade, then on the last saved pair', 
   defaults.rememberTaxonomy('', '');
   assert.deepEqual(defaults.taxonomyDefaults({}), { grade: '', subject: '' }, 'nothing is invented when the profile is empty');
 });
+
+test('the default grade comes from the class or workspace, never a constant', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('', '');
+  const list = [
+    { id: 'c-sixth', name: 'ششم الف', grade: 'ششم' },
+    { id: 'c-seventh', name: 'هفتم الف', grade: 'هفتم' }
+  ];
+  assert.equal(defaults.defaultGrade({ classes: list, activeClassId: 'c-seventh' }), 'هفتم', 'the class in work wins');
+  assert.equal(defaults.defaultGrade({ classes: [list[0]] }), 'ششم', 'the only class states the workspace grade');
+  assert.equal(defaults.defaultGrade({ classes: list, workspace: { settings: { defaultGrade: 'ششم' } } }), 'ششم');
+  assert.equal(defaults.defaultGrade({ classes: list, session: { profile: { grade: 'پنجم' } } }), 'پنجم', 'the profile grade is the last resort');
+  assert.equal(defaults.defaultGrade({}), '', 'nothing is invented');
+});
+
+test('resolving a default never rewrites the stored workspace grade', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('', '');
+  const workspace = { settings: { defaultGrade: 'ششم' } };
+  assert.equal(defaults.defaultGrade({ classes: [], workspace: workspace }), 'ششم', 'the stored workspace grade is used when no class is chosen');
+  assert.equal(workspace.settings.defaultGrade, 'ششم', 'a form value is never written back');
+});
+
+test('the new-question defaults use the class grade before the profile grade', () => {
+  defaults.remember('');
+  defaults.rememberTaxonomy('', '');
+  assert.deepEqual(
+    defaults.taxonomyDefaults({ profile: { grade: 'دهم' } }, { classes: [{ id: 'c-sixth', grade: 'ششم' }] }),
+    { grade: 'ششم', subject: '' },
+    'the class the teacher works in wins over the profile grade'
+  );
+});

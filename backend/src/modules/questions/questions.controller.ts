@@ -945,9 +945,12 @@ export class QuestionsController {
    */
   private assertAutoGradeOnlyDraft(review: CmqImportReview, draft: any): void {
     if (!review.autoGradeOnly) return;
-    const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short']);
+    // Exactly the six types the grader scores by itself. `short` and `essay`
+    // need a human, so the fully automatic mode refuses both — a teacher's
+    // approval can not carry a question past this type rule.
+    const gradableTypes = new Set(['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric']);
     if (!draft || !gradableTypes.has(String(draft.type || ''))) {
-      throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال تشریحی یا پشتیبانی‌نشده رد شد.');
+      throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده رد شد.');
     }
   }
 

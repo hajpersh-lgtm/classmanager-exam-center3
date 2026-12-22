@@ -103,17 +103,42 @@
   let rememberedSubject = '';
 
   /**
-   * The starting grade/subject of a new question: the pair this teacher saved
-   * last, then the grade from their profile. A suggestion only — the form never
-   * restricts the list and the teacher can switch at any time.
+   * The grade a form starts with, resolved from the context the teacher is
+   * already working in — never from a constant:
+   *   1. the class the teacher is working on (its own grade),
+   *   2. the selected class of the workspace,
+   *   3. the only class of the workspace,
+   *   4. the workspace default grade,
+   *   5. the grade stored on the teacher profile.
+   * A grade a form shows is only a starting value; changing it there never
+   * rewrites any of these sources.
    */
-  function taxonomyDefaults(me) {
+  function defaultGrade(context) {
+    const ctx = context || {};
+    const classes = (Array.isArray(ctx.classes) ? ctx.classes : []).filter(Boolean);
+    const classId = ctx.activeClassId || remembered;
+    const active = classId ? classes.find((row) => row.id === classId) : null;
+    if (active && active.grade) return active.grade;
+    if (classes.length === 1 && classes[0].grade) return classes[0].grade;
+    const workspace = ctx.workspace || {};
+    const stored = (workspace.settings && workspace.settings.defaultGrade) || workspace.defaultGrade || '';
+    if (stored) return stored;
+    return grade(ctx.session);
+  }
+
+  /**
+   * The starting grade/subject of a new question: the pair this teacher saved
+   * last, then the grade their current class or workspace already states, then
+   * the grade from their profile. A suggestion only — the form never restricts
+   * the list and the teacher can switch at any time.
+   */
+  function taxonomyDefaults(me, context) {
     const p = profile(me);
     // The profile's first taught subject seeds a brand-new question; a subject
     // the teacher actually saved last wins over it.
     const taught = Array.isArray(p.teachingSubjects) ? p.teachingSubjects.filter(Boolean) : [];
     return {
-      grade: rememberedGrade || (p && p.grade) || '',
+      grade: rememberedGrade || defaultGrade(Object.assign({}, context || {}, { session: me })) || (p && p.grade) || '',
       subject: rememberedSubject || taught[0] || ''
     };
   }
@@ -147,6 +172,7 @@
     resolveClass: resolveClass,
     remember: remember,
     persist: persist,
+    defaultGrade: defaultGrade,
     taxonomyDefaults: taxonomyDefaults,
     rememberTaxonomy: rememberTaxonomy
   };

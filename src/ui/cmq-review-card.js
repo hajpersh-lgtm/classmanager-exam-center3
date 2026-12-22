@@ -233,9 +233,21 @@
   }
 
   /**
+   * The automatic-mode refusal, shown where the teacher decides to approve. A
+   * complete question can still be blocked here, so the reason is the type or
+   * the answer — never a missing field.
+   */
+  function autoGradeNotice() {
+    return h('div', { class: 'cmq-compact-reason-box' }, D.icon('info', 15),
+      h('ul', { class: 'cmq-compact-reasons' },
+        h('li', { class: 'is-error', text: Q.AUTO_GRADE_BLOCK_MESSAGE })
+      ));
+  }
+
+  /**
    * Renders one review card.
    *
-   * options: draft, index, total, locked, excluded, approved,
+   * options: draft, index, total, locked, excluded, approved, autoGradeOnly,
    *          gradeOptions (array), onSave(patch), onApprove(boolean),
    *          onMove(delta), onExclude(boolean), onDirty()
    */
@@ -245,8 +257,12 @@
     const locked = opts.locked === true;
     // A question is approvable when every mandatory field is present. The
     // server applies the same rule, so the button is disabled rather than
-    // letting the request fail.
-    const approvable = Q.isTeacherApprovable(q);
+    // letting the request fail. In the fully automatic mode the type rule is
+    // part of the same decision: a short-answer or essay question stays
+    // unapprovable however complete it is.
+    const complete = Q.isTeacherApprovable(q);
+    const autoBlocked = opts.autoGradeOnly === true && !Q.isAutoGradableDraft(q);
+    const approvable = complete && !autoBlocked;
     const missing = Q.missingMandatoryFields(q);
     // The card's own state is completeness and the teacher's decision, nothing
     // else: a structurally unusable draft is red, a complete one green, a draft
@@ -276,9 +292,11 @@
           small: true,
           icon: 'check',
           disabled: locked || !approvable || q.status === 'invalid' || opts.excluded,
-          title: !approvable
-            ? 'این سؤال کامل نیست؛ ابتدا این فیلدها را تکمیل کنید: ' + missing.map((row) => row.label).join('، ')
-            : 'تأیید این سؤال بر اساس بررسی خود شما ثبت می‌شود.',
+          title: autoBlocked
+            ? Q.AUTO_GRADE_BLOCK_MESSAGE
+            : !approvable
+              ? 'این سؤال کامل نیست؛ ابتدا این فیلدها را تکمیل کنید: ' + missing.map((row) => row.label).join('، ')
+              : 'تأیید این سؤال بر اساس بررسی خود شما ثبت می‌شود.',
           onclick: () => opts.onApprove && opts.onApprove(true)
         });
 
@@ -300,6 +318,7 @@
       ),
       answerBlock(q),
       missingFieldsNotice(q),
+      autoBlocked ? autoGradeNotice() : null,
       h('div', { class: 'cmq-compact-actions' },
         editBtn,
         approveBtn,
@@ -493,7 +512,10 @@
     if (q.type === 'unsupported') {
       fieldNotices.push(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'));
     }
-    if (!approvable) {
+    if (autoBlocked) {
+      fieldNotices.push(D.notice(Q.AUTO_GRADE_BLOCK_MESSAGE, 'warn'));
+    }
+    if (!complete) {
       fieldNotices.push(D.notice('این سؤال کامل نیست و تا تکمیل فیلدهای اجباری قابل تأیید نیست. موارد ناقص در بالای کارت فهرست شده‌اند.', 'warn'));
     }
 

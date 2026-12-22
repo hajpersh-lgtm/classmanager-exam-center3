@@ -85,7 +85,10 @@
     numeric: 'numeric',
     short_answer: 'short'
   };
-  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short'];
+  // The six app types the live grader scores by itself. `short` and `essay` are
+  // deliberately absent: the fully automatic CMQ mode may not produce them,
+  // while every other part of the product keeps supporting them.
+  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric'];
 
   const DIFFICULTY_MAP = {
     easy: 'آسان',
@@ -1430,7 +1433,7 @@
     rows.forEach((draft, index) => {
       const number = U.faNum(index + 1);
       if (!draft || AUTO_GRADABLE_TYPES.indexOf(draft.type) < 0) {
-        issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع تشریحی یا پشتیبانی‌نشده باقی مانده است.', 'error'));
+        issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده در این حالت مجاز نیست.', 'error'));
         return;
       }
       // A structurally valid answer is not enough: its origin must be
@@ -1454,6 +1457,19 @@
 
   function isAutoGradableDraft(draft) {
     return autoGradeConversionIssues([draft]).length === 0;
+  }
+
+  /**
+   * The sentence a review card shows when the auto-grade mode blocks approval.
+   * It names the reason the teacher has to act on — the type or the answer —
+   * instead of a generic refusal.
+   */
+  const AUTO_GRADE_BLOCK_MESSAGE =
+    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال یا ساختار پاسخ آن باید اصلاح شود.';
+
+  /** Why this draft can not be approved in auto-grade mode, or `null`. */
+  function autoGradeBlockReason(draft) {
+    return isAutoGradableDraft(draft) ? null : AUTO_GRADE_BLOCK_MESSAGE;
   }
 
   /**
@@ -2132,8 +2148,11 @@
     missingMandatoryFields,
     isTeacherApprovable,
     isApprovable,
+    AUTO_GRADABLE_TYPES,
+    AUTO_GRADE_BLOCK_MESSAGE,
     autoGradeConversionIssues,
     isAutoGradableDraft,
+    autoGradeBlockReason,
     createDraftQuestion,
     applyDraftPatch,
     toServerPayload,

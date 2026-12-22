@@ -15,6 +15,11 @@
 
   const filterState = {};
 
+  // The mode chosen on the prompt card. The upload card reads the same value,
+  // so the package is checked, reviewed and gated in the mode its prompt was
+  // generated in — never in a different one.
+  const promptState = { autoGradeOnly: true };
+
   /** How this question will be marked once it is in the bank. */
   function gradingBadge(type) {
     const meta = S.QUESTION_TYPES[type];
@@ -75,7 +80,10 @@
       // teacher sees which question still needs what. No source document is
       // read, uploaded or compared here.
       const questions = Array.isArray(result.questions) ? result.questions : [];
-      const incomplete = questions.filter((q) => !Q.isTeacherApprovable(q));
+      // In the fully automatic mode a complete question can still be blocked by
+      // its type, so the report counts it as needing work, not as ready.
+      const blocked = (q) => !Q.isTeacherApprovable(q) || (promptState.autoGradeOnly && !Q.isAutoGradableDraft(q));
+      const incomplete = questions.filter(blocked);
       if (questions.length) {
         wrap.appendChild(h('div', { class: 'chip-row', style: { marginTop: '8px' } },
           D.badge(U.faNum(questions.length - incomplete.length) + ' کامل و آمادهٔ تأیید', 'green'),
@@ -101,16 +109,16 @@
   }
 
   /** The one builder every prompt surface renders: copy, download and preview. */
-  function promptText(essayStaysAsIs) {
-    return CM.CMQ_PROMPT.build({ essayStaysAsIs: essayStaysAsIs });
+  function promptText(autoGradeOnly) {
+    return CM.CMQ_PROMPT.build({ autoGradeOnly: autoGradeOnly !== false });
   }
 
-  function promptFileName(essayStaysAsIs) {
-    return 'xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + (essayStaysAsIs ? '-keep-essay' : '-convert-essay') + '.txt';
+  function promptFileName(autoGradeOnly) {
+    return 'xdars-cmq-prompt-v' + CM.CMQ_PROMPT.version + (autoGradeOnly !== false ? '-auto-grade' : '-keep-types') + '.txt';
   }
 
-  function copyPrompt(essayStaysAsIs) {
-    const text = promptText(essayStaysAsIs);
+  function copyPrompt(autoGradeOnly) {
+    const text = promptText(autoGradeOnly);
     const done = () => D.toast('پرامپت کپی شد؛ آن را در گفت‌وگو با هوش مصنوعی جای‌گذاری کنید.', 'ok');
     const fallback = () => {
       const area = D.textarea({ value: text, rows: 12 });
@@ -134,20 +142,19 @@
   }
 
   function renderPromptCard() {
-    // Default: the source's essay questions are kept exactly as they are.
-    const state = { essayStaysAsIs: true };
-    const toggle = h('input', { type: 'checkbox', checked: state.essayStaysAsIs });
+    // Default: every question must come out in a format Xdars grades by itself.
+    const toggle = h('input', { type: 'checkbox', checked: promptState.autoGradeOnly });
     const hint = h('p', { class: 'tiny muted' });
     const preview = h('pre', { class: 'cmq-prompt' });
     const paint = () => {
-      toggle.checked = state.essayStaysAsIs;
-      preview.textContent = promptText(state.essayStaysAsIs);
-      hint.textContent = state.essayStaysAsIs
-        ? 'سؤال‌های تشریحی همان‌طور که در منبع هستند حفظ می‌شوند و برای تصحیح دستی مشخص می‌شوند.'
-        : 'هوش مصنوعی برای هر سؤال تشریحی نزدیک‌ترین نوع قابل تصحیح خودکار را انتخاب می‌کند؛ اگر تبدیل معتبر ممکن نباشد، سؤال تشریحی می‌ماند.';
+      toggle.checked = promptState.autoGradeOnly;
+      preview.textContent = promptText(promptState.autoGradeOnly);
+      hint.textContent = promptState.autoGradeOnly
+        ? 'هوش مصنوعی نوع مناسب هر سؤال را از میان قالب‌های استاندارد Xdars انتخاب می‌کند و سؤال‌های تشریحی و پاسخ کوتاه را به قالب‌های عینی و خودکار تبدیل می‌کند. پاسخ کوتاه و تشریحی در این حالت مجاز نیستند.'
+        : 'نوع اصلی هر سؤال حفظ می‌شود؛ سؤال‌های تشریحی برای تصحیح دستی می‌مانند و پاسخ کوتاه هم مجاز است.';
     };
     toggle.addEventListener('change', () => {
-      state.essayStaysAsIs = toggle.checked;
+      promptState.autoGradeOnly = toggle.checked;
       paint();
     });
     paint();
@@ -155,20 +162,20 @@
     const card = h('section', { class: 'card cmq-card-panel' },
       h('div', { class: 'cmq-panel-head' },
         h('div', null,
-          h('h3', { text: 'پرامپت استاندارد استخراج (روش دستی)' }),
-          h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی (ChatGPT، Claude، Gemini و…) استفاده کنید. خروجی آن یک بسته CMQ قابل بارگذاری است.' })
+          h('h3', { text: 'پرامپت استاندارد استخراج CMQ Xdars (روش دستی)' }),
+          h('p', { class: 'muted', text: 'این پرامپت را همراه فایل PDF در هر دستیار هوش مصنوعی (ChatGPT، Claude، Gemini و…) استفاده کنید. خروجی آن یک بسته CMQ Xdars قابل بارگذاری است.' })
         ),
         h('div', { class: 'inline' },
-          D.button('کپی پرامپت', { small: true, icon: 'copy', onclick: () => copyPrompt(state.essayStaysAsIs) }),
+          D.button('کپی پرامپت', { small: true, icon: 'copy', onclick: () => copyPrompt(promptState.autoGradeOnly) }),
           D.button('دانلود پرامپت', {
             variant: 'secondary',
             small: true,
             icon: 'download',
-            onclick: () => D.downloadFile(promptFileName(state.essayStaysAsIs), promptText(state.essayStaysAsIs), 'text/plain')
+            onclick: () => D.downloadFile(promptFileName(promptState.autoGradeOnly), promptText(promptState.autoGradeOnly), 'text/plain')
           })
         )
       ),
-      h('label', { class: 'check' }, toggle, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
+      h('label', { class: 'check' }, toggle, h('span', { text: 'تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار' })),
       hint,
       h('details', { class: 'cmq-details' },
         h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + U.faNum(CM.CMQ_PROMPT.version) + ')' }),
@@ -211,7 +218,7 @@
     return h('section', { class: 'card cmq-card-panel' },
       h('div', { class: 'cmq-panel-head' },
         h('div', null,
-          h('h3', { text: 'بارگذاری بسته CMQ' }),
+          h('h3', { text: 'بارگذاری بسته CMQ Xdars' }),
           h('p', { class: 'muted', text: 'اعتبارسنجی کامل در همین مرورگر انجام می‌شود؛ این بررسی امنیتی سمت سرور نیست و هیچ سؤالی خودکار منتشر نمی‌شود.' })
         )
       ),
@@ -242,7 +249,15 @@
         D.toast('بسته معتبر نیست؛ گزارش خطاها را ببینید.', 'error');
         return;
       }
-      const batch = I.createBatch(result, { fileName: name, size: file.size });
+      // The package is reviewed in the mode its prompt was generated in, so a
+      // question the automatic mode can not score is named here.
+      if (promptState.autoGradeOnly) {
+        const blocked = Q.autoGradeConversionIssues(result.questions);
+        if (blocked.length) {
+          host.appendChild(D.notice('در حالت کاملاً خودکار، ' + U.faNum(blocked.length) + ' سؤال تا اصلاح نوع یا ساختار پاسخ قابل تأیید نیست: ' + blocked.slice(0, 3).map((row) => row.message).join(' — '), 'warn'));
+        }
+      }
+      const batch = I.createBatch(result, { fileName: name, size: file.size, autoGradeOnly: promptState.autoGradeOnly });
       D.toast('بسته تأیید شد؛ ' + U.faNum(batch.questions.length) + ' سؤال برای بازبینی آماده است.', 'ok');
       CM.shell.navigate('import/' + batch.id);
     } catch (err) {
@@ -276,7 +291,7 @@
 
   function renderHome(container) {
     container.appendChild(D.pageHead(
-      'ورود سؤال از بسته CMQ',
+      'ورود سؤال از بسته CMQ Xdars',
       'سؤال‌های استخراج‌شده توسط هوش مصنوعی را بازبینی کنید؛ هیچ سؤالی بدون تأیید شما به بانک سؤال نمی‌رود.',
       [D.button('بانک سؤال', { variant: 'secondary', icon: 'bank', onclick: () => CM.shell.navigate('bank') })]
     ));
@@ -339,15 +354,34 @@
     return panel;
   }
 
-  /** The standard subject list for the package's grade, plus the current value. */
-  function subjectChoices(batch, current) {
+  /**
+   * The standard subject list of a grade, plus the current value. The list comes
+   * from the shared taxonomy, never from a copy kept in this screen.
+   */
+  function subjectChoices(gradeName, current) {
     const T = CM.taxonomy;
-    const grade = batch && batch.manifest && batch.manifest.source ? batch.manifest.source.grade : '';
     let names = [];
-    if (T) names = T.subjectsForGrade(grade, null) || [];
+    if (T) names = T.subjectsForGrade(gradeName, null) || [];
     if (!names.length && T) names = (T.SUBJECTS || []).slice();
     if (current && names.indexOf(current) < 0) names = names.concat([current]);
     return names;
+  }
+
+  // The grade the teacher's current class or workspace already states. It only
+  // seeds a question that carries no grade of its own; the package's grade and
+  // the teacher's own choice always win over it.
+  let contextGradeCache = null;
+  function contextGrade() {
+    if (contextGradeCache !== null) return contextGradeCache;
+    contextGradeCache = '';
+    try {
+      const classes = CM.Service && CM.Service.listClasses ? CM.Service.listClasses() : [];
+      const workspace = CM.Service && CM.Service.getWorkspace ? CM.Service.getWorkspace() : null;
+      if (CM.teacherDefaults) contextGradeCache = CM.teacherDefaults.defaultGrade({ classes: classes, workspace: workspace }) || '';
+    } catch (err) {
+      contextGradeCache = '';
+    }
+    return contextGradeCache;
   }
 
   function questionCard(batch, q, index, total) {
@@ -355,7 +389,11 @@
     // Approval is decided by completeness alone: a question with every mandatory
     // field present can be approved by the teacher, and no source document is
     // part of that decision.
-    const approvable = Q.isTeacherApprovable(q);
+    const complete = Q.isTeacherApprovable(q);
+    // In the fully automatic mode the type rule is part of approval: a complete
+    // short-answer or essay question still can not enter this batch.
+    const autoBlocked = batch.autoGradeOnly === true && !Q.isAutoGradableDraft(q);
+    const approvable = complete && !autoBlocked;
     const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (approvable ? '' : ' is-incomplete') });
     // Filled by syncTypeBlocks, so the badge always describes the selected type.
     const gradingSlot = h('span', { class: 'chip-row' });
@@ -369,7 +407,9 @@
         )
       ),
       h('div', { class: 'cmq-q-badges' },
-        approvable ? D.badge('کامل و آمادهٔ تأیید', 'green') : D.badge('نیازمند تکمیل', 'orange'),
+        approvable
+          ? D.badge('کامل و آمادهٔ تأیید', 'green')
+          : autoBlocked ? D.badge('نیازمند اصلاح نوع یا پاسخ', 'orange') : D.badge('نیازمند تکمیل', 'orange'),
         gradingSlot,
         q.approved ? D.badge('تأییدشده', 'green') : null,
         q.approved ? D.badge('بارم تأییدشده', 'gray') : null,
@@ -418,15 +458,37 @@
     // The grade is a mandatory field: a package that states none leaves it empty
     // and the teacher picks it here, so a question is never approved with an
     // invented level.
+    // The package's own grade first, then the grade the teacher's class or
+    // workspace already states — so the teacher never re-picks «ششم» by hand.
+    const packageGrade = batch && batch.manifest && batch.manifest.source ? batch.manifest.source.grade : '';
     const grade = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat((S.GRADES || []).map((name) => ({ value: name, label: name }))),
-      q.grade || ''
+      q.grade || packageGrade || contextGrade()
     );
-    const subjectNames = subjectChoices(batch, q.subject);
     const subject = D.select(
-      [{ value: '', label: '— انتخاب نشده —' }].concat(subjectNames.map((name) => ({ value: name, label: name }))),
+      [{ value: '', label: '— انتخاب نشده —' }].concat(subjectChoices(grade.value, q.subject).map((name) => ({ value: name, label: name }))),
       q.subject || ''
     );
+    /** Repaints the subject list from the shared taxonomy of the chosen grade. */
+    function syncSubjectOptions() {
+      const previous = subject.value;
+      const names = subjectChoices(grade.value, previous);
+      subject.textContent = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '— انتخاب نشده —';
+      subject.appendChild(blank);
+      names.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        if (name === previous) option.selected = true;
+        subject.appendChild(option);
+      });
+      // A subject the new grade does not offer is dropped, never kept silently.
+      subject.value = names.indexOf(previous) >= 0 ? previous : '';
+    }
+    grade.addEventListener('change', syncSubjectOptions);
     const topic = D.input({ value: q.topic || '', placeholder: 'موضوع' });
     // درس (شماره) is numeric and separate from the chapter name.
     const lesson = D.input({
@@ -578,7 +640,10 @@
     if (q.type === 'unsupported') {
       fieldNotices.push(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'));
     }
-    if (!approvable) {
+    if (autoBlocked) {
+      fieldNotices.push(D.notice(Q.AUTO_GRADE_BLOCK_MESSAGE, 'warn'));
+    }
+    if (!complete) {
       const missing = Q.missingMandatoryFields(q).map((row) => row.label).join('، ');
       fieldNotices.push(D.notice('این سؤال کامل نیست و تا تکمیل فیلدهای اجباری قابل تأیید نیست: ' + missing, 'warn'));
     }
@@ -668,7 +733,9 @@
     const footer = h('div', { class: 'cmq-q-foot' },
       saveBtn,
       approveBtn,
-      h('span', { class: 'tiny muted', text: !approvable ? 'تا تکمیل فیلدهای اجباری تأیید ممکن نیست.' : q.approved ? 'این سؤال برای انتقال به بانک آماده است.' : 'پس از بازبینی، تأیید کنید.' })
+      h('span', { class: 'tiny muted', text: !approvable
+        ? (autoBlocked ? Q.AUTO_GRADE_BLOCK_MESSAGE : 'تا تکمیل فیلدهای اجباری تأیید ممکن نیست.')
+        : q.approved ? 'این سؤال برای انتقال به بانک آماده است.' : 'پس از بازبینی، تأیید کنید.' })
     );
     card.appendChild(footer);
     return card;
@@ -816,7 +883,8 @@
       D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
       counts.incomplete ? D.badge(U.faNum(counts.incomplete) + ' نیازمند تکمیل', 'orange') : null,
       D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
-      D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray')
+      D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray'),
+      batch.autoGradeOnly ? D.badge('حالت کاملاً خودکار', 'violet') : null
     );
     container.appendChild(summary);
 

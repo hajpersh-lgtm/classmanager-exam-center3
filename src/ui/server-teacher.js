@@ -2391,30 +2391,68 @@
     // The prompt asks the assistant to use exactly these values, and the review
     // screen fills them into any question the file left blank. A mandatory field
     // is never guessed — it is asked for.
+    // The grade starts from the class or workspace the teacher already works
+    // in, so it is never re-picked by hand for the same class. It stays a
+    // suggestion: the list is open and the choice here changes nothing else.
+    let contextGrade = '';
+    try {
+      const classes = await allPages(wsPath('/classes'));
+      contextGrade = CM.teacherDefaults.defaultGrade({
+        classes: classes,
+        workspace: state().workspace,
+        session: state().session
+      }) || '';
+    } catch (error) {
+      contextGrade = '';
+    }
     const infoGrade = D.select(
       [{ value: '', label: '— انتخاب پایه —' }].concat((S.GRADES || []).map((name) => ({ value: name, label: name }))),
-      ''
+      contextGrade
     );
-    const infoSubject = D.input({ placeholder: 'درس (مثلاً ریاضی)' });
+    // The subject is picked from the shared taxonomy of the chosen grade — never
+    // typed, so one subject is never stored under two spellings.
+    const infoSubject = D.select([{ value: '', label: '— انتخاب درس —' }], '');
     const infoChapter = D.input({ placeholder: 'فصل یا مبحث (مثلاً فصل ۲ — کسرها)' });
     const infoStatus = h('p', { class: 'tiny muted', text: 'پایه، درس و فصل یا مبحث پیش از ساخت پرامپت الزامی است؛ خروجی بدون این سه کامل نیست.' });
+    /** Repaints the subject list of the chosen grade; a stale pick is dropped. */
+    function syncInfoSubjects() {
+      const previous = infoSubject.value;
+      const names = CM.taxonomy.subjectsForGrade(infoGrade.value, null) || [];
+      infoSubject.textContent = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = names.length ? '— انتخاب درس —' : '— ابتدا پایه را انتخاب کنید —';
+      infoSubject.appendChild(blank);
+      names.forEach((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        if (name === previous) option.selected = true;
+        infoSubject.appendChild(option);
+      });
+      infoSubject.value = names.indexOf(previous) >= 0 ? previous : '';
+      infoSubject.disabled = !names.length;
+    }
+    syncInfoSubjects();
     const packageInfo = () => ({
       grade: infoGrade.value,
-      subject: infoSubject.value.trim(),
+      subject: String(infoSubject.value || '').trim(),
       chapter: infoChapter.value.trim()
     });
     const packageInfoProblem = () => {
       const info = packageInfo();
       if (!info.grade) return 'پایه تحصیلی این بسته را انتخاب کنید؛ پایه یکی از فیلدهای اجباری CMQ است.';
-      if (!info.subject) return 'درس این بسته را وارد کنید؛ درس یکی از فیلدهای اجباری CMQ است.';
+      if (!info.subject) return 'درس این بسته را از فهرست انتخاب کنید؛ درس یکی از فیلدهای اجباری CMQ است.';
       if (!info.chapter) return 'فصل یا مبحث این بسته را وارد کنید؛ فصل یکی از فیلدهای اجباری CMQ است.';
       return null;
     };
-    // This is the server-rendered CMQ screen used in Production. Keep essay questions by default.
+    // This is the server-rendered CMQ screen used in Production. Its default is
+    // the fully automatic mode: every question must be one of the six formats
+    // Xdars grades by itself.
     const promptChoice = h('input', { type: 'checkbox', checked: true });
     const promptPreview = h('pre', { class: 'cmq-prompt' });
     const promptSummary = h('summary', { text: 'مشاهده متن کامل پرامپت (نسخه ' + prompt.version + ')' });
-    const selectedPromptText = () => prompt.build({ essayStaysAsIs: promptChoice.checked, packageInfo: packageInfo() });
+    const selectedPromptText = () => prompt.build({ autoGradeOnly: promptChoice.checked === true, packageInfo: packageInfo() });
     const refreshPromptPreview = () => {
       promptPreview.textContent = selectedPromptText();
       const problem = packageInfoProblem();
@@ -2422,6 +2460,10 @@
       infoStatus.className = problem ? 'tiny' : 'tiny muted';
     };
     promptChoice.addEventListener('change', refreshPromptPreview);
+    infoGrade.addEventListener('change', () => {
+      syncInfoSubjects();
+      refreshPromptPreview();
+    });
     [infoGrade, infoSubject, infoChapter].forEach((field) => {
       field.addEventListener('input', refreshPromptPreview);
       field.addEventListener('change', refreshPromptPreview);
@@ -2446,7 +2488,7 @@
     }
 
     async function handleFile(file) {
-      const autoGradeOnly = !promptChoice.checked;
+      const autoGradeOnly = promptChoice.checked === true;
       reportHost.textContent = '';
       if (!file) return;
       if (!/\.zip$/i.test(String(file.name || ''))) {
@@ -2495,7 +2537,7 @@
 
     const drop = h('div', { class: 'cmq-drop' },
       h('div', { class: 'cmq-drop-icon' }, D.icon('upload', 26)),
-      h('b', { text: 'بستهٔ CMQ را انتخاب کنید یا اینجا رها کنید' }),
+      h('b', { text: 'بستهٔ CMQ Xdars را انتخاب کنید یا اینجا رها کنید' }),
       h('div', { class: 'inline', style: { justifyContent: 'center' } },
         D.button('انتخاب فایل ZIP', { icon: 'upload', onclick: () => fileInput.click() }),
         D.infoTip('فایل ZIP شامل manifest.json، questions.json و پوشهٔ assets است (حداکثر ۲۰ مگابایت). اعتبارسنجی ساختار و امنیت در همین مرورگر انجام می‌شود؛ نتیجه فقط «قابل بازبینی» است، نه تأیید آموزشی.')
@@ -2523,7 +2565,7 @@
       h('div', { class: 'cmq-hero' },
         h('div', { class: 'inline', style: { justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' } },
           h('div', null,
-            h('h1', { text: 'ورود سؤال از CMQ' }),
+            h('h1', { text: 'ورود سؤال از CMQ Xdars' }),
             h('p', { text: 'فایل آموزشی خود را بارگذاری کنید، سؤال‌ها را سریع بررسی و تأیید کنید و از همان‌ها آزمون بسازید. هیچ سؤالی بدون تأیید صریح شما وارد بانک سؤال یا آزمون نمی‌شود.' })
           ),
           D.button('بانک سؤال', { variant: 'secondary', small: true, icon: 'bank', onclick: () => refresh('questions') })
@@ -2551,10 +2593,10 @@
       h('section', { class: 'cmq-panel' },
         h('div', { class: 'cmq-panel-head' },
           h('div', null,
-            h('h3', { text: 'بستهٔ CMQ' }),
+            h('h3', { text: 'بستهٔ CMQ Xdars' }),
             h('p', { text: 'همهٔ سؤال‌ها از همین بسته خوانده می‌شوند و تأیید هر سؤال با تصمیم خود شما ثبت می‌شود.' })
           ),
-          D.badge('classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')
+          D.badge('CMQ Xdars · classmanager-cmq ' + CM.CMQ.SCHEMA_VERSION, 'violet')
         ),
         drop,
         reportHost
@@ -2562,17 +2604,18 @@
       h('section', { class: 'cmq-panel' },
         h('div', { class: 'cmq-panel-head' },
           h('div', null,
-            h('h3', { text: 'پرامپت استاندارد استخراج' }),
-            h('p', { text: 'این پرامپت را همراه فایل در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بستهٔ CMQ همراه گزارش اعتبارسنجی است.' })
+            h('h3', { text: 'پرامپت استاندارد استخراج CMQ Xdars' }),
+            h('p', { text: 'این پرامپت را همراه فایل در هر دستیار هوش مصنوعی به کار ببرید؛ خروجی آن یک بستهٔ CMQ Xdars همراه گزارش اعتبارسنجی است.' })
           ),
           h('div', { class: 'inline' },
             D.button('کپی پرامپت', { variant: 'ghost', small: true, icon: 'copy', onclick: () => guardPrompt(() => copyText(selectedPromptText())) }),
-            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => guardPrompt(() => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + (promptChoice.checked ? '-keep-essay' : '-convert-essay') + '.txt', selectedPromptText(), 'text/plain')) })
+            D.button('دانلود', { variant: 'ghost', small: true, icon: 'download', onclick: () => guardPrompt(() => D.downloadFile('xdars-cmq-prompt-v' + prompt.version + (promptChoice.checked ? '-auto-grade' : '-keep-types') + '.txt', selectedPromptText(), 'text/plain')) })
           )
         ),
         h('div', { class: 'cmq-option-row' },
-          h('label', { class: 'check' }, promptChoice, h('span', { text: 'سؤال‌های تشریحی به همان شکل باقی بمانند' })),
-          D.infoTip('این گزینه به‌صورت پیش‌فرض فعال است. با برداشتن آن، از هوش مصنوعی خواسته می‌شود سؤال‌های تشریحی را در صورت امکان به نوع قابل تصحیح خودکار تبدیل کند؛ تبدیل هم فقط با محتوای همان فایل مجاز است.')
+          h('label', { class: 'check' }, promptChoice, h('span', { text: 'تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار' })),
+          h('p', { class: 'tiny muted', text: 'هوش مصنوعی نوع مناسب هر سؤال را از میان قالب‌های استاندارد Xdars انتخاب می‌کند و سؤال‌های تشریحی و پاسخ کوتاه را به قالب‌های عینی و خودکار تبدیل می‌کند. پاسخ کوتاه و تشریحی در این حالت مجاز نیستند.' }),
+          D.infoTip('این گزینه به‌صورت پیش‌فرض فعال است. با برداشتن آن، نوع اصلی هر سؤال حفظ می‌شود و سؤال‌های تشریحی برای تصحیح دستی می‌مانند؛ تبدیل هم فقط با محتوای همان فایل مجاز است.')
         ),
         h('details', { class: 'cmq-details' },
           promptSummary,
@@ -2719,6 +2762,9 @@
         total: session.items.length,
         approved: item.approved,
         excluded: item.excluded,
+        // The mode the review was opened in, so the card disables approval for
+        // a type this batch may not carry — the server refuses it as well.
+        autoGradeOnly: session.autoGradeOnly === true,
         gradeOptions: S.GRADES,
         onDirty: () => dirty.add(item.key),
         onSave: (patch) => saveItem(item, patch),
@@ -2783,7 +2829,9 @@
       const next = session.items
         .slice(index + 1)
         .concat(session.items.slice(0, index))
-        .find((row) => !row.approved && !row.excluded && row.draft.status !== 'invalid' && CM.CMQ.isTeacherApprovable(row.draft));
+        .find((row) => !row.approved && !row.excluded && row.draft.status !== 'invalid' &&
+          CM.CMQ.isTeacherApprovable(row.draft) &&
+          (!(session.autoGradeOnly === true) || CM.CMQ.isAutoGradableDraft(row.draft)));
       const node = next && cardByKey.get(next.key);
       if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
@@ -3088,7 +3136,7 @@
 
     ctx().setView(body, [
       ctx().pageHead(
-        'بازبینی بستهٔ CMQ',
+        'بازبینی بستهٔ CMQ Xdars',
         'کارت‌ها فشرده‌اند؛ برای دیدن جزئیات فقط همان سؤال را باز کنید، تأیید کنید و به سؤال بعدی بروید. فقط سؤال‌های تأییدشده وارد بانک سؤال یا آزمون می‌شوند.',
         [backButton]
       ),

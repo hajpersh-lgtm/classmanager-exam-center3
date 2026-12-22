@@ -343,6 +343,13 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(essayApproval.status, 422, JSON.stringify(essayApproval.body));
     assert.match(JSON.stringify(essayApproval.body), /حالت تبدیل خودکار/, 'the server rejects essay at approval');
 
+    // A short answer needs a human to read it, so the automatic mode refuses it
+    // at the same server boundary — the teacher's approval can not lift the rule.
+    const shortAnswer = cmqQuestion({ type: 'short', options: [], correct: null, acceptedAnswers: ['DNA'] });
+    const shortApproval = await approve(owner, reviewId, 'q-short', shortAnswer, 4);
+    assert.equal(shortApproval.status, 422, JSON.stringify(shortApproval.body));
+    assert.match(JSON.stringify(shortApproval.body), /پاسخ کوتاه/, 'the server rejects short answer at approval');
+
     // Approval no longer depends on a source verdict: an answer the extractor
     // merely inferred is the teacher's to settle, and an explicit approval of
     // complete content is enough. The approval itself is still a server-created

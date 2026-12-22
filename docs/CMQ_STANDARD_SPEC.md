@@ -1,4 +1,8 @@
-# CMQ — ClassManager Question Format
+# CMQ Xdars — the package standard
+
+The product name shown to teachers is **CMQ Xdars**. The package's technical identifier stays
+`classmanager-cmq` (see `format` below): it is a data-contract value that older files, importers
+and compatibility tests already carry, so renaming the brand never renames the format.
 
 Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
 (`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
@@ -8,7 +12,7 @@ other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.7.0`) because it is the teacher-facing instruction, not the data contract.
+`1.9.0`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -671,7 +675,7 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
-- **Conversion-only mode is server-bound.** When the teacher unchecks «سؤال‌های تشریحی به همان شکل باقی بمانند», the client opens the review with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. Both the approval endpoint and the final import endpoint refuse manual or unsupported question types server-side (`assertAutoGradeOnlyDraft`), and the shared review rule (`CM.CMQ.isAutoGradableDraft`) refuses an answer whose provenance is not `explicit`, `inferred`, or a `teacher_confirmed` claim this same review session actually recorded. Existing sessions and clients default to `false`, preserving the ordinary review path.
+- **Auto-grade mode is the default and is server-bound.** The prompt card's option «تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار» (`autoGradeOnly`) starts enabled, and the review is opened with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. The allowed package types are exactly the six the live grader scores — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. Both the approval endpoint and the final import endpoint enforce it server-side (`assertAutoGradeOnlyDraft`), the shared review rule (`CM.CMQ.isAutoGradableDraft`, `AUTO_GRADABLE_TYPES`) refuses the same two types before the request is sent, and the offline import workspace applies the identical rule at approval (`setApproval`) and at the bank door (`commitApproved`). The gate also refuses an answer whose provenance is not `explicit`, `inferred`, or a `teacher_confirmed` claim this same review session actually recorded. Unchecking the option keeps every source question type — essays and short answers stay for manual marking — and the ordinary review path is preserved for existing sessions and clients (`false`).
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.

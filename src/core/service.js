@@ -158,6 +158,14 @@
         updatedAt: U.nowIso()
       }));
       state.classes.push(klass);
+      // The first class of a workspace also states that workspace's grade, so
+      // every later form starts from it instead of asking the teacher again.
+      // A default that is already recorded is never overwritten here.
+      const ws = activeWorkspace(state);
+      ws.settings = ws.settings || {};
+      if (!ws.settings.defaultGrade && klass.grade && inWorkspace(state, 'classes').length === 1) {
+        ws.settings.defaultGrade = klass.grade;
+      }
       return klass;
     });
   }
