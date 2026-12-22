@@ -2399,6 +2399,9 @@
       const classes = await allPages(wsPath('/classes'));
       contextGrade = CM.teacherDefaults.defaultGrade({
         classes: classes,
+        // The class the teacher is working in decides the starting grade, the
+        // same way every other form resolves it.
+        activeClassId: CM.teacherDefaults.resolveClass(classes, state().session),
         workspace: state().workspace,
         session: state().session
       }) || '';
