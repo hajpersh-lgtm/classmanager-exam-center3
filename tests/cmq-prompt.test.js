@@ -95,6 +95,7 @@ test('the original-type mode still preserves essays and short answers', () => {
   assert.match(keep, /- essay:/);
   assert.match(keep, /- short_answer:/);
   assert.notEqual(keep, prompt.build());
+  assert.match(keep, /بارم نهایی طبق بخش بارم‌بندی کل آزمون بین همه سؤال‌های باقی‌مانده به ۲۰ نمره تنظیم می‌شود/);
 });
 
 test('both modes always set the final exam total to 20 without asking the teacher', () => {
@@ -122,6 +123,13 @@ test('manifest metadata is generated from the final package, not the available t
   assert.match(text, /grade در قرارداد فعلی فیلد سطح بسته است/);
   assert.match(text, /grade در سطح manifest\.source ثبت می‌شود، نه در هر سؤال/);
   assert.match(text, /اگر امکان محاسبه SHA-256 نداری، فیلد integrity را حذف کن/);
+  const manifest = text.slice(text.indexOf('## manifest.json'), text.indexOf('## شناسنامهٔ سند منبع'));
+  assert.match(manifest, /\"questionCount\": 1/);
+  assert.match(manifest, /\"assetCount\": 1/);
+  assert.match(manifest, /\"totalScore\": 20/);
+  assert.match(manifest, /\"questionTypes\": \[\"single_choice\"\]/);
+  const questions = text.slice(text.indexOf('## questions.json'), text.indexOf('## انواع سؤال و شکل answer.value'));
+  assert.match(questions, /\"score\": 20/);
 });
 
 test('difficulty is determined per question and not left missing', () => {
