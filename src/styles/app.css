@@ -637,6 +637,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .tiny { font-size: 10px; }
 .mono { font-variant-numeric: tabular-nums; }
 
+/* The question bank's provenance column: the server's verdict on top, the
+   reason it can not be used (yet) under it, in a size a teacher can read. */
+.cmq-status-cell { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.cmq-status-reason { font-size: 11.5px; line-height: 1.7; color: var(--muted); max-width: 260px; }
+
 /* A one-time recovery code or link is machine-generated, so it reads
    left-to-right in a monospaced face even on the RTL page. */
 .recovery-code {

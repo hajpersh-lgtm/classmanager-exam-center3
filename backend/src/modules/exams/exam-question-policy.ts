@@ -191,6 +191,72 @@ export function cmqBankVerdict(
   return cmqGate(payload, source, questionRowId);
 }
 
+/**
+ * The provenance state the question bank shows for one question.
+ *
+ * It answers the teacher's question — "may I use this question, and if not,
+ * why?" — with the same rules the exam gate applies, read from the registry
+ * rather than from the payload: `classification` comes from
+ * `effectiveClassification`, so a stripped marker can not turn a CMQ row into an
+ * ordinary one. `sourceAvailable` says whether the document the evidence names
+ * (by id, or by the same bytes) is readable in this workspace; the gate re-reads
+ * it at attach time, and the list only reports what the gate would find.
+ */
+export type CmqProvenanceStatus =
+  | 'ordinary'
+  | 'verified'
+  | 'needs_review'
+  | 'needs_approval'
+  | 'changed'
+  | 'invalid'
+  | 'missing_source'
+  | 'unclassified';
+
+export interface CmqProvenanceSummary {
+  status: CmqProvenanceStatus;
+  /** Why the question can not be used as-is; empty when it is ready. */
+  reason: string;
+}
+
+export function cmqProvenanceStatus(
+  payload: any,
+  questionRowId: string,
+  classification: CmqClassification,
+  sourceAvailable = false
+): CmqProvenanceSummary {
+  if (classification === 'ordinary') return { status: 'ordinary', reason: '' };
+  if (classification !== 'cmq') return { status: 'unclassified', reason: examQuestionMessage('unclassified') };
+  const cmq = payload && typeof payload === 'object' ? payload.cmq : undefined;
+  if (!cmq || typeof cmq !== 'object' || Array.isArray(cmq)) {
+    return {
+      status: 'missing_source',
+      reason: 'بلوک منبع این سؤال ناقص یا نامعتبر است؛ تا بازبینی و تأیید مجدد منبع در آزمون قابل استفاده نیست.'
+    };
+  }
+  const stored =
+    cmq.sourceEvidence && typeof cmq.sourceEvidence === 'object' && !Array.isArray(cmq.sourceEvidence)
+      ? cmq.sourceEvidence
+      : null;
+  if (!stored) {
+    return {
+      status: 'missing_source',
+      reason: 'شاهد منبع این سؤال ثبت نشده است؛ تا اتصال سند منبع در آزمون قابل استفاده نیست.'
+    };
+  }
+  if (stored.verdict === 'rejected') return { status: 'invalid', reason: examQuestionMessage('rejected') };
+  if (!stored.contentFingerprint || stored.contentFingerprint !== questionContentFingerprint(payload)) {
+    return { status: 'changed', reason: examQuestionMessage('changed') };
+  }
+  if (!contentSettled(stored)) return { status: 'needs_review', reason: examQuestionMessage('needs_review') };
+  // Approvable is not approved: a `needs_review` verdict needs the teacher's
+  // explicit approval before it may be used. A `verified` verdict does not.
+  if (stored.verdict !== 'verified' && !approvalProven(stored, questionRowId)) {
+    return { status: 'needs_approval', reason: examQuestionMessage('needs_approval') };
+  }
+  if (!sourceAvailable) return { status: 'missing_source', reason: examQuestionMessage('document_missing') };
+  return { status: 'verified', reason: '' };
+}
+
 /** The teacher-facing reason a question can not join an exam. */
 export function examQuestionMessage(verdict: CmqExamVerdict): string {
   switch (verdict) {

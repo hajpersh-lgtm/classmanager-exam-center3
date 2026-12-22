@@ -337,14 +337,45 @@ export class DataController {
 
     await this.dataSource.transaction(async (tx) => {
       const rows = (list: any[]) => (Array.isArray(list) ? list : []);
+      // A backup keeps the ids it exported, and those ids are primary keys for
+      // the whole server. Restoring the same installation's backup into a
+      // second workspace therefore meets every one of them again: inserting the
+      // row as-is would collide with the source workspace's row, and the old
+      // `orIgnore()` dropped it silently while the restore reported success.
+      // Every row whose id already belongs to *another* workspace is written
+      // under a fresh id instead, and every reference inside the same file is
+      // moved onto it. A student is the exception: their id is a person on this
+      // server, so it is kept and their row is never overwritten.
+      const freshIds = async (repository: any, list: any[]): Promise<Map<string, string>> => {
+        const ids = Array.from(
+          new Set(list.map((row) => String(row?.id || '')).filter((id) => UUID_PATTERN.test(id)))
+        );
+        if (!ids.length) return new Map();
+        const taken: any[] = await tx.getRepository(repository).find({
+          where: { id: In(ids) },
+          select: ['id', 'workspaceId']
+        });
+        return new Map(
+          taken
+            .filter((row: any) => row.workspaceId !== workspaceId)
+            .map((row: any) => [row.id, randomUUID()] as [string, string])
+        );
+      };
+      const moved = (map: Map<string, string>, id: any): any => map.get(String(id)) || id;
+      const classIds = await freshIds(ClassRoom, rows(payload.classes));
+      const gameIds = await freshIds(WorkspaceGame, rows(payload.games));
+      const examIds = await freshIds(Exam, rows(payload.exams));
+      const assignmentIds = await freshIds(ExamAssignment, rows(payload.assignments));
+      const attemptIds = await freshIds(ExamAttempt, rows(payload.attempts));
+      const gradingIds = await freshIds(GradingRecord, rows(payload.grading));
+      const resultIds = await freshIds(PublishedResult, rows(payload.results));
       // A backup is untrusted input. Rows may only reference an exam/attempt
       // that already belongs to this workspace or that arrives in this same
       // file; otherwise a crafted file could publish a result against another
-      // workspace's attempt and show it to that student.
-      const idSet = (list: any[]) =>
-        new Set(list.map((row) => String(row?.id || '')).filter((id) => !!id));
-      const payloadExamIds = idSet(rows(payload.exams));
-      const payloadAttemptIds = idSet(rows(payload.attempts));
+      // workspace's attempt and show it to that student. The ids compared here
+      // are the ones this restore writes, not the ones the file carries.
+      const payloadExamIds = new Set(rows(payload.exams).map((row) => String(moved(examIds, row?.id))));
+      const payloadAttemptIds = new Set(rows(payload.attempts).map((row) => String(moved(attemptIds, row?.id))));
       const existingExamIds = new Set(
         (await tx.find(Exam, { where: { workspaceId }, select: ['id'] })).map((row) => row.id)
       );
@@ -359,7 +390,7 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(ClassRoom)
-          .values({ ...row, workspaceId })
+          .values({ ...row, id: moved(classIds, row?.id), workspaceId })
           .orIgnore()
           .execute();
         summary.classes += result.identifiers.length;
@@ -367,11 +398,12 @@ export class DataController {
       for (const row of rows(payload.students)) {
         // An existing id is a global person who is already on this server:
         // nothing about them is overwritten, only the membership below is added.
+        const student = importStudent(row, workspaceId);
         const result = await tx
           .createQueryBuilder()
           .insert()
           .into(Student)
-          .values(importStudent(row, workspaceId))
+          .values({ ...student, classId: moved(classIds, student.classId) })
           .orIgnore()
           .execute();
         summary.students += result.identifiers.length;
@@ -381,6 +413,7 @@ export class DataController {
         // Memberships are scoped to this workspace by construction, so another
         // workspace's rows are never touched or removed.
         const values = importEnrollment(row, workspaceId);
+        values.classId = moved(classIds, values.classId);
         const existing = await enrollmentRepo.findOne({ where: { studentId: values.studentId, workspaceId } });
         if (existing) continue; // idempotent: this membership is already in place
         // The exported id may still belong to the source workspace (a restore
@@ -577,7 +610,7 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(WorkspaceGame)
-          .values({ ...row, workspaceId })
+          .values({ ...row, id: moved(gameIds, row?.id), workspaceId })
           .orIgnore()
           .execute();
         summary.games += result.identifiers.length;
@@ -587,7 +620,12 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(Exam)
-          .values({ ...row, publishedSnapshot: remapSnapshot(row?.publishedSnapshot), workspaceId })
+          .values({
+            ...row,
+            id: moved(examIds, row?.id),
+            publishedSnapshot: remapSnapshot(row?.publishedSnapshot),
+            workspaceId
+          })
           .orIgnore()
           .execute();
         summary.exams += result.identifiers.length;
@@ -597,13 +635,20 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(ExamAssignment)
-          .values({ ...row, workspaceId })
+          .values({
+            ...row,
+            id: moved(assignmentIds, row?.id),
+            examId: moved(examIds, row?.examId),
+            classId: moved(classIds, row?.classId),
+            workspaceId
+          })
           .orIgnore()
           .execute();
         summary.assignments += result.identifiers.length;
       }
       for (const row of rows(payload.attempts)) {
-        if (!examAllowed(row?.examId)) {
+        const examId = moved(examIds, row?.examId);
+        if (!examAllowed(examId)) {
           summary.rejected += 1;
           continue;
         }
@@ -611,13 +656,21 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(ExamAttempt)
-          .values({ ...row, snapshot: remapSnapshot(row?.snapshot), workspaceId })
+          .values({
+            ...row,
+            id: moved(attemptIds, row?.id),
+            examId,
+            assignmentId: moved(assignmentIds, row?.assignmentId),
+            snapshot: remapSnapshot(row?.snapshot),
+            workspaceId
+          })
           .orIgnore()
           .execute();
         summary.attempts += result.identifiers.length;
       }
       for (const row of rows(payload.grading)) {
-        if (!attemptAllowed(row?.attemptId)) {
+        const attemptId = moved(attemptIds, row?.attemptId);
+        if (!attemptAllowed(attemptId)) {
           summary.rejected += 1;
           continue;
         }
@@ -625,18 +678,19 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(GradingRecord)
-          .values({ ...row, workspaceId })
+          .values({ ...row, id: moved(gradingIds, row?.id), attemptId, workspaceId })
           .orIgnore()
           .execute();
         summary.grading += result.identifiers.length;
       }
       for (const row of rows(payload.results)) {
-        if (!attemptAllowed(row?.attemptId)) {
+        const attemptId = moved(attemptIds, row?.attemptId);
+        if (!attemptAllowed(attemptId)) {
           summary.rejected += 1;
           continue;
         }
         // A published result must belong to the same student as its attempt.
-        const attempt = await tx.findOne(ExamAttempt, { where: { id: String(row?.attemptId) } });
+        const attempt = await tx.findOne(ExamAttempt, { where: { id: String(attemptId) } });
         if (attempt && row?.studentId && String(row.studentId) !== String(attempt.studentId)) {
           summary.rejected += 1;
           continue;
@@ -645,7 +699,7 @@ export class DataController {
           .createQueryBuilder()
           .insert()
           .into(PublishedResult)
-          .values({ ...row, workspaceId })
+          .values({ ...row, id: moved(resultIds, row?.id), attemptId, workspaceId })
           .orIgnore()
           .execute();
         summary.results += result.identifiers.length;
@@ -664,9 +718,10 @@ export class DataController {
           summary.rejected += 1;
           continue;
         }
-        // An answer to a re-keyed question follows it to its new id, so no
-        // answer in this workspace can point at another workspace's row.
+        // An answer to a re-keyed question or attempt follows it to its new id,
+        // so no answer in this workspace can point at another workspace's row.
         if (rekeyedQuestionIds.has(answer.questionId)) answer.questionId = rekeyedQuestionIds.get(answer.questionId)!;
+        if (attemptIds.has(answer.attemptId)) answer.attemptId = attemptIds.get(answer.attemptId)!;
         const key = `${answer.attemptId}:${answer.questionId}`;
         // One answer per (attempt, question) is the sheet's own invariant; a
         // duplicate inside the file is skipped instead of aborting the import.

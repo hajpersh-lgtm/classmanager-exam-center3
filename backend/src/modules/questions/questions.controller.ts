@@ -2,7 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
-import { CmqImportApproval, CmqImportReview, Question, QuestionReport, User, Workspace } from '../../database/entities';
+import {
+  CmqImportApproval,
+  CmqImportReview,
+  CmqSourceDocument,
+  Question,
+  QuestionReport,
+  User,
+  Workspace
+} from '../../database/entities';
 import { CmqSourceDocumentsService } from './cmq-source-documents.service';
 import {
   buildContentEvidence,
@@ -28,13 +36,14 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { PERMISSIONS } from '../admin/permissions';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { DedupService } from '../dedup/dedup.service';
-import { cmqBankVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import { cmqBankVerdict, cmqProvenanceStatus, examQuestionMessage } from '../exams/exam-question-policy';
 import {
   CmqClassification,
   CmqClassificationSource,
   effectiveClassification,
   readRegistry,
-  registerQuestion
+  registerQuestion,
+  verifyRegistrySignature
 } from './cmq-question-registry';
 import { assertBankPublishable as assertBankPublishableWith } from './cmq-bank-gate';
 import {
@@ -106,12 +115,12 @@ export class QuestionsController {
       .andWhere("q.status = 'active'");
     this.applyFilters(qb, query);
     // A paged request gets an envelope; the plain call keeps returning an array
-    // so every existing screen (and old client) keeps working unchanged.
-    if (this.isPaged(query)) return this.pagedResult(qb, query, (row) => this.view(row, false));
+    // so every existing screen (and old client) keeps working unchanged. Either
+    // way a row carries the server's own answer about the question — its
+    // classification and provenance state — not just what the payload claims.
+    if (this.isPaged(query)) return this.pagedResult(qb, query, (rows) => this.listView(workspaceId, rows));
     this.applySort(qb, query);
-    const rows = await qb.getMany();
-    // Inline images are heavy; a list row carries only their count.
-    return rows.map((row) => this.view(row, false));
+    return this.listView(workspaceId, await qb.getMany());
   }
 
   @Post('workspaces/:workspaceId/questions')
@@ -1682,18 +1691,93 @@ export class QuestionsController {
     return qb.orderBy('q.shared_at', 'DESC', 'NULLS LAST').addOrderBy('q.created_at', 'DESC');
   }
 
-  private async pagedResult(qb: any, query: Record<string, string>, mapper: (row: Question) => any) {
+  private async pagedResult(qb: any, query: Record<string, string>, mapper: (rows: Question[]) => any) {
     const { page, pageSize } = this.paging(query);
     const total = await qb.getCount();
     this.applySort(qb, query);
     const rows = await qb.skip((page - 1) * pageSize).take(pageSize).getMany();
     return {
-      items: rows.map(mapper),
+      items: await mapper(rows),
       total,
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize))
     };
+  }
+
+  /**
+   * Question-bank rows carrying the server's own answer about each question.
+   *
+   * `cmqClassification` is the registry's verdict — never the payload's, so a
+   * stripped marker does not read as an ordinary question — `cmqReviewStatus` is
+   * the registry's review state (reported only for a row whose signature
+   * verifies) and `cmqProvenance` says whether the question is usable and, when
+   * it is not, the reason the exam gate would give. The source documents the
+   * evidence names are resolved for the whole page in one query, scoped to this
+   * workspace, so a question restored from another workspace shows its real
+   * state instead of a claim it can not prove.
+   */
+  private async listView(workspaceId: string, rows: Question[]) {
+    if (!rows.length) return [];
+    const registry = await readRegistry(this.dataSource.manager, workspaceId, rows.map((row) => row.id));
+    const classifications = new Map<string, CmqClassification>(
+      rows.map((row) => [row.id, effectiveClassification(registry.get(row.id), row.payload, workspaceId)])
+    );
+    const evidenceOf = (row: Question) => {
+      const evidence = (row.payload as any)?.cmq?.sourceEvidence;
+      return evidence && typeof evidence === 'object' && !Array.isArray(evidence) ? evidence : null;
+    };
+    const documentIds: string[] = [];
+    const fileHashes: string[] = [];
+    for (const row of rows) {
+      if (classifications.get(row.id) !== 'cmq') continue;
+      const evidence = evidenceOf(row);
+      if (!evidence) continue;
+      if (isUuid(evidence.documentId)) documentIds.push(String(evidence.documentId));
+      const hash = typeof evidence.fileHash === 'string' ? evidence.fileHash.toLowerCase() : '';
+      if (/^[a-f0-9]{64}$/.test(hash)) fileHashes.push(hash);
+    }
+    // Ids and hashes both name the same document; a set of the values this
+    // workspace can actually read answers the gate's question for every row.
+    const readable = new Set<string>();
+    if (documentIds.length || fileHashes.length) {
+      const conditions: string[] = [];
+      const parameters: Record<string, any> = { workspaceId };
+      if (documentIds.length) {
+        conditions.push('d.id IN (:...documentIds)');
+        parameters.documentIds = Array.from(new Set(documentIds));
+      }
+      if (fileHashes.length) {
+        conditions.push('d.file_hash IN (:...fileHashes)');
+        parameters.fileHashes = Array.from(new Set(fileHashes));
+      }
+      const documents = await this.dataSource
+        .getRepository(CmqSourceDocument)
+        .createQueryBuilder('d')
+        .select(['d.id', 'd.fileHash'])
+        .where('d.workspace_id = :workspaceId', { workspaceId })
+        .andWhere(`(${conditions.join(' OR ')})`, parameters)
+        .getMany();
+      for (const document of documents) {
+        readable.add(document.id);
+        readable.add(document.fileHash);
+      }
+    }
+    return rows.map((row) => {
+      const registryRow = registry.get(row.id);
+      const classification = classifications.get(row.id) as CmqClassification;
+      const evidence = evidenceOf(row);
+      const sourceAvailable =
+        !!evidence &&
+        ((isUuid(evidence.documentId) && readable.has(String(evidence.documentId))) ||
+          (typeof evidence.fileHash === 'string' && readable.has(String(evidence.fileHash).toLowerCase())));
+      return {
+        ...this.view(row, false),
+        cmqClassification: classification,
+        cmqReviewStatus: registryRow && verifyRegistrySignature(registryRow) ? registryRow.reviewStatus : null,
+        cmqProvenance: cmqProvenanceStatus(row.payload, row.id, classification, sourceAvailable)
+      };
+    });
   }
 
   private async importedSourceIds(workspaceId: string | undefined, actor: string): Promise<Set<string>> {

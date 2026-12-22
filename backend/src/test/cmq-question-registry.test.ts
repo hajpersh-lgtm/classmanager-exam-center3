@@ -489,12 +489,14 @@ test('CMQ registry — a question keeps its identity when its payload does not',
     assert.equal(published.status, 201, JSON.stringify(published.body));
   });
 
-  await t.test('a question id that belongs to another workspace refuses the whole restore', async () => {
+  await t.test('a question id owned by another workspace is re-keyed, never stolen and never dropped', async () => {
     // A question id is the server-wide primary key, so a backup restored into a
     // second workspace of the same installation carries an id that is still in
     // use. Silently dropping the row (the old `orIgnore()` behaviour) reported a
-    // successful restore that wrote none of its questions; the server now
-    // refuses the import before writing anything.
+    // successful restore that wrote none of its questions. The restore now
+    // writes the row under a fresh id, leaves the source workspace's row
+    // untouched, and gives the copy its own registry record; the cross-workspace
+    // remap rules are proven in cmq-restore-remap.test.ts.
     const source = await teacher('Registry Collision Source');
     const created = await helpers.api(
       ctx,
@@ -516,31 +518,36 @@ test('CMQ registry — a question keeps its identity when its payload does not',
     assert.equal(backup.status, 200, JSON.stringify(backup.body));
 
     const target = await teacher('Registry Collision Target');
-    const refused = await helpers.api(
+    const restored = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${target.workspaceId}/import`,
       { confirm: true, backup: backup.body },
       target.token
     );
-    assert.equal(refused.status, 409, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /فضای کاری دیگری/);
+    assert.equal(restored.status, 201, JSON.stringify(restored.body));
+    assert.equal(restored.body.imported.questions, 1, 'the restore writes the question instead of dropping it');
 
-    const targetQuestions = await ctx.dataSource.query(
-      'SELECT count(*)::int AS n FROM questions WHERE workspace_id = $1',
-      [target.workspaceId]
-    );
-    assert.equal(targetQuestions[0].n, 0, 'the refused import wrote nothing');
-    const targetRegistry = await ctx.dataSource.query(
-      'SELECT count(*)::int AS n FROM cmq_question_registry WHERE workspace_id = $1',
-      [target.workspaceId]
-    );
-    assert.equal(targetRegistry[0].n, 0, 'the refused import wrote no registry row');
-    // The source workspace still owns its row: a restore never moves it.
+    const targetQuestions = await ctx.dataSource.query('SELECT id FROM questions WHERE workspace_id = $1', [
+      target.workspaceId
+    ]);
+    assert.equal(targetQuestions.length, 1, 'the target workspace holds exactly one row');
+    assert.notEqual(targetQuestions[0].id, created.body.id, 'the restored row takes a fresh id');
+    // The source workspace still owns its row under its own id: a restore never
+    // moves or rewrites another workspace's question.
     const sourceQuestion = await ctx.dataSource.query('SELECT workspace_id FROM questions WHERE id = $1', [
       created.body.id
     ]);
     assert.equal(sourceQuestion[0].workspace_id, source.workspaceId);
+
+    const restoredRow = await registryRow(target.workspaceId, targetQuestions[0].id);
+    assert.ok(restoredRow, 'the restored row has its own registry record');
+    assert.ok(restoredRow.signature, 'the record is signed for its new identity');
+    assert.equal(
+      await registryRow(target.workspaceId, created.body.id),
+      null,
+      'no registry record is written under the other workspace’s id'
+    );
   });
 
   await t.test('classifying a CMQ question as ordinary is refused', async () => {

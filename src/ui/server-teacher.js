@@ -2153,6 +2153,32 @@
     ]);
   }
 
+  /**
+   * The server's own verdict about one bank question, as a teacher reads it.
+   *
+   * Both the state and the reason come from the API (`cmqProvenance`), which
+   * reads them from the CMQ registry and the workspace's source documents —
+   * never from the row's own payload. A question whose marker was stripped still
+   * shows as CMQ, and a question the server can not vouch for says why it can not
+   * be used yet, in the same words the exam and bank gates refuse it with.
+   */
+  function cmqStatusView(row) {
+    const status = (row && row.cmqProvenance && row.cmqProvenance.status) || 'unclassified';
+    const reason = (row && row.cmqProvenance && row.cmqProvenance.reason) || '';
+    const labels = {
+      ordinary: { label: 'سؤال عادی', tone: 'gray' },
+      verified: { label: 'تأییدشده', tone: 'green' },
+      needs_review: { label: 'نیازمند بازبینی', tone: 'orange' },
+      needs_approval: { label: 'در انتظار تأیید', tone: 'orange' },
+      changed: { label: 'تغییرکرده پس از تأیید', tone: 'orange' },
+      invalid: { label: 'نامعتبر', tone: 'red' },
+      missing_source: { label: 'منبع ناموجود', tone: 'red' },
+      unclassified: { label: 'طبقه‌بندی‌نشده', tone: 'violet' }
+    };
+    const view = labels[status] || labels.unclassified;
+    return { status: status, label: view.label, tone: view.tone, reason: status === 'ordinary' ? '' : reason };
+  }
+
   async function renderQuestions(body) {
     const questions = await client().get(wsPath('/questions'));
     const typeFilter = D.select([{ value: '', label: 'همه نوع‌ها' }].concat(TYPE_OPTIONS), '');
@@ -2176,6 +2202,21 @@
                 { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
                 { title: 'سطح', render: (row) => row.difficulty || '—' },
+                {
+                  // The question's provenance, decided by the server: whether
+                  // the content is grounded in a source and approved, and when
+                  // it is not, the reason it can not join a publishable exam.
+                  title: 'وضعیت منبع',
+                  render: (row) => {
+                    const view = cmqStatusView(row);
+                    return h(
+                      'div',
+                      { class: 'cmq-status-cell' },
+                      D.badge(view.label, view.tone),
+                      view.reason ? h('span', { class: 'cmq-status-reason', text: view.reason }) : null
+                    );
+                  }
+                },
                 {
                   title: 'عملیات',
                   render: (row) =>
