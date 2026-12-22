@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
+  CmqAnswerConfirmation,
   CmqImportApproval,
   CmqImportReview,
   CmqSourceDocument,
@@ -26,6 +27,7 @@ import { CmqSourceDocumentsService } from './cmq-source-documents.service';
       User,
       CmqImportReview,
       CmqImportApproval,
+      CmqAnswerConfirmation,
       CmqSourceDocument
     ]),
     AuditModule,

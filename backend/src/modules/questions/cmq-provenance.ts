@@ -58,30 +58,127 @@ export type CmqConfirmationMethod = (typeof CMQ_CONFIRMATION_METHODS)[number];
  *
  * The fully automatic CMQ mode accepts exactly the questions whose answer can
  * be traced back to something: the document stated it (`explicit`), the same
- * document supports it (`inferred`), or a teacher rewrote the key during review
- * and the review screen sent that as a `teacher_confirmed` claim.
+ * document supports it (`inferred`), or a teacher explicitly confirmed the key
+ * during this review — which is *not* a string a request can write.
  *
- * The rule reads the server's own trusted state first and the package's claim
- * second, because the sanitizer deliberately keeps a claim the server can not
- * sign in `sourceProvenance` while leaving the trusted state `unknown`: a
- * confirmation is bound to a question row that does not exist before the
- * insert, so an imported claim can never be verified here.
+ * `teacher_confirmed` is the one state a client can claim for itself: the
+ * offline reader marks a key the teacher rewrote, and the claim travels in the
+ * package. A claim is not an action, so it authorizes nothing here on its own.
+ * The caller must prove it with `teacherAnswerConfirmed`, which it may set only
+ * after verifying a server-issued, signed confirmation record bound to this
+ * review session, this draft and this exact answer and content
+ * (`verifyAnswerConfirmationSignature`). Without that record the claim stays a
+ * claim in `sourceProvenance` and the answer is refused exactly like `unknown`.
  *
  * `unknown` — and a missing block, which means the same thing — is not
- * traceable, so it is refused. This is the one predicate the approval boundary
- * and the import boundary both apply (`assertAutoGradeOnlyDraft`), and it is
- * the server's counterpart of the offline reader's
+ * traceable either, so it is refused. This is the one predicate the approval
+ * boundary and the import boundary both apply (`assertAutoGradeOnlyDraft`), and
+ * it is the server's counterpart of the offline reader's
  * `hasTraceableAnswerProvenance`.
  */
-export function autoGradeAnswerTraceable(block: unknown): boolean {
+export function autoGradeAnswerTraceable(
+  block: unknown,
+  options: { teacherAnswerConfirmed?: boolean } = {}
+): boolean {
   if (!isPlainObject(block)) return false;
   const trusted = normalizeState(block.provenance);
   if (trusted === 'explicit' || trusted === 'inferred') return true;
-  // A confirmation the server itself recorded is proof on its own; an import
-  // never carries one, because no row exists to sign it over yet.
+  // A confirmation the server itself recorded on a stored row is proof on its
+  // own; an import never carries one, because no row exists to sign it over yet.
   if (trusted === 'teacher_confirmed' && isPlainObject(block.confirmation)) return true;
-  // The claim the review screen sends when the teacher rewrote the key.
-  return normalizeState(block.sourceProvenance) === 'teacher_confirmed';
+  // The claim the review screen sends when the teacher rewrote the key. It
+  // counts only together with the server's own record of that confirmation —
+  // never because the request said so.
+  return (
+    options.teacherAnswerConfirmed === true && normalizeState(block.sourceProvenance) === 'teacher_confirmed'
+  );
+}
+
+/**
+ * The record of an authenticated teacher's explicit confirmation that one
+ * reviewed draft's answer key is correct.
+ *
+ * Written by the server's own answer-confirmation route from the session, never
+ * from a request body. It names the review session, the draft, the teacher and
+ * the server clock, and it carries the two fingerprints that decide what it is
+ * good for: the normalized answer it confirmed and the content it was confirmed
+ * against. Any later edit to either one changes a fingerprint, so the record no
+ * longer matches and the confirmation is refused instead of inherited.
+ */
+export interface CmqAnswerConfirmationRecord {
+  /** The review session the confirmation was given in. */
+  reviewId: string;
+  /** The workspace the session belongs to. */
+  workspaceId: string;
+  /** The authenticated teacher whose action confirmed the key. */
+  teacherId: string;
+  /** The draft of that session the confirmation was given for. */
+  draftKey: string;
+  /** SHA-256 of the normalized answer keys the teacher confirmed. */
+  answerFingerprint: string;
+  /** SHA-256 of the whole reviewed content at the moment of confirmation. */
+  contentHash: string;
+  /** Server clock at the moment of the confirmation. */
+  confirmedAt: string;
+  /** The server's HMAC over every field above, or null when no key is configured. */
+  signature?: string | null;
+}
+
+/**
+ * The exact bytes an answer-confirmation signature covers.
+ *
+ * The session, the workspace, the teacher, the draft and both fingerprints are
+ * part of the input, so a record can not be moved to another session, another
+ * draft, another teacher or other content. The `cmq-answer-confirmation-v1`
+ * label keeps this signature from ever being accepted where a content approval
+ * or an answer-change confirmation is expected.
+ */
+function answerConfirmationSigningInput(record: CmqAnswerConfirmationRecord): string {
+  return JSON.stringify([
+    'cmq-answer-confirmation-v1',
+    record.reviewId,
+    record.workspaceId,
+    record.teacherId,
+    record.draftKey,
+    record.answerFingerprint,
+    record.contentHash,
+    record.confirmedAt
+  ]);
+}
+
+/**
+ * Signs an answer confirmation with the server's CMQ key. Returns null when no
+ * key is configured: the caller must then record no confirmation at all,
+ * because an unsigned one would look like a teacher's action while proving
+ * nothing.
+ */
+export function signAnswerConfirmation(record: CmqAnswerConfirmationRecord): string | null {
+  const key = config.cmqConfirmationKey;
+  if (!key || !record.reviewId || !record.draftKey) return null;
+  return crypto.createHmac('sha256', key).update(answerConfirmationSigningInput(record)).digest('hex');
+}
+
+/**
+ * Whether an answer confirmation really was issued by this server for this
+ * session, this draft, this teacher and this exact answer and content. A
+ * missing key, a missing signature or any edited field returns false: the
+ * record is unverifiable, never assumed authentic.
+ *
+ * Previous keys are accepted for the same rotation window as the other CMQ
+ * signatures.
+ */
+export function verifyAnswerConfirmationSignature(record: CmqAnswerConfirmationRecord): boolean {
+  const keys = confirmationVerificationKeys();
+  const signature = typeof record.signature === 'string' ? record.signature.trim() : '';
+  if (!keys.length || !record.reviewId || !record.draftKey || !CONFIRMATION_SIGNATURE.test(signature)) return false;
+  const input = answerConfirmationSigningInput(record);
+  const provided = Buffer.from(signature, 'hex');
+  let valid = false;
+  for (const key of keys) {
+    const expected = crypto.createHmac('sha256', key).update(input).digest();
+    if (expected.length === provided.length && crypto.timingSafeEqual(provided, expected)) valid = true;
+  }
+  return valid;
 }
 
 /**

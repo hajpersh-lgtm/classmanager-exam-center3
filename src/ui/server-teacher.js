@@ -2768,9 +2768,13 @@
         // The mode the review was opened in, so the card disables approval for
         // a type this batch may not carry — the server refuses it as well.
         autoGradeOnly: session.autoGradeOnly === true,
+        // A key the teacher rewrote is confirmed through its own action, and the
+        // card shows whether that confirmation is already on record.
+        answerConfirmed: item.draft && item.draft.answerConfirmed === true,
         gradeOptions: S.GRADES,
         onDirty: () => dirty.add(item.key),
         onSave: (patch) => saveItem(item, patch),
+        onConfirmAnswer: () => confirmAnswerItem(item),
         onApprove: (approved) => (approved ? approveItem(item) : revokeItem(item)),
         onExclude: (excluded) => excludeItem(item, excluded),
         onMove: (delta) => moveItem(item, delta)
@@ -2823,6 +2827,31 @@
         focusNextPending(item);
       } catch (error) {
         D.toast(error.message || 'تأیید سؤال انجام نشد.', 'error');
+      }
+    }
+
+    /**
+     * Records the teacher's explicit confirmation that this question's answer
+     * key is correct.
+     *
+     * It is deliberately a separate action from approving the content: the
+     * automatic mode needs the answer's origin to be traceable, and a key the
+     * teacher rewrote is only traceable once they say the key itself is right.
+     * The server signs that statement over this review session, this draft and
+     * this exact answer, so an edit afterwards makes it stale and the question
+     * must be confirmed again.
+     */
+    async function confirmAnswerItem(item) {
+      try {
+        await client().post(
+          wsPath('/cmq-reviews/' + review.id + '/answers/' + encodeURIComponent(item.key) + '/confirm'),
+          { question: CM.CMQ.toServerPayload(item.draft, session.report) }
+        );
+        CM.CMQReview.confirmAnswer(session, item.key);
+        D.toast('درستی پاسخ تأیید شد.', 'success');
+        refreshCard(item);
+      } catch (error) {
+        D.toast(error.message || 'تأیید درستی پاسخ انجام نشد.', 'error');
       }
     }
 

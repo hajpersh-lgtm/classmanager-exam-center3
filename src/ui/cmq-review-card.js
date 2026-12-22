@@ -132,7 +132,11 @@
     const box = h('div', { class: 'cmq-answer is-' + summary.state });
     box.appendChild(h('div', { class: 'cmq-answer-head' },
       h('span', { class: 'cmq-answer-label', text: summary.label }),
-      summary.edited ? D.badge('ویرایش معلم', 'violet') : null
+      summary.edited ? D.badge('ویرایش معلم', 'violet') : null,
+      // The teacher's explicit confirmation of the key is its own fact, shown
+      // beside the edit it belongs to: an edited key that was not confirmed is
+      // still only an edit.
+      summary.edited && draft.answerConfirmed === true ? D.badge('پاسخ تأییدشده', 'green') : null
     ));
     if (summary.lines.length) {
       const body = h('div', { class: 'cmq-answer-body' });
@@ -245,11 +249,29 @@
   }
 
   /**
+   * The notice shown when the only thing missing is the teacher's confirmation
+   * of a key they rewrote themselves.
+   *
+   * Approving the question's content is a different decision, so the card says
+   * so here instead of letting the teacher believe an approval covered the key.
+   */
+  function answerConfirmationNotice() {
+    return h('div', { class: 'cmq-compact-reason-box' }, D.icon('info', 15),
+      h('ul', { class: 'cmq-compact-reasons' },
+        h('li', {
+          class: 'is-error',
+          text: 'کلید این سؤال را خودتان بازنویسی کرده‌اید. برای ورود در حالت کاملاً خودکار، ابتدا «تأیید درستی پاسخ» را بزنید؛ تأیید محتوای سؤال، درستی پاسخ را تأیید نمی‌کند.'
+        })
+      ));
+  }
+
+  /**
    * Renders one review card.
    *
    * options: draft, index, total, locked, excluded, approved, autoGradeOnly,
-   *          gradeOptions (array), onSave(patch), onApprove(boolean),
-   *          onMove(delta), onExclude(boolean), onDirty()
+   *          answerConfirmed, gradeOptions (array), onSave(patch),
+   *          onApprove(boolean), onConfirmAnswer(), onMove(delta),
+   *          onExclude(boolean), onDirty()
    */
   function render(options) {
     const opts = options || {};
@@ -264,6 +286,13 @@
     const autoBlocked = opts.autoGradeOnly === true && !Q.isAutoGradableDraft(q);
     const approvable = complete && !autoBlocked;
     const missing = Q.missingMandatoryFields(q);
+    // A key the teacher rewrote needs its own explicit confirmation: the server
+    // records that as a signed answer confirmation, and the automatic mode
+    // refuses the question until it is on record. It is a separate decision from
+    // approving the content, so it gets its own button.
+    const needsAnswerConfirmation = opts.autoGradeOnly === true && q.provenance === 'teacher_confirmed';
+    const answerConfirmed = opts.answerConfirmed === true || q.answerConfirmed === true;
+    const confirmationPending = needsAnswerConfirmation && !answerConfirmed;
     // The card's own state is completeness and the teacher's decision, nothing
     // else: a structurally unusable draft is red, a complete one green, a draft
     // with a missing mandatory field orange. No extraction confidence and no
@@ -293,12 +322,31 @@
           icon: 'check',
           disabled: locked || !approvable || q.status === 'invalid' || opts.excluded,
           title: autoBlocked
-            ? Q.AUTO_GRADE_BLOCK_MESSAGE
+            ? confirmationPending
+              ? 'ابتدا درستی پاسخ این سؤال را تأیید کنید؛ تا آن تأیید، حالت کاملاً خودکار این پاسخ را نمی‌پذیرد.'
+              : Q.AUTO_GRADE_BLOCK_MESSAGE
             : !approvable
               ? 'این سؤال کامل نیست؛ ابتدا این فیلدها را تکمیل کنید: ' + missing.map((row) => row.label).join('، ')
               : 'تأیید این سؤال بر اساس بررسی خود شما ثبت می‌شود.',
           onclick: () => opts.onApprove && opts.onApprove(true)
         });
+
+    // The distinct, explicit action the automatic mode needs for a rewritten key.
+    // Nothing here approves the question: it only says the answer is correct.
+    const confirmAnswerBtn = needsAnswerConfirmation && !opts.approved
+      ? D.button(answerConfirmed ? 'پاسخ تأیید شد' : 'تأیید درستی پاسخ', {
+          variant: 'secondary',
+          small: true,
+          icon: 'check',
+          disabled: locked || answerConfirmed || !complete,
+          title: answerConfirmed
+            ? 'درستی این پاسخ در همین بازبینی تأیید شده است.'
+            : complete
+              ? 'تأیید می‌کنید که کلید این سؤال درست است؟ این تصمیم جدا از تأیید محتوای سؤال ثبت می‌شود.'
+              : 'ابتدا فیلدهای اجباری سؤال را تکمیل کنید.',
+          onclick: () => opts.onConfirmAnswer && opts.onConfirmAnswer()
+        })
+      : null;
 
     const compact = h('div', { class: 'cmq-compact-main' },
       h('div', { class: 'cmq-compact-top' },
@@ -318,9 +366,10 @@
       ),
       answerBlock(q),
       missingFieldsNotice(q),
-      autoBlocked ? autoGradeNotice() : null,
+      autoBlocked ? (confirmationPending ? answerConfirmationNotice() : autoGradeNotice()) : null,
       h('div', { class: 'cmq-compact-actions' },
         editBtn,
+        confirmAnswerBtn,
         approveBtn,
         h('span', { class: 'cmq-compact-tools' },
           D.iconButton('up', 'انتقال به بالا', () => opts.onMove && opts.onMove(-1), 'cmq-move'),

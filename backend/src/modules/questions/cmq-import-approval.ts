@@ -164,6 +164,46 @@ export function questionContentFingerprint(draft: any): string {
   return sha256(canonicalJson(contentPart(draft)));
 }
 
+/**
+ * The fields that make up "the answer key". Only what the grader compares
+ * against a student's response: the type (it decides how the key is read) and
+ * the key itself, per type. The question's text, options' wording, points and
+ * taxonomy are deliberately absent — they are the content approval's business,
+ * not the answer's.
+ */
+const ANSWER_KEY_FIELDS = [
+  'type',
+  'correct',
+  'correctIndexes',
+  'pairs',
+  'numericAnswer',
+  'tolerance',
+  'caseSensitive',
+  'acceptedAnswers'
+] as const;
+
+/**
+ * The fingerprint of one draft's normalized answer key.
+ *
+ * It is what an answer confirmation is bound to, and it is recomputed from the
+ * server-validated draft at approval and again at import: a key that changed
+ * after the teacher confirmed it produces a different fingerprint, so the
+ * confirmation no longer authorizes anything. A matching pair's generated id is
+ * not part of it (only the two sides are), so the same key fingerprints the same
+ * way on every pass.
+ */
+export function answerKeyFingerprint(draft: any): string {
+  const key: Record<string, unknown> = {};
+  ANSWER_KEY_FIELDS.forEach((field) => {
+    key[field] = draft && draft[field] !== undefined ? draft[field] : null;
+  });
+  key.pairs = (Array.isArray(draft && draft.pairs) ? draft.pairs : []).map((pair: any) => ({
+    left: String((pair && pair.left) || ''),
+    right: String((pair && pair.right) || '')
+  }));
+  return sha256(canonicalJson(key));
+}
+
 /** Whether a client-supplied draft key is usable, or the reason it is not. */
 export function draftKeyProblem(value: unknown): string | null {
   const key = typeof value === 'string' ? value : '';

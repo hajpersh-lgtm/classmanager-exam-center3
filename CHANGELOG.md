@@ -7,6 +7,21 @@ versioning.
 
 ### Fixed
 
+- **ادعای «تأیید معلم» در CMQ دیگر مجوز خودکار نیست.** پیش‌تر `provenance` یا
+  `sourceProvenance: «teacher_confirmed»` که از بدنهٔ درخواست می‌آمد به‌عنوان منشأ قابل‌ردیابی
+  پذیرفته می‌شد، پس یک درخواست مستقیم API می‌توانست بدون هیچ اقدام تأییدشده‌ای سؤالی را وارد
+  حالت کاملاً خودکار کند. اکنون ادعا فقط در `sourceProvenance` برای سابقه نگه داشته می‌شود و
+  مجوزی نمی‌دهد: تأییدِ درستیِ پاسخ یک اقدام جداگانه و احراز‌شده است
+  (`POST /workspaces/:workspaceId/cmq-reviews/:reviewId/answers/:draftKey/confirm`) که رکوردی
+  امضاشده با HMAC در جدول `cmq_answer_confirmations` می‌سازد و آن را به جلسهٔ بازبینی، پیش‌نویس،
+  معلم، اثرانگشت پاسخِ نرمال‌شده و محتوای بازبینی‌شده گره می‌زند؛ همان رکورد در تأیید و در ورود
+  نهایی از حافظه خوانده و بازبینی می‌شود، پس تغییر پاسخ یا محتوا آن را باطل می‌کند و درخواستی که
+  فقط ادعا را همراه دارد با ۴۲۲ رد می‌شود. تأیید محتوا همچنان تصمیمی جدا از تأیید درستی پاسخ
+  است. (`backend/src/modules/questions/cmq-provenance.ts`،
+  `backend/src/modules/questions/questions.controller.ts`،
+  `backend/src/database/migrations/1700000004600-CmqAnswerConfirmations.ts`،
+  `backend/src/test/cmq-import-approval.test.ts`)
+
 - **شروع هم‌زمان آزمون دیگر خطای «تضاد پایگاه داده» نمی‌دهد.** `AttemptsService.start` ابتدا
   وجودِ Attempt را می‌خواند و بعد درج می‌کرد؛ دو درخواست هم‌زمان (دوبار لمس، تلاش دوباره پس از
   پاسخِ کند) هر دو از خواندن عبور می‌کردند و دومی روی قید یکتای

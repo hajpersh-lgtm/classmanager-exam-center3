@@ -232,6 +232,28 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     );
   }
 
+  /**
+   * Records the teacher's explicit answer confirmation for one draft.
+   *
+   * It is a separate route from the approval on purpose: approving a question's
+   * content says nothing about its answer, and this is the only action that
+   * makes a rewritten key count as a traceable origin in the automatic mode.
+   */
+  async function confirmAnswer(
+    actor: { token: string; workspaceId: string },
+    reviewId: string,
+    draftKey: string,
+    question: any
+  ) {
+    return helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews/${reviewId}/answers/${encodeURIComponent(draftKey)}/confirm`,
+      { question },
+      actor.token
+    );
+  }
+
   /** Withdraws an approval before the import. */
   async function revoke(actor: { token: string; workspaceId: string }, reviewId: string, draftKey: string) {
     return helpers.api(
@@ -386,15 +408,24 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(numericApproved.status, 201, JSON.stringify(numericApproved.body));
 
     // A key the teacher rewrote in the review screen arrives as the same
-    // `teacher_confirmed` claim the offline reader records. It is traceable — a
-    // human wrote it — so the automatic mode accepts it, while the stored row
-    // keeps the claim in `sourceProvenance` and never reports an unverifiable
-    // confirmation as the trusted state.
+    // `teacher_confirmed` claim the offline reader records — and as the same
+    // string any direct API caller can type into a request body. A claim is not
+    // an action, so the automatic mode refuses it at both boundaries: only the
+    // server's own signed answer-confirmation record for this session, this
+    // draft and this exact answer may authorize it.
     const editedAnswer = cmqQuestion({
       cmq: { ...cmqQuestion().cmq, questionId: 'q-edited', provenance: 'teacher_confirmed' }
     });
-    const editedApproval = await approve(owner, reviewId, 'q-edited', editedAnswer, 4);
-    assert.equal(editedApproval.status, 201, JSON.stringify(editedApproval.body));
+    const forgedApproval = await approve(owner, reviewId, 'q-edited', editedAnswer, 4);
+    assert.equal(forgedApproval.status, 422, JSON.stringify(forgedApproval.body));
+    assert.match(JSON.stringify(forgedApproval.body), /منشأ پاسخ/, 'a forged claim is refused at approval');
+    // The import door refuses the same draft even earlier — it carries no
+    // approval — and the confirmation suite below proves the import re-checks
+    // the server's own record for a draft that does.
+    const forgedImport = await importBatch(owner, reviewId, [{ draftKey: 'q-edited', question: editedAnswer }]);
+    assert.equal(forgedImport.status, 403, JSON.stringify(forgedImport.body));
+    assert.equal(await questionCount(owner.workspaceId), 0, 'a forged confirmation never reaches the bank');
+    assert.equal(await approvalCount(reviewId), 2, 'neither refused request wrote an approval');
 
     // An approval for one content never authorizes another: swapping the answer
     // for an untraceable one is refused by the same gate, before the content
@@ -405,7 +436,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(swappedAnswerImport.status, 422, JSON.stringify(swappedAnswerImport.body));
     assert.match(JSON.stringify(swappedAnswerImport.body), /منشأ پاسخ/);
     assert.equal(await questionCount(owner.workspaceId), 0, 'the untraceable answer never reaches the bank');
-    assert.equal(await approvalCount(reviewId), 3, 'the refused import consumes no approval');
+    assert.equal(await approvalCount(reviewId), 2, 'the refused import consumes no approval');
 
     // Even after valid questions were approved, a direct API caller cannot
     // replace one with an essay and rely on the client-side checkbox gate.
@@ -415,7 +446,15 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(forgedEssayImport.status, 422, JSON.stringify(forgedEssayImport.body));
     assert.match(JSON.stringify(forgedEssayImport.body), /حالت تبدیل خودکار/);
     assert.equal(await questionCount(owner.workspaceId), 0, 'the rejected direct request writes nothing');
-    assert.equal(await approvalCount(reviewId), 3, 'the failed request consumes no approval');
+    assert.equal(await approvalCount(reviewId), 2, 'the failed request consumes no approval');
+
+    // The untraceable draft has no approval to spend: the approval route refused
+    // it, so the import door refuses it as well and writes nothing.
+    const unknownImport = await importBatch(owner, reviewId, [
+      { draftKey: 'q-unknown', question: unknownAnswer }
+    ]);
+    assert.equal(unknownImport.status, 403, JSON.stringify(unknownImport.body));
+    assert.equal(await questionCount(owner.workspaceId), 0, 'nothing untraceable reached the bank');
 
     const validImport = await importBatch(owner, reviewId, [
       { draftKey: 'q-valid', question: valid },
@@ -429,31 +468,153 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.ok(numericRow, 'the numeric question is stored as a numeric question');
     assert.equal(numericRow.numericAnswer, 42, 'the numeric answer survives server normalization');
 
-    // The untraceable draft has no approval to spend: the approval route refused
-    // it, so the import door refuses it as well and writes nothing.
-    const unknownImport = await importBatch(owner, reviewId, [
-      { draftKey: 'q-unknown', question: unknownAnswer }
-    ]);
-    assert.equal(unknownImport.status, 403, JSON.stringify(unknownImport.body));
-    assert.equal(await questionCount(owner.workspaceId), 2, 'only the two approved questions imported so far');
+  });
 
-    // The teacher-edited key imports on its own approval: the claim is kept
-    // exactly as the review stated it, and the approval recorded on the row is
-    // the server's own signature, not a client claim.
-    const editedImport = await importBatch(owner, reviewId, [
-      { draftKey: 'q-edited', question: editedAnswer }
-    ]);
-    assert.equal(editedImport.status, 201, JSON.stringify(editedImport.body));
-    assert.equal(editedImport.body.created, 1);
-    const editedPayload = await storedPayload(editedImport.body.questions[0].id);
-    assert.equal(editedPayload.cmq.provenance, 'unknown', 'a package claim never becomes the trusted state');
-    assert.equal(editedPayload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim is kept as the review stated it');
-    assert.equal(editedPayload.cmq.sourceEvidence.approval.by, owner.userId, 'the approval names the teacher');
-    assert.match(
-      editedPayload.cmq.sourceEvidence.approval.signature,
-      /^[a-f0-9]{64}$/,
-      'and the server signed it'
+  await t.test('a rewritten answer is confirmed by the server, never by the request', async () => {
+    // The key the teacher rewrote in the review screen: the offline reader
+    // records that as a `teacher_confirmed` claim, and a claim is all a request
+    // body can carry.
+    const rewritten = cmqQuestion({
+      text: 'سؤالی که معلم کلید آن را بازنویسی کرده است',
+      cmq: { ...cmqQuestion().cmq, questionId: 'q-rewritten', provenance: 'teacher_confirmed' }
+    });
+    const reviewId = await openReview(owner, 'rewritten.pdf', true);
+
+    // 1. `provenance: "teacher_confirmed"` on its own authorizes nothing.
+    const forgedProvenance = await approve(owner, reviewId, 'q-rewritten', rewritten);
+    assert.equal(forgedProvenance.status, 422, JSON.stringify(forgedProvenance.body));
+    assert.match(JSON.stringify(forgedProvenance.body), /منشأ پاسخ/, 'a bare claim is refused at approval');
+
+    // 2. Neither does the same claim in `sourceProvenance`, even when the request
+    //    also supplies a structurally perfect confirmation record of its own.
+    const forgedSource = cmqQuestion({
+      text: 'سؤال با ادعای منشأ و تأیید ساختگی',
+      cmq: {
+        ...cmqQuestion().cmq,
+        questionId: 'q-forged-source',
+        sourceProvenance: 'teacher_confirmed',
+        confirmation: {
+          by: owner.userId,
+          at: new Date().toISOString(),
+          method: 'answer_change',
+          signature: 'a'.repeat(64)
+        }
+      }
+    });
+    const forgedSourceApproval = await approve(owner, reviewId, 'q-forged-source', forgedSource);
+    assert.equal(forgedSourceApproval.status, 422, JSON.stringify(forgedSourceApproval.body));
+    assert.match(JSON.stringify(forgedSourceApproval.body), /منشأ پاسخ/);
+    assert.equal(await approvalCount(reviewId), 0, 'a forged claim writes no approval');
+
+    // 3. The teacher's own explicit confirmation, recorded by the server, is what
+    //    makes the rewritten key approvable.
+    const confirmed = await confirmAnswer(owner, reviewId, 'q-rewritten', rewritten);
+    assert.equal(confirmed.status, 201, JSON.stringify(confirmed.body));
+    assert.equal(confirmed.body.confirmation.draftKey, 'q-rewritten');
+    assert.match(confirmed.body.confirmation.answerFingerprint, /^[a-f0-9]{64}$/);
+    const stored = await ctx.dataSource.query(
+      `SELECT teacher_id AS "teacherId", draft_key AS "draftKey", signature
+         FROM cmq_answer_confirmations WHERE review_id = $1`,
+      [reviewId]
     );
+    assert.equal(stored.length, 1, 'the server wrote exactly one confirmation record');
+    assert.equal(stored[0].teacherId, owner.userId, 'bound to the authenticated teacher');
+    assert.match(stored[0].signature, /^[a-f0-9]{64}$/, 'and signed by the server');
+    const confirmationAudit = await ctx.dataSource.query(
+      `SELECT count(*)::int AS count FROM audit_events WHERE action = 'cmq.answer_confirmed' AND entity_id = $1`,
+      [reviewId]
+    );
+    assert.equal(confirmationAudit[0].count, 1, 'the confirmation is its own audited event');
+
+    const approved = await approve(owner, reviewId, 'q-rewritten', rewritten);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+
+    // 4. The record is bound to its draft: reusing it for another draft of the
+    //    same session proves nothing.
+    const otherDraft = await approve(owner, reviewId, 'q-other-draft', rewritten);
+    assert.equal(otherDraft.status, 422, JSON.stringify(otherDraft.body));
+    assert.match(JSON.stringify(otherDraft.body), /منشأ پاسخ/);
+
+    // 5. And to its session: the same key in another review is unconfirmed again.
+    const otherReview = await openReview(owner, 'rewritten-2.pdf', true);
+    const otherSession = await approve(owner, otherReview, 'q-rewritten', rewritten);
+    assert.equal(otherSession.status, 422, JSON.stringify(otherSession.body));
+    assert.match(JSON.stringify(otherSession.body), /منشأ پاسخ/);
+
+    // 6. A record this server did not sign proves nothing: every field still
+    //    looks right, but the signature no longer verifies.
+    await ctx.dataSource.query(`UPDATE cmq_answer_confirmations SET signature = $2 WHERE review_id = $1`, [
+      reviewId,
+      'b'.repeat(64)
+    ]);
+    const tampered = await approve(owner, reviewId, 'q-rewritten', rewritten);
+    assert.equal(tampered.status, 422, JSON.stringify(tampered.body));
+    assert.match(JSON.stringify(tampered.body), /منشأ پاسخ/, 'an unsigned or altered record is refused');
+
+    const reconfirmed = await confirmAnswer(owner, reviewId, 'q-rewritten', rewritten);
+    assert.equal(reconfirmed.status, 201, JSON.stringify(reconfirmed.body));
+
+    // 7. Changing the answer after the confirmation invalidates it: the record
+    //    names the key it was given for, not the draft.
+    const changedAnswer = cmqQuestion({
+      text: 'سؤالی که معلم کلید آن را بازنویسی کرده است',
+      correct: 1,
+      cmq: { ...cmqQuestion().cmq, questionId: 'q-rewritten', provenance: 'teacher_confirmed' }
+    });
+    const changedApproval = await approve(owner, reviewId, 'q-rewritten', changedAnswer);
+    assert.equal(changedApproval.status, 422, JSON.stringify(changedApproval.body));
+    assert.match(JSON.stringify(changedApproval.body), /منشأ پاسخ/, 'a changed key is not a confirmed key');
+
+    // 8. Approving a question's content is a different decision: in the ordinary
+    //    mode the same draft is approved and imported, and the row records the
+    //    content approval while its answer state stays unconfirmed.
+    const manualReview = await openReview(owner, 'manual-confirm.pdf', false);
+    const manualApproval = await approve(owner, manualReview, 'q-manual', rewritten);
+    assert.equal(manualApproval.status, 201, JSON.stringify(manualApproval.body));
+    const manualImport = await importBatch(owner, manualReview, [{ draftKey: 'q-manual', question: rewritten }]);
+    assert.equal(manualImport.status, 201, JSON.stringify(manualImport.body));
+    const manualPayload = await storedPayload(manualImport.body.questions[0].id);
+    assert.equal(manualPayload.cmq.provenance, 'unknown', 'approving the content confirms no answer');
+    assert.equal(manualPayload.cmq.confirmation, null);
+    assert.equal(manualPayload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim itself is kept for the record');
+    assert.equal(
+      manualPayload.cmq.sourceEvidence.approval.by,
+      owner.userId,
+      'the content approval is recorded separately from the answer'
+    );
+
+    // 9. The import re-checks the confirmation itself: an approval is not enough,
+    //    so removing the record between approval and import refuses the import.
+    const importReview = await openReview(owner, 'import-recheck.pdf', true);
+    assert.equal((await confirmAnswer(owner, importReview, 'q-recheck', rewritten)).status, 201);
+    assert.equal((await approve(owner, importReview, 'q-recheck', rewritten)).status, 201);
+    await ctx.dataSource.query('DELETE FROM cmq_answer_confirmations WHERE review_id = $1', [importReview]);
+    const recheck = await importBatch(owner, importReview, [{ draftKey: 'q-recheck', question: rewritten }]);
+    assert.equal(recheck.status, 422, JSON.stringify(recheck.body));
+    assert.match(JSON.stringify(recheck.body), /منشأ پاسخ/, 'the import refuses an unconfirmed answer');
+    assert.equal(await questionCount(owner.workspaceId), 3, 'the refused import wrote nothing');
+
+    // 10. With the record back in place the same draft imports, and the question
+    //     keeps the teacher's confirmation — re-signed over its own new row.
+    assert.equal((await confirmAnswer(owner, importReview, 'q-recheck', rewritten)).status, 201);
+    const finalImport = await importBatch(owner, importReview, [{ draftKey: 'q-recheck', question: rewritten }]);
+    assert.equal(finalImport.status, 201, JSON.stringify(finalImport.body));
+    assert.equal(finalImport.body.created, 1);
+    const payload = await storedPayload(finalImport.body.questions[0].id);
+    assert.equal(payload.cmq.provenance, 'teacher_confirmed', 'the confirmed answer is the trusted state');
+    assert.equal(payload.cmq.confirmation.by, owner.userId);
+    assert.equal(payload.cmq.confirmation.method, 'answer_change');
+    assert.match(payload.cmq.confirmation.signature, /^[a-f0-9]{64}$/, 'signed over the new question row');
+    assert.equal(payload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim is preserved beside it');
+    const leftover = await ctx.dataSource.query(
+      'SELECT count(*)::int AS count FROM cmq_answer_confirmations WHERE review_id = $1',
+      [importReview]
+    );
+    assert.equal(leftover[0].count, 0, 'the review-time record is consumed with the approval it accompanied');
+
+    // The auto-grade review this test opened still holds the approval for the
+    // confirmed draft; it is withdrawn so no session is left half-approved.
+    assert.equal((await revoke(owner, reviewId, 'q-rewritten')).status, 200);
   });
 
   await t.test('a draft still under review imports only through an explicit approval', async () => {

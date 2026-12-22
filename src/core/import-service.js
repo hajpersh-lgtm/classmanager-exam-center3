@@ -164,6 +164,11 @@
       // The edit is validated by the shared schema and nothing else: it is not
       // compared with a document, a page or a match verdict.
       const next = Q.applyDraftPatch(current, patch);
+      // Offline there is no server to record an answer confirmation, so the
+      // teacher's own edit in their own workspace is the explicit confirmation of
+      // the key they just typed. Server Mode leaves the flag cleared and asks the
+      // server for a signed record instead.
+      if (next.provenance === 'teacher_confirmed') next.answerConfirmed = true;
       next.id = current.id;
       next.order = current.order;
       next.cmqId = current.cmqId;
@@ -181,6 +186,11 @@
     return store().update((st) => {
       const batch = requireEditableBatch(st, batchId);
       const draft = Q.createDraftQuestion(input, batch.questions.length);
+      // A question the teacher writes in their own offline workspace carries the
+      // key they typed: there is no server here to record a confirmation against,
+      // so it starts confirmed locally. Server Mode asks the server for a signed
+      // record instead.
+      if (draft.provenance === 'teacher_confirmed') draft.answerConfirmed = true;
       draft.id = newDraftId();
       batch.questions.push(draft);
       reindex(batch);

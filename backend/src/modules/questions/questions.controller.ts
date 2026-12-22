@@ -3,6 +3,7 @@ import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req,
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
+  CmqAnswerConfirmation,
   CmqImportApproval,
   CmqImportReview,
   CmqSourceDocument,
@@ -48,13 +49,18 @@ import {
   answerChanged,
   autoGradeAnswerTraceable,
   carryCmqProvenance,
+  CmqAnswerConfirmationRecord,
   CmqStampOptions,
   confirmationSigningAvailable,
   mergeCmqProvenance,
   sanitizeCmqProvenance,
+  signAnswerConfirmation,
+  signConfirmation,
+  verifyAnswerConfirmationSignature,
   verifyRestoredCmqProvenance
 } from './cmq-provenance';
 import {
+  answerKeyFingerprint,
   approvalContentHash,
   approvalExpired,
   IMPORT_REVIEW_TTL_MS,
@@ -62,6 +68,14 @@ import {
   questionContentFingerprint,
   readDraftKey
 } from './cmq-import-approval';
+
+/**
+ * The refusal when this instance can not sign an answer confirmation. Storing an
+ * unsigned one would record a teacher's action the server can never prove, so the
+ * confirmation is refused and the configuration problem is named instead.
+ */
+const ANSWER_CONFIRMATION_UNAVAILABLE_MESSAGE =
+  'تأیید درستی پاسخ ثبت نشد: کلید امضای تأییدهای CMQ روی سرور تنظیم نشده است. تا تنظیم CMQ_CONFIRMATION_HMAC_KEY هیچ تأیید پاسخی صادر نمی‌شود.';
 
 function userId(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -92,6 +106,8 @@ export class QuestionsController {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(CmqImportReview) private readonly reviews: Repository<CmqImportReview>,
     @InjectRepository(CmqImportApproval) private readonly approvals: Repository<CmqImportApproval>,
+    @InjectRepository(CmqAnswerConfirmation)
+    private readonly answerConfirmations: Repository<CmqAnswerConfirmation>,
     private readonly admin: PlatformAdminService,
     private readonly reauth: ReauthService,
     private readonly dedup: DedupService,
@@ -612,7 +628,14 @@ export class QuestionsController {
     // the route and the review session it names — never by the payload — so a
     // request that omits, nulls or empties the `cmq` block is refused instead of
     // falling through to the ordinary-question rules.
-    this.assertAutoGradeOnlyDraft(review, draft);
+    // The answer confirmation is read from storage, never from the request: a
+    // body can carry any string it likes, and only a row this server signed for
+    // this session, this teacher and this draft proves the teacher confirmed
+    // this key.
+    const answerConfirmation = await this.answerConfirmations.findOne({
+      where: { reviewId: review.id, workspaceId, teacherId: actor, draftKey }
+    });
+    this.assertAutoGradeOnlyDraft(review, draft, draftKey, answerConfirmation);
     const blocked = cmqRouteContentBlocker(draft);
     if (blocked) throw errors.validation(blocked);
     const incomplete = cmqMandatoryBlocker(draft);
@@ -662,6 +685,108 @@ export class QuestionsController {
       );
     });
     return { approval: { draftKey, contentHash, approvedAt: approvedAt.toISOString(), position }, warnings };
+  }
+
+  /**
+   * Records the teacher's explicit confirmation that one reviewed draft's answer
+   * key is correct.
+   *
+   * This is the only way a key the teacher rewrote may count as a traceable
+   * `teacher_confirmed` origin in the fully automatic mode, and it is
+   * deliberately a separate action from approving the question's content: a
+   * teacher can approve a question while still being unsure of its answer, and
+   * approving the content never confirms the key.
+   *
+   * Nothing in the request decides who confirmed it, when, or for what. The
+   * teacher comes from the session, the moment from the server clock, and the
+   * answer and content from the validated draft. The stored row is signed over
+   * all of it, so a confirmation can not be forged by a direct API request,
+   * replayed onto another draft or session, or inherited by an answer that
+   * changed afterwards.
+   */
+  @Post('workspaces/:workspaceId/cmq-reviews/:reviewId/answers/:draftKey/confirm')
+  async confirmCmqAnswer(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Param('reviewId') reviewId: string,
+    @Param('draftKey') draftKey: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const review = await this.usableReview(actor, workspaceId, reviewId);
+    const key = readDraftKey(String(draftKey));
+    const question = body && body.question;
+    if (!question || typeof question !== 'object') {
+      throw errors.validation('محتوای سؤال برای تأیید پاسخ ارسال نشده است.');
+    }
+    // The same validation the approval and import use, so the fingerprints this
+    // confirmation is bound to are exactly the ones those boundaries recompute.
+    const { draft, warnings } = await this.validate(question, actor, undefined, { importBatchId: review.id });
+    const blocked = cmqRouteContentBlocker(draft);
+    if (blocked) throw errors.validation(blocked);
+    const incomplete = cmqMandatoryBlocker(draft);
+    if (incomplete) throw errors.validation(incomplete);
+    // Only a key the teacher rewrote needs confirming: an answer the source
+    // stated is already traceable, and recording a confirmation for it would
+    // claim a teacher action that never happened.
+    if (String((draft && draft.cmq && draft.cmq.sourceProvenance) || '') !== 'teacher_confirmed') {
+      throw errors.validation(
+        'تأیید درستی پاسخ فقط برای کلیدی است که معلم آن را در همین بازبینی بازنویسی کرده است؛ این سؤال پاسخ استخراج‌شده دارد.'
+      );
+    }
+    const confirmedAt = new Date();
+    const record: CmqAnswerConfirmationRecord = {
+      reviewId: review.id,
+      workspaceId,
+      teacherId: actor,
+      draftKey: key,
+      answerFingerprint: answerKeyFingerprint(draft),
+      contentHash: approvalContentHash(draft),
+      confirmedAt: confirmedAt.toISOString()
+    };
+    // Fail closed: an unsigned confirmation looks like a teacher's action while
+    // proving nothing, so it is refused instead of stored.
+    const signature = signAnswerConfirmation(record);
+    if (!signature) throw errors.validation(ANSWER_CONFIRMATION_UNAVAILABLE_MESSAGE);
+    await this.dataSource.transaction(async (tx) => {
+      const locked = await this.lockUsableReview(tx, actor, workspaceId, review.id);
+      // One confirmation per draft of a session, exactly like an approval:
+      // confirming again replaces the record, and the fingerprints it carried
+      // stop existing, so a key confirmed earlier can not authorize a later one.
+      await tx.getRepository(CmqAnswerConfirmation).upsert(
+        {
+          reviewId: locked.id,
+          workspaceId,
+          teacherId: actor,
+          draftKey: key,
+          answerFingerprint: record.answerFingerprint,
+          contentHash: record.contentHash,
+          confirmedAt,
+          signature
+        },
+        ['reviewId', 'draftKey']
+      );
+      await this.audit.record(
+        {
+          workspaceId,
+          actorUserId: actor,
+          action: 'cmq.answer_confirmed',
+          entity: 'cmq_import_review',
+          entityId: locked.id,
+          metadata: { draftKey: key, answerFingerprint: record.answerFingerprint }
+        },
+        tx
+      );
+    });
+    return {
+      confirmation: {
+        draftKey: key,
+        answerFingerprint: record.answerFingerprint,
+        confirmedAt: record.confirmedAt
+      },
+      warnings
+    };
   }
 
   /**
@@ -742,6 +867,13 @@ export class QuestionsController {
     // below, where the claim is atomic.
     const approvals = await this.approvals.find({ where: { reviewId: review.id, workspaceId, teacherId: actor } });
     const approvedByKey = new Map(approvals.map((row) => [row.draftKey, row]));
+    // The answer confirmations this teacher recorded in this session, read once.
+    // The automatic-mode gate below needs the one belonging to each draft, and it
+    // is read from storage: the request can not hand the server a confirmation.
+    const confirmations = await this.answerConfirmations.find({
+      where: { reviewId: review.id, workspaceId, teacherId: actor }
+    });
+    const confirmedByKey = new Map(confirmations.map((row) => [row.draftKey, row]));
     const warnings: Array<{ code: string; path: string; message: string }> = [];
     // The document this import was grounded in, loaded once for the record: the
     // evidence it produces is history written beside the approval. A review with
@@ -749,7 +881,14 @@ export class QuestionsController {
     // all resolve to `null`, and the import goes on — the teacher's approval is
     // what authorizes it, never the file.
     const source = await this.reviewSource(review);
-    const prepared: Array<{ draftKey: string; payload: any; searchText: string; rowId: string }> = [];
+    const prepared: Array<{
+      draftKey: string;
+      payload: any;
+      searchText: string;
+      rowId: string;
+      /** The re-signed answer confirmation to store on the new row, or null. */
+      answerConfirmation: { at: string; signature: string } | null;
+    }> = [];
     const seen = new Set<string>();
     for (const item of items) {
       const draftKey = readDraftKey(item && item.draftKey);
@@ -772,7 +911,7 @@ export class QuestionsController {
       // exact content. The gate is unconditional, exactly as at approval: this
       // route only ever imports CMQ drafts, and a request that strips the `cmq`
       // block must not become an ordinary question that skips the check.
-      this.assertAutoGradeOnlyDraft(review, payload);
+      this.assertAutoGradeOnlyDraft(review, payload, draftKey, confirmedByKey.get(draftKey));
       const blocked = cmqRouteContentBlocker(payload);
       if (blocked) {
         throw errors.validation(blocked, { draftKey });
@@ -803,8 +942,32 @@ export class QuestionsController {
         warnings.push({ code: 'CONTENT_APPROVAL_UNSIGNED', path: '', message: CONTENT_APPROVAL_UNAVAILABLE_MESSAGE });
       }
       payload.cmq = Object.assign({}, payload.cmq, { sourceEvidence: evidence });
+      // A key the teacher explicitly confirmed during this review keeps that
+      // confirmation on the question itself. It is re-signed over the row id
+      // minted here — exactly like an answer rewritten on a stored question — so
+      // the imported row names who confirmed the key, when and for what, and a
+      // backup file still can not move it to another row. Only a record that
+      // verified against this draft above is carried, and the block is written
+      // after the content hash has been checked, so it never changes what the
+      // approval authorized.
+      const reviewedAnswer = confirmedByKey.get(draftKey);
+      const answerConfirmedAt =
+        reviewedAnswer && this.answerConfirmationProves(review, draftKey, payload, reviewedAnswer)
+          ? new Date(reviewedAnswer.confirmedAt).toISOString()
+          : null;
+      const answerConfirmationSignature = answerConfirmedAt
+        ? signConfirmation(rowId, { by: actor, at: answerConfirmedAt, method: 'answer_change' })
+        : null;
       rowWarnings.forEach((warning) => warnings.push(warning));
-      prepared.push({ draftKey, payload, searchText, rowId });
+      prepared.push({
+        draftKey,
+        payload,
+        searchText,
+        rowId,
+        answerConfirmation: answerConfirmationSignature
+          ? { at: answerConfirmedAt as string, signature: answerConfirmationSignature }
+          : null
+      });
     }
     // One transaction: either every approved question is stored and its approval
     // consumed, or nothing at all is written.
@@ -846,6 +1009,20 @@ export class QuestionsController {
       }
       const created: any[] = [];
       for (const item of prepared) {
+        // The confirmed answer, written after the content hash above was checked:
+        // the block the approval authorized is untouched, and the row now carries
+        // the teacher's confirmation signed over its own id.
+        if (item.answerConfirmation) {
+          item.payload.cmq = Object.assign({}, item.payload.cmq, {
+            provenance: 'teacher_confirmed',
+            confirmation: {
+              by: actor,
+              at: item.answerConfirmation.at,
+              method: 'answer_change',
+              signature: item.answerConfirmation.signature
+            }
+          });
+        }
         const row = await tx.getRepository(Question).save({
           // The id the approval was signed over, minted by the server above.
           id: item.rowId,
@@ -868,6 +1045,13 @@ export class QuestionsController {
       // A consumed approval leaves no permanent record: the import itself is the
       // lasting fact, and the audit trail names the review it came from.
       await tx.getRepository(CmqImportApproval).delete({
+        reviewId: review.id,
+        draftKey: In(prepared.map((item) => item.draftKey))
+      });
+      // The answer confirmation was given for this review of this draft, and the
+      // question now carries its own signed record, so the review-time row is
+      // consumed with the approval it accompanied.
+      await tx.getRepository(CmqAnswerConfirmation).delete({
         reviewId: review.id,
         draftKey: In(prepared.map((item) => item.draftKey))
       });
@@ -944,7 +1128,12 @@ export class QuestionsController {
    * teacher approval and final import. The mode comes from the persisted
    * server review row, never from a client-supplied import flag.
    */
-  private assertAutoGradeOnlyDraft(review: CmqImportReview, draft: any): void {
+  private assertAutoGradeOnlyDraft(
+    review: CmqImportReview,
+    draft: any,
+    draftKey?: string,
+    confirmation?: CmqAnswerConfirmation | null
+  ): void {
     if (!review.autoGradeOnly) return;
     // Exactly the six types the grader scores by itself. `short` and `essay`
     // need a human, so the fully automatic mode refuses both — a teacher's
@@ -958,11 +1147,53 @@ export class QuestionsController {
     // approve, re-decided here on the server's own sanitized block, so a direct
     // API request can not approve or import an answer the source never stated.
     // The mode comes from the persisted review row, never from the request.
-    if (!autoGradeAnswerTraceable(draft.cmq)) {
+    //
+    // A key the teacher rewrote travels as the `teacher_confirmed` *claim* in
+    // `sourceProvenance` — a string this very request can write. It is accepted
+    // only together with the server's own signed answer-confirmation record for
+    // this session, this draft and this exact answer and content, which a
+    // request body can never supply: the record is read from storage here.
+    const teacherAnswerConfirmed = this.answerConfirmationProves(review, draftKey, draft, confirmation);
+    if (!autoGradeAnswerTraceable(draft.cmq, { teacherAnswerConfirmed })) {
       throw errors.validation(
         'حالت تبدیل خودکار سؤالی را که منشأ پاسخ آن نامشخص است نمی‌پذیرد؛ پاسخ باید از سند استخراج یا از همان سند استنباط شده باشد. این سؤال را در حالت تصحیح دستی وارد کنید.'
       );
     }
+  }
+
+  /**
+   * Whether a stored answer-confirmation row really proves that this teacher
+   * confirmed this draft's answer key, for exactly this content.
+   *
+   * Every field is re-checked against what the server knows now: the session,
+   * the workspace, the teacher and the draft the row names must be the ones
+   * being approved, and both fingerprints must match the draft as it is being
+   * submitted — so a confirmation can not be reused for another question, another
+   * session or another teacher, and an answer or content edited after the
+   * confirmation no longer matches it. The row's own signature is verified last,
+   * so a row written or altered outside this server proves nothing.
+   */
+  private answerConfirmationProves(
+    review: CmqImportReview,
+    draftKey: string | undefined,
+    draft: any,
+    row: CmqAnswerConfirmation | null | undefined
+  ): boolean {
+    if (!row || !draftKey) return false;
+    if (row.reviewId !== review.id || row.workspaceId !== review.workspaceId) return false;
+    if (row.teacherId !== review.teacherId || row.draftKey !== draftKey) return false;
+    if (row.answerFingerprint !== answerKeyFingerprint(draft)) return false;
+    if (row.contentHash !== approvalContentHash(draft)) return false;
+    return verifyAnswerConfirmationSignature({
+      reviewId: row.reviewId,
+      workspaceId: row.workspaceId,
+      teacherId: row.teacherId,
+      draftKey: row.draftKey,
+      answerFingerprint: row.answerFingerprint,
+      contentHash: row.contentHash,
+      confirmedAt: new Date(row.confirmedAt).toISOString(),
+      signature: row.signature
+    });
   }
 
   private reviewView(review: CmqImportReview) {

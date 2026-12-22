@@ -177,10 +177,39 @@ test('the offline import door refuses a draft whose answer provenance was lost a
   assert.equal(CM.Service.listQuestions({}).length, 0, 'nothing reached the bank');
 });
 
+test('the offline workspace treats the teacher’s own edit as the answer confirmation', async () => {
+  setup();
+  const result = await validate(sixTypes());
+  const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
+  const first = batch.questions[0];
+  // Offline there is no server to record a confirmation against, so the teacher
+  // rewriting the key in their own workspace is the explicit local confirmation.
+  const edited = CM.ImportService.updateDraftQuestion(batch.id, first.id, { correct: 2 });
+  assert.equal(edited.provenance, 'teacher_confirmed');
+  assert.equal(edited.answerConfirmed, true, 'the local edit confirms the key it wrote');
+  assert.equal(CM.CMQ.isAutoGradableDraft(edited), true, 'the confirmed key stays auto-gradable');
+  // Without that confirmation the same rewritten key is only a claim — exactly
+  // what the server refuses in the automatic mode.
+  assert.equal(
+    CM.CMQ.isAutoGradableDraft(Object.assign({}, edited, { answerConfirmed: false })),
+    false,
+    'an unconfirmed rewritten key is not traceable'
+  );
+});
+
 test('the answer provenance gate accepts exactly the traceable origins', () => {
   assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'explicit' }), true);
   assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'inferred' }), true);
-  assert.equal(CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed', edited: true }), true);
+  assert.equal(
+    CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed', edited: true, answerConfirmed: true }),
+    true,
+    'a key the teacher rewrote counts once the key itself is confirmed'
+  );
+  assert.equal(
+    CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed', edited: true }),
+    false,
+    'a teacher edit is a claim until the answer is confirmed'
+  );
   assert.equal(
     CM.CMQ.hasTraceableAnswerProvenance({ provenance: 'teacher_confirmed' }),
     false,

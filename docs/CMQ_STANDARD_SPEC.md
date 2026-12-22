@@ -186,12 +186,15 @@ The format separates what the document says from what the model guessed:
 | `unknown` | no answer available in the source; `value` must be `null` |
 
 Inside a package, `teacher_confirmed` is only a **claim**: the package can be written or edited
-outside Xdars, so a field in it cannot prove that a teacher reviewed the answer. The server
-keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the trusted
+outside Xdars, so a field in it cannot prove that a teacher reviewed the answer — and a direct
+API request can type the same string into `provenance` or `sourceProvenance` just as easily. The
+server keeps the claim in `sourceProvenance` and records `teacher_confirmed` in the trusted
 `provenance` field only after an authenticated teacher actually reviews the answer in server
-mode (see §10).
+mode (see §10). In the conversion-only mode the claim authorizes nothing on its own: it is
+accepted only beside the server's own signed answer confirmation for that review session, that
+draft and that exact answer (see §10, «Answer confirmation is its own action»).
 
-An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. The conversion-only mode refuses `unknown` provenance even when the answer structure is otherwise valid, at every door: the shared review rule (`CM.CMQ.isAutoGradableDraft`, through `hasTraceableAnswerProvenance`) refuses it in the browser and in the offline workspace at approval and at the bank door, and the server applies the same rule at both of its trust boundaries — teacher approval and the final import (`assertAutoGradeOnlyDraft`, backed by `autoGradeAnswerTraceable` in `backend/src/modules/questions/cmq-provenance.ts`), so a direct API request can not approve or import an untraceable answer. The accepted origins are `explicit`, `inferred`, and a `teacher_confirmed` claim; the browser additionally requires that this review session actually recorded the teacher's edit, while the server keeps a package-supplied confirmation as a claim in `sourceProvenance` and never reports it as the trusted state. Approval is always a separate, explicit teacher action.
+An `inferred` or `unknown` answer can never produce the «استخراج مطمئن» state. In essay-conversion mode, a model may independently solve a question using reliable, grade-appropriate subject knowledge and mark the result `inferred`; fabricated or uncertain answers are forbidden, and the teacher must review the result. The conversion-only mode refuses `unknown` provenance even when the answer structure is otherwise valid, at every door: the shared review rule (`CM.CMQ.isAutoGradableDraft`, through `hasTraceableAnswerProvenance`) refuses it in the browser and in the offline workspace at approval and at the bank door, and the server applies the same rule at both of its trust boundaries — teacher approval and the final import (`assertAutoGradeOnlyDraft`, backed by `autoGradeAnswerTraceable` in `backend/src/modules/questions/cmq-provenance.ts`), so a direct API request can not approve or import an untraceable answer. The accepted origins are `explicit`, `inferred`, and `teacher_confirmed` **when the server holds its own signed answer confirmation for that draft** — a `teacher_confirmed` claim in the body is never enough, and a request that carries only the claim (or the same claim in `sourceProvenance`, with or without a self-made `confirmation`) is refused with HTTP 422. The browser refuses the same draft until this review session recorded the teacher's confirmation (`hasTraceableAnswerProvenance` reads `answerConfirmed`), and the server keeps a package-supplied confirmation as a claim in `sourceProvenance` and never reports it as the trusted state. Approval of the question's content is always a separate, explicit teacher action, and it never confirms the answer.
 
 ## 7. Confidence and review states
 
@@ -587,6 +590,27 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   confirmation record, and it can never be downgraded. Only the owner-teacher edit route issues a
   confirmation: an administrator moderating someone else's question passes no reviewer, so a
   moderation edit never confirms an answer and never audits one either.
+- **Answer confirmation is its own action (Server Mode review).** A key the teacher rewrites while
+  reviewing a CMQ package is confirmed through a route of its own —
+  `POST /workspaces/:workspaceId/cmq-reviews/:reviewId/answers/:draftKey/confirm` — never through
+  the approval, because approving a question's content says nothing about its answer. The server
+  validates the draft with the same pipeline the approval and import use, requires the draft to be a
+  rewritten one (`sourceProvenance: "teacher_confirmed"`), and stores one row in
+  `cmq_answer_confirmations` per review session and draft: the review id, the workspace, the teacher
+  id taken from the session, the draft key, the SHA-256 of the normalized answer key
+  (`answerKeyFingerprint`), the SHA-256 of the whole reviewed content (`approvalContentHash`), the
+  server clock, and an HMAC `signature` over all of them under the `cmq-answer-confirmation-v1`
+  domain label. The row is read from storage at both trust boundaries — teacher approval and final
+  import — matched field by field against the draft being submitted and only then signature-checked,
+  so a request body can never supply one. Both fingerprints are part of the record, so an answer or a
+  content edited after the confirmation no longer matches it, and a record from another session,
+  another draft or another teacher proves nothing. Approval is refused (422) until the confirmation
+  exists, the import re-checks it independently, and a successful import re-signs the confirmation
+  over the new question row (exactly like an answer rewritten on a stored question) before consuming
+  the review-time row with the approval. The action is audited as `cmq.answer_confirmed` on the
+  review session. Offline there is no server to record it against: the teacher's own edit in their
+  own workspace sets the local `answerConfirmed` flag, and `applyDraftPatch` clears it on any later
+  answer edit in both modes, so a confirmation never outlives the key it was given for.
 - **The grounding result is the server's own measurement (legacy).** `sourceEvidence` is written by the
   server, from the document it extracted itself when a review named one
   (`backend/src/modules/questions/cmq-source-verify.ts`):
@@ -675,7 +699,7 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
-- **Auto-grade mode is the default and is server-bound.** The prompt card's option «تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار» (`autoGradeOnly`) starts enabled, and the review is opened with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. The allowed package types are exactly the six the live grader scores — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. Both the approval endpoint and the final import endpoint enforce it server-side (`assertAutoGradeOnlyDraft`), the shared review rule (`CM.CMQ.isAutoGradableDraft`, `AUTO_GRADABLE_TYPES`) refuses the same two types before the request is sent, and the offline import workspace applies the identical rule at approval (`setApproval`) and at the bank door (`commitApproved`). The gate also refuses an answer whose provenance is `unknown` — or missing, which means the same: `autoGradeAnswerTraceable` accepts only `explicit`, `inferred` and a `teacher_confirmed` claim, decided on the server's own sanitized block, so neither the approval endpoint nor the import endpoint can be talked past the browser's check. Unchecking the option keeps every source question type — essays and short answers stay for manual marking — and the ordinary review path is preserved for existing sessions and clients (`false`).
+- **Auto-grade mode is the default and is server-bound.** The prompt card's option «تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار» (`autoGradeOnly`) starts enabled, and the review is opened with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. The allowed package types are exactly the six the live grader scores — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. Both the approval endpoint and the final import endpoint enforce it server-side (`assertAutoGradeOnlyDraft`), the shared review rule (`CM.CMQ.isAutoGradableDraft`, `AUTO_GRADABLE_TYPES`) refuses the same two types before the request is sent, and the offline import workspace applies the identical rule at approval (`setApproval`) and at the bank door (`commitApproved`). The gate also refuses an answer whose provenance is `unknown` — or missing, which means the same: `autoGradeAnswerTraceable` accepts only `explicit`, `inferred` and `teacher_confirmed` backed by the server's own signed answer confirmation for that review session, draft, answer and content, decided on the server's sanitized block plus the stored record — never on the claim in the request. A body that carries only `provenance: "teacher_confirmed"` (or the same claim in `sourceProvenance`, with or without a self-made `confirmation`) is refused with HTTP 422 at both endpoints, so neither can be talked past the browser's check. Unchecking the option keeps every source question type — essays and short answers stay for manual marking — and the ordinary review path is preserved for existing sessions and clients (`false`).
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.

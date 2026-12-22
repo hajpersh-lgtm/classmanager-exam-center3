@@ -1422,16 +1422,20 @@
    *
    * The package states where its key came from: `explicit` (the document stated
    * it), `inferred` (the same document supports it), or `teacher_confirmed` (a
-   * teacher rewrote the key in the review screen, which the review marks with
-   * `edited`). `unknown` means the answer has no traceable origin, so it can
-   * never be approved or imported in this mode — the same rule the server
-   * applies in `assertAutoGradeOnlyDraft`.
+   * teacher rewrote the key in the review screen). The last one is the only
+   * origin a client can claim for itself, so it counts only together with an
+   * explicit confirmation of that key — `answerConfirmed`, which in Server Mode
+   * is set only after the server recorded the teacher's confirmation and which
+   * an edit clears again. `unknown` means the answer has no traceable origin, so
+   * it can never be approved or imported in this mode — the same rule the server
+   * applies in `assertAutoGradeOnlyDraft`, where the confirmation is a signed
+   * record rather than a flag.
    */
   function hasTraceableAnswerProvenance(draft) {
     const provenance = draft && draft.provenance;
     return provenance === 'explicit' ||
       provenance === 'inferred' ||
-      (provenance === 'teacher_confirmed' && draft.edited === true);
+      (provenance === 'teacher_confirmed' && draft.answerConfirmed === true);
   }
 
   /**
@@ -1922,6 +1926,9 @@
       formulas: CM.schema.normalizeFormulas(data.formulas),
       assets: [],
       provenance: 'teacher_confirmed',
+      // A question the teacher writes here has no server-recorded answer
+      // confirmation behind it, so its key starts unconfirmed like any other.
+      answerConfirmed: false,
       confidence: { overall: null, text: null, options: null, answer: null, score: null, image: null },
       extractorWarnings: [],
       warnings: [],
@@ -2042,6 +2049,10 @@
     const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
       p.pairs != null || p.numericAnswer != null || p.tolerance != null;
     if (answerTouched) next.provenance = 'teacher_confirmed';
+    // A rewritten key starts unconfirmed: the confirmation belongs to the key
+    // that was confirmed, so an edit clears it and the teacher confirms the new
+    // one explicitly (Server Mode: a signed record; offline: the edit itself).
+    if (answerTouched) next.answerConfirmed = false;
     next.edited = true;
     next.approved = false;
 
