@@ -12,7 +12,7 @@ other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.9.0`) because it is the teacher-facing instruction, not the data contract.
+`2.1.0`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
