@@ -5,7 +5,35 @@
 The teacher-facing **دریافت پشتیبان JSON / بازیابی از فایل** buttons use the server
 endpoints `GET /workspaces/:id/export` and `POST /workspaces/:id/import`.
 
-Version 2 (current) contains the workspace profile, classes, questions, exams, assignments,
+### Version 3 — the signed manifest (current)
+
+A version 3 file carries everything version 2 does plus one `manifest` object, signed with an
+HMAC-SHA256 key derived on the server from the CMQ root secret under the `cmec-backup-v3`
+label. The key never appears in the file, a response or a log. The manifest covers:
+
+- the origin `workspaceId`;
+- a count and a SHA-256 digest of every section (`workspace`, `classes`, `students`,
+  `enrollments`, `questions`, `exams`, `assignments`, `attempts`, `games`, `answers`,
+  `grading`, `results`);
+- one entry per question: its id, a digest of its full payload, and the registry record the
+  server held for it (classification, source, review status, source-document hash, and the
+  registry's own signature).
+
+`POST /workspaces/:id/import` verifies the signature, the workspace, every section digest, the
+question set and each payload digest **before** it opens its transaction. A file whose marker
+was stripped, whose payload was edited, whose question id or workspace was changed, or whose
+manifest — or one manifest entry — was deleted is refused with `422` and writes nothing.
+
+A CMQ question restored from a signed file keeps its `cmq` classification but is written as
+`needs_review`: the source document does not travel with the backup, so the content can not be
+verified until a teacher re-approves it on the server it was restored to.
+
+Without a signing key the export stays on version 2. A version 3 file whose signature does not
+verify under any key this server holds (tampered, or signed by a different deployment) is
+refused, not silently treated as unsigned. Restoring a file onto an installation with a
+different CMQ root secret therefore needs that secret, exactly like the backup-encryption key.
+
+Version 2 contains the workspace profile, classes, questions, exams, assignments,
 attempts, games, answers, grading records, published results, and:
 
 - `students` — every person in the workspace, whether their legacy `students.workspace_id`
@@ -50,6 +78,13 @@ Version 1 files (no `enrollments`) still import; they simply restore no membersh
 - The supported restore target is a fresh installation or the same workspace. Importing into a
   different existing workspace reuses rows by id, so class/exam references keep pointing at
   the rows that already exist.
+- **A question id already owned by another workspace is deterministically re-keyed**, not
+  rejected with `409`. The new UUID is derived from the destination workspace id and the
+  exported question id; references in the restored data and exam snapshots are remapped to it.
+  Re-importing the same backup into that workspace therefore resolves to the same id and is
+  idempotent. If that derived id is already occupied by an unrelated row (rather than the
+  identical row from an earlier restore), the import is refused with `422`; the transaction
+  rolls back, and the pre-existing row is neither overwritten nor deleted.
 
 ### Restoring memberships, and what a restore can re-activate
 

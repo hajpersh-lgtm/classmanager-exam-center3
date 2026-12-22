@@ -222,7 +222,7 @@ stops the process with an explanatory message instead of serving with a weakened
 
 The schema and the runtime queries were measured against real servers, not assumed:
 
-| Version | Migrations (42) | Full backend suite | Least-privilege owner (non-superuser) |
+| Version | Migrations (46) | Full backend suite | Least-privilege owner (non-superuser) |
 | --- | --- | --- | --- |
 | 12 | — | — | **not supported**: `gen_random_uuid()` is a core function only from 13 |
 | 13 | applied | 203/203 | **passes** |
@@ -331,6 +331,25 @@ host agent do not execute migrations. A migration-bearing release must not be di
 the target compiled runner has been executed against the host database and verified. The
 workflow input `migration_preapproved` is an attestation of completed work, not an executor.
 
+**The migration must run before the new release starts — and on this host that means before the
+release is published.** The API reads the schema during bootstrap, not only while serving
+requests: `backend/src/main.ts` calls `signUnsignedRegistryRows()` before the HTTP listener exists,
+and that function reads `cmq_question_registry`, created by
+`1700000004500-CmqQuestionRegistry`. A process started against a database that has not been
+migrated throws `42P01: relation "cmq_question_registry" does not exist` and exits without
+answering anything. The release agent copies the files, writes `.deployed-sha`, touches
+`tmp/restart.txt` and probes health in one run within one cron tick, so there is no window between
+"the new files are on disk" and "Passenger starts the new code" in which the migration could still
+be applied — and the agent never runs SQL. Apply the migration first (§8 steps 1–5, or
+`docs/MIGRATION-ARTIFACT.md` §5), then publish. `docs/MIGRATION.md` §1.4.1 states the same rule
+from the database side.
+
+If the order is inverted, the release does not half-work: the new process never reaches the
+listener, so `/health`, `/api/v1/health` and `/api/v1/health/ready` are answered by the web server
+for an application that is not serving, the agent keeps the answer as `startupError` in its report,
+and the run is recorded `rolled_back` with the previous files restored and the previous commit
+proven serving again (§10). That rollback does not touch the database — see §13.
+
 1. **Schedule a maintenance window** and prevent writes while the schema changes. The
    application is managed by cPanel Node.js/Passenger; this is not a Docker deployment.
 2. **Backup.** `pg_dump -Fc "$DATABASE_URL" > pre-release-$(date +%F).dump` and verify it
@@ -345,11 +364,13 @@ workflow input `migration_preapproved` is an attestation of completed work, not 
    process environment and a built `backend/dist/database/run-migrations.js`; it refuses
    an unset URL and requires explicit confirmation for a real database. Never commit or
    print database credentials.
-5. **Verify** the migration ledger. A fresh database has 42 registered migrations. For
-   the Content Studio release, the seven new names ending at
-   `ContentStudioProviderCredentials1700000004100` must be recorded after the existing
-   `CmqImportApproval1700000003400` baseline. See §1.4 of `docs/MIGRATION.md` for the
-   complete expected list.
+5. **Verify** the migration ledger. A fresh database has 46 registered migrations. When
+   upgrading from the `CmqImportApproval1700000003400` baseline, verify all eleven subsequent
+   migrations: the seven Content Studio migrations ending at
+   `ContentStudioProviderCredentials1700000004100`, followed by the four CMQ migrations
+   `CmqAutoGradeOnlyReviewMode1700000004200`, `CmqSourceDocuments1700000004300`,
+   `CmqIntegrityConstraints1700000004400` and `CmqQuestionRegistry1700000004500`.
+   See §1 of `docs/MIGRATION.md` for the complete registry and order.
 6. **Restart and verify** the application only after schema verification. Check
    `https://exam.xdars.ir/api/v1/health/ready` and `/api/v1/health`. Health proves the
    running commit, not that the database schema is current.
@@ -454,6 +475,16 @@ in `~/logs` and in the application's stderr log. Set `NODE_ENV=production` so an
 unexpected exit is a startup configuration error (missing key, bad `APP_ORIGIN`) rather
 than a silent half-working instance.
 
+**A release that fails during bootstrap answers none of these paths**, and that is the one failure
+the probes cannot describe. `backend/src/main.ts` reads the schema before the listener exists, so a
+process started against an unmigrated database — or with a missing key or a bad `APP_ORIGIN` —
+exits instead of serving: LiteSpeed answers every route above itself, with a plain-text/HTML `5xx`
+or `404` rather than the API's JSON, and no `deployedCommit` is reported at all. The reason is in
+the application's stderr log (`~/logs`, the text Passenger puts on its "could not be started"
+page) and, for a release applied by the agent, in the `startupError` field of `report.json`. The
+agent reads the missing `200` as a failed release: it restores the files it replaced, proves the
+previous commit serving again and reports `rolled_back` (§13).
+
 Logging: the API writes to stdout/stderr only. It never logs request bodies, tokens,
 national codes or the two national-code keys; a startup configuration error names the
 missing variable, never a value.
@@ -500,6 +531,22 @@ and treats an older commit as High Risk (see `docs/APPROVED-PUBLISHING.md`).
 The schema stays as it is — see `docs/ROLLBACK.md` for which older release can read the
 new schema. Database rollback is the verified `pg_dump` restore from §11; there is no
 down-migration command in this repository.
+
+**An application rollback does not roll the database migration back.** The agent's automatic
+rollback after a failed health check restores the files it replaced, puts the previous
+`.release-manifest.json` and `.deployed-sha` back and proves the previous commit serving again
+(`docs/FTPS-CRON-RELEASE.md` §*Applying, verifying, rolling back*); a manual rollback checks out
+the previous release and rebuilds. Neither path runs SQL, drops a table or un-applies a migration:
+the schema stays where the last migration run left it, and an older release is served against it.
+That is deliberate: the migrations add tables and columns rather than rewriting the ones a running
+release reads, and they never delete data (`docs/MIGRATION.md` §2), so the previous release keeps
+working against the newer schema. It also means the way out of a failed release is *forward*:
+apply the migration that is still pending, fix the cause, and publish again. The runner is
+idempotent and the chain is resumable, so it continues at the first unapplied migration
+(`docs/MIGRATION.md` §1.4). If the
+schema itself has to go back, stop the application and restore the verified dump from §11; the
+`down()` methods in the migrations are for the test suite, not a release step (§1.5 of
+`docs/MIGRATION.md`).
 
 ## 14. Security controls preserved
 
@@ -605,7 +652,7 @@ In order, on the host:
 4. Environment variables set: `DATABASE_URL`, `APP_ORIGIN`, the two national-code keys,
    `TRUST_PROXY=1`, and `SUPER_ADMIN_BOOTSTRAP_SECRET` for the first run only (§6).
 5. `psql "$DATABASE_URL" -c 'SHOW server_version;'` reports 16 or 18 (the host reports 18.7; 13 is the floor, §7.1).
-6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all pending migrations (42 total on a fresh database; seven new ones for the current Content Studio change) (§8).
+6. Backup taken and verified, then `deploy/cpanel/migrate.sh --yes` — all pending migrations (46 total on a fresh database; eleven after the `CmqImportApproval1700000003400` baseline: seven Content Studio and four CMQ migrations) (§8).
 7. Application started; `/api/v1/health/ready` is `200` and `/api/v1/health` reports the released commit (§10).
 8. First super admin created with the bootstrap secret; second call returns `409` (§9).
 9. First sign-in forces the password change; `GET /api/v1/admin/overview` then answers `200` (§9.3).

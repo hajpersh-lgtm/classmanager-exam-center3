@@ -1402,12 +1402,31 @@ export class BackupSetting {
  * workspace and teacher, and expires; nothing here is trusted from a client.
  */
 @Entity('cmq_import_reviews')
+// The indexes migration 1700000004300 and 1700000004400 create, declared here so
+// the entity metadata and the migrated schema describe the same table.
+@Index('cmq_import_reviews_owner_idx', ['workspaceId', 'teacherId'])
+@Index('cmq_import_reviews_expiry_idx', ['expiresAt'])
+@Index('cmq_import_reviews_source_document_idx', ['sourceDocumentId'], { where: 'source_document_id IS NOT NULL' })
 export class CmqImportReview {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
   @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
   /** The package file the review started from, for the audit trail only. */
   @Column({ name: 'source_file', type: 'varchar', length: 180, default: '' }) sourceFile: string;
+  /**
+   * The document the teacher uploaded that this review's questions are
+   * grounded in. Chosen when the review is opened and never taken from a later
+   * request, so every approval and the import are checked against the same
+   * file — the one whose text the server extracted itself.
+   */
+  @Column({ name: 'source_document_id', type: 'uuid', nullable: true }) sourceDocumentId: string | null;
+  /**
+   * The SHA-256 the package claims for its own source, when it states one.
+   * Only ever compared with the uploaded document's hash: a mismatch means the
+   * package was built from a different file, so nothing in it can be verified
+   * against the one the teacher uploaded.
+   */
+  @Column({ name: 'source_claimed_hash', type: 'varchar', length: 64, nullable: true }) sourceClaimedHash: string | null;
   /** Server-enforced grading policy selected when this review session was opened. */
   @Column({ name: 'auto_grade_only', type: 'boolean', default: false }) autoGradeOnly: boolean;
   /** open | imported — a closed review can not approve anything more. */
@@ -1429,6 +1448,7 @@ export class CmqImportReview {
  */
 @Entity('cmq_import_approvals')
 @Unique('cmq_import_approvals_review_draft_uq', ['reviewId', 'draftKey'])
+@Index('cmq_import_approvals_owner_idx', ['workspaceId', 'teacherId', 'reviewId'])
 export class CmqImportApproval {
   @PrimaryGeneratedColumn('uuid') id: string;
   @Column({ name: 'review_id', type: 'uuid' }) reviewId: string;
@@ -1439,6 +1459,97 @@ export class CmqImportApproval {
   @Column({ type: 'int', default: 0 }) position: number;
   @Column({ name: 'approved_at', ...ts }) approvedAt: Date;
   @Column({ name: 'consumed_at', ...ts, nullable: true }) consumedAt: Date | null;
+}
+
+/**
+ * One uploaded source document, as the server itself read it.
+ *
+ * CMQ grounds every imported question in a document the *teacher* uploaded, not
+ * in the page text a package carries about itself: a package and its questions
+ * travel in the same ZIP, so a fabricated question can bring fabricated
+ * «evidence» along. `file_hash` is the SHA-256 of the exact bytes received, and
+ * `pages` is the text this server extracted from them — the only evidence a
+ * question can be verified against.
+ *
+ * The row is unique per workspace and hash, so re-uploading the same file reuses
+ * one record instead of creating a second identity for the same document.
+ */
+@Entity('cmq_source_documents')
+@Unique('cmq_source_documents_workspace_hash_uq', ['workspaceId', 'fileHash'])
+@Index('cmq_source_documents_owner_idx', ['workspaceId', 'createdAt'])
+export class CmqSourceDocument {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'uploaded_by', type: 'uuid' }) uploadedBy: string;
+  @Column({ name: 'file_name', type: 'varchar', length: 200, default: '' }) fileName: string;
+  /** SHA-256 of the uploaded bytes: the identity every evidence row names. */
+  @Column({ name: 'file_hash', type: 'varchar', length: 64 }) fileHash: string;
+  @Column({ name: 'byte_size', type: 'int', default: 0 }) byteSize: number;
+  @Column({ name: 'page_count', type: 'int', default: 0 }) pageCount: number;
+  /** complete | partial | none | unsupported — only `complete` can verify anything. */
+  @Column({ name: 'extraction_status', type: 'varchar', length: 20, default: 'none' }) extractionStatus: string;
+  @Column({ name: 'extraction_reason', type: 'varchar', length: 40, nullable: true }) extractionReason: string | null;
+  /** Pages the extractor read no text from (scanned or empty). */
+  @Column({ name: 'empty_pages', type: 'jsonb', default: () => "'[]'" }) emptyPages: number[];
+  /** [{ page, text }] exactly as extracted from the uploaded bytes. */
+  @Column({ type: 'jsonb', default: () => "'[]'" }) pages: Array<{ page: number; text: string }>;
+  @Column({ name: 'char_count', type: 'int', default: 0 }) charCount: number;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+}
+
+/**
+ * The server's own record of what one question is: CMQ, ordinary, or an
+ * unclassified legacy row.
+ *
+ * This exists because a question's CMQ identity must not depend on its own
+ * editable payload. Inferring "ordinary" from a missing `payload.cmq` key is
+ * fail-open: an edit body, a backup file, a restore, a copy or a direct
+ * statement can remove that key and hand a source-grounded question to the exam
+ * builder as an ordinary one. The registry is written by the server, read under
+ * the same transaction as the decision it feeds, and signed with a
+ * domain-separated HMAC so a hand-written row proves nothing.
+ *
+ * There is deliberately **no foreign key to `questions`**: a cascade would let a
+ * question delete destroy the only independent record of what it was. A
+ * `BEFORE DELETE` trigger on `questions` tombstones the row instead, and a guard
+ * trigger refuses an untombstoned delete and a `cmq` → anything downgrade.
+ * See migration 1700000004500.
+ */
+@Entity('cmq_question_registry')
+// Unique per workspace, not per question id: a workspace backup keeps the ids
+// it exported, so the same id may legitimately arrive in a second workspace and
+// each instance needs its own row.
+@Unique('cmq_question_registry_question_uq', ['workspaceId', 'questionId'])
+@Index('cmq_question_registry_workspace_idx', ['workspaceId', 'classification'])
+export class CmqQuestionRegistry {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  /** The question this row describes. Unique, and never a foreign key. */
+  @Column({ name: 'question_id', type: 'uuid' }) questionId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  /** cmq | ordinary | legacy_unclassified. */
+  @Column({ type: 'varchar', length: 24 }) classification: string;
+  /** Which server path wrote the classification: server_create, import, copy, restore, migration_backfill, teacher_classification. */
+  @Column({ name: 'classification_source', type: 'varchar', length: 32, default: 'server_create' })
+  classificationSource: string;
+  @Column({ name: 'source_document_id', type: 'uuid', nullable: true }) sourceDocumentId: string | null;
+  @Column({ name: 'source_document_hash', type: 'varchar', length: 64, nullable: true }) sourceDocumentHash: string | null;
+  @Column({ name: 'content_fingerprint', type: 'varchar', length: 64, nullable: true }) contentFingerprint: string | null;
+  /** approved | needs_review | unclassified | pending. */
+  @Column({ name: 'review_status', type: 'varchar', length: 24, default: 'pending' }) reviewStatus: string;
+  @Column({ name: 'schema_version', type: 'int', default: 1 }) schemaVersion: number;
+  /**
+   * The server's HMAC over the row's identity and classification, under the
+   * `cmq-registry-v1` label. `null` on a row the migration back-filled (no key
+   * reaches SQL) and on a row written by something other than this server;
+   * neither is trusted as a classification.
+   */
+  @Column({ type: 'varchar', length: 64, nullable: true }) signature: string | null;
+  /** active | tombstoned — a deleted question leaves its row behind, tombstoned. */
+  @Column({ type: 'varchar', length: 16, default: 'active' }) lifecycle: string;
+  @Column({ name: 'tombstoned_at', ...ts, nullable: true }) tombstonedAt: Date | null;
+  @Column({ name: 'tombstone_reason', type: 'varchar', length: 120, nullable: true }) tombstoneReason: string | null;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
+  @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
 
 // ---------------------------------------------------- AI Content Studio
@@ -1710,6 +1821,8 @@ export const ENTITIES = [
   BackupSetting,
   CmqImportReview,
   CmqImportApproval,
+  CmqSourceDocument,
+  CmqQuestionRegistry,
   EducationalSource,
   EducationalSourceFile,
   EducationalSourcePage,

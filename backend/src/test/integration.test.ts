@@ -29,6 +29,35 @@ import { AiProvider, AiProviderError, AiProviderRequest, AiProviderResponse } fr
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/support/zip.js'));
 
+/** UTF-16BE with a BOM, the encoding a PDF uses for non-Latin text runs. */
+function utf16Hex(text: string): string {
+  const bytes: number[] = [0xfe, 0xff];
+  for (const ch of text) {
+    const code = ch.codePointAt(0) || 0;
+    bytes.push((code >> 8) & 0xff, code & 0xff);
+  }
+  return Buffer.from(bytes).toString('hex');
+}
+
+/**
+ * A one-page PDF whose single text run carries `persianText`.
+ *
+ * The CMQ import route only accepts a question the server itself found in the
+ * document the teacher uploaded, so a fixture that imports a question has to
+ * upload the file that contains it.
+ */
+function textPdf(persianText: string): Buffer {
+  const content = `BT /F1 12 Tf 72 720 Td <${utf16Hex(persianText)}> Tj ET`;
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`
+  ];
+  return Buffer.from(`%PDF-1.4\n${objects.join('')}trailer\n<< /Root 1 0 R >>\n%%EOF\n`, 'latin1');
+}
+
 // The bootstrap endpoint reads the secret at call time, so setting it here is
 // enough even though the config module was imported above.
 const BOOTSTRAP_SECRET = 'integration-bootstrap-secret-2026-very-long';
@@ -1448,7 +1477,10 @@ test('Xdars API — integration', async (t) => {
 
     const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
     assert.equal(exported.status, 200);
-    assert.equal(exported.body.version, 2);
+    // A server with a signing key exports format 3, whose signed manifest the
+    // restore verifies before it writes anything.
+    assert.equal(exported.body.version, 3);
+    assert.equal(exported.body.manifest.format, 'cmec-backup-manifest');
     const row = exported.body.students.find((item: any) => item.id === studentId);
     assert.ok(row, 'a membership-only student is part of the backup');
     assert.equal(row.workspaceId, state.other.workspace.id, 'the global identity keeps its original owner');
@@ -1509,12 +1541,23 @@ test('Xdars API — integration', async (t) => {
 
     const restored = await ctx.dataSource.query('SELECT student_id, status, class_id FROM student_enrollments WHERE workspace_id = $1', [target.workspace.id]);
     assert.equal(restored.length, exported.body.enrollments.length);
+    // A restore into a second workspace can not write the source workspace's
+    // class ids (they are primary keys that workspace still owns), so the
+    // restored classes take fresh ids and every membership is moved onto them.
+    // The link is therefore checked by the class the restore wrote — same name,
+    // same grade, same workspace — never by the source id.
+    const exportedClasses = new Map<string, any>((exported.body.classes as any[]).map((row: any) => [row.id, row]));
+    const restoredClasses = await ctx.dataSource.query('SELECT id, name, grade FROM classes WHERE workspace_id = $1', [target.workspace.id]);
+    const restoredClassByName = new Map<string, any>(restoredClasses.map((row: any) => [row.name, row] as [string, any]));
     const byStudent = new Map<string, any>(restored.map((row: any) => [row.student_id, row] as [string, any]));
     for (const source of exported.body.enrollments) {
       const row: any = byStudent.get(source.studentId);
       assert.ok(row, 'the membership of every exported student is restored');
       assert.equal(row.status, source.status, 'membership status is preserved');
-      assert.equal(row.class_id, source.classId, 'the class link is preserved');
+      const exportedClass = source.classId ? exportedClasses.get(source.classId) : null;
+      const restoredClass = exportedClass ? restoredClassByName.get(exportedClass.name) : null;
+      assert.equal(row.class_id, restoredClass ? restoredClass.id : null, 'the class link is preserved');
+      if (restoredClass) assert.equal(restoredClass.grade, exportedClass.grade, 'the restored class keeps its grade');
     }
     for (const fixture of fixtures) assert.equal(byStudent.get(fixture.id).status, fixture.status);
 
@@ -1526,9 +1569,23 @@ test('Xdars API — integration', async (t) => {
       assert.equal(after[key], before[key], `${key} history is untouched by a restore`);
     }
 
+    // The rows a restore had to re-key keep the id they were written with, so a
+    // repeated restore of the same file writes nothing new: no duplicate class,
+    // question or game is left behind in the destination workspace.
+    const restoreCounts = `SELECT (SELECT count(*)::int FROM classes WHERE workspace_id = $1) AS classes,
+            (SELECT count(*)::int FROM questions WHERE workspace_id = $1) AS questions,
+            (SELECT count(*)::int FROM workspace_games WHERE workspace_id = $1) AS games`;
+    const writtenOnce = (await ctx.dataSource.query(restoreCounts, [target.workspace.id]))[0];
+    assert.equal(writtenOnce.classes, exported.body.classes.length, 'every class is restored once');
+    assert.equal(writtenOnce.questions, exported.body.questions.length, 'every question is restored once');
+
     const again = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: exported.body, confirm: true }, target.accessToken);
     assert.equal(again.status, 201);
     assert.equal(again.body.imported.enrollments, 0, 'a second import adds no duplicate membership');
+    assert.equal(again.body.imported.classes, 0, 'a second import adds no duplicate class');
+    assert.equal(again.body.imported.questions, 0, 'a second import adds no duplicate question');
+    const writtenTwice = (await ctx.dataSource.query(restoreCounts, [target.workspace.id]))[0];
+    assert.deepEqual(writtenTwice, writtenOnce, 'a repeated restore duplicates nothing');
     const counts = await ctx.dataSource.query(
       'SELECT count(*)::int AS n, count(DISTINCT student_id)::int AS people FROM student_enrollments WHERE workspace_id = $1',
       [target.workspace.id]
@@ -1811,16 +1868,13 @@ test('Xdars API — integration', async (t) => {
     assert.equal(other.body.length, 0, 'another student never sees this assignment');
   });
 
-  await t.test('CMQ question images travel with the question into the student snapshot', async () => {
+  await t.test('ordinary question images travel with the question into the student snapshot', async () => {
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
       'base64'
     );
     const dataUrl = 'data:image/png;base64,' + png.toString('base64');
-    // The import route only stores questions the teacher approved one by one in
-    // a review session, so this fixture opens a session and approves the draft
-    // first — exactly what the review screen does.
-    const imageDraft = {
+    const created = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
       type: 'mcq',
       text: 'شکل زیر چه رنگی است؟',
       options: ['قرمز', 'آبی'],
@@ -1829,31 +1883,10 @@ test('Xdars API — integration', async (t) => {
         { path: 'assets/red.png', mime: 'image/png', size: png.length, dataUrl },
         { path: 'assets/red-2.png', mime: 'image/png', size: png.length, dataUrl }
       ]
-    };
-    const review = await api(
-      ctx,
-      'POST',
-      `/workspaces/${state.workspaceId}/cmq-reviews`,
-      {},
-      state.teacher.accessToken
-    );
-    assert.equal(review.status, 201, JSON.stringify(review.body));
-    const reviewId = review.body.review.id as string;
-    const approval = await api(
-      ctx,
-      'POST',
-      `/workspaces/${state.workspaceId}/cmq-reviews/${reviewId}/approvals`,
-      { draftKey: 'q-1', question: imageDraft },
-      state.teacher.accessToken
-    );
-    assert.equal(approval.status, 201, JSON.stringify(approval.body));
-    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
-      reviewId,
-      questions: [{ draftKey: 'q-1', question: imageDraft }]
     }, state.teacher.accessToken);
-    assert.equal(imported.status, 201, JSON.stringify(imported.body));
-    const question = imported.body.questions[0];
-    assert.equal(question.assets[0].dataUrl, dataUrl, 'the package image is stored with the question');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const question = created.body;
+    assert.equal(question.assets[0].dataUrl, dataUrl, 'the question image is stored with the question');
 
     // A bank list row reports the image count and never carries the bytes, so
     // the card can show "۱ تصویر" without downloading the inline data URL.
@@ -1964,6 +1997,180 @@ test('Xdars API — integration', async (t) => {
     assert.equal(reinvite.status, 201, 'a removed member can be invited again');
     const restored = await api(ctx, 'GET', `/workspaces/${state.workspaceId}`, undefined, invitee.accessToken);
     assert.equal(restored.status, 200, 're-inviting restores access');
+  });
+
+  await t.test('restoring a backup can not carry a forged CMQ content approval', async () => {
+    // A `needs_review` question whose only reason is the extractor's own
+    // uncertainty is approvable but not approved: it may join an exam only
+    // because the server recorded the teacher's explicit approval for exactly
+    // this content. A workspace backup is editable JSON, so that record must be
+    // signed over the question row and the content fingerprint — otherwise a
+    // forged one would make the question exam-ready without any teacher review.
+    const text = 'کدام گزینه دربارهٔ تأییدیه درست است؟';
+    const draft = {
+      type: 'mcq',
+      text,
+      options: ['تأییدیه امضاشده', 'تأییدیه جعلی'],
+      correct: 0,
+      cmq: {
+        sourceFile: 'approval.pdf',
+        questionId: 'q-approval',
+        originalType: 'single_choice',
+        page: 1,
+        provenance: 'inferred'
+      }
+    };
+    const uploaded = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-source-documents`,
+      { fileName: 'approval.pdf', dataBase64: textPdf(`${text} تأییدیه امضاشده تأییدیه جعلی`).toString('base64') },
+      state.teacher.accessToken
+    );
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+    const review = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews`,
+      { sourceFile: 'approval.pdf', sourceDocumentId: uploaded.body.document.id },
+      state.teacher.accessToken
+    );
+    assert.equal(review.status, 201, JSON.stringify(review.body));
+    const reviewId = review.body.review.id as string;
+    const approved = await api(
+      ctx,
+      'POST',
+      `/workspaces/${state.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-approval', question: draft },
+      state.teacher.accessToken
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions/import`, {
+      reviewId,
+      questions: [{ draftKey: 'q-approval', question: draft }]
+    }, state.teacher.accessToken);
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const questionId = imported.body.questions[0].id as string;
+
+    const stored = async (id: string) => {
+      const rows = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [id]);
+      return rows[0] ? rows[0].payload : null;
+    };
+    const dropQuestion = (id: string) => ctx.dataSource.query('DELETE FROM questions WHERE id = $1', [id]);
+    const restore = (backup: any) =>
+      api(ctx, 'POST', `/workspaces/${state.workspaceId}/import`, { backup, confirm: true }, state.teacher.accessToken);
+    const attach = (id: string) =>
+      api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
+        title: 'M1 approval gate',
+        durationMinutes: 10,
+        questions: [{ questionId: id, points: 1 }]
+      }, state.teacher.accessToken);
+    const approvalEvents = async () =>
+      (await ctx.dataSource.query(
+        "SELECT metadata FROM audit_events WHERE workspace_id = $1 AND action = 'cmq.question_source_approval_restored'",
+        [state.workspaceId]
+      )) as Array<{ metadata: any }>;
+    // Earlier tests in this suite restore their own backups, so the audit trail
+    // is compared against what this test found rather than against zero.
+    const auditBaseline = (await approvalEvents()).length;
+
+    // The imported row carries a signed approval for exactly this content.
+    const fresh = await stored(questionId);
+    assert.equal(fresh.cmq.sourceEvidence.verdict, 'needs_review', 'the document left the answer to the teacher');
+    assert.match(fresh.cmq.sourceEvidence.approval.signature, /^[a-f0-9]{64}$/, 'the server signed the approval');
+    assert.equal(fresh.cmq.sourceEvidence.approval.by, state.teacher.user.id);
+    assert.equal((await approvalEvents()).length, auditBaseline, 'an import is not a restore');
+
+    const exported = await api(ctx, 'GET', `/workspaces/${state.workspaceId}/export`, undefined, state.teacher.accessToken);
+    assert.equal(exported.status, 200, JSON.stringify(exported.body));
+    // A minimal backup holding only this question, so the restore counters and
+    // the audit trail describe exactly this row and nothing else in the bank.
+    const exportedRow = exported.body.questions.find((item: any) => item.id === questionId);
+    assert.ok(exportedRow, 'the question is part of the backup');
+    assert.ok(exportedRow.payload.cmq.sourceEvidence.approval, 'the export carries the approval');
+    const backup = { format: 'cmec-server-backup', version: 2, questions: [JSON.parse(JSON.stringify(exportedRow))] };
+    const backupRow = (file: any) => file.questions[0];
+
+    // ---- forged approvals are refused, and the database says so ----------
+    const unsigned = JSON.parse(JSON.stringify(backup));
+    delete backupRow(unsigned).payload.cmq.sourceEvidence.approval.signature;
+    await dropQuestion(questionId);
+    const unsignedRestore = await restore(unsigned);
+    assert.equal(unsignedRestore.status, 201, JSON.stringify(unsignedRestore.body));
+    assert.equal(unsignedRestore.body.imported.approvalsDropped, 1, 'an unsigned approval is dropped');
+    assert.equal(unsignedRestore.body.imported.approvalsRestored, 0);
+    assert.equal((await stored(questionId)).cmq.sourceEvidence.approval, null, 'the database holds no approval');
+    assert.equal((await attach(questionId)).status, 422, 'a restored but unapproved question stays out of exams');
+
+    const wrongSignature = JSON.parse(JSON.stringify(backup));
+    backupRow(wrongSignature).payload.cmq.sourceEvidence.approval.signature = 'f'.repeat(64);
+    await dropQuestion(questionId);
+    const wrongRestore = await restore(wrongSignature);
+    assert.equal(wrongRestore.body.imported.approvalsDropped, 1, 'an invalid signature is dropped');
+    assert.equal((await stored(questionId)).cmq.sourceEvidence.approval, null);
+    assert.equal((await attach(questionId)).status, 422);
+
+    // The fingerprint is inside the signature, so editing it breaks the proof.
+    const tampered = JSON.parse(JSON.stringify(backup));
+    const tamperedFingerprint = 'd'.repeat(64);
+    backupRow(tampered).payload.cmq.sourceEvidence.contentFingerprint = tamperedFingerprint;
+    backupRow(tampered).payload.cmq.sourceEvidence.approval.contentFingerprint = tamperedFingerprint;
+    await dropQuestion(questionId);
+    const tamperedRestore = await restore(tampered);
+    assert.equal(tamperedRestore.body.imported.approvalsDropped, 1, 'a hand-edited fingerprint is dropped');
+    assert.equal((await stored(questionId)).cmq.sourceEvidence.approval, null);
+    assert.equal((await attach(questionId)).status, 422);
+
+    // A signed approval can not be moved onto another question row.
+    const movedId = randomUUID();
+    const moved = JSON.parse(JSON.stringify(backup));
+    backupRow(moved).id = movedId;
+    const movedRestore = await restore(moved);
+    assert.equal(movedRestore.status, 201, JSON.stringify(movedRestore.body));
+    assert.equal(movedRestore.body.imported.approvalsDropped, 1, 'a signature is bound to its own question row');
+    assert.equal((await stored(movedId)).cmq.sourceEvidence.approval, null);
+    assert.equal((await attach(movedId)).status, 422);
+    await dropQuestion(movedId);
+
+    // A backup with no approval restores the question as approvable only.
+    const bare = JSON.parse(JSON.stringify(backup));
+    delete backupRow(bare).payload.cmq.sourceEvidence.approval;
+    await dropQuestion(questionId);
+    const bareRestore = await restore(bare);
+    assert.equal(bareRestore.status, 201, JSON.stringify(bareRestore.body));
+    assert.equal(bareRestore.body.imported.approvalsRestored, 0);
+    assert.equal(bareRestore.body.imported.approvalsDropped, 0);
+    const bareStored = await stored(questionId);
+    assert.equal(bareStored.cmq.sourceEvidence.approval, null);
+    assert.equal(bareStored.cmq.sourceEvidence.verdict, 'needs_review', 'the evidence survives; only the approval does not');
+    assert.equal((await attach(questionId)).status, 422, 'being approvable is not being approved');
+
+    // No forged restore produced an approval event in the audit trail.
+    assert.equal((await approvalEvents()).length, auditBaseline, 'a forged approval writes no audit event');
+
+    // ---- a genuine approval restores, is audited, and works --------------
+    await dropQuestion(questionId);
+    const genuineRestore = await restore(backup);
+    assert.equal(genuineRestore.status, 201, JSON.stringify(genuineRestore.body));
+    assert.equal(genuineRestore.body.imported.approvalsRestored, 1, 'a signed approval is restored');
+    assert.equal(genuineRestore.body.imported.approvalsDropped, 0);
+    const genuine = await stored(questionId);
+    assert.equal(genuine.cmq.sourceEvidence.approval.by, state.teacher.user.id);
+    const events = await approvalEvents();
+    assert.equal(events.length, auditBaseline + 1, 'the restored approval is audited exactly once');
+    const restoredEvent = events[events.length - 1];
+    assert.equal(restoredEvent.metadata.approvedBy, state.teacher.user.id);
+    assert.equal(restoredEvent.metadata.contentFingerprint, genuine.cmq.sourceEvidence.contentFingerprint);
+    const exam = await attach(questionId);
+    assert.equal(exam.status, 201, JSON.stringify(exam.body));
+
+    // Re-importing the same backup changes nothing and records nothing.
+    const repeat = await restore(backup);
+    assert.equal(repeat.status, 201, JSON.stringify(repeat.body));
+    assert.equal((await approvalEvents()).length, auditBaseline + 1, 'an idempotent re-import records no second event');
+
+    await ctx.dataSource.query('DELETE FROM exam_questions WHERE exam_id = $1', [exam.body.id]);
+    await ctx.dataSource.query('DELETE FROM exams WHERE id = $1', [exam.body.id]);
   });
 
   await t.test('question bank: metadata, points and combined filters', async () => {
@@ -3988,11 +4195,20 @@ test('Xdars API — integration', async (t) => {
     assert.equal(duplicate.status, 409);
     assert.equal(JSON.stringify(duplicate.body).includes(state.ncStudent.nationalCode), false);
 
+    // Identity is the stored HMAC of the code, not its last four digits. The
+    // fixture students this suite creates get codes from a random base, so a
+    // count by `national_code_last4` can match an unrelated student and fail
+    // for a reason that has nothing to do with the rule under test.
     const rows = await ctx.dataSource.query(
-      'SELECT count(*)::int AS n FROM students WHERE national_code_hmac IS NOT NULL AND national_code_last4 = $1',
-      ['5679']
+      'SELECT count(*)::int AS n FROM students WHERE national_code_hmac = $1',
+      [nationalCodeHmac(state.ncStudent.nationalCode)]
     );
-    assert.equal(rows[0].n, 1);
+    assert.equal(rows[0].n, 1, 'the code belongs to exactly one student row across the platform');
+    const intruding = await ctx.dataSource.query(
+      'SELECT count(*)::int AS n FROM students WHERE workspace_id = $1 AND national_code_last4 = $2',
+      [other.workspace.id, '5679']
+    );
+    assert.equal(intruding[0].n, 0, 'the refused duplicate left no student behind in the second workspace');
   });
 
   await t.test('a student joins a second teacher only through a one-time invitation', async () => {

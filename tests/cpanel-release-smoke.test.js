@@ -38,17 +38,32 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { HEALTH_CONTROLLER, healthSurfaceProblem } from '../tools/release-health-surface.mjs';
 import { applyRelease, healthUrl } from '../deploy/cpanel/agent/apply-release.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENABLED = process.env.CMEC_RELEASE_SMOKE === '1';
-const SKIP = ENABLED
-  ? false
-  : 'set CMEC_RELEASE_SMOKE=1: this builds the production package with deploy/cpanel/build.sh and runs deploy/cpanel/server.js';
-
 const DATABASE_URL = process.env.DATABASE_URL || process.env.DATABASE_URL_TEST || '';
+const SKIP = !ENABLED
+  ? 'set CMEC_RELEASE_SMOKE=1: this builds the production package with deploy/cpanel/build.sh and runs deploy/cpanel/server.js'
+  : DATABASE_URL
+    ? false
+    : 'set DATABASE_URL_TEST to a throwaway *_test or *_ci database: the API refuses to boot without DATABASE_URL, and the release has to be migrated before Passenger starts';
+
+/**
+ * A throwaway database name — the same rule the official runner applies before
+ * it migrates without an operator's confirmation
+ * (`backend/src/database/run-migrations.ts`). The smoke test only ever points
+ * the release at a database whose name matches this, and proves the name over a
+ * real connection before it migrates anything.
+ */
+const TEMPORARY_DATABASE = /^[A-Za-z0-9_]+_(test|ci)$/;
+
+/** The compiled runner the host runs, inside the package that travels to it. */
+const MIGRATION_RUNNER = path.join('backend', 'dist', 'database', 'run-migrations.js');
+
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -63,6 +78,69 @@ function run(command, args, options = {}) {
     throw new Error(`${command} ${args.join(' ')} failed (${result.status}):\n${output}`);
   }
   return result;
+}
+
+/**
+ * A module resolved from the *unpacked release*, not from this checkout: the
+ * point of the smoke test is that the package can talk to PostgreSQL with the
+ * driver it ships.
+ */
+function releaseRequire(runDir) {
+  return createRequire(path.join(runDir, 'backend', 'package.json'));
+}
+
+/** One query against the release's target, with the release's own driver. */
+async function queryRelease(runDir, connectionString, sql) {
+  const { Client } = releaseRequire(runDir)('pg');
+  const client = new Client({ connectionString, connectionTimeoutMillis: 10000 });
+  await client.connect();
+  try {
+    return (await client.query(sql)).rows;
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * The database the server says it is connected to.
+ *
+ * A connection string can name one database and reach another — a pooled
+ * endpoint, a role default, a path typo — so the name PostgreSQL reports is the
+ * only proof of the target, and it is read before anything is migrated.
+ */
+async function currentDatabase(runDir, connectionString) {
+  const rows = await queryRelease(runDir, connectionString, 'select current_database() as name');
+  return String(rows[0].name);
+}
+
+/**
+ * The official runner, compiled into the release, against the test database.
+ *
+ * The application signs the CMQ question registry at boot, so a release started
+ * against a database that was never migrated cannot answer at all — that was
+ * run 51026105148, `42P01: relation "cmq_question_registry" does not exist`.
+ * The migration is the release's own `backend/dist/database/run-migrations.js`,
+ * run from the unpacked package with an explicit DATABASE_URL, exactly as
+ * `deploy/cpanel/migrate.sh` does on the host. The application itself still
+ * never migrates: `migrationsRun` stays false.
+ */
+function migrateRelease(runDir, connectionString) {
+  const env = { ...process.env, DATABASE_URL: connectionString };
+  // The runner refuses a non-temporary database unless the operator confirms.
+  // This test must never be able to supply that confirmation.
+  delete env.CMEC_MIGRATE_CONFIRM;
+  const result = spawnSync(process.execPath, [MIGRATION_RUNNER], {
+    cwd: runDir,
+    encoding: 'utf8',
+    timeout: 300000,
+    env,
+  });
+  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`the release's migration runner failed (${result.status}):\n${output}`);
+  }
+  return output;
 }
 
 /** The commit the package claims; the manifest requires a full 40-character SHA. */
@@ -138,6 +216,7 @@ class Passenger {
 
   async startOn(port, waitMs = 90000) {
     this.port = port;
+    this.exit = null;
     const child = spawn(process.execPath, ['deploy/cpanel/server.js'], {
       cwd: this.runDir,
       // A production deployment states an https origin; the origin is a string
@@ -154,6 +233,12 @@ class Passenger {
     child.stderr.on('data', collect);
     this.child = child;
     this.exited = new Promise((resolve) => child.once('exit', resolve));
+    // A process that died will never answer, so the wait below stops on the
+    // exit instead of burning the full timeout: a failed bootstrap has to
+    // report its own output, not a timeout that hides it.
+    child.once('exit', (code, signal) => {
+      this.exit = { code, signal, pid: child.pid };
+    });
     if (waitMs <= 0) return;
     try {
       await this.waitUntilAnswering(waitMs);
@@ -170,6 +255,11 @@ class Passenger {
     const deadline = Date.now() + timeoutMs;
     let last = 'no attempt';
     while (Date.now() < deadline) {
+      if (this.exit && this.child && this.exit.pid === this.child.pid) {
+        throw new Error(
+          `the application exited before it answered (code ${this.exit.code}, signal ${this.exit.signal}):\n${this.output.slice(-4000)}`,
+        );
+      }
       try {
         const answer = await getJson(`${this.base}/api/v1/health/live`);
         if (answer.status === 200) return answer;
@@ -288,10 +378,75 @@ test('the production package answers every health route and a failed release is 
     );
   });
 
-  await t.test('the unpacked tarball serves every health route under the real /api/v1 prefix', async () => {
+  await t.test('the release migrates the empty test database before Passenger starts', async () => {
     fs.mkdirSync(runDir, { recursive: true });
     run('tar', ['-xzf', path.join(pkgDir, 'release.tar.gz'), '-C', runDir]);
+    assert.equal(
+      fs.existsSync(path.join(runDir, MIGRATION_RUNNER)),
+      true,
+      'the package carries the compiled migration runner the host runs',
+    );
 
+    // 1. Prove the target before touching it: a connection that reaches the
+    //    database it claims, and a name that proves the database is disposable.
+    let database = '';
+    try {
+      database = await currentDatabase(runDir, DATABASE_URL);
+    } catch (error) {
+      assert.fail(`cannot reach the test database: ${error && error.message ? error.message : String(error)}`);
+    }
+    assert.match(database, TEMPORARY_DATABASE, `the release is pointed at a throwaway database (got "${database}")`);
+
+    // 2. Apply the migrations with the release's own runner, from the package.
+    const first = migrateRelease(runDir, DATABASE_URL);
+    assert.match(first, /Applied \d+ migration\(s\)\.|Database is up to date\./, `the runner reports what it did:\n${first}`);
+
+    // 3. Re-running applies nothing: the record lives in the migrations table.
+    const second = migrateRelease(runDir, DATABASE_URL);
+    assert.match(second, /Database is up to date\./, `a second run has nothing to apply:\n${second}`);
+
+    // 4. The registry the application reads at boot is really there, with the
+    //    parts the fail-closed policy depends on.
+    const columns = await queryRelease(
+      runDir,
+      DATABASE_URL,
+      "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'cmq_question_registry'",
+    );
+    const names = columns.map((row) => row.column_name);
+    for (const required of [
+      'question_id',
+      'workspace_id',
+      'classification',
+      'classification_source',
+      'content_fingerprint',
+      'review_status',
+      'lifecycle',
+      'signature',
+      'schema_version',
+    ]) {
+      assert.ok(names.includes(required), `cmq_question_registry has ${required} (found: ${names.join(', ') || 'nothing'})`);
+    }
+    const triggers = await queryRelease(
+      runDir,
+      DATABASE_URL,
+      "select tgname from pg_trigger where not tgisinternal and tgrelid = 'questions'::regclass",
+    );
+    assert.ok(
+      triggers.some((row) => row.tgname === 'cmq_question_tombstone_registry_trg'),
+      'the tombstone trigger that keeps a deleted question\'s identity is installed',
+    );
+    const guard = await queryRelease(
+      runDir,
+      DATABASE_URL,
+      "select tgname from pg_trigger where not tgisinternal and tgrelid = 'cmq_question_registry'::regclass",
+    );
+    assert.ok(
+      guard.some((row) => row.tgname === 'cmq_question_registry_guard_trg'),
+      'the guard trigger that refuses an identity change or a downgrade is installed',
+    );
+  });
+
+  await t.test('the unpacked tarball serves every health route under the real /api/v1 prefix', async () => {
     app = new Passenger({ runDir, env });
     await app.start();
 

@@ -637,6 +637,11 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .tiny { font-size: 10px; }
 .mono { font-variant-numeric: tabular-nums; }
 
+/* The question bank's provenance column: the server's verdict on top, the
+   reason it can not be used (yet) under it, in a size a teacher can read. */
+.cmq-status-cell { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.cmq-status-reason { font-size: 11.5px; line-height: 1.7; color: var(--muted); max-width: 260px; }
+
 /* A one-time recovery code or link is machine-generated, so it reads
    left-to-right in a monospaced face even on the RTL page. */
 .recovery-code {
@@ -2843,4 +2848,192 @@ input.runner-answer { min-height: 48px; }
 @media (max-width: 640px) {
   .perf-exam { grid-template-columns: minmax(0, 1fr); }
   .perf-exam-score { justify-items: start; text-align: right; }
+}
+
+/* ==========================================================================
+   CMQ — source-only import, content report, compact review and direct exam.
+   Mobile-first: the compact card is one column by default and the desktop
+   layout only widens it. Colour carries meaning (validation / teacher state),
+   never decoration; every pair below keeps AA contrast on its own surface.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- info tips */
+.info-tip { position: relative; display: inline-flex; vertical-align: middle; }
+.info-tip-btn {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--line-strong); border-radius: 50%;
+  background: var(--surface); color: var(--brand-700); cursor: pointer;
+}
+.info-tip-btn:hover { background: var(--brand-50); border-color: var(--brand-300); }
+.info-tip.is-open .info-tip-btn { background: var(--brand-100); border-color: var(--brand-400); }
+.info-tip-pop {
+  position: absolute; inset-inline-start: 50%; transform: translateX(50%) translateY(4px);
+  top: calc(100% + 8px); z-index: 60; display: none;
+  width: min(320px, calc(100vw - 40px));
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--brand-200);
+  background: #fff; color: var(--ink-2); font-size: 11.5px; line-height: 1.9;
+  box-shadow: 0 16px 40px rgba(44, 23, 96, 0.16); text-align: start;
+}
+.info-tip.is-open .info-tip-pop { display: block; }
+.field-label-row { display: flex; align-items: center; gap: 6px; }
+
+/* ----------------------------------------------------------------- CMQ shell */
+.cmq-hero {
+  position: relative; overflow: hidden; border-radius: 18px; padding: 18px 16px;
+  background: var(--grad-brand-soft); border: 1px solid var(--brand-100);
+}
+.cmq-hero h1 { font-size: var(--text-lg); margin-bottom: 4px; }
+.cmq-hero p { font-size: 12px; line-height: 1.9; color: var(--ink-2); max-width: 68ch; }
+.cmq-hero::after {
+  content: ''; position: absolute; inset-inline-start: -60px; top: -70px;
+  width: 180px; height: 180px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(230, 74, 141, 0.16), transparent 70%);
+  pointer-events: none;
+}
+.cmq-steps { display: grid; gap: 8px; margin-top: 14px; }
+.cmq-step {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+  border-radius: 12px; background: rgba(255, 255, 255, 0.72); border: 1px solid #fff;
+  font-size: 12px; color: var(--ink-2);
+}
+.cmq-step b { color: var(--ink); font-size: 12.5px; }
+.cmq-step-num {
+  width: 26px; height: 26px; flex-shrink: 0; border-radius: 9px; display: grid; place-items: center;
+  background: var(--grad-brand); color: #fff; font-size: 11.5px; font-weight: 700;
+}
+.cmq-step.is-done .cmq-step-num { background: var(--green); }
+.cmq-panel { border-radius: 16px; border: 1px solid var(--line); background: var(--surface); padding: 16px; }
+.cmq-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.cmq-panel-head h3 { font-size: var(--text-base); }
+.cmq-panel-head p { font-size: 11.5px; color: var(--muted); line-height: 1.9; max-width: 62ch; margin-top: 2px; }
+.cmq-option-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fcfbff;
+}
+.cmq-option-row .check { min-height: 0; }
+
+/* ------------------------------------------------------- content validation */
+.cmq-content-report { display: grid; gap: 12px; }
+.cmq-stat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cmq-stat {
+  border-radius: 12px; padding: 10px 12px; border: 1px solid var(--line);
+  background: #fcfbff; display: grid; gap: 2px;
+}
+.cmq-stat strong { font-size: var(--text-lg); line-height: 1.2; }
+.cmq-stat span { font-size: 10.5px; color: var(--muted); }
+.cmq-stat.is-ok { border-color: #bfe8d8; background: var(--green-soft); }
+.cmq-stat.is-ok strong { color: var(--green); }
+.cmq-stat.is-warn { border-color: #f6ddb4; background: var(--orange-soft); }
+.cmq-stat.is-warn strong { color: var(--orange); }
+.cmq-stat.is-bad { border-color: #f7c9d2; background: var(--red-soft); }
+.cmq-stat.is-bad strong { color: var(--red); }
+.cmq-rejected-list { display: grid; gap: 8px; }
+.cmq-rejected-item {
+  display: grid; gap: 4px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid #f7c9d2; background: #fff6f8; font-size: 11.5px; line-height: 1.9;
+}
+.cmq-rejected-item b { color: var(--red); font-size: 12px; }
+.cmq-rejected-item p { color: var(--ink-2); }
+
+/* ---------------------------------------------------------- compact review */
+.cmq-compact { border-radius: 14px; }
+.cmq-compact-main { padding: 12px 14px; display: grid; gap: 8px; }
+.cmq-compact-top { display: flex; align-items: flex-start; gap: 10px; }
+.cmq-compact-title { min-width: 0; flex: 1; display: grid; gap: 6px; }
+.cmq-compact-text {
+  font-size: 12.5px; line-height: 1.8; color: var(--ink); margin: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.cmq-compact-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.cmq-compact-chips .badge { font-size: 10px; padding: 3px 8px; }
+.cmq-compact-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px dashed var(--line);
+}
+.cmq-compact-actions .btn { min-height: 34px; }
+.cmq-compact-tools { display: flex; gap: 2px; margin-inline-start: auto; }
+/* The correct answer, readable on the compact card without opening the editor. */
+.cmq-answer {
+  display: grid; gap: 4px; padding: 8px 10px; border-radius: 10px;
+  background: var(--green-soft); border: 1px solid #cdeee1;
+}
+.cmq-answer.is-missing, .cmq-answer.is-unknown { background: var(--orange-soft); border-color: #f6dfb5; }
+.cmq-answer.is-manual { background: var(--violet-soft); border-color: var(--line-strong); }
+.cmq-answer-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cmq-answer-label { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.cmq-answer-body { display: grid; gap: 2px; }
+.cmq-answer-line {
+  margin: 0; font-size: 12px; line-height: 1.9; color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cmq-answer-line.is-empty { color: var(--orange); font-weight: 600; }
+.cmq-answer.is-manual .cmq-answer-line.is-empty { color: var(--violet); }
+.cmq-answer-note { margin: 0; font-size: 10.5px; line-height: 1.8; color: var(--muted); }
+.cmq-compact-reason-box {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  border-radius: 10px; background: var(--orange-soft); color: var(--orange);
+}
+.cmq-compact-reason-box.is-rejected { background: var(--red-soft); color: var(--red); }
+.cmq-compact-reasons { margin: 0; padding-inline-start: 16px; font-size: 11px; line-height: 1.9; }
+.cmq-compact-reasons li.is-error { color: var(--red); }
+.cmq-compact-reasons li.is-warn { color: var(--orange); }
+/* Source evidence: the page and excerpt a content verdict was based on. */
+.cmq-evidence-quote {
+  display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap;
+  margin-top: 6px; padding: 6px 8px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line);
+  color: var(--ink-2); font-size: 11px; line-height: 1.8;
+}
+.cmq-evidence-page { font-weight: 700; white-space: nowrap; }
+.cmq-evidence-snippet { opacity: .85; }
+.cmq-evidence-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 5px 0; border-top: 1px dashed var(--line); font-size: 11px;
+}
+.cmq-evidence-row:first-of-type { border-top: 0; }
+.cmq-evidence-label { font-weight: 700; min-width: 64px; }
+.cmq-evidence-text { margin: 2px 0 0; width: 100%; opacity: .8; }
+.cmq-compact-details { border-top: 1px solid var(--line); background: #fdfcff; }
+.cmq-compact-details[hidden] { display: none; }
+.cmq-compact.is-rejected { border-inline-start-color: var(--red); }
+.cmq-compact.is-approved { border-inline-start-color: var(--green); }
+.cmq-compact.is-open { box-shadow: var(--shadow); }
+
+/* --------------------------------------------------------------- direct exam */
+.cmq-exam-grid { display: grid; gap: 10px; }
+.cmq-exam-summary {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  padding: 10px 12px; border-radius: 12px; background: var(--brand-50); border: 1px solid var(--brand-100);
+}
+.cmq-exam-preview { display: grid; gap: 10px; }
+.cmq-exam-q {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 8px;
+  align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+}
+.cmq-exam-q .num {
+  width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--brand-50); color: var(--brand-700); font-size: 10.5px; font-weight: 700;
+}
+.cmq-exam-q p { font-size: 11.5px; line-height: 1.8; margin: 0; }
+.cmq-exam-q .key { font-size: 10.5px; color: var(--green); }
+.cmq-exam-q .pts { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.cmq-exam-foot { display: flex; gap: 8px; flex-wrap: wrap; }
+
+@media (min-width: 720px) {
+  .cmq-hero { padding: 22px 24px; }
+  .cmq-hero h1 { font-size: var(--text-xl); }
+  .cmq-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cmq-stat-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cmq-compact-text { font-size: 13px; }
+}
+@media (max-width: 640px) {
+  .cmq-compact-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .cmq-compact-tools { margin-inline-start: 0; width: 100%; justify-content: flex-end; }
+  .cmq-panel { padding: 14px; }
+  /* A phone row wraps, so the icon's own position is not a safe anchor: pin the
+     help text to the viewport edges instead, or its start side is cut off. */
+  .info-tip-pop {
+    position: fixed; inset-inline: 12px; top: auto; width: auto; max-width: none;
+    transform: none; margin-block-start: 34px;
+  }
 }

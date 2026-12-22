@@ -90,6 +90,32 @@
         D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red'),
         D.badge(U.faNum(stats.assetCount || 0) + ' تصویر', 'gray')
       ));
+      // The content verdict is per question: a rejected question never blocks
+      // the package, and the teacher sees its number and reason here.
+      const content = stats.content;
+      if (content && content.total) {
+        wrap.appendChild(h('div', { class: 'chip-row', style: { marginTop: '8px' } },
+          D.badge(U.faNum(content.verified) + ' مطابق منبع', 'green'),
+          D.badge(U.faNum(content.needsReview) + ' نیازمند بررسی', 'orange'),
+          D.badge(U.faNum(content.rejected) + ' ردشده', content.rejected ? 'red' : 'gray')
+        ));
+        if (!content.sourcePages) {
+          // Grounding needs the text the app itself extracted from the uploaded
+          // document. The page text a package carries is not evidence, so in the
+          // offline app nothing can be verified — every question stays in review.
+          wrap.appendChild(D.notice('هیچ صفحه‌ای از سند بارگذاری‌شده در دسترس نیست؛ تطبیق سؤال با متن خودِ فایل فقط در نسخهٔ سروری و پس از بارگذاری سند منبع انجام می‌شود. تا آن زمان همهٔ سؤال‌ها «نیازمند بررسی» می‌مانند.', 'warn'));
+        }
+        if (content.rejectedQuestions.length) {
+          const list = h('div', { class: 'cmq-rejected-list', style: { marginTop: '8px' } });
+          content.rejectedQuestions.forEach((row) => {
+            list.appendChild(h('div', { class: 'cmq-rejected-item' },
+              h('b', { text: 'سؤال ' + row.number }),
+              h('p', { text: row.reasons.join(' ') || 'محتوای این سؤال با فایل منبع تطبیق داده نشد.' })
+            ));
+          });
+          wrap.appendChild(list);
+        }
+      }
     }
     if (result.ignored && result.ignored.length) {
       wrap.appendChild(h('p', { class: 'tiny muted', text: 'فایل‌های نادیده‌گرفته‌شده: ' + result.ignored.slice(0, 6).join('، ') }));
@@ -383,7 +409,8 @@
 
   function questionCard(batch, q, index, total) {
     const locked = batch.status === 'committed';
-    const card = h('article', { class: 'cmq-q cmq-q-' + q.status });
+    const rejected = Q.isContentRejected(q);
+    const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (rejected ? ' is-rejected' : '') });
     // Filled by syncTypeBlocks, so the badge always describes the selected type.
     const gradingSlot = h('span', { class: 'chip-row' });
 
@@ -409,6 +436,10 @@
       )
     );
     card.appendChild(header);
+    // The correct answer, in the form its own question type answers in. The
+    // shared summary keeps this card and the server-mode review card showing
+    // exactly the same thing.
+    if (CM.cmqReviewCard && CM.cmqReviewCard.answerBlock) card.appendChild(CM.cmqReviewCard.answerBlock(q));
 
     const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
     const typeSelect = D.select(
@@ -610,6 +641,9 @@
     if (q.type === 'unsupported') {
       fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
     }
+    if (rejected) {
+      fields.insertBefore(D.notice('این سؤال از نظر محتوایی رد شده است: ' + (q.content.reasons || []).map((row) => row.message).join(' ') + ' اگر محتوا با فایل منبع می‌خواند، پاسخ یا شماره صفحه را اصلاح کنید.', 'warn'), fields.firstChild);
+    }
 
     const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
     card.appendChild(body);
@@ -670,7 +704,7 @@
 
     const approveBtn = q.approved
       ? D.button('لغو تأیید', { variant: 'secondary', small: true, disabled: locked, onclick: () => setApproved(batch, q, false, locked) })
-      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid', onclick: () => setApproved(batch, q, true, locked) });
+      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid' || rejected, onclick: () => setApproved(batch, q, true, locked) });
 
     const footer = h('div', { class: 'cmq-q-foot' },
       saveBtn,
@@ -854,6 +888,7 @@
       D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
       D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
       D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
+      counts.rejected ? D.badge(U.faNum(counts.rejected) + ' ردشده', 'red') : null,
       D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
       D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray')
     );

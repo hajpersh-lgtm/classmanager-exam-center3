@@ -116,10 +116,63 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
     };
   }
 
-  async function openReview(actor: { token: string; workspaceId: string }, sourceFile: string) {
-    const res = await helpers.api(ctx, 'POST', `/workspaces/${actor.workspaceId}/cmq-reviews`, { sourceFile }, actor.token);
+  /** The uploaded document each review session is grounded in. */
+  const documentByReview = new Map<string, string>();
+
+  async function sourceDocument(actor: { workspaceId: string; userId: string }, pages = 12): Promise<string> {
+    const [row] = await ctx.dataSource.query(
+      `INSERT INTO cmq_source_documents
+         (workspace_id, uploaded_by, file_name, file_hash, byte_size, page_count, extraction_status, pages)
+       VALUES ($1, $2, 'physics-final.pdf', $3, 1024, $4, 'complete', $5::jsonb)
+       RETURNING id`,
+      [
+        actor.workspaceId,
+        actor.userId,
+        randomBytes(32).toString('hex'),
+        pages,
+        JSON.stringify(Array.from({ length: pages }, (_, index) => ({ page: index + 1, text: '' })))
+      ]
+    );
+    return row.id as string;
+  }
+
+  /**
+   * Adds a question's own wording to the document's page text. Each question
+   * gets its own sentence so a later question never rewrites the excerpt an
+   * earlier approval was bound to.
+   */
+  async function ground(documentId: string, question: any): Promise<void> {
+    if (!documentId) return;
+    const rows = await ctx.dataSource.query('SELECT pages FROM cmq_source_documents WHERE id = $1', [documentId]);
+    const pages = (rows[0].pages || []) as Array<{ page: number; text: string }>;
+    if (!pages.length) return;
+    const parts = [question && question.text]
+      .concat(Array.isArray(question && question.options) ? question.options : [])
+      .concat(question && question.explanation ? [question.explanation] : [])
+      .concat(question && question.numericAnswer != null ? [String(question.numericAnswer)] : [])
+      .filter((part) => typeof part === 'string' && part.trim());
+    const cited = Number(question && question.cmq && question.cmq.page);
+    const index = Number.isInteger(cited) && cited >= 1 && cited <= pages.length ? cited - 1 : 0;
+    pages[index] = { page: pages[index].page, text: (pages[index].text + '؛ ' + parts.join(' ')).trim() };
+    await ctx.dataSource.query('UPDATE cmq_source_documents SET pages = $2::jsonb WHERE id = $1', [
+      documentId,
+      JSON.stringify(pages)
+    ]);
+  }
+
+  async function openReview(actor: { token: string; workspaceId: string; userId: string }, sourceFile: string) {
+    const documentId = await sourceDocument(actor);
+    const res = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${actor.workspaceId}/cmq-reviews`,
+      { sourceFile, sourceDocumentId: documentId },
+      actor.token
+    );
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    return res.body.review.id as string;
+    const reviewId = res.body.review.id as string;
+    documentByReview.set(reviewId, documentId);
+    return reviewId;
   }
 
   async function approve(
@@ -129,6 +182,9 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
     question: any,
     position = 0
   ) {
+    // An approval is re-grounded against the review's document, so the draft
+    // has to be in that file before the server will record one.
+    await ground(documentByReview.get(reviewId) || '', question);
     return helpers.api(
       ctx,
       'POST',

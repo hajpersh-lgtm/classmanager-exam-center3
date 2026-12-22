@@ -11,13 +11,44 @@ const assert = require('node:assert/strict');
 const { CM, setup } = require('./support/harness');
 
 const R = CM.CMQReview;
+const Q = CM.CMQ;
 
-function reportOf(questions) {
+/**
+ * A validated package together with the document the server extracted from the
+ * uploaded file.
+ *
+ * Server mode always reviews a package against that extraction, so a draft
+ * arrives with a content verdict and every edit is re-grounded against the same
+ * page. The fixture builds one page that contains the questions it is asked
+ * about (plus a small shared vocabulary), which is what a real uploaded file
+ * would look like for these questions.
+ */
+function reportOf(questions, extraText) {
+  const rows = questions || [];
+  const pageText = rows
+    .map((q) => [q.text || ''].concat(Array.isArray(q.options) ? q.options : []).join(' '))
+    .concat(extraText == null ? ['الف ب ج د ۳ ۴ ۵'] : [extraText])
+    .join(' ');
+  const sourceDescriptor = {
+    documentId: 'doc-1',
+    fileHash: 'b'.repeat(64),
+    extractionStatus: 'complete',
+    pageCount: 1,
+    pages: [{ page: 1, text: pageText }]
+  };
   return {
     ok: true,
     packageHash: 'a'.repeat(64),
     manifest: { source: { fileName: 'riazi.pdf', grade: 'ششم' }, extraction: { provider: 'test', model: 'test' } },
-    questions: questions
+    source: sourceDescriptor,
+    questions: rows.map((q) => {
+      const draft = Object.assign({ page: 1 }, q);
+      // The verdict the validator would report for this document. A test may
+      // still override it to model a question the document does not settle.
+      const content = Q.evaluateContent(draft, { pageCount: 1, source: sourceDescriptor, claimedHash: null });
+      draft.content = (q && q.content) || content;
+      return draft;
+    })
   };
 }
 
@@ -70,7 +101,9 @@ test('review session — conversion mode cannot approve or import essay or non-g
   assert.equal(session.autoGradeOnly, true);
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
   assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'auto_grade_required' });
-  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'invalid' });
+  // An unsupported type can never be verified against the document, so the
+  // content verdict is what refuses it first.
+  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'content_needs_review' });
   assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
 
   R.update(session, 'q-1', { type: 'essay' });
@@ -81,8 +114,17 @@ test('review session — conversion mode cannot approve or import essay or non-g
 test('review session — conversion mode rejects unknown answer provenance but accepts teacher confirmation', () => {
   setup();
   const unknown = R.create(reportOf([mcq({ provenance: 'unknown' })]), { autoGradeOnly: true });
+  // The content is in the file, so the approval itself would be allowed; it is
+  // the conversion-only session that refuses an unsourced answer.
   assert.deepEqual(R.approve(unknown, 'q-1', 'h-unknown'), { approved: false, reason: 'auto_grade_required' });
   assert.deepEqual(R.payloads(unknown), [], 'an answer with unknown origin never reaches import');
+
+  // Outside conversion mode the teacher's own explicit approval is what settles
+  // an answer the extractor only inferred: the content was found in the file,
+  // and the reason stays on the record for the review screen.
+  const ordinary = R.create(reportOf([mcq({ provenance: 'inferred' })]));
+  assert.deepEqual(R.approve(ordinary, 'q-1', 'h-inferred'), { approved: true, reason: null });
+  assert.equal(R.payloads(ordinary).length, 1, 'a grounded question with an inferred answer is importable');
 
   const unverifiedClaim = R.create(reportOf([mcq({ provenance: 'teacher_confirmed' })]), { autoGradeOnly: true });
   assert.deepEqual(R.approve(unverifiedClaim, 'q-1', 'h-claim'), { approved: false, reason: 'auto_grade_required' },
@@ -133,10 +175,40 @@ test('review session — an invalid question can not be approved', () => {
   assert.equal(result.reason, 'invalid');
   assert.equal(R.summarize(session).importable, 0);
 
-  // Fixing the blocking problem makes it approvable, and only then.
-  R.update(session, 'q-1', { options: ['الف', 'ب'], correct: 0 });
+  // Fixing the blocking problem with options the document really contains makes
+  // it approvable, and only then.
+  R.update(session, 'q-1', { options: ['۳', '۴'], correct: 0 });
   assert.equal(session.items[0].draft.status !== 'invalid', true);
+  assert.equal(session.items[0].draft.content.verdict, 'verified', 'the corrected question is re-grounded in the document');
   assert.equal(R.approve(session, 'q-1', 'hash-2').approved, true);
+});
+
+test('review session — a question the document does not settle can not be approved', () => {
+  setup();
+  const session = R.create(
+    reportOf([
+      mcq({ cmqId: 'q-1', text: 'سؤال مطابق' }),
+      mcq({
+        cmqId: 'q-2',
+        text: 'سؤال نامطمئن',
+        content: {
+          verdict: 'needs_review',
+          reasons: [{ code: 'CONTENT_OPTION_NOT_IN_SOURCE', message: 'گزینه در منبع پیدا نشد.', severity: 'warn' }]
+        }
+      }),
+      mcq({ cmqId: 'q-3', text: 'سؤال بیرون از منبع', content: { verdict: 'rejected', reasons: [] } })
+    ])
+  );
+  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: true, reason: null });
+  // A verdict the document did not settle on its content is refused on the
+  // client too: the server refuses the same state, so approving here would only
+  // produce a failed request.
+  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_needs_review' });
+  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'content_rejected' });
+  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1'], 'only the verified question is importable');
+  assert.equal(R.summarize(session).needsReview, 1, 'the unsettled question stays in review');
+  assert.equal(R.summarize(session).rejected, 1, 'and the out-of-source one is counted as rejected');
+  assert.equal(R.summarize(session).verified, 1);
 });
 
 test('review session — excluding a question withdraws approval and removes it from the import', () => {

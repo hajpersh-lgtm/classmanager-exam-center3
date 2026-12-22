@@ -152,6 +152,45 @@
     return D.badge('خصوصی', 'gray');
   }
 
+  /**
+   * The server's own verdict about one bank question, as a teacher reads it.
+   *
+   * Both the state and the reason come from the API (`cmqProvenance`), which
+   * reads them from the CMQ registry and this workspace's source documents —
+   * never from the row's own payload. A question whose marker was stripped
+   * still shows as CMQ, and a question the server can not vouch for says why it
+   * can not be used yet, in the same words the exam and bank gates refuse it
+   * with.
+   */
+  const PROVENANCE_LABELS = {
+    ordinary: { label: 'سؤال عادی', tone: 'gray' },
+    verified: { label: 'تأییدشده', tone: 'green' },
+    needs_review: { label: 'نیازمند بازبینی', tone: 'orange' },
+    needs_approval: { label: 'در انتظار تأیید', tone: 'orange' },
+    changed: { label: 'تغییرکرده پس از تأیید', tone: 'orange' },
+    invalid: { label: 'نامعتبر', tone: 'red' },
+    missing_source: { label: 'منبع ناموجود', tone: 'red' },
+    unclassified: { label: 'طبقه‌بندی‌نشده', tone: 'violet' }
+  };
+
+  function provenanceView(row) {
+    const status = (row && row.cmqProvenance && row.cmqProvenance.status) || 'unclassified';
+    const reason = (row && row.cmqProvenance && row.cmqProvenance.reason) || '';
+    const view = PROVENANCE_LABELS[status] || PROVENANCE_LABELS.unclassified;
+    return { status: status, label: view.label, tone: view.tone, reason: status === 'ordinary' ? '' : reason };
+  }
+
+  function provenanceBadge(row) {
+    const view = provenanceView(row);
+    // An ordinary question needs no badge: that is the norm, not a state to read.
+    return view.status === 'ordinary' ? null : D.badge(view.label, view.tone);
+  }
+
+  function provenanceReason(row) {
+    const view = provenanceView(row);
+    return view.reason ? h('p', { class: 'cmq-status-reason', text: view.reason }) : null;
+  }
+
   function optionsView(row) {
     if (row.type === 'mcq' || row.type === 'multi') {
       return h(
@@ -1044,12 +1083,14 @@
                 { class: 'bank-meta' },
                 D.badge(typeLabel(row.type), 'violet'),
                 publishBadge(row),
+                provenanceBadge(row),
                 row.assetCount ? D.badge(U.faNum(row.assetCount) + ' تصویر', 'gray') : null
               )
             ),
             pointsBadge(row)
           ),
           metaChips(row),
+          provenanceReason(row),
           row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
           h(
             'div',

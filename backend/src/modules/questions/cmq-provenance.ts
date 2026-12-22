@@ -117,6 +117,16 @@ export interface CmqProvenance {
   confirmation: CmqConfirmation | null;
   /** Extraction confidence, or null when the source stated none. */
   confidence: CmqConfidence | null;
+  /**
+   * What the server's own check found in the uploaded document, field by field:
+   * the document id, the SHA-256 of its bytes, and the page and excerpt behind
+   * the question, each option, the answer and the explanation.
+   *
+   * Written by the server on every approval and import from the document it
+   * extracted itself. A package, a create body or an edit body can never supply
+   * one — `sanitizeCmqProvenance` reads it back only from storage.
+   */
+  sourceEvidence: Record<string, any> | null;
   /** Server clock at the moment the question was written. */
   importedAt: string;
   /** Server-side id of the import request that created the question. */
@@ -124,6 +134,14 @@ export interface CmqProvenance {
 }
 
 export interface CmqStampOptions {
+  /**
+   * The extraction of the uploaded document this question is grounded in — the
+   * hash of the exact bytes and the page text the server read from them. It is
+   * supplied by the server from the review's document, never by a request body.
+   */
+  source?: Record<string, any> | null;
+  /** The source hash the package claims, compared with the uploaded file's. */
+  claimedHash?: string | null;
   /** Server-generated id of the import request this row belongs to. */
   importBatchId?: string | null;
   /** Server clock override (tests). */
@@ -147,6 +165,15 @@ export interface CmqStampOptions {
    * to. Taken from the stored row, never from a request body or a backup file.
    */
   questionRowId?: string | null;
+  /**
+   * The authenticated teacher whose explicit action approves this question's
+   * *content*. Only a route where that approval is the operation itself (the
+   * import of a reviewed package, or an explicit re-approval of a stored
+   * question) passes it, and only from the session — never from a request body.
+   * It is recorded only when the server's own re-grounding makes the content
+   * approvable, so it can never approve content the document contradicts.
+   */
+  approveContentBy?: string | null;
 }
 
 const LIMITS = {
@@ -214,6 +241,107 @@ function normalizeExtraction(raw: unknown): CmqExtraction | null {
   const promptVersion = text(raw.promptVersion, LIMITS.extraction);
   if (!provider && !model && !promptVersion) return null;
   return { provider: provider || '', model: model || '', promptVersion: promptVersion || '' };
+}
+
+/**
+ * The record of the teacher's explicit approval of a question's *content*.
+ *
+ * It is deliberately separate from `confirmation` (which is about the answer)
+ * and from the verdict (which says what the document settled). Only the server
+ * writes it, from an authenticated action: at import, and on an explicit
+ * re-approval of a stored question. It names the reviewer, the server clock and
+ * the content fingerprint it was given for, so an approval can never be
+ * inherited by content the teacher did not review.
+ */
+export interface CmqContentApproval {
+  by: string;
+  at: string;
+  verdict: 'verified' | 'needs_review';
+  contentFingerprint: string;
+  /**
+   * The server's HMAC over the reviewer, the moment, the verdict, the content
+   * fingerprint and the question row this approval was given for.
+   *
+   * A workspace backup is editable JSON, so the four fields above prove nothing
+   * on their own: without this signature an approval could be written by anyone
+   * who can edit the file. It is `null` only on a record stored before approvals
+   * were signed, and a restored block carrying one is dropped.
+   */
+  signature: string | null;
+}
+
+/**
+ * A stored content approval, or null when any part of it is missing or when it
+ * was given for other content than the evidence it is attached to.
+ */
+function normalizeContentApproval(raw: unknown, contentFingerprint: string | null): CmqContentApproval | null {
+  if (!isPlainObject(raw)) return null;
+  const by = text(raw.by, LIMITS.actor);
+  const at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? new Date(raw.at).toISOString() : null;
+  const verdict = raw.verdict === 'verified' || raw.verdict === 'needs_review' ? raw.verdict : null;
+  const fingerprint = HASH.test(String(raw.contentFingerprint || ''))
+    ? String(raw.contentFingerprint).toLowerCase()
+    : null;
+  if (!by || !at || !verdict || !fingerprint) return null;
+  // An approval for other content authorizes nothing.
+  if (!contentFingerprint || fingerprint !== contentFingerprint) return null;
+  // Whether the signature is authentic is decided against the question row (see
+  // `verifyContentApprovalSignature`); here only its shape is kept.
+  const signature =
+    typeof raw.signature === 'string' && CONFIRMATION_SIGNATURE.test(raw.signature.trim())
+      ? raw.signature.trim().toLowerCase()
+      : null;
+  return { by, at, verdict, contentFingerprint: fingerprint, signature };
+}
+
+/**
+ * A stored evidence block, bounded. Only read back from storage
+ * (`preserveTimestamps`), never from a request: the evidence is the server's own
+ * measurement and a client must not be able to hand one in.
+ */
+function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
+  if (!isPlainObject(raw)) return null;
+  const verdict = String(raw.verdict || '');
+  if (verdict !== 'verified' && verdict !== 'needs_review' && verdict !== 'rejected') return null;
+  const row = (value: unknown) => {
+    if (!isPlainObject(value)) return null;
+    const page = Number(value.page);
+    return {
+      state: String(value.state || 'none').slice(0, 20),
+      page: Number.isInteger(page) && page > 0 && page <= LIMITS.page ? page : null,
+      excerpt: String(value.excerpt || '').slice(0, 300)
+    };
+  };
+  // The fingerprint of the content this verdict was computed for. Only a
+  // SHA-256 digest is kept; anything else is dropped so a malformed or
+  // hand-written value can never pass as proof that the row is unchanged.
+  const contentFingerprint = HASH.test(String(raw.contentFingerprint || ''))
+    ? String(raw.contentFingerprint).toLowerCase()
+    : null;
+  return {
+    verdict,
+    documentId: text(raw.documentId, 64),
+    fileHash: HASH.test(String(raw.fileHash || '')) ? String(raw.fileHash).toLowerCase() : null,
+    extractionStatus: text(raw.extractionStatus, 20),
+    contentFingerprint,
+    // The teacher's explicit approval of exactly this content, when one was
+    // recorded. Read back from storage only, and only while it names this
+    // fingerprint: content that changed after the approval carries none.
+    approval: normalizeContentApproval(raw.approval, contentFingerprint),
+    pages: Number.isFinite(Number(raw.pages)) ? Math.max(0, Math.min(2000, Number(raw.pages))) : 0,
+    text: row(raw.text),
+    options: (Array.isArray(raw.options) ? raw.options : []).slice(0, 20).map((option: any, index: number) => ({
+      index: Number.isInteger(option && option.index) ? option.index : index,
+      text: String((option && option.text) || '').slice(0, 200),
+      ...(row(option) || { state: 'none', page: null, excerpt: '' })
+    })),
+    answer: row(raw.answer),
+    explanation: row(raw.explanation),
+    reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 12).map((reason: any) => ({
+      code: String((reason && reason.code) || '').slice(0, 60),
+      severity: String((reason && reason.severity) || 'warn').slice(0, 10)
+    }))
+  };
 }
 
 function normalizePage(raw: unknown): number | null {
@@ -292,6 +420,65 @@ export function verifyConfirmationSignature(
   let valid = false;
   // Every candidate key is compared, in constant time, so the loop neither
   // short-circuits on the matching key nor leaks which one it was.
+  for (const key of keys) {
+    const expected = crypto.createHmac('sha256', key).update(input).digest();
+    if (expected.length === provided.length && crypto.timingSafeEqual(provided, expected)) valid = true;
+  }
+  return valid;
+}
+
+/** The fields of a content approval the server's signature covers. */
+type SignedApproval = Pick<CmqContentApproval, 'by' | 'at' | 'verdict' | 'contentFingerprint'>;
+
+/**
+ * The exact bytes a content-approval signature covers: the question row the
+ * approval was given for, the fingerprint of the content it approved, the
+ * verdict it was recorded for, and the reviewer and moment.
+ *
+ * The record id is part of the input, so an approval can not be moved to
+ * another question; the fingerprint is too, so it can not be moved to other
+ * content. The `cmq-approval-v1` label keeps this signature from ever being
+ * accepted where an answer confirmation (or anything else) is expected.
+ */
+function approvalSigningInput(questionRowId: string, approval: SignedApproval): string {
+  return JSON.stringify([
+    'cmq-approval-v1',
+    questionRowId,
+    approval.contentFingerprint,
+    approval.verdict,
+    approval.by,
+    approval.at
+  ]);
+}
+
+/**
+ * Signs a teacher's content approval with the server's CMQ key. Returns null
+ * when no key is configured: the caller must then record no approval at all,
+ * because an unsigned approval would look like a review while proving nothing.
+ */
+export function signContentApproval(questionRowId: string, approval: SignedApproval): string | null {
+  const key = config.cmqConfirmationKey;
+  if (!key || !questionRowId) return null;
+  return crypto.createHmac('sha256', key).update(approvalSigningInput(questionRowId, approval)).digest('hex');
+}
+
+/**
+ * Whether a content approval really was issued by this server for this question
+ * and this exact content. A missing key, a missing signature or any edited field
+ * returns false: the approval is unverifiable, never assumed authentic.
+ *
+ * Previous keys are accepted for the same rotation window as confirmations.
+ */
+export function verifyContentApprovalSignature(
+  questionRowId: string,
+  approval: SignedApproval & { signature?: string | null }
+): boolean {
+  const keys = confirmationVerificationKeys();
+  const signature = typeof approval.signature === 'string' ? approval.signature.trim() : '';
+  if (!keys.length || !questionRowId || !CONFIRMATION_SIGNATURE.test(signature)) return false;
+  const input = approvalSigningInput(questionRowId, approval);
+  const provided = Buffer.from(signature, 'hex');
+  let valid = false;
   for (const key of keys) {
     const expected = crypto.createHmac('sha256', key).update(input).digest();
     if (expected.length === provided.length && crypto.timingSafeEqual(provided, expected)) valid = true;
@@ -397,6 +584,9 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
     provenance,
     confirmation,
     confidence,
+    // Read back from storage only. A request body cannot hand the server its own
+    // evidence: the controller writes this field from the document it extracted.
+    sourceEvidence: options.preserveTimestamps ? normalizeSourceEvidence(raw.sourceEvidence) : null,
     importedAt,
     importBatchId
   };
@@ -501,32 +691,54 @@ export function mergeCmqProvenance(
  * so on a brand-new row it could never verify. The copy therefore keeps the
  * claim (`sourceProvenance`) and starts as `unknown` instead of inheriting a
  * confirmation no teacher made for it.
+ *
+ * A content approval does not travel either, for the same reason: it is signed
+ * over the source row too. The copy keeps the verdict and every source fact, so
+ * the new row is still approvable, but it starts unapproved — an approval this
+ * row could never prove would both look like a review and keep the copy's own
+ * teacher from recording one.
  */
 export function carryCmqProvenance(source: unknown): CmqProvenance | null {
   const block = sanitizeCmqProvenance(source, { preserveTimestamps: true });
   if (!block) return null;
-  if (block.provenance !== 'teacher_confirmed') return block;
-  return { ...block, provenance: 'unknown', confirmation: null };
+  const carried: CmqProvenance = {
+    ...block,
+    sourceEvidence: block.sourceEvidence ? { ...block.sourceEvidence, approval: null } : null
+  };
+  if (block.provenance !== 'teacher_confirmed') return carried;
+  return { ...carried, provenance: 'unknown', confirmation: null };
 }
 
 /**
  * The trusted provenance block read from an untrusted store — a workspace
  * backup file being restored.
  *
- * A backup is JSON a workspace manager can edit, so a structurally valid
- * `confirmation` record is not proof on its own. A `teacher_confirmed` block is
- * kept only when its signature verifies against the question row it is being
- * restored to; otherwise the block is downgraded to `unknown` and the
- * confirmation is dropped, while `sourceProvenance` and every other source fact
- * stay exactly as they were. A block that was not `teacher_confirmed` is
- * unaffected, so an `explicit`/`inferred`/`unknown` import restores as before.
+ * A backup is JSON a workspace manager can edit, so neither a structurally valid
+ * `confirmation` nor a structurally valid content `approval` is proof on its
+ * own:
+ *
+ *  - a `teacher_confirmed` block is kept only when its signature verifies
+ *    against the question row it is being restored to; otherwise the block is
+ *    downgraded to `unknown` and the confirmation is dropped,
+ *  - a content approval is kept only when its signature verifies against that
+ *    same row and the exact content fingerprint it names; otherwise the approval
+ *    is dropped and the question restores as merely approvable (`needs_approval`
+ *    at the exam gate) until a teacher approves it again.
+ *
+ * `sourceProvenance`, the verdict and every other source fact stay exactly as
+ * they were, so a block that was not confirmed or approved restores as before.
  */
 export function verifyRestoredCmqProvenance(raw: unknown, questionRowId: string): CmqProvenance | null {
   const block = sanitizeCmqProvenance(raw, { preserveTimestamps: true });
   if (!block) return null;
-  if (block.provenance !== 'teacher_confirmed') return block;
-  const authentic = !!block.confirmation && verifyConfirmationSignature(questionRowId, block.confirmation);
-  if (authentic) return block;
-  // Unverifiable: never report a confirmation the server can not prove.
-  return { ...block, provenance: 'unknown', confirmation: null };
+  const provenance =
+    block.provenance !== 'teacher_confirmed' ||
+    (!!block.confirmation && verifyConfirmationSignature(questionRowId, block.confirmation))
+      ? block
+      : // Unverifiable: never report a confirmation the server can not prove.
+        { ...block, provenance: 'unknown' as CmqProvenanceState, confirmation: null };
+  const evidence = provenance.sourceEvidence;
+  const approval = evidence && evidence.approval;
+  if (!approval || verifyContentApprovalSignature(questionRowId, approval)) return provenance;
+  return { ...provenance, sourceEvidence: { ...evidence, approval: null } };
 }

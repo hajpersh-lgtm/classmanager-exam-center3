@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalJson } from '../../common/canonical-json';
 
 /**
  * R3 — the server-side import approval gate.
@@ -58,6 +59,9 @@ const CONTENT_FIELDS = [
   'scoreState',
   'explanation',
   'formulas',
+  // Legacy/direct media URLs are reviewed content too; changing one must void
+  // the approval even when the binary assets array is unchanged.
+  'mediaUrl',
   'grade',
   'branch',
   'field',
@@ -77,19 +81,13 @@ const CMQ_SOURCE_FIELDS = [
   'extraction',
   'sourceProvenance',
   'provenance',
-  'confidence'
+  'confidence',
+  // The server's own grounding result. It is deterministic for one question and
+  // one document, so including it binds the approval to the verdict that was in
+  // force when the teacher approved — a different document or a changed verdict
+  // no longer matches and the import is refused.
+  'sourceEvidence'
 ] as const;
-
-/** JSON with sorted object keys, so key order can never change the hash. */
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return '[' + value.map((item) => stableStringify(item)).join(',') + ']';
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort();
-  return '{' + keys.map((key) => JSON.stringify(key) + ':' + stableStringify(record[key])).join(',') + '}';
-}
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -103,14 +101,7 @@ function sha256(value: string): string {
  * canonicalization is already applied and two identical submissions hash
  * identically.
  */
-export function approvalContentHash(draft: any): string {
-  const source: Record<string, unknown> = {};
-  const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
-  if (cmq) {
-    CMQ_SOURCE_FIELDS.forEach((field) => {
-      source[field] = cmq[field] === undefined ? null : cmq[field];
-    });
-  }
+function contentPart(draft: any): Record<string, unknown> {
   const content: Record<string, unknown> = {};
   CONTENT_FIELDS.forEach((field) => {
     content[field] = draft && draft[field] !== undefined ? draft[field] : null;
@@ -131,8 +122,52 @@ export function approvalContentHash(draft: any): string {
     left: String((pair && pair.left) || ''),
     right: String((pair && pair.right) || '')
   }));
+  return content;
+}
+
+/**
+ * The evidence a content hash covers: the server's grounding result without the
+ * teacher's content-approval record.
+ *
+ * The approval is a fact about the *decision*, not about the content, and it is
+ * written onto the question at import — after this hash has been verified. It
+ * therefore must not be part of the hash, or the import that records it would
+ * change the very hash that authorized it. Everything else in the evidence (the
+ * verdict, the document, the file hash, the fingerprint and the reasons) stays
+ * covered, so a different document or a changed verdict still breaks the hash.
+ */
+function hashedEvidence(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value === undefined ? null : value;
+  const { approval, ...rest } = value as Record<string, unknown>;
+  return rest;
+}
+
+export function approvalContentHash(draft: any): string {
+  const source: Record<string, unknown> = {};
+  const cmq = draft && typeof draft.cmq === 'object' && draft.cmq ? draft.cmq : null;
+  if (cmq) {
+    CMQ_SOURCE_FIELDS.forEach((field) => {
+      const value = cmq[field] === undefined ? null : cmq[field];
+      source[field] = field === 'sourceEvidence' ? hashedEvidence(value) : value;
+    });
+  }
+  const content = contentPart(draft);
   content.cmq = cmq ? source : null;
-  return sha256(stableStringify(content));
+  return sha256(canonicalJson(content));
+}
+
+/**
+ * The fingerprint of a question's reviewed content alone — everything a teacher
+ * can edit, and nothing about its provenance or the moment it was written.
+ *
+ * It is stored with the server's grounding evidence at import time and
+ * recomputed from the stored payload before the question may join an exam: a
+ * question whose text, options, answer, points or explanation changed after it
+ * was verified no longer matches, so its approval can not be borrowed by the
+ * edited row.
+ */
+export function questionContentFingerprint(draft: any): string {
+  return sha256(canonicalJson(contentPart(draft)));
 }
 
 /** Whether a client-supplied draft key is usable, or the reason it is not. */

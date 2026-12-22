@@ -7,10 +7,13 @@ import {
   mergeCmqProvenance,
   sanitizeCmqProvenance,
   signConfirmation,
+  signContentApproval,
   verifyConfirmationSignature,
+  verifyContentApprovalSignature,
   verifyRestoredCmqProvenance
 } from '../modules/questions/cmq-provenance';
 import { config, cmqConfirmationKeyProblem } from '../config';
+import { carryContentApproval, cmqContentApproved } from '../modules/questions/cmq-source-verify';
 
 // The confirmation signature needs a server-side key; the suite uses a fixed one.
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -139,6 +142,9 @@ test('client-supplied identity and unknown keys are never stored', () => {
       'page',
       'provenance',
       'questionId',
+      // The server's own grounding verdict: the file hash and page text it
+      // matched, stamped by the server, never by the client.
+      'sourceEvidence',
       'sourceFile',
       'sourceProvenance',
       'version'
@@ -393,6 +399,145 @@ test('a restored unsigned legacy confirmation is downgraded and its claim preser
   assert.equal(restored.sourceFile, 'old.pdf', 'the rest of the source record is intact');
 });
 
+// ------------------------------------------------- the content approval signature
+//
+// M1: a workspace backup is editable JSON, so an approval record with `by`,
+// `at`, `verdict` and `contentFingerprint` proved nothing on its own — a forged
+// one made a `needs_review` question exam-ready. The approval is now signed over
+// the question row and the exact content fingerprint, and a restored block keeps
+// it only when that signature verifies.
+
+const APPROVAL = {
+  by: 'user-teacher-1',
+  at: '2026-02-03T04:05:06.000Z',
+  verdict: 'needs_review' as const,
+  contentFingerprint: 'b'.repeat(64)
+};
+
+/** A stored/backup block carrying a signed content approval for `rowId`. */
+function approvedBlock(overrides: Record<string, any> = {}, rowId = 'row-1') {
+  const approval = { ...APPROVAL, ...overrides };
+  const signature = signContentApproval(rowId, approval);
+  return {
+    version: 1,
+    sourceFile: 'physics-final.pdf',
+    questionId: 'q-12',
+    sourceProvenance: 'inferred',
+    provenance: 'inferred',
+    sourceEvidence: {
+      verdict: 'needs_review',
+      documentId: 'doc-1',
+      fileHash: 'c'.repeat(64),
+      extractionStatus: 'complete',
+      contentFingerprint: approval.contentFingerprint,
+      approval: { ...approval, signature },
+      pages: 2,
+      text: { state: 'matched', page: 1, excerpt: 'متن سؤال' },
+      options: [],
+      answer: { state: 'matched', page: 1, excerpt: 'پاسخ' },
+      explanation: null,
+      reasons: [{ code: 'CONTENT_INFERRED_ANSWER', severity: 'warn' }]
+    },
+    importedAt: '2026-01-02T03:04:05.000Z'
+  };
+}
+
+test('a content approval signature binds the question row and the exact content', () => {
+  const signature = signContentApproval('row-1', APPROVAL)!;
+  assert.match(signature, /^[a-f0-9]{64}$/);
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL, signature }), true);
+  assert.equal(verifyContentApprovalSignature('row-2', { ...APPROVAL, signature }), false, 'another row is another approval');
+  assert.equal(
+    verifyContentApprovalSignature('row-1', { ...APPROVAL, contentFingerprint: 'd'.repeat(64), signature }),
+    false,
+    'other content is not approved by this signature'
+  );
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL, by: 'user-attacker', signature }), false, 'the reviewer is bound');
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL, at: '2030-01-01T00:00:00.000Z', signature }), false, 'the moment is bound');
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL, verdict: 'verified', signature }), false, 'the verdict is bound');
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL }), false, 'an unsigned approval proves nothing');
+  assert.equal(verifyContentApprovalSignature('row-1', { ...APPROVAL, signature: 'f'.repeat(64) }), false, 'a wrong signature proves nothing');
+});
+
+test('a signed approval survives a restore to its own row and content', () => {
+  const restored = verifyRestoredCmqProvenance(approvedBlock(), 'row-1')!;
+  const approval = restored.sourceEvidence!.approval;
+  assert.ok(approval, 'the signature proves this approval');
+  assert.equal(approval.by, 'user-teacher-1');
+  assert.equal(approval.contentFingerprint, APPROVAL.contentFingerprint);
+  assert.equal(restored.sourceEvidence!.verdict, 'needs_review', 'the verdict is preserved');
+  assert.equal(restored.sourceProvenance, 'inferred');
+});
+
+test('a restored approval is dropped when its row, content or signature does not match', () => {
+  const otherRow = verifyRestoredCmqProvenance(approvedBlock(), 'row-2')!;
+  assert.equal(otherRow.sourceEvidence!.approval, null, 'an approval does not follow a different question id');
+  assert.equal(otherRow.sourceEvidence!.verdict, 'needs_review', 'the verdict stays');
+  assert.equal(otherRow.sourceEvidence!.contentFingerprint, APPROVAL.contentFingerprint);
+
+  // The evidence names other content than the approval does.
+  const otherContent = approvedBlock();
+  otherContent.sourceEvidence.contentFingerprint = 'd'.repeat(64);
+  const restoredOther = verifyRestoredCmqProvenance(otherContent, 'row-1')!;
+  assert.equal(restoredOther.sourceEvidence!.approval, null, 'an approval for other content authorizes nothing');
+
+  // Rewriting the fingerprint on both sides still breaks the signature.
+  const rewritten = approvedBlock();
+  rewritten.sourceEvidence.contentFingerprint = 'd'.repeat(64);
+  rewritten.sourceEvidence.approval.contentFingerprint = 'd'.repeat(64);
+  assert.equal(
+    verifyRestoredCmqProvenance(rewritten, 'row-1')!.sourceEvidence!.approval,
+    null,
+    'a rewritten fingerprint invalidates the signature'
+  );
+
+  const unsigned = approvedBlock();
+  delete (unsigned.sourceEvidence.approval as any).signature;
+  const restoredUnsigned = verifyRestoredCmqProvenance(unsigned, 'row-1')!;
+  assert.equal(restoredUnsigned.sourceEvidence!.approval, null, 'an unsigned approval is not proof');
+
+  const forgedSignature = approvedBlock();
+  (forgedSignature.sourceEvidence.approval as any).signature = 'f'.repeat(64);
+  assert.equal(
+    verifyRestoredCmqProvenance(forgedSignature, 'row-1')!.sourceEvidence!.approval,
+    null,
+    'a wrong signature is not proof'
+  );
+
+  const changedActor = approvedBlock();
+  (changedActor.sourceEvidence.approval as any).by = 'user-attacker';
+  assert.equal(
+    verifyRestoredCmqProvenance(changedActor, 'row-1')!.sourceEvidence!.approval,
+    null,
+    'a swapped reviewer invalidates the signature'
+  );
+});
+
+test('a restored block without an approval stays approvable but not approved', () => {
+  const block = approvedBlock();
+  delete (block.sourceEvidence as any).approval;
+  const restored = verifyRestoredCmqProvenance(block, 'row-1')!;
+  assert.equal(restored.sourceEvidence!.approval, null);
+  assert.equal(restored.sourceEvidence!.verdict, 'needs_review');
+  assert.equal(restored.sourceEvidence!.contentFingerprint, APPROVAL.contentFingerprint);
+});
+
+test('the approval signature and the answer confirmation never verify for each other', () => {
+  const signature = signContentApproval('row-1', APPROVAL)!;
+  const confirmation = { by: APPROVAL.by, at: APPROVAL.at, method: 'answer_change' as const };
+  assert.equal(
+    verifyConfirmationSignature('row-1', { ...confirmation, signature }),
+    false,
+    'an approval signature is not an answer confirmation'
+  );
+  const confirmationSignature = signConfirmation('row-1', confirmation)!;
+  assert.equal(
+    verifyContentApprovalSignature('row-1', { ...APPROVAL, signature: confirmationSignature }),
+    false,
+    'an answer confirmation is not a content approval'
+  );
+});
+
 // ------------------------------------------------ the confirmation signing key
 //
 // A `teacher_confirmed` record is only worth anything if the server can prove
@@ -590,5 +735,37 @@ test('the key fingerprint identifies the loaded key without disclosing it', () =
   });
   withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
     assert.equal(config.cmqConfirmationKeyFingerprint, dedicated, 'the same key always has the same fingerprint');
+  });
+});
+
+
+test('a content approval is recognized and carried only with its valid signature and original row', () => {
+  withKeys({ CMQ_CONFIRMATION_HMAC_KEY: DEDICATED_KEY, CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS: undefined }, () => {
+    const approval = {
+      by: REVIEW.by,
+      at: REVIEW.at,
+      verdict: 'needs_review' as const,
+      contentFingerprint: HASH
+    };
+    const evidence = { verdict: 'needs_review', contentFingerprint: HASH, approval: {
+      ...approval,
+      signature: signContentApproval('row-1', approval)
+    } };
+    assert.equal(cmqContentApproved(evidence, 'row-1'), true);
+    assert.equal(cmqContentApproved(evidence, 'row-2'), false);
+    assert.equal(cmqContentApproved(evidence), false);
+
+    const next = { verdict: 'needs_review', contentFingerprint: HASH };
+    assert.ok((carryContentApproval(evidence, next, true, 'row-1') as any).approval);
+    assert.equal((carryContentApproval(evidence, next, true, 'row-2') as any).approval, undefined);
+    assert.equal((carryContentApproval(evidence, next, true) as any).approval, undefined);
+    assert.equal(
+      (carryContentApproval(evidence, { ...next, contentFingerprint: 'b'.repeat(64) }, true, 'row-1') as any).approval,
+      undefined
+    );
+    const forged = { ...evidence, approval: { ...evidence.approval, signature: 'f'.repeat(64) } };
+    assert.equal(cmqContentApproved(forged, 'row-1'), false);
+    assert.equal((carryContentApproval(forged, next, true, 'row-1') as any).approval, undefined);
+    assert.equal((carryContentApproval(evidence, next, false, 'row-1') as any).approval, undefined);
   });
 });

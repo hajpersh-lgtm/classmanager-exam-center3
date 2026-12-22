@@ -146,8 +146,72 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 5. Roll back the newest CMQ policy migration first. It must remove
-    //    only its own column and leave the review table intact.
+    // 4b. The newest migration is the CMQ question registry. Its down removes
+    //     the table, both of its triggers and both of its functions, and it
+    //     leaves every `questions` row untouched. Re-applying `up()` rebuilds
+    //     the registry from the payloads — step 6 runs that path.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const registryArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_question_registry'
+       UNION ALL
+       SELECT tgname FROM pg_trigger
+        WHERE tgname IN ('cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg')
+       UNION ALL
+       SELECT proname FROM pg_proc
+        WHERE proname IN ('cmq_question_registry_guard', 'cmq_question_tombstone_registry')`
+    );
+    assert.deepEqual(
+      registryArtifacts.map((row: any) => row.name),
+      [],
+      'registry rollback removes its table, its triggers and its functions'
+    );
+
+    // 5. Next is the CMQ foreign-key migration. Its down removes only
+    //    the constraints and the one index it created; every row and every other
+    //    index stay exactly as they were.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const cmqConstraints = await dataSource.query(
+      `SELECT conname FROM pg_constraint WHERE conname IN (
+         'cmq_source_documents_workspace_fk','cmq_source_documents_uploaded_by_fk',
+         'cmq_import_reviews_workspace_fk','cmq_import_reviews_teacher_fk',
+         'cmq_import_reviews_source_document_fk','cmq_import_approvals_review_fk',
+         'cmq_import_approvals_workspace_fk','cmq_import_approvals_teacher_fk')`
+    );
+    assert.equal(cmqConstraints.length, 0, 'integrity rollback removes the CMQ foreign keys');
+    const sourceDocumentIndexAfterIntegrityRollback = await dataSource.query(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = 'cmq_import_reviews_source_document_idx'`
+    );
+    // The index is deliberately kept by that rollback: the column it serves is
+    // owned by the source-document migration (which still runs at this point),
+    // and the entity metadata declares the index, so dropping it would leave the
+    // entity and the schema disagreeing. It disappears with the column when that
+    // migration is rolled back below.
+    assert.equal(
+      sourceDocumentIndexAfterIntegrityRollback.length,
+      1,
+      'the index that serves the surviving source_document_id column stays'
+    );
+
+    // 5b. Next is the uploaded source document a CMQ review is grounded in. Its
+    //     down drops the table and the two columns it added and leaves the
+    //     review table itself intact (the database is empty of CMQ rows here, so
+    //     the data-safety guard allows it).
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const sourceDocumentArtifacts = await dataSource.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'cmq_import_reviews'
+          AND column_name IN ('source_document_id', 'source_claimed_hash')
+       UNION ALL
+       SELECT table_name, '' AS column_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_source_documents'`
+    );
+    assert.equal(sourceDocumentArtifacts.length, 0, 'source-document rollback removes its table and columns');
+
+    // 5c. Roll back the CMQ policy migration next. It must remove only its own
+    //     column and leave the review table intact.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const cmqPolicyColumn = await dataSource.query(
       `SELECT column_name FROM information_schema.columns
@@ -227,10 +291,27 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
+    // The six migrations rolled back above are the newest six in the registry:
+    // content-revision, credentials, the CMQ review policy, the uploaded source
+    // document the review is grounded in, its foreign keys, and the CMQ question
+    // registry.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-3),
-      're-applying restores the content-revision, credential and CMQ policy migrations in order'
+      migrationNames.slice(-6),
+      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity and registry migrations in order'
+    );
+    // The registry round trip rebuilds the table and both of its triggers.
+    const rebuiltRegistry = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_question_registry'
+       UNION ALL
+       SELECT tgname FROM pg_trigger
+        WHERE tgname IN ('cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg')`
+    );
+    assert.deepEqual(
+      rebuiltRegistry.map((row: any) => row.name).sort(),
+      ['cmq_question_registry', 'cmq_question_registry_guard_trg', 'cmq_question_tombstone_registry_trg'],
+      're-applying rebuilds the registry table and both of its triggers'
     );
     const sourceAfterReapply = await dataSource.query(
       `SELECT content_revision, allow_internal_use, allow_derivative_creation,

@@ -260,7 +260,10 @@ created or touched.
 
 ## Rolling back
 
-- **Automatic.** A failed health check rolls the files back and reports `rolled_back`.
+- **Automatic (files only).** A failed health check rolls the files back and reports `rolled_back`.
+  Nothing in that path touches the database: a migration that ran stays applied, so the previous
+  commit is served against the newer schema and the way forward is to apply the pending migration
+  and publish again, not to undo it (`docs/MIGRATION.md` §1.4.1).
 - **Manual (files only).** The workflow cannot be dispatched for an arbitrary older commit:
   `expected_commit_sha` must equal the head of `main` at dispatch time. A rollback through the
   workflow therefore means reverting `main` to the previous commit first, then publishing that new

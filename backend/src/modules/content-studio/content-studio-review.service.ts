@@ -20,6 +20,8 @@ import {
   studioErrors
 } from './content-studio.constants';
 import { questionView, requestView } from './content-studio.views';
+import { payloadClaimsCmq, registerQuestion } from '../questions/cmq-question-registry';
+import { questionContentFingerprint } from '../questions/cmq-import-approval';
 
 const OFFICIAL_WORKSPACE_SLUG = 'xdars-official-bank';
 
@@ -542,6 +544,13 @@ export class ContentStudioReviewService {
 
       const workspaceId = await this.officialWorkspaceId(tx);
       const repo = tx.getRepository(Question);
+      // A transferred question is a question the server is creating, so it gets
+      // a registry entry like every other created row. The studio's own payload
+      // carries a CMQ block (its provenance metadata), so the row is registered
+      // `cmq`: a copy of it in a teacher's workspace then keeps the source gate
+      // instead of becoming an ordinary question with no record of where it came
+      // from. The studio's human approval is the publication decision, as before.
+      const claimsCmq = payloadClaimsCmq(payload);
       const saved = await repo.save({
         workspaceId,
         type: String(payload.type || 'mcq'),
@@ -561,6 +570,20 @@ export class ContentStudioReviewService {
         publicationState: 'active',
         canonicalQuestionId: null
       });
+      const registered = await registerQuestion(tx, {
+        questionId: saved.id,
+        workspaceId,
+        classification: claimsCmq ? 'cmq' : 'ordinary',
+        classificationSource: 'server_create',
+        reviewStatus: claimsCmq ? 'needs_review' : 'approved',
+        contentFingerprint: questionContentFingerprint(payload)
+      });
+      if (!registered) {
+        // Without a signing key the classification can not be recorded, and a
+        // question with no registry entry is refused everywhere it matters. The
+        // transfer rolls back instead of leaving an unusable row behind.
+        throw errors.validation('ثبت طبقه‌بندی سؤال ممکن نشد؛ کلید امضای CMQ روی سرور تنظیم نشده است.');
+      }
       await tx.query(
         `UPDATE ai_content_questions
             SET status = 'transferred', transferred_question_id = $2,

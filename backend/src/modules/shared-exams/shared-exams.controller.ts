@@ -20,6 +20,9 @@ import { shared } from '../../shared/engine';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { buildSnapshot, toStudentSnapshot } from '../exams/snapshot';
+import { cmqBankVerdict, cmqExamVerdict, examQuestionMessage } from '../exams/exam-question-policy';
+import { effectiveClassification, readRegistry } from '../questions/cmq-question-registry';
+import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { copyExamFromSnapshot } from './copy';
 import { examContentHash as contentHash } from './hash';
 import { diffVersions, metaOfVersion } from './version-diff';
@@ -28,6 +31,21 @@ import { DedupService } from '../dedup/dedup.service';
 function actor(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
   return principal.userId;
+}
+
+/**
+ * The question rows a received exam was built from, in exam order.
+ *
+ * A copy is a set of brand-new rows, so the CMQ policy has to be judged on these
+ * ids — never on the ids of the bank rows the snapshot was frozen from, whose
+ * signatures can not vouch for a row this workspace just created.
+ */
+async function copiedQuestions(tx: EntityManager, examId: string): Promise<Question[]> {
+  const links = await tx.getRepository(ExamQuestion).find({ where: { examId }, order: { position: 'ASC' } });
+  if (!links.length) return [];
+  const rows = await tx.getRepository(Question).findByIds(links.map((link) => link.questionId));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return links.map((link) => byId.get(link.questionId)).filter((row): row is Question => !!row);
 }
 
 /** The three difficulty values the question bank already uses. */
@@ -75,7 +93,8 @@ export class SharedExamsController {
     @InjectRepository(Question) private readonly questions: Repository<Question>,
     @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
     @InjectRepository(User) private readonly users: Repository<User>,
-    private readonly dedup: DedupService
+    private readonly dedup: DedupService,
+    private readonly cmqSources: CmqSourceDocumentsService
   ) {}
 
   // ------------------------------------------------------------------- browse
@@ -139,17 +158,78 @@ export class SharedExamsController {
     const ctx = await this.access.requireManager(user, workspaceId);
     const examId = String(body?.examId || '');
     if (!isUuid(examId)) throw errors.validation('آزمون انتخاب‌شده معتبر نیست.');
-    const exam = await this.exams.findOne({ where: { id: examId } });
-    if (!exam || exam.workspaceId !== workspaceId) throw errors.notFound('آزمون پیدا نشد.');
-    if (exam.status === 'archived') throw errors.conflict('آزمون بایگانی‌شده قابل انتشار در بانک نیست.');
+    // Read and validate the source exam, its links and every question under
+    // share locks. The snapshot is built from those exact locked rows, so a
+    // concurrent edit can neither slip between CMQ verification and snapshot
+    // creation nor publish content that was never verified.
+    const { exam, snapshot } = await this.dataSource.transaction(async (tx) => {
+      await tx.query('SELECT id FROM exams WHERE id = $1 AND workspace_id = $2 FOR SHARE', [examId, workspaceId]);
+      const exam = await tx.getRepository(Exam).findOne({ where: { id: examId, workspaceId } });
+      if (!exam) throw errors.notFound('آزمون پیدا نشد.');
+      if (exam.status === 'archived') throw errors.conflict('آزمون بایگانی‌شده قابل انتشار در بانک نیست.');
 
-    const links = await this.links.find({ where: { examId }, order: { position: 'ASC' } });
-    if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار در بانک نیست.');
-    const bankQuestions = await this.questions.findByIds(links.map((link) => link.questionId));
-    if (bankQuestions.length !== links.length) throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
+      const links = await tx.getRepository(ExamQuestion)
+        .createQueryBuilder('link')
+        .setLock('pessimistic_read')
+        .where('link.exam_id = :examId', { examId })
+        .orderBy('link.position', 'ASC')
+        .getMany();
+      if (!links.length) throw errors.validation('آزمون بدون سؤال قابل انتشار در بانک نیست.');
 
-    const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
-    const snapshot = buildSnapshot(exam, links, bankQuestions, workspaceGrading);
+      const ids = Array.from(new Set(links.map((link) => link.questionId)));
+      const lockedQuestions = await tx.getRepository(Question)
+        .createQueryBuilder('question')
+        .setLock('pessimistic_read')
+        .where('question.id IN (:...ids)', { ids })
+        .getMany();
+      const byId = new Map(lockedQuestions.map((question) => [question.id, question]));
+      const bankQuestions = links.map((link) => byId.get(link.questionId));
+      if (bankQuestions.some((question) => !question)) {
+        throw errors.validation('یکی از سؤال‌های آزمون در بانک سؤال موجود نیست.');
+      }
+
+      // What each question is, read from the registry in this same transaction
+      // and under the same locks as the rows themselves.
+      const registry = await readRegistry(tx, workspaceId, ids);
+      const sources = new Map<string, Record<string, any> | null>();
+      for (const question of bankQuestions as Question[]) {
+        if (question.workspaceId !== workspaceId) {
+          throw errors.validation('یکی از سؤال‌های آزمون متعلق به این فضای کاری نیست.');
+        }
+        if (question.status !== 'active') {
+          throw errors.validation('سؤال بایگانی‌شده یا غیرفعال را نمی‌توان در بانک آزمون منتشر کرد.', { questionId: question.id });
+        }
+        const payload: any = question.payload || {};
+        // What the question is comes from the registry, never from whether its
+        // `cmq` block survived: a CMQ row whose evidence was stripped from a
+        // backup or a row is refused here instead of being skipped as ordinary.
+        const classification = effectiveClassification(registry.get(question.id), payload, question.workspaceId);
+        if (classification === 'legacy_unclassified') {
+          throw errors.validation(
+            'این سؤال در سوابق سرور طبقه‌بندی نشده است و پیش از انتشار در بانک آزمون باید طبقه‌بندی شود.',
+            { questionId: question.id, code: 'CMQ_UNCLASSIFIED' }
+          );
+        }
+        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
+          ? payload.cmq.sourceEvidence
+          : null;
+        const quick = cmqBankVerdict(payload, null, question.id, classification);
+        let verdict = quick;
+        if (quick === 'document_missing') {
+          const key = `${question.workspaceId}:${String(evidence.documentId || '')}:${String(evidence.fileHash || '')}`;
+          if (!sources.has(key)) {
+            sources.set(key, await this.cmqSources.sourceForEvidence(question.workspaceId, evidence));
+          }
+          verdict = cmqBankVerdict(payload, sources.get(key) || null, question.id, classification);
+        }
+        if (verdict !== 'ok' && verdict !== 'not_cmq') {
+          throw errors.validation(examQuestionMessage(verdict), { questionId: question.id });
+        }
+      }
+
+      const workspaceGrading = (ctx.workspace.settings as any)?.grading || null;
+      return { exam, snapshot: buildSnapshot(exam, links, bankQuestions as Question[], workspaceGrading) };
+    });
     if (!(Number(snapshot.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
 
     // Read before the transaction so an omitted field falls back to what the
@@ -448,7 +528,8 @@ export class SharedExamsController {
             alreadyImported: true
           },
           created: null as Exam | null,
-          questions: [] as any[]
+          questions: [] as any[],
+          cmqBlocked: [] as Array<{ verdict: string; text: string }>
         };
       }
 
@@ -467,7 +548,34 @@ export class SharedExamsController {
         versionNumber: version ? version.version : Number(entry.currentVersion) || 1,
         previousExamId: null
       });
-      return { existing: null, created, questions };
+      // The CMQ policy is evaluated now, at the moment the exam is received, so
+      // a question whose source document stayed behind in the publishing
+      // workspace is reported to the receiving teacher instead of surfacing as a
+      // silent failure when the exam is published. The copy itself keeps the
+      // question's provenance: publishing re-checks it, and the question becomes
+      // usable as soon as this workspace has the same source file (the same
+      // bytes are recognised by their hash, never by access to another tenant's
+      // document).
+      //
+      // The verdict is judged on the rows that were just created, with their own
+      // ids: a received question is a brand-new row, so an approval the designer
+      // signed for the bank row is an approval for *another* row and proves
+      // nothing here. Such a question stays `needs_approval` until this
+      // workspace's teacher approves the content again.
+      const cmqBlocked: Array<{ verdict: string; text: string }> = [];
+      for (const question of await copiedQuestions(tx, created.id)) {
+        const payload: any = question.payload || {};
+        if (!Object.prototype.hasOwnProperty.call(payload, 'cmq')) continue;
+        const evidence = payload.cmq && typeof payload.cmq === 'object' && !Array.isArray(payload.cmq)
+          ? payload.cmq.sourceEvidence
+          : null;
+        const source = evidence
+          ? await this.cmqSources.sourceForEvidence(workspaceId, evidence)
+          : null;
+        const verdict = cmqExamVerdict(payload, source, question.id);
+        if (verdict !== 'ok') cmqBlocked.push({ verdict, text: String(payload.text || '').slice(0, 120) });
+      }
+      return { existing: null, created, questions, cmqBlocked };
     });
     if (outcome.existing) return outcome.existing;
     const created = outcome.created!;
@@ -486,7 +594,11 @@ export class SharedExamsController {
       title: created.title,
       status: created.status,
       questionCount: questions.length,
-      alreadyImported: false
+      alreadyImported: false,
+      // How many received questions the CMQ policy does not accept yet. The
+      // exam is a draft copy: these questions stay attached and are refused at
+      // publish time until this workspace has their source document.
+      cmqNeedsSource: outcome.cmqBlocked.length
     };
   }
 
@@ -678,16 +790,31 @@ export class SharedExamsController {
 
   /**
    * The bank entry of one source exam, created on its first publication.
-   * A concurrent first publication loses the unique index and simply reads the
-   * row the winner inserted.
+   * A concurrent first publication loses `shared_exams_source_uq` and simply
+   * reads the row the winner inserted.
+   *
+   * The insert runs inside a savepoint because a unique violation aborts the
+   * whole transaction in PostgreSQL: without it the losing request could not
+   * read the winner's row — every later statement in its transaction would fail
+   * with 25P02 — and a double click would answer 500 instead of publishing the
+   * same entry.
    */
   private async entryForPublish(tx: EntityManager, workspaceId: string, examId: string): Promise<SharedExam> {
     const repo = tx.getRepository(SharedExam);
     const found = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
     if (found) return found;
+    await tx.query('SAVEPOINT shared_exam_entry');
     try {
-      return await repo.save({ workspaceId, sourceExamId: examId, status: 'published', currentVersion: 0 } as any);
+      const created = await repo.save({
+        workspaceId,
+        sourceExamId: examId,
+        status: 'published',
+        currentVersion: 0
+      } as any);
+      await tx.query('RELEASE SAVEPOINT shared_exam_entry');
+      return created;
     } catch (error: any) {
+      await tx.query('ROLLBACK TO SAVEPOINT shared_exam_entry');
       if (error?.code === '23505') {
         const again = await repo.findOne({ where: { workspaceId, sourceExamId: examId } });
         if (again) return again;

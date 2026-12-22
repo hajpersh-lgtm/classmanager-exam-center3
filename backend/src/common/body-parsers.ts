@@ -85,6 +85,17 @@ export function isContentStudioUpload(path: string | undefined): boolean {
 }
 
 /**
+ * POST /api/v1/workspaces/:workspaceId/cmq-source-documents — one base64 PDF,
+ * the document a CMQ package is grounded in. Same size class as a Content Studio
+ * source, so it shares that limit and stays off every other route.
+ */
+const CMQ_SOURCE_UPLOAD = /^\/api\/v1\/workspaces\/[^/]+\/cmq-source-documents\/?$/;
+
+export function isCmqSourceUpload(path: string | undefined): boolean {
+  return CMQ_SOURCE_UPLOAD.test(String(path || '').split('?')[0]);
+}
+
+/**
  * Installs the body parsers in the order the API expects. Shared by the real
  * server and the integration test server so both exercise the same limits.
  */
@@ -128,6 +139,11 @@ export function installBodyParsers(app: INestApplication): void {
   const contentStudioJson = express.json({ limit: CONTENT_STUDIO_BODY_LIMIT });
   app.use((req: any, res: any, next: any) => {
     if (req.method === 'POST' && isContentStudioUpload(req.path)) return contentStudioJson(req, res, next);
+    return next();
+  });
+  // The CMQ source document is one base64 PDF of the same size class.
+  app.use((req: any, res: any, next: any) => {
+    if (req.method === 'POST' && isCmqSourceUpload(req.path)) return contentStudioJson(req, res, next);
     return next();
   });
   app.use(express.json({ limit: JSON_BODY_LIMIT }));

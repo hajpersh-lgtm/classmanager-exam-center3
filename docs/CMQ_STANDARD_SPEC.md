@@ -8,7 +8,7 @@ other vendor.
 
 `schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
 older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`1.4.1`) because it is the teacher-facing instruction, not the data contract.
+`1.7.0`) because it is the teacher-facing instruction, not the data contract.
 
 ## 1. Design rules
 
@@ -63,7 +63,11 @@ Asset rules:
     "pageCount": 12,
     "subject": "ریاضی",
     "grade": "ششم",
-    "language": "fa"
+    "language": "fa",
+    "pages": [
+      { "page": 1, "text": "متن کامل صفحهٔ ۱، عیناً از فایل" },
+      { "page": 2, "text": "متن کامل صفحهٔ ۲" }
+    ]
   },
   "questionCount": 20,
   "assetCount": 3,
@@ -81,6 +85,7 @@ Asset rules:
 | `createdAt` | recommended | ISO timestamp; unreadable value → warning |
 | `source.fileName` | recommended | original document name |
 | `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
+| `source.pages` | recommended, **not evidence** | the page text the package *claims* the questions came from: `[{ "page": 1, "text": "…" }]`. It is read for nothing: the questions and this text travel in the same archive, so a fabricated package can carry fabricated evidence for itself. Grounding uses the text the **server** extracted from the file the teacher uploaded (section 7.1). Each page text is bounded to 20 000 characters, at most 2 000 pages and 4 000 000 characters in total |
 | `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
 | `totalScore` (or `source.totalScore`) | optional | number `0 < totalScore ≤ 100`: the whole exam's mark when the source states one. It is only **compared** with the sum of the question scores; a disagreement is reported as `SCORE_TOTAL_MISMATCH` and the stated total is kept exactly. An unusable value is dropped with a warning, never guessed |
 | `assetCount` | optional | count of **referenced** assets; mismatch → warning |
@@ -205,6 +210,194 @@ High confidence is **not** approval: nothing enters the question bank without
 `approved = true`, which only a teacher action sets. Editing any field clears approval and
 moves the question out of `high` (the extraction confidence no longer describes the text).
 
+### 7.1 Source grounding (content verdicts)
+
+`CMQ.evaluateContent` decides, per question, whether its content actually exists in the
+document the teacher uploaded. On the server the same matcher runs as
+`buildContentEvidence` (`backend/src/modules/questions/cmq-source-verify.ts`) against the text
+the **server** extracted, and the result is stored on the question as
+`questions.payload.cmq.sourceEvidence`.
+
+**The authoritative source is the uploaded document, as read by the server.**
+
+- The file uploaded through `POST /workspaces/:id/cmq-source-documents` is hashed (SHA-256)
+  and its pages are extracted server-side (`backend/src/common/pdf-text.ts`), then stored in
+  `cmq_source_documents`. The row is unique per workspace and hash, so re-uploading the same
+  bytes reuses one identity.
+- A review session binds to one document when it is opened
+  (`cmq_import_reviews.source_document_id`); every approval and the import are checked against
+  that same row, never against a document named by a later request.
+- **Page text supplied inside the ZIP (`manifest.source.pages`) is not authoritative and is
+  never evidence.** The questions and their supposed evidence arrive in the same archive, so a
+  package can be perfectly self-consistent and still fabricated. A package's
+  `manifest.source.sha256` is only ever *compared* with the uploaded file's hash; a mismatch
+  means nothing in the package can be verified against that file.
+- The extractor's own claims — `provenance: "explicit"`, a confidence score, a page number
+  inside `pageCount` — verify nothing on their own.
+
+An extraction is `complete` only when the text of every page was read. An image-only page, a
+page clipped at the per-page limit, or a document that exceeds the extraction budget makes the
+extraction `partial`; an unreadable file is `unsupported` and a file with no text at all is
+`none`. None of those ground anything: the matcher refuses to verify against an extraction it
+could not finish, so the question stays `needs_review` — a question that happens to occur after
+a silent truncation is never reported as `verified`.
+
+| Verdict | Label in UI | Rule | Approvable? | Importable / usable in an exam? |
+| --- | --- | --- | --- | --- |
+| `verified` | مطابق منبع | the question text, **every option**, the correct answer and the explanation were each found in the server-extracted text of the uploaded document, from a `complete` extraction | yes | **yes** — subject to every other validation rule |
+| `needs_review` | نیازمند بررسی منبع | the document did not settle it, for one of two different kinds of reason — see below | **only when every reason is the extractor's own uncertainty** | the import needs that explicit approval, and an exam needs it too — see §7.2 |
+| `rejected` | خارج از منبع | an error-level reason: the question text appears nowhere in the document (`CONTENT_TEXT_NOT_IN_SOURCE`), an option is not in the document (`CONTENT_OPTION_NOT_IN_SOURCE`), the recorded page is beyond the document's page count (`CONTENT_PAGE_OUT_OF_RANGE`), or the draft has no readable content (`CONTENT_EMPTY`) | **no, never** | **no, never** |
+
+Three facts are deliberately kept apart, because collapsing them is how a review turns into a
+rubber stamp:
+
+1. **the content is approvable** — `CM.cmq.canApproveContent(evidence)`: the document settled
+   the content, or left only the extractor's own uncertainty;
+2. **the teacher explicitly approved it** — a server-written record on the question
+   (`cmq.sourceEvidence.approval`, §10), created by an authenticated teacher action;
+3. **the question is exam-ready** — `verified` content, or `needs_review` content that a teacher
+   approved. `canApproveContent === true` alone never makes a question exam-ready: a
+   `needs_review` question is merely *approvable*, and until an approval is recorded it is
+   refused by every exam route.
+
+A `needs_review` verdict carries its reasons, and the reasons fall into two kinds that the
+shared rule `CM.cmq.canApproveContent` tells apart. That one function is the whole policy: the
+approval gate, the import gate, the exam attach/duplicate routes and publishing all call it, so
+the review screen and the server can not drift.
+
+- **The source itself is unusable or contradicts the question.** No uploaded document, a
+  missing file hash, a hash that does not match the package's claim, a `partial`/`none`/
+  `unsupported` extraction, no extractable text, a cited page the document does not have, a page
+  beyond the page count, or question text, an option or an explanation that was not found in the
+  document (`CONTENT_TEXT_NOT_IN_SOURCE`, `CONTENT_OPTION_NOT_IN_SOURCE`,
+  `CONTENT_TEXT_PARTIAL`, `CONTENT_OPTION_*`, `CONTENT_EXPLANATION_NOT_IN_SOURCE`). No approval
+  can repair these: the teacher either corrects the question — an edit is re-grounded against the
+  same document, so a corrected question can earn `verified` — or uploads the file the question
+  really came from. A question without any uploaded document can therefore never be approved,
+  imported or put in an exam; that is deliberate, and it is the case that matters most, because a
+  package on its own proves nothing.
+- **Only the extractor's own reading is uncertain.** The question text, every option and the
+  explanation were all found in the uploaded file, but the extractor could not say where the
+  question sits (`CONTENT_NO_LOCATION`), found the question's words on a **different page** than
+  the one the package recorded (`CONTENT_TEXT_ON_OTHER_PAGE`), or could not read the answer as
+  written — it was not found (`CONTENT_ANSWER_NOT_IN_SOURCE`), came with no origin
+  (`CONTENT_UNSOURCED_ANSWER`) or was inferred (`CONTENT_INFERRED_ANSWER`). None of these says
+  the content is absent: for a page doubt the evidence keeps the page and the excerpt the matcher
+  really found, so the teacher sees the document's own wording next to the recorded page, and
+  locating the question and confirming its answer is exactly what the review is for. The
+  teacher's explicit per-question approval settles them, the reasons stay on the record and in
+  the review card, and the evidence is never rewritten to hide the difference.
+
+`canApproveContent` returns true for `verified`, false for `rejected`, and for `needs_review`
+true only when every reason is one of the five above; a `needs_review` verdict with no recorded
+reason claims nothing and is not approvable either. A question approved this way is
+`needs_review` in the stored evidence, not relabelled `verified`: the verdict still says what
+the document settled. The approval row authorizes the import, and the approval recorded on the
+question at import is what makes the same question usable in an exam (§7.2).
+
+Matching normalizes Persian/Arabic letters and digits, drops diacritics and zero-width marks,
+and ignores generic exam phrasing, so a shared «کدام گزینه» never counts as content. A short
+field (an option such as «۴») must match completely; a longer one needs at least two shared
+content words and 60 % coverage. The evidence — the page and the excerpt that supported each
+field — is kept on `content.evidence` and shown in the review card.
+
+A content verdict never rejects the package: one out-of-source question is marked and kept out
+of the import while the rest stay reviewable. Package-level ZIP integrity, path and security
+failures still stop the whole package.
+
+### 7.2 Where the verdict is enforced
+
+The rule is enforced on the server at every path that moves a question, not only in the review
+screen. `rejected` is refused everywhere, and `needs_review` is refused wherever any reason is
+a source problem rather than the extractor's uncertainty — the same `canApproveContent` call at
+every server boundary:
+
+| Path | What it enforces |
+| --- | --- |
+| `POST /workspaces/:id/cmq-reviews/:reviewId/approvals` | the submitted draft is validated and re-grounded against the review's document; `canApproveContent` must pass (`CONTENT_NEEDS_REVIEW_MESSAGE` / `CONTENT_REJECTED_MESSAGE` otherwise), and the approval stores the SHA-256 of the validated content |
+| `POST /workspaces/:id/questions/import` | every question is re-validated and re-grounded; `canApproveContent` must still pass and the approval's content hash must match, so an approval recorded under an older policy (or against a document that has since changed or been deleted) authorizes nothing. The question is then stamped with the teacher's explicit content approval (§10) |
+| `POST/PATCH /workspaces/:id/exams`, `POST /exams/:id/duplicate` | each attached question is read under a share lock and must exist, belong to the workspace, be `active`, and — when it carries CMQ evidence — have stored evidence that passes `canApproveContent`, a content fingerprint that still matches the row, a verdict the server can re-prove from the stored document, and, for a `needs_review` verdict, the teacher's recorded approval |
+| `POST /exams/:id/publish` | the same checks inside the publishing transaction, before the snapshot is frozen, so a question archived or edited while publishing either waits or is refused |
+| `POST /workspaces/:id/shared-exams/:id/import` | the received copy is evaluated as it is created: the response reports `cmqNeedsSource`, the number of received questions this workspace can not ground yet, and those questions are refused at publish until the same source file is uploaded here (§7.3) |
+| `PATCH /questions/:id` | the edit is re-grounded against the question's own document, and a stored approval survives only while the content fingerprint is unchanged |
+
+**The CMQ routes decide by route and session, never by the payload.** The approval and import
+routes exist only to move questions out of a CMQ review, so every draft they receive is a CMQ
+draft: the content gate is applied unconditionally, and a body whose `cmq` block was omitted,
+`null`, empty, of the wrong type or unreadably large is refused with
+`CMQ_SOURCE_BLOCK_MISSING_MESSAGE` instead of falling through to the ordinary-question rules.
+A real package question always carries its own id (`validatePackage` refuses a package without
+one), so a draft with no block can only be a client that removed it. Hand-written questions are
+not affected: they are created through `POST /workspaces/:id/questions`, which stores no block
+and applies no CMQ policy.
+
+**A question with no grounding block at all** (written by hand, or imported before grounding
+existed) makes no claim about a source, so the CMQ policy does not apply to it; its eligibility
+is decided by the bank rules alone. A question that *does* carry a grounding block must satisfy
+the policy, and a block that `canApproveContent` refuses, whose content fingerprint no longer
+matches the stored payload, whose approval is missing for a `needs_review` verdict, or whose
+document is gone is refused.
+
+**Approval is recorded, and it is invalidated by a change.** The import writes
+`cmq.sourceEvidence.approval = { by, at, verdict, contentFingerprint, signature }` from the
+authenticated teacher and the server clock; no request body can supply one, and
+`withContentApproval` only records it when the server's own re-grounding passes and it can sign
+it (§10). Any edit that changes the reviewed content
+(text, options, the answer, points, the explanation, images) produces a different fingerprint,
+so the approval is not carried over — the question falls back to `needs_review` and the exam
+routes refuse it until it is approved again. The previous approval record is never rewritten or
+edited away: the import it arrived with is audited (`questions.imported`, naming the review
+session), a re-approval is its own `cmq.question_source_approved` event, and the row simply stops
+claiming the old approval.
+An explicit re-approval is `PATCH /questions/:id` with `approveSource: true`: the teacher's
+action, the session's identity, and the server's own re-grounding — a re-approval the document
+does not support is refused and saves nothing.
+
+`contentFingerprint` is the SHA-256 of the reviewed content (text, options, answer, points,
+explanation, images) taken when the evidence was computed. It is what stops an edited row from
+borrowing an earlier approval: the exam route recomputes it from the stored payload.
+
+An edit to a bank question (`PATCH /questions/:id`) is re-grounded against the same document the
+row was imported from, exactly like an edit inside the review screen. A correction whose wording
+is still in the file keeps a verdict the document really supports — a fixed answer key or a typo
+repaired the way the file has it stays usable — while an edit that leaves the file becomes
+`needs_review` and the row can not carry its old verdict into an exam.
+
+The review screen applies the same rule (`CMQReview.approve`, `CMQReview.isImportable`), so the
+teacher is never offered an action the server would refuse. That is a convenience, never the
+boundary: the browser's verdict is discarded and recomputed on the server.
+
+### 7.3 CMQ questions through the shared exam bank
+
+A published exam freezes its questions — including their `cmq` block — into a snapshot, and a
+receiving workspace gets brand-new question rows from it (`backend/src/modules/shared-exams/copy.ts`).
+The source document does **not** travel: it belongs to the publishing workspace, and every
+document read is scoped by workspace id, so a copied `documentId` grants no access in the
+receiving workspace (the route answers `404`, exactly like a missing document).
+
+That leaves one honest state and one secure way out of it:
+
+- Publication to the bank is the last re-check, and it happens before anything is frozen:
+  `POST /workspaces/:id/shared-exams` reads the exam, its links and every question under share
+  locks, recomputes the verdict with each question's own row id (`cmqExamVerdict`), and refuses
+  the whole request with `422` when any question is not `ok` — a changed fingerprint, an approval
+  this server did not sign for that row, a `needs_review` question nobody approved, a `rejected`
+  verdict or a source document that is no longer readable. The snapshot is built from those same
+  locked rows, so the content that is checked is the content that is frozen, and a refused
+  publication writes no version row and rewrites neither the entry nor its snapshot. One unusable
+  question refuses the entire exam: nothing is frozen partially.
+- The copy keeps its provenance, its evidence and its recorded approval, so the CMQ policy still
+  applies to it — a received question never becomes an ordinary question.
+- The import route evaluates the policy as the copy is created and returns `cmqNeedsSource`, the
+  number of received questions this workspace can not ground yet. Publishing such an exam is
+  refused with `document_missing` («سند منبع این سؤال در این فضای کاری در دسترس نیست …»), so
+  nothing breaks silently and no question is dropped from the exam behind the teacher's back.
+- The question becomes usable exactly when this workspace has uploaded the **same bytes**: the
+  source lookup falls back from the document id to the evidence's own `fileHash`, and a matching
+  row is this workspace's own upload of the same file (`CmqSourceDocumentsService.sourceForEvidence`).
+  A different file does not satisfy it, and the verdict is re-proved against the local extraction.
+- Ordinary, non-CMQ questions are untouched by any of this.
+
 ## 8. Validation rules and limits
 
 Blocking errors (package rejected, nothing stored):
@@ -252,6 +445,32 @@ response's `warnings` list so the teacher is told which file did not travel. Ove
 are first re-encoded in the browser (WebP/JPEG, downscaled only as far as needed); an image
 that still cannot fit keeps an explicit warning instead of disappearing.
 
+The same applies to grounding. A verdict, a document id, a file hash or an excerpt that arrives
+in a request body is discarded: `sourceEvidence` is written by the server only, from the
+document row the server itself created, and is read back from storage. A client can not hand
+the server its own evidence, name another workspace's document, or turn a `needs_review`
+question into an importable one.
+
+### 9.1 Offline (browser-only) import
+
+The offline workspace has no server-side extraction, so `CMQ.evaluateContent` finds no
+authoritative document and every question is `needs_review` with `CONTENT_SOURCE_UNVERIFIED` —
+a source problem, not extractor uncertainty, so `canApproveContent` refuses it. That is the
+honest result, and it means the offline workspace is a **package checker and editor**, not an
+import path: nothing can be approved there, and nothing can enter the bank or an exam from it. The legacy
+browser-only import screen (`src/ui/teacher-import.js`) is not part of the production bundle.
+Server mode is the only path into the question bank or an exam, and it always requires an
+uploaded document, a review session and a per-question approval (§7.2).
+
+### 9.2 Who may use a source document
+
+A source document belongs to the workspace that uploaded it. Uploading it, reading its
+extracted text and attaching it to a review all require the `owner` or `teacher` role in that
+workspace (`WorkspaceAccess.requireManager`), and every lookup is scoped by the workspace id
+from the route — a document of another workspace is indistinguishable from a missing one
+(`404`). A collaborator with the `assistant` role can do none of the three (`403`), and no
+route returns another workspace's document text.
+
 ## 10. Persisted provenance in server mode
 
 The offline workspace keeps provenance and confidence on its own draft. Server mode stores the
@@ -273,7 +492,27 @@ publishing and backup/restore instead of living only in the review screen.
   "confirmation": null,              // written only by an authenticated teacher review
   "confidence": { "overall": 0.91, "text": 0.94, "options": 0.9, "answer": 0.88, "score": 0.92, "image": 0.7 },
   "importedAt": "2026-01-02T03:04:05.000Z",
-  "importBatchId": "server-side uuid of the import request"
+  "importBatchId": "server-side uuid of the import request",
+  "sourceEvidence": {                // the server's own grounding result — see the rules below
+    "verdict": "verified",
+    "documentId": "…",               // the document the server extracted
+    "fileHash": "sha256 of the uploaded file's bytes",
+    "extractionStatus": "complete",
+    "pages": 12,
+    "contentFingerprint": "sha256 of the reviewed content",
+    "text": { "state": "found", "page": 4, "excerpt": "…" },
+    "options": [ { "index": 0, "text": "…", "state": "found", "page": 4, "excerpt": "…" } ],
+    "answer": { "state": "found", "page": 4, "excerpt": "…" },
+    "explanation": { "state": "found", "page": 4, "excerpt": "…" },
+    "reasons": [ { "code": "CONTENT_NO_LOCATION", "severity": "warn" } ],
+    "approval": {
+      "by": "teacher uuid",           // the signed-in teacher who approved this content
+      "at": "…",                      // server clock
+      "verdict": "verified",          // the verdict the approval was recorded for
+      "contentFingerprint": "…",      // the exact content the approval covers
+      "signature": "…"                // HMAC over row id, fingerprint, verdict, reviewer and moment
+    }
+  }
 }
 ```
 
@@ -304,6 +543,38 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   confirmation record, and it can never be downgraded. Only the owner-teacher edit route issues a
   confirmation: an administrator moderating someone else's question passes no reviewer, so a
   moderation edit never confirms an answer and never audits one either.
+- **The grounding result is the server's own measurement.** `sourceEvidence` is written by the
+  server from the document it extracted itself (`backend/src/modules/questions/cmq-source-verify.ts`):
+  the document id, the SHA-256 of the exact bytes, the extraction status, the page count, the page
+  and excerpt behind the text, every option, the answer and the explanation, the reason codes, and
+  the fingerprint of the content it was computed for. A package, a create body or an edit body can
+  never supply one — `sanitizeCmqProvenance` reads it back only from storage, and a malformed block
+  is dropped rather than partly kept.
+- **The fingerprint is what an approval is bound to.** `contentFingerprint` is a SHA-256 over
+  everything a teacher can edit (text, options, the answer, points, the explanation, images) and
+  nothing about its provenance, so it says nothing about where the question came from and
+  everything about *what* was reviewed. It is recomputed from the stored payload before a question
+  may join an exam, so a row edited after it was verified no longer matches.
+- **Approvable is not approved.** `sourceEvidence.approval` is the teacher's explicit approval of
+  exactly that content: who approved it (`by`, from the session), when (the server clock), the
+  verdict it was recorded for, the fingerprint it covers, and an HMAC `signature` binding all of
+  that to the question's own row id (§10). Only two routes write it — the import
+  of a reviewed package, from the approval row it has just verified, and an explicit re-approval of
+  a stored question (`PATCH /questions/:id` with `approveSource: true`, refused and saved nowhere
+  when the server's own re-grounding does not make the content approvable). No request body can
+  supply one. The audit trail names each one: an import records `questions.imported` with
+  `{ count, reviewId }`, so the session the approvals came from is identified, and a re-approval
+  records `cmq.question_source_approved` with the verdict and the fingerprint it was given for.
+- **An approval does not survive a change.** An edit that rewrites any content field produces a
+  different fingerprint, so the approval is not carried onto the re-grounded evidence
+  (`carryContentApproval`) and the question has to be approved again; a stored approval whose
+  fingerprint does not match the evidence it sits on is dropped on read
+  (`normalizeContentApproval`), so it authorizes nothing.
+- **The approval is outside the hash that authorized it.** The import approval hash deliberately
+  excludes `sourceEvidence.approval` (`hashedEvidence` in
+  `backend/src/modules/questions/cmq-import-approval.ts`), so recording the approval at import can
+  not change the hash that verified it. Everything else in the evidence — the verdict, the
+  document, the file hash, the fingerprint and the reasons — stays covered.
 - **A backup can not forge a confirmation.** A workspace backup is JSON a manager can edit, so a
   structurally valid `confirmation` record is not proof on its own. The server signs the
   confirmation with a server-only HMAC over `by`, `at`, `method` and the question's row id (key
@@ -315,12 +586,38 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   original reviewer and moment, and the restore is never reported as a new teacher review (no
   `question.answer_confirmed` event is emitted). The signing secret never appears in the backup,
   a response or a downloadable file.
+- **A backup can not forge an approval.** The teacher's content approval is signed with the same
+  server key under its own `cmq-approval-v1` label, over the question's row id, the content
+  fingerprint, the verdict, the reviewer and the moment. A workspace restore keeps an approval only
+  when that signature verifies against the row it is restored to and the content it names; an
+  unsigned, re-signed, hand-edited or re-targeted record is dropped while the verdict, the evidence
+  and `sourceProvenance` are preserved — the question restores as *approvable*, not approved, and
+  the exam routes refuse it until a teacher approves it again. A genuine export/import round trip
+  keeps the approval with its original reviewer and moment, records it in the audit trail as
+  `cmq.question_source_approval_restored` (the restoring manager is the actor, the original
+  reviewer and fingerprint are in the metadata) inside the same transaction as the insert, and a
+  re-import of a row that already exists records nothing. A backup exported before approvals were
+  signed therefore needs one re-approval per question: its approval can not be told apart from a
+  forged one. A restore never turns a question into an approved one on its own, and a forged
+  approval never produces an approval event.
+- **The exam gate proves the approval, not just its shape.** Every path that attaches a question to
+  an exam — create, update, duplicate, publish and the shared-bank receipt — recomputes the verdict
+  with the question's own row id and keeps the approval only when `cmq-approval-v1` verifies against
+  it: the row id, the content fingerprint, the verdict, the reviewer and the moment (`approvalProven`
+  in `backend/src/modules/exams/exam-question-policy.ts`). An approval whose signature is missing,
+  altered, or was issued for another row — a copy, a backup of a different row, a hand-written
+  payload — is treated as no approval, so a `needs_review` question stays `needs_approval` and the
+  exam request is refused. A copy never inherits the source row's approval (`carryCmqProvenance`),
+  so the receiving workspace's teacher approves the received question again.
 - **No key, no confirmation.** If no usable signing key is configured (nothing at all, or a
   dedicated key that is present but shorter than 32 characters — which is never silently replaced
   by another secret) the server issues no confirmation: the answer edit is still saved, the answer
   state and `sourceProvenance` stay as they were, no audit event is written, and the response
   carries the `CMQ_CONFIRMATION_UNAVAILABLE` warning. An unsigned `teacher_confirmed` record would
-  look verified while proving nothing, so it is never stored.
+  look verified while proving nothing, so it is never stored. The same key signs content approvals:
+  without it an import still stores the question but records no approval and warns
+  `CONTENT_APPROVAL_UNSIGNED`, and an explicit re-approval (`approveSource: true`) is refused with
+  that message instead of silently approving nothing.
 - **Rotation is safe.** Signatures made before a rotation keep verifying while the old root secret
   is listed in `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS`; new confirmations are always signed with the
   current key. A rotation that drops the old root without that list does not corrupt anything — the
@@ -353,3 +650,244 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 
 CMQ 1.0.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
 truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same version string.
+
+## 12. Data integrity, retention and rollback
+
+### 12.1 Relationships (migration `1700000004400-CmqIntegrityConstraints`)
+
+The grounding tables are related by foreign keys, so an inconsistent state is impossible
+rather than merely unlikely:
+
+| Relationship | On delete of the parent |
+| --- | --- |
+| `cmq_source_documents.workspace_id` → `workspaces` | `RESTRICT` — the page text is the teacher's own uploaded content, so a workspace delete may not destroy it silently; delete or quarantine those documents deliberately first |
+| `cmq_source_documents.uploaded_by` → `users` | `RESTRICT` — an uploader is not hard-deleted while their documents exist (the application soft-deletes users) |
+| `cmq_import_reviews.workspace_id` → `workspaces` | `CASCADE` |
+| `cmq_import_reviews.teacher_id` → `users` | `CASCADE` — a review session is ephemeral (it expires on its own) |
+| `cmq_import_reviews.source_document_id` → `cmq_source_documents` | `SET NULL` — the session stays readable and grounds nothing, which is the honest state |
+| `cmq_import_approvals.review_id` → `cmq_import_reviews` | `CASCADE` — an approval has no meaning without the session that issued it |
+| `cmq_import_approvals.workspace_id` → `workspaces` | `CASCADE` |
+| `cmq_import_approvals.teacher_id` → `users` | `CASCADE` |
+
+Rows that would violate a constraint are repaired before it is added, and nothing is deleted
+before it is archived:
+
+- **lossless repair.** A review that names a document which no longer exists simply loses that
+  reference — its teacher, its approvals and its other facts are untouched. The pass runs before
+  the quarantine and again after it, so a session that named a document the quarantine removed is
+  not left dangling either, exactly what the `SET NULL` key enforces from then on.
+- **quarantine, never a silent delete.** Every other orphan — an approval without its session,
+  workspace or teacher; a review without its workspace or teacher; a document without its
+  workspace or uploader — is copied whole into `cmq_orphan_archive` and only then deleted. The
+  archive row keeps the table name, the row id, a short reason code (`workspace_missing`,
+  `teacher_missing`, …), the full row as `jsonb` (including a document's extracted page text) and
+  `quarantined_at`. `UNIQUE (table_name, row_id)` with `ON CONFLICT DO NOTHING` means a re-run
+  archives nothing twice.
+- **no unarchived content is destroyed, and no valid row is touched.** A `RAISE NOTICE` per table
+  reports how many rows this run quarantined, and a defensive check before the constraints are
+  added stops the migration if any orphan of the seven kinds somehow survived the pass (the
+  archive already holds what was quarantined). A row is only quarantined when the parent it
+  requires is already gone.
+
+The indexes the migrations create are declared on the entities (`cmq_source_documents_owner_idx`,
+`cmq_import_reviews_owner_idx`, `cmq_import_reviews_expiry_idx`,
+`cmq_import_reviews_source_document_idx`, `cmq_import_approvals_owner_idx`), so the entity
+metadata and the migrated schema describe the same table. The one exception is
+`cmq_orphan_archive_table_idx`, which indexes the archive this migration creates: the archive is a
+migration-owned table with no entity behind it, and it is retained evidence of what past runs
+quarantined.
+
+Rolling back this migration drops the eight foreign keys and nothing else: the archive is never
+dropped, and `cmq_import_reviews_source_document_idx` stays because its column belongs to migration
+`1700000004300` (which remains applied) and the entity metadata declares the index.
+
+### 12.2 Rolling back the source-document migration (`1700000004300`)
+
+`cmq_source_documents` holds the only copy of the text the server extracted from files teachers
+uploaded — a question row does not contain it, so it can not be rebuilt. Its `down()` therefore
+refuses to run while any document or any review reference exists:
+
+```
+Refusing to roll back the CMQ source-document migration: it would permanently delete N uploaded
+source document(s) and the extracted page text of M review session(s) …
+```
+
+A refused rollback changes nothing (it runs in the migration's own transaction). To roll back
+deliberately:
+
+1. **Back up first.**
+   `pg_dump --table=cmq_source_documents --table=cmq_import_reviews --data-only <database> > cmq-source-documents-backup.sql`
+2. **Acknowledge the loss**, for the session or the database:
+   `ALTER DATABASE <database> SET cmq.allow_destructive_rollback = 'on'` (or
+   `SET cmq.allow_destructive_rollback = 'on'` on the session that runs the rollback).
+3. Run the rollback. Rolling forward again re-creates the schema.
+4. **Recovery:** restore the dump into the same schema after re-running the migrations up. Rows
+   keep their own uuids, so every document and review returns to its original place.
+
+A database with no CMQ rows (a fresh install, or a throwaway test database) rolls back without
+the acknowledgement, exactly as before.
+
+## 13. Where the policy lives (for a reviewer)
+
+| Concern | Code |
+| --- | --- |
+| server extraction, hashing, storage | `backend/src/modules/questions/cmq-source-documents.service.ts` |
+| verdict computation and the verdict policy | `backend/src/modules/questions/cmq-source-verify.ts` |
+| approval content hash and content fingerprint | `backend/src/modules/questions/cmq-import-approval.ts` |
+| approval / import enforcement | `backend/src/modules/questions/questions.controller.ts` |
+| exam attachment and publishing enforcement | `backend/src/modules/exams/exams.controller.ts`, `backend/src/modules/exams/exam-question-policy.ts` |
+| stored evidence shape | `backend/src/modules/questions/cmq-provenance.ts` |
+| relationships and rollback | `backend/src/database/migrations/1700000004300-CmqSourceDocuments.ts`, `1700000004400-CmqIntegrityConstraints.ts` |
+
+## 14. The question registry (migration `1700000004500`)
+
+Everything above describes what the server *proves* about a question it imported. This section
+describes the record of **what a question is**, which is a different question and used to be
+answered the wrong way.
+
+### 14.1 Why the payload is not the authority
+
+Until this migration, "is this question CMQ?" was answered from the question's own payload: a
+`cmq` key meant CMQ, and its absence meant ordinary. That is fail-open. The payload is editable
+JSON, and every one of these paths could remove the key:
+
+- an edit body (`PATCH /questions/:id`),
+- a workspace backup file, which is JSON a workspace manager can write,
+- a restore (`POST /workspaces/:id/import`),
+- a copy or a shared-bank receipt,
+- a moderation or admin path,
+- a direct statement.
+
+A single removed key turned a source-grounded question into an ordinary one, and the exam route
+then had no reason to apply the CMQ gate at all. Removing one field was the whole attack.
+
+### 14.2 Classification
+
+`cmq_question_registry` holds one row per `(workspace_id, question_id)`. The workspace is part
+of the key because a workspace backup keeps the ids it exported, so the same question id can
+legitimately arrive in a second workspace as a separate instance.
+
+| Classification | Meaning | Exam attach | Exam publish |
+| --- | --- | --- | --- |
+| `cmq` | came from a CMQ source | full CMQ gate (§7.1) | full CMQ gate |
+| `ordinary` | the server created it through the ordinary path | bank rules only | bank rules only |
+| `legacy_unclassified` | no evidence either way | allowed, so a draft can be built | **refused** |
+
+`legacy_unclassified` is what a pre-registry row with no marker, a question restored from an
+unsigned backup, or a row written by something other than this server looks like. It is
+**not** ordinary, and it is not CMQ: it is unknown, and an unknown question does not become
+exam content for students.
+
+### 14.3 Trust order
+
+`effectiveClassification()` in `backend/src/modules/questions/cmq-question-registry.ts` is the
+only decision point:
+
+1. a row whose HMAC signature verifies, in this workspace, not tombstoned, is the authority;
+2. a signed `ordinary` row whose payload still carries a `cmq` key is a contradiction and
+   resolves **against** the row (treated as `cmq`);
+3. anything else — no row, an unsigned row, a tombstoned row, another workspace's row — falls
+   back to what the payload can justify, which is `cmq` (marker present) or
+   `legacy_unclassified` (marker absent). It is never `ordinary`.
+
+Rule 3 is why a hand-written registry row buys nothing: the migration back-fills rows from SQL,
+where no signing key is available, so it leaves them unsigned, and the application treats them
+exactly like a missing row until a server process signs them.
+
+### 14.4 Signature and canonicalization
+
+The signature is `HMAC-SHA256` over `canonicalJson([...])` of the label `cmq-registry-v1`, the
+question id, workspace id, classification, classification source, source document id, source
+document hash, content fingerprint, review status and schema version.
+
+- **Canonicalization.** `backend/src/common/canonical-json.ts` is the single canonical form used
+  by every CMQ digest — the content fingerprint, the approval content hash, the confirmation
+  and content-approval signatures, the registry signature. It is *not* RFC 8785 JCS: numbers
+  keep JavaScript's own `JSON.stringify` rendering. It sorts object keys, drops `undefined`
+  values and renders array holes as `null`, so key order can never change a digest.
+- **Key separation.** The registry key is derived from the deployment's CMQ root secret
+  (`CMQ_CONFIRMATION_HMAC_KEY`, falling back to `NATIONAL_CODE_HMAC_KEY`) under the label
+  `cmq-registry-v1`. The confirmation key uses `cmq-confirmation-v1` and the content approval
+  uses its own `cmq-approval-v1` input label, so no signature is accepted where another is
+  expected. `CMQ_CONFIRMATION_HMAC_KEY_PREVIOUS` is accepted for verification only, so a
+  rotation does not invalidate history.
+- **Comparison.** Every candidate key is compared with `crypto.timingSafeEqual` and the loop
+  never short-circuits on the match.
+- **Fail closed.** With no usable key, `signRegistryRow` returns `null` and `registerQuestion`
+  writes no row at all. The question then stays `legacy_unclassified` and is refused at exam
+  publish, rather than being silently trusted.
+
+### 14.5 Write paths
+
+| Path | Classification written | Source |
+| --- | --- | --- |
+| `POST /workspaces/:id/questions` | `cmq` if the request claimed CMQ origin, else `ordinary` | `server_create` |
+| `POST /workspaces/:id/questions/import` (CMQ bulk import) | `cmq` | `import` |
+| `POST /questions/:id/duplicate` | the source row's classification | `copy` |
+| `POST /workspaces/:id/questions/from-shared/:id` | the source row's classification | `copy` |
+| shared-exam receipt (`copyExamFromSnapshot`) | `cmq` if the copied payload carries a block, else `ordinary` | `copy` |
+| `POST /workspaces/:id/import` (backup restore) | `cmq` if the restored payload carries a block, else `legacy_unclassified` | `restore` |
+| `POST /workspaces/:id/questions/classify-legacy` | `ordinary`, only from `legacy_unclassified` | `teacher_classification` |
+| migration back-fill | `cmq` if the payload carried the key, else `legacy_unclassified` | `migration_backfill` |
+
+A request that *claims* CMQ origin is registered `cmq` even when its block was unusable. A claim
+the server could not read must not be laundered into an ordinary question.
+
+### 14.6 Where the gate reads it
+
+| Decision | Code | Registry-aware |
+| --- | --- | --- |
+| attach a question to an exam (create/update/duplicate) | `exams.controller.ts` → `validatedRows(..., 'draft')` | yes |
+| publish an exam | `exams.controller.ts` → `validatedRows(..., 'publish')` | yes |
+| publish a question to the question bank | `questions.controller.ts` → `assertBankPublishable` | yes |
+| moderation restore / admin share | the same `assertBankPublishable` | yes |
+| publish an exam to the shared exam bank | `shared-exams.controller.ts` | yes |
+
+The classification is read inside the same transaction, under the same row locks, as the write it
+authorises, so a concurrent edit can not slip between the decision and the act.
+
+### 14.7 Deletion and tombstones
+
+The registry has **no foreign key to `questions`**, deliberately: `ON DELETE CASCADE` would let
+a question delete destroy the only independent record of what it was.
+
+- a `BEFORE DELETE` trigger on `questions` marks the registry row `tombstoned` with the moment
+  and `question_deleted` as the reason;
+- a guard trigger on `cmq_question_registry` refuses to delete a row that is not tombstoned,
+  refuses to change the row's question or workspace identity, and refuses to downgrade a `cmq`
+  classification to anything else.
+
+### 14.8 Back-fill and rollback
+
+`up()` back-fills in one statement and deletes nothing: `cmq` where the payload still carries the
+key, `legacy_unclassified` everywhere else, `ON CONFLICT DO NOTHING` so a re-run never touches a
+row the application has already classified. It then `RAISE NOTICE`s the three counts.
+
+`down()` drops the triggers and the table and does **not** refuse, because the registry is a
+*derived* record: re-applying `up()` rebuilds every row from the payloads exactly as the back-fill
+would (`cmq` where the marker is still there, `legacy_unclassified` everywhere else), so a rollback
+and a re-apply is a safe round trip and loses no security property — an unknown row is refused at
+publish either way. What it discards is the *decisions* the application recorded (a teacher's
+`classify-legacy` answer, the tombstones of deleted questions); those are in the audit log. Copy
+the table first if its exact contents matter:
+
+```
+pg_dump --table=cmq_question_registry --data-only <database> > cmq-registry-backup.sql
+```
+
+### 14.9 What this does not do
+
+- It does not sign workspace backups. A `cmec-server-backup` file is still unsigned JSON, so
+  this work makes a tampered restore **harmless** (the restored question is `legacy_unclassified`
+  or `cmq`, never silently ordinary, and is refused at publish) but it does not make a tampered
+  restore **detectable**. See `docs/CMQ_THREAT_MODEL.md` §4.
+- It does not stop a database owner. See the threat model.
+
+### 14.10 Tests
+
+```
+backend/src/test/cmq-question-registry.test.ts   the registry, its signature and the gate
+backend/src/test/cmq-exam-policy.test.ts         the CMQ gate at attach, edit, duplicate, publish
+backend/src/test/cmq-provenance.test.ts          provenance, confirmations, backup/restore
+backend/src/test/cmq-import-approval.test.ts     approval → import
+```

@@ -129,17 +129,74 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     };
   }
 
+  /**
+   * The uploaded document a review is grounded in.
+   *
+   * The server-side extraction path has its own suite (`cmq-source-documents`);
+   * here the fixture provides an already-extracted document, and `ground()`
+   * adds a question's own wording to it the way a file that really contains the
+   * question would. That keeps this suite about the approval/import gate rather
+   * than about PDF reading.
+   */
+  const documentByReview = new Map<string, string>();
+
+  async function sourceDocument(actor: { workspaceId: string; userId: string }, pages = 12): Promise<string> {
+    const [row] = await ctx.dataSource.query(
+      `INSERT INTO cmq_source_documents
+         (workspace_id, uploaded_by, file_name, file_hash, byte_size, page_count, extraction_status, pages)
+       VALUES ($1, $2, 'physics-final.pdf', $3, 1024, $4, 'complete', $5::jsonb)
+       RETURNING id`,
+      [
+        actor.workspaceId,
+        actor.userId,
+        randomBytes(32).toString('hex'),
+        pages,
+        JSON.stringify(Array.from({ length: pages }, (_, index) => ({ page: index + 1, text: '' })))
+      ]
+    );
+    return row.id as string;
+  }
+
+  /**
+   * Adds a question's own wording to the document's page text.
+   *
+   * Each question gets its own sentence (the matcher normalizes whitespace, so a
+   * line break is not a separator), because the evidence an approval stores
+   * quotes the sentence it was found in: without it a later question would
+   * rewrite an earlier question's excerpt, and that approval would stop matching
+   * the content it was given for.
+   */
+  async function ground(documentId: string, question: any): Promise<void> {
+    if (!documentId) return;
+    const rows = await ctx.dataSource.query('SELECT pages FROM cmq_source_documents WHERE id = $1', [documentId]);
+    const pages = (rows[0].pages || []) as Array<{ page: number; text: string }>;
+    if (!pages.length) return;
+    const parts = [question && question.text]
+      .concat(Array.isArray(question && question.options) ? question.options : [])
+      .concat(question && question.explanation ? [question.explanation] : [])
+      .concat(question && question.numericAnswer != null ? [String(question.numericAnswer)] : [])
+      .filter((part) => typeof part === 'string' && part.trim());
+    const cited = Number(question && question.cmq && question.cmq.page);
+    const index = Number.isInteger(cited) && cited >= 1 && cited <= pages.length ? cited - 1 : 0;
+    pages[index] = { page: pages[index].page, text: (pages[index].text + '؛ ' + parts.join(' ')).trim() };
+    await ctx.dataSource.query('UPDATE cmq_source_documents SET pages = $2::jsonb WHERE id = $1', [
+      documentId,
+      JSON.stringify(pages)
+    ]);
+  }
+
   /** Opens one review session, the way the Server Mode review screen does. */
   async function openReview(
-    actor: { token: string; workspaceId: string },
+    actor: { token: string; workspaceId: string; userId: string },
     sourceFile = 'physics-final.pdf',
     autoGradeOnly = false
   ) {
+    const documentId = await sourceDocument(actor);
     const res = await helpers.api(
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/cmq-reviews`,
-      { sourceFile, autoGradeOnly },
+      { sourceFile, autoGradeOnly, sourceDocumentId: documentId },
       actor.token
     );
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -149,7 +206,9 @@ test('CMQ import approval gate — nothing is stored without a server approval',
       Date.parse(res.body.review.expiresAt) > Date.now(),
       'the session expires in the future, by the server clock'
     );
-    return res.body.review.id as string;
+    const reviewId = res.body.review.id as string;
+    documentByReview.set(reviewId, documentId);
+    return reviewId;
   }
 
   /** Records one explicit teacher approval of one draft. */
@@ -160,6 +219,10 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     question: any,
     position?: number
   ) {
+    // The approval is re-grounded against the review's document, so the draft
+    // the teacher approves has to be in that file. A question this fixture does
+    // not put there is one the server refuses, which is the policy under test.
+    await ground(documentByReview.get(reviewId) || '', question);
     return helpers.api(
       ctx,
       'POST',
@@ -201,7 +264,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
   }
 
   /** Approves every draft of one request, then imports it. */
-  async function importApproved(actor: { token: string; workspaceId: string }, questions: any[]) {
+  async function importApproved(actor: { token: string; workspaceId: string; userId: string }, questions: any[]) {
     const reviewId = await openReview(actor);
     for (let index = 0; index < questions.length; index += 1) {
       const res = await approve(actor, reviewId, `q-${index + 1}`, questions[index], index);
@@ -371,6 +434,32 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(payload.cmq.provenance, 'inferred', 'an approval never certifies the answer');
     assert.equal(payload.cmq.confidence.overall, 0.41, 'the low confidence is not upgraded by the approval');
     assert.equal(payload.cmq.questionId, 'q-shaky');
+  });
+
+  await t.test('a question the document does not contain is refused at approval', async () => {
+    const reviewId = await openReview(owner, 'outside.pdf');
+    const before = await questionCount();
+    // An answer the extractor merely inferred is the teacher's to settle, but
+    // content the file does not contain is not: the approval is re-grounded
+    // against the review's document, and an invented question has nothing to
+    // approve however explicit its provenance claims to be. (approve() grounds
+    // what it is given, so this one is sent straight to the route.)
+    const invented = cmqQuestion({
+      text: 'پایتخت استرالیا کانبرا است',
+      options: ['کانبرا', 'سیدنی'],
+      cmq: { ...cmqQuestion().cmq, questionId: 'q-invented' }
+    });
+    const res = await helpers.api(
+      ctx,
+      'POST',
+      `/workspaces/${owner.workspaceId}/cmq-reviews/${reviewId}/approvals`,
+      { draftKey: 'q-1', question: invented },
+      owner.token
+    );
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, 'VALIDATION_FAILED');
+    assert.equal(await approvalCount(reviewId), 0, 'no approval is recorded for a question outside the file');
+    assert.equal(await questionCount(), before, 'and no question is written');
   });
 
   await t.test('an invalid question can be neither approved nor imported', async () => {
@@ -590,10 +679,11 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const changedAnswer = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: cmqQuestion({ correct: 1 }) }]);
     assert.equal(changedAnswer.status, 409, JSON.stringify(changedAnswer.body));
     assert.equal(changedAnswer.body.error.code, 'CONFLICT');
-    // Changed text under the same draft key.
-    const changedText = await importBatch(owner, reviewId, [
-      { draftKey: 'q-1', question: cmqQuestion({ text: 'متن تغییر‌یافته پس از تأیید معلم' }) }
-    ]);
+    // Changed text under the same draft key: the document still proves it — the
+    // sentence is in the file — but it is not the content the teacher approved.
+    const changedTextQuestion = cmqQuestion({ text: 'متن تغییر‌یافته پس از تأیید معلم' });
+    await ground(documentByReview.get(reviewId) || '', changedTextQuestion);
+    const changedText = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: changedTextQuestion }]);
     assert.equal(changedText.status, 409, JSON.stringify(changedText.body));
     assert.equal(await questionCount(), before, 'no row was written for changed content');
     assert.equal(await approvalCount(reviewId), 1, 'a refused import does not consume the approval');
@@ -746,11 +836,10 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(texts.includes('سؤال ناقص بسته'), false);
   });
 
-  await t.test('provenance, confidence, formulas and images survive the approval path', async () => {
+  await t.test('provenance, confidence and formulas survive the approval path; unproven media does not', async () => {
     const rich = cmqQuestion({
-      text: 'سؤال با تصویر، فرمول و فراداده',
+      text: 'سؤال با فرمول و فراداده',
       formulas: ['F = m a', 'E = m c ^ 2'],
-      assets: [{ path: 'assets/figure-1.png', mime: 'image/png', size: PNG_BYTES, dataUrl: PNG_DATA_URL }],
       cmq: {
         ...cmqQuestion().cmq,
         questionId: 'q-image',
@@ -758,10 +847,25 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         confidence: { overall: 0.88, text: 0.9, options: 0.87, answer: 0.85, score: 0.8 }
       }
     });
+    // CMQ approval is bound to what the server proved from the uploaded
+    // document, and the extractor proves text only: an image is content the
+    // document never settled, so a question carrying one is refused rather than
+    // approved on the package's word. That refusal is asserted here, and the
+    // same question without the image then travels the approval path unchanged
+    // so the metadata itself is still covered. (Image persistence on ordinary
+    // questions is covered by integration.test.ts.)
+    const withImage = {
+      ...rich,
+      assets: [{ path: 'assets/figure-1.png', mime: 'image/png', size: PNG_BYTES, dataUrl: PNG_DATA_URL }]
+    };
     const reviewId = await openReview(owner, 'rich.pdf');
+    const refused = await approve(owner, reviewId, 'q-1', withImage, 0);
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+
     const approved = await approve(owner, reviewId, 'q-1', rich, 0);
     assert.equal(approved.status, 201, JSON.stringify(approved.body));
-    assert.deepEqual(approved.body.warnings || [], [], 'the image and formulas are valid, so no warning');
+    assert.deepEqual(approved.body.warnings || [], [], 'formulas alone are valid CMQ content, so no warning');
 
     const res = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: rich }]);
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -769,11 +873,10 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const payload = await storedPayload(res.body.questions[0].id);
 
     assert.deepEqual(payload.formulas, ['F = m a', 'E = m c ^ 2'], 'the formulas are persisted');
-    assert.equal(payload.assets.length, 1, 'the inline image is persisted');
-    assert.equal(payload.assets[0].dataUrl, PNG_DATA_URL, 'the image bytes are intact');
-    assert.equal(payload.assets[0].mime, 'image/png');
-    assert.equal(payload.assets[0].path, 'assets/figure-1.png');
-    assert.equal(payload.assets[0].size, PNG_BYTES);
+    assert.ok(
+      !payload.assets || payload.assets.length === 0,
+      'an unproven image is never stored on a CMQ question'
+    );
 
     assert.equal(payload.cmq.packageHash, PACKAGE_HASH);
     assert.equal(payload.cmq.sourceFile, 'physics-final.pdf');
@@ -805,7 +908,13 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.notEqual(payload.cmq.provenance, 'teacher_confirmed');
     assert.equal(payload.cmq.confirmation, null, 'approving a question confirms no answer');
     assert.equal(payload.cmq.sourceProvenance, 'explicit');
-    assert.equal(JSON.stringify(payload.cmq).includes('signature'), false);
+    // The content approval is signed — it is a teacher decision a workspace
+    // backup must not be able to forge — but that is still not an answer
+    // confirmation: no confirmation record exists and the answer state is not
+    // `teacher_confirmed`. The only signature on the block belongs to the
+    // approval.
+    assert.equal(payload.cmq.confirmation, null);
+    assert.match(payload.cmq.sourceEvidence.approval.signature, /^[a-f0-9]{64}$/);
 
     // And nothing was claimed in the audit trail either.
     assert.equal(await auditCount('question.answer_confirmed', id), 0);
@@ -835,7 +944,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     );
   });
 
-  await t.test('the offline-style flow is unchanged through the new gate', async () => {
+  await t.test('a draft that arrives without its source block is refused, not treated as ordinary', async () => {
     const reviewId = await openReview(owner, 'offline.pdf');
     const plain = plainQuestion();
     const claimed = cmqQuestion({
@@ -847,25 +956,33 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         confirmation: { by: owner.userId, at: '2030-01-01T00:00:00.000Z', method: 'answer_change' }
       }
     });
-    assert.equal((await approve(owner, reviewId, 'q-1', plain)).status, 201);
+    // A CMQ review route receives CMQ drafts only. A body that carries no source
+    // block is refused instead of becoming an ordinary question that skips the
+    // source check — the shape a client would use to dodge it.
+    const plainApproved = await approve(owner, reviewId, 'q-1', plain);
+    assert.equal(plainApproved.status, 422, JSON.stringify(plainApproved.body));
+    assert.match(String(plainApproved.body.error?.message || ''), /اطلاعات منبع CMQ/);
+    // With no approval there is nothing to import either: the draft is refused
+    // before anything is written.
+    const plainImported = await importBatch(owner, reviewId, [{ draftKey: 'q-1', question: plain }]);
+    assert.ok(plainImported.status >= 400, `the import is refused: ${JSON.stringify(plainImported.body)}`);
+
+    // A package that *does* carry its block is unaffected, and a self-asserted
+    // confirmation in it is still not a confirmation.
     assert.equal((await approve(owner, reviewId, 'q-2', claimed)).status, 201);
-
-    const res = await importBatch(owner, reviewId, [
-      { draftKey: 'q-1', question: plain },
-      { draftKey: 'q-2', question: claimed }
-    ]);
+    const res = await importBatch(owner, reviewId, [{ draftKey: 'q-2', question: claimed }]);
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal(res.body.created, 2);
+    assert.equal(res.body.created, 1);
 
-    const plainPayload = await storedPayload(res.body.questions[0].id);
-    assert.equal('cmq' in plainPayload, false, 'a package without metadata still stores no provenance block');
-    assert.equal(plainPayload.text, 'سؤال ساده بدون فراداده');
-    assert.equal(res.body.questions[0].cmq, undefined, 'the response invents no block either');
-
-    const claimedPayload = await storedPayload(res.body.questions[1].id);
+    const claimedPayload = await storedPayload(res.body.questions[0].id);
     assert.equal(claimedPayload.cmq.provenance, 'unknown', 'a claimed confirmation is still not a confirmation');
     assert.equal(claimedPayload.cmq.sourceProvenance, 'teacher_confirmed', 'the claim itself is preserved');
     assert.equal(claimedPayload.cmq.confirmation, null, 'the forged record never reached the database');
+    assert.equal(
+      claimedPayload.cmq.sourceEvidence.approval.by,
+      owner.userId,
+      'the teacher’s explicit approval of the content is recorded'
+    );
   });
 
   await t.test('R1/R2 behaviour still holds on imported rows', async () => {
