@@ -146,6 +146,30 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
+    // 4a. The newest migration is the CMQ answer confirmation. Its down removes
+    //     only its own table (the throwaway database holds no confirmation row,
+    //     so the data-safety guard allows it) and leaves the review and approval
+    //     tables it belongs beside exactly as they were.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const confirmationArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_answer_confirmations'`
+    );
+    assert.deepEqual(
+      confirmationArtifacts.map((row: any) => row.name),
+      [],
+      'answer-confirmation rollback removes its table'
+    );
+    const approvalsAfterConfirmationRollback = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'cmq_import_approvals'`
+    );
+    assert.equal(
+      approvalsAfterConfirmationRollback.length,
+      1,
+      'and leaves the approvals table the review still needs'
+    );
+
     // 4b. The newest migration is the CMQ question registry. Its down removes
     //     the table, both of its triggers and both of its functions, and it
     //     leaves every `questions` row untouched. Re-applying `up()` rebuilds
@@ -291,14 +315,14 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The six migrations rolled back above are the newest six in the registry:
-    // content-revision, credentials, the CMQ review policy, the uploaded source
-    // document the review is grounded in, its foreign keys, and the CMQ question
-    // registry.
+    // The seven migrations rolled back above are the newest seven in the
+    // registry: content-revision, credentials, the CMQ review policy, the
+    // uploaded source document the review is grounded in, its foreign keys, the
+    // CMQ question registry, and the CMQ answer confirmation.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-6),
-      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity and registry migrations in order'
+      migrationNames.slice(-7),
+      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry and answer-confirmation migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

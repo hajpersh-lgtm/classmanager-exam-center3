@@ -114,6 +114,23 @@
     item.draft.status = Q.deriveStatus(item.draft);
     item.approved = false;
     item.approvalHash = null;
+    // The answer confirmation was given for the key that existed then; the edit
+    // cleared it on the draft itself, so the review screen asks the server for a
+    // new one before the question may be approved again.
+    return item;
+  }
+
+  /**
+   * Records the server's answer confirmation for one draft.
+   *
+   * The flag lives on the draft, where the automatic-mode rule reads it, and it
+   * is only the screen's memory of a decision the server already stored: the
+   * caller sets it after the confirmation route answered, and the approval and
+   * import gates re-check the server's own signed record.
+   */
+  function confirmAnswer(session, key) {
+    const item = find(session, key);
+    item.draft.answerConfirmed = true;
     return item;
   }
 
@@ -249,6 +266,7 @@
     isImportable: isImportable,
     update: update,
     approve: approve,
+    confirmAnswer: confirmAnswer,
     revoke: revoke,
     exclude: exclude,
     move: move,

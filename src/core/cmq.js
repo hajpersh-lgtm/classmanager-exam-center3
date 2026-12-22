@@ -85,7 +85,10 @@
     numeric: 'numeric',
     short_answer: 'short'
   };
-  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric', 'short'];
+  // The six app types the live grader scores by itself. `short` and `essay` are
+  // deliberately absent: the fully automatic CMQ mode may not produce them,
+  // while every other part of the product keeps supporting them.
+  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric'];
 
   const DIFFICULTY_MAP = {
     easy: 'آسان',
@@ -1415,6 +1418,27 @@
   }
 
   /**
+   * Whether a draft's answer origin can carry a fully automatic question.
+   *
+   * The package states where its key came from: `explicit` (the document stated
+   * it), `inferred` (the same document supports it), or `teacher_confirmed` (a
+   * teacher rewrote the key in the review screen). The last one is the only
+   * origin a client can claim for itself, so it counts only together with an
+   * explicit confirmation of that key — `answerConfirmed`, which in Server Mode
+   * is set only after the server recorded the teacher's confirmation and which
+   * an edit clears again. `unknown` means the answer has no traceable origin, so
+   * it can never be approved or imported in this mode — the same rule the server
+   * applies in `assertAutoGradeOnlyDraft`, where the confirmation is a signed
+   * record rather than a flag.
+   */
+  function hasTraceableAnswerProvenance(draft) {
+    const provenance = draft && draft.provenance;
+    return provenance === 'explicit' ||
+      provenance === 'inferred' ||
+      (provenance === 'teacher_confirmed' && draft.answerConfirmed === true);
+  }
+
+  /**
    * Strict gate used when the teacher selected essay-to-auto-grade conversion.
    * A question must map to a type the live grader handles and pass the same
    * answer/score validation used by the review workspace. Inferred answers are
@@ -1430,18 +1454,13 @@
     rows.forEach((draft, index) => {
       const number = U.faNum(index + 1);
       if (!draft || AUTO_GRADABLE_TYPES.indexOf(draft.type) < 0) {
-        issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع تشریحی یا پشتیبانی‌نشده باقی مانده است.', 'error'));
+        issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده در این حالت مجاز نیست.', 'error'));
         return;
       }
       // A structurally valid answer is not enough: its origin must be
-      // traceable. AI-inferred answers remain reviewable, and a teacher may
-      // explicitly confirm an answer after editing it. Unknown provenance is
-      // never allowed through the conversion-only import gate.
-      const hasTrustedAnswerProvenance =
-        draft.provenance === 'explicit' ||
-        draft.provenance === 'inferred' ||
-        (draft.provenance === 'teacher_confirmed' && draft.edited === true);
-      if (!hasTrustedAnswerProvenance) {
+      // traceable. Unknown provenance is never allowed through the
+      // conversion-only approval and import gates.
+      if (!hasTraceableAnswerProvenance(draft)) {
         issues.push(issue('AUTO_GRADE_PROVENANCE_REQUIRED', 'منشأ پاسخ سؤال ' + number + ' نامشخص یا تأیید معلم آن قابل احراز نیست؛ پاسخ باید از منبع استخراج، به‌صورت علمی استنباط، یا در همین بازبینی توسط معلم تأیید شود.', 'error'));
         return;
       }
@@ -1454,6 +1473,19 @@
 
   function isAutoGradableDraft(draft) {
     return autoGradeConversionIssues([draft]).length === 0;
+  }
+
+  /**
+   * The sentence a review card shows when the auto-grade mode blocks approval.
+   * It names the reason the teacher has to act on — the type or the answer —
+   * instead of a generic refusal.
+   */
+  const AUTO_GRADE_BLOCK_MESSAGE =
+    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال، ساختار پاسخ یا منشأ پاسخ آن باید اصلاح شود.';
+
+  /** Why this draft can not be approved in auto-grade mode, or `null`. */
+  function autoGradeBlockReason(draft) {
+    return isAutoGradableDraft(draft) ? null : AUTO_GRADE_BLOCK_MESSAGE;
   }
 
   /**
@@ -1894,6 +1926,9 @@
       formulas: CM.schema.normalizeFormulas(data.formulas),
       assets: [],
       provenance: 'teacher_confirmed',
+      // A question the teacher writes here has no server-recorded answer
+      // confirmation behind it, so its key starts unconfirmed like any other.
+      answerConfirmed: false,
       confidence: { overall: null, text: null, options: null, answer: null, score: null, image: null },
       extractorWarnings: [],
       warnings: [],
@@ -2014,6 +2049,10 @@
     const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
       p.pairs != null || p.numericAnswer != null || p.tolerance != null;
     if (answerTouched) next.provenance = 'teacher_confirmed';
+    // A rewritten key starts unconfirmed: the confirmation belongs to the key
+    // that was confirmed, so an edit clears it and the teacher confirms the new
+    // one explicitly (Server Mode: a signed record; offline: the edit itself).
+    if (answerTouched) next.answerConfirmed = false;
     next.edited = true;
     next.approved = false;
 
@@ -2132,8 +2171,12 @@
     missingMandatoryFields,
     isTeacherApprovable,
     isApprovable,
+    AUTO_GRADABLE_TYPES,
+    AUTO_GRADE_BLOCK_MESSAGE,
     autoGradeConversionIssues,
+    hasTraceableAnswerProvenance,
     isAutoGradableDraft,
+    autoGradeBlockReason,
     createDraftQuestion,
     applyDraftPatch,
     toServerPayload,

@@ -103,17 +103,57 @@
   let rememberedSubject = '';
 
   /**
-   * The starting grade/subject of a new question: the pair this teacher saved
-   * last, then the grade from their profile. A suggestion only — the form never
-   * restricts the list and the teacher can switch at any time.
+   * The grade of the class the teacher is working in: the one the caller names
+   * as active, or the class they last picked in this session. `''` when there is
+   * no such class, so every caller can fall through to its own next source.
    */
-  function taxonomyDefaults(me) {
+  function activeClassGrade(context) {
+    const ctx = context || {};
+    const classes = (Array.isArray(ctx.classes) ? ctx.classes : []).filter(Boolean);
+    const classId = ctx.activeClassId || remembered;
+    if (!classId) return '';
+    const active = classes.find((row) => row.id === classId);
+    return (active && active.grade) || '';
+  }
+
+  /**
+   * The grade a form starts with, resolved from the context the teacher is
+   * already working in — never from a constant:
+   *   1. the class the teacher is working on (its own grade),
+   *   2. the only class of the workspace,
+   *   3. the workspace default grade,
+   *   4. the grade stored on the teacher profile.
+   * A grade a form shows is only a starting value; changing it there never
+   * rewrites any of these sources.
+   */
+  function defaultGrade(context) {
+    const ctx = context || {};
+    const classes = (Array.isArray(ctx.classes) ? ctx.classes : []).filter(Boolean);
+    const active = activeClassGrade(ctx);
+    if (active) return active;
+    if (classes.length === 1 && classes[0].grade) return classes[0].grade;
+    const workspace = ctx.workspace || {};
+    const stored = (workspace.settings && workspace.settings.defaultGrade) || workspace.defaultGrade || '';
+    if (stored) return stored;
+    return grade(ctx.session);
+  }
+
+  /**
+   * The starting grade/subject of a new question, in this order:
+   *   1. the grade of the class the teacher is working in,
+   *   2. the pair this teacher saved last (a stored value, so only a fallback),
+   *   3. the grade the workspace or the profile already states.
+   * A grade the teacher picked in an open form is never rewritten here: the
+   * form owns its own selection, and this only seeds a form that has none.
+   */
+  function taxonomyDefaults(me, context) {
     const p = profile(me);
     // The profile's first taught subject seeds a brand-new question; a subject
     // the teacher actually saved last wins over it.
     const taught = Array.isArray(p.teachingSubjects) ? p.teachingSubjects.filter(Boolean) : [];
+    const ctx = Object.assign({}, context || {}, { session: me });
     return {
-      grade: rememberedGrade || (p && p.grade) || '',
+      grade: activeClassGrade(ctx) || rememberedGrade || defaultGrade(ctx) || (p && p.grade) || '',
       subject: rememberedSubject || taught[0] || ''
     };
   }
@@ -147,6 +187,8 @@
     resolveClass: resolveClass,
     remember: remember,
     persist: persist,
+    activeClassGrade: activeClassGrade,
+    defaultGrade: defaultGrade,
     taxonomyDefaults: taxonomyDefaults,
     rememberTaxonomy: rememberTaxonomy
   };

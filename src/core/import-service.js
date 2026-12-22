@@ -119,6 +119,10 @@
           ignored: result.ignored || [],
           stats: result.stats || null
         },
+        // The mode the package was generated and reviewed in. When it is the
+        // fully automatic mode, only the six auto-gradable types may be
+        // approved and imported from this batch.
+        autoGradeOnly: meta.autoGradeOnly === true,
         // The teacher's own exam total; empty until they state it. The package's
         // manifest total is only a fallback and is never invented here.
         totalScore: null,
@@ -160,6 +164,11 @@
       // The edit is validated by the shared schema and nothing else: it is not
       // compared with a document, a page or a match verdict.
       const next = Q.applyDraftPatch(current, patch);
+      // Offline there is no server to record an answer confirmation, so the
+      // teacher's own edit in their own workspace is the explicit confirmation of
+      // the key they just typed. Server Mode leaves the flag cleared and asks the
+      // server for a signed record instead.
+      if (next.provenance === 'teacher_confirmed') next.answerConfirmed = true;
       next.id = current.id;
       next.order = current.order;
       next.cmqId = current.cmqId;
@@ -177,6 +186,11 @@
     return store().update((st) => {
       const batch = requireEditableBatch(st, batchId);
       const draft = Q.createDraftQuestion(input, batch.questions.length);
+      // A question the teacher writes in their own offline workspace carries the
+      // key they typed: there is no server here to record a confirmation against,
+      // so it starts confirmed locally. Server Mode asks the server for a signed
+      // record instead.
+      if (draft.provenance === 'teacher_confirmed') draft.answerConfirmed = true;
       draft.id = newDraftId();
       batch.questions.push(draft);
       reindex(batch);
@@ -228,6 +242,11 @@
       if (approved && !Q.isTeacherApprovable(draft)) {
         const missing = Q.missingMandatoryFields(draft).map((row) => row.label).join('، ');
         U.fail('NOT_APPROVABLE', 'این سؤال کامل نیست و تأیید نمی‌شود؛ فیلدهای ناقص: ' + missing);
+      }
+      // The auto-grade mode is a type rule, not a warning: a short-answer or
+      // essay question can not be approved into it, however complete it is.
+      if (approved && batch.autoGradeOnly && !Q.isAutoGradableDraft(draft)) {
+        U.fail('NOT_AUTO_GRADABLE', Q.AUTO_GRADE_BLOCK_MESSAGE);
       }
       draft.approved = !!approved;
       draft.approvedAt = approved ? U.nowIso() : null;
@@ -409,7 +428,16 @@
     if (batch.status === 'committed') U.fail('LOCKED', 'این بسته قبلاً به بانک سؤال منتقل شده است.');
     const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && Q.isTeacherApprovable(q));
     if (!approved.length) U.fail('EMPTY', 'هیچ سؤال تأییدشده‌ای برای انتقال به بانک وجود ندارد.');
-
+    // The auto-grade mode is enforced again at the door of the bank: a batch
+    // generated in that mode carries only the six types the grader scores, so
+    // no approval and no later edit can smuggle a short-answer or essay in.
+    if (batch.autoGradeOnly) {
+      const blocked = approved.filter((q) => !Q.isAutoGradableDraft(q));
+      if (blocked.length) {
+        U.fail('NOT_AUTO_GRADABLE', Q.AUTO_GRADE_BLOCK_MESSAGE + ' سؤال‌های نامناسب: ' +
+          blocked.map((q) => U.faNum(q.number || 0)).join('، '));
+      }
+    }
     // The exam total is the reference the teacher stated. A batch whose marks do
     // not add up is stopped here with the difference named; nothing is repaired
     // silently on the way into the bank.

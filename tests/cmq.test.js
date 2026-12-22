@@ -289,9 +289,10 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
   }));
   assert.equal(result.ok, true);
   assert.deepEqual(result.questions.map((q) => q.type), ['mcq', 'multi', 'tf', 'essay', 'fill', 'matching', 'numeric', 'short']);
-  const autoGradeQuestions = result.questions.filter((q) => q.type !== 'essay');
-  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(autoGradeQuestions), [], 'all seven grader-supported types pass the strict conversion gate');
+  const autoGradeQuestions = result.questions.filter((q) => q.type !== 'essay' && q.type !== 'short');
+  assert.deepEqual(CM.CMQ.autoGradeConversionIssues(autoGradeQuestions), [], 'all six grader-supported types pass the strict conversion gate');
   assert.ok(CM.CMQ.autoGradeConversionIssues([result.questions.find((q) => q.type === 'essay')]).length > 0, 'essay is rejected in conversion mode');
+  assert.ok(CM.CMQ.autoGradeConversionIssues([result.questions.find((q) => q.type === 'short')]).length > 0, 'short answer is rejected in conversion mode');
   result.questions.forEach((draft) => assert.notEqual(draft.status, 'invalid', draft.type + ' should be valid'));
 
   const batch = CM.ImportService.createBatch(result, { fileName: 'eight-types.cmq.zip', size: 1024 });
@@ -334,7 +335,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
     Object.assign({}, base, { id: 'auto-4', type: 'fill_blank', text: 'پایتخت فرانسه ...... است.', options: [], answer: { value: 'پاریس', provenance: 'explicit' } }),
     Object.assign({}, base, { id: 'auto-5', type: 'matching', text: 'موارد را وصل کنید.', options: [], answer: { value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }], provenance: 'explicit' } }),
     Object.assign({}, base, { id: 'auto-6', type: 'numeric', text: 'پاسخ عددی', options: [], answer: { value: 42, provenance: 'explicit' } }),
-    Object.assign({}, base, { id: 'auto-7', type: 'short_answer', text: 'ماده وراثتی چیست؟', options: [], answer: { value: 'DNA', provenance: 'explicit' } })
+    Object.assign({}, base, { id: 'auto-7', type: 'fill_blank', text: 'مادهٔ وراثتی ...... نام دارد.', options: [], answer: { value: 'DNA', provenance: 'explicit' } })
   ];
   const parsed = await validate(buildPackage({
     questions,
@@ -342,7 +343,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
     manifestOverrides: {
       questionCount: 7,
       assetCount: 0,
-      questionTypes: ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric', 'short_answer'],
+      questionTypes: ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric'],
       source: { fileName: 'converted.pdf', pageCount: 4, subject: 'علوم', grade: 'هشتم', language: 'fa' }
     }
   }));
@@ -397,13 +398,13 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
     pairs[pair.id] = visibleOption.id;
   });
 
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.mcq.id, 0, student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.multi.id, [0, 2], student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.tf.id, true, student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.fill.id, 'پاریس', student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.matching.id, pairs, student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.numeric.id, '۴۲', student.id);
-  CM.Service.saveAttemptAnswer(started.attempt.id, byType.short.id, 'dna', student.id);
+  // Every question is answered from the teacher-side key; a second fill-blank
+  // question carries its own accepted answer.
+  const answerByType = { mcq: 0, multi: [0, 2], tf: true, fill: 'پاریس', matching: pairs, numeric: '۴۲' };
+  started.attempt.examSnapshot.questions.forEach((question) => {
+    const value = question.type === 'fill' && /وراثتی/.test(String(question.text || '')) ? 'DNA' : answerByType[question.type];
+    CM.Service.saveAttemptAnswer(started.attempt.id, question.id, value, student.id);
+  });
   const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
   const graded = CM.Service.getSubmission(submitted.submission.id);
   assert.equal(graded.answers.length, 7);

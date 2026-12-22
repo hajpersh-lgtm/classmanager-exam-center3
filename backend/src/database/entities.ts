@@ -1462,6 +1462,38 @@ export class CmqImportApproval {
 }
 
 /**
+ * One authenticated teacher's explicit confirmation that a reviewed CMQ draft's
+ * *answer key* is correct.
+ *
+ * It is deliberately not the same record as `CmqImportApprovals`: approving a
+ * question's content says nothing about its answer, and confirming the answer
+ * says nothing about the rest of the question. The automatic mode needs both —
+ * the content approval to import, and this record before a key the teacher
+ * rewrote may count as a traceable `teacher_confirmed` origin.
+ *
+ * The fingerprints bind it to what was confirmed: `answer_fingerprint` covers
+ * the normalized answer and `content_hash` the whole reviewed content, so a
+ * later edit to either invalidates it instead of inheriting it. `signature` is
+ * the server's HMAC over every field and the session it was issued for, so a
+ * row that is not exactly what this server issued proves nothing. The row is
+ * removed with the review session's approvals once the draft is imported.
+ */
+@Entity('cmq_answer_confirmations')
+@Unique('cmq_answer_confirmations_review_draft_uq', ['reviewId', 'draftKey'])
+@Index('cmq_answer_confirmations_owner_idx', ['workspaceId', 'teacherId', 'reviewId'])
+export class CmqAnswerConfirmation {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'review_id', type: 'uuid' }) reviewId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'teacher_id', type: 'uuid' }) teacherId: string;
+  @Column({ name: 'draft_key', type: 'varchar', length: 64 }) draftKey: string;
+  @Column({ name: 'answer_fingerprint', type: 'varchar', length: 64 }) answerFingerprint: string;
+  @Column({ name: 'content_hash', type: 'varchar', length: 64 }) contentHash: string;
+  @Column({ name: 'confirmed_at', ...ts }) confirmedAt: Date;
+  @Column({ type: 'varchar', length: 64 }) signature: string;
+}
+
+/**
  * One uploaded source document, as the server itself read it.
  *
  * CMQ grounds every imported question in a document the *teacher* uploaded, not
@@ -1821,6 +1853,7 @@ export const ENTITIES = [
   BackupSetting,
   CmqImportReview,
   CmqImportApproval,
+  CmqAnswerConfirmation,
   CmqSourceDocument,
   CmqQuestionRegistry,
   EducationalSource,

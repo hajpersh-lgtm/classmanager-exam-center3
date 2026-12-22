@@ -135,9 +135,28 @@ test('review session — conversion mode rejects unknown answer provenance but a
   assert.deepEqual(R.approve(unverifiedClaim, 'q-1', 'h-claim'), { approved: false, reason: 'auto_grade_required' },
     'a package cannot claim that a teacher confirmed its answer');
 
-  const confirmed = R.create(reportOf([mcq({ provenance: 'teacher_confirmed', edited: true })]), { autoGradeOnly: true });
+  // A rewritten key is a claim until the teacher confirms the key itself: the
+  // server records that as a signed answer confirmation, and the session only
+  // knows it happened once the confirmation route answered.
+  const edited = R.create(reportOf([mcq({ provenance: 'teacher_confirmed', edited: true })]), { autoGradeOnly: true });
+  assert.deepEqual(R.approve(edited, 'q-1', 'h-edited'), { approved: false, reason: 'auto_grade_required' },
+    'an edit alone does not confirm the answer');
+
+  const confirmed = R.create(
+    reportOf([mcq({ provenance: 'teacher_confirmed', edited: true, answerConfirmed: true })]),
+    { autoGradeOnly: true }
+  );
   assert.deepEqual(R.approve(confirmed, 'q-1', 'h-confirmed'), { approved: true, reason: null });
-  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible only after a teacher edit');
+  assert.equal(R.payloads(confirmed).length, 1, 'a teacher-confirmed answer is eligible once it is confirmed');
+
+  // Confirming the key is its own action, and a later edit clears it: the
+  // confirmation belonged to the key that existed then.
+  assert.equal(confirmed.items[0].draft.answerConfirmed, true);
+  R.update(confirmed, 'q-1', { correct: 0 });
+  assert.equal(confirmed.items[0].draft.answerConfirmed, false, 'an edit withdraws the answer confirmation');
+  assert.deepEqual(R.approve(confirmed, 'q-1', 'h-after-edit'), { approved: false, reason: 'auto_grade_required' });
+  R.confirmAnswer(confirmed, 'q-1');
+  assert.deepEqual(R.approve(confirmed, 'q-1', 'h-reconfirmed'), { approved: true, reason: null });
 });
 
 test('review session — an explicit approval makes exactly that question importable', () => {

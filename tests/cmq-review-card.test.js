@@ -125,6 +125,44 @@ test('review card — a score the package stated is editable and named as the pa
   assert.ok(card.textContent.indexOf('بارم اعلام‌شده در بسته') >= 0, 'the hint names the package, not a PDF');
 });
 
+test('review card — a rewritten key gets its own confirmation action, apart from approval', () => {
+  const calls = [];
+  const edited = completeDraft({ provenance: 'teacher_confirmed', edited: true, answerConfirmed: false });
+  const card = renderCard(edited, {
+    autoGradeOnly: true,
+    answerConfirmed: false,
+    onApprove: (value) => calls.push(['approve', value]),
+    onConfirmAnswer: () => calls.push(['confirm'])
+  });
+  const confirm = buttons(card).find((button) => button.textContent.indexOf('تأیید درستی پاسخ') >= 0);
+  assert.ok(confirm, 'the automatic mode offers an explicit answer confirmation');
+  confirm.click();
+  assert.deepEqual(calls, [['confirm']], 'confirming the key is not approving the question');
+  assert.ok(
+    card.textContent.indexOf('تأیید محتوای سؤال، درستی پاسخ را تأیید نمی‌کند') >= 0,
+    'the card says the two decisions are different'
+  );
+
+  // Outside the automatic mode a rewritten key needs no separate confirmation,
+  // and once it is confirmed the card says so instead of offering the action.
+  const manual = renderCard(edited, { autoGradeOnly: false });
+  assert.equal(
+    buttons(manual).some((button) => button.textContent.indexOf('تأیید درستی پاسخ') >= 0),
+    false,
+    'the ordinary mode has no answer-confirmation step'
+  );
+  const done = renderCard(
+    Object.assign({}, edited, { answerConfirmed: true }),
+    { autoGradeOnly: true, answerConfirmed: true }
+  );
+  assert.equal(
+    buttons(done).some((button) => button.textContent.indexOf('تأیید درستی پاسخ') >= 0),
+    false,
+    'a confirmed key is not offered for confirmation again'
+  );
+  assert.ok(done.textContent.indexOf('پاسخ تأییدشده') >= 0, 'the confirmed key is shown as confirmed');
+});
+
 test('review card — the missing-fields notice lists exactly what the server requires', () => {
   const draft = completeDraft({ subject: '', chapter: '', topic: '' });
   const notice = C.missingFieldsNotice(draft);
