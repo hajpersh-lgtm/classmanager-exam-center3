@@ -164,7 +164,9 @@ test('an unsigned row can not claim ordinary, and a signed ordinary row contradi
 
 test('the exam gate refuses a CMQ row whose marker was removed, and an unclassified row', () => {
   const id = randomUUID();
-  assert.equal(cmqExamVerdict({ text: 'x' }, null, id, 'cmq'), 'needs_review');
+  // A CMQ row with no provable approval is `needs_approval`: the gate asks for
+  // the teacher's signed approval, never for a source-document verdict.
+  assert.equal(cmqExamVerdict({ text: 'x' }, null, id, 'cmq'), 'needs_approval');
   assert.equal(cmqExamVerdict({ text: 'x' }, null, id, 'legacy_unclassified'), 'unclassified');
   assert.equal(cmqExamVerdict({ text: 'x' }, null, id, 'ordinary'), 'not_cmq');
   // A caller with no registry answer is never allowed to call it ordinary.
@@ -345,7 +347,7 @@ test('CMQ registry — a question keeps its identity when its payload does not',
 
     const exam = await createExam(owner, [cmqId], 'آزمون بدون نشانگر');
     assert.equal(exam.status, 422, 'a CMQ question without its grounding block is refused at attach');
-    assert.match(String(exam.body.error?.message || ''), /تطبیق|بازبینی/);
+    assert.match(String(exam.body.error?.message || ''), /تأیید معلم/, 'the refusal asks for the teacher’s signed approval');
   });
 
   await t.test('replacing the marker with null, a string, a number or an array still fails closed', async () => {

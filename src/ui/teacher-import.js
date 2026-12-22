@@ -90,27 +90,24 @@
         D.badge(U.faNum(stats.byStatus.invalid || 0) + ' ناقص', 'red'),
         D.badge(U.faNum(stats.assetCount || 0) + ' تصویر', 'gray')
       ));
-      // The content verdict is per question: a rejected question never blocks
-      // the package, and the teacher sees its number and reason here.
-      const content = stats.content;
-      if (content && content.total) {
+      // Completeness is the per-question verdict this workflow runs on: a
+      // question missing a mandatory field never blocks the package, and the
+      // teacher sees which question still needs what. No source document is
+      // read, uploaded or compared here.
+      const questions = Array.isArray(result.questions) ? result.questions : [];
+      const incomplete = questions.filter((q) => !Q.isTeacherApprovable(q));
+      if (questions.length) {
         wrap.appendChild(h('div', { class: 'chip-row', style: { marginTop: '8px' } },
-          D.badge(U.faNum(content.verified) + ' مطابق منبع', 'green'),
-          D.badge(U.faNum(content.needsReview) + ' نیازمند بررسی', 'orange'),
-          D.badge(U.faNum(content.rejected) + ' ردشده', content.rejected ? 'red' : 'gray')
+          D.badge(U.faNum(questions.length - incomplete.length) + ' کامل و آمادهٔ تأیید', 'green'),
+          D.badge(U.faNum(incomplete.length) + ' نیازمند تکمیل', incomplete.length ? 'orange' : 'gray')
         ));
-        if (!content.sourcePages) {
-          // Grounding needs the text the app itself extracted from the uploaded
-          // document. The page text a package carries is not evidence, so in the
-          // offline app nothing can be verified — every question stays in review.
-          wrap.appendChild(D.notice('هیچ صفحه‌ای از سند بارگذاری‌شده در دسترس نیست؛ تطبیق سؤال با متن خودِ فایل فقط در نسخهٔ سروری و پس از بارگذاری سند منبع انجام می‌شود. تا آن زمان همهٔ سؤال‌ها «نیازمند بررسی» می‌مانند.', 'warn'));
-        }
-        if (content.rejectedQuestions.length) {
+        if (incomplete.length) {
           const list = h('div', { class: 'cmq-rejected-list', style: { marginTop: '8px' } });
-          content.rejectedQuestions.forEach((row) => {
+          incomplete.slice(0, 12).forEach((row, index) => {
+            const missing = Q.missingMandatoryFields(row).map((item) => item.label).join('، ');
             list.appendChild(h('div', { class: 'cmq-rejected-item' },
-              h('b', { text: 'سؤال ' + row.number }),
-              h('p', { text: row.reasons.join(' ') || 'محتوای این سؤال با فایل منبع تطبیق داده نشد.' })
+              h('b', { text: 'سؤال ' + U.faNum(row.number || index + 1) }),
+              h('p', { text: 'فیلدهای ناقص: ' + missing })
             ));
           });
           wrap.appendChild(list);
@@ -409,8 +406,11 @@
 
   function questionCard(batch, q, index, total) {
     const locked = batch.status === 'committed';
-    const rejected = Q.isContentRejected(q);
-    const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (rejected ? ' is-rejected' : '') });
+    // Approval is decided by completeness alone: a question with every mandatory
+    // field present can be approved by the teacher, and no source document is
+    // part of that decision.
+    const approvable = Q.isTeacherApprovable(q);
+    const card = h('article', { class: 'cmq-q cmq-q-' + q.status + (approvable ? '' : ' is-incomplete') });
     // Filled by syncTypeBlocks, so the badge always describes the selected type.
     const gradingSlot = h('span', { class: 'chip-row' });
 
@@ -469,6 +469,13 @@
     // The subject is chosen from the standard catalog of the package's grade,
     // so one subject is never stored under two spellings. A subject the catalog
     // does not know stays visible as its own option instead of being dropped.
+    // The grade is a mandatory field: a package that states none leaves it empty
+    // and the teacher picks it here, so a question is never approved with an
+    // invented level.
+    const grade = D.select(
+      [{ value: '', label: '— انتخاب نشده —' }].concat((S.GRADES || []).map((name) => ({ value: name, label: name }))),
+      q.grade || ''
+    );
     const subjectNames = subjectChoices(batch, q.subject);
     const subject = D.select(
       [{ value: '', label: '— انتخاب نشده —' }].concat(subjectNames.map((name) => ({ value: name, label: name }))),
@@ -619,7 +626,19 @@
     formulas.addEventListener('input', paintFormulas);
     paintFormulas();
 
+    // The editor's warnings are built with the field list instead of being
+    // inserted into it afterwards, so the card renders the same way everywhere.
+    const fieldNotices = [];
+    if (q.type === 'unsupported') {
+      fieldNotices.push(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'));
+    }
+    if (!approvable) {
+      const missing = Q.missingMandatoryFields(q).map((row) => row.label).join('، ');
+      fieldNotices.push(D.notice('این سؤال کامل نیست و تا تکمیل فیلدهای اجباری قابل تأیید نیست: ' + missing, 'warn'));
+    }
+
     const fields = h('div', { class: 'cmq-fields' },
+      fieldNotices,
       D.field('متن سؤال', text),
       h('div', { class: 'cmq-field-row' },
         D.field('نوع سؤال', typeSelect),
@@ -632,19 +651,12 @@
       tfBlock,
       matchingBlock,
       numericBlock,
-      h('div', { class: 'cmq-field-row' }, D.field('درس', subject), D.field('موضوع', topic)),
+      h('div', { class: 'cmq-field-row' }, D.field('پایه', grade), D.field('درس', subject), D.field('موضوع', topic)),
       h('div', { class: 'cmq-field-row' }, D.field('شماره درس', lesson), D.field('تا درس', lessonTo, 'برای بازهٔ درس‌ها؛ مثلاً ۱۰ تا ۱۵.'), D.field('فصل', chapter)),
       D.field('توضیح / معیار تصحیح', explanation),
       D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
     );
-    if (q.type === 'unsupported') {
-      fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
-    }
-    if (rejected) {
-      fields.insertBefore(D.notice('این سؤال از نظر محتوایی رد شده است: ' + (q.content.reasons || []).map((row) => row.message).join(' ') + ' اگر محتوا با فایل منبع می‌خواند، پاسخ یا شماره صفحه را اصلاح کنید.', 'warn'), fields.firstChild);
-    }
-
     const body = h('div', { class: 'cmq-q-body' }, fields, sourcePanel(q));
     card.appendChild(body);
 
@@ -658,6 +670,7 @@
           text: text.value,
           type: type,
           points: points.value === '' ? null : Number(points.value),
+          grade: grade.value,
           subject: subject.value,
           topic: topic.value,
           chapter: chapter.value,
@@ -704,12 +717,12 @@
 
     const approveBtn = q.approved
       ? D.button('لغو تأیید', { variant: 'secondary', small: true, disabled: locked, onclick: () => setApproved(batch, q, false, locked) })
-      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid' || rejected, onclick: () => setApproved(batch, q, true, locked) });
+      : D.button('تأیید سؤال', { small: true, icon: 'check', disabled: locked || q.status === 'invalid' || !approvable, onclick: () => setApproved(batch, q, true, locked) });
 
     const footer = h('div', { class: 'cmq-q-foot' },
       saveBtn,
       approveBtn,
-      h('span', { class: 'tiny muted', text: q.status === 'invalid' ? 'تا رفع خطاها تأیید ممکن نیست.' : q.approved ? 'این سؤال برای انتقال به بانک آماده است.' : 'پس از بازبینی، تأیید کنید.' })
+      h('span', { class: 'tiny muted', text: !approvable ? 'تا تکمیل فیلدهای اجباری تأیید ممکن نیست.' : q.approved ? 'این سؤال برای انتقال به بانک آماده است.' : 'پس از بازبینی، تأیید کنید.' })
     );
     card.appendChild(footer);
     return card;
@@ -876,8 +889,7 @@
 
     container.appendChild(D.pageHead(
       'بازبینی بسته: ' + batch.fileName,
-      (batch.manifest && batch.manifest.source && batch.manifest.source.fileName ? 'سند منبع: ' + batch.manifest.source.fileName + ' · ' : '') +
-        'سؤال‌ها فقط پس از تأیید شما به بانک سؤال منتقل می‌شوند.',
+      'سؤال‌ها فقط پس از تأیید شما به بانک سؤال منتقل می‌شوند؛ تأیید با بررسی خود شما و بر اساس کامل‌بودن سؤال ثبت می‌شود.',
       [
         D.button('بازگشت', { variant: 'ghost', icon: 'arrowRight', onclick: () => CM.shell.navigate('import') })
       ]
@@ -888,7 +900,7 @@
       D.badge(U.faNum(counts.high) + ' مطمئن', 'green'),
       D.badge(U.faNum(counts.review) + ' نیازمند بازبینی', 'orange'),
       D.badge(U.faNum(counts.invalid) + ' ناقص', 'red'),
-      counts.rejected ? D.badge(U.faNum(counts.rejected) + ' ردشده', 'red') : null,
+      counts.incomplete ? D.badge(U.faNum(counts.incomplete) + ' نیازمند تکمیل', 'orange') : null,
       D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
       D.badge(U.faNum(counts.committed) + ' منتقل‌شده', counts.committed ? 'violet' : 'gray')
     );

@@ -72,10 +72,14 @@
   }
 
   function summarizeBatch(batch) {
-    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, approved: 0, committed: 0 };
+    const counts = { total: batch.questions.length, high: 0, review: 0, invalid: 0, rejected: 0, incomplete: 0, approved: 0, committed: 0 };
     batch.questions.forEach((q) => {
       counts[q.status] = (counts[q.status] || 0) + 1;
+      // `rejected` is a legacy content verdict kept for old packages; the count
+      // that decides the workflow now is how many questions are still missing a
+      // mandatory field and therefore can not be approved yet.
       if (Q.isContentRejected(q)) counts.rejected += 1;
+      if (!Q.isTeacherApprovable(q)) counts.incomplete += 1;
       if (q.approved) counts.approved += 1;
       if (q.bankQuestionId) counts.committed += 1;
     });
@@ -115,9 +119,15 @@
     if (!result || !result.ok) U.fail('VALIDATION', 'بسته معتبر نیست؛ ابتدا خطاهای گزارش را برطرف کنید.');
     const meta = fileMeta || {};
     return store().update((st) => {
+      // The package states its own grade; a draft that carries none starts with
+      // that value, exactly as the server payload already does. Nothing is
+      // invented — a package that states no grade leaves the field empty, and the
+      // mandatory-field rule then refuses approval until the teacher fills it.
+      const manifestGrade = result.manifest && result.manifest.source ? result.manifest.source.grade : '';
       const questions = result.questions.map((draft, index) => Object.assign({}, draft, {
         id: newDraftId(),
         order: index,
+        grade: draft.grade || manifestGrade || '',
         assets: (draft.assets || []).map((asset) => ({
           path: asset.path,
           mime: asset.mime,
@@ -249,16 +259,13 @@
       if (approved && draft.status === 'invalid') {
         U.fail('NOT_APPROVABLE', 'این سؤال هنوز ناقص است؛ ابتدا خطاهای مشخص‌شده را برطرف کنید.');
       }
-      // A question the uploaded source does not support is rejected on its own,
-      // never silently: the teacher sees the reason on the card.
-      if (approved && Q.isContentRejected(draft)) {
-        const reason = (draft.content.reasons || []).map((row) => row.message).filter(Boolean).join(' ');
-        U.fail('NOT_APPROVABLE', 'این سؤال از نظر محتوایی رد شده است و تأیید نمی‌شود؛ ' + reason);
-      }
-      // A level nobody stated is never invented at the last step: the question
-      // waits for the teacher instead of entering the bank as «آسان».
-      if (approved && !draft.difficulty) {
-        U.fail('NOT_APPROVABLE', 'سطح دشواری این سؤال مشخص نشده است؛ ابتدا آن را انتخاب کنید.');
+      // Approval is the teacher's decision about a complete question: no source
+      // document is required and a content verdict never overrides it. An
+      // incomplete question is refused here with the fields it still needs, so
+      // the same rule decides the button in the browser and this call.
+      if (approved && !Q.isTeacherApprovable(draft)) {
+        const missing = Q.missingMandatoryFields(draft).map((row) => row.label).join('، ');
+        U.fail('NOT_APPROVABLE', 'این سؤال کامل نیست و تأیید نمی‌شود؛ فیلدهای ناقص: ' + missing);
       }
       draft.approved = !!approved;
       draft.approvedAt = approved ? U.nowIso() : null;
@@ -274,7 +281,7 @@
       const batch = requireEditableBatch(st, batchId);
       let approved = 0;
       batch.questions.forEach((q) => {
-        if (q.status === 'high' && !q.approved && !Q.isContentRejected(q)) {
+        if (q.status === 'high' && !q.approved && Q.isTeacherApprovable(q)) {
           q.approved = true;
           q.approvedAt = U.nowIso();
           approved += 1;
@@ -471,7 +478,7 @@
     const batch = getBatch(batchId);
     if (!batch) U.fail('NOT_FOUND', 'بسته ورودی پیدا نشد.');
     if (batch.status === 'committed') U.fail('LOCKED', 'این بسته قبلاً به بانک سؤال منتقل شده است.');
-    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && !Q.isContentRejected(q));
+    const approved = batch.questions.filter((q) => q.approved && q.status !== 'invalid' && !q.bankQuestionId && Q.isTeacherApprovable(q));
     if (!approved.length) U.fail('EMPTY', 'هیچ سؤال تأییدشده‌ای برای انتقال به بانک وجود ندارد.');
 
     // The exam total is the reference the teacher stated. A batch whose marks do

@@ -12,16 +12,16 @@ import { cmqExamVerdict } from '../modules/exams/exam-question-policy';
  * suite pins the server-side rule at every path that attaches a question to an
  * exam — create, update, duplicate and publish:
  *
- *  - only a question whose CMQ verdict is `verified` for exactly its current
- *    content may be attached,
- *  - a `needs_review` question is refused even when a row carrying that verdict
- *    already exists in the bank (an import made under an older policy, a
- *    restored backup), so the exam route never inherits a weaker decision,
+ *  - a complete question the teacher approved — a server-signed approval bound
+ *    to the question row id and the content fingerprint — may be attached,
+ *  - a row without a provable approval is refused even when a legacy content
+ *    verdict is stored on it (an import made under an older policy, a restored
+ *    backup): the verdict gates nothing any more, so the exam route never
+ *    inherits a weaker decision,
  *  - an archived question is refused,
- *  - an edit is re-grounded against the same document: a correction the file
- *    still supports keeps its verdict, and one it can not prove is refused
- *    until the question is reviewed and verified again,
- *  - and the ordinary verified flow still creates, publishes and scores an exam.
+ *  - an edit voids the approval: a question whose content changed is refused
+ *    until a teacher approves the new content again,
+ *  - and the approved flow still creates, publishes and scores an exam.
  *
  * The checks run over real HTTP against the real app and a real PostgreSQL
  * database, because the rule lives on the server and the client is not trusted.
@@ -38,7 +38,7 @@ test('malformed CMQ markers never downgrade a question to ordinary content', () 
   for (const cmq of [null, 'forged', 7, [], false]) {
     assert.equal(
       cmqExamVerdict({ text: 'سؤال', cmq }, null, id),
-      'needs_review',
+      'needs_approval',
       `malformed CMQ marker ${String(cmq)} must fail closed`
     );
   }
@@ -51,7 +51,7 @@ test('malformed CMQ markers never downgrade a question to ordinary content', () 
   assert.equal(cmqExamVerdict({ text: 'سؤال' }, null, id, 'ordinary'), 'not_cmq');
   assert.equal(
     cmqExamVerdict({ text: 'سؤال' }, null, id, 'cmq'),
-    'needs_review',
+    'needs_approval',
     'a CMQ row keeps its gate even when its marker was removed'
   );
 });
@@ -116,7 +116,7 @@ function groundedQuestion(overrides: Record<string, any> = {}) {
   };
 }
 
-test('CMQ questions can only join an exam while their source verdict holds', async (t) => {
+test('CMQ questions can only join an exam on a teacher’s signed approval', async (t) => {
   const testUrl = withDatabase(BASE_URL, DB_NAME);
   process.env.DATABASE_URL_TEST = testUrl;
   process.env.DATABASE_URL = testUrl;
@@ -296,15 +296,23 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     const actor = await teacher('نیازمند بررسی');
     const documentId = await uploadSource(actor);
     // A row exactly as an import made under the earlier policy would leave it:
-    // a stored `needs_review` verdict whose content is the content it was
-    // computed for (so the fingerprint is not what refuses it). The exam route
-    // may not inherit it.
-    const payload = {
+    // a stored `needs_review` verdict and no signed approval. The verdict no
+    // longer gates anything, so what refuses the row is the approval it can not
+    // prove — the exam route never inherits a weaker decision than its own.
+    const content = {
       type: 'mcq',
       text: 'نیروی وارد بر جسم برابر است با',
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل اول',
+      topic: 'نیرو',
+      difficulty: 'آسان',
       options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
       correct: 0,
-      points: 1,
+      points: 1
+    };
+    const payload = {
+      ...content,
       cmq: {
         sourceFile: 'physics-final.pdf',
         page: 1,
@@ -314,13 +322,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
           verdict: 'needs_review',
           documentId,
           fileHash: pdfHash,
-          contentFingerprint: questionContentFingerprint({
-            type: 'mcq',
-            text: 'نیروی وارد بر جسم برابر است با',
-            options: ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب'],
-            correct: 0,
-            points: 1
-          }),
+          contentFingerprint: questionContentFingerprint(content),
           reasons: [{ code: 'CONTENT_ANSWER_NOT_FOUND_IN_TEXT', severity: 'warn' }]
         }
       }
@@ -332,7 +334,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     );
     const refused = await createExam(actor, [inserted[0].id], 'آزمون با سؤال نیازمند بررسی');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
@@ -384,10 +386,14 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
       'needs_review',
       'an edit re-grounds the question and its verdict no longer claims the document'
     );
+    assert.ok(
+      !stored[0].payload.cmq.sourceEvidence.approval,
+      'an edit voids the approval: it was given for other content'
+    );
 
     const refused = await createExam(actor, [questionId], 'آزمون با سؤال ویرایش‌شده');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /کاملاً تطبیق داده نشده|تغییر کرده/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
   });
 
   await t.test('a question of another workspace is refused', async () => {
@@ -494,7 +500,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [questionId], 'آزمون بدون تأیید صریح');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
@@ -536,7 +542,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
       assert.ok(!evidence.approval, `changing the ${label} must void the previous approval`);
       const refused = await createExam(actor, [questionId], `آزمون پس از تغییر ${label}`);
       assert.equal(refused.status, 422, `after changing the ${label}: ${JSON.stringify(refused.body)}`);
-      assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید|تأیید/);
+      assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     }
 
     // The corrected content can be approved again, and only then joins an exam.
@@ -546,29 +552,36 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     assert.equal(created.status, 201, JSON.stringify(created.body));
   });
 
-  await t.test('a re-approval the document does not support is refused', async () => {
-    const actor = await teacher('تأیید نامعتبر');
+  await t.test('a re-approval of content the document does not settle is recorded', async () => {
+    const actor = await teacher('تأیید محتوای ویرایش‌شده');
     const questionId = await importNeedsReviewQuestion(actor);
-    // An option the file does not contain: the re-approval must fail instead of
-    // recording an approval for content the document contradicts.
-    const refused = await helpers.api(
+    // An option the file does not contain: the stored match verdict keeps
+    // complaining, but a verdict is not the approval — the teacher's explicit
+    // re-approval of the complete edited content is what the server records and
+    // signs, bound to the new fingerprint.
+    const approved = await helpers.api(
       ctx,
       'PATCH',
       `/questions/${questionId}`,
       { options: ['جرم ضربدر شتاب', 'وزن جسم در مدار', 'شتاب تقسیم بر جرم'], approveSource: true },
       actor.token
     );
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [questionId]);
     assert.deepEqual(
       stored[0].payload.options,
-      ['جرم ضربدر شتاب', 'جرم تقسیم بر شتاب', 'شتاب تقسیم بر جرم'],
-      'a refused re-approval saves nothing'
+      ['جرم ضربدر شتاب', 'وزن جسم در مدار', 'شتاب تقسیم بر جرم'],
+      'the edited content was saved'
     );
-    assert.ok(stored[0].payload.cmq.sourceEvidence.approval, 'the original approval is untouched');
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.ok(evidence.approval, 'the re-approval is recorded on the edited content');
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+
+    const created = await createExam(actor, [questionId], 'آزمون با تأیید محتوای ویرایش‌شده');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
   });
 
-  await t.test('an edit the document still supports keeps a verified question usable', async () => {
+  await t.test('an edit the document still supports keeps the verdict and needs one re-approval', async () => {
     const actor = await teacher('ویرایش معتبر');
     const questionId = await importVerifiedQuestion(actor);
     const edited = await helpers.api(
@@ -582,7 +595,15 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     const evidence = await evidenceOf(questionId);
     assert.equal(evidence.verdict, 'verified', 'a correction the file supports keeps its verdict');
     assert.equal(evidence.fileHash, pdfHash);
+    assert.ok(!evidence.approval, 'the edit still voids the approval: it was given for other content');
 
+    const refused = await createExam(actor, [questionId], 'آزمون پس از ویرایش بی‌تأیید');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
+
+    // One explicit re-approval of the corrected content makes it usable again.
+    const reapproved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, actor.token);
+    assert.equal(reapproved.status, 200, JSON.stringify(reapproved.body));
     const created = await createExam(actor, [questionId], 'آزمون پس از ویرایش معتبر');
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const published = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
@@ -638,7 +659,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [questionId], 'آزمون افزودن مستقیم');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const exams = await ctx.dataSource.query('SELECT count(*)::int AS n FROM exams WHERE workspace_id = $1', [
       actor.workspaceId
     ]);
@@ -676,7 +697,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
       receiver.token
     );
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
 
     const after = await helpers.api(ctx, 'GET', `/exams/${received.body.examId}`, undefined, receiver.token);
     assert.deepEqual(
@@ -698,7 +719,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await helpers.api(ctx, 'POST', `/exams/${created.body.id}/publish`, {}, actor.token);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const row = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [
       created.body.id
     ]);
@@ -747,8 +768,8 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [questionId], 'آزمون بدون شواهد منبع');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
-    assert.equal(await examCount(actor), 0, 'a CMQ row without evidence never reaches an exam');
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
+    assert.equal(await examCount(actor), 0, 'a CMQ row without its approval never reaches an exam');
   });
 
   await t.test('a CMQ question cannot be published to the question bank after its evidence is removed', async () => {
@@ -761,7 +782,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await helpers.api(ctx, 'POST', `/questions/${questionId}/publish`, {}, actor.token);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /تطبیق|بازبینی/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const rows = await ctx.dataSource.query(
       'SELECT visibility, publish_status FROM questions WHERE id = $1',
       [questionId]
@@ -803,7 +824,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [questionId], 'آزمون با امضای دستکاری‌شده');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     assert.equal(await examCount(actor), 0, 'an approval this server can not prove leaves no exam behind');
   });
 
@@ -826,7 +847,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [otherId], 'آزمون با تأیید ردیف دیگر');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     assert.equal(await examCount(actor), 1, 'only the row that owns the approval reached an exam');
   });
 
@@ -840,7 +861,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
 
     const refused = await createExam(actor, [questionId], 'آزمون با اثر انگشت تأیید');
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     assert.equal(await examCount(actor), 0, 'a mismatched approval leaves no exam behind');
   });
 
@@ -858,7 +879,7 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
       await tamperApproval(questionId, field, value);
       const refused = await createExam(actor, [questionId], `آزمون با تأیید ${field}`);
       assert.equal(refused.status, 422, `${field}: ${JSON.stringify(refused.body)}`);
-      assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+      assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
       assert.equal(await examCount(actor), 0, `${field}: no exam was created`);
     }
   });
@@ -880,13 +901,12 @@ test('CMQ questions can only join an exam while their source verdict holds', asy
     );
     assert.equal(received.status, 201, JSON.stringify(received.body));
 
-    // The same bytes in this workspace settle the source, but not the review: a
-    // copy is a new row, so the designer's approval — signed for the designer's
-    // row — proves nothing here.
-    await uploadSource(receiver);
+    // A copy is a new row, so the designer's approval — signed for the
+    // designer's row — proves nothing here, whatever documents this workspace
+    // holds: the signature is what the publish gate re-proves.
     const refused = await helpers.api(ctx, 'POST', `/exams/${received.body.examId}/publish`, {}, receiver.token);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /صریحاً تأیید/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const row = await ctx.dataSource.query('SELECT status FROM exams WHERE id = $1', [received.body.examId]);
     assert.equal(row[0].status, 'draft', 'nothing was published');
 

@@ -4,24 +4,31 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 
 /**
- * CMQ approval requires a source document that is still there.
+ * CMQ approval is the teacher's decision about a complete question.
  *
- * An approval says «this workspace's own document contains this content», so it
- * can only be issued from a document the server reads again. Evidence stored on
- * the question — the document id, the file hash, the excerpts — is what the
- * approval re-establishes, never what it may lean on: otherwise a row whose
- * document was deleted (or never existed here) could keep re-signing approvals
- * for content nothing can check any more.
+ * An approval says «a teacher of this workspace reviewed and approved exactly
+ * this content». It is issued when every mandatory field is present, and it is
+ * signed by the server over the question row and the content fingerprint, so
+ * only the server can record one and only for the content it was given for. A
+ * source document, a PDF, an extraction or a match verdict is not part of the
+ * decision: the legacy verdict is still computed and stored on the question,
+ * but it gates nothing — a deleted, foreign or unreadable document neither
+ * blocks nor helps an approval.
  *
  * What is pinned here, against real PostgreSQL:
  *
- *  1. a document that exists and can be read again → the approval is recorded
- *     and its signature verifies for this row and this exact content;
- *  2. a deleted document → the request is refused, no approval is stored and no
- *     successful-approval audit event is written;
- *  3. a document that belongs to another workspace → refused;
- *  4. old metadata naming a document this workspace can not read → refused;
- *  5. the same document uploaded again → the approval can be given again.
+ *  1. a complete question is approved: the approval is recorded, its signature
+ *     verifies for this row and this exact content, and the approval is audited;
+ *  2. a deleted document changes nothing the approval reads — the approval is
+ *     still signed and the stored source identity is kept, while an incomplete
+ *     question is still refused and writes no audit event;
+ *  3. a document that belongs to another workspace neither blocks nor
+ *     authorizes the approval of a question moved into this workspace;
+ *  4. old metadata naming a document this workspace can not read changes
+ *     nothing either: the stale identity is preserved, an incomplete question
+ *     is refused, a complete one is approved;
+ *  5. the same content can be approved again, and re-uploading the same bytes
+ *     is just another document row.
  */
 process.env.NATIONAL_CODE_HMAC_KEY =
   process.env.NATIONAL_CODE_HMAC_KEY || 'cmq-approval-doc-national-code-hmac-key-2026';
@@ -92,7 +99,7 @@ function groundedQuestion(overrides: Record<string, any> = {}) {
   };
 }
 
-test('CMQ approval needs a source document this workspace can read again', async (t) => {
+test('CMQ approval signs the teacher’s decision about a complete question — no source document required', async (t) => {
   const testUrl = withDatabase(BASE_URL, DB_NAME);
   process.env.DATABASE_URL_TEST = testUrl;
   process.env.DATABASE_URL = testUrl;
@@ -273,7 +280,7 @@ test('CMQ approval needs a source document this workspace can read again', async
 
   // ------------------------------------- (1) the document is there and readable
 
-  await t.test('an approval backed by a readable document is signed and verifiable', async () => {
+  await t.test('a complete question is approved with a signed, verifiable approval', async () => {
     await clearApproval(questionId);
     const auditsBefore = await approvalAudits(questionId);
 
@@ -297,7 +304,7 @@ test('CMQ approval needs a source document this workspace can read again', async
 
   // ------------------------------------------------ (2) the document is deleted
 
-  await t.test('a deleted document refuses the approval and writes no approval audit', async () => {
+  await t.test('a deleted document changes nothing the approval reads; an incomplete question is still refused', async () => {
     await clearApproval(questionId);
     await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE id = $1', [documentId]);
     const gone = await ctx.dataSource.query('SELECT count(*)::int AS n FROM cmq_source_documents WHERE id = $1', [
@@ -305,23 +312,50 @@ test('CMQ approval needs a source document this workspace can read again', async
     ]);
     assert.equal(gone[0].n, 0, 'the document row is really gone');
 
+    // The approval is the teacher's decision about a complete question, so the
+    // document it once named being deleted changes nothing the gate reads: the
+    // approval is recorded and signed for this row and this exact content, and
+    // the stored source identity (document id, file hash) is kept for recovery.
     const auditsBefore = await approvalAudits(questionId);
-    const eventsBefore = await questionAudits(questionId);
-    const refused = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /سند منبع/);
+    const approved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
 
     const evidence = await evidenceOf(questionId);
-    assert.equal(evidence.approval, null, 'no approval is issued without a document to re-read');
+    assert.ok(evidence.approval, 'the approval was recorded without any document to re-read');
+    assert.equal(evidence.approval.by, owner.userId);
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
+    assert.equal(
+      provenance.verifyContentApprovalSignature(questionId, evidence.approval),
+      true,
+      'the approval is signed for this row and this exact content'
+    );
     assert.equal(evidence.documentId, documentId, 'the stored source identity is kept for recovery');
     assert.equal(evidence.fileHash, pdfHash);
-    assert.equal(await approvalAudits(questionId), auditsBefore, 'no successful approval is audited');
+    assert.equal(await approvalAudits(questionId), auditsBefore + 1, 'a successful approval is audited');
+
+    // What the approval still refuses is an incomplete question — with or
+    // without a document. The refused edit is not saved either: the row keeps
+    // the approval it already has and writes no audit event at all.
+    const eventsBefore = await questionAudits(questionId);
+    const refused = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${questionId}`,
+      { approveSource: true, grade: '' },
+      owner.token
+    );
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /کامل نیست/);
+    assert.match(String(refused.body.error?.message || ''), /پایه تحصیلی/);
+
+    const after = await evidenceOf(questionId);
+    assert.equal(after.approval.by, owner.userId, 'the refused edit left the recorded approval untouched');
     assert.equal(await questionAudits(questionId), eventsBefore, 'a refused approval writes no audit event at all');
   });
 
   // ------------------------------------------- (3) the document of another workspace
 
-  await t.test('a document belonging to another workspace refuses the approval', async () => {
+  await t.test('a document belonging to another workspace neither blocks nor authorizes the approval', async () => {
     const stranger = await teacher('مالک دیگر');
     // Different bytes, so this workspace's document can not be mistaken for the
     // one the moved question names.
@@ -340,20 +374,30 @@ test('CMQ approval needs a source document this workspace can read again', async
     assert.equal(handedOver.status, 201, JSON.stringify(handedOver.body));
     await clearApproval(moved.questionId);
 
+    // The question now lives in this workspace while its document belongs to
+    // another one. Neither fact is part of the approval any more: the owner's
+    // teacher approves the complete question here, the signature is issued for
+    // this row and this content, and the foreign source identity is left
+    // exactly as it was stored.
     const auditsBefore = await approvalAudits(moved.questionId);
-    const refused = await helpers.api(ctx, 'PATCH', `/questions/${moved.questionId}`, { approveSource: true }, owner.token);
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /سند منبع/);
+    const approved = await helpers.api(ctx, 'PATCH', `/questions/${moved.questionId}`, { approveSource: true }, owner.token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
 
     const evidence = await evidenceOf(moved.questionId);
-    assert.equal(evidence.approval, null, 'another workspace’s document can not approve this content');
+    assert.ok(evidence.approval, 'the approval is the teacher’s decision, not the document’s');
+    assert.equal(evidence.approval.by, owner.userId);
+    assert.equal(
+      provenance.verifyContentApprovalSignature(moved.questionId, evidence.approval),
+      true,
+      'the approval is signed for this row and this exact content'
+    );
     assert.equal(evidence.documentId, moved.documentId, 'the source identity it names is left untouched');
-    assert.equal(await approvalAudits(moved.questionId), auditsBefore, 'no successful approval is audited');
+    assert.equal(await approvalAudits(moved.questionId), auditsBefore + 1, 'a successful approval is audited');
   });
 
   // ------------------------------------ (4) old metadata with no readable document
 
-  await t.test('stored metadata naming a document this workspace can not read refuses the approval', async () => {
+  await t.test('stored metadata naming an unreadable document changes nothing the approval reads', async () => {
     await clearApproval(questionId);
     // Metadata that survived the deleted row (a restored backup, an older
     // instance): the id is well formed but names nothing this workspace holds,
@@ -365,19 +409,44 @@ test('CMQ approval needs a source document this workspace can read again', async
     );
     assert.equal((await evidenceOf(questionId)).documentId, orphanId);
 
+    // Metadata alone never issues an approval: an incomplete question is
+    // refused with its stale identity untouched and no approval audited.
     const auditsBefore = await approvalAudits(questionId);
-    const refused = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
+    const refused = await helpers.api(
+      ctx,
+      'PATCH',
+      `/questions/${questionId}`,
+      { approveSource: true, grade: '' },
+      owner.token
+    );
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(String(refused.body.error?.message || ''), /کامل نیست/);
 
-    const evidence = await evidenceOf(questionId);
+    let evidence = await evidenceOf(questionId);
     assert.equal(evidence.approval, null, 'metadata alone never authorizes an approval');
     assert.equal(evidence.documentId, orphanId, 'the stale identity is preserved, not rewritten');
     assert.equal(await approvalAudits(questionId), auditsBefore, 'no successful approval is audited');
+
+    // The unreadable metadata does not block a complete question either: the
+    // teacher's approval is recorded and signed, and the stale identity is
+    // still preserved, not rewritten into something the server "found".
+    const approved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+
+    evidence = await evidenceOf(questionId);
+    assert.ok(evidence.approval, 'the approval was recorded from the teacher’s action alone');
+    assert.equal(
+      provenance.verifyContentApprovalSignature(questionId, evidence.approval),
+      true,
+      'the approval is signed for this row and this exact content'
+    );
+    assert.equal(evidence.documentId, orphanId, 'the stale identity is preserved, not rewritten');
+    assert.equal(await approvalAudits(questionId), auditsBefore + 1, 'a successful approval is audited');
   });
 
   // ---------------------------------------- (5) the same document uploaded again
 
-  await t.test('uploading the same document again lets the content be approved again', async () => {
+  await t.test('the same content can be approved again; re-uploading the same bytes is just a new document row', async () => {
     const reuploaded = await helpers.api(
       ctx,
       'POST',
@@ -390,15 +459,17 @@ test('CMQ approval needs a source document this workspace can read again', async
     assert.notEqual(freshId, documentId, 'the deleted row is not resurrected; the same bytes are a new row');
     assert.equal(reuploaded.body.document.fileHash, pdfHash, 'the bytes are exactly the ones the question was read from');
 
+    // Whatever rows the document store holds, the approval itself depends only
+    // on the teacher's decision about the complete question: clearing it and
+    // approving again records a fresh, verifiable approval for the same content.
+    await clearApproval(questionId);
     const auditsBefore = await approvalAudits(questionId);
     const approved = await helpers.api(ctx, 'PATCH', `/questions/${questionId}`, { approveSource: true }, owner.token);
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
 
     const evidence = await evidenceOf(questionId);
-    assert.equal(evidence.verdict, 'verified', 'the re-read document still contains this content');
-    assert.equal(evidence.documentId, freshId, 'the evidence names the document that was actually read');
-    assert.equal(evidence.fileHash, pdfHash);
     assert.ok(evidence.approval, 'the approval was recorded again');
+    assert.equal(evidence.approval.by, owner.userId);
     assert.equal(
       provenance.verifyContentApprovalSignature(questionId, evidence.approval),
       true,

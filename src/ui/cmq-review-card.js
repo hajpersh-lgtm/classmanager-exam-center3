@@ -525,7 +525,20 @@
     formulas.addEventListener('input', paintFormulas);
     paintFormulas();
 
+    // The editor's warnings are part of the field list and are built with it,
+    // so they are never injected into an element that already exists: the card
+    // renders the same way on every host, and a warning can not arrive after the
+    // fields it belongs to.
+    const fieldNotices = [];
+    if (q.type === 'unsupported') {
+      fieldNotices.push(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'));
+    }
+    if (!approvable) {
+      fieldNotices.push(D.notice('این سؤال کامل نیست و تا تکمیل فیلدهای اجباری قابل تأیید نیست. موارد ناقص در بالای کارت فهرست شده‌اند.', 'warn'));
+    }
+
     const fields = h('div', { class: 'cmq-fields' },
+      fieldNotices,
       D.field('متن سؤال', text),
       h('div', { class: 'cmq-field-row' },
         D.field('نوع سؤال', typeSelect),
@@ -548,13 +561,6 @@
       D.field('فرمول‌ها (LaTeX)', formulas, null, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
     );
-    if (q.type === 'unsupported') {
-      fields.insertBefore(D.notice('نوع «' + (Q.CMQ_TYPES[q.originalType] || q.originalType) + '» در این نسخه تصحیح خودکار نمی‌شود. برای تأیید، نوع سؤال را به یکی از انواع پشتیبانی‌شده تغییر دهید و پاسخ صحیح را تعیین کنید.', 'warn'), fields.firstChild);
-    }
-    if (!approvable) {
-      fields.insertBefore(D.notice('این سؤال کامل نیست و تا تکمیل فیلدهای اجباری قابل تأیید نیست. موارد ناقص در بالای کارت فهرست شده‌اند.', 'warn'), fields.firstChild);
-    }
-
     // Every field change marks the card dirty, so leaving the screen can warn
     // before an unsaved edit is lost.
     fields.addEventListener('input', dirty);

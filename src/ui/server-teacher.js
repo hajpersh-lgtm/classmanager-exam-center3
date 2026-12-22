@@ -2404,7 +2404,7 @@
     );
     const infoSubject = D.input({ placeholder: 'درس (مثلاً ریاضی)' });
     const infoChapter = D.input({ placeholder: 'فصل یا مبحث (مثلاً فصل ۲ — کسرها)' });
-    const infoStatus = h('p', { class: 'tiny muted', text: 'پایه و درس پیش از ساخت پرامپت الزامی است؛ خروجی بدون این دو کامل نیست.' });
+    const infoStatus = h('p', { class: 'tiny muted', text: 'پایه، درس و فصل یا مبحث پیش از ساخت پرامپت الزامی است؛ خروجی بدون این سه کامل نیست.' });
     const packageInfo = () => ({
       grade: infoGrade.value,
       subject: infoSubject.value.trim(),
@@ -2414,6 +2414,7 @@
       const info = packageInfo();
       if (!info.grade) return 'پایه تحصیلی این بسته را انتخاب کنید؛ پایه یکی از فیلدهای اجباری CMQ است.';
       if (!info.subject) return 'درس این بسته را وارد کنید؛ درس یکی از فیلدهای اجباری CMQ است.';
+      if (!info.chapter) return 'فصل یا مبحث این بسته را وارد کنید؛ فصل یکی از فیلدهای اجباری CMQ است.';
       return null;
     };
     // This is the server-rendered CMQ screen used in Production. Keep essay questions by default.

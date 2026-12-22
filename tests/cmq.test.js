@@ -60,6 +60,7 @@ function tfQuestion(overrides) {
     answer: { value: true, provenance: 'explicit' },
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل دوم',
     difficulty: 'medium',
     page: 3,
     confidence: { overall: 0.9, text: 0.9, answer: 0.9, score: 0.9 },
@@ -261,6 +262,7 @@ test('all eight CMQ types import, approve and reach the question bank', async ()
     answer: { value: null, provenance: 'explicit' },
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل اول',
     difficulty: 'easy',
     page: 1,
     assets: [],
@@ -318,6 +320,7 @@ test('CMQ auto-grade conversion imports through the bank and grades a student at
   const base = {
     score: 1,
     subject: 'علوم',
+    chapter: 'فصل اول',
     difficulty: 'medium',
     page: 1,
     assets: [],

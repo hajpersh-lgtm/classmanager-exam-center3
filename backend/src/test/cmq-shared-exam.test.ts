@@ -11,14 +11,14 @@ import { Client } from 'pg';
  * transfer without becoming either a bypass or a silent breakage:
  *
  *  - the import route reports, at the moment of the copy, how many received
- *    questions the receiving workspace can not ground yet (`cmqNeedsSource`),
+ *    questions this workspace can not use yet (`cmqNeedsSource`),
  *  - publishing those questions is refused with a message naming the missing
- *    source, never silently dropped from the exam,
- *  - a question becomes usable exactly when the receiving workspace has uploaded
- *    the *same bytes* (recognised by their SHA-256), which is a local upload —
- *    not access to the publishing workspace's document, which stays unreadable
- *    across the tenant boundary,
- *  - a different file does not satisfy the question, and
+ *    approval, never silently dropped from the exam,
+ *  - a copy never inherits the designer's approval: its `cmq` block keeps the
+ *    provenance but arrives with the approval removed, approvable yet
+ *    unapproved, and it becomes usable exactly when this workspace's own
+ *    teacher approves the content — no source file is uploaded or matched,
+ *  - no upload, of any bytes, is ever an approval, and
  *  - ordinary, non-CMQ questions are unaffected by any of it.
  */
 process.env.NATIONAL_CODE_HMAC_KEY =
@@ -267,7 +267,7 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
       designer.token
     );
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /محتوای این سؤال پس از تأیید منبع تغییر کرده است/);
+    assert.match(String(refused.body.error?.message || ''), /محتوای این سؤال پس از تأیید تغییر کرده است/);
 
     const versionsAfter = await ctx.dataSource.query(
       'SELECT id, version, content_hash FROM shared_exam_versions WHERE shared_exam_id = $1 ORDER BY version',
@@ -291,7 +291,7 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     );
   });
 
-  await t.test('accepting a shared update preserves CMQ provenance and requires a local source before publishing', async () => {
+  await t.test('accepting a shared update preserves CMQ provenance and requires this workspace’s approval before publishing', async () => {
     // Use dedicated workspaces and rows. Earlier cases intentionally tamper with
     // the original question, and the later import assertions depend on a clean
     // receiver that has not already imported this version.
@@ -361,28 +361,39 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.ok(stored[0].payload.cmq.sourceEvidence, 'source evidence is carried to the receiving copy');
     assert.equal(stored[0].payload.cmq.sourceEvidence.fileHash, pdfHash);
 
-    const withoutLocalSource = await helpers.api(
+    const withoutApproval = await helpers.api(
       ctx,
       'POST',
       `/exams/${accepted.body.examId}/publish`,
       {},
       updateReceiver.token
     );
-    assert.equal(withoutLocalSource.status, 422, JSON.stringify(withoutLocalSource.body));
-    assert.match(String(withoutLocalSource.body.error?.message || ''), /سند منبع این سؤال/);
+    assert.equal(withoutApproval.status, 422, JSON.stringify(withoutApproval.body));
+    assert.match(String(withoutApproval.body.error?.message || ''), /تأیید معلم را ندارد/);
 
-    // Re-uploading the exact source bytes in the receiving workspace is the
-    // only way to re-prove the source across the tenant boundary.
-    await uploadSource(updateReceiver, pdf);
-    const withLocalSource = await helpers.api(
+    // The copy is unapproved in this workspace, and no file can change that:
+    // only this workspace's teacher approving the content does. The approval is
+    // signed over the copy's own row, so it can never be the designer's.
+    const receivedQuestionId = String(successor.body.questions[0].questionId);
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/questions/${receivedQuestionId}/review`,
+      { decision: 'approved' },
+      updateReceiver.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    assert.equal(approved.body.provenance.status, 'approved', 'the receiving teacher’s approval is what was recorded');
+
+    const withApproval = await helpers.api(
       ctx,
       'POST',
       `/exams/${accepted.body.examId}/publish`,
       {},
       updateReceiver.token
     );
-    assert.equal(withLocalSource.status, 201, JSON.stringify(withLocalSource.body));
-    assert.equal(withLocalSource.body.status, 'published');
+    assert.equal(withApproval.status, 201, JSON.stringify(withApproval.body));
+    assert.equal(withApproval.body.status, 'published');
   });
 
   const designerDocumentId = String(
@@ -406,7 +417,7 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
 
   let receivedCmqExamId = '';
 
-  await t.test('importing a CMQ exam reports the questions this workspace can not ground yet', async () => {
+  await t.test('importing a CMQ exam reports the questions this workspace can not use yet', async () => {
     const received = await helpers.api(
       ctx,
       'POST',
@@ -416,7 +427,7 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     );
     assert.equal(received.status, 201, JSON.stringify(received.body));
     assert.equal(received.body.questionCount, 1);
-    assert.equal(received.body.cmqNeedsSource, 1, 'the missing source is reported at import, not silently dropped');
+    assert.equal(received.body.cmqNeedsSource, 1, 'the unapproved copy is reported at import, not silently dropped');
     receivedCmqExamId = received.body.examId;
 
     // The copy keeps its provenance, so the policy still applies to it.
@@ -439,23 +450,50 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
     assert.equal(read.status, 404, 'a copied document id grants no access in another workspace');
   });
 
-  await t.test('publishing is refused with a message naming the missing source', async () => {
+  await t.test('publishing is refused while the copy is still unapproved', async () => {
     const refused = await helpers.api(ctx, 'POST', `/exams/${receivedCmqExamId}/publish`, {}, receiver.token);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /سند منبع این سؤال/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
     const row = await ctx.dataSource.query('SELECT status FROM exams WHERE id = $1', [receivedCmqExamId]);
     assert.equal(row[0].status, 'draft', 'nothing was published');
   });
 
-  await t.test('a different file does not satisfy the received question', async () => {
+  await t.test('a different file does not approve the received question either', async () => {
     await uploadSource(receiver, textPdf(OTHER_PDF_TEXT), 'other.pdf');
     const refused = await helpers.api(ctx, 'POST', `/exams/${receivedCmqExamId}/publish`, {}, receiver.token);
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /سند منبع این سؤال/);
+    assert.match(String(refused.body.error?.message || ''), /تأیید معلم را ندارد/);
   });
 
-  await t.test('uploading the same bytes in this workspace makes the question usable', async () => {
+  await t.test('this workspace’s teacher approving the copy makes the question usable', async () => {
+    // Even the exact source bytes are provenance only: the upload is recorded
+    // with the copy's block, but no upload signs an approval.
     await uploadSource(receiver, pdf);
+    const stillRefused = await helpers.api(ctx, 'POST', `/exams/${receivedCmqExamId}/publish`, {}, receiver.token);
+    assert.equal(stillRefused.status, 422, JSON.stringify(stillRefused.body));
+    assert.match(String(stillRefused.body.error?.message || ''), /تأیید معلم را ندارد/);
+
+    const copy = await helpers.api(ctx, 'GET', `/exams/${receivedCmqExamId}`, undefined, receiver.token);
+    assert.equal(copy.status, 200, JSON.stringify(copy.body));
+    const receivedQuestionId = String(copy.body.questions[0].questionId);
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [receivedQuestionId]);
+    assert.equal(
+      stored[0].payload.cmq.sourceEvidence.approval,
+      null,
+      'a copy never inherits the designer’s approval'
+    );
+    assert.equal(stored[0].payload.cmq.sourceEvidence.fileHash, pdfHash, 'the provenance itself travels');
+
+    const approved = await helpers.api(
+      ctx,
+      'POST',
+      `/questions/${receivedQuestionId}/review`,
+      { decision: 'approved' },
+      receiver.token
+    );
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    assert.equal(approved.body.provenance.status, 'approved', 'the receiving teacher’s approval is what was recorded');
+
     const published = await helpers.api(ctx, 'POST', `/exams/${receivedCmqExamId}/publish`, {}, receiver.token);
     assert.equal(published.status, 201, JSON.stringify(published.body));
     assert.equal(published.body.status, 'published');

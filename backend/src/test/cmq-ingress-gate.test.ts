@@ -16,8 +16,9 @@ import { Client } from 'pg';
  *    server's own grounding evidence;
  *  - the same draft with `cmq` removed, `null`, empty, of the wrong type, or
  *    with a fabricated provenance claim is refused, and nothing is written;
- *  - a review with no uploaded document grounds nothing, so its drafts are
- *    refused instead of being imported unverified;
+ *  - a review with no uploaded document grounds nothing: the verdict records
+ *    that, but the gate is the teacher's approval — an unapproved draft is
+ *    refused at the import, an approved one is not refused for the document;
  *  - an ordinary, non-CMQ question created through the normal route is not
  *    blocked: the gate applies to the CMQ flow, not to the bank;
  *  - a stored CMQ question can not be turned into an ordinary one by an edit
@@ -259,12 +260,13 @@ test('a CMQ draft can not skip the source check by dropping its cmq block', asyn
     assert.equal(await questionCount(actor), 0, 'nothing entered the bank');
   });
 
-  await t.test('a fabricated provenance claim does not vouch for content the document lacks', async () => {
+  await t.test('a fabricated provenance claim is recorded only as a claim; the approval is the teacher’s action', async () => {
     const actor = await teacher('منبع جعلی');
     const reviewId = await openReview(actor, await uploadSource(actor));
     // Every field a package controls is set to its most convincing value: a page
     // that exists, a claimed confirmation, full confidence — and text that is
-    // nowhere in the file.
+    // nowhere in the file. None of that approves anything by itself: the import
+    // refuses a draft that no teacher has approved.
     const fabricated = groundedQuestion({
       text: 'کدام گزینه دربارهٔ میدان الکتریکی درست است',
       options: ['شعاع مدار', 'انرژی پیوند', 'بار هسته'],
@@ -278,25 +280,59 @@ test('a CMQ draft can not skip the source check by dropping its cmq block', asyn
         confidence: { overall: 1, text: 1, options: 1, answer: 1, score: 1 }
       }
     });
-    const refused = await approve(actor, reviewId, fabricated);
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /پیدا نشد/);
-    // With no approval there is nothing to import either; either way the
-    // fabricated question never reaches the bank.
+    const unapproved = await importOne(actor, reviewId, fabricated);
+    assert.equal(unapproved.status, 403, JSON.stringify(unapproved.body));
+    assert.match(String(unapproved.body.error?.message || ''), /تأیید معلم ندارد/);
+    assert.equal(await questionCount(actor), 0, 'a fabricated question never enters the bank by itself');
+
+    // The teacher's explicit approval is what moves it — a decision about a
+    // complete question, not a verdict about the document. The server's own
+    // measurement of the document is still recorded (the text is not in the
+    // file, so the verdict is «rejected»), but it gates nothing; what it must
+    // never do is turn the package's claim into a confirmation or an approval.
+    const approved = await approve(actor, reviewId, fabricated);
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
     const imported = await importOne(actor, reviewId, fabricated);
-    assert.ok(imported.status >= 400, `the import is refused: ${JSON.stringify(imported.body)}`);
-    assert.equal(await questionCount(actor), 0, 'a fabricated question never enters the bank');
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const cmq = stored[0].payload.cmq;
+    assert.equal(cmq.provenance, 'unknown', 'a claimed confirmation is stored as a claim, never as the trusted state');
+    assert.equal(cmq.sourceProvenance, 'teacher_confirmed', 'the claim itself stays readable');
+    assert.equal(cmq.confirmation, null, 'no confirmation exists that no teacher made');
+    const evidence = cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'rejected', 'the server still records that the document lacks this text');
+    assert.equal(evidence.approval.by, actor.userId, 'the approval names the teacher who gave it');
+    assert.equal(evidence.approval.contentFingerprint, evidence.contentFingerprint);
   });
 
-  await t.test('a review with no uploaded document grounds nothing', async () => {
+  await t.test('a review with no uploaded document grounds nothing, and the gate is still the teacher’s approval', async () => {
     const actor = await teacher('بدون سند');
     const reviewId = await openReview(actor, null);
-    const refused = await approve(actor, reviewId, groundedQuestion());
-    assert.equal(refused.status, 422, JSON.stringify(refused.body));
-    assert.match(String(refused.body.error?.message || ''), /تطبیق داده نشده|سند/);
-    const imported = await importOne(actor, reviewId, groundedQuestion());
-    assert.ok(imported.status >= 400, `the import is refused: ${JSON.stringify(imported.body)}`);
+    // Without an approval the import is refused: nothing reaches the bank
+    // unapproved, with or without a document.
+    const unapproved = await importOne(actor, reviewId, groundedQuestion());
+    assert.equal(unapproved.status, 403, JSON.stringify(unapproved.body));
+    assert.match(String(unapproved.body.error?.message || ''), /تأیید معلم ندارد/);
     assert.equal(await questionCount(actor), 0, 'nothing entered the bank');
+
+    // The approval no longer needs a document either: the teacher's decision
+    // about a complete draft is what the gate reads. The review's lack of a
+    // document is still recorded — the stored verdict says nothing was
+    // grounded — but it stops nothing.
+    const approved = await approve(actor, reviewId, groundedQuestion());
+    assert.equal(approved.status, 201, JSON.stringify(approved.body));
+    const imported = await importOne(actor, reviewId, groundedQuestion());
+    assert.equal(imported.status, 201, JSON.stringify(imported.body));
+    const stored = await ctx.dataSource.query('SELECT payload FROM questions WHERE id = $1', [
+      imported.body.questions[0].id
+    ]);
+    const evidence = stored[0].payload.cmq.sourceEvidence;
+    assert.equal(evidence.verdict, 'needs_review', 'with no document nothing was grounded, and that is what is stored');
+    assert.equal(evidence.documentId, null);
+    assert.equal(evidence.fileHash, null);
+    assert.equal(evidence.approval.by, actor.userId, 'the approval is the teacher’s, recorded without any document');
   });
 
   await t.test('an ordinary non-CMQ question is still created through the normal route', async () => {

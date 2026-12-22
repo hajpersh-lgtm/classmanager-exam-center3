@@ -17,11 +17,12 @@ const Q = CM.CMQ;
  * A validated package together with the document the server extracted from the
  * uploaded file.
  *
- * Server mode always reviews a package against that extraction, so a draft
- * arrives with a content verdict and every edit is re-grounded against the same
- * page. The fixture builds one page that contains the questions it is asked
- * about (plus a small shared vocabulary), which is what a real uploaded file
- * would look like for these questions.
+ * Approval no longer depends on that document: a draft still arrives with the
+ * package's content verdict, and every edit is re-grounded against the same
+ * page, but the verdict is package metadata — only a missing mandatory field
+ * or the teacher's own decision blocks an approval. The fixture builds one page
+ * that contains the questions it is asked about (plus a small shared
+ * vocabulary), which is what a real uploaded file would look like.
  */
 function reportOf(questions, extraText) {
   const rows = questions || [];
@@ -101,9 +102,13 @@ test('review session — conversion mode cannot approve or import essay or non-g
   assert.equal(session.autoGradeOnly, true);
   assert.equal(R.approve(session, 'q-1', 'h1').approved, true);
   assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'auto_grade_required' });
-  // An unsupported type can never be verified against the document, so the
-  // content verdict is what refuses it first.
-  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'content_needs_review' });
+  // An unsupported type is not a question this app can grade or even store: it
+  // is missing the mandatory type field, so the completeness rule refuses it
+  // with the field named, before the conversion gate is even reached.
+  const unsupported = R.approve(session, 'q-3', 'h3');
+  assert.equal(unsupported.approved, false);
+  assert.equal(unsupported.reason, 'incomplete');
+  assert.deepEqual(unsupported.missing.map((row) => row.field), ['type']);
   assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1']);
 
   R.update(session, 'q-1', { type: 'essay' });
@@ -170,9 +175,12 @@ test('review session — an invalid question can not be approved', () => {
   setup();
   const session = R.create(reportOf([mcq({ options: ['تنها یک گزینه'], correct: 0 })]));
   assert.equal(session.items[0].draft.status, 'invalid');
+  // What blocks the approval is the missing mandatory field, and the refusal
+  // names that field for the review screen.
   const result = R.approve(session, 'q-1', 'hash-1');
   assert.equal(result.approved, false);
-  assert.equal(result.reason, 'invalid');
+  assert.equal(result.reason, 'incomplete');
+  assert.deepEqual(result.missing.map((row) => row.field), ['options']);
   assert.equal(R.summarize(session).importable, 0);
 
   // Fixing the blocking problem with options the document really contains makes
@@ -181,34 +189,63 @@ test('review session — an invalid question can not be approved', () => {
   assert.equal(session.items[0].draft.status !== 'invalid', true);
   assert.equal(session.items[0].draft.content.verdict, 'verified', 'the corrected question is re-grounded in the document');
   assert.equal(R.approve(session, 'q-1', 'hash-2').approved, true);
+
+  // A complete draft that is invalid for another reason — an error warning on
+  // the question itself — is refused as invalid, not as incomplete.
+  const broken = R.create(reportOf([mcq({ warnings: [{ severity: 'error', message: 'ساختار سؤال خراب است.' }] })]));
+  assert.equal(broken.items[0].draft.status, 'invalid');
+  const invalid = R.approve(broken, 'q-1', 'hash-3');
+  assert.equal(invalid.approved, false);
+  assert.equal(invalid.reason, 'invalid');
+  assert.equal(R.summarize(broken).importable, 0);
 });
 
-test('review session — a question the document does not settle can not be approved', () => {
+test('review session — a question missing a mandatory field can not be approved', () => {
   setup();
   const session = R.create(
     reportOf([
-      mcq({ cmqId: 'q-1', text: 'سؤال مطابق' }),
+      mcq({ cmqId: 'q-1', text: 'کامل' }),
+      mcq({ cmqId: 'q-2', text: 'بی‌بارم', points: 0 }),
+      mcq({ cmqId: 'q-3', text: 'بی‌مبحث', topic: '' }),
+      mcq({ cmqId: 'q-4', text: 'بی‌پاسخ', correct: 9 })
+    ])
+  );
+  // No source document is involved in an approval: what blocks it is a missing
+  // mandatory field, and the refusal names exactly that field.
+  const refused = R.approve(session, 'q-2', 'h2');
+  assert.equal(refused.approved, false);
+  assert.equal(refused.reason, 'incomplete');
+  assert.deepEqual(refused.missing.map((row) => row.field), ['points']);
+  assert.deepEqual(R.approve(session, 'q-3', 'h3').missing.map((row) => row.field), ['chapter']);
+  assert.deepEqual(R.approve(session, 'q-4', 'h4').missing.map((row) => row.field), ['answer']);
+
+  const counts = R.summarize(session);
+  assert.equal(counts.incomplete, 3, 'the three unfinished questions stay unapproved');
+  assert.equal(counts.approved, 0);
+  assert.equal(counts.importable, 0);
+
+  // Content verdicts no longer decide anything: a complete question is the
+  // teacher's to approve, even one the extractor could not settle against the
+  // document. The verdict stays on the draft as package metadata only.
+  const unsettled = R.create(
+    reportOf([
       mcq({
-        cmqId: 'q-2',
-        text: 'سؤال نامطمئن',
+        cmqId: 'q-1',
         content: {
           verdict: 'needs_review',
           reasons: [{ code: 'CONTENT_OPTION_NOT_IN_SOURCE', message: 'گزینه در منبع پیدا نشد.', severity: 'warn' }]
         }
       }),
-      mcq({ cmqId: 'q-3', text: 'سؤال بیرون از منبع', content: { verdict: 'rejected', reasons: [] } })
+      mcq({ cmqId: 'q-2', content: { verdict: 'rejected', reasons: [] } })
     ])
   );
-  assert.deepEqual(R.approve(session, 'q-1', 'h1'), { approved: true, reason: null });
-  // A verdict the document did not settle on its content is refused on the
-  // client too: the server refuses the same state, so approving here would only
-  // produce a failed request.
-  assert.deepEqual(R.approve(session, 'q-2', 'h2'), { approved: false, reason: 'content_needs_review' });
-  assert.deepEqual(R.approve(session, 'q-3', 'h3'), { approved: false, reason: 'content_rejected' });
-  assert.deepEqual(R.payloads(session).map((row) => row.draftKey), ['q-1'], 'only the verified question is importable');
-  assert.equal(R.summarize(session).needsReview, 1, 'the unsettled question stays in review');
-  assert.equal(R.summarize(session).rejected, 1, 'and the out-of-source one is counted as rejected');
-  assert.equal(R.summarize(session).verified, 1);
+  assert.deepEqual(R.approve(unsettled, 'q-1', 'h1'), { approved: true, reason: null });
+  assert.deepEqual(R.approve(unsettled, 'q-2', 'h2'), { approved: true, reason: null });
+  assert.deepEqual(
+    R.payloads(unsettled).map((row) => row.draftKey),
+    ['q-1', 'q-2'],
+    'the teacher, not the document, decides what is importable'
+  );
 });
 
 test('review session — excluding a question withdraws approval and removes it from the import', () => {

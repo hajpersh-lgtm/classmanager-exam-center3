@@ -15,9 +15,10 @@ import { signUnsignedRegistryRows } from '../modules/questions/cmq-question-regi
  * This suite only walks the paths those suites leave open, and asserts each one
  * fail-closed on the real app over real HTTP and real PostgreSQL:
  *
- *  - deleting the source document must refuse the question at exam attach and
- *    at exam publish (the gate re-reads the document at both moments; only the
- *    bank route had this pinned),
+ *  - deleting the source document neither blocks nor clears a question at exam
+ *    attach or publish: a source document, a PDF, an extraction or a match
+ *    verdict is no longer part of the decision — the server-signed approval is,
+ *    and a question whose approval is gone is refused at both moments,
  *  - a tombstoned registry row must survive its question's deletion and must
  *    not be resurrectable as `ordinary` by restoring the question's own backup
  *    with the CMQ marker stripped from the file,
@@ -231,7 +232,7 @@ test('CMQ path audit — every remaining path to an exam stays gated', async (t)
   const importInto = (actor: Actor, backup: any) =>
     helpers.api(ctx, 'POST', `/workspaces/${actor.workspaceId}/import`, { confirm: true, backup }, actor.token);
 
-  await t.test('deleting the source document refuses the question at attach and at publish', async () => {
+  await t.test('deleting the source document leaves the approval to decide at attach and at publish', async () => {
     const actor = await teacher('سند حذف‌شده');
     const { questionId, documentId } = await importVerifiedQuestion(actor);
 
@@ -240,22 +241,39 @@ test('CMQ path audit — every remaining path to an exam stays gated', async (t)
     assert.equal(draft.status, 201, JSON.stringify(draft.body));
 
     // ...and the document is deleted (the route that owns it has no delete
-    // endpoint; the row is what the gate re-reads, so its absence is the state
-    // an expired upload or a cleaned workspace leaves behind).
+    // endpoint; the row is what the old gate re-read, so its absence is the
+    // state an expired upload or a cleaned workspace leaves behind).
     await ctx.dataSource.query('DELETE FROM cmq_source_documents WHERE id = $1', [documentId]);
 
-    // Attaching the same question to a new exam is refused: without the
-    // document the server can not re-prove the verdict it stored.
-    const refusedAttach = await createExam(actor, [questionId], 'آزمون بی‌سند');
+    // A source document is no longer part of the decision: the question is
+    // attached and published on the strength of its own signed approval, and a
+    // missing file neither blocks it nor clears anything.
+    const attached = await createExam(actor, [questionId], 'آزمون بی‌سند');
+    assert.equal(attached.status, 201, JSON.stringify(attached.body));
+    const published = await publishExam(draft.body.id, actor.token);
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.status, 'published');
+
+    // What the gate still refuses is the approval. With the signed record gone
+    // (a restore of an older row, an administrative write), the same question
+    // is refused at attach — deleting the document buys no bypass either way.
+    const laterDraft = await createExam(actor, [questionId], 'آزمون پیش از حذف تأیید');
+    assert.equal(laterDraft.status, 201, JSON.stringify(laterDraft.body));
+    await ctx.dataSource.query(
+      `UPDATE questions SET payload = jsonb_set(payload, '{cmq,sourceEvidence,approval}', 'null'::jsonb) WHERE id = $1`,
+      [questionId]
+    );
+
+    const refusedAttach = await createExam(actor, [questionId], 'آزمون بی‌تأیید');
     assert.equal(refusedAttach.status, 422, JSON.stringify(refusedAttach.body));
-    assert.match(String(refusedAttach.body.error?.message || ''), /سند منبع این سؤال/);
+    assert.match(String(refusedAttach.body.error?.message || ''), /تأیید معلم را ندارد/);
 
     // And the draft that already holds it can not freeze a snapshot either.
-    const refusedPublish = await publishExam(draft.body.id, actor.token);
+    const refusedPublish = await publishExam(laterDraft.body.id, actor.token);
     assert.equal(refusedPublish.status, 422, JSON.stringify(refusedPublish.body));
-    assert.match(String(refusedPublish.body.error?.message || ''), /سند منبع این سؤال/);
+    assert.match(String(refusedPublish.body.error?.message || ''), /تأیید معلم را ندارد/);
     const examRow = await ctx.dataSource.query('SELECT status, published_snapshot FROM exams WHERE id = $1', [
-      draft.body.id
+      laterDraft.body.id
     ]);
     assert.equal(examRow[0].status, 'draft');
     assert.equal(examRow[0].published_snapshot, null, 'no snapshot was written');
