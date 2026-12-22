@@ -1,10 +1,7 @@
 'use strict';
 /*
- * The CMQ Xdars extraction prompt is built, not stored: the teacher's choice
- * about the fully automatic mode has to change what the AI is told, and the
- * copied text, the downloaded file and the on-screen preview have to be the
- * same text. These tests pin the builder and the one place each UI renders it
- * from.
+ * CMQ prompt contract tests: verify the builder, both modes, score policy,
+ * source-only constraints and the production/offline screens that consume it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,143 +9,155 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { CM } = require('./support/harness');
 
-const AUTO_MARK = '## حالت تولید: تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار';
+const AUTO_MARK = '## حالت تولید: تبدیل سؤال‌ها به قالب‌های قابل تصحیح خودکار';
 const KEEP_MARK = '## حالت تولید: حفظ نوع اصلی سؤال‌ها';
-// The six package types the live grader scores by itself.
 const AUTO_TYPES = ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric'];
-
 const prompt = CM.CMQ_PROMPT;
 
-test('the fully automatic mode is the default (requirement 1)', () => {
+test('automatic conversion remains the default and both prompt surfaces use the same builder', () => {
   assert.equal(prompt.options.autoGradeOnly, true);
   const text = prompt.build();
-  assert.ok(text.indexOf(AUTO_MARK) >= 0, 'the default prompt asks for automatic formats');
-  assert.equal(text.indexOf(KEEP_MARK), -1, 'the default prompt does not offer the keep-types mode');
+  assert.ok(text.includes(AUTO_MARK));
+  assert.equal(text.includes(KEEP_MARK), false);
   assert.equal(prompt.text, prompt.build());
 });
 
-test('the default prompt never allows short_answer (requirement 2)', () => {
+test('automatic mode permits exactly the six live auto-gradable CMQ types', () => {
   const text = prompt.build();
-  assert.equal(text.indexOf('- short_answer:'), -1, 'short answer is not offered as a target type');
-  assert.match(text, /دو نوع زیر در این حالت مطلقاً ممنوع‌اند: short_answer و essay/);
-  assert.match(text, /حتی اگر پاسخ سؤال فقط یک واژه باشد، سؤال پاسخ کوتاه نساز/);
-  assert.match(text, /هر سؤال خروجی که essay یا short_answer باشد.*فقط همان سؤال را از ZIP نهایی حذف کن/);
-});
-
-test('auto-grade mode keeps valid questions when an individual question cannot be converted', () => {
-  const text = prompt.build();
-  assert.match(text, /فقط همان سؤال را از ZIP نهایی حذف کن/);
-  assert.match(text, /سایر سؤال‌های معتبر را حفظ کن/);
-  assert.match(text, /questionCount، تعداد انواع سؤال، totalScore و مجموع بارم‌ها/);
-  assert.match(text, /اگر حداقل یک سؤال معتبر باقی مانده است، ZIP را با همان سؤال‌ها تولید کن/);
-  assert.match(text, /فقط اگر هیچ سؤال معتبری باقی نمانده است ZIP تولید نکن/);
-  assert.doesNotMatch(text, /اگر حتی یک سؤال خروجی essay یا short_answer داشته باشد.*ZIP نهایی را تولید نکن/);
-});
-
-test('the default prompt can not produce an essay output (requirement 3)', () => {
-  const text = prompt.build();
-  assert.equal(text.indexOf('- essay:'), -1, 'essay is not offered as a target type');
-  assert.match(text, /تمام سؤال‌های تشریحی منبع را جداگانه بررسی کن/);
-  assert.match(text, /نوع اصلی سؤال را در originalType نگه دار/);
-});
-
-test('the six auto-gradable types are the conversion targets (requirement 4)', () => {
-  const text = prompt.build();
-  AUTO_TYPES.forEach((type) => {
-    assert.ok(text.indexOf('- ' + type + ':') >= 0, type + ' is offered as a target type');
-  });
+  for (const type of AUTO_TYPES) assert.ok(text.includes('- ' + type + ':'));
   assert.deepEqual(prompt.autoGradeTypes, AUTO_TYPES);
+  assert.match(text, /short_answer و essay/);
+  assert.match(text, /short_answer و essay\. هیچ سؤال خروجی را با این دو نوع ثبت نکن/);
+  assert.doesNotMatch(text, /- short_answer:/);
+  assert.doesNotMatch(text, /- essay:/);
 });
 
-test('the prompt does not push single-choice or short answers as the default (requirement 5)', () => {
+test('type selection is a global three-stage process, not a per-question default', () => {
   const text = prompt.build();
-  assert.match(text, /به‌صورت پیش‌فرض همهٔ سؤال‌ها را تک‌گزینه‌ای نساز/);
-  assert.match(text, /تا حد امکان در یک بسته از چند نوع سؤال مختلف استفاده کن/);
-  assert.doesNotMatch(text, /همهٔ سؤال‌ها را تک‌گزینه‌ای بساز/);
-  assert.doesNotMatch(text, /پاسخ کوتاه بهترین گزینه/);
-  assert.match(text, /هیچ نوع سؤال را به‌صورت تصادفی انتخاب نکن/);
+  assert.match(text, /روش اجباری سه‌مرحله‌ای/);
+  assert.match(text, /مرحله A — فهرست‌برداری/);
+  assert.match(text, /مرحله B — گزینه‌های تبدیل/);
+  assert.match(text, /مرحله C — انتخاب سراسری/);
+  assert.match(text, /تنوع و تعادل نوع‌ها در کل آزمون/);
+  assert.match(text, /اگر برای یک سؤال چند تبدیل به یک اندازه وفادار و معتبر وجود دارد، نوعی را انتخاب کن که در مجموعه کمتر استفاده شده است/);
+  assert.match(text, /هیچ حداقل تعداد، سهمیه، درصد یا سقف اجباری برای نوع‌ها وجود ندارد/);
+  assert.match(text, /جای خالی را نوع پیش‌فرض یا راه‌حل تبدیل سؤال‌های دشوار، تشریحی یا پاسخ کوتاه قرار نده/);
+  assert.match(text, /اگر یک نوع در خروجی غالب است، باید در گزارش توضیح بدهی/);
 });
 
-test('each type is chosen from the concept and the educational goal (requirement 6)', () => {
+test('the prompt evaluates all six types by their real structural requirements', () => {
   const text = prompt.build();
-  assert.match(text, /ابتدا مفهوم، هدف آموزشی، سطح دشواری و پاسخ مورد انتظار را تشخیص بده/);
-  assert.match(text, /multiple_select: وقتی مفهوم سؤال واقعاً چند پاسخ صحیح مستقل دارد/);
-  assert.match(text, /true_false: وقتی می‌توان یک گزارهٔ روشن، دقیق و قابل داوری ساخت/);
-  assert.match(text, /matching: وقتی سؤال شامل ارتباط چند مفهوم/);
-  assert.match(text, /numeric: وقتی سؤال واقعاً با محاسبه و پاسخ عددی مشخص قابل سنجش است/);
-  assert.match(text, /نوع سؤال باید با هدف آموزشی تناسب داشته باشد/);
+  assert.match(text, /single_choice: یک پاسخ صحیح مشخص/);
+  assert.match(text, /multiple_select: فقط وقتی استفاده کن که دست‌کم دو پاسخ صحیح مستقل/);
+  assert.match(text, /true_false: یک گزاره روشن و تک‌موضوعی/);
+  assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
+  assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
+  assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
 });
 
-test('the answer structure follows the real CMQ contract (requirements 5 and 7)', () => {
+test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {
   const text = prompt.build();
-  assert.match(text, /fill_blank: پاسخ در answer\.value و تمام صورت‌های جایگزین معتبر در فیلد acceptedAnswers/);
-  assert.match(text, /برای هر سؤال فقط یک جای خالی بساز/);
-  assert.match(text, /matching: آرایهٔ جفت‌های کامل با دو طرف مشخص و حداقل دو جفت/);
-  assert.match(text, /numeric: مقدار عددی واقعی و قابل خواندن/);
-  assert.match(text, /هیچ سؤال خودکاری نباید answer\.value برابر null یا provenance برابر "unknown" داشته باشد/);
-  assert.match(text, /هیچ شاخص پاسخ صحیحی نباید بیرون از محدودهٔ گزینه‌ها باشد/);
-  assert.match(text, /بارم، سطح دشواری، پایه و سایر اطلاعات اجباری سؤال‌ها دست‌نخورده و کامل باقی بمانند/);
+  assert.match(text, /تمام سؤال‌های تشریحی منبع را جداگانه بررسی کن/);
+  assert.match(text, /به‌صورت پیش‌فرض به جای خالی تبدیل نکن/);
+  assert.match(text, /هدف آموزشی را استخراج و نامزدهای معتبر را بررسی کن/);
+  assert.match(text, /originalType باید نوع واقعی سؤال در سند را نشان بدهد/);
+  assert.match(text, /فقط همان سؤال را از ZIP نهایی حذف کن/);
 });
 
-test('an impossible conversion is reported instead of being forced (requirement 4 of the master prompt)', () => {
+test('the answer structures match CMQ 1.0.0', () => {
+  const text = prompt.build();
+  assert.match(text, /answer\.value رشته یا آرایه‌ای از پاسخ‌های دقیق پذیرفته‌شده/);
+  assert.match(text, /فیلد acceptedAnswers جداگانه را به‌عنوان منبع پاسخ استفاده نکن/);
+  assert.match(text, /answer\.value آرایه‌ای از اشیای \{left,right\}/);
+  assert.match(text, /answer\.value فقط true یا false واقعی/);
+  assert.match(text, /answer\.value عدد واقعی/);
+  assert.match(text, /answer\.value نباید null باشد و provenance نباید unknown باشد/);
+  assert.match(text, /provenance را inferred قرار بده/);
+});
+
+test('an impossible conversion drops only that question and reports the reason', () => {
   const text = prompt.build();
   assert.match(text, /### حالت ناممکن/);
-  assert.match(text, /آن سؤال را برای تصمیم معلم نگه دار/);
-  assert.match(text, /به دلیل مشکل یک سؤال، کل فایل را رد نکن/);
-  assert.match(text, /اگر هیچ سؤال معتبری قابل تولید نیست، بستهٔ نهایی قابل ورود تولید نکن/);
+  assert.match(text, /فقط همان سؤال را از ZIP نهایی حذف کن/);
+  assert.match(text, /شماره اصلی، صفحه و علت دقیق حذف را در گزارش ثبت کن/);
+  assert.match(text, /سایر سؤال‌های معتبر را حفظ کن/);
+  assert.match(text, /برای جبران سؤال حذف‌شده، سؤال جدید نساز/);
+  assert.match(text, /اگر هیچ سؤال معتبری باقی نماند، ZIP تولید نکن/);
 });
 
-test('turning the option off keeps each source question type (requirement 11)', () => {
+test('the original-type mode still preserves essays and short answers', () => {
   const keep = prompt.build({ autoGradeOnly: false });
-  assert.ok(keep.indexOf(KEEP_MARK) >= 0, 'the keep-types mode is stated');
-  assert.equal(keep.indexOf(AUTO_MARK), -1, 'the automatic instruction is gone');
+  assert.ok(keep.includes(KEEP_MARK));
+  assert.equal(keep.includes(AUTO_MARK), false);
   assert.match(keep, /سؤال تشریحی را به نوع دیگری تبدیل نکن/);
   assert.match(keep, /answer\.value سؤال تشریحی را null و answer\.provenance را "unknown" بگذار/);
   assert.match(keep, /سؤال پاسخ کوتاه را به نوع دیگری تبدیل نکن/);
-  assert.match(keep, /- essay:/, 'essay stays an allowed output type');
-  assert.match(keep, /- short_answer:/, 'short answer stays an allowed output type');
-  const auto = prompt.build({ autoGradeOnly: true });
-  assert.notEqual(keep, auto);
-  assert.ok(Math.abs(keep.length - auto.length) > 200, 'the rule block itself differs, not only a label');
+  assert.match(keep, /- essay:/);
+  assert.match(keep, /- short_answer:/);
+  assert.notEqual(keep, prompt.build());
 });
 
-test('the prompt is CMQ Xdars and keeps the technical format id (requirement 15)', () => {
+test('both modes always set the final exam total to 20 without asking the teacher', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /بارم کل همهٔ آزمون‌ها بدون استثنا ۲۰ نمره است/);
+    assert.match(text, /هرگز بارم کل یا بارم سؤال‌ها را از معلم نپرس/);
+    assert.match(text, /سؤال‌های حذف‌شده، ناخوانا، تکراری یا غیرقابل‌تبدیل هیچ سهمی از ۲۰ نمره ندارند/);
+    assert.match(text, /مقدار manifest\.totalScore را دقیقاً ۲۰ ثبت کن/);
+    assert.match(text, /مجموع score تمام سؤال‌های موجود در questions\.json باید دقیقاً ۲۰ باشد/);
+    assert.doesNotMatch(text, /بارم کل آزمون را بپرس/);
+    assert.doesNotMatch(text, /تأیید بارم‌های پیشنهادی/);
+  }
   const text = prompt.build();
-  assert.match(text, /سامانهٔ Xdars/);
-  assert.match(text, /استاندارد CMQ Xdars/);
-  assert.doesNotMatch(text, /ClassManager Question Format/);
-  // The package contract id is a technical identifier, not the brand.
-  assert.match(text, /"format": "classmanager-cmq"/);
+  const questionFileSection = text.slice(text.indexOf('## questions.json'), text.indexOf('## انواع سؤال و شکل answer.value'));
+  assert.doesNotMatch(questionFileSection, /"totalScore"/);
+  assert.match(text, /حداقل مجاز هر سؤال ۰٫۲۵ و حداکثر مجاز ۱۰۰/);
+  assert.match(text, /بیش از ۸۰ است/);
+  assert.match(text, /بزرگ‌ترین باقیمانده/);
 });
 
-test('the prompt keeps every source-only rule and the per-question report', () => {
-  [prompt.build(), prompt.build({ autoGradeOnly: false })].forEach((text) => {
+test('manifest metadata is generated from the final package, not the available type list', () => {
+  const text = prompt.build();
+  assert.match(text, /questionCount، questionTypes و assetCount را بر اساس محتوای واقعاً نهایی محاسبه کن/);
+  assert.match(text, /questionTypes فقط انواعی را فهرست کند که حداقل یک سؤال از آن‌ها واقعاً در ZIP وجود دارد/);
+  assert.match(text, /grade در قرارداد فعلی فیلد سطح بسته است/);
+  assert.match(text, /grade در سطح manifest\.source ثبت می‌شود، نه در هر سؤال/);
+  assert.match(text, /اگر امکان محاسبه SHA-256 نداری، فیلد integrity را حذف کن/);
+});
+
+test('difficulty is determined per question and not left missing', () => {
+  const text = prompt.build();
+  assert.match(text, /دقیقاً یکی از این سه مقدار را در فیلد difficulty بگذار/);
+  assert.match(text, /difficulty را برای سؤال نهایی خالی نگذار/);
+});
+
+test('the prompt keeps source-only constraints and transparent per-question reporting', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
     assert.match(text, /## منبع مطلق \(غیرقابل‌مذاکره\)/);
     assert.match(text, /استفاده از دانش عمومی، حافظهٔ مدل، اینترنت، وب‌سایت یا هر منبع بیرونی/);
     assert.match(text, /## اعتبارسنجی محتوایی و گزارش پیش از تحویل ZIP/);
     assert.match(text, /خطای محتوایی یک سؤال، کل بسته را رد نمی‌کند/);
     assert.match(text, /هیچ بارمی نباید خالی بماند/);
-    assert.match(text, /سطح قطعی جعلی نساز/);
-    assert.match(text, /فیلدهای اجباری که اگر مشخص نیستند باید پرسیده شوند: پایه تحصیلی، درس، فصل یا مبحث، بارم کل آزمون و محدودهٔ درس/);
-  });
+    assert.match(text, /شماره و علت رد آن در گزارش می‌آید/);
+  }
 });
 
-test('the package information the teacher states is copied verbatim', () => {
+test('teacher-supplied package information is placed in the actual CMQ fields', () => {
   const stated = prompt.build({ packageInfo: { grade: 'ششم', subject: 'ریاضی', chapter: 'فصل ۲ — کسرها' } });
   assert.match(stated, /## اطلاعات قطعی این بسته \(از معلم\)/);
   assert.match(stated, /پایه تحصیلی: «ششم»/);
   assert.match(stated, /درس: «ریاضی»/);
-  assert.match(stated, /این مقادیر را عیناً در manifest\.source \(grade و subject\) و در فیلد grade و subject و chapter تک‌تک سؤال‌ها ثبت کن/);
+  assert.match(stated, /manifest\.source\.grade و manifest\.source\.subject/);
+  assert.match(stated, /فیلد grade جداگانه‌ای ندارد/);
+  assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('the prompt version is bumped and carried in the text', () => {
-  assert.equal(prompt.version, '1.9.1');
-  assert.notEqual(prompt.version, '1.9.0', 'the per-question rejection correction ships under a new prompt version');
-  assert.ok(prompt.build().indexOf('نسخهٔ پرامپت: ' + prompt.version) >= 0);
-  assert.ok(prompt.build({ autoGradeOnly: false }).indexOf('promptVersion": "' + prompt.version) >= 0);
+test('prompt version 2.1.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '2.1.0');
+  assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
+  assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
 
-test('the production CMQ Xdars screen renders one builder for copy, download and preview', () => {
+test('the production CMQ screen renders one builder for copy, download and preview', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
   const start = ui.indexOf('async function renderImport(body)');
   const end = ui.indexOf('Opens the server-side review session', start);
@@ -170,8 +179,6 @@ test('the production CMQ Xdars screen renders one builder for copy, download and
   assert.match(ui, /autoGradeOnly: autoGradeOnly === true/, 'the review session retains the selected mode');
   assert.match(ui, /autoGradeOnly: session\.autoGradeOnly === true/, 'each review card is gated in the same mode');
   assert.match(screen, /CM\.CMQ\.autoGradeConversionIssues\(parsed\.questions\)/, 'the package output is checked against the mode');
-  // The grade comes from the shared context and the subject from the shared
-  // taxonomy of that grade — never a free-text subject.
   assert.match(screen, /CM\.teacherDefaults\.defaultGrade\(/);
   assert.match(screen, /CM\.taxonomy\.subjectsForGrade\(infoGrade\.value, null\)/);
   assert.equal(screen.includes('prompt.text'), false, 'Production has no fixed-string fallback');
@@ -180,12 +187,12 @@ test('the production CMQ Xdars screen renders one builder for copy, download and
 
 test('the offline CMQ screen uses the same option, mode and builder', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'teacher-import.js'), 'utf8');
-  assert.match(ui, /const promptState = \{ autoGradeOnly: true \};/, 'the option starts enabled');
+  assert.match(ui, /const promptState = \{ autoGradeOnly: true \};/);
   assert.match(ui, /h\('span', \{ text: 'تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار' \}\)/);
-  assert.match(ui, /CM\.CMQ_PROMPT\.build\(\{ autoGradeOnly: autoGradeOnly !== false \}\)/, 'one builder serves the screen');
+  assert.match(ui, /CM\.CMQ_PROMPT\.build\(\{ autoGradeOnly: autoGradeOnly !== false \}\)/);
   assert.match(ui, /'xdars-cmq-prompt-v' \+ CM\.CMQ_PROMPT\.version \+ \(autoGradeOnly !== false \? '-auto-grade' : '-keep-types'\)/);
-  assert.match(ui, /I\.createBatch\(result, \{ fileName: name, size: file\.size, autoGradeOnly: promptState\.autoGradeOnly \}\)/, 'the batch keeps the selected mode');
-  assert.match(ui, /Q\.AUTO_GRADE_BLOCK_MESSAGE/, 'the blocked question says why it can not be approved');
+  assert.match(ui, /I\.createBatch\(result, \{ fileName: name, size: file\.size, autoGradeOnly: promptState\.autoGradeOnly \}\)/);
+  assert.match(ui, /Q\.AUTO_GRADE_BLOCK_MESSAGE/);
   assert.match(ui, /CM\.taxonomy/);
-  assert.equal(/essayStaysAsIs/.test(ui), false, 'no old inverted flag survives in the offline screen');
+  assert.equal(/essayStaysAsIs/.test(ui), false);
 });
