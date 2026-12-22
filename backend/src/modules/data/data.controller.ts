@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import {
@@ -40,6 +40,38 @@ import { config } from '../../config';
 const EXPORT_VERSION = 2;
 const IMPORT_VERSIONS = [1, 2, MANIFEST_VERSION];
 const ENROLLMENT_STATUSES = ['active', 'pending', 'rejected', 'removed'];
+
+/**
+ * The id a restore writes for a row whose exported id already belongs to
+ * another workspace (or to the source workspace of the same installation).
+ *
+ * It is derived from the destination workspace and the exported id rather than
+ * drawn at random, so restoring the same file twice lands on the same row and
+ * the second run is a no-op instead of a silent duplicate of every class,
+ * question and game. Two workspaces still never share an id: the destination
+ * workspace is part of the input.
+ */
+function restoredId(workspaceId: string, sourceId: string): string {
+  const hex = createHash('sha256')
+    .update(`cmec-restore:${workspaceId}:${sourceId}`)
+    .digest('hex')
+    .slice(0, 32)
+    .split('');
+  hex[12] = '8'; // RFC 4122 version 8: a name-based id this application mints
+  hex[16] = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  const s = hex.join('');
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+}
+
+/**
+ * How many rows an `orIgnore()` insert really wrote. TypeORM fills
+ * `identifiers` from the values it was handed even when the conflict clause
+ * dropped the row, so a repeated restore used to report rows it never wrote;
+ * `RETURNING` reports only the rows that were actually inserted.
+ */
+function writtenRows(result: any): number {
+  return Array.isArray(result.raw) ? result.raw.length : result.identifiers.length;
+}
 
 function teacher(principal: Principal): string {
   if (principal.kind !== 'user') throw errors.forbidden();
@@ -358,7 +390,7 @@ export class DataController {
         return new Map(
           taken
             .filter((row: any) => row.workspaceId !== workspaceId)
-            .map((row: any) => [row.id, randomUUID()] as [string, string])
+            .map((row: any) => [row.id, restoredId(workspaceId, row.id)] as [string, string])
         );
       };
       const moved = (map: Map<string, string>, id: any): any => map.get(String(id)) || id;
@@ -392,8 +424,9 @@ export class DataController {
           .into(ClassRoom)
           .values({ ...row, id: moved(classIds, row?.id), workspaceId })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.classes += result.identifiers.length;
+        summary.classes += writtenRows(result);
       }
       for (const row of rows(payload.students)) {
         // An existing id is a global person who is already on this server:
@@ -405,8 +438,9 @@ export class DataController {
           .into(Student)
           .values({ ...student, classId: moved(classIds, student.classId) })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.students += result.identifiers.length;
+        summary.students += writtenRows(result);
       }
       const enrollmentRepo = tx.getRepository(StudentEnrollment);
       for (const row of rows(payload.enrollments)) {
@@ -448,7 +482,7 @@ export class DataController {
       const rekeyedQuestionIds = new Map<string, string>(
         existingQuestions
           .filter((row) => row.workspaceId !== workspaceId)
-          .map((row) => [row.id, randomUUID()] as [string, string])
+          .map((row) => [row.id, restoredId(workspaceId, row.id)] as [string, string])
       );
       /**
        * Moves a stored snapshot's question ids onto the ids the restored
@@ -612,8 +646,9 @@ export class DataController {
           .into(WorkspaceGame)
           .values({ ...row, id: moved(gameIds, row?.id), workspaceId })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.games += result.identifiers.length;
+        summary.games += writtenRows(result);
       }
       for (const row of rows(payload.exams)) {
         const result = await tx
@@ -627,8 +662,9 @@ export class DataController {
             workspaceId
           })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.exams += result.identifiers.length;
+        summary.exams += writtenRows(result);
       }
       for (const row of rows(payload.assignments)) {
         const result = await tx
@@ -643,8 +679,9 @@ export class DataController {
             workspaceId
           })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.assignments += result.identifiers.length;
+        summary.assignments += writtenRows(result);
       }
       for (const row of rows(payload.attempts)) {
         const examId = moved(examIds, row?.examId);
@@ -665,8 +702,9 @@ export class DataController {
             workspaceId
           })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.attempts += result.identifiers.length;
+        summary.attempts += writtenRows(result);
       }
       for (const row of rows(payload.grading)) {
         const attemptId = moved(attemptIds, row?.attemptId);
@@ -680,8 +718,9 @@ export class DataController {
           .into(GradingRecord)
           .values({ ...row, id: moved(gradingIds, row?.id), attemptId, workspaceId })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.grading += result.identifiers.length;
+        summary.grading += writtenRows(result);
       }
       for (const row of rows(payload.results)) {
         const attemptId = moved(attemptIds, row?.attemptId);
@@ -701,8 +740,9 @@ export class DataController {
           .into(PublishedResult)
           .values({ ...row, id: moved(resultIds, row?.id), attemptId, workspaceId })
           .orIgnore()
+          .returning(['id'])
           .execute();
-        summary.results += result.identifiers.length;
+        summary.results += writtenRows(result);
       }
 
       // Student answers are the grading evidence: an attempt without them looks

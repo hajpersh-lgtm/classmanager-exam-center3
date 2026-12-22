@@ -1541,12 +1541,23 @@ test('Xdars API — integration', async (t) => {
 
     const restored = await ctx.dataSource.query('SELECT student_id, status, class_id FROM student_enrollments WHERE workspace_id = $1', [target.workspace.id]);
     assert.equal(restored.length, exported.body.enrollments.length);
+    // A restore into a second workspace can not write the source workspace's
+    // class ids (they are primary keys that workspace still owns), so the
+    // restored classes take fresh ids and every membership is moved onto them.
+    // The link is therefore checked by the class the restore wrote — same name,
+    // same grade, same workspace — never by the source id.
+    const exportedClasses = new Map<string, any>((exported.body.classes as any[]).map((row: any) => [row.id, row]));
+    const restoredClasses = await ctx.dataSource.query('SELECT id, name, grade FROM classes WHERE workspace_id = $1', [target.workspace.id]);
+    const restoredClassByName = new Map<string, any>(restoredClasses.map((row: any) => [row.name, row] as [string, any]));
     const byStudent = new Map<string, any>(restored.map((row: any) => [row.student_id, row] as [string, any]));
     for (const source of exported.body.enrollments) {
       const row: any = byStudent.get(source.studentId);
       assert.ok(row, 'the membership of every exported student is restored');
       assert.equal(row.status, source.status, 'membership status is preserved');
-      assert.equal(row.class_id, source.classId, 'the class link is preserved');
+      const exportedClass = source.classId ? exportedClasses.get(source.classId) : null;
+      const restoredClass = exportedClass ? restoredClassByName.get(exportedClass.name) : null;
+      assert.equal(row.class_id, restoredClass ? restoredClass.id : null, 'the class link is preserved');
+      if (restoredClass) assert.equal(restoredClass.grade, exportedClass.grade, 'the restored class keeps its grade');
     }
     for (const fixture of fixtures) assert.equal(byStudent.get(fixture.id).status, fixture.status);
 
@@ -1558,9 +1569,23 @@ test('Xdars API — integration', async (t) => {
       assert.equal(after[key], before[key], `${key} history is untouched by a restore`);
     }
 
+    // The rows a restore had to re-key keep the id they were written with, so a
+    // repeated restore of the same file writes nothing new: no duplicate class,
+    // question or game is left behind in the destination workspace.
+    const restoreCounts = `SELECT (SELECT count(*)::int FROM classes WHERE workspace_id = $1) AS classes,
+            (SELECT count(*)::int FROM questions WHERE workspace_id = $1) AS questions,
+            (SELECT count(*)::int FROM workspace_games WHERE workspace_id = $1) AS games`;
+    const writtenOnce = (await ctx.dataSource.query(restoreCounts, [target.workspace.id]))[0];
+    assert.equal(writtenOnce.classes, exported.body.classes.length, 'every class is restored once');
+    assert.equal(writtenOnce.questions, exported.body.questions.length, 'every question is restored once');
+
     const again = await api(ctx, 'POST', `/workspaces/${target.workspace.id}/import`, { backup: exported.body, confirm: true }, target.accessToken);
     assert.equal(again.status, 201);
     assert.equal(again.body.imported.enrollments, 0, 'a second import adds no duplicate membership');
+    assert.equal(again.body.imported.classes, 0, 'a second import adds no duplicate class');
+    assert.equal(again.body.imported.questions, 0, 'a second import adds no duplicate question');
+    const writtenTwice = (await ctx.dataSource.query(restoreCounts, [target.workspace.id]))[0];
+    assert.deepEqual(writtenTwice, writtenOnce, 'a repeated restore duplicates nothing');
     const counts = await ctx.dataSource.query(
       'SELECT count(*)::int AS n, count(DISTINCT student_id)::int AS people FROM student_enrollments WHERE workspace_id = $1',
       [target.workspace.id]
