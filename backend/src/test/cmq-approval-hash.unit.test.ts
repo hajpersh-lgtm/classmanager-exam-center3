@@ -113,6 +113,55 @@ test('options and explanation are part of both the approval hash and the fingerp
   assert.notEqual(questionContentFingerprint(removed), baseFingerprint);
 });
 
+test('a grouped true/false statement is part of the approval hash and the fingerprint', () => {
+  const statements = [
+    { id: 's-1', text: 'آب در ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.5 },
+    { id: 's-2', text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 0.5 }
+  ];
+  const grouped = draft({ type: 'tf', correct: null, options: [], statements });
+  const groupedHash = approvalContentHash(grouped);
+  const groupedFingerprint = questionContentFingerprint(grouped);
+
+  // The reviewed order is content too: the teacher approved the list as shown.
+  const reordered = draft({ type: 'tf', correct: null, options: [], statements: [statements[1], statements[0]] });
+  assert.notEqual(approvalContentHash(reordered), groupedHash, 'reordering the statements invalidates the approval');
+
+  const textChanged = draft({
+    type: 'tf',
+    correct: null,
+    options: [],
+    statements: [Object.assign({}, statements[0], { text: 'آب در ۵۰ درجه می‌جوشد.' }), statements[1]]
+  });
+  assert.notEqual(approvalContentHash(textChanged), groupedHash, 'a rewritten statement invalidates the approval');
+  assert.notEqual(questionContentFingerprint(textChanged), groupedFingerprint);
+
+  const answerFlipped = draft({
+    type: 'tf',
+    correct: null,
+    options: [],
+    statements: [Object.assign({}, statements[0], { correct: false }), statements[1]]
+  });
+  assert.notEqual(approvalContentHash(answerFlipped), groupedHash, 'a flipped statement answer invalidates the approval');
+  assert.notEqual(questionContentFingerprint(answerFlipped), groupedFingerprint);
+
+  const rescored = draft({
+    type: 'tf',
+    correct: null,
+    options: [],
+    statements: [Object.assign({}, statements[0], { points: 0.25 }), statements[1]]
+  });
+  assert.notEqual(approvalContentHash(rescored), groupedHash, 'a changed statement mark invalidates the approval');
+  assert.notEqual(questionContentFingerprint(rescored), groupedFingerprint);
+});
+
+test('a question with no statements keeps the hash it was approved with', () => {
+  // Every approval and confirmation stored before grouped true/false existed
+  // must still verify: an empty statement list adds no key to either value.
+  const base = draft();
+  assert.equal(approvalContentHash(draft({ statements: [] })), approvalContentHash(base));
+  assert.equal(questionContentFingerprint(draft({ statements: [] })), questionContentFingerprint(base));
+});
+
 test('the grounding evidence never decides whether an approval still holds', () => {
   // The evidence is derived from a source document — its id, its hash, the
   // verdict and the excerpts. A teacher's approval is a decision about the

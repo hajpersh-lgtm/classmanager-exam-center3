@@ -4,15 +4,24 @@ The product name shown to teachers is **CMQ Xdars**. The package's technical ide
 `classmanager-cmq` (see `format` below): it is a data-contract value that older files, importers
 and compatibility tests already carry, so renaming the brand never renames the format.
 
-Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
+Status of this document: describes **CMQ 3.0 as implemented** in this repository
 (`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
 `src/ui/server-teacher.js`). CMQ is the provider-independent interchange format between an
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
-`schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
-older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`2.2.0`) because it is the teacher-facing instruction, not the data contract.
+The **prompt** (`CM.CMQ_PROMPT.version`) is `3.0.0` and produces a package whose
+`schemaVersion` is `1.1.0`. The two extensions 1.1.0 adds over 1.0.0 are the strict question
+contract (§5.1) and grouped true/false statements (§5.2). Both are additive: a `1.0.0`
+package is still read, with the wider option rule and the single-boolean true/false it was
+written against, so an older file never becomes unreadable.
+
+A package that declares `schemaVersion` `1.1.0` or later is held to the **CMQ 3.0 contract**
+measured in code (`CM.CMQ.packageDeclaresContract` → `structureIssues` → `packageScoreIssues`):
+exactly four options for a single-answer question, four or five for a multiple-answer one,
+grouped true/false statements that add up to their question, every mark a whole quarter, and a
+package total of exactly 20 points. A broken 3.0 package is a package **error**, not a review
+note: it can never quietly become an exam.
 
 ## 1. Design rules
 
@@ -59,9 +68,10 @@ Asset rules:
 ```json
 {
   "format": "classmanager-cmq",
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "createdAt": "2026-12-02T10:00:00.000Z",
   "generator": "chatgpt-manual",
+  "totalScore": 20,
   "source": {
     "fileName": "riazi-sheshom.pdf",
     "pageCount": 12,
@@ -75,8 +85,8 @@ Asset rules:
   },
   "questionCount": 20,
   "assetCount": 3,
-  "questionTypes": ["single_choice", "true_false", "short_answer"],
-  "extraction": { "provider": "openai", "model": "…", "promptVersion": "1.0.0" },
+  "questionTypes": ["single_choice", "multiple_select", "true_false", "matching"],
+  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.0" },
   "integrity": { "algorithm": "sha256", "questionsSha256": "…" },
   "notes": "optional free text"
 }
@@ -91,7 +101,7 @@ Asset rules:
 | `source.pageCount`, `source.subject`, `source.grade`, `source.language` | optional | informational; `grade` is only applied to imported questions when it is one of the app's grades |
 | `source.pages` | recommended, **not evidence** | the page text the package *claims* the questions came from: `[{ "page": 1, "text": "…" }]`. It is read for nothing: the questions and this text travel in the same archive, so a fabricated package can carry fabricated evidence for itself. Approving a question never reads this field — approval is the teacher's decision about a complete question (§7.2) — and the legacy content match, when one runs at all, uses only text a **server** extracted. Each page text is bounded to 20 000 characters, at most 2 000 pages and 4 000 000 characters in total |
 | `questionCount` | optional | mismatch with `questions.json` → warning `COUNT_MISMATCH` |
-| `totalScore` (or `source.totalScore`) | optional | number `0 < totalScore ≤ 100`: the whole exam's mark when the source states one. It is only **compared** with the sum of the question scores; a disagreement is reported as `SCORE_TOTAL_MISMATCH` and the stated total is kept exactly. An unusable value is dropped with a warning, never guessed |
+| `totalScore` (or `source.totalScore`) | optional in `1.0.0`, expected in `1.1.0` | the whole exam's mark. A **3.0 package** states `20`: a different declared total is refused (`TOTAL_SCORE_POLICY`) and the question marks must add up to exactly 20 (`TOTAL_SCORE_MISMATCH`). In a `1.0.0` package it is only compared with the sum of the question scores and a disagreement is a warning (`SCORE_TOTAL_MISMATCH`), with the stated total kept exactly. An unusable value is dropped with a warning, never guessed |
 | `assetCount` | optional | count of **referenced** assets; mismatch → warning |
 | `questionTypes` | optional | informational |
 | `extraction.provider`, `extraction.model`, `extraction.promptVersion` | optional | recorded for audit only |
@@ -102,7 +112,7 @@ Asset rules:
 ```json
 {
   "format": "classmanager-cmq",
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "questions": [
     {
       "id": "q-001",
@@ -111,7 +121,9 @@ Asset rules:
       "text": "حاصل ۲+۲ چند است؟",
       "options": [
         { "id": "a", "text": "۳" },
-        { "id": "b", "text": "۴" }
+        { "id": "b", "text": "۴" },
+        { "id": "c", "text": "۵" },
+        { "id": "d", "text": "۶" }
       ],
       "answer": { "value": "b", "provenance": "explicit" },
       "score": 1,
@@ -141,10 +153,11 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `type` | yes | one of the types in §5; determines the actual question type imported |
 | `originalType` | optional | source question type before conversion (for example `essay`); preserved in CMQ provenance and does not change grading behaviour |
 | `text` | yes | question text, ≤ 4000 chars |
-| `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
-| `answer.value` | when known or reliably inferred | shape depends on the type (§5); `null` only when genuinely unknown; conversion mode requires a valid non-null answer |
+| `options` | for choice types | array of strings or `{id, text}`; none empty. A 3.0 package: exactly 4 for `single_choice`, exactly 4 or 5 for `multiple_select` (§5.1). A `1.0.0` package keeps the wider 2–8 rule |
+| `statements` | for a grouped `true_false` | array of `{id, text, answer, score}`; each statement carries its own `true`/`false` answer and its own mark, and the marks add up to the question's `score` (§5.2) |
+| `answer.value` | when known or reliably inferred | shape depends on the type (§5); `null` only when genuinely unknown; conversion mode requires a valid non-null answer. A grouped `true_false` question states its answers on `statements` and leaves `answer.value` `null` |
 | `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
-| `score` | recommended | number `0 < score ≤ 100`; missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
+| `score` | recommended | number `0.25 ≤ score ≤ 100` in whole quarters (`0.25`, `0.5`, `0.75`, `1`, …). A value between two quarters (`1.1`, `0.78`) is **refused, never rounded** (`SCORE_INVALID`); missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
 | `assets` | optional | relative paths; a missing path marks the question invalid (`ASSET_MISSING`) |
 | `formulas` | optional | LaTeX strings, ≤ 20, kept as text (no math renderer is bundled) |
 | `explanation` / `rubric` | optional | grading note or rubric |
@@ -165,7 +178,7 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | --- | --- | --- |
 | `single_choice` | option id, option text, or 0-based index | `mcq` (gradable) |
 | `multiple_select` | array of ids/indexes | `multi` (gradable; all-or-nothing scoring) |
-| `true_false` | `true` / `false` | `tf` |
+| `true_false` | `true` / `false`, or one answer per statement in `statements` | `tf` (gradable; a grouped question awards partial credit per statement) |
 | `essay` | `null` | `essay` (manual grading) |
 | `fill_blank` | string or array of accepted strings | `fill` |
 | `matching` | array of `{left, right}` | `matching` (gradable; proportional credit per correct pair) |
@@ -173,6 +186,57 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `short_answer` | string or array of accepted strings | `short` |
 
 All seven non-essay types are supported by the current question engine and automatic grader. `multiple_select` maps to `multi` and is scored all-or-nothing; `matching` is scored proportionally per correct pair. `essay` remains manual-grading only. The conversion-only review accepts exactly the six types the grader scores by itself — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. The shared review rule (`CM.CMQ.isAutoGradableDraft`) and the server gate (`assertAutoGradeOnlyDraft`, backed by `autoGradeAnswerTraceable`) both refuse any other type **and** an answer whose provenance is `unknown`. Every question still requires explicit teacher approval.
+
+### 5.1 The authoritative option rules (3.0)
+
+| Type | Options | Correct answers | Distractors |
+| --- | --- | --- | --- |
+| `single_choice` → `mcq` | exactly **4** | exactly **1** | **3** plausible distractors |
+| `multiple_select` → `multi` | **4 or 5** | **at least 2** | **at least 1** wrong option |
+
+The rule is measured, not trusted: a package that declares `schemaVersion` `1.1.0` or later is
+checked by `CM.CMQ.structureIssues` and any violation is a **package error**
+(`MCQ_OPTION_COUNT`, `MCQ_ANSWER_INVALID`, `MULTI_OPTION_COUNT`, `MULTI_ANSWER_COUNT`,
+`MULTI_ANSWER_INVALID`, `MULTI_NO_INCORRECT`, `OPTION_DUPLICATE`). The same validator is the
+approval gate, the auto-grade gate and the review state, so the prompt can never ask for a
+shape the import does not enforce.
+
+A `1.0.0` package (and a question written by hand in the exam builder) keeps the wider 2–8
+option rule and stays readable and approvable as before. Each draft records which contract it
+was reviewed under (`cmq.contract`: `3.0` or `1.0`), so the server applies the same rule the
+browser showed the teacher.
+
+### 5.2 Grouped true/false
+
+A `true_false` question may state its claims as a **list of statements** instead of one
+boolean:
+
+```json
+{
+  "id": "q-007",
+  "type": "true_false",
+  "text": "هر گزاره را درست یا نادرست بخوانید.",
+  "score": 2,
+  "answer": { "value": null, "provenance": "explicit" },
+  "statements": [
+    { "id": "s-1", "text": "آب در ۱۰۰ درجه می‌جوشد.", "answer": true, "score": 0.5 },
+    { "id": "s-2", "text": "زمین گرد است.", "answer": true, "score": 0.5 },
+    { "id": "s-3", "text": "خورشید به دور زمین می‌گردد.", "answer": false, "score": 0.5 },
+    { "id": "s-4", "text": "یخ سنگین‌تر از آب است.", "answer": false, "score": 0.5 }
+  ]
+}
+```
+
+| Rule | Behaviour |
+| --- | --- |
+| `id` | stable statement id (`stmt-1` when the package omits one); a student's answer map and the grading snapshot refer to it, never to display order |
+| `text` | required, non-empty, unique within the question (`STATEMENT_TEXT_MISSING`, `STATEMENT_DUPLICATE`) |
+| `answer` | `true` / `false` per statement (`STATEMENT_ANSWER_MISSING` when absent). `correct`, `value` and `درست`/`نادرست` are accepted spellings on input |
+| `score` | each statement's own mark, a whole quarter (`STATEMENT_SCORE_INVALID` otherwise) |
+| total | the statement marks must add up to the question's `score` (`STATEMENT_SCORE_TOTAL`) |
+| question `answer.value` | `null`: a grouped question is never one boolean claim |
+| grading | each statement is graded on its own and the question earns the sum of its statements — a blank statement earns nothing and never removes another statement's credit |
+| storage | the statements travel in the review draft, the approval hash, the exam snapshot and the attempt result, so import, delivery and grading see the same statements |
 
 ## 6. Answer provenance
 
@@ -456,6 +520,13 @@ Per-question issues (question marked invalid, rest of the package still usable):
 `ASSET_MISSING`, `ASSET_PATH_INVALID`, `INVALID_ANSWER`, `OPTIONS_INVALID`,
 `QUESTION_TEXT_MISSING`, `TYPE_NOT_GRADABLE`.
 
+CMQ 3.0 contract errors (a `1.1.0`+ package is **rejected**, because these are the
+authoritative rules of §5.1/§5.2 and §8.1): `MCQ_OPTION_COUNT`, `MCQ_ANSWER_INVALID`,
+`MULTI_OPTION_COUNT`, `MULTI_ANSWER_COUNT`, `MULTI_ANSWER_INVALID`, `MULTI_NO_INCORRECT`,
+`OPTION_DUPLICATE`, `STATEMENT_TEXT_MISSING`, `STATEMENT_DUPLICATE`,
+`STATEMENT_ANSWER_MISSING`, `STATEMENT_SCORE_INVALID`, `STATEMENT_SCORE_TOTAL`,
+`SCORE_MISSING`, `SCORE_INVALID`, `TOTAL_SCORE_POLICY`, `TOTAL_SCORE_MISMATCH`.
+
 Warnings: `ANSWER_MISSING`, `SCORE_MISSING`, `SCORE_INVALID`, `SCORE_TOTAL_MISMATCH`,
 `CONFIDENCE_MISSING`, `DIFFICULTY_MISSING`, `SUBJECT_UNKNOWN`, `LESSON_INVALID`,
 `MISSING_PROVENANCE`, `UNKNOWN_PROVENANCE`, `COUNT_MISMATCH`,
@@ -476,6 +547,23 @@ Limits (constants in `src/core/cmq.js`):
 | options | 8 |
 | assets per question | 8 |
 | image persisted for review | 200 KB each, 1.5 MB per package (larger images are re-encoded in the browser first; an image that still does not fit is reported to the teacher, never dropped silently) |
+| smallest mark | 0.25 (a whole quarter, §8.1) |
+| package total | exactly 20 points in a 3.0 package (§8.1) |
+
+### 8.1 Scores: quarters and exactly 20 points
+
+Every mark in a CMQ 3.0 exam is a whole number of quarters — a question's mark, a
+sub-question's mark, an automatic or manual grade and the final total. `0.25` is the smallest
+permitted value, and a value between two quarters (`1.1`, `0.78`) is **refused**
+(`CM.scoring.readScore` → `state: 'invalid'`, `reason: 'QUARTER'`), never rounded to something
+the teacher never wrote. A computed credit (a proportional matching mark, a rebalanced score)
+is rounded *to the nearest quarter* so the stored value is always valid.
+
+A 3.0 package totals exactly **20 points** (`CM.scoring.DEFAULT_TOTAL`): a package that
+declares another total is refused (`TOTAL_SCORE_POLICY`) and one whose question marks do not
+add up to 20 is refused (`TOTAL_SCORE_MISMATCH`). This is measured in
+`CM.CMQ.packageScoreIssues` and applied whenever the package declares the 3.0 contract or
+states a total, so an exam can never quietly be worth a different number of points.
 
 ## 9. Security posture of this implementation
 
@@ -730,8 +818,15 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   flag unknown types.
 - `PATCH` — documentation or clarification only.
 
-CMQ 1.0.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
-truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same version string.
+CMQ 1.0.0 is the original data contract. CMQ 3.0 is the current one: the prompt
+(`CM.CMQ_PROMPT.version`, `3.0.0`) produces a package that declares `schemaVersion` `1.1.0`,
+and `CM.CMQ.SCHEMA_VERSION` / `CM.CMQ_PROMPT.schemaVersion` are the single source of truth in
+code.
+
+| Version | Adds | Consumer behaviour |
+| --- | --- | --- |
+| `1.0.0` | the base format | read with the wider 2–8 option rule and a single-boolean `true_false` |
+| `1.1.0` (CMQ 3.0) | grouped true/false statements, the strict option counts, quarter marks, the exact 20-point total | held to §5.1/§5.2 and §8.1; a violation rejects the package |
 
 ## 12. Data integrity, retention and rollback
 
@@ -978,4 +1073,52 @@ backend/src/test/cmq-question-registry.test.ts   the registry, its signature and
 backend/src/test/cmq-exam-policy.test.ts         the CMQ gate at attach, edit, duplicate, publish
 backend/src/test/cmq-provenance.test.ts          provenance, confirmations, backup/restore
 backend/src/test/cmq-import-approval.test.ts     approval → import
+```
+
+## 15. Grading a CMQ 3.0 exam
+
+### 15.1 Automatic grading
+
+| Question | Credit |
+| --- | --- |
+| `mcq` | the whole mark, or zero |
+| `multi` | the whole mark only for the exact set, or zero (all-or-nothing) |
+| `tf`, single boolean | the whole mark, or zero |
+| `tf`, grouped statements | the sum of the statements answered correctly; a blank statement earns nothing and never removes another statement's credit |
+| `matching` | proportional credit per correct pair, rounded to the nearest quarter |
+| `numeric` | the whole mark inside the tolerance, or zero |
+| `fill` / `short` | the whole mark for an accepted answer, or zero |
+| `essay` | never automatic — the teacher marks it |
+
+Every automatic mark is a whole quarter, so a total built from them is one too. A question
+with no usable answer key is `requiresManual` instead of being guessed.
+
+### 15.2 Teacher score adjustment
+
+A teacher may adjust **any** question's mark, an automatically graded one included, as long
+as the value is a whole quarter between zero and the question's own mark. The automatic result
+is never overwritten: it stays on `autoEarned`, the adjustment is stored in `teacherScore`,
+and `earned` (the mark the attempt totals) follows the adjustment. The adjustment also records
+`adjustedAt` / `adjustedBy`, so a released mark can always be told apart from the machine's.
+
+A grouped true/false question is adjusted statement by statement (`statements: { "s-3": 0.25 }`);
+its own mark is recomputed from the statements' earned marks, and each statement keeps its
+automatic mark beside the adjusted one.
+
+Routes (`backend/src/modules/attempts/grading.controller.ts`):
+
+```
+PATCH /submissions/:attemptId/grade                        whole-sheet batch (existing)
+PATCH /submissions/:attemptId/questions/:questionId/score  one question: { score } or { statements }
+```
+
+Analytics reads the adjusted mark for a released attempt, so a report and a student's sheet
+always agree.
+
+### 15.3 Tests for this contract
+
+```
+tests/cmq-3.0-contract.test.js                   option rules, grouped statements, quarters, 20 points
+tests/scoring.test.js, tests/cmq-score-allocation.test.js   quarter marks and rebalancing
+tests/grading.test.js                            automatic grading, partial credit, adjustments
 ```
