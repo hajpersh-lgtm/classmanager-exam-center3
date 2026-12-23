@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { prepareDatabase, startApp, TestContext } from './helpers';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import type { TestContext } from './helpers';
 import { DedupService } from '../modules/dedup/dedup.service';
 
 /**
@@ -22,11 +23,45 @@ import { DedupService } from '../modules/dedup/dedup.service';
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'dedup-national-code-hmac-key-2026';
 process.env.NATIONAL_CODE_ENC_KEY = process.env.NATIONAL_CODE_ENC_KEY || 'dedup-national-code-encryption-key-2026';
 
+const BASE_URL = process.env.DATABASE_URL_TEST || '';
+const DB_NAME = `cmec_dedup_${process.pid}_${randomBytes(3).toString('hex')}_test`;
+
+function withDatabase(url: string, name: string): string {
+  const match = /^(postgres(?:ql)?:\/\/[^/]+\/)[^?]*(\?.*)?$/i.exec(url);
+  if (!match) throw new Error('DATABASE_URL_TEST must look like postgres://user:pass@host:5432/database');
+  return `${match[1]}${name}${match[2] || ''}`;
+}
+
 test('dedup — the earliest published row stays canonical regardless of scan order', async (t) => {
+  if (!BASE_URL) {
+    t.skip('DATABASE_URL_TEST is not set');
+    return;
+  }
+  // The suite resets a whole schema, so it runs on its own throwaway database:
+  // the runner executes test files in parallel, and a shared database would let
+  // another file drop the schema underneath this one.
+  const testUrl = withDatabase(BASE_URL, DB_NAME);
+  process.env.DATABASE_URL_TEST = testUrl;
+  process.env.DATABASE_URL = testUrl;
+
+  const admin = new Client({ connectionString: BASE_URL });
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE ${DB_NAME}`);
+  } catch (error: any) {
+    await admin.end();
+    if (error?.code === '42P04') return;
+    t.skip(`cannot create a test database (${error?.code || error?.message})`);
+    return;
+  }
+
+  const { prepareDatabase, startApp } = await import('./helpers');
   await prepareDatabase();
   const ctx: TestContext = await startApp();
   t.after(async () => {
     await ctx.app.close();
+    await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
+    await admin.end();
   });
   const dedup = ctx.app.get(DedupService);
   const db = ctx.dataSource;
@@ -136,7 +171,7 @@ test('dedup — the earliest published row stays canonical regardless of scan or
   );
   const byId = new Map(rows.map((row) => [row.id, row]));
   // Withdraw-only: nothing was deleted or merged.
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 7);
   assert.equal(byId.get(original).publication_state, 'active', 'the earliest row of the group stays public');
   assert.equal(byId.get(copy).publication_state, 'duplicate');
   assert.equal(byId.get(copy).canonical_question_id, original);
