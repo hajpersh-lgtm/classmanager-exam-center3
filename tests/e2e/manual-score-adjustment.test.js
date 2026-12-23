@@ -143,6 +143,16 @@ test('manual score adjustment — statements, limits and history', async (t) => 
         422,
         'one number for a grouped question is refused: it is marked statement by statement'
       );
+      assert.equal(
+        (await grade({ [mcqIndex]: true })).status,
+        422,
+        'a boolean is refused instead of being coerced into a mark of 1'
+      );
+      assert.equal(
+        (await grade({ [mcqIndex]: ['1'] })).status,
+        422,
+        'an array is refused instead of being coerced into a mark of 1'
+      );
     });
 
     await t.test('4. a question index and a statement id that are not on the sheet are refused', async () => {

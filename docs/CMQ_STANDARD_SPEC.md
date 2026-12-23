@@ -1105,6 +1105,9 @@ A grouped true/false question is adjusted statement by statement (`statements: {
 its own mark is recomputed from the statements' earned marks, and each statement keeps its
 automatic mark beside the adjusted one.
 
+Only a number, or the digits a form sends as text, is a mark: a boolean or an array is refused
+instead of being coerced, so a stored mark is always the one the teacher wrote.
+
 Routes (`backend/src/modules/attempts/grading.controller.ts`):
 
 ```

@@ -1001,7 +1001,11 @@ export class AttemptsService {
    * exactly the one the teacher wrote (CMQ 3.0).
    */
   private readQuarterScore(raw: unknown, max: number, what: string): number {
-    const value = Number(raw);
+    // Only a number, or the digits a form sends as text, is a mark. `Number()`
+    // turns `true` and `["1"]` into 1, which would store a mark the teacher
+    // never wrote, so anything else is refused before it is coerced.
+    const numeric = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '');
+    const value = numeric ? Number(raw) : Number.NaN;
     if (!Number.isFinite(value)) throw errors.validation('نمره واردشده برای ' + what + ' عددی نیست.');
     if (value < 0 || value > max + 1e-9) {
       throw errors.validation(`نمره ${what} باید بین صفر و ${U.faNum(max)} باشد.`);
