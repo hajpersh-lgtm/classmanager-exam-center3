@@ -586,3 +586,63 @@ test('a package-level failure stays separate from per-question content verdicts'
   assert.equal(result.stats.content.rejected, 0);
   assert.equal(result.questions[0].content.verdict, 'verified');
 });
+
+/**
+ * A grouped true/false question states several claims at once. Its instruction
+ * line proves nothing about them, so each statement is grounded on its own and
+ * the answer evidence is the statements' evidence — never the instruction.
+ */
+function grouped(overrides) {
+  return complete(Object.assign({
+    id: 'q-020',
+    number: '20',
+    type: 'true_false',
+    text: 'تمرین ۱: حاصل ۲+۲ چند است؟',
+    options: [],
+    answer: { value: null, provenance: 'explicit' },
+    score: 1,
+    page: 2,
+    statements: [
+      { id: 's-1', text: 'حاصل ۲+۲ برابر ۴ است.', answer: true, score: 0.5 },
+      { id: 's-2', text: 'پایتخت استرالیا کانبرا است.', answer: false, score: 0.5 }
+    ]
+  }, overrides || {}));
+}
+
+test('every statement of a grouped true/false question is grounded on its own', async () => {
+  setup();
+  const result = await validate(buildPackage([grouped()]));
+  assert.equal(result.ok, true);
+
+  const draft = result.questions[0];
+  const evidence = draft.content.evidence;
+  assert.equal(evidence.statements.length, 2, 'one evidence row per statement');
+  assert.deepEqual(evidence.statements.map((row) => row.state), ['matched', 'missing']);
+  assert.equal(evidence.statements[1].text, 'پایتخت استرالیا کانبرا است.');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_STATEMENT_NOT_IN_SOURCE'));
+  assert.equal(draft.content.verdict, 'rejected', 'an invented statement is not extracted content');
+  assert.equal(evidence.answer.state, 'missing', 'the answer evidence is the first statement that did not match');
+  assert.equal(Q.canApproveContent(draft.content), false);
+});
+
+test('a grouped question whose statements are all in the source is verified', async () => {
+  setup();
+  const result = await validate(buildPackage([grouped({
+    text: 'فصل دوم: جمع و تفریق.',
+    page: 1,
+    statements: [
+      { id: 's-1', text: 'فصل دوم: جمع و تفریق.', answer: true, score: 0.5 },
+      { id: 's-2', text: 'در این فصل جمع عددهای طبیعی را تمرین می‌کنیم.', answer: true, score: 0.5 }
+    ]
+  })]));
+
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'verified');
+  assert.deepEqual(draft.content.evidence.statements.map((row) => row.state), ['matched', 'matched']);
+  assert.equal(draft.content.evidence.answer.state, 'matched');
+  assert.equal(
+    draft.content.reasons.some((row) => String(row.code).indexOf('CONTENT_STATEMENT') === 0),
+    false,
+    'a grounded statement raises no statement reason'
+  );
+});

@@ -23,6 +23,13 @@
     return names.map((name) => ({ value: name, label: name }));
   }
 
+  /** «درست»/«نادرست» wording for one grouped true/false statement. */
+  function statementAnswerLabel(correct) {
+    if (correct === true) return 'درست';
+    if (correct === false) return 'نادرست';
+    return '—';
+  }
+
   function answerKeyText(q) {
     if (q.type === 'mcq') return 'پاسخ صحیح: ' + ((q.options || [])[Number(q.correct)] || '—');
     if (q.type === 'multi') {
@@ -59,6 +66,16 @@
       correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
       correctIndexes: q && Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [],
       tfCorrect: q ? q.correct === true : true,
+      // A grouped true/false question's statements are edited in the question
+      // bank; the exam builder carries them through unchanged.
+      statements: q && Array.isArray(q.statements)
+        ? q.statements.filter((row) => row && row.id).map((row) => ({
+          id: row.id,
+          text: row.text || '',
+          correct: row.correct === true ? true : row.correct === false ? false : null,
+          points: Number(row.points) || 0
+        }))
+        : [],
       pairs: q && Array.isArray(q.pairs) && q.pairs.length
         ? q.pairs.map((pair) => ({ id: pair.id || '', left: pair.left || '', right: pair.right || '' }))
         : [{ id: '', left: '', right: '' }, { id: '', left: '', right: '' }],
@@ -178,11 +195,33 @@
             : D.field('گزینه صحیح', correctSelect)
         ]);
       } else if (state.type === 'tf') {
-        const tf = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
-        tf.addEventListener('change', () => {
-          state.tfCorrect = tf.value === 'true';
+        // A grouped question is edited statement by statement right here: the
+        // exam keeps its own copy of the statements, so an edit made in the
+        // builder never reaches the question in the bank. The shared editor
+        // applies the same 3–6 count and mark rules as the bank and the server.
+        const single = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
+        single.addEventListener('change', () => {
+          state.tfCorrect = single.value === 'true';
         });
-        typeArea.appendChild(D.field('پاسخ صحیح', tf));
+        const editor = CM.statementEditor.create({
+          statements: state.statements,
+          points: Number(opts.question && opts.question.points) || 1,
+          // The exam's mark wins over the bank's, so the statements are spread
+          // over it here instead of reporting a mismatch the teacher can not fix.
+          alignToPoints: true,
+          onChange: (rows) => {
+            state.statements = rows.slice();
+            // A grouped question's own statements carry the key, so the single
+            // boolean answer only applies while there are none.
+            single.disabled = rows.length > 0;
+          }
+        });
+        single.disabled = state.statements.length > 0;
+        D.append(typeArea, [
+          h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'گزاره‌ها و پاسخ‌ها *' }), editor.el),
+          D.notice('گزاره‌ها فقط روی همین آزمون اثر دارند؛ ویرایش آن‌ها سؤال بانک را تغییر نمی‌دهد.', 'info'),
+          D.field('پاسخ صحیح (سؤال تک‌گزاره‌ای)', single)
+        ]);
       } else if (state.type === 'matching') {
         const pairHost = h('div');
         state.pairs.forEach((pair, index) => {
@@ -309,6 +348,12 @@
               options: state.options,
               correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
               correctIndexes: state.correctIndexes,
+              // A grouped true/false question keeps the statements it was
+              // opened with; a plain true/false question sends none. The mark
+              // travels with them because each statement carries its own share
+              // and their sum must stay equal to the question's mark.
+              statements: state.statements,
+              points: q ? q.points : undefined,
               pairs: state.pairs,
               shuffleRight: state.shuffleRight,
               numericAnswer: state.numericAnswer,
@@ -381,7 +426,20 @@
       }
       const assets = D.assetGallery(q.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
       if (assets) block.appendChild(assets);
-      if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
+      const statements = q.type === 'tf' && Array.isArray(q.statements)
+        ? q.statements.filter((row) => row && row.id)
+        : [];
+      if (statements.length) {
+        // A grouped true/false question is answered statement by statement, so
+        // the preview lists them with a «درست / نادرست» hint each instead of
+        // the two options of a plain question.
+        statements.forEach((statement, statementIndex) => {
+          block.appendChild(h('div', { class: 'option-preview' },
+            h('span', { class: 'letter', text: U.faNum(statementIndex + 1) }),
+            h('span', { text: statement.text + ' — درست / نادرست' })
+          ));
+        });
+      } else if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         opts.forEach((opt, i) => {
           block.appendChild(h('div', { class: 'option-preview' },
@@ -634,6 +692,12 @@
               return;
             }
             q.points = U.roundTo(value, 2);
+            // A grouped question's statements follow the exam's own mark, so
+            // they always add up to the mark this exam scores — the same rule
+            // the server applies when it publishes the snapshot.
+            if (Array.isArray(q.statements) && q.statements.length) {
+              q.statements = S.rescaleStatements(q.statements, q.points);
+            }
             persistDraft(draft);
             renderQuestions();
           });

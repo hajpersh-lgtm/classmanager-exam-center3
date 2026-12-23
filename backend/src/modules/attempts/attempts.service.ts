@@ -1336,7 +1336,20 @@ export class AttemptsService {
         return next;
       });
       if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
-      row.earned = U.roundTo(U.sum(row.statements, (statement: any) => Number(statement.earned) || 0), 2);
+      // The question's own mark is its ceiling: the adjusted statements can
+      // never earn it more, so the row stays inside the exam's maximum. The sum
+      // is rounded to a whole quarter — every mark on a sheet is one — which is
+      // exactly what the offline engine computes (src/core/grading.js), so a
+      // teacher's adjustment reads the same in both workspaces.
+      row.earned = U.roundTo(
+        Math.min(
+          Number(row.points) || 0,
+          shared.scoring.roundToQuarter(
+            U.sum(row.statements, (statement: any) => Number(statement.earned) || 0)
+          )
+        ),
+        2
+      );
       row.teacherScore = adjusted ? row.earned : null;
       return adjusted;
     }
@@ -1408,6 +1421,13 @@ export class AttemptsService {
       // `earned` is the mark the sheet carries now; `autoEarned` is the mark the
       // automatic grader produced and is never overwritten, so a teacher
       // adjustment stays distinguishable from the machine's mark.
+      //
+      // The machine's mark is the shared grader's verdict: a wrong or partly
+      // correct answer earns the grader's own mark, and a fully correct one
+      // earns the question's exact points. A grouped question's statements are
+      // re-spread over that mark when the snapshot is frozen, so its sum is the
+      // same number — the two paths agree without truncating a three-decimal
+      // mark to two.
       const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
       return {
         questionId: question.id,

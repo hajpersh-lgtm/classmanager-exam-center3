@@ -356,6 +356,19 @@ export class ExamsController {
       // question from the exam total. The question bank enforces the same rule.
       if (!Number.isFinite(points) || points <= 0) throw errors.validation('بارم هر سؤال باید بیشتر از صفر باشد.');
       if (points > 100) throw errors.validation('بارم هر سؤال حداکثر ۱۰۰ است.');
+      // A grouped true/false question carries the bank's own rules into the
+      // exam: 3–6 statements whose marks add up to the question's own mark. The
+      // exam's mark may differ from the bank's — the published snapshot re-spreads
+      // the statements over it — but a question whose own marks do not add up, or
+      // whose statement count is outside the rule, never joins an exam.
+      const payload = (question.payload || {}) as any;
+      const statements = Array.isArray(payload.statements)
+        ? payload.statements.filter((statement: any) => statement && statement.id)
+        : [];
+      if (statements.length) {
+        const issues = shared.schema.statementIssues(statements, Number(payload.points)) as string[];
+        if (issues.length) throw errors.validation(issues[0], { questionId: question.id, issues });
+      }
       // The score is stored exactly as entered: a value stated by the source
       // document must not be rounded on its way into the exam.
       list.push({ questionId: question.id, points: points });

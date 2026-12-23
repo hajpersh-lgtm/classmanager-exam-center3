@@ -189,6 +189,17 @@
     return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type;
   }
 
+  /**
+   * The grouped statements of a true/false question, exactly as stored. Their
+   * text, answer and mark are owned by the CMQ review card, so the bank form
+   * only shows them and passes the same rows back unchanged: a routine edit can
+   * never drop them.
+   */
+  function groupedStatements(question) {
+    const rows = question && Array.isArray(question.statements) ? question.statements : [];
+    return rows.some((row) => row && row.id) ? rows : [];
+  }
+
   function splitLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -2016,6 +2027,13 @@
     const existingPairs = Array.isArray(data.pairs) ? data.pairs : [];
     let controls = {};
 
+    // The single-claim answer control applies only while the question carries no
+    // statements; once it is a grouped question, the statements own the key.
+    function syncTfMode() {
+      if (!controls.correct) return;
+      controls.correct.disabled = controls.statements ? !controls.statements.isEmpty() : false;
+    }
+
     function buildDynamic() {
       dynamic.textContent = '';
       controls = {};
@@ -2070,11 +2088,24 @@
           dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما)', controls.correct));
         }
       } else if (type === 'tf') {
+        const statements = groupedStatements(data);
+        // A grouped question is edited statement by statement right here: its
+        // text, its own درست/نادرست answer and its own mark. The 3–6 count and
+        // the mark rules are the shared ones the server validates on save.
+        controls.statements = CM.statementEditor.create({
+          statements: statements,
+          points: Number(data.points) || 1,
+          onChange: () => syncTfMode()
+        });
+        dynamic.appendChild(controls.statements.el);
+        // A single-claim question keeps its one boolean answer until the teacher
+        // turns it into a grouped one with «ساخت سؤال چندعبارتی».
         controls.correct = D.select(
           [{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
           data.correct === true ? 'true' : 'false'
         );
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        dynamic.appendChild(D.field('پاسخ صحیح (سؤال تک‌گزاره‌ای)', controls.correct));
+        syncTfMode();
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول', controls.accepted));
@@ -2125,7 +2156,13 @@
               return true;
             });
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      } else if (type === 'tf') {
+        // A grouped question saves the statements exactly as the teacher edited
+        // them (each keeping its id); a plain one keeps its boolean answer.
+        const statements = controls.statements ? controls.statements.values() : [];
+        if (statements.length) payload.statements = statements;
+        else payload.correct = controls.correct.value === 'true';
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
@@ -2268,7 +2305,7 @@
           ? D.dataTable({
               columns: [
                 { title: 'متن', render: (row) => h('div', null, h('span', { text: String(row.text || '').slice(0, 90) }), D.formulas(row)) },
-                { title: 'نوع', render: (row) => typeLabel(row.type) },
+                { title: 'نوع', render: (row) => S.typeLabel(row) },
                 { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
                 { title: 'سطح', render: (row) => row.difficulty || '—' },

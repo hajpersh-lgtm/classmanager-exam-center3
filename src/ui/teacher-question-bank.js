@@ -57,6 +57,17 @@
     return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type || '—';
   }
 
+  /**
+   * The grouped statements of a true/false question, exactly as stored. They are
+   * edited right here in the shared statement editor — each row's text, its own
+   * answer and its own mark — and every row keeps the id it was stored with, so
+   * a routine edit can never drop or rename a statement.
+   */
+  function groupedStatements(question) {
+    const rows = question && Array.isArray(question.statements) ? question.statements : [];
+    return rows.some((row) => row && row.id) ? rows : [];
+  }
+
   function snippet(text, max) {
     const value = String(text == null ? '' : text);
     return value.length > max ? value.slice(0, max - 1) + '…' : value;
@@ -349,9 +360,17 @@
 
   // -------------------------------------------------------------- question form
 
-  function answerControls(data, typeSelect, existingPairs) {
+  function answerControls(data, typeSelect, existingPairs, readPoints) {
     const dynamic = h('div', { class: 'form-grid' });
+    const currentPoints = () => (typeof readPoints === 'function' ? Number(readPoints()) || 0 : 0);
     let controls = {};
+
+    // The single-claim answer control applies only while the question carries no
+    // statements; once it is a grouped question, the statements own the key.
+    function syncTfMode() {
+      if (!controls.correct) return;
+      controls.correct.disabled = controls.statements ? !controls.statements.isEmpty() : false;
+    }
 
     function build() {
       dynamic.textContent = '';
@@ -400,8 +419,23 @@
           dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما) *', controls.correct));
         }
       } else if (type === 'tf') {
+        const statements = groupedStatements(data);
+        // A grouped question is one question with several statements, and every
+        // one of them is edited right here: its text, its own درست/نادرست answer
+        // and its own mark. The 3–6 count and the mark rules come from the
+        // shared schema, so this form accepts exactly what the server and the
+        // offline grader accept.
+        controls.statements = CM.statementEditor.create({
+          statements: statements,
+          points: currentPoints(),
+          onChange: () => syncTfMode()
+        });
+        dynamic.appendChild(controls.statements.el);
+        // A single-claim question keeps its one boolean answer until the teacher
+        // turns it into a grouped one with «ساخت سؤال چندعبارتی».
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        dynamic.appendChild(D.field('پاسخ صحیح (سؤال تک‌گزاره‌ای)', controls.correct));
+        syncTfMode();
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
@@ -430,7 +464,13 @@
             .filter((value) => Number.isInteger(value) && value >= 1)
             .map((value) => value - 1);
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      } else if (type === 'tf') {
+        // A grouped question saves the statements exactly as the teacher edited
+        // them (each keeping its id); a plain one keeps its boolean answer.
+        const statements = controls.statements ? controls.statements.values() : [];
+        if (statements.length) payload.statements = statements;
+        else payload.correct = controls.correct.value === 'true';
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
@@ -447,7 +487,17 @@
       return payload;
     }
 
-    return { el: dynamic, build: build, values: values };
+    return {
+      el: dynamic,
+      build: build,
+      values: values,
+      // The teacher changed the question's mark: a grouped question's statements
+      // are re-spread over the new mark, so they always add up to the mark the
+      // question is actually scored by.
+      syncPoints: () => {
+        if (controls.statements) controls.statements.setPoints(currentPoints());
+      }
+    };
   }
 
   async function openForm(question, onSaved) {
@@ -488,9 +538,11 @@
     const publish = h('input', { type: 'checkbox', checked: data.publishStatus === 'published' });
     const errorHost = h('div');
     const existingPairs = Array.isArray(data.pairs) ? data.pairs : [];
-    const answers = answerControls(data, typeSelect, existingPairs);
+    const answers = answerControls(data, typeSelect, existingPairs, () => Number(points.value) || 0);
     answers.build();
     typeSelect.addEventListener('change', answers.build);
+    // A grouped question's statement marks follow the question's own mark.
+    points.addEventListener('change', () => answers.syncPoints());
 
     let saving = false;
     const submitBtn = D.button(question ? 'ذخیره تغییرات' : 'ذخیره در بانک سؤال', {
@@ -791,7 +843,7 @@
       const selected = isSelected(row, shared);
       const check = h('input', { type: 'checkbox', checked: selected || already, disabled: already, 'aria-label': 'انتخاب سؤال' });
       check.addEventListener('change', () => toggle(row, shared, check.checked));
-      const meta = [typeLabel(row.type), row.grade, row.subject, row.chapter].filter(Boolean).join(' • ');
+      const meta = [S.typeLabel(row), row.grade, row.subject, row.chapter].filter(Boolean).join(' • ');
       const badges = h('div', { class: 'pick-meta' });
       if (already) badges.appendChild(D.badge('در این آزمون', 'green'));
       if (shared && row.imported) badges.appendChild(D.badge('در بانک شما', 'green'));
@@ -1124,7 +1176,7 @@
               h(
                 'div',
                 { class: 'bank-meta' },
-                D.badge(typeLabel(row.type), 'violet'),
+                D.badge(S.typeLabel(row), 'violet'),
                 publishBadge(row),
                 provenanceBadge(row),
                 row.assetCount ? D.badge(U.faNum(row.assetCount) + ' تصویر', 'gray') : null
@@ -1295,7 +1347,7 @@
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(typeLabel(row.type), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
+            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
             pointsBadge(row)
           ),
           metaChips(row),

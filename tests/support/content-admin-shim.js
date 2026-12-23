@@ -37,6 +37,10 @@ class FakeNode {
     };
   }
   get childNodes() { return this.children; }
+  // The <option> list of a <select>, the way a real browser exposes it: the
+  // question form reads `select.options.length` to keep a stored answer key
+  // when the option list is re-rendered.
+  get options() { return this.children.filter((child) => child.tagName === 'OPTION'); }
   get value() {
     if (this._value !== undefined) return this._value;
     if (this.tagName === 'SELECT') {
@@ -46,6 +50,15 @@ class FakeNode {
     return this.attributes.value != null ? this.attributes.value : '';
   }
   set value(next) { this._value = String(next); }
+  // `disabled` behaves like the real property: reading it reflects the
+  // attribute, so a control the markup disabled and one the code disabled read
+  // the same way.
+  get disabled() { return this.attributes.disabled !== undefined; }
+  set disabled(next) {
+    if (next) this.attributes.disabled = '';
+    else delete this.attributes.disabled;
+  }
+  scrollIntoView() {}
   get textContent() {
     return this._text + this.children.map((child) => child.textContent).join('');
   }

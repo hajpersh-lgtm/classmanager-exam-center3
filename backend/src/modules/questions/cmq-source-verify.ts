@@ -61,6 +61,14 @@ export interface CmqSourceEvidence {
   pages: number;
   text: CmqEvidenceField | null;
   options: Array<CmqEvidenceField & { index: number; text: string }>;
+  /**
+   * The grouped true/false statements, field by field. A grouped question is one
+   * question with several statements, so each statement is grounded on its own:
+   * the page and excerpt behind it travel here exactly as an option's do, and the
+   * matcher's per-statement state says whether that statement was found in the
+   * uploaded document.
+   */
+  statements: Array<CmqEvidenceField & { index: number; text: string }>;
   answer: CmqEvidenceField | null;
   explanation: CmqEvidenceField | null;
   reasons: Array<{ code: string; severity: string }>;
@@ -91,6 +99,9 @@ function contentDraft(draft: any, cmq: any): Record<string, any> {
     options: Array.isArray(draft && draft.options) ? draft.options : [],
     correct: draft && draft.correct,
     correctIndexes: draft && draft.correctIndexes,
+    // A grouped true/false question carries its statements here; the matcher
+    // grounds each statement on its own, so they must reach it as a list.
+    statements: Array.isArray(draft && draft.statements) ? draft.statements : [],
     pairs: draft && draft.pairs,
     numericAnswer: draft && draft.numericAnswer,
     acceptedAnswers: draft && draft.acceptedAnswers,
@@ -134,6 +145,11 @@ export function buildContentEvidence(
     pages: Number(evidence.sourcePages || 0),
     text: field(evidence.text),
     options: (Array.isArray(evidence.options) ? evidence.options : []).slice(0, 20).map((row: any, index: number) => ({
+      index: Number.isInteger(row && row.index) ? row.index : index,
+      text: String((row && row.text) || '').slice(0, 200),
+      ...(field(row) || { state: 'none', page: null, excerpt: '' })
+    })),
+    statements: (Array.isArray(evidence.statements) ? evidence.statements : []).slice(0, 8).map((row: any, index: number) => ({
       index: Number.isInteger(row && row.index) ? row.index : index,
       text: String((row && row.text) || '').slice(0, 200),
       ...(field(row) || { state: 'none', page: null, excerpt: '' })
