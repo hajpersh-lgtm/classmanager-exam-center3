@@ -905,8 +905,12 @@
   /**
    * The server refuses a write to a question behind the furthest one reached
    * when an exam forbids going back (`saveAnswer` in attempts.service.ts), so
-   * the sheet offers exactly the same window: the furthest question and the one
-   * right after it. Everything behind it is locked, not merely discouraged.
+   * the sheet never offers a question the server would refuse: the furthest
+   * question and the one right after it stay open, everything behind it is
+   * locked, not merely discouraged. The window is deliberately narrower than
+   * the server's rule — a question past the next one has not been reached yet,
+   * and writing to one straight from a crafted request would leave every
+   * question it skipped locked for good (docs/EXAM-CONTROLS.md, «دامنهٔ قفل»).
    */
   function questionIsOpen(allowPreviousQuestion, furthest, index) {
     // Only an explicit `false` locks: a snapshot saved before the control
