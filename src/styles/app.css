@@ -970,7 +970,7 @@ input.runner-answer { min-height: 48px; }
   border: 1px solid var(--line-strong); background: #fff; color: var(--ink-2);
   border-radius: 20px; padding: 6px 13px; font-size: 11.5px; min-height: 34px; cursor: pointer;
 }
-.chip-btn:hover { border-color: var(--blue); color: var(--blue-strong); }
+.chip-btn:hover:not(:disabled) { border-color: var(--blue); color: var(--blue-strong); }
 .chip-btn.active { background: var(--blue-soft); border-color: #c9b2fb; color: var(--blue-strong); font-weight: bold; }
 .cmq-list { display: grid; gap: 14px; }
 .cmq-q { background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); overflow: hidden; }
@@ -1069,6 +1069,14 @@ input.runner-answer { min-height: 48px; }
 .notice-info { background: var(--blue-soft); border-color: #e2d6fe; }
 .chip-btn.answered { border-color: #bfe8d7; background: var(--green-soft); color: var(--green); }
 .chip-btn.flagged { box-shadow: inset 0 0 0 2px var(--orange); }
+/* A question the sheet may not open (left behind, or not reached yet): flat,
+   quiet and readable, with no hover affordance, so the number stays legible but
+   the chip never looks like a target. Declared after .active/.answered/.flagged
+   so a locked chip never keeps the colour of a live one. */
+.chip-btn:disabled {
+  background: #f6f4fb; border-color: var(--line); color: var(--muted);
+  cursor: not-allowed; opacity: 1; box-shadow: none;
+}
 .question-text { font-size: var(--text-md); line-height: var(--line-base); margin: 4px 0 14px; }
 .bank-pick-list { grid-column: 1 / -1; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; display: grid; gap: 6px; }
 @media (max-width: 760px) {

@@ -146,7 +146,40 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4a. The newest migration is the CMQ answer confirmation. Its down removes
+    // 4z. The two newest migrations are the exam controls: the supervision log
+    //     and the navigation progress counter. Each down removes only its own
+    //     objects — the throwaway database holds no supervision row, so the
+    //     data-safety guard allows the first one — and leaves the tables they
+    //     belong beside untouched.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const proctoringArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'exam_proctoring_events'
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname IN (
+          'exam_proctoring_events_attempt_idx', 'exam_proctoring_events_workspace_idx')`
+    );
+    assert.deepEqual(
+      proctoringArtifacts.map((row: any) => row.name),
+      [],
+      'proctoring rollback removes its table and both of its indexes'
+    );
+
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const progressColumn = await dataSource.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'exam_attempts'
+          AND column_name = 'furthest_index'`
+    );
+    assert.equal(progressColumn.length, 0, 'navigation-progress rollback removes only furthest_index');
+    const attemptsAfterProgressRollback = await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'exam_attempts'`
+    );
+    assert.equal(attemptsAfterProgressRollback.length, 1, 'and leaves the attempts table itself');
+
+    // 4a. The next migration is the CMQ answer confirmation. Its down removes
     //     only its own table (the throwaway database holds no confirmation row,
     //     so the data-safety guard allows it) and leaves the review and approval
     //     tables it belongs beside exactly as they were.
@@ -170,7 +203,7 @@ test('migrations: a fresh database migrates completely and a second run applies 
       'and leaves the approvals table the review still needs'
     );
 
-    // 4b. The newest migration is the CMQ question registry. Its down removes
+    // 4b. The next migration is the CMQ question registry. Its down removes
     //     the table, both of its triggers and both of its functions, and it
     //     leaves every `questions` row untouched. Re-applying `up()` rebuilds
     //     the registry from the payloads — step 6 runs that path.
@@ -315,14 +348,15 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The seven migrations rolled back above are the newest seven in the
+    // The nine migrations rolled back above are the newest nine in the
     // registry: content-revision, credentials, the CMQ review policy, the
     // uploaded source document the review is grounded in, its foreign keys, the
-    // CMQ question registry, and the CMQ answer confirmation.
+    // CMQ question registry, the CMQ answer confirmation, the exam navigation
+    // progress and the exam supervision log.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-7),
-      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry and answer-confirmation migrations in order'
+      migrationNames.slice(-9),
+      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry, answer-confirmation, navigation-progress and proctoring migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

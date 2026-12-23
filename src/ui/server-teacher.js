@@ -3318,6 +3318,16 @@
       data.type || 'graded'
     );
 
+    // Exam controls. Each switch defaults to the behaviour every exam had before
+    // the controls existed, so an old exam opens with «going back allowed» and
+    // nothing else ticked. The server re-normalises these three keys on save and
+    // freezes them into the published snapshot, so a switch can never drift while
+    // a student is sitting the exam.
+    const examSettings = data.settings || {};
+    const shuffleBox = h('input', { type: 'checkbox', checked: examSettings.shuffleQuestions === true });
+    const previousBox = h('input', { type: 'checkbox', checked: examSettings.allowPreviousQuestion !== false });
+    const proctoringBox = h('input', { type: 'checkbox', checked: examSettings.proctoring === true });
+
     // The exam's own grade/subject pre-fill the question picker and narrow the
     // initial list to the right part of the bank.
     const gradeNames = (catalog.grades || []).filter((row) => row.active !== false).map((row) => row.name);
@@ -3658,6 +3668,13 @@
                 subject: subjectSelect.value,
                 durationMinutes: Number(duration.value) || 0,
                 type: typeSelect.value,
+                // The three controls travel with every save. Keys this form does
+                // not edit are preserved as they were.
+                settings: Object.assign({}, examSettings, {
+                  shuffleQuestions: shuffleBox.checked,
+                  allowPreviousQuestion: previousBox.checked,
+                  proctoring: proctoringBox.checked
+                }),
                 questions: chosen.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
               };
               if (exam) await client().patch('/exams/' + exam.id, payload);
@@ -3676,6 +3693,28 @@
       h('div', { class: 'form-grid' }, branchField, fieldField),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
+      h(
+        'div',
+        { class: 'card', style: { marginTop: '12px' } },
+        h('div', { class: 'card-head' }, h('h3', { text: 'کنترل آزمون' })),
+        h('label', { class: 'check' }, shuffleBox, h('span', { text: 'ترتیب سؤال‌ها برای هر دانش‌آموز تصادفی شود' })),
+        h(
+          'label',
+          { class: 'check' },
+          previousBox,
+          h('span', { text: 'دانش‌آموز می‌تواند به سؤال‌های قبلی برگردد' })
+        ),
+        h(
+          'label',
+          { class: 'check' },
+          proctoringBox,
+          h('span', { text: 'ثبت رویدادهای نظارتی (خروج از پنجره، کپی)' })
+        ),
+        h('p', {
+          class: 'muted small',
+          text: 'این تنظیمات هنگام انتشار در نسخهٔ ثابت آزمون قفل می‌شوند و برای همهٔ شرکت‌کننده‌ها یکسان‌اند.'
+        })
+      ),
       h(
         'div',
         { class: 'field' },
@@ -4280,6 +4319,32 @@
             ' نویسه.'
         )
       );
+      // What the student's own browser reported while the exam ran. Rendered
+      // only when something was reported, so an ordinary sheet is unchanged.
+      const proctoringEvents = Array.isArray(submission.proctoring) ? submission.proctoring : [];
+      if (proctoringEvents.length) {
+        const eventLabels = { focus_lost: 'خروج از پنجرهٔ آزمون', clipboard: 'کپی از متن' };
+        m.body.appendChild(
+          h(
+            'div',
+            { class: 'card' },
+            h(
+              'div',
+              { class: 'card-head' },
+              h('h3', { text: 'رویدادهای نظارتی' }),
+              D.badge(U.faNum(proctoringEvents.length) + ' رویداد', 'orange')
+            ),
+            D.dataTable({
+              columns: [
+                { title: 'رویداد', render: (row) => eventLabels[row.type] || row.type },
+                { title: 'سؤال', render: (row) => (row.question ? U.faNum(row.question) : '—') },
+                { title: 'زمان', render: (row) => (row.occurredAt ? U.formatDateTime(row.occurredAt) : '—') }
+              ],
+              rows: proctoringEvents
+            })
+          )
+        );
+      }
       m.footer.appendChild(
         D.button('ذخیره نمره‌ها', {
           variant: 'secondary',
@@ -4545,6 +4610,16 @@
               },
               { title: 'نمره', render: (row) => (row.score == null ? '—' : U.faNum(row.score) + ' از ' + U.faNum(row.total)) },
               { title: 'انتشار', render: (row) => D.badge(row.released ? 'منتشرشده' : 'منتشرنشده', row.released ? 'green' : 'gray') },
+              // How many supervision events the attempt carries. A dash means
+              // none were reported, which is also what an exam sat without
+              // proctoring shows.
+              {
+                title: 'نظارت',
+                render: (row) =>
+                  row.proctoringEvents
+                    ? D.badge(U.faNum(row.proctoringEvents) + ' رویداد', 'orange')
+                    : h('span', { class: 'muted', text: '—' })
+              },
               { title: 'عملیات', render: (row) => D.button('تصحیح', { small: true, variant: 'ghost', onclick: () => ctx().withBusy(null, () => openSubmission(row.attemptId))() }) }
             ],
             rows: result.items

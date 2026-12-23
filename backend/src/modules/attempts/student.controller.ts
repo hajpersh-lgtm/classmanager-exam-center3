@@ -44,6 +44,16 @@ export class StudentAttemptsController {
     return this.service.setFlag(studentId(principal), attemptId, String(body?.questionId || ''), body?.flagged === true);
   }
 
+  /** One supervision event from the student's own browser (proctored exams). */
+  @Post('attempts/:attemptId/proctoring')
+  proctoring(
+    @CurrentPrincipal() principal: Principal,
+    @Param('attemptId') attemptId: string,
+    @Body() body: any
+  ) {
+    return this.service.recordProctoring(studentId(principal), attemptId, body?.type);
+  }
+
   @Post('attempts/:attemptId/submit')
   submit(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string) {
     return this.service.submit(studentId(principal), attemptId);
