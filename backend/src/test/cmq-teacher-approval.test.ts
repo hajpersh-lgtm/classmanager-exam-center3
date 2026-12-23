@@ -696,6 +696,48 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
     );
   });
 
+  // ------------------------------------------- 8b. grouped true/false sharing
+  await t.test("the shared bank carries a grouped question's statements", async () => {
+    const groupedId = await createQuestion(owner, {
+      type: 'tf',
+      text: 'درستی یا نادرستی هر گزاره را مشخص کنید.',
+      options: [],
+      correct: null,
+      points: 1,
+      explanation: '',
+      statements: [
+        { id: 's-1', text: 'آب در ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.5 },
+        { id: 's-2', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 0.5 }
+      ],
+      cmq: {
+        packageHash: 'c'.repeat(64),
+        sourceFile: 'teacher-review.pdf',
+        questionId: 'q-grouped',
+        originalType: 'true_false',
+        provenance: 'explicit',
+        confidence: { overall: 0.9 }
+      }
+    });
+
+    assert.equal((await approve(owner, groupedId)).status, 200);
+    const published = await publishQuestion(groupedId, owner.token);
+    assert.ok([200, 201].includes(published.status), JSON.stringify(published.body));
+
+    // A shared reader gets the statements — the question's own content — and
+    // never a row that reads as a single true/false question with no claims.
+    const shared = await helpers.api(ctx, 'GET', `/questions/shared/${groupedId}`, undefined, other.token);
+    assert.equal(shared.status, 200, JSON.stringify(shared.body));
+    assert.equal(shared.body.type, 'tf');
+    assert.equal(shared.body.correct, null);
+    assert.deepEqual(
+      (shared.body.statements || []).map((statement: any) => [statement.text, statement.correct, statement.points]),
+      [
+        ['آب در ۱۰۰ درجه می‌جوشد.', true, 0.5],
+        ['یخ سنگین‌تر از آب است.', false, 0.5]
+      ]
+    );
+  });
+
   // ------------------------------------------------------------------ 9. no bypass
 
   await t.test('the policy holds on the exam and bank publication routes — no bypass', async () => {

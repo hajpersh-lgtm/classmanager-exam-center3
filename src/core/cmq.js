@@ -937,6 +937,30 @@
       if (duplicated.length) {
         add('OPTION_DUPLICATE', 'گزینهٔ تکراری در این سؤال هست: «' + U.safeText(duplicated[0], 60) + '».');
       }
+      // «همه موارد» and «هیچ‌کدام» are meta options: they say nothing about the
+      // subject of the question, so a question that offers both of them can not
+      // be answered at all, and a multiple-answer key must not point at one.
+      // They are never treated as automatically correct — only reported.
+      if (strict) {
+        const META_ALL = /(?:همه|تمام)(?:[\s\u200c\u0654]|ی)*موارد/;
+        const META_NONE = /هیچ(?:[\s\u200c\u0654]|ی)*کدام/;
+        const metaAll = [];
+        const metaNone = [];
+        optionsList.forEach((text, index) => {
+          const normalized = U.normalizeAnswer(text);
+          if (META_ALL.test(normalized)) metaAll.push(index);
+          else if (META_NONE.test(normalized)) metaNone.push(index);
+        });
+        if (metaAll.length && metaNone.length) {
+          add('OPTION_META_CONFLICT', 'گزینه‌های «همه موارد» و «هیچ‌کدام» نباید هم‌زمان در یک سؤال باشند.');
+        }
+        if (type === 'multi') {
+          const indexes = Array.isArray(q.correctIndexes) ? q.correctIndexes : [];
+          if (indexes.some((index) => metaAll.indexOf(index) >= 0 || metaNone.indexOf(index) >= 0)) {
+            add('MULTI_META_ANSWER', 'گزینهٔ «همه موارد» یا «هیچ‌کدام» را در کلید چندپاسخی قرار ندهید؛ این حالت باید تک‌پاسخی باشد.');
+          }
+        }
+      }
     }
 
     if (type === 'mcq') {
@@ -1404,6 +1428,9 @@
       extractionStatus: uploaded ? uploaded.extractionStatus : null,
       text: null,
       options: [],
+      // One row per statement of a grouped true/false question: each statement
+      // is a claim of its own and is matched against the document separately.
+      statements: [],
       answer: null,
       explanation: null
     };
@@ -1530,6 +1557,39 @@
         });
       }
 
+      // Every statement of a grouped true/false question must come from the
+      // document as well: a statement invented outside the file is exactly what
+      // this check exists to catch, and one that is only half present can not be
+      // called extracted content.
+      if (draft.type === 'tf') {
+        (Array.isArray(draft.statements) ? draft.statements : []).forEach((statement, index) => {
+          const text = U.safeText(statement && statement.text, 1000);
+          if (!text) return;
+          const found = CM.cmqSource.locate(source, text, cited);
+          evidence.statements.push(Object.assign({ index: index, text: U.safeText(text, 200) }, evidenceRow(found)));
+          if (found.state === 'matched') return;
+          const number = U.faNum(index + 1);
+          if (found.state === 'partial') {
+            reasons.push(contentReason(
+              'CONTENT_STATEMENT_PARTIAL',
+              'گزارهٔ ' + number + ' فقط بخشی از واژه‌هایش در سند پیدا شد؛ درستی این گزاره باید بررسی شود.',
+              'warn'
+            ));
+          } else if (found.state === 'missing') {
+            reasons.push(contentReason(
+              'CONTENT_STATEMENT_NOT_IN_SOURCE',
+              'گزارهٔ ' + number + ' در سند منبع پیدا نشد؛ گزاره‌ای که از فایل استخراج نشده مجاز نیست.'
+            ));
+          } else {
+            reasons.push(contentReason(
+              'CONTENT_STATEMENT_UNMATCHABLE',
+              'گزارهٔ ' + number + ' واژهٔ محتوایی قابل تطبیق با سند ندارد؛ تطبیق خودکار ممکن نیست.',
+              'warn'
+            ));
+          }
+        });
+      }
+
       // The correct answer itself must be in the source: for a choice question
       // that is the correct option's own evidence, a true/false claim is the
       // statement, and every other type is matched by its accepted value.
@@ -1546,7 +1606,18 @@
               : { state: 'matched', page: picked[0].page, excerpt: picked[0].excerpt };
           }
         } else if (draft.type === 'tf') {
-          evidence.answer = evidence.text;
+          // A grouped true/false question answers with its statements, so the
+          // answer evidence is the statements' own evidence; a plain single
+          // true/false claim is still answered by the question text.
+          const rows = evidence.statements || [];
+          if (rows.length) {
+            const unmatched = rows.find((row) => row.state !== 'matched');
+            evidence.answer = unmatched
+              ? { state: unmatched.state, page: unmatched.page, excerpt: unmatched.excerpt }
+              : { state: 'matched', page: rows[0].page, excerpt: rows[0].excerpt };
+          } else {
+            evidence.answer = evidence.text;
+          }
         } else {
           const values = answerTexts(draft);
           if (values.length) {

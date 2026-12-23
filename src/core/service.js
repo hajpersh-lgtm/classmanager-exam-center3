@@ -887,6 +887,11 @@
   }
 
   function studentQuestion(q, index) {
+    // A grouped true/false question is delivered statement by statement, so the
+    // student answers each statement on its own instead of one ✓/✗ pair.
+    const statements = q.type === 'tf' && Array.isArray(q.statements)
+      ? q.statements.filter((row) => row && row.id)
+      : [];
     const out = {
       id: q.id,
       order: index,
@@ -895,8 +900,18 @@
       points: Number(q.points) || 0,
       options: q.type === 'mcq' || q.type === 'multi'
         ? (q.options || []).slice()
-        : q.type === 'tf' ? ['درست', 'نادرست'] : []
+        : q.type === 'tf' && !statements.length ? ['درست', 'نادرست'] : []
     };
+    // The statement ids, texts and marks are what the student answers, so they
+    // travel; the correct answers never do.
+    if (statements.length) {
+      out.statements = statements.map((row, statementIndex) => ({
+        id: row.id,
+        order: statementIndex,
+        text: row.text,
+        points: Number(row.points) || 0
+      }));
+    }
     if (q.type === 'matching') {
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
@@ -1232,6 +1247,28 @@
       return out;
     }
     if (question.type === 'tf') {
+      const statements = Array.isArray(question.statements)
+        ? question.statements.filter((row) => row && row.id)
+        : [];
+      if (statements.length) {
+        // A grouped question is answered statement by statement: the stored
+        // value is a map keyed by statement id, and a statement the student
+        // skipped is simply absent. Both the nested shape and the bare map are
+        // accepted, and a value outside the known statement ids is dropped.
+        const source = value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+        const map = source && source.statements && typeof source.statements === 'object' && !Array.isArray(source.statements)
+          ? source.statements
+          : source;
+        const out = {};
+        if (map) {
+          statements.forEach((row) => {
+            const given = map[row.id];
+            if (given === true || given === 'true' || given === 'درست') out[row.id] = true;
+            else if (given === false || given === 'false' || given === 'نادرست') out[row.id] = false;
+          });
+        }
+        return out;
+      }
       if (value === true || value === 'true') return true;
       if (value === false || value === 'false') return false;
       return '';

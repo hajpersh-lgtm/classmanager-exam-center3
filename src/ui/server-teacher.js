@@ -189,6 +189,17 @@
     return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type;
   }
 
+  /**
+   * The grouped statements of a true/false question, exactly as stored. Their
+   * text, answer and mark are owned by the CMQ review card, so the bank form
+   * only shows them and passes the same rows back unchanged: a routine edit can
+   * never drop them.
+   */
+  function groupedStatements(question) {
+    const rows = question && Array.isArray(question.statements) ? question.statements : [];
+    return rows.some((row) => row && row.id) ? rows : [];
+  }
+
   function splitLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -2070,11 +2081,38 @@
           dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما)', controls.correct));
         }
       } else if (type === 'tf') {
-        controls.correct = D.select(
-          [{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
-          data.correct === true ? 'true' : 'false'
-        );
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        const statements = groupedStatements(data);
+        if (statements.length) {
+          // A grouped question is one question with several statements. The
+          // single درست/نادرست select would read «نادرست» for it (its `correct`
+          // is null) and its payload would carry no statements, so the
+          // statements are shown read-only and only passed back on save.
+          dynamic.appendChild(
+            h(
+              'div',
+              { class: 'bank-options' },
+              statements.map((row, index) => {
+                const answer = row && row.correct === true ? 'درست' : row && row.correct === false ? 'نادرست' : '—';
+                const mark = row && Number(row.points) > 0 ? U.faNum(row.points) + ' نمره' : 'بدون بارم';
+                return h(
+                  'div',
+                  { class: 'bank-option' },
+                  h('span', { class: 'bank-option-index', text: U.faNum(index + 1) + '.' }),
+                  h('span', { class: 'bank-option-text', text: String((row && row.text) || '') + ' — ' + answer + ' (' + mark + ')' })
+                );
+              })
+            )
+          );
+          dynamic.appendChild(
+            D.notice('گزاره‌های این سؤال در کارت بازبینی CMQ ویرایش می‌شوند و با ذخیرهٔ این فرم بدون تغییر می‌مانند.', 'info')
+          );
+        } else {
+          controls.correct = D.select(
+            [{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
+            data.correct === true ? 'true' : 'false'
+          );
+          dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        }
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول', controls.accepted));
@@ -2125,7 +2163,13 @@
               return true;
             });
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      } else if (type === 'tf') {
+        // A grouped question's statements travel back exactly as they came in;
+        // a plain one keeps its single boolean answer.
+        const statements = groupedStatements(data);
+        if (statements.length) payload.statements = statements;
+        else payload.correct = controls.correct.value === 'true';
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
@@ -2268,7 +2312,7 @@
           ? D.dataTable({
               columns: [
                 { title: 'متن', render: (row) => h('div', null, h('span', { text: String(row.text || '').slice(0, 90) }), D.formulas(row)) },
-                { title: 'نوع', render: (row) => typeLabel(row.type) },
+                { title: 'نوع', render: (row) => S.typeLabel(row) },
                 { title: 'پایه / رشته', render: (row) => [row.grade, row.field].filter(Boolean).join(' / ') || '—' },
                 { title: 'درس', render: (row) => row.subject || '—' },
                 { title: 'سطح', render: (row) => row.difficulty || '—' },

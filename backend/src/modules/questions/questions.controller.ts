@@ -2347,6 +2347,12 @@ export class QuestionsController {
       options: payload.options || [],
       correct: payload.correct,
       correctIndexes: payload.correctIndexes || [],
+      // A grouped true/false question keeps its statements as the question's
+      // content: dropping them would hand the shared bank (and the reports
+      // queue) a question with no statements to answer. This is the same shape
+      // the row stores, exactly as `correctIndexes` already is here; the
+      // projection adds no key the payload does not already carry.
+      statements: Array.isArray(payload.statements) ? payload.statements : [],
       pairs: payload.pairs || [],
       shuffleRight: payload.shuffleRight === true,
       numericAnswer: payload.numericAnswer,

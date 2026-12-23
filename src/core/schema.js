@@ -40,7 +40,10 @@
   const QUESTION_TYPES = {
     mcq: { label: 'چهارگزینه‌ای (تک‌پاسخ)', auto: true },
     multi: { label: 'چندگزینه‌ای (چندپاسخ)', auto: true },
-    tf: { label: 'درست و نادرست', auto: true },
+    // A grouped true/false question (a list of statements, CMQ 3.0) is still
+    // the same type; it only reads with its own label so a teacher never takes
+    // it for a single-statement question.
+    tf: { label: 'درست و نادرست', groupedLabel: 'درست و نادرست (چندعبارتی)', auto: true },
     essay: { label: 'تشریحی', auto: false },
     fill: { label: 'جای‌خالی', auto: true },
     matching: { label: 'جورکردنی', auto: true },
@@ -369,6 +372,23 @@
   }
 
   /**
+   * The type label a teacher reads for a question. A grouped true/false
+   * question — one question with several statements, each with its own answer
+   * and mark — says so, so it never reads as a single درست/نادرست question.
+   * Every other type keeps its plain label, and an unknown type says nothing.
+   */
+  function typeLabel(question) {
+    const q = question || {};
+    const meta = QUESTION_TYPES[q.type];
+    if (!meta) return '';
+    if (q.type === 'tf') {
+      const statements = Array.isArray(q.statements) ? q.statements : [];
+      if (statements.some((row) => row && row.id)) return meta.groupedLabel || meta.label;
+    }
+    return meta.label || '';
+  }
+
+  /**
    * Normalizes a question draft coming from a form or an imported backup.
    * Unknown fields are preserved by the caller through mergeKeepUnknown.
    */
@@ -470,9 +490,17 @@
       const statements = Array.isArray(draft.statements) ? draft.statements : [];
       if (statements.length) {
         let sum = 0;
+        // The same rule the CMQ validator applies: a statement repeated inside
+        // one question is not a second claim, so it is refused here too.
+        const seen = new Set();
         statements.forEach((statement, index) => {
           const label = 'گزاره ' + U.faNum(index + 1);
           if (!statement || !statement.text) errors.push(label + ' باید متن داشته باشد.');
+          else {
+            const key = U.normalizeAnswer(statement.text);
+            if (seen.has(key)) errors.push(label + ' تکراری است؛ گزاره‌های یک سؤال باید مستقل باشند.');
+            seen.add(key);
+          }
           if (statement && statement.correct !== true && statement.correct !== false) {
             errors.push('پاسخ ' + label + ' (درست یا نادرست) مشخص نیست.');
           }
@@ -786,6 +814,7 @@
     normalizeMatchingPairs,
     normalizeStatements,
     tfAnswerSummary,
+    typeLabel,
     matchingRightId,
     ensureMatchingRightIds,
     snapshotFromBankQuestion

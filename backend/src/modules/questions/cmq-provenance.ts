@@ -485,6 +485,14 @@ function normalizeSourceEvidence(raw: unknown): Record<string, any> | null {
       text: String((option && option.text) || '').slice(0, 200),
       ...(row(option) || { state: 'none', page: null, excerpt: '' })
     })),
+    // The grouped true/false statements are read back exactly like the options,
+    // so the per-statement page and excerpt survive a backup/restore round-trip
+    // instead of being dropped as an unknown key.
+    statements: (Array.isArray(raw.statements) ? raw.statements : []).slice(0, 8).map((statement: any, index: number) => ({
+      index: Number.isInteger(statement && statement.index) ? statement.index : index,
+      text: String((statement && statement.text) || '').slice(0, 200),
+      ...(row(statement) || { state: 'none', page: null, excerpt: '' })
+    })),
     answer: row(raw.answer),
     explanation: row(raw.explanation),
     reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 12).map((reason: any) => ({

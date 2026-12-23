@@ -57,6 +57,17 @@
     return (S.QUESTION_TYPES[type] && S.QUESTION_TYPES[type].label) || type || '—';
   }
 
+  /**
+   * The grouped statements of a true/false question, exactly as stored. Their
+   * text, answer and mark are owned by the CMQ review card, so this bank form
+   * only shows them and passes the same rows back unchanged: a routine edit can
+   * never drop them.
+   */
+  function groupedStatements(question) {
+    const rows = question && Array.isArray(question.statements) ? question.statements : [];
+    return rows.some((row) => row && row.id) ? rows : [];
+  }
+
   function snippet(text, max) {
     const value = String(text == null ? '' : text);
     return value.length > max ? value.slice(0, max - 1) + '…' : value;
@@ -400,8 +411,35 @@
           dynamic.appendChild(D.field('شماره گزینه‌های صحیح (از ۱؛ با کاما) *', controls.correct));
         }
       } else if (type === 'tf') {
-        controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        const statements = groupedStatements(data);
+        if (statements.length) {
+          // A grouped question is one question with several statements. The
+          // single درست/نادرست select would read «نادرست» for it (its `correct`
+          // is null) and its payload would carry no statements, so the
+          // statements are shown read-only and only passed back on save.
+          dynamic.appendChild(
+            h(
+              'div',
+              { class: 'bank-options' },
+              statements.map((row, index) => {
+                const answer = row && row.correct === true ? 'درست' : row && row.correct === false ? 'نادرست' : '—';
+                const mark = row && Number(row.points) > 0 ? U.faNum(row.points) + ' نمره' : 'بدون بارم';
+                return h(
+                  'div',
+                  { class: 'bank-option' },
+                  h('span', { class: 'bank-option-index', text: U.faNum(index + 1) + '.' }),
+                  h('span', { class: 'bank-option-text', text: String((row && row.text) || '') + ' — ' + answer + ' (' + mark + ')' })
+                );
+              })
+            )
+          );
+          dynamic.appendChild(
+            D.notice('گزاره‌های این سؤال در کارت بازبینی CMQ ویرایش می‌شوند و با ذخیرهٔ این فرم بدون تغییر می‌مانند.', 'info')
+          );
+        } else {
+          controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
+          dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        }
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
@@ -430,7 +468,13 @@
             .filter((value) => Number.isInteger(value) && value >= 1)
             .map((value) => value - 1);
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      } else if (type === 'tf') {
+        // A grouped question's statements travel back exactly as they came in;
+        // a plain one keeps its single boolean answer.
+        const statements = groupedStatements(data);
+        if (statements.length) payload.statements = statements;
+        else payload.correct = controls.correct.value === 'true';
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
@@ -791,7 +835,7 @@
       const selected = isSelected(row, shared);
       const check = h('input', { type: 'checkbox', checked: selected || already, disabled: already, 'aria-label': 'انتخاب سؤال' });
       check.addEventListener('change', () => toggle(row, shared, check.checked));
-      const meta = [typeLabel(row.type), row.grade, row.subject, row.chapter].filter(Boolean).join(' • ');
+      const meta = [S.typeLabel(row), row.grade, row.subject, row.chapter].filter(Boolean).join(' • ');
       const badges = h('div', { class: 'pick-meta' });
       if (already) badges.appendChild(D.badge('در این آزمون', 'green'));
       if (shared && row.imported) badges.appendChild(D.badge('در بانک شما', 'green'));
@@ -1124,7 +1168,7 @@
               h(
                 'div',
                 { class: 'bank-meta' },
-                D.badge(typeLabel(row.type), 'violet'),
+                D.badge(S.typeLabel(row), 'violet'),
                 publishBadge(row),
                 provenanceBadge(row),
                 row.assetCount ? D.badge(U.faNum(row.assetCount) + ' تصویر', 'gray') : null
@@ -1295,7 +1339,7 @@
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(typeLabel(row.type), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
+            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
             pointsBadge(row)
           ),
           metaChips(row),

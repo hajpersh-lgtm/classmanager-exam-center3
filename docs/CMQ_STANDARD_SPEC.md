@@ -206,6 +206,12 @@ option rule and stays readable and approvable as before. Each draft records whic
 was reviewed under (`cmq.contract`: `3.0` or `1.0`), so the server applies the same rule the
 browser showed the teacher.
 
+«همه موارد» and «هیچکدام» are usable options when the source itself expresses them, but they
+are never assumed correct and never inferred: the key must name them like any other option.
+The strict contract refuses the two shapes that make a key ambiguous — both meta options in one
+question (`OPTION_META_CONFLICT`) and a meta option inside a `multiple_select` answer key
+(`MULTI_META_ANSWER`, which would collapse a multi-answer question into a single-answer one).
+
 ### 5.2 Grouped true/false
 
 A `true_false` question may state its claims as a **list of statements** instead of one
@@ -237,6 +243,9 @@ boolean:
 | question `answer.value` | `null`: a grouped question is never one boolean claim |
 | grading | each statement is graded on its own and the question earns the sum of its statements — a blank statement earns nothing and never removes another statement's credit |
 | storage | the statements travel in the review draft, the approval hash, the exam snapshot and the attempt result, so import, delivery and grading see the same statements |
+| evidence | every statement is matched against the source document **on its own** (`sourceEvidence.statements[]`): an invented statement is `CONTENT_STATEMENT_NOT_IN_SOURCE`, a partial match `CONTENT_STATEMENT_PARTIAL`, a statement with no matchable content word `CONTENT_STATEMENT_UNMATCHABLE`. The question's instruction line never stands in as the statements' evidence |
+| label | a question that carries statements is shown as «درست و نادرست (چندعبارتی)», so the teacher and the student can tell it from a single-claim true/false |
+| editing | statements are authored in the CMQ review card; the exam builder and the question bank show them read-only and pass them through unchanged, so opening and saving a grouped question never flattens it |
 
 ## 6. Answer provenance
 
@@ -315,6 +324,11 @@ What the matcher still refuses to trust is unchanged:
   means nothing in the package can be verified against that file.
 - The extractor's own claims — `provenance: "explicit"`, a confidence score, a page number
   inside `pageCount` — verify nothing on their own.
+- A grouped true/false question is grounded **per statement**: `evaluateContent` matches each
+  statement against the document and records it in `evidence.statements` (index, text, state,
+  page, excerpt), and the answer evidence is the first statement that did not match. Without
+  this, a question whose instruction line exists in the document would report its invented
+  statements as grounded.
 
 An extraction is `complete` only when the text of every page was read. An image-only page, a
 page clipped at the per-page limit, or a document that exceeds the extraction budget makes the
