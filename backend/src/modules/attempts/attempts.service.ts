@@ -1414,12 +1414,13 @@ export class AttemptsService {
       // automatic grader produced and is never overwritten, so a teacher
       // adjustment stays distinguishable from the machine's mark.
       //
-      // The machine's mark is exactly what the shared grader returned — the same
-      // function the offline app runs — so one answer scores identically on the
-      // server and in the browser. A grouped question's mark is the sum of its
-      // statements (never the question's full mark just because every statement
-      // was answered), and every mark stays inside the question's own ceiling.
-      const autoEarned = U.roundTo(result.earned, 2);
+      // The machine's mark is the shared grader's verdict: a wrong or partly
+      // correct answer earns the grader's own mark, and a fully correct one
+      // earns the question's exact points. A grouped question's statements are
+      // re-spread over that mark when the snapshot is frozen, so its sum is the
+      // same number — the two paths agree without truncating a three-decimal
+      // mark to two.
+      const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
       return {
         questionId: question.id,
         text: question.text,

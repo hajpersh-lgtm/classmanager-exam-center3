@@ -707,7 +707,8 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
       explanation: '',
       statements: [
         { id: 's-1', text: 'آب در ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.5 },
-        { id: 's-2', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 0.5 }
+        { id: 's-2', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 0.25 },
+        { id: 's-3', text: 'زمین به دور خورشید می‌گردد.', correct: true, points: 0.25 }
       ],
       cmq: {
         packageHash: 'c'.repeat(64),
@@ -733,7 +734,8 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
       (shared.body.statements || []).map((statement: any) => [statement.text, statement.correct, statement.points]),
       [
         ['آب در ۱۰۰ درجه می‌جوشد.', true, 0.5],
-        ['یخ سنگین‌تر از آب است.', false, 0.5]
+        ['یخ سنگین‌تر از آب است.', false, 0.25],
+        ['زمین به دور خورشید می‌گردد.', true, 0.25]
       ]
     );
   });
