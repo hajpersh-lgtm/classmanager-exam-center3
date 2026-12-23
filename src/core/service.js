@@ -897,6 +897,7 @@
         ? (q.options || []).slice()
         : q.type === 'tf' ? ['درست', 'نادرست'] : []
     };
+    if (q.type === 'tf_group') out.statements = (q.statements || []).slice();
     if (q.type === 'matching') {
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
@@ -1236,6 +1237,11 @@
       if (value === false || value === 'false') return false;
       return '';
     }
+    if (question.type === 'tf_group') {
+      const count = (question.statements || []).length;
+      if (!Array.isArray(value) || value.length !== count) return [];
+      return value.map((item) => item === true ? true : item === false ? false : null);
+    }
     if (question.type === 'numeric') return U.safeText(value, 60);
     return U.safeText(value, S.LIMITS.maxAnswerText);
   }
@@ -1532,6 +1538,10 @@
       return lines.length ? lines.join('؛ ') : '—';
     }
     if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    if (question.type === 'tf_group') {
+      const values = Array.isArray(given) ? given : [];
+      return (question.statements || []).map((statement, index) => statement + ' — ' + (values[index] === true ? 'درست' : values[index] === false ? 'نادرست' : 'بی‌پاسخ')).join('؛ ') || '—';
+    }
     return given === '' || given == null ? '—' : String(given);
   }
 
@@ -1545,6 +1555,9 @@
       return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     }
     if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+    if (question.type === 'tf_group') {
+      return (question.statements || []).map((statement, index) => statement + ' — ' + (question.correctValues && question.correctValues[index] === true ? 'درست' : question.correctValues && question.correctValues[index] === false ? 'نادرست' : '—')).join('؛ ') || '—';
+    }
     if (question.type === 'numeric') {
       const tolerance = Number(question.tolerance) || 0;
       return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');

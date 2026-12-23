@@ -2347,6 +2347,8 @@ export class QuestionsController {
       options: payload.options || [],
       correct: payload.correct,
       correctIndexes: payload.correctIndexes || [],
+      statements: payload.statements || [],
+      correctValues: payload.correctValues || [],
       pairs: payload.pairs || [],
       shuffleRight: payload.shuffleRight === true,
       numericAnswer: payload.numericAnswer,

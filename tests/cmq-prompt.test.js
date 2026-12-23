@@ -9,9 +9,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { CM } = require('./support/harness');
 
-const AUTO_MARK = '## حالت تولید: تبدیل سؤال‌ها به قالب‌های قابل تصحیح خودکار';
+const AUTO_MARK = '## حالت تولید: طراحی آزمون دقیق و قابل تصحیح خودکار';
 const KEEP_MARK = '## حالت تولید: حفظ نوع اصلی سؤال‌ها';
-const AUTO_TYPES = ['single_choice', 'multiple_select', 'true_false', 'fill_blank', 'matching', 'numeric'];
+const AUTO_TYPES = ['single_choice', 'multiple_select', 'true_false', 'true_false_group', 'fill_blank', 'matching', 'numeric'];
 const prompt = CM.CMQ_PROMPT;
 
 test('automatic conversion remains the default and both prompt surfaces use the same builder', () => {
@@ -22,62 +22,63 @@ test('automatic conversion remains the default and both prompt surfaces use the 
   assert.equal(prompt.text, prompt.build());
 });
 
-test('automatic mode permits exactly the six live auto-gradable CMQ types', () => {
+test('automatic mode permits exactly the seven live auto-gradable CMQ types', () => {
   const text = prompt.build();
   for (const type of AUTO_TYPES) assert.ok(text.includes('- ' + type + ':'));
   assert.deepEqual(prompt.autoGradeTypes, AUTO_TYPES);
-  assert.match(text, /short_answer و essay/);
-  assert.match(text, /short_answer و essay\. هیچ سؤال خروجی را با این دو نوع ثبت نکن/);
+  assert.match(text, /short_answer و essay در حالت خودکار مجاز نیستند/);
   assert.doesNotMatch(text, /- short_answer:/);
   assert.doesNotMatch(text, /- essay:/);
 });
 
-test('type selection is a global three-stage process, not a per-question default', () => {
+test('type selection analyzes learning units globally and allows only justified merging', () => {
   const text = prompt.build();
-  assert.match(text, /روش اجباری سه‌مرحله‌ای/);
-  assert.match(text, /مرحله A — فهرست‌برداری/);
-  assert.match(text, /مرحله B — گزینه‌های تبدیل/);
-  assert.match(text, /مرحله C — انتخاب سراسری/);
-  assert.match(text, /تنوع و تعادل نوع‌ها در کل آزمون/);
-  assert.match(text, /اگر برای یک سؤال چند تبدیل به یک اندازه وفادار و معتبر وجود دارد، نوعی را انتخاب کن که در مجموعه کمتر استفاده شده است/);
-  assert.match(text, /هیچ حداقل تعداد، سهمیه، درصد یا سقف اجباری برای نوع‌ها وجود ندارد/);
-  assert.match(text, /جای خالی را نوع پیش‌فرض یا راه‌حل تبدیل سؤال‌های دشوار، تشریحی یا پاسخ کوتاه قرار نده/);
-  assert.match(text, /اگر یک نوع در خروجی غالب است، باید در گزارش توضیح بدهی/);
+  assert.match(text, /تحلیل کامل و نقشهٔ سنجش/);
+  assert.match(text, /هدف یادگیری/);
+  assert.match(text, /ارتباط آموزشی مستقیم/);
+  assert.match(text, /بیش از سه واحد منبع را در یک سؤال ترکیب نکن/);
+  assert.match(text, /حدود ۲۰ واحد معتبر، خروجی عادی باید حدود ۱۷ تا ۲۰ سؤال باشد/);
+  assert.match(text, /خروجی کمتر از ۸۵٪ واحدهای معتبر/);
+  assert.match(text, /سهمیه یا درصد اجباری/);
+  assert.match(text, /جای خالی را راه‌حل پیش‌فرض سؤال دشوار/);
 });
 
-test('the prompt evaluates all six types by their real structural requirements', () => {
+test('the prompt applies strict quality rules to seven auto-gradable question types', () => {
   const text = prompt.build();
-  assert.match(text, /single_choice: دقیقاً یک گزینهٔ صحیح و دست‌کم یک گزینهٔ انحرافیِ قطعاً نادرست/);
-  assert.match(text, /محدودیت «فقط از PDF» به معنی ممنوعیت ساخت گزینهٔ غلط نیست/);
-  assert.match(text, /جابه‌جایی ویژگی‌ها یا پاسخ‌های دو مفهوم/);
-  assert.match(text, /نبودنِ یک ادعا در سند، به‌تنهایی اثبات نادرستی آن نیست/);
-  assert.match(text, /دقیقاً یکی باید درست و تمام گزینه‌های دیگر باید به‌طور مستند نادرست باشند/);
-  assert.match(text, /اگر همهٔ گزینه‌های منبع صحیح‌اند/);
-  assert.match(text, /حداقل دو گزینهٔ صحیحِ مستقل و قابل اثبات و حداقل یک گزینهٔ انحرافیِ قطعاً نادرست/);
-  assert.match(text, /true_false: یک گزاره روشن و تک‌موضوعی/);
-  assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
-  assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
-  assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
+  assert.match(text, /single_choice دقیقاً چهار گزینه/);
+  assert.match(text, /multiple_select چهار یا پنج گزینهٔ هم‌رده/);
+  assert.match(text, /حداقل دو گزینهٔ صحیح مستقل و حداقل یک گزینهٔ غلط/);
+  assert.match(text, /همهٔ گزینه‌های یک سؤال باید از یک دستهٔ معنایی باشند/);
+  assert.match(text, /گزینهٔ مضحک، پرت یا آشکارا قابل حذف ممنوع است/);
+  assert.match(text, /متن هر گزینه باید از عبارت‌ها، اصطلاح‌ها یا نام‌های موجود در همان سند ساخته شود/);
+  assert.match(text, /غلط بودن هر گزینه باید با یک واقعیت صریح همان سند قابل رد باشد/);
+  assert.match(text, /صرف ذکر نشدن یک عبارت در سند، دلیل نادرستی آن نیست/);
+  assert.match(text, /«همه موارد» و «هیچ‌کدام» را به‌عنوان پاسخ صحیح استفاده نکن/);
+  assert.match(text, /true_false_group: فیلد statements آرایه‌ای از ۳ تا ۶ گزارهٔ مستقل/);
+  assert.match(text, /answer.value آرایه‌ای از boolean با طول و ترتیب دقیقاً برابر statements/);
+  assert.match(text, /بازبینی مستقل کیفیت/);
+  assert.match(text, /برای هر گزارهٔ true_false_group صحت کلید را جداگانه با سند بسنج/);
 });
 
-test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {
+test('auto mode never silently degrades essay or short-answer goals into weak blanks', () => {
   const text = prompt.build();
-  assert.match(text, /تمام سؤال‌های تشریحی منبع را جداگانه بررسی کن/);
-  assert.match(text, /به‌صورت پیش‌فرض به جای خالی تبدیل نکن/);
-  assert.match(text, /هدف آموزشی را استخراج و نامزدهای معتبر را بررسی کن/);
-  assert.match(text, /originalType باید نوع واقعی سؤال در سند را نشان بدهد/);
-  assert.match(text, /فقط همان سؤال را از ZIP نهایی حذف کن/);
+  assert.match(text, /short_answer و essay در حالت خودکار مجاز نیستند/);
+  assert.match(text, /جای خالی را راه‌حل پیش‌فرض سؤال دشوار، تشریحی یا پاسخ کوتاه قرار نده/);
+  assert.match(text, /اگر تبدیل، مهارت اصلی سؤال را عوض می‌کند، آن تبدیل ممنوع است/);
+  assert.match(text, /سؤال مردود را ابتدا اصلاح و دوباره بازبینی کن/);
 });
 
-test('the answer structures match CMQ 1.0.0', () => {
+test('the answer structures match CMQ 1.1.0', () => {
   const text = prompt.build();
-  assert.match(text, /answer\.value رشته یا آرایه‌ای از پاسخ‌های دقیق پذیرفته‌شده/);
-  assert.match(text, /فیلد acceptedAnswers جداگانه را به‌عنوان منبع پاسخ استفاده نکن/);
-  assert.match(text, /answer\.value آرایه‌ای از اشیای \{left,right\}/);
-  assert.match(text, /answer\.value فقط true یا false واقعی/);
+  assert.match(text, /fill_blank: answer\.value رشته یا آرایهٔ پاسخ‌های معادل همان یک جای خالی/);
+  assert.match(text, /acceptedAnswers در خروجی توسط CMQ از answer\.value ساخته می‌شود/);
+  assert.match(text, /matching: answer\.value آرایهٔ اشیای \{left,right\}/);
+  assert.match(text, /true_false_group: statements آرایهٔ رشته‌ها با ۳ تا ۶ گزاره/);
+  assert.match(text, /answer\.value آرایهٔ boolean با طول و ترتیب یکسان/);
+  assert.match(text, /answer\.value فقط boolean/);
   assert.match(text, /answer\.value عدد واقعی/);
-  assert.match(text, /answer\.value نباید null باشد و provenance نباید unknown باشد/);
-  assert.match(text, /provenance را inferred قرار بده/);
+  assert.match(text, /پاسخ عیناً موجود در سند: provenance برابر explicit/);
+  assert.match(text, /پاسخ استنباط‌شده فقط از اطلاعات خود سند: inferred/);
 });
 
 test('an impossible conversion drops only that question and reports the reason', () => {
@@ -164,8 +165,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 2.2.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '2.2.0');
+test('prompt version 3.0.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.0.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });

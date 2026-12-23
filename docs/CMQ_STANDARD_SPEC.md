@@ -4,15 +4,16 @@ The product name shown to teachers is **CMQ Xdars**. The package's technical ide
 `classmanager-cmq` (see `format` below): it is a data-contract value that older files, importers
 and compatibility tests already carry, so renaming the brand never renames the format.
 
-Status of this document: describes **CMQ 1.0.0 as implemented** in this repository
+Status of this document: describes **CMQ 1.1.0 and CMQ Prompt 3.0.0** as implemented in this repository
 (`src/core/cmq.js`, `src/core/cmq-prompt.js`, `src/core/import-service.js`,
 `src/ui/server-teacher.js`). CMQ is the provider-independent interchange format between an
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
-`schemaVersion` stays `1.0.0`: every field added since the first release is additive, and an
-older consumer keeps it. The **prompt** has its own version (`CM.CMQ_PROMPT.version`, currently
-`2.2.0`) because it is the teacher-facing instruction, not the data contract.
+`schemaVersion` is `1.1.0`: this release adds the `true_false_group` type and the paired
+`statements` / boolean-array answer contract. The prompt has its own independent version
+(`CM.CMQ_PROMPT.version`, currently `3.0.0`) because it is the teacher-facing instruction,
+not the data contract.
 
 ## 1. Design rules
 
@@ -59,7 +60,7 @@ Asset rules:
 ```json
 {
   "format": "classmanager-cmq",
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "createdAt": "2026-12-02T10:00:00.000Z",
   "generator": "chatgpt-manual",
   "source": {
@@ -76,7 +77,7 @@ Asset rules:
   "questionCount": 20,
   "assetCount": 3,
   "questionTypes": ["single_choice", "true_false", "short_answer"],
-  "extraction": { "provider": "openai", "model": "…", "promptVersion": "1.0.0" },
+  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.0" },
   "integrity": { "algorithm": "sha256", "questionsSha256": "…" },
   "notes": "optional free text"
 }
@@ -102,7 +103,7 @@ Asset rules:
 ```json
 {
   "format": "classmanager-cmq",
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "questions": [
     {
       "id": "q-001",
@@ -141,7 +142,7 @@ A bare array is also accepted (with a warning) but the object form above is the 
 | `type` | yes | one of the types in §5; determines the actual question type imported |
 | `originalType` | optional | source question type before conversion (for example `essay`); preserved in CMQ provenance and does not change grading behaviour |
 | `text` | yes | question text, ≤ 4000 chars |
-| `options` | for choice types | array of strings or `{id, text}`; 2–8 entries, none empty |
+| `options` | for choice types | array of strings or `{id, text}`; non-empty. New CMQ `single_choice` output is exactly 4; `multiple_select` output is 4–5 |
 | `answer.value` | when known or reliably inferred | shape depends on the type (§5); `null` only when genuinely unknown; conversion mode requires a valid non-null answer |
 | `answer.provenance` | recommended | `explicit`, `inferred`, `teacher_confirmed`, `unknown`; missing → `unknown` + warning |
 | `score` | recommended | number `0 < score ≤ 100`; missing/invalid stays unset and blocks approval until the teacher supplies a valid score |
@@ -161,18 +162,42 @@ A bare array is also accepted (with a warning) but the object form above is the 
 
 ## 5. Question types
 
-| CMQ type | `answer.value` | Exam Center import |
-| --- | --- | --- |
-| `single_choice` | option id, option text, or 0-based index | `mcq` (gradable) |
-| `multiple_select` | array of ids/indexes | `multi` (gradable; all-or-nothing scoring) |
-| `true_false` | `true` / `false` | `tf` |
-| `essay` | `null` | `essay` (manual grading) |
-| `fill_blank` | string or array of accepted strings | `fill` |
-| `matching` | array of `{left, right}` | `matching` (gradable; proportional credit per correct pair) |
-| `numeric` | number | `short` with the number as accepted answer |
-| `short_answer` | string or array of accepted strings | `short` |
+| CMQ type | `answer.value` | Additional fields | Exam Center import |
+| --- | --- | --- | --- |
+| `single_choice` | option id, option text, or 0-based index | exactly 4 distinct options in new CMQ output; exactly one correct | `mcq` (gradable) |
+| `multiple_select` | array of ids/indexes | 4–5 distinct options; at least 2 correct and at least 1 distractor | `multi` (all-or-nothing grading) |
+| `true_false` | boolean `true` / `false` | one statement in `text` | `tf` |
+| `true_false_group` | boolean array in statement order | `statements`: 3–6 independent strings; answer array has identical length/order | `tf_group` (proportional credit per statement) |
+| `essay` | `null` | optional rubric in `explanation` | `essay` (manual grading) |
+| `fill_blank` | string or array of equivalent accepted strings | exactly one answer slot | `fill` (gradable) |
+| `matching` | array of `{left, right}` | at least 2 complete, unique pairs | `matching` (proportional credit per pair) |
+| `numeric` | number | units and tolerance only when justified | `numeric` (gradable) |
+| `short_answer` | string or array of accepted strings | bounded accepted responses | `short` (manual/accepted-answer grading) |
 
-All seven non-essay types are supported by the current question engine and automatic grader. `multiple_select` maps to `multi` and is scored all-or-nothing; `matching` is scored proportionally per correct pair. `essay` remains manual-grading only. The conversion-only review accepts exactly the six types the grader scores by itself — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. The shared review rule (`CM.CMQ.isAutoGradableDraft`) and the server gate (`assertAutoGradeOnlyDraft`, backed by `autoGradeAnswerTraceable`) both refuse any other type **and** an answer whose provenance is `unknown`. Every question still requires explicit teacher approval.
+The seven automatically graded CMQ types are `single_choice`, `multiple_select`, `true_false`, `true_false_group`, `fill_blank`, `matching` and `numeric`. `essay` and `short_answer` remain supported by the ordinary/manual path, but are refused by conversion-only mode.
+
+### 5.1 Strict structure for new CMQ output
+
+These rules apply to newly generated CMQ packages. They do not retroactively invalidate historical question-bank records:
+
+- `single_choice` is displayed as **چهارگزینه‌ای (تک‌پاسخ)**. It has exactly four non-empty, distinct, same-category options, exactly one correct option and three relevant distractors. Two- or three-option output is invalid.
+- `multiple_select` is displayed as **چندگزینه‌ای (چندپاسخ)**. It has four or five non-empty, distinct, same-category options, at least two independently correct choices and at least one wrong distractor. A one-answer key or an all-correct key is invalid.
+- Options must belong to one semantic class. A question about export goods cannot mix goods with buildings, people or places; a distractor such as «کاروانسرا» is invalid for a goods question.
+- Distractors must be plausible, relevant and structurally similar to the correct option. They must be demonstrably refutable from an explicit fact in the uploaded source. The absence of an option from the source alone does not prove that it is false.
+- To preserve the source-grounding contract, option wording must use names, terms and phrases available in the source text; do not invent outside names, dates, places, examples or general knowledge to fill the options. If no defensible same-category distractors can be made from the source, reject that question rather than add an unrelated option.
+- «همه موارد» and «هیچ‌کدام» are optional and should be rare. Never include both in one question. They may only be correct in a single-choice question: in multiple-select, at least two substantive answers and one wrong distractor are required.
+- `true_false_group` contains 3–6 independent statements, preferably four. Each statement must express one claim, be answerable on its own and be grounded individually in the source. `answer.value` is a boolean array in exactly the same order and length as `statements`. Never send the answer array or correct values in a student-facing snapshot.
+- Each grouped statement receives an equal share of the question's score. Each correctly answered statement earns that share; wrong or unanswered statements earn zero. A partially correct group can therefore receive partial credit.
+- Question-type selection is global across the exam and guided by the learning objective; no mandatory quota or percentage applies to a type. Do not turn difficult or essay questions into blanks merely to make them auto-gradable.
+- Merge only directly related learning units when each part remains independently answerable and markable; at most three source units per composite question. For about 20 valid units, the ordinary target is 17–20 questions; reducing 20 valid units to 10 through aggressive merging is prohibited.
+- Every question receives a separate quality review for source fidelity, objective coverage, clarity, answer certainty, semantic consistency of options, distractor quality, duplication and ambiguity. Rewrite and re-check a weak question, or reject only that question with its reason.
+
+### 5.2 Answer-key and grading contract
+
+- `true_false_group` stores the student response as an array of booleans or `null` for unanswered statements. The server validates that its length equals the statement count.
+- The student snapshot contains the statement text only. It must not include `correctValues`, the answer key, accepted answers, numerical expectations or explanations.
+- The answer key fingerprint includes both `statements` and `correctValues`. Editing either invalidates the previous review/approval of that exact content.
+- The shared local grader and server grader use the same proportional-credit rule. Malformed statement/answer lengths are not silently graded as correct; they require repair/review.
 
 ## 6. Answer provenance
 
@@ -708,7 +733,7 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - **Source facts are immutable.** A teacher editing text, options, answers, points or taxonomy
   carries the block over untouched; the original measurement, the package identity and the import
   moment are never rewritten.
-- **Auto-grade mode is the default and is server-bound.** The prompt card's option «تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار» (`autoGradeOnly`) starts enabled, and the review is opened with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. The allowed package types are exactly the six the live grader scores — `single_choice`, `multiple_select`, `true_false`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. Both the approval endpoint and the final import endpoint enforce it server-side (`assertAutoGradeOnlyDraft`), the shared review rule (`CM.CMQ.isAutoGradableDraft`, `AUTO_GRADABLE_TYPES`) refuses the same two types before the request is sent, and the offline import workspace applies the identical rule at approval (`setApproval`) and at the bank door (`commitApproved`). The gate also refuses an answer whose provenance is `unknown` — or missing, which means the same: `autoGradeAnswerTraceable` accepts only `explicit`, `inferred` and `teacher_confirmed` backed by the server's own signed answer confirmation for that review session, draft, answer and content, decided on the server's sanitized block plus the stored record — never on the claim in the request. A body that carries only `provenance: "teacher_confirmed"` (or the same claim in `sourceProvenance`, with or without a self-made `confirmation`) is refused with HTTP 422 at both endpoints, so neither can be talked past the browser's check. Unchecking the option keeps every source question type — essays and short answers stay for manual marking — and the ordinary review path is preserved for existing sessions and clients (`false`).
+- **Auto-grade mode is the default and is server-bound.** The prompt card's option «تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار» (`autoGradeOnly`) starts enabled, and the review is opened with `autoGradeOnly: true`. The server persists that choice on `cmq_import_reviews.auto_grade_only`; it is not read again from the approval or import request. The allowed package types are exactly the seven the live grader scores — `single_choice`, `multiple_select`, `true_false`, `true_false_group`, `fill_blank`, `matching`, `numeric`; `short_answer` and `essay` are refused. Both the approval endpoint and the final import endpoint enforce it server-side (`assertAutoGradeOnlyDraft`), the shared review rule (`CM.CMQ.isAutoGradableDraft`, `AUTO_GRADABLE_TYPES`) refuses the same two types before the request is sent, and the offline import workspace applies the identical rule at approval (`setApproval`) and at the bank door (`commitApproved`). The gate also refuses an answer whose provenance is `unknown` — or missing, which means the same: `autoGradeAnswerTraceable` accepts only `explicit`, `inferred` and `teacher_confirmed` backed by the server's own signed answer confirmation for that review session, draft, answer and content, decided on the server's sanitized block plus the stored record — never on the claim in the request. A body that carries only `provenance: "teacher_confirmed"` (or the same claim in `sourceProvenance`, with or without a self-made `confirmation`) is refused with HTTP 422 at both endpoints, so neither can be talked past the browser's check. Unchecking the option keeps every source question type — essays and short answers stay for manual marking — and the ordinary review path is preserved for existing sessions and clients (`false`).
 - **Ownership is not provenance.** The importing teacher and workspace are the row's own
   `created_by`/`workspace_id` (server-controlled); the block carries no owner or workspace id,
   and a package can not name either.
@@ -730,8 +755,9 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
   flag unknown types.
 - `PATCH` — documentation or clarification only.
 
-CMQ 1.0.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
-truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same version string.
+CMQ 1.1.0 is the version implemented here. `CM.CMQ.SCHEMA_VERSION` is the single source of
+truth in code; the prompt in `src/core/cmq-prompt.js` embeds the same schema version and carries
+its independent prompt version 3.0.0.
 
 ## 12. Data integrity, retention and rollback
 

@@ -38,9 +38,10 @@
   };
 
   const QUESTION_TYPES = {
-    mcq: { label: 'تک‌گزینه‌ای', auto: true },
-    multi: { label: 'چندگزینه‌ای (چند پاسخ)', auto: true },
-    tf: { label: 'درست / نادرست', auto: true },
+    mcq: { label: 'چهارگزینه‌ای (تک‌پاسخ)', auto: true },
+    multi: { label: 'چندگزینه‌ای (چندپاسخ)', auto: true },
+    tf: { label: 'درست و نادرست (تک‌عبارتی)', auto: true },
+    tf_group: { label: 'درست و نادرست (چندعبارتی)', auto: true },
     essay: { label: 'تشریحی', auto: false },
     fill: { label: 'جای خالی', auto: true },
     matching: { label: 'تطبیق / جفت‌سازی', auto: true },
@@ -342,6 +343,8 @@
       options: [],
       correct: null,
       correctIndexes: [],
+      statements: [],
+      correctValues: [],
       pairs: [],
       shuffleRight: data.shuffleRight === true,
       numericAnswer: null,
@@ -364,6 +367,9 @@
       }
     } else if (type === 'tf') {
       draft.correct = data.correct === true || data.correct === 'true';
+    } else if (type === 'tf_group') {
+      draft.statements = (Array.isArray(data.statements) ? data.statements : []).map((value) => U.safeText(value, 1200));
+      draft.correctValues = (Array.isArray(data.correctValues) ? data.correctValues : []).map((value) => value === true ? true : value === false ? false : null);
     } else if (type === 'matching') {
       draft.pairs = normalizeMatchingPairs(data.pairs);
     } else if (type === 'numeric') {
@@ -408,6 +414,15 @@
       } else if (draft.correctIndexes.some((index) => index < 0 || index >= draft.options.length)) {
         errors.push('یکی از پاسخ‌های صحیح خارج از گزینه‌های موجود است.');
       }
+    }
+    if (draft.type === 'tf_group') {
+      const statements = Array.isArray(draft.statements) ? draft.statements : [];
+      const answers = Array.isArray(draft.correctValues) ? draft.correctValues : [];
+      if (statements.length < 3 || statements.length > 6) errors.push('سؤال درست و نادرست چندعبارتی باید ۳ تا ۶ گزاره داشته باشد.');
+      if (statements.some((value) => !String(value || '').trim())) errors.push('متن همه گزاره‌های درست و نادرست الزامی است.');
+      const normalized = statements.map((value) => U.normalizeAnswer(value));
+      if (new Set(normalized).size !== normalized.length) errors.push('گزاره‌های سؤال درست و نادرست چندعبارتی نباید تکراری باشند.');
+      if (answers.length !== statements.length || answers.some((value) => typeof value !== 'boolean')) errors.push('برای هر گزاره دقیقاً یک پاسخ درست یا نادرست تعیین کنید.');
     }
     if (draft.type === 'matching') {
       const pairs = draft.pairs || [];
@@ -478,6 +493,8 @@
       options: base.options,
       correct: base.correct,
       correctIndexes: base.correctIndexes,
+      statements: base.statements,
+      correctValues: base.correctValues,
       pairs: base.pairs,
       shuffleRight: base.shuffleRight,
       numericAnswer: base.numericAnswer,

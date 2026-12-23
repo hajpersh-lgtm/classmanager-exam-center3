@@ -13,7 +13,7 @@
     if (typeof value === 'string') return value.trim().length > 0;
     if (typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value);
-    if (Array.isArray(value)) return value.length > 0;
+    if (Array.isArray(value)) return value.some((item) => item !== null && item !== undefined && String(item).trim() !== '');
     if (typeof value === 'object') {
       return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
     }
@@ -98,6 +98,26 @@
       const given = answer === true || answer === 'true';
       const ok = given === (question.correct === true);
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
+    }
+    if (question.type === 'tf_group') {
+      const statements = Array.isArray(question.statements) ? question.statements : [];
+      const expected = Array.isArray(question.correctValues) ? question.correctValues : [];
+      const given = Array.isArray(answer) ? answer : [];
+      if (statements.length < 3 || statements.length > 6 || expected.length !== statements.length || expected.some((value) => typeof value !== 'boolean')) {
+        return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+      }
+      let correctCount = 0;
+      expected.forEach((value, index) => {
+        if (given[index] === value) correctCount += 1;
+      });
+      const complete = given.length === expected.length && given.every((value) => typeof value === 'boolean');
+      const earned = U.roundTo((points * correctCount) / expected.length, 2);
+      return {
+        auto: true,
+        isCorrect: complete && correctCount === expected.length,
+        earned: Math.min(U.roundTo(points, 2), earned),
+        requiresManual: false
+      };
     }
     if (question.type === 'matching') {
       const pairs = Array.isArray(question.pairs) ? question.pairs.filter((pair) => pair && pair.id) : [];

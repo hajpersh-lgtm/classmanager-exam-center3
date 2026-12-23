@@ -1,6 +1,6 @@
 'use strict';
 /*
- * The fully automatic CMQ Xdars mode, end to end at the core level: the six
+ * The fully automatic CMQ Xdars mode, end to end at the core level: the seven
  * allowed types pass the gate, short answers and essays are refused by the same
  * gate the approval button and the import call use, and turning the mode off
  * keeps the previous behaviour for manual grading.
@@ -13,7 +13,7 @@ const { buildZip, entry } = require('./support/zip');
 function manifest(overrides) {
   return Object.assign({
     format: 'classmanager-cmq',
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     createdAt: '2026-01-01T00:00:00.000Z',
     generator: 'test-suite',
     source: { fileName: 'olum.pdf', pageCount: 6, subject: 'علوم', grade: 'ششم', language: 'fa' },
@@ -41,13 +41,14 @@ function baseQuestion(id, number, type, text, answer) {
   };
 }
 
-const OPTIONS = [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }, { id: 'c', text: 'ج' }];
+const OPTIONS = [{ id: 'a', text: 'الف' }, { id: 'b', text: 'ب' }, { id: 'c', text: 'ج' }, { id: 'd', text: 'د' }];
 
-function sixTypes() {
+function sevenTypes() {
   return [
     baseQuestion('a-1', 1, 'single_choice', 'تک‌گزینه‌ای', { value: 'a', provenance: 'explicit' }),
     baseQuestion('a-2', 2, 'multiple_select', 'چندگزینه‌ای', { value: ['a', 'c'], provenance: 'explicit' }),
     baseQuestion('a-3', 3, 'true_false', 'درست یا نادرست', { value: true, provenance: 'explicit' }),
+    Object.assign(baseQuestion('a-7', 7, 'true_false_group', 'عبارت‌های زیر را درست یا نادرست مشخص کنید.', { value: [true, false, true, false], provenance: 'explicit' }), { statements: ['زمین یک سیاره است.', 'خورشید یک سیاره است.', 'ماه به دور زمین می‌چرخد.', 'آب از اکسیژن و هیدروژن تشکیل شده است.'] }),
     baseQuestion('a-4', 4, 'fill_blank', 'پایتخت فرانسه ...... است.', { value: 'پاریس', provenance: 'explicit' }),
     baseQuestion('a-5', 5, 'matching', 'موارد را وصل کنید.', { value: [{ left: 'آب', right: 'H2O' }, { left: 'نمک', right: 'NaCl' }], provenance: 'explicit' }),
     baseQuestion('a-6', 6, 'numeric', 'حاصل ۶×۷ چند است؟', { value: 42, provenance: 'explicit' })
@@ -63,7 +64,7 @@ function manualTypes() {
 
 function buildPackage(questions, overrides) {
   const manifestJson = JSON.stringify(manifest(Object.assign({ questionCount: questions.length }, overrides || {})));
-  const questionsJson = JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.0.0', questions: questions });
+  const questionsJson = JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.1.0', questions: questions });
   return buildZip([entry('manifest.json', manifestJson), entry('questions.json', questionsJson)]);
 }
 
@@ -73,12 +74,45 @@ async function validate(questions, overrides) {
   return result;
 }
 
-test('the six auto-gradable types pass the automatic gate', async () => {
+test('the seven auto-gradable types pass the automatic gate', async () => {
   setup();
-  const result = await validate(sixTypes());
-  assert.equal(result.questions.length, 6);
+  const result = await validate(sevenTypes());
+  assert.equal(result.questions.length, 7);
   assert.deepEqual(CM.CMQ.autoGradeConversionIssues(result.questions), []);
   result.questions.forEach((draft) => assert.equal(CM.CMQ.isAutoGradableDraft(draft), true, draft.type));
+});
+
+test('choice structures reject weak single-choice and multi-select questions', async () => {
+  setup();
+  const twoOption = baseQuestion('bad-mcq', 20, 'single_choice', 'پرسش تک‌پاسخی', { value: 'a', provenance: 'explicit' });
+  twoOption.options = OPTIONS.slice(0, 2);
+  const twoResult = await validate([twoOption]);
+  assert.equal(twoResult.questions[0].status, 'invalid');
+
+  const oneCorrect = baseQuestion('bad-multi-one', 21, 'multiple_select', 'پرسش چندپاسخی', { value: ['a'], provenance: 'explicit' });
+  oneCorrect.options = OPTIONS;
+  const oneResult = await validate([oneCorrect]);
+  assert.equal(oneResult.questions[0].status, 'invalid');
+
+  const noDistractor = baseQuestion('bad-multi-all', 22, 'multiple_select', 'پرسش چندپاسخی', { value: ['a', 'b', 'c', 'd'], provenance: 'explicit' });
+  noDistractor.options = OPTIONS;
+  const allResult = await validate([noDistractor]);
+  assert.equal(allResult.questions[0].status, 'invalid');
+
+  const metaMulti = baseQuestion('bad-meta-multi', 23, 'multiple_select', 'چند مورد را انتخاب کنید.', { value: ['a', 'e'], provenance: 'explicit' });
+  metaMulti.options = OPTIONS.concat([{ id: 'e', text: 'همه‌ی موارد' }]);
+  const metaResult = await validate([metaMulti]);
+  assert.equal(metaResult.questions[0].status, 'invalid', 'a meta-option can not be a correct key in multiple-select');
+
+  const bothMeta = baseQuestion('bad-both-meta', 24, 'single_choice', 'یک گزینه را انتخاب کنید.', { value: 'c', provenance: 'explicit' });
+  bothMeta.options = [
+    { id: 'a', text: 'همه موارد' },
+    { id: 'b', text: 'هیچ‌کدام' },
+    { id: 'c', text: 'الف' },
+    { id: 'd', text: 'ب' }
+  ];
+  const bothMetaResult = await validate([bothMeta]);
+  assert.equal(bothMetaResult.questions[0].status, 'invalid', 'all-of-above and none-of-above can not coexist');
 });
 
 test('a short answer is refused by the automatic gate (requirement 7)', async () => {
@@ -103,7 +137,7 @@ test('an essay is refused by the automatic gate (requirement 8)', async () => {
 
 test('an empty or unknown answer never passes the automatic gate (requirement 10)', async () => {
   setup();
-  const questions = sixTypes();
+  const questions = sevenTypes();
   questions[0] = baseQuestion('a-1', 1, 'single_choice', 'تک‌گزینه‌ای بدون کلید', { value: null, provenance: 'unknown' });
   questions[0].options = OPTIONS;
   const result = await validate(questions);
@@ -127,21 +161,21 @@ test('a batch opened in the automatic mode refuses short and essay approval (req
   });
 });
 
-test('a batch opened in the automatic mode approves and imports the six types', async () => {
+test('a batch opened in the automatic mode approves and imports the seven types', async () => {
   setup();
-  const result = await validate(sixTypes());
+  const result = await validate(sevenTypes());
   const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
   batch.questions.forEach((draft) => CM.ImportService.setApproval(batch.id, draft.id, true));
   const commit = CM.ImportService.commitApproved(batch.id);
   assert.equal(commit.errors.length, 0, JSON.stringify(commit.errors));
-  assert.equal(commit.created, 6);
+  assert.equal(commit.created, 7);
   const bank = CM.Service.listQuestions({});
-  assert.deepEqual(bank.map((question) => question.type).sort(), ['fill', 'matching', 'mcq', 'multi', 'numeric', 'tf']);
+  assert.deepEqual(bank.map((question) => question.type).sort(), ['fill', 'matching', 'mcq', 'multi', 'numeric', 'tf', 'tf_group']);
 });
 
 test('the import door refuses a non-gradable draft that slipped past approval', async () => {
   setup();
-  const result = await validate(sixTypes());
+  const result = await validate(sevenTypes());
   const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
   batch.questions.forEach((draft) => CM.ImportService.setApproval(batch.id, draft.id, true));
   // Simulate a draft that was approved and then changed by another path: the
@@ -160,7 +194,7 @@ test('the import door refuses a non-gradable draft that slipped past approval', 
 
 test('the offline import door refuses a draft whose answer provenance was lost after approval', async () => {
   setup();
-  const result = await validate(sixTypes());
+  const result = await validate(sevenTypes());
   const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
   batch.questions.forEach((draft) => CM.ImportService.setApproval(batch.id, draft.id, true));
   // A stored draft whose answer origin is no longer traceable — a tampered
@@ -179,7 +213,7 @@ test('the offline import door refuses a draft whose answer provenance was lost a
 
 test('the offline workspace treats the teacher’s own edit as the answer confirmation', async () => {
   setup();
-  const result = await validate(sixTypes());
+  const result = await validate(sevenTypes());
   const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
   const first = batch.questions[0];
   // Offline there is no server to record a confirmation against, so the teacher
@@ -234,7 +268,7 @@ test('the ordinary mode still keeps and approves essays and short answers (requi
 
 test('the package grade and subject survive into every imported question', async () => {
   setup();
-  const result = await validate(sixTypes());
+  const result = await validate(sevenTypes());
   const batch = CM.ImportService.createBatch(result, { fileName: 'auto.cmq.zip', size: 1024, autoGradeOnly: true });
   batch.questions.forEach((draft) => {
     assert.equal(draft.grade, 'ششم');

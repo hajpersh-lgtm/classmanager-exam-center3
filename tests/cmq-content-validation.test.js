@@ -34,7 +34,7 @@ const S = CM.cmqSource;
 // evidence a question can be verified against.
 const SERVER_PAGES = [
   { page: 1, text: 'فصل دوم: جمع و تفریق. در این فصل جمع عددهای طبیعی را تمرین می‌کنیم.' },
-  { page: 2, text: 'حاصل ۲+۲ برابر ۴ است. تمرین ۱: حاصل ۲+۲ چند است؟ گزینه‌ها: ۳، ۴، ۵.' }
+  { page: 2, text: 'حاصل ۲+۲ برابر ۴ است. تمرین ۱: حاصل ۲+۲ چند است؟ گزینه‌ها: ۳، ۴، ۵، ۶. عبارت‌های زیر را درست یا نادرست مشخص کنید. زمین یک سیاره است. خورشید یک ستاره است. عبارت نادرست نمونه: خورشید یک سیاره است. ماه به دور زمین می‌چرخد. آب از اکسیژن و هیدروژن تشکیل شده است.' }
 ];
 
 // The SHA-256 of the uploaded bytes. Every evidence row names it.
@@ -56,7 +56,7 @@ function trustedSource(overrides) {
 function manifest(overrides) {
   return Object.assign({
     format: 'classmanager-cmq',
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     createdAt: '2026-01-01T00:00:00.000Z',
     generator: 'test-suite',
     source: {
@@ -76,7 +76,7 @@ function grounded(overrides) {
     number: '1',
     type: 'single_choice',
     text: 'حاصل ۲+۲ چند است؟',
-    options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: '۵' }],
+    options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: '۵' }, { id: 'd', text: '۶' }],
     answer: { value: 'b', provenance: 'explicit' },
     score: 1,
     subject: 'ریاضی',
@@ -100,7 +100,7 @@ function complete(overrides) {
 function buildPackage(questions, manifestOverrides) {
   return buildZip([
     entry('manifest.json', JSON.stringify(manifest(Object.assign({ questionCount: questions.length }, manifestOverrides || {})))),
-    entry('questions.json', JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.0.0', questions: questions }))
+    entry('questions.json', JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.1.0', questions: questions }))
   ]);
 }
 
@@ -116,7 +116,7 @@ test('one out-of-source question is rejected alone and the rest stay importable'
       id: 'q-002',
       number: '2',
       text: 'پایتخت استرالیا کدام شهر است؟',
-      options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }],
+      options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }, { id: 'c', text: 'ملبورن' }, { id: 'd', text: 'پرت' }],
       answer: { value: 'a', provenance: 'unknown' },
       score: null
     })
@@ -169,7 +169,7 @@ test('a fabricated question and its fabricated source.pages are never verified',
       id: 'q-010',
       number: '10',
       text: invented,
-      options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }],
+      options: [{ id: 'a', text: 'کانبرا' }, { id: 'b', text: 'سیدنی' }, { id: 'c', text: 'ملبورن' }, { id: 'd', text: 'پرت' }],
       answer: { value: 'a', provenance: 'explicit' },
       page: 2,
       confidence: { overall: 0.99, text: 0.99, options: 0.99, answer: 0.99, score: 0.99 }
@@ -202,7 +202,7 @@ test('an invented option keeps the question out of «verified» even when the te
     complete({
       id: 'q-011',
       number: '11',
-      options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: 'کانبرا' }],
+      options: [{ id: 'a', text: '۳' }, { id: 'b', text: '۴' }, { id: 'c', text: 'کانبرا' }, { id: 'd', text: '۶' }],
       answer: { value: 'b', provenance: 'explicit' },
       page: 2
     })
@@ -240,6 +240,60 @@ test('an invented option keeps the question out of «verified» even when the te
   assert.equal(refused.reason, 'incomplete');
   assert.deepEqual(refused.missing.map((row) => row.field), ['options']);
   assert.deepEqual(R.payloads(thinSession), [], 'nothing is imported from an incomplete question');
+});
+
+test('grouped true/false statements are individually grounded in the uploaded source', async () => {
+  setup();
+  const statements = [
+    'زمین یک سیاره است.',
+    'خورشید یک سیاره است.',
+    'ماه به دور زمین می‌چرخد.',
+    'آب از اکسیژن و هیدروژن تشکیل شده است.'
+  ];
+  const result = await validate(buildPackage([
+    grounded({
+      id: 'q-group',
+      number: '12',
+      type: 'true_false_group',
+      text: 'عبارت‌های زیر را درست یا نادرست مشخص کنید.',
+      options: [],
+      statements,
+      answer: { value: [true, false, true, true], provenance: 'explicit' },
+      page: 2
+    })
+  ]));
+  const draft = result.questions[0];
+  assert.equal(draft.type, 'tf_group');
+  assert.equal(draft.content.verdict, 'verified');
+  assert.deepEqual(draft.content.evidence.statements.map((row) => row.state), ['matched', 'matched', 'matched', 'matched']);
+  assert.equal(draft.content.evidence.answer.state, 'matched');
+  assert.deepEqual(draft.correctValues, [true, false, true, true]);
+});
+
+test('a grouped true/false statement with no source match rejects only that question', async () => {
+  setup();
+  const statements = [
+    'زمین یک سیاره است.',
+    'خورشید یک ستاره است.',
+    'ماه به دور زمین می‌چرخد.',
+    'مریخ نزدیک‌ترین سیاره به خورشید است.'
+  ];
+  const result = await validate(buildPackage([
+    grounded({
+      id: 'q-group-bad',
+      number: '13',
+      type: 'true_false_group',
+      text: 'عبارت‌های زیر را درست یا نادرست مشخص کنید.',
+      options: [],
+      statements,
+      answer: { value: [true, true, true, false], provenance: 'explicit' },
+      page: 2
+    }),
+    complete({ id: 'q-valid', number: '14' })
+  ]));
+  assert.equal(result.questions[0].content.verdict, 'rejected');
+  assert.ok(result.questions[0].content.reasons.some((row) => row.code === 'CONTENT_STATEMENT_NOT_IN_SOURCE'));
+  assert.equal(result.questions[1].content.verdict, 'verified');
 });
 
 test('without a server-side extraction nothing is verified, even when the package carries page text', async () => {
@@ -282,7 +336,7 @@ test('the page and excerpt behind a verdict are kept, bound to the uploaded file
   );
   assert.match(evidence.text.excerpt, /۲\+۲/, 'the excerpt keeps the document\'s own wording and digits');
   assert.equal(evidence.answer.state, 'matched', 'the correct option carries its own evidence');
-  assert.equal(evidence.options.length, 3);
+  assert.equal(evidence.options.length, 4);
   evidence.options.forEach((row) => assert.equal(row.state, 'matched'));
 });
 

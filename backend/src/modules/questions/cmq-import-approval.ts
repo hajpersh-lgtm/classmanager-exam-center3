@@ -49,6 +49,8 @@ const CONTENT_FIELDS = [
   'options',
   'correct',
   'correctIndexes',
+  'statements',
+  'correctValues',
   'pairs',
   'shuffleRight',
   'numericAnswer',

@@ -268,6 +268,7 @@
     if (row.type === 'mcq') return (row.options || [])[Number(row.correct)] || '—';
     if (row.type === 'multi') return (row.correctIndexes || []).map((index) => (row.options || [])[index]).filter(Boolean).join(' / ') || '—';
     if (row.type === 'tf') return row.correct ? 'درست' : 'نادرست';
+    if (row.type === 'tf_group') return (row.statements || []).map((statement, index) => statement + ' — ' + (row.correctValues && row.correctValues[index] === true ? 'درست' : row.correctValues && row.correctValues[index] === false ? 'نادرست' : '—')).join('؛ ') || '—';
     if (row.type === 'matching') return (row.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     if (row.type === 'numeric') {
       const tolerance = Number(row.tolerance) || 0;
@@ -402,6 +403,41 @@
       } else if (type === 'tf') {
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
         dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+      } else if (type === 'tf_group') {
+        controls.statements = D.textarea({
+          rows: Math.max(3, (data.statements || []).length),
+          value: (data.statements || []).join('\n'),
+          placeholder: 'هر خط یک گزاره مستقل (۳ تا ۶ گزاره)'
+        });
+        controls.groupValues = Array.isArray(data.correctValues) ? data.correctValues.slice() : [];
+        let previousGroupStatements = (data.statements || []).slice();
+        controls.groupRows = h('div', { class: 'form-grid' });
+        const syncGroupRows = () => {
+          controls.groupRows.textContent = '';
+          const statements = splitLines(controls.statements.value);
+          const previous = new Map(previousGroupStatements.map((statement, index) => [String(statement || '').trim(), controls.groupValues[index]]));
+          controls.groupValues = statements.map((statement) => previous.has(String(statement || '').trim()) ? previous.get(String(statement || '').trim()) : null);
+          previousGroupStatements = statements.slice();
+          statements.forEach((statement, index) => {
+            const answer = D.select([
+              { value: '', label: '— پاسخ —' },
+              { value: 'true', label: 'درست' },
+              { value: 'false', label: 'نادرست' }
+            ], controls.groupValues[index] === true ? 'true' : controls.groupValues[index] === false ? 'false' : '');
+            answer.addEventListener('change', () => {
+              controls.groupValues[index] = answer.value === 'true' ? true : answer.value === 'false' ? false : null;
+            });
+            controls.groupRows.appendChild(h('div', { class: 'form-grid' },
+              h('b', { text: 'گزاره ' + U.faNum(index + 1) + ': ' + statement }),
+              answer
+            ));
+          });
+        };
+        controls.statements.addEventListener('input', syncGroupRows);
+        syncGroupRows();
+        dynamic.appendChild(D.field('گزاره‌ها *', controls.statements));
+        dynamic.appendChild(D.field('پاسخ هر گزاره *', controls.groupRows, 'برای هر گزاره یک پاسخ جداگانه انتخاب کنید.'));
+
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
@@ -431,6 +467,10 @@
             .map((value) => value - 1);
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      else if (type === 'tf_group') {
+        payload.statements = splitLines(controls.statements.value);
+        payload.correctValues = payload.statements.map((_, index) => controls.groupValues[index] === true ? true : controls.groupValues[index] === false ? false : null);
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);

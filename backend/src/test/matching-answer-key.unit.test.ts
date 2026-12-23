@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, ensureSnapshotRightIds, studentAnswerText, toStudentSnapshot } from '../modules/exams/snapshot';
+import { buildSnapshot, correctAnswerText, ensureSnapshotRightIds, studentAnswerText, toStudentSnapshot } from '../modules/exams/snapshot';
 import { AttemptsService } from '../modules/attempts/attempts.service';
 import { shared } from '../shared/engine';
 
@@ -195,3 +195,57 @@ test('the answer endpoint refuses a pair id as a value', () => {
   assert.throws(() => (service as any).validateAnswer(question, { [pairId]: 'guess' }), /معتبر نیست/);
   assert.deepEqual((service as any).validateAnswer(question, { [pairId]: rightId }), { [pairId]: rightId });
 });
+
+test('grouped true/false snapshot preserves the answer key server-side and hides it from students', () => {
+  const statements = ['زمین یک سیاره است.', 'خورشید یک ستاره است.', 'ماه به دور زمین می‌چرخد.', 'آب از اکسیژن و هیدروژن تشکیل شده است.'];
+  const snapshot = buildSnapshot(
+    { id: 'exam-group', title: 'آزمون گروهی', description: '', type: 'graded', durationMinutes: 30, settings: {} } as any,
+    [{ questionId: 'q-group', points: 4, position: 0 }] as any,
+    [{
+      id: 'q-group',
+      payload: {
+        type: 'tf_group',
+        text: 'عبارت‌ها را درست یا نادرست مشخص کنید.',
+        statements,
+        correctValues: [true, false, true, true]
+      }
+    }] as any
+  );
+  const frozen = snapshot.questions[0] as any;
+  assert.equal(frozen.type, 'tf_group');
+  assert.deepEqual(frozen.statements, statements);
+  assert.deepEqual(frozen.correctValues, [true, false, true, true]);
+
+  const student = toStudentSnapshot(snapshot);
+  const studentQuestion = student.questions[0] as any;
+  assert.deepEqual(studentQuestion.statements, statements);
+  assert.equal(Object.prototype.hasOwnProperty.call(studentQuestion, 'correctValues'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(studentQuestion, 'correct'), false);
+
+  assert.equal(
+    studentAnswerText(frozen, [true, false, null, true]),
+    'زمین یک سیاره است. — درست؛ خورشید یک ستاره است. — نادرست؛ ماه به دور زمین می‌چرخد. — بی‌پاسخ؛ آب از اکسیژن و هیدروژن تشکیل شده است. — درست'
+  );
+  assert.equal(
+    correctAnswerText(frozen),
+    'زمین یک سیاره است. — درست؛ خورشید یک ستاره است. — نادرست؛ ماه به دور زمین می‌چرخد. — درست؛ آب از اکسیژن و هیدروژن تشکیل شده است. — درست'
+  );
+
+  const partial = shared.grading.gradeAnswer(frozen, [true, true, true, null], {});
+  assert.equal(partial.auto, true);
+  assert.equal(partial.earned, 2);
+});
+
+test('server accepts only a same-length boolean/null response for grouped true/false', () => {
+  const service = Object.create(AttemptsService.prototype);
+  const question = {
+    type: 'tf_group',
+    statements: ['عبارت اول', 'عبارت دوم', 'عبارت سوم', 'عبارت چهارم'],
+    correctValues: [true, false, true, false]
+  } as any;
+  assert.deepEqual((service as any).validateAnswer(question, [true, false, null, true]), [true, false, null, true]);
+  assert.throws(() => (service as any).validateAnswer(question, [true, false, true]), /برای هر گزاره/);
+  assert.throws(() => (service as any).validateAnswer(question, [true, false, 'true', null]), /برای هر گزاره/);
+  assert.throws(() => (service as any).validateAnswer(Object.assign({}, question, { statements: ['الف', 'ب'] }), [true, false]), /برای هر گزاره/);
+});
+

@@ -76,6 +76,12 @@
       if (q.correct === true) lines.push('درست');
       else if (q.correct === false) lines.push('نادرست');
       else state = 'missing';
+    } else if (type === 'tf_group') {
+      const statements = Array.isArray(q.statements) ? q.statements : [];
+      const values = Array.isArray(q.correctValues) ? q.correctValues : [];
+      label = 'پاسخ گزاره‌ها';
+      if (statements.length < 3 || values.length !== statements.length || values.some((value) => typeof value !== 'boolean')) state = 'missing';
+      statements.forEach((statement, index) => lines.push(U.faNum(index + 1) + '. ' + statement + ' — ' + (values[index] === true ? 'درست' : values[index] === false ? 'نادرست' : 'تعیین‌نشده')));
     } else if (type === 'short' || type === 'fill') {
       const answers = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [])
         .map((answer) => String(answer == null ? '' : answer).trim())

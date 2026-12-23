@@ -30,6 +30,7 @@
       return 'پاسخ‌های صحیح: ' + (texts.join(' / ') || '—');
     }
     if (q.type === 'tf') return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    if (q.type === 'tf_group') return 'پاسخ گزاره‌ها: ' + (q.statements || []).map((statement, index) => statement + ' — ' + (q.correctValues && q.correctValues[index] === true ? 'درست' : q.correctValues && q.correctValues[index] === false ? 'نادرست' : '—')).join('؛ ');
     if (q.type === 'matching') {
       return 'جفت‌ها: ' + ((q.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—');
     }
@@ -59,6 +60,9 @@
       correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
       correctIndexes: q && Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [],
       tfCorrect: q ? q.correct === true : true,
+      tfStatements: q && Array.isArray(q.statements) && q.statements.length
+        ? q.statements.map((statement, index) => ({ text: statement, correct: q.correctValues && typeof q.correctValues[index] === 'boolean' ? q.correctValues[index] : null }))
+        : [{ text: '', correct: null }, { text: '', correct: null }, { text: '', correct: null }, { text: '', correct: null }],
       pairs: q && Array.isArray(q.pairs) && q.pairs.length
         ? q.pairs.map((pair) => ({ id: pair.id || '', left: pair.left || '', right: pair.right || '' }))
         : [{ id: '', left: '', right: '' }, { id: '', left: '', right: '' }],
@@ -183,6 +187,37 @@
           state.tfCorrect = tf.value === 'true';
         });
         typeArea.appendChild(D.field('پاسخ صحیح', tf));
+      } else if (state.type === 'tf_group') {
+        const statementHost = h('div');
+        state.tfStatements.forEach((row, index) => {
+          const statement = D.input({ value: row.text, placeholder: 'گزاره ' + U.faNum(index + 1) });
+          statement.addEventListener('input', () => { row.text = statement.value; row.correct = null; answer.value = ''; });
+          const answer = D.select([
+            { value: '', label: '— انتخاب پاسخ —' },
+            { value: 'true', label: 'درست' },
+            { value: 'false', label: 'نادرست' }
+          ], row.correct === true ? 'true' : row.correct === false ? 'false' : '');
+          answer.addEventListener('change', () => {
+            row.correct = answer.value === 'true' ? true : answer.value === 'false' ? false : null;
+          });
+          const remove = D.iconButton('trash', 'حذف گزاره', () => {
+            if (state.tfStatements.length <= 3) { D.toast('این نوع سؤال حداقل سه گزاره لازم دارد.', 'error'); return; }
+            state.tfStatements.splice(index, 1);
+            renderTypeArea();
+          }, 'danger');
+          remove.disabled = state.tfStatements.length <= 3;
+          statementHost.appendChild(h('div', { class: 'inline', style: { marginBottom: '8px', flexWrap: 'wrap' } },
+            h('span', { class: 'q-num', text: U.faNum(index + 1) }), statement, answer, remove
+          ));
+        });
+        D.append(typeArea, [
+          D.field('گزاره‌ها و پاسخ مستقل هرکدام *', statementHost, 'برای هر گزاره یک ادعای روشن بنویسید و درست یا نادرست بودنش را جداگانه تعیین کنید.'),
+          state.tfStatements.length < 6 ? D.button('افزودن گزاره', { variant: 'ghost', small: true, icon: 'plus', onclick: () => {
+            state.tfStatements.push({ text: '', correct: null });
+            renderTypeArea();
+          } }) : null,
+          D.notice('نمره این سؤال به‌طور مساوی بین گزاره‌ها تقسیم می‌شود؛ پاسخ هر گزاره مستقل تصحیح می‌شود.', 'info')
+        ]);
       } else if (state.type === 'matching') {
         const pairHost = h('div');
         state.pairs.forEach((pair, index) => {
@@ -309,6 +344,8 @@
               options: state.options,
               correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
               correctIndexes: state.correctIndexes,
+              statements: state.tfStatements.map((row) => row.text),
+              correctValues: state.tfStatements.map((row) => row.correct),
               pairs: state.pairs,
               shuffleRight: state.shuffleRight,
               numericAnswer: state.numericAnswer,
@@ -389,6 +426,14 @@
             // student runner; true/false keeps its ✓/✗ marks.
             h('span', { class: 'letter', text: q.type === 'tf' ? (i === 0 ? '✓' : '✗') : U.faNum(i + 1) }),
             h('span', { text: opt })
+          ));
+        });
+      } else if (q.type === 'tf_group') {
+        (q.statements || []).forEach((statement, statementIndex) => {
+          block.appendChild(h('div', { class: 'option-preview' },
+            h('span', { class: 'letter', text: U.faNum(statementIndex + 1) }),
+            h('span', { text: statement }),
+            h('span', { class: 'tiny muted', text: 'درست / نادرست' })
           ));
         });
       } else if (q.type === 'matching') {

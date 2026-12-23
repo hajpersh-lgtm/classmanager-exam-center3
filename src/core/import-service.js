@@ -389,6 +389,8 @@
       options: draft.options || [],
       correct: draft.correct,
       correctIndexes: draft.correctIndexes || [],
+      statements: draft.statements || [],
+      correctValues: draft.correctValues || [],
       pairs: draft.pairs || [],
       shuffleRight: draft.shuffleRight === true,
       numericAnswer: draft.numericAnswer,

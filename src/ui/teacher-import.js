@@ -522,6 +522,38 @@
     const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
       q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+    const tfStatements = D.textarea({
+      rows: Math.max(3, (q.statements || []).length),
+      value: (q.statements || []).join('\n'),
+      placeholder: 'هر خط یک گزاره مستقل (۳ تا ۶ گزاره)'
+    });
+    let tfGroupValues = Array.isArray(q.correctValues) ? q.correctValues.slice() : [];
+    let previousTfStatements = (q.statements || []).slice();
+    const tfGroupRows = h('div', { class: 'cmq-field-block' });
+    function syncTfGroupRows() {
+      const statements = optionLines(tfStatements.value);
+      const previous = new Map(previousTfStatements.map((statement, index) => [String(statement || '').trim(), tfGroupValues[index]]));
+      tfGroupValues = statements.map((statement) => previous.has(String(statement || '').trim()) ? previous.get(String(statement || '').trim()) : null);
+      previousTfStatements = statements.slice();
+      tfGroupRows.textContent = '';
+      statements.forEach((statement, index) => {
+        const answer = D.select([
+          { value: '', label: '— انتخاب پاسخ —' },
+          { value: 'true', label: 'درست' },
+          { value: 'false', label: 'نادرست' }
+        ], tfGroupValues[index] === true ? 'true' : tfGroupValues[index] === false ? 'false' : '');
+        answer.addEventListener('change', () => {
+          tfGroupValues[index] = answer.value === 'true' ? true : answer.value === 'false' ? false : null;
+        });
+        tfGroupRows.appendChild(h('div', { class: 'inline', style: { flexWrap: 'wrap', marginBottom: '6px' } },
+          h('span', { class: 'q-num', text: U.faNum(index + 1) }),
+          h('span', { class: 'grow', text: statement }),
+          answer
+        ));
+      });
+    }
+    tfStatements.addEventListener('input', syncTfGroupRows);
+    syncTfGroupRows();
     let correctIndexes = Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [];
     const multiCorrectHost = h('div', { class: 'cmq-field-block' });
     const pairs = D.textarea({
@@ -592,6 +624,7 @@
       )
     );
     const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfGroupBlock = h('div', { class: 'cmq-field-block' }, D.field('گزاره‌ها (هر خط یک گزاره)', tfStatements), tfGroupRows, D.notice('۳ تا ۶ گزاره مستقل؛ پاسخ هر گزاره جدا ثبت می‌شود و بارم سؤال به‌طور مساوی تقسیم خواهد شد.', 'info'));
     const matchingBlock = h('div', { class: 'cmq-field-block' },
       D.field('جفت‌های تطبیق', pairs, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -611,6 +644,7 @@
       multiCorrectHost.hidden = type !== 'multi';
       acceptedBlock.hidden = type !== 'short' && type !== 'fill';
       tfBlock.hidden = type !== 'tf';
+      tfGroupBlock.hidden = type !== 'tf_group';
       matchingBlock.hidden = type !== 'matching';
       numericBlock.hidden = type !== 'numeric';
     }
@@ -659,6 +693,7 @@
       multiCorrectHost,
       acceptedBlock,
       tfBlock,
+      tfGroupBlock,
       matchingBlock,
       numericBlock,
       h('div', { class: 'cmq-field-row' }, D.field('پایه', grade), D.field('درس', subject), D.field('موضوع', topic)),
@@ -698,6 +733,9 @@
           patch.correctIndexes = correctIndexes.slice();
         } else if (type === 'tf') {
           patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        } else if (type === 'tf_group') {
+          patch.statements = optionLines(tfStatements.value);
+          patch.correctValues = patch.statements.map((_, index) => tfGroupValues[index] === true ? true : tfGroupValues[index] === false ? false : null);
         } else if (type === 'matching') {
           patch.pairs = pairLines(pairs.value);
           patch.shuffleRight = shuffle.checked;
@@ -788,6 +826,8 @@
     const multiCorrect = D.input({ dir: 'ltr', placeholder: 'شماره گزینه‌های صحیح با کاما، مثلاً 0,2' });
     const accepted = D.textarea({ rows: 2, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const tfCorrect = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], 'true');
+    const groupedStatements = D.textarea({ rows: 4, placeholder: 'هر خط یک گزاره مستقل (۳ تا ۶ گزاره)' });
+    const groupedAnswers = D.textarea({ rows: 4, placeholder: 'هر خط یک پاسخ: درست یا نادرست' });
     const pairs = D.textarea({ rows: 3, placeholder: 'هر جفت در یک خط: مورد ستون اول | پاسخ ستون دوم' });
     const shuffle = h('input', { type: 'checkbox' });
     const numericAnswer = D.input({ type: 'number', step: 'any', dir: 'ltr', placeholder: 'پاسخ عددی صحیح' });
@@ -802,6 +842,7 @@
       )
     );
     const tfBlock = h('div', null, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfGroupBlock = h('div', null, D.field('گزاره‌ها', groupedStatements), D.field('پاسخ هر گزاره (همان ترتیب)', groupedAnswers, 'هر خط فقط «درست» یا «نادرست» باشد.'));
     const matchingBlock = h('div', null,
       D.field('جفت‌های تطبیق', pairs),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -814,6 +855,7 @@
       multiBlock.hidden = type.value !== 'multi';
       shortBlock.hidden = type.value !== 'short' && type.value !== 'fill';
       tfBlock.hidden = type.value !== 'tf';
+      tfGroupBlock.hidden = type.value !== 'tf_group';
       matchingBlock.hidden = type.value !== 'matching';
       numericBlock.hidden = type.value !== 'numeric';
     }
@@ -835,6 +877,8 @@
                 points: Number(points.value),
                 options: optionLines(options.value),
                 correct: type.value === 'tf' ? tfCorrect.value === 'true' : Number(correct.value),
+                statements: optionLines(groupedStatements.value),
+                correctValues: optionLines(groupedAnswers.value).map((value) => /^(درست|true)$/i.test(value) ? true : /^(نادرست|false)$/i.test(value) ? false : null),
                 correctIndexes: String(multiCorrect.value || '').split(/[,،\s]+/).map((x) => Number(x)).filter((n) => Number.isInteger(n)),
                 pairs: pairLines(pairs.value),
                 shuffleRight: shuffle.checked,

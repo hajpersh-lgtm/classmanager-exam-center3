@@ -2034,6 +2034,41 @@
           data.correct === true ? 'true' : 'false'
         );
         dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+      } else if (type === 'tf_group') {
+        controls.statements = D.textarea({
+          rows: Math.max(3, (data.statements || []).length),
+          value: (data.statements || []).join('\n'),
+          placeholder: 'هر خط یک گزاره مستقل (۳ تا ۶ گزاره)'
+        });
+        controls.groupValues = Array.isArray(data.correctValues) ? data.correctValues.slice() : [];
+        let previousGroupStatements = (data.statements || []).slice();
+        controls.groupRows = h('div', { class: 'form-grid' });
+        const syncGroupRows = () => {
+          controls.groupRows.textContent = '';
+          const statements = splitLines(controls.statements.value);
+          const previous = new Map(previousGroupStatements.map((statement, index) => [String(statement || '').trim(), controls.groupValues[index]]));
+          controls.groupValues = statements.map((statement) => previous.has(String(statement || '').trim()) ? previous.get(String(statement || '').trim()) : null);
+          previousGroupStatements = statements.slice();
+          statements.forEach((statement, index) => {
+            const answer = D.select([
+              { value: '', label: '— پاسخ —' },
+              { value: 'true', label: 'درست' },
+              { value: 'false', label: 'نادرست' }
+            ], controls.groupValues[index] === true ? 'true' : controls.groupValues[index] === false ? 'false' : '');
+            answer.addEventListener('change', () => {
+              controls.groupValues[index] = answer.value === 'true' ? true : answer.value === 'false' ? false : null;
+            });
+            controls.groupRows.appendChild(h('div', { class: 'form-grid' },
+              h('b', { text: 'گزاره ' + U.faNum(index + 1) + ': ' + statement }),
+              answer
+            ));
+          });
+        };
+        controls.statements.addEventListener('input', syncGroupRows);
+        syncGroupRows();
+        dynamic.appendChild(D.field('گزاره‌ها *', controls.statements));
+        dynamic.appendChild(D.field('پاسخ هر گزاره *', controls.groupRows, 'برای هر گزاره یک پاسخ مستقل انتخاب کنید.'));
+
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول', controls.accepted));
@@ -2085,6 +2120,10 @@
             });
         }
       } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
+      else if (type === 'tf_group') {
+        payload.statements = splitLines(controls.statements.value);
+        payload.correctValues = payload.statements.map((_, index) => controls.groupValues[index] === true ? true : controls.groupValues[index] === false ? false : null);
+      }
       else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
@@ -3656,6 +3695,7 @@
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
     if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'tf_group') return (key.statements || []).map((statement, index) => statement + ' — ' + (key.correctValues && key.correctValues[index] === true ? 'درست' : key.correctValues && key.correctValues[index] === false ? 'نادرست' : '—')).join('؛ ') || '—';
     if (key.type === 'mcq') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');

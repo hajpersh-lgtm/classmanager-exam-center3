@@ -21,7 +21,7 @@
   const U = CM.util;
 
   const FORMAT = 'classmanager-cmq';
-  const SCHEMA_VERSION = '1.0.0';
+  const SCHEMA_VERSION = '1.1.0';
   const SUPPORTED_MAJOR = 1;
 
   const LIMITS = {
@@ -64,9 +64,10 @@
   };
 
   const CMQ_TYPES = {
-    single_choice: 'تک‌گزینه‌ای',
-    multiple_select: 'چندگزینه‌ای (چند پاسخ صحیح)',
-    true_false: 'درست / نادرست',
+    single_choice: 'چهارگزینه‌ای (تک‌پاسخ)',
+    multiple_select: 'چندگزینه‌ای (چندپاسخ)',
+    true_false: 'درست و نادرست (تک‌عبارتی)',
+    true_false_group: 'درست و نادرست (چندعبارتی)',
     essay: 'تشریحی',
     fill_blank: 'جای خالی',
     matching: 'تطبیق / ارتباط',
@@ -79,16 +80,17 @@
     single_choice: 'mcq',
     multiple_select: 'multi',
     true_false: 'tf',
+    true_false_group: 'tf_group',
     essay: 'essay',
     fill_blank: 'fill',
     matching: 'matching',
     numeric: 'numeric',
     short_answer: 'short'
   };
-  // The six app types the live grader scores by itself. `short` and `essay` are
+  // The seven app types the live grader scores by itself. `short` and `essay` are
   // deliberately absent: the fully automatic CMQ mode may not produce them,
   // while every other part of the product keeps supporting them.
-  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'fill', 'matching', 'numeric'];
+  const AUTO_GRADABLE_TYPES = ['mcq', 'multi', 'tf', 'tf_group', 'fill', 'matching', 'numeric'];
 
   const DIFFICULTY_MAP = {
     easy: 'آسان',
@@ -477,7 +479,7 @@
    * Resolves a CMQ answer value to the shape this application grades:
    * {correct} for mcq/tf, {acceptedAnswers} for short/fill.
    */
-  function normalizeAnswer(type, value, rawOptions, warnings) {
+  function normalizeAnswer(type, value, rawOptions, warnings, rawStatements) {
     const appType = APP_TYPE[type];
     if (appType === 'mcq') {
       const options = optionTexts(rawOptions) || [];
@@ -568,6 +570,15 @@
       if (value === false || value === 'false' || value === 'نادرست' || value === 0 || value === '0') return { correct: false };
       if (value != null) warnings.push(issue('INVALID_ANSWER', 'پاسخ درست/نادرست باید true یا false باشد.', 'error'));
       return { correct: null };
+    }
+    if (appType === 'tf_group') {
+      const statements = Array.isArray(rawStatements) ? rawStatements : [];
+      const values = Array.isArray(value) ? value : [];
+      if (statements.length < 3 || statements.length > 6 || values.length !== statements.length || values.some((item) => typeof item !== 'boolean')) {
+        warnings.push(issue('INVALID_ANSWER', 'برای درست و نادرست چندعبارتی باید برای هر گزاره یک مقدار بولی true یا false وجود داشته باشد.', 'error'));
+        return { correctValues: [] };
+      }
+      return { correctValues: values.slice() };
     }
     if (appType === 'short' || appType === 'fill') {
       const list = Array.isArray(value) ? value : [value];
@@ -704,11 +715,23 @@
 
     const rawOptions = Array.isArray(q.options) ? q.options : [];
     const options = optionTexts(rawOptions) || [];
+    const statements = (Array.isArray(q.statements) ? q.statements : []).map((value) => U.safeText(value, 1200));
     const needsOptions = questionType === 'single_choice' || questionType === 'multiple_select';
+    if (questionType === 'single_choice' && options.length !== 4) invalid.push(issue('OPTIONS_INVALID', 'سؤال چهارگزینه‌ای تک‌پاسخ باید دقیقاً چهار گزینه داشته باشد.', 'error'));
+    if (questionType === 'multiple_select' && (options.length < 4 || options.length > 5)) invalid.push(issue('OPTIONS_INVALID', 'سؤال چندگزینه‌ای چندپاسخ باید چهار یا پنج گزینه داشته باشد.', 'error'));
     if (needsOptions) {
-      if (options.length < 2) invalid.push(issue('OPTIONS_INVALID', 'سؤال گزینه‌ای باید حداقل دو گزینه داشته باشد.', 'error'));
       if (options.length > LIMITS.maxOptions) invalid.push(issue('OPTIONS_INVALID', 'تعداد گزینه‌ها بیش از حد مجاز است.', 'error'));
       if (options.some((opt) => !opt)) invalid.push(issue('OPTIONS_INVALID', 'یکی از گزینه‌ها خالی است.', 'error'));
+      const normalizedOptions = options.map((value) => U.normalizeAnswer(value));
+      if (new Set(normalizedOptions).size !== normalizedOptions.length) invalid.push(issue('OPTIONS_INVALID', 'گزینه‌های سؤال نباید تکراری باشند.', 'error'));
+      const allIndex = options.findIndex((value) => /^(همه(?:[\s\u200c]*(?:ی|ٔ))?[\s\u200c]*موارد|تمام[\s\u200c]*موارد)$/.test(value.trim()));
+      const noneIndex = options.findIndex((value) => /^هیچ[\s\u200c]*کدام(?:[\s\u200c]*از[\s\u200c]*موارد)?$/.test(value.trim()));
+      if (allIndex >= 0 && noneIndex >= 0) invalid.push(issue('OPTIONS_INVALID', 'گزینه‌های «همه موارد» و «هیچ‌کدام» نباید هم‌زمان در یک سؤال باشند.', 'error'));
+    }
+    if (questionType === 'true_false_group') {
+      if (statements.length < 3 || statements.length > 6) invalid.push(issue('STATEMENTS_INVALID', 'سؤال درست و نادرست چندعبارتی باید ۳ تا ۶ گزاره داشته باشد.', 'error'));
+      if (statements.some((value) => !value)) invalid.push(issue('STATEMENTS_INVALID', 'متن همه گزاره‌های درست و نادرست الزامی است.', 'error'));
+      if (new Set(statements.map((value) => U.normalizeAnswer(value))).size !== statements.length) invalid.push(issue('STATEMENTS_INVALID', 'گزاره‌های درست و نادرست نباید تکراری باشند.', 'error'));
     }
 
     const answer = q.answer && typeof q.answer === 'object' ? q.answer : { value: q.answer };
@@ -717,7 +740,16 @@
     if (!hasAnswerValue && appType && appType !== 'essay') {
       warnings.push(issue('ANSWER_MISSING', 'پاسخ صحیح در بسته نیامده است؛ معلم باید آن را تعیین کند.', 'warn'));
     }
-    const normalized = hasAnswerValue ? normalizeAnswer(questionType, answer.value, rawOptions, warnings) : {};
+    const normalized = hasAnswerValue ? normalizeAnswer(questionType, answer.value, rawOptions, warnings, statements) : {};
+    if (questionType === 'multiple_select' && Array.isArray(normalized.correctIndexes)) {
+      if (normalized.correctIndexes.length < 2 || normalized.correctIndexes.length >= options.length) {
+        invalid.push(issue('INVALID_ANSWER', 'چندگزینه‌ای باید حداقل دو پاسخ صحیح و دست‌کم یک گزینهٔ غلط داشته باشد.', 'error'));
+      }
+      const metaIndexes = options.map((value, index) => /^(همه(?:[\s\u200c]*(?:ی|ٔ))?[\s\u200c]*موارد|تمام[\s\u200c]*موارد|هیچ[\s\u200c]*کدام)(?:[\s\u200c]*از[\s\u200c]*موارد)?$/.test(value.trim()) ? index : -1).filter((index) => index >= 0);
+      if (metaIndexes.some((index) => normalized.correctIndexes.includes(index))) {
+        invalid.push(issue('INVALID_ANSWER', 'گزینهٔ «همه موارد» یا «هیچ‌کدام» را در کلید چندپاسخی قرار ندهید؛ این حالت باید تک‌پاسخی باشد.', 'error'));
+      }
+    }
     warnings.forEach((w) => {
       if (w.severity === 'error') invalid.push(w);
     });
@@ -790,6 +822,8 @@
       options: options,
       correct: normalized.correct == null ? null : normalized.correct,
       correctIndexes: normalized.correctIndexes || [],
+      statements: statements,
+      correctValues: normalized.correctValues || [],
       pairs: normalized.pairs || [],
       shuffleRight: false,
       numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
@@ -842,11 +876,11 @@
     if (draft.scoreState === 'invalid' || draft.scoreState === 'missing') return 'invalid';
     if (!(Number(draft.points) > 0)) return 'invalid';
     if (draft.type === 'mcq') {
-      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
+      if (!Array.isArray(draft.options) || draft.options.length !== 4) return 'invalid';
       if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) return 'invalid';
     }
     if (draft.type === 'multi') {
-      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
+      if (!Array.isArray(draft.options) || draft.options.length < 4 || draft.options.length > 5) return 'invalid';
       const indexes = Array.isArray(draft.correctIndexes) ? draft.correctIndexes : [];
       if (!indexes.length) return 'invalid';
       if (indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= draft.options.length)) return 'invalid';
@@ -858,6 +892,11 @@
     }
     if (draft.type === 'numeric' && (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer)))) return 'invalid';
     if (draft.type === 'tf' && typeof draft.correct !== 'boolean') return 'invalid';
+    if (draft.type === 'tf_group') {
+      const statements = Array.isArray(draft.statements) ? draft.statements : [];
+      const values = Array.isArray(draft.correctValues) ? draft.correctValues : [];
+      if (statements.length < 3 || statements.length > 6 || values.length !== statements.length || values.some((value) => typeof value !== 'boolean')) return 'invalid';
+    }
     if ((draft.type === 'short' || draft.type === 'fill') && !(draft.acceptedAnswers || []).length) return 'invalid';
     if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
 
@@ -929,7 +968,8 @@
     'CONTENT_TEXT_ON_OTHER_PAGE',
     'CONTENT_ANSWER_NOT_IN_SOURCE',
     'CONTENT_UNSOURCED_ANSWER',
-    'CONTENT_INFERRED_ANSWER'
+    'CONTENT_INFERRED_ANSWER',
+    'CONTENT_STATEMENT_PARTIAL'
   ];
 
   /**
@@ -964,6 +1004,7 @@
     text: 'متن سؤال',
     points: 'بارم',
     options: 'گزینه‌ها',
+    statements: 'گزاره‌ها',
     answer: 'پاسخ صحیح'
   };
 
@@ -1003,18 +1044,23 @@
     const options = Array.isArray(q.options) ? q.options : [];
     const usableOptions = options.filter(hasOptionText);
     if (q.type === 'mcq') {
-      if (usableOptions.length < 2) add('options', 'سؤال تک‌گزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      if (usableOptions.length !== 4) add('options', 'سؤال چهارگزینه‌ای تک‌پاسخ باید دقیقاً چهار گزینه داشته باشد.');
       if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= usableOptions.length) {
         add('answer', 'گزینهٔ صحیح این سؤال مشخص نیست.');
       }
     } else if (q.type === 'multi') {
-      if (usableOptions.length < 2) add('options', 'سؤال چندگزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      if (usableOptions.length < 4 || usableOptions.length > 5) add('options', 'سؤال چندگزینه‌ای چندپاسخ باید چهار یا پنج گزینه داشته باشد.');
       const indexes = Array.isArray(q.correctIndexes) ? q.correctIndexes : [];
-      if (!indexes.length || indexes.some((index) => index < 0 || index >= usableOptions.length)) {
-        add('answer', 'پاسخ‌های صحیح این سؤال مشخص نیست.');
+      if (indexes.length < 2 || indexes.length >= usableOptions.length || indexes.some((index) => index < 0 || index >= usableOptions.length)) {
+        add('answer', 'سؤال چندپاسخی باید حداقل دو پاسخ صحیح و دست‌کم یک گزینهٔ غلط داشته باشد.');
       }
     } else if (q.type === 'tf') {
       if (q.correct !== true && q.correct !== false) add('answer', 'پاسخ درست یا نادرست این سؤال مشخص نیست.');
+    } else if (q.type === 'tf_group') {
+      const statements = Array.isArray(q.statements) ? q.statements : [];
+      const values = Array.isArray(q.correctValues) ? q.correctValues : [];
+      if (statements.length < 3 || statements.length > 6 || statements.some((value) => !trimmed(value))) add('statements', 'سؤال چندعبارتی باید ۳ تا ۶ گزارهٔ کامل داشته باشد.');
+      if (values.length !== statements.length || values.some((value) => typeof value !== 'boolean')) add('answer', 'پاسخ درست/نادرست هر گزاره باید جداگانه مشخص باشد.');
     } else if (q.type === 'matching') {
       const pairs = (Array.isArray(q.pairs) ? q.pairs : []).filter((pair) => pair && trimmed(pair.left) && trimmed(pair.right));
       if (pairs.length < 2) add('answer', 'سؤال تطبیق باید دست‌کم دو جفت کامل داشته باشد.');
@@ -1179,6 +1225,7 @@
       extractionStatus: uploaded ? uploaded.extractionStatus : null,
       text: null,
       options: [],
+      statements: [],
       answer: null,
       explanation: null
     };
@@ -1305,6 +1352,26 @@
         });
       }
 
+      if (draft.type === 'tf_group') {
+        (draft.statements || []).forEach((statement, index) => {
+          const found = CM.cmqSource.locate(source, statement, cited);
+          evidence.statements.push(Object.assign({ index: index, text: U.safeText(statement, 200) }, evidenceRow(found)));
+          if (found.state === 'partial') {
+            reasons.push(contentReason(
+              'CONTENT_STATEMENT_PARTIAL',
+              'گزارهٔ ' + U.faNum(index + 1) + ' بخشی از واژه‌هایش با متن صفحه تطبیق دارد؛ بررسی معنای گزاره و درستی کلید پاسخ توسط معلم لازم است.',
+              'warn'
+            ));
+          } else if (found.state !== 'matched') {
+            reasons.push(contentReason(
+              'CONTENT_STATEMENT_NOT_IN_SOURCE',
+              'گزارهٔ ' + U.faNum(index + 1) + ' در سند منبع قابل تطبیق نیست؛ این گزاره را اصلاح یا حذف کنید.',
+              'error'
+            ));
+          }
+        });
+      }
+
       // The correct answer itself must be in the source: for a choice question
       // that is the correct option's own evidence, a true/false claim is the
       // statement, and every other type is matched by its accepted value.
@@ -1322,6 +1389,13 @@
           }
         } else if (draft.type === 'tf') {
           evidence.answer = evidence.text;
+        } else if (draft.type === 'tf_group') {
+          const rows = evidence.statements || [];
+          const missing = rows.find((row) => row.state === 'missing' || row.state === 'none');
+          const partial = rows.find((row) => row.state === 'partial');
+          if (missing) evidence.answer = { state: missing.state, page: missing.page, excerpt: missing.excerpt };
+          else if (partial) evidence.answer = { state: 'partial', page: partial.page, excerpt: partial.excerpt };
+          else if (rows.length) evidence.answer = { state: 'matched', page: rows[0].page, excerpt: rows[0].excerpt };
         } else {
           const values = answerTexts(draft);
           if (values.length) {

@@ -13,6 +13,8 @@ export interface SnapshotQuestion {
   rightOptions?: Array<{ id: string; text: string }>;
   correct?: number | boolean | null;
   correctIndexes?: number[];
+  statements?: string[];
+  correctValues?: boolean[];
   numericAnswer?: number | null;
   tolerance?: number;
   acceptedAnswers?: string[];
@@ -107,6 +109,7 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
               ? ['درست', 'نادرست']
               : []
       };
+      if (q.type === 'tf_group') out.statements = (q.statements || []).slice();
       if (q.type === 'matching') {
         const pairs = (q.pairs || []).filter((pair) => pair && pair.id);
         out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
@@ -172,6 +175,10 @@ export function studentAnswerText(question: SnapshotQuestion | null, answer: any
     }
     case 'tf':
       return answer === true || answer === 'true' ? 'درست' : 'نادرست';
+    case 'tf_group': {
+      const values = Array.isArray(answer) ? answer : [];
+      return (question.statements || []).map((statement, index) => statement + ' — ' + (values[index] === true ? 'درست' : values[index] === false ? 'نادرست' : 'بی‌پاسخ')).join('؛ ');
+    }
     case 'numeric':
       return U.faNum(answer);
     case 'matching': {
@@ -205,6 +212,9 @@ export function correctAnswerText(question: SnapshotQuestion): string {
     return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
   }
   if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+  if (question.type === 'tf_group') {
+    return (question.statements || []).map((statement, index) => statement + ' — ' + (question.correctValues && question.correctValues[index] === true ? 'درست' : question.correctValues && question.correctValues[index] === false ? 'نادرست' : '—')).join('؛ ');
+  }
   if (question.type === 'numeric') {
     const tolerance = Number(question.tolerance) || 0;
     return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');

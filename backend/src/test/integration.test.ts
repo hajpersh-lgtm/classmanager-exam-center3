@@ -1158,19 +1158,26 @@ test('Xdars API — integration', async (t) => {
     assert.equal(foreign.status, 403, 'import is scoped to the workspace manager');
   });
 
-  await t.test('all eight question types validate and grade server-side', async () => {
+  await t.test('all nine question types validate and grade server-side', async () => {
     const make = async (body: any) => (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, body, state.teacher.accessToken)).body;
     const questions = [
       await make({ type: 'mcq', text: 'mcq', options: ['a', 'b'], correct: 1, points: 1 }),
       await make({ type: 'multi', text: 'multi', options: ['a', 'b', 'c'], correctIndexes: [0, 2], points: 2 }),
       await make({ type: 'tf', text: 'tf', correct: true, points: 1 }),
+      await make({
+        type: 'tf_group',
+        text: 'عبارت‌های زیر را درست یا نادرست مشخص کنید.',
+        statements: ['زمین یک سیاره است.', 'خورشید یک سیاره است.', 'ماه به دور زمین می‌چرخد.', 'آب از اکسیژن و هیدروژن تشکیل شده است.'],
+        correctValues: [true, false, true, true],
+        points: 2
+      }),
       await make({ type: 'essay', text: 'essay', points: 4 }),
       await make({ type: 'fill', text: 'fill', acceptedAnswers: ['تهران'], points: 1 }),
       await make({ type: 'matching', text: 'matching', points: 2, pairs: [{ left: 'A', right: '1' }, { left: 'B', right: '2' }] }),
       await make({ type: 'numeric', text: 'numeric', numericAnswer: 10, tolerance: 0.5, points: 1 }),
       await make({ type: 'short', text: 'short', acceptedAnswers: ['پایتخت'], points: 1 })
     ];
-    const points = [1, 2, 1, 4, 1, 2, 1, 1];
+    const points = [1, 2, 1, 2, 4, 1, 2, 1, 1];
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'All Types',
       durationMinutes: 60,
@@ -1186,12 +1193,17 @@ test('Xdars API — integration', async (t) => {
     const attemptId = start.body.attempt.id;
     const snapshotQuestions = start.body.attempt.exam.questions;
 
+    const groupedQuestion = snapshotQuestions.find((q: any) => q.type === 'tf_group');
+    assert.deepEqual(groupedQuestion.statements, ['زمین یک سیاره است.', 'خورشید یک سیاره است.', 'ماه به دور زمین می‌چرخد.', 'آب از اکسیژن و هیدروژن تشکیل شده است.']);
+    assert.equal(Object.prototype.hasOwnProperty.call(groupedQuestion, 'correctValues'), false, 'the grouped answer key never reaches the student');
     const matchingQuestion = snapshotQuestions.find((q: any) => q.type === 'matching');
     const pairId = matchingQuestion.pairs[0].id;
     // The correct pairing lives in the teacher's snapshot only; the student
     // payload lists both columns and never says which right item completes a
     // left item.
     const preview = await api(ctx, 'GET', `/exams/${exam.body.id}/preview`, undefined, state.teacher.accessToken);
+    const groupedKey = preview.body.keys.find((q: any) => q.type === 'tf_group');
+    assert.deepEqual(groupedKey.correctValues, [true, false, true, true], 'the teacher preview keeps the separate statement key');
     const keyQuestion = preview.body.keys.find((q: any) => q.type === 'matching');
     const rightId = keyQuestion.pairs[0].rightId;
     assert.ok(rightId && rightId !== pairId, 'the right column has its own id');
@@ -1205,6 +1217,7 @@ test('Xdars API — integration', async (t) => {
       mcq: 1,
       multi: [2, 0],
       tf: true,
+      tf_group: [true, false, true, true],
       essay: 'متن تشریحی',
       fill: 'تهران',
       matching: { [pairId]: rightId },
@@ -1220,6 +1233,8 @@ test('Xdars API — integration', async (t) => {
     const invalidCases: Array<[string, any]> = [
       ['multi', 'not-an-array'],
       ['tf', 'true'],
+      ['tf_group', [true, false]],
+      ['tf_group', [true, false, 'true', null]],
       ['matching', { bogus: 'x' }],
       ['matching', { [pairId]: pairId }],
       ['numeric', 'abc'],

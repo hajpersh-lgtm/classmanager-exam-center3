@@ -973,6 +973,13 @@ export class AttemptsService {
       if (typeof value !== 'boolean') throw errors.validation('پاسخ درست/نادرست باید بولی باشد.');
       return value;
     }
+    if (type === 'tf_group') {
+      const statements = Array.isArray(question.statements) ? question.statements : [];
+      if (!Array.isArray(value) || statements.length < 3 || statements.length > 6 || value.length !== statements.length || value.some((item) => item !== null && typeof item !== 'boolean')) {
+        throw errors.validation('پاسخ درست و نادرست چندعبارتی باید برای هر گزاره یک انتخاب درست، نادرست یا خالی داشته باشد.');
+      }
+      return value.slice();
+    }
     if (type === 'matching') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw errors.validation('پاسخ تطبیق معتبر نیست.');
       const pairIds = new Set((question.pairs || []).map((pair: any) => pair.id));

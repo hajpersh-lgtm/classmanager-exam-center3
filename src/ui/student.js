@@ -294,7 +294,7 @@
 
   function answeredValue(value) {
     if (value === undefined || value === null) return false;
-    if (Array.isArray(value)) return value.length > 0;
+    if (Array.isArray(value)) return value.some((item) => item !== null && item !== undefined && String(item).trim() !== '');
     if (typeof value === 'object') {
       return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
     }
@@ -525,7 +525,29 @@
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 
-      if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
+      if (q.type === 'tf_group') {
+        const previous = Array.isArray(answers[q.id]) ? answers[q.id].slice() : [];
+        const values = (q.statements || []).map((_, index) => typeof previous[index] === 'boolean' ? previous[index] : null);
+        const rows = h('div', { class: 'runner-options' });
+        (q.statements || []).forEach((statement, index) => {
+          const row = h('div', { class: 'match-row', style: { alignItems: 'center', flexWrap: 'wrap' } },
+            h('div', { class: 'match-left', style: { flex: '1 1 260px', whiteSpace: 'pre-wrap' }, text: U.faNum(index + 1) + '. ' + statement })
+          );
+          [true, false].forEach((value) => {
+            const btn = optionButton(value ? '✓' : '✕', values[index] === value, () => {
+              values[index] = value;
+              answers[q.id] = values.slice();
+              markDirty(q.id);
+              renderCurrent();
+            });
+            btn.appendChild(h('span', { text: value ? 'درست' : 'نادرست' }));
+            row.appendChild(btn);
+          });
+          rows.appendChild(row);
+        });
+        questionHost.appendChild(h('div', { class: 'notice', text: 'برای هر عبارت، جداگانه گزینه درست یا نادرست را انتخاب کن.' }));
+        questionHost.appendChild(rows);
+      } else if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {      if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         const box = h('div', { class: 'runner-options' });
         opts.forEach((opt, i) => {
