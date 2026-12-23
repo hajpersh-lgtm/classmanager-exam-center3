@@ -95,6 +95,26 @@
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
     }
     if (question.type === 'tf') {
+      // A grouped true/false question grades each statement on its own and
+      // shares the mark between them: one wrong statement never erases the
+      // credit earned by the others.
+      const statements = S.trueFalseStatements(question);
+      if (statements.length >= 2) {
+        const given = Array.isArray(answer) ? answer : [];
+        let correctCount = 0;
+        statements.forEach((row, index) => {
+          const raw = given[index];
+          const value = raw === true || raw === 'true' ? true : (raw === false || raw === 'false' ? false : null);
+          if (value != null && value === (row.correct === true)) correctCount += 1;
+        });
+        const earned = U.roundTo((points * correctCount) / statements.length, 2);
+        return {
+          auto: true,
+          isCorrect: correctCount === statements.length,
+          earned: Math.min(U.roundTo(points, 2), earned),
+          requiresManual: false
+        };
+      }
       const given = answer === true || answer === 'true';
       const ok = given === (question.correct === true);
       return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };

@@ -73,7 +73,11 @@
       if (indexes.length > 1) label = 'پاسخ‌های صحیح';
       indexes.forEach((index) => lines.push('گزینهٔ «' + optionLetter(index) + '» — ' + options[index]));
     } else if (type === 'tf') {
-      if (q.correct === true) lines.push('درست');
+      const statements = S.trueFalseStatements(q);
+      if (statements.length) {
+        label = 'پاسخ گزاره‌ها';
+        statements.forEach((row) => lines.push(row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')));
+      } else if (q.correct === true) lines.push('درست');
       else if (q.correct === false) lines.push('نادرست');
       else state = 'missing';
     } else if (type === 'short' || type === 'fill') {
@@ -514,7 +518,17 @@
         h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
       )
     );
-    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    // A grouped true/false question keeps several statements, each with its own
+    // answer; a single statement keeps the one select above.
+    const tfStatements = D.textarea({
+      rows: Math.min(5, Math.max(2, (q.statements || []).length)),
+      value: S.statementsToText(q.statements),
+      placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست'
+    });
+    const tfBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ درست/نادرست (سؤال تک‌گزاره‌ای)', tfCorrect),
+      D.field('گزاره‌های گروهی', tfStatements, null, 'برای سؤال درست/نادرست گروهی دست‌کم دو خط بنویسید؛ هر گزاره نمرهٔ خودش را دارد.')
+    );
     const matchingBlock = h('div', { class: 'cmq-field-block' },
       D.field('جفت‌های تطبیق', pairs, null, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -620,7 +634,9 @@
         patch.options = optionLines(optionsArea.value);
         patch.correctIndexes = correctIndexes.slice();
       } else if (type === 'tf') {
-        patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        const statements = S.normalizeTrueFalseStatements(S.statementsFromText(tfStatements.value));
+        patch.statements = statements;
+        patch.correct = statements.length >= 2 ? null : (tfCorrect.value === '' ? null : tfCorrect.value === 'true');
       } else if (type === 'matching') {
         patch.pairs = pairLines(pairs.value);
         patch.shuffleRight = shuffle.checked;

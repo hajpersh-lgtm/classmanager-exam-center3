@@ -897,6 +897,10 @@
         ? (q.options || []).slice()
         : q.type === 'tf' ? ['درست', 'نادرست'] : []
     };
+    // A grouped true/false question publishes its statements without their
+    // answers: the student reads every statement and answers each one.
+    const statements = S.trueFalseStatements(q);
+    if (statements.length) out.statements = statements.map((row) => ({ text: row.text }));
     if (q.type === 'matching') {
       const pairs = Array.isArray(q.pairs) ? q.pairs.filter((pair) => pair && pair.id) : [];
       const byId = new Map(pairs.map((pair) => [pair.id, pair]));
@@ -1232,6 +1236,19 @@
       return out;
     }
     if (question.type === 'tf') {
+      // A grouped question stores one answer per statement, in the order the
+      // statements are shown; an unanswered statement stays `null` so the
+      // grader counts it as unanswered instead of guessing.
+      const statements = S.trueFalseStatements(question);
+      if (statements.length) {
+        const list = Array.isArray(value) ? value : [];
+        return statements.map((row, index) => {
+          const raw = list[index];
+          if (raw === true || raw === 'true') return true;
+          if (raw === false || raw === 'false') return false;
+          return null;
+        });
+      }
       if (value === true || value === 'true') return true;
       if (value === false || value === 'false') return false;
       return '';
@@ -1531,7 +1548,18 @@
         .map((pair) => pair.left + ' ← ' + ((byRightId.get(map[pair.id]) || {}).right || '—'));
       return lines.length ? lines.join('؛ ') : '—';
     }
-    if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    if (question.type === 'tf') {
+      const statements = S.trueFalseStatements(question);
+      if (statements.length) {
+        const list = Array.isArray(given) ? given : [];
+        const lines = statements.map((row, index) => {
+          const value = list[index];
+          return row.text + ' ← ' + (value === true ? 'درست' : value === false ? 'نادرست' : '—');
+        });
+        return lines.join('؛ ');
+      }
+      return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    }
     return given === '' || given == null ? '—' : String(given);
   }
 
@@ -1544,7 +1572,13 @@
     if (question.type === 'matching') {
       return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     }
-    if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+    if (question.type === 'tf') {
+      const statements = S.trueFalseStatements(question);
+      if (statements.length) {
+        return statements.map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')).join('؛ ');
+      }
+      return question.correct ? 'درست' : 'نادرست';
+    }
     if (question.type === 'numeric') {
       const tolerance = Number(question.tolerance) || 0;
       return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');

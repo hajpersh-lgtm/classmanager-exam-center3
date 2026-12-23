@@ -29,7 +29,13 @@
       const texts = (q.correctIndexes || []).map((index) => (q.options || [])[index]).filter(Boolean);
       return 'پاسخ‌های صحیح: ' + (texts.join(' / ') || '—');
     }
-    if (q.type === 'tf') return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    if (q.type === 'tf') {
+      const statements = S.trueFalseStatements(q);
+      if (statements.length) {
+        return 'پاسخ گزاره‌ها: ' + statements.map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')).join('؛ ');
+      }
+      return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    }
     if (q.type === 'matching') {
       return 'جفت‌ها: ' + ((q.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—');
     }
@@ -59,6 +65,9 @@
       correct: q && Number.isInteger(Number(q.correct)) ? Number(q.correct) : 0,
       correctIndexes: q && Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [],
       tfCorrect: q ? q.correct === true : true,
+      // A grouped true/false question is edited as one «statement = answer»
+      // line per statement, exactly like the bank form.
+      statements: q && Array.isArray(q.statements) ? S.statementsToText(q.statements) : '',
       pairs: q && Array.isArray(q.pairs) && q.pairs.length
         ? q.pairs.map((pair) => ({ id: pair.id || '', left: pair.left || '', right: pair.right || '' }))
         : [{ id: '', left: '', right: '' }, { id: '', left: '', right: '' }],
@@ -182,7 +191,14 @@
         tf.addEventListener('change', () => {
           state.tfCorrect = tf.value === 'true';
         });
-        typeArea.appendChild(D.field('پاسخ صحیح', tf));
+        const tfStatements = D.textarea({ rows: 3, value: state.statements, placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست' });
+        tfStatements.addEventListener('input', () => {
+          state.statements = tfStatements.value;
+        });
+        typeArea.appendChild(h('div', { class: 'form-grid' },
+          D.field('پاسخ صحیح (تک‌گزاره‌ای)', tf),
+          D.field('گزاره‌های گروهی', tfStatements, 'دست‌کم دو خط؛ هر گزاره نمرهٔ خودش را دارد.')
+        ));
       } else if (state.type === 'matching') {
         const pairHost = h('div');
         state.pairs.forEach((pair, index) => {
@@ -309,6 +325,7 @@
               options: state.options,
               correct: type.value === 'mcq' ? state.correct : state.tfCorrect,
               correctIndexes: state.correctIndexes,
+              statements: S.normalizeTrueFalseStatements(S.statementsFromText(state.statements)),
               pairs: state.pairs,
               shuffleRight: state.shuffleRight,
               numericAnswer: state.numericAnswer,
@@ -381,7 +398,19 @@
       }
       const assets = D.assetGallery(q.assets, { alt: 'تصویر سؤال ' + U.faNum(index + 1) });
       if (assets) block.appendChild(assets);
-      if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
+      if (q.type === 'tf' && S.trueFalseStatements(q).length) {
+        // The preview shows the group exactly as the student will meet it.
+        S.trueFalseStatements(q).forEach((row, rowIndex) => {
+          block.appendChild(h('div', { class: 'option-preview' },
+            h('span', { class: 'letter', text: U.faNum(rowIndex + 1) }),
+            h('span', { text: row.text })
+          ));
+          block.appendChild(h('div', { class: 'inline' },
+            h('span', { class: 'letter', text: '✓' }), h('span', { text: 'درست' }),
+            h('span', { class: 'letter', text: '✗' }), h('span', { text: 'نادرست' })
+          ));
+        });
+      } else if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         opts.forEach((opt, i) => {
           block.appendChild(h('div', { class: 'option-preview' },

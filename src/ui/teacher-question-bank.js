@@ -267,7 +267,13 @@
     if (!row || !row.type) return '—';
     if (row.type === 'mcq') return (row.options || [])[Number(row.correct)] || '—';
     if (row.type === 'multi') return (row.correctIndexes || []).map((index) => (row.options || [])[index]).filter(Boolean).join(' / ') || '—';
-    if (row.type === 'tf') return row.correct ? 'درست' : 'نادرست';
+    if (row.type === 'tf') {
+      const statements = S.trueFalseStatements(row);
+      if (statements.length) {
+        return statements.map((item) => item.text + ' ← ' + (item.correct === true ? 'درست' : 'نادرست')).join('؛ ');
+      }
+      return row.correct ? 'درست' : 'نادرست';
+    }
     if (row.type === 'matching') return (row.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     if (row.type === 'numeric') {
       const tolerance = Number(row.tolerance) || 0;
@@ -401,7 +407,15 @@
         }
       } else if (type === 'tf') {
         controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        controls.statements = D.textarea({
+          rows: Math.min(5, Math.max(2, (data.statements || []).length)),
+          value: S.statementsToText(data.statements),
+          placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست'
+        });
+        dynamic.appendChild(h('div', { class: 'form-grid' },
+          D.field('پاسخ صحیح (تک‌گزاره‌ای)', controls.correct),
+          D.field('گزاره‌های گروهی', controls.statements, 'دست‌کم دو خط؛ هر گزاره نمرهٔ خودش را دارد.')
+        ));
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
@@ -430,8 +444,10 @@
             .filter((value) => Number.isInteger(value) && value >= 1)
             .map((value) => value - 1);
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
-      else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
+      } else if (type === 'tf') {
+        payload.statements = S.normalizeTrueFalseStatements(S.statementsFromText(controls.statements.value));
+        payload.correct = payload.statements.length >= 2 ? null : controls.correct.value === 'true';
+      } else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
         payload.tolerance = Number(controls.tolerance.value) || 0;

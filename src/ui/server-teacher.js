@@ -2033,7 +2033,15 @@
           [{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
           data.correct === true ? 'true' : 'false'
         );
-        dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
+        controls.statements = D.textarea({
+          rows: Math.min(5, Math.max(2, (data.statements || []).length)),
+          value: S.statementsToText(data.statements),
+          placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست'
+        });
+        dynamic.appendChild(h('div', { class: 'form-grid' },
+          D.field('پاسخ صحیح (تک‌گزاره‌ای)', controls.correct),
+          D.field('گزاره‌های گروهی', controls.statements, 'دست‌کم دو خط؛ هر گزاره نمرهٔ خودش را دارد.')
+        ));
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول', controls.accepted));
@@ -2084,8 +2092,10 @@
               return true;
             });
         }
-      } else if (type === 'tf') payload.correct = controls.correct.value === 'true';
-      else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
+      } else if (type === 'tf') {
+        payload.statements = S.normalizeTrueFalseStatements(S.statementsFromText(controls.statements.value));
+        payload.correct = payload.statements.length >= 2 ? null : controls.correct.value === 'true';
+      } else if (type === 'short' || type === 'fill') payload.acceptedAnswers = splitLines(controls.accepted.value);
       else if (type === 'numeric') {
         payload.numericAnswer = controls.answer.value === '' ? null : Number(controls.answer.value);
         payload.tolerance = Number(controls.tolerance.value) || 0;
@@ -3064,7 +3074,13 @@
         if (question.type === 'multi' && Array.isArray(question.correctIndexes)) {
           return question.correctIndexes.map((i) => String((question.options || [])[i] || '')).join('، ');
         }
-        if (question.type === 'tf') return question.correct === true ? 'درست' : question.correct === false ? 'نادرست' : '';
+        if (question.type === 'tf') {
+          const statements = S.trueFalseStatements(question);
+          if (statements.length) {
+            return statements.map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')).join('، ');
+          }
+          return question.correct === true ? 'درست' : question.correct === false ? 'نادرست' : '';
+        }
         if (question.type === 'numeric') return question.numericAnswer == null ? '' : String(question.numericAnswer);
         if (Array.isArray(question.acceptedAnswers)) return question.acceptedAnswers.join('، ');
         if (Array.isArray(question.pairs)) return question.pairs.map((pair) => pair.left + ' → ' + pair.right).join('، ');
@@ -3655,7 +3671,13 @@
 
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
-    if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'tf') {
+      const statements = S.trueFalseStatements(key);
+      if (statements.length) {
+        return statements.map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')).join(' / ');
+      }
+      return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    }
     if (key.type === 'mcq') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');

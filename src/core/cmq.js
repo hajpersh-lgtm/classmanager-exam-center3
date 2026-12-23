@@ -63,13 +63,16 @@
     unknown: 'نامشخص / در منبع نیامده'
   };
 
+  // The teacher-facing name of every CMQ type. The same approved wording the
+  // bank and the exam screens use, so a package never shows a second name for
+  // the same question type.
   const CMQ_TYPES = {
-    single_choice: 'تک‌گزینه‌ای',
-    multiple_select: 'چندگزینه‌ای (چند پاسخ صحیح)',
-    true_false: 'درست / نادرست',
+    single_choice: 'چهارگزینه‌ای (تک‌پاسخ)',
+    multiple_select: 'چهارگزینه‌ای (چندپاسخ)',
+    true_false: 'درست و نادرست',
     essay: 'تشریحی',
     fill_blank: 'جای خالی',
-    matching: 'تطبیق / ارتباط',
+    matching: 'جورکردنی',
     numeric: 'پاسخ عددی',
     short_answer: 'پاسخ کوتاه'
   };
@@ -116,6 +119,10 @@
   ];
 
   const ALLOWED_ROOT_FILES = ['manifest.json', 'questions.json'];
+
+  // CMQ 3.0 fixes the exam total at 20. The scoring module owns the number; this
+  // is the one reference the package validator and the structure check use.
+  const STANDARD_TOTAL = (CM.scoring && CM.scoring.DEFAULT_TOTAL) || 20;
 
   function issue(code, message, severity, extra) {
     return Object.assign({ code: code, message: message, severity: severity || 'error' }, extra || {});
@@ -713,11 +720,23 @@
 
     const answer = q.answer && typeof q.answer === 'object' ? q.answer : { value: q.answer };
     const provenance = normalizeProvenance(answer.provenance, warnings);
-    const hasAnswerValue = answer.value !== undefined && answer.value !== null && answer.value !== '';
+    // A grouped true/false question states several statements, each with its
+    // own answer. Two rows make a group; one row is simply the single statement
+    // the older shape already covers.
+    const groupedStatements = questionType === 'true_false'
+      ? CM.schema.normalizeTrueFalseStatements(
+        Array.isArray(q.statements) ? q.statements : (Array.isArray(answer.value) ? answer.value : [])
+      )
+      : [];
+    const grouped = groupedStatements.length >= 2;
+    if (grouped && groupedStatements.some((row) => typeof row.correct !== 'boolean')) {
+      warnings.push(issue('INVALID_ANSWER', 'پاسخ درست یا نادرست یکی از گزاره‌های این سؤال مشخص نیست.', 'error'));
+    }
+    const hasAnswerValue = grouped || (answer.value !== undefined && answer.value !== null && answer.value !== '');
     if (!hasAnswerValue && appType && appType !== 'essay') {
       warnings.push(issue('ANSWER_MISSING', 'پاسخ صحیح در بسته نیامده است؛ معلم باید آن را تعیین کند.', 'warn'));
     }
-    const normalized = hasAnswerValue ? normalizeAnswer(questionType, answer.value, rawOptions, warnings) : {};
+    const normalized = hasAnswerValue && !grouped ? normalizeAnswer(questionType, answer.value, rawOptions, warnings) : {};
     warnings.forEach((w) => {
       if (w.severity === 'error') invalid.push(w);
     });
@@ -788,9 +807,10 @@
       originalType: originalType || 'unknown',
       text: text,
       options: options,
-      correct: normalized.correct == null ? null : normalized.correct,
+      correct: grouped ? null : (normalized.correct == null ? null : normalized.correct),
       correctIndexes: normalized.correctIndexes || [],
       pairs: normalized.pairs || [],
+      statements: grouped ? groupedStatements : [],
       shuffleRight: false,
       numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
       tolerance: 0,
@@ -857,7 +877,17 @@
       if (pairs.some((pair) => !pair || !pair.left || !pair.right)) return 'invalid';
     }
     if (draft.type === 'numeric' && (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer)))) return 'invalid';
-    if (draft.type === 'tf' && typeof draft.correct !== 'boolean') return 'invalid';
+    if (draft.type === 'tf') {
+      // A group is valid only with at least two statements, each answered;
+      // a single statement still needs its one boolean.
+      const statements = CM.schema.trueFalseStatements(draft);
+      if (statements.length) {
+        if (statements.length < 2) return 'invalid';
+        if (statements.some((row) => typeof row.correct !== 'boolean')) return 'invalid';
+      } else if (typeof draft.correct !== 'boolean') {
+        return 'invalid';
+      }
+    }
     if ((draft.type === 'short' || draft.type === 'fill') && !(draft.acceptedAnswers || []).length) return 'invalid';
     if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
 
@@ -1489,6 +1519,117 @@
   }
 
   /**
+   * The CMQ 3.0 structural rules, checked programmatically rather than trusted
+   * to the prompt:
+   *   - a single- or multiple-answer choice has exactly four options;
+   *   - options never repeat, and «همهٔ موارد» / «هیچ‌کدام» agree with the key;
+   *   - a multiple-answer question keeps at least two correct options and at
+   *     least one incorrect one;
+   *   - a grouped true/false keeps two or more answered statements;
+   *   - matching pairs, numeric answers and accepted answers are complete;
+   *   - the exam total is exactly 20 when the caller states one.
+   *
+   * Every finding names the question and the rule. It is advisory: an older
+   * package with three options still opens, and the teacher decides.
+   */
+  const ALL_OF_ABOVE = /^(همهٔ موارد|همه موارد|همه‌ی موارد)$/;
+  const NONE_OF_ABOVE = /^(هیچ‌کدام|هیچ کدام|هیچ‌یک)$/;
+
+  function structureIssues(questions, options) {
+    const rows = Array.isArray(questions) ? questions : [];
+    const opts = options || {};
+    const issues = [];
+    rows.forEach((draft, index) => {
+      const number = U.faNum(index + 1);
+      const push = (code, message) => issues.push({ code: code, question: index, message: message });
+      if (!draft) {
+        push('QUESTION_MISSING', 'سؤال ' + number + ' وجود ندارد.');
+        return;
+      }
+      if (draft.type === 'mcq' || draft.type === 'multi') {
+        const list = Array.isArray(draft.options) ? draft.options : [];
+        if (list.length !== 4) {
+          push('OPTION_COUNT', 'سؤال ' + number + ' باید دقیقاً چهار گزینه داشته باشد (اکنون ' + U.faNum(list.length) + ' گزینه).');
+        }
+        if (CM.schema.duplicateOptionIndexes(list).length) {
+          push('OPTION_DUPLICATE', 'سؤال ' + number + ' گزینهٔ تکراری دارد.');
+        }
+        const allIndex = list.findIndex((text) => ALL_OF_ABOVE.test(String(text == null ? '' : text).trim()));
+        const noneIndex = list.findIndex((text) => NONE_OF_ABOVE.test(String(text == null ? '' : text).trim()));
+        if (draft.type === 'mcq') {
+          const correct = Number(draft.correct);
+          if (!Number.isInteger(correct) || correct < 0 || correct >= list.length) {
+            push('ANSWER_MISSING', 'پاسخ صحیح سؤال ' + number + ' مشخص نیست.');
+          } else {
+            if (allIndex >= 0 && correct !== allIndex) {
+              push('ALL_OF_ABOVE_INVALID', 'در سؤال ' + number + ' گزینهٔ «همهٔ موارد» آمده اما پاسخ صحیح علامت نخورده است؛ «همهٔ موارد» فقط وقتی مجاز است که واقعاً درست باشد.');
+            }
+            if (noneIndex >= 0 && correct !== noneIndex) {
+              push('NONE_OF_ABOVE_INVALID', 'در سؤال ' + number + ' گزینهٔ «هیچ‌کدام» آمده اما پاسخ صحیح جای دیگری است؛ «هیچ‌کدام» فقط وقتی مجاز است که هیچ گزینهٔ دیگری درست نباشد.');
+            }
+          }
+        } else {
+          const indexes = Array.isArray(draft.correctIndexes) ? draft.correctIndexes : [];
+          if (indexes.length < 2) {
+            push('MULTI_MIN_CORRECT', 'سؤال چندپاسخ ' + number + ' باید دست‌کم دو پاسخ صحیح داشته باشد.');
+          }
+          if (list.length && indexes.length >= list.length) {
+            push('MULTI_NEEDS_INCORRECT', 'سؤال چندپاسخ ' + number + ' باید دست‌کم یک گزینهٔ نادرست داشته باشد.');
+          }
+          if (allIndex >= 0 && indexes.indexOf(allIndex) < 0) {
+            push('ALL_OF_ABOVE_INVALID', 'در سؤال ' + number + ' گزینهٔ «همهٔ موارد» در فهرست پاسخ‌های صحیح نیست؛ چنین گزینه‌ای فقط وقتی مجاز است که واقعاً درست باشد.');
+          }
+          if (noneIndex >= 0 && (indexes.length !== 1 || indexes[0] !== noneIndex)) {
+            push('NONE_OF_ABOVE_INVALID', 'در سؤال ' + number + ' گزینهٔ «هیچ‌کدام» با پاسخ‌های صحیح دیگر همراه شده است؛ «هیچ‌کدام» فقط وقتی مجاز است که هیچ گزینهٔ دیگری درست نباشد.');
+          }
+        }
+      }
+      if (draft.type === 'tf') {
+        const statements = CM.schema.trueFalseStatements(draft);
+        if (statements.length) {
+          if (statements.length < 2) push('TF_GROUP_TOO_SMALL', 'سؤال درست و نادرست گروهی ' + number + ' باید دست‌کم دو گزاره داشته باشد.');
+          if (statements.some((row) => typeof row.correct !== 'boolean')) {
+            push('TF_STATEMENT_ANSWER', 'پاسخ یکی از گزاره‌های سؤال ' + number + ' مشخص نیست.');
+          }
+        } else if (typeof draft.correct !== 'boolean') {
+          push('TF_ANSWER', 'پاسخ درست یا نادرست سؤال ' + number + ' مشخص نیست.');
+        }
+      }
+      if (draft.type === 'matching') {
+        const pairs = Array.isArray(draft.pairs) ? draft.pairs : [];
+        if (pairs.length < 2) push('MATCHING_PAIRS', 'سؤال جورکردنی ' + number + ' باید دست‌کم دو جفت کامل داشته باشد.');
+        else if (pairs.some((pair) => !pair || !pair.left || !pair.right)) {
+          push('MATCHING_PAIRS', 'جفت‌های سؤال ' + number + ' کامل نیستند.');
+        }
+      }
+      if (draft.type === 'numeric') {
+        if (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer))) {
+          push('NUMERIC_ANSWER', 'پاسخ عددی سؤال ' + number + ' مشخص نیست.');
+        }
+        if (draft.tolerance != null && (!Number.isFinite(Number(draft.tolerance)) || Number(draft.tolerance) < 0)) {
+          push('NUMERIC_TOLERANCE', 'خطای مجاز سؤال ' + number + ' معتبر نیست.');
+        }
+      }
+      if (draft.type === 'fill' || draft.type === 'short') {
+        if (!(Array.isArray(draft.acceptedAnswers) && draft.acceptedAnswers.length)) {
+          push('ACCEPTED_ANSWERS', 'پاسخ پذیرفته‌شدهٔ سؤال ' + number + ' مشخص نیست.');
+        }
+      }
+    });
+    if (opts.totalScore != null) {
+      const sum = U.roundTo(U.sum(rows, (row) => Number(row && row.points) || 0), 2);
+      if (Math.abs(Number(opts.totalScore) - STANDARD_TOTAL) > 0.005 || Math.abs(sum - STANDARD_TOTAL) > 0.005) {
+        issues.push({
+          code: 'TOTAL_NOT_TWENTY',
+          question: null,
+          message: 'بارم کل آزمون باید دقیقاً ' + U.faNum(STANDARD_TOTAL) + ' نمره باشد؛ اکنون بارم کل ' + U.faNum(opts.totalScore) + ' و مجموع بارم سؤال‌ها ' + U.faNum(sum) + ' است.'
+        });
+      }
+    }
+    return issues;
+  }
+
+  /**
    * Validates a set of inflated ZIP entries as a CMQ package.
    * Returns a full import report; nothing is stored here.
    */
@@ -1641,6 +1782,16 @@
       warnings.push(issue(
         'SCORE_TOTAL_MISMATCH',
         'مجموع بارم سؤال‌ها (' + U.faNum(score.sum) + ') با بارم کل اعلام‌شده در بسته (' + U.faNum(manifest.totalScore) + ') برابر نیست؛ بارم‌ها را در بازبینی اصلاح کنید.',
+        'warn'
+      ));
+    }
+    // CMQ 3.0 fixes the exam total at 20. An older package that states another
+    // total still opens — its data is never rewritten — but the deviation is
+    // reported so the review can bring the split back to 20.
+    if (manifest.totalScore != null && Math.abs(manifest.totalScore - STANDARD_TOTAL) > 0.005) {
+      warnings.push(issue(
+        'TOTAL_SCORE_NOT_20',
+        'بارم کل این بسته ' + U.faNum(manifest.totalScore) + ' نمره است؛ استاندارد CMQ 3.0 بارم کل آزمون را دقیقاً ' + U.faNum(STANDARD_TOTAL) + ' نمره می‌داند. در بازبینی، توزیع بارم را با کل ' + U.faNum(STANDARD_TOTAL) + ' نمره انجام دهید.',
         'warn'
       ));
     }
@@ -1885,6 +2036,12 @@
   }
 
   // ------------------------------------------------------- draft operations
+  /** The grouped statements a draft keeps: two or more rows make a group. */
+  function draftStatements(input) {
+    const rows = CM.schema.normalizeTrueFalseStatements(input);
+    return rows.length >= 2 ? rows : [];
+  }
+
   function createDraftQuestion(input, order) {
     const data = input || {};
     const type = CM.schema.QUESTION_TYPES[data.type] ? data.type : 'mcq';
@@ -1893,6 +2050,7 @@
     // that sent no score at all gets the usual default of 1.
     const scored = CM.scoring.readScore(data.points);
     const lessonRange = CM.schema.normalizeLessonRange(data);
+    const statements = type === 'tf' ? draftStatements(data.statements) : [];
     const draft = {
       id: null,
       cmqId: U.safeText(data.cmqId || 'manual-' + U.uid('q').slice(-6), 80),
@@ -1902,9 +2060,10 @@
       originalType: data.originalType || 'manual',
       text: U.safeText(data.text || '', LIMITS.maxQuestionText),
       options: Array.isArray(data.options) ? data.options.map((o) => U.safeText(o, 400)).filter(Boolean) : [],
-      correct: type === 'tf' ? data.correct === true : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
+      correct: type === 'tf' ? (statements.length ? null : data.correct === true) : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
       correctIndexes: CM.schema.normalizeCorrectIndexes(data.correctIndexes, (Array.isArray(data.options) ? data.options : []).length),
       pairs: CM.schema.normalizeMatchingPairs(data.pairs),
+      statements: statements,
       shuffleRight: data.shuffleRight === true,
       numericAnswer: data.numericAnswer != null && String(data.numericAnswer).trim() !== '' && Number.isFinite(Number(data.numericAnswer))
         ? Number(data.numericAnswer)
@@ -1969,6 +2128,7 @@
       next.correct = null;
       next.correctIndexes = [];
       next.pairs = [];
+      next.statements = [];
       next.numericAnswer = null;
       next.tolerance = 0;
       next.acceptedAnswers = [];
@@ -1989,6 +2149,12 @@
       next.correctIndexes = CM.schema.normalizeCorrectIndexes(p.correctIndexes, (next.options || []).length);
     }
     if (p.pairs != null) next.pairs = CM.schema.normalizeMatchingPairs(p.pairs);
+    // Grouped true/false statements are part of the answer: two or more rows
+    // replace the single key, fewer than two clear the group.
+    if (p.statements != null) {
+      next.statements = draftStatements(p.statements);
+      if (next.statements.length) next.correct = null;
+    }
     if (p.shuffleRight != null) next.shuffleRight = p.shuffleRight === true;
     if (Object.prototype.hasOwnProperty.call(p, 'numericAnswer')) {
       next.numericAnswer = p.numericAnswer == null || p.numericAnswer === '' ? null : toNumber(p.numericAnswer);
@@ -2047,7 +2213,7 @@
     }
 
     const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
-      p.pairs != null || p.numericAnswer != null || p.tolerance != null;
+      p.pairs != null || p.statements != null || p.numericAnswer != null || p.tolerance != null;
     if (answerTouched) next.provenance = 'teacher_confirmed';
     // A rewritten key starts unconfirmed: the confirmation belongs to the key
     // that was confirmed, so an edit clears it and the teacher confirms the new
@@ -2119,6 +2285,7 @@
       correct: draft.correct,
       correctIndexes: draft.correctIndexes || [],
       pairs: draft.pairs || [],
+      statements: draft.statements || [],
       shuffleRight: draft.shuffleRight === true,
       numericAnswer: draft.numericAnswer,
       tolerance: draft.tolerance || 0,
@@ -2177,6 +2344,8 @@
     hasTraceableAnswerProvenance,
     isAutoGradableDraft,
     autoGradeBlockReason,
+    structureIssues,
+    STANDARD_TOTAL,
     createDraftQuestion,
     applyDraftPatch,
     toServerPayload,

@@ -591,7 +591,15 @@
         h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
       )
     );
-    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfStatements = D.textarea({
+      rows: Math.min(5, Math.max(2, (q.statements || []).length)),
+      value: S.statementsToText(q.statements),
+      placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست'
+    });
+    const tfBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ درست/نادرست (سؤال تک‌گزاره‌ای)', tfCorrect),
+      D.field('گزاره‌های گروهی', tfStatements, null, 'برای سؤال درست/نادرست گروهی دست‌کم دو خط بنویسید؛ هر گزاره نمرهٔ خودش را دارد.')
+    );
     const matchingBlock = h('div', { class: 'cmq-field-block' },
       D.field('جفت‌های تطبیق', pairs, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -697,7 +705,9 @@
           patch.options = optionLines(options.value);
           patch.correctIndexes = correctIndexes.slice();
         } else if (type === 'tf') {
-          patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+          const statements = S.normalizeTrueFalseStatements(S.statementsFromText(tfStatements.value));
+          patch.statements = statements;
+          patch.correct = statements.length >= 2 ? null : (tfCorrect.value === '' ? null : tfCorrect.value === 'true');
         } else if (type === 'matching') {
           patch.pairs = pairLines(pairs.value);
           patch.shuffleRight = shuffle.checked;
@@ -788,6 +798,7 @@
     const multiCorrect = D.input({ dir: 'ltr', placeholder: 'شماره گزینه‌های صحیح با کاما، مثلاً 0,2' });
     const accepted = D.textarea({ rows: 2, placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const tfCorrect = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], 'true');
+    const tfStatements = D.textarea({ rows: 3, placeholder: 'برای سؤال گروهی، هر خط: متن گزاره = درست یا نادرست' });
     const pairs = D.textarea({ rows: 3, placeholder: 'هر جفت در یک خط: مورد ستون اول | پاسخ ستون دوم' });
     const shuffle = h('input', { type: 'checkbox' });
     const numericAnswer = D.input({ type: 'number', step: 'any', dir: 'ltr', placeholder: 'پاسخ عددی صحیح' });
@@ -801,7 +812,10 @@
         h('span', { text: 'حساس به بزرگی و کوچکی حروف' })
       )
     );
-    const tfBlock = h('div', null, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfBlock = h('div', null,
+      D.field('پاسخ درست/نادرست (تک‌گزاره‌ای)', tfCorrect),
+      D.field('گزاره‌های گروهی', tfStatements, null, 'دست‌کم دو خط برای سؤال گروهی')
+    );
     const matchingBlock = h('div', null,
       D.field('جفت‌های تطبیق', pairs),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -835,6 +849,7 @@
                 points: Number(points.value),
                 options: optionLines(options.value),
                 correct: type.value === 'tf' ? tfCorrect.value === 'true' : Number(correct.value),
+                statements: type.value === 'tf' ? S.normalizeTrueFalseStatements(S.statementsFromText(tfStatements.value)) : [],
                 correctIndexes: String(multiCorrect.value || '').split(/[,،\s]+/).map((x) => Number(x)).filter((n) => Number.isInteger(n)),
                 pairs: pairLines(pairs.value),
                 shuffleRight: shuffle.checked,

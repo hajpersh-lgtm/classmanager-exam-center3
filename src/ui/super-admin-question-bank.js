@@ -385,7 +385,13 @@
           )
         )));
       }
-      if (payload.type === 'tf') rows.push(h('p', { class: 'sub', text: 'پاسخ: ' + (payload.correct ? 'درست' : 'نادرست') }));
+      if (payload.type === 'tf') {
+        const statements = CM.schema.trueFalseStatements(payload);
+        const answer = statements.length
+          ? statements.map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : 'نادرست')).join('؛ ')
+          : (payload.correct ? 'درست' : 'نادرست');
+        rows.push(h('p', { class: 'sub', text: 'پاسخ: ' + answer }));
+      }
       if (payload.type === 'matching' && Array.isArray(payload.pairs) && payload.pairs.length) {
         rows.push(D.dataTable({
           columns: [

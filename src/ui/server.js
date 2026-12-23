@@ -954,7 +954,27 @@
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
-      if (question.type === 'mcq' || question.type === 'tf') {
+      if (question.type === 'tf' && Array.isArray(question.statements) && question.statements.length) {
+        // Grouped true/false: one true/false pair per statement, saved as the
+        // answer list the grader compares statement by statement.
+        (question.statements || []).forEach((row, rowIndex) => {
+          body.appendChild(h('p', { class: 'question-text', text: U.faNum(rowIndex + 1) + '. ' + row.text }));
+          [true, false].forEach((value) => {
+            const selected = Array.isArray(current) && current[rowIndex] === value;
+            const input = h('input', {
+              type: 'radio',
+              name: 'q-' + question.id + '-' + rowIndex,
+              checked: selected,
+              onchange: () => {
+                const live = Array.isArray(answers[question.id]) ? answers[question.id].slice() : [];
+                live[rowIndex] = value;
+                save(question.id, live);
+              }
+            });
+            body.appendChild(h('label', { class: 'check' }, input, h('span', { text: value ? 'درست' : 'نادرست' })));
+          });
+        });
+      } else if (question.type === 'mcq' || question.type === 'tf') {
         const options = question.type === 'tf' ? ['درست', 'نادرست'] : question.options;
         options.forEach((option, index) => {
           const value = question.type === 'tf' ? index === 0 : index;

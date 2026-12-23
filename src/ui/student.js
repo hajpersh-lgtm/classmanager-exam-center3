@@ -525,7 +525,29 @@
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 
-      if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
+      if (q.type === 'tf' && Array.isArray(q.statements) && q.statements.length) {
+        // A grouped true/false question: every statement is answered on its own,
+        // and each correct statement earns its share of the mark.
+        const list = Array.isArray(answers[q.id]) ? answers[q.id].slice() : [];
+        const rows = h('div', { class: 'runner-options' });
+        q.statements.forEach((row, rowIndex) => {
+          rows.appendChild(h('div', { class: 'runner-question', style: { marginTop: '12px' }, text: U.faNum(rowIndex + 1) + '. ' + row.text }));
+          [true, false].forEach((value, choiceIndex) => {
+            const selected = list[rowIndex] === value;
+            const btn = optionButton(choiceIndex === 0 ? '✓' : '✗', selected, () => {
+              const next = Array.isArray(answers[q.id]) ? answers[q.id].slice() : [];
+              next[rowIndex] = value;
+              answers[q.id] = next;
+              markDirty(q.id);
+              renderCurrent();
+            });
+            btn.appendChild(h('span', { text: choiceIndex === 0 ? 'درست' : 'نادرست' }));
+            rows.appendChild(btn);
+          });
+        });
+        questionHost.appendChild(h('div', { class: 'notice', text: 'برای هر گزاره، درست یا نادرست را انتخاب کن؛ هر گزاره نمرهٔ خودش را دارد.' }));
+        questionHost.appendChild(rows);
+      } else if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         const box = h('div', { class: 'runner-options' });
         opts.forEach((opt, i) => {

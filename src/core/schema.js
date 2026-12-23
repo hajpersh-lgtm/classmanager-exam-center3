@@ -37,13 +37,16 @@
     maxFormulaLength: 500
   };
 
+  // The names a teacher reads. They are the approved CMQ 3.0 wording and are
+  // the single source for creation, editing, preview, the bank, exam preview
+  // and grading screens — an internal identifier is never shown.
   const QUESTION_TYPES = {
-    mcq: { label: 'تک‌گزینه‌ای', auto: true },
-    multi: { label: 'چندگزینه‌ای (چند پاسخ)', auto: true },
-    tf: { label: 'درست / نادرست', auto: true },
+    mcq: { label: 'چهارگزینه‌ای (تک‌پاسخ)', auto: true },
+    multi: { label: 'چهارگزینه‌ای (چندپاسخ)', auto: true },
+    tf: { label: 'درست و نادرست', auto: true },
     essay: { label: 'تشریحی', auto: false },
     fill: { label: 'جای خالی', auto: true },
-    matching: { label: 'تطبیق / جفت‌سازی', auto: true },
+    matching: { label: 'جورکردنی', auto: true },
     numeric: { label: 'پاسخ عددی', auto: true },
     short: { label: 'پاسخ کوتاه', auto: true }
   };
@@ -267,6 +270,70 @@
   }
 
   /**
+   * A grouped true/false question: several related statements that belong to one
+   * coherent question, each with its own text and its own true/false answer.
+   *
+   * The rows are normalized here so a form, a backup and a CMQ package all
+   * produce the same shape. A row without text or without a real boolean is
+   * dropped; a question keeps its group only when at least two rows survive,
+   * which is what makes the group distinct from a single statement.
+   */
+  function normalizeTrueFalseStatements(input) {
+    const list = Array.isArray(input) ? input : [];
+    return list
+      .map((raw) => {
+        const row = raw && typeof raw === 'object' ? raw : {};
+        const rawText = row.text != null ? row.text : row.statement;
+        const rawValue = row.correct != null
+          ? row.correct
+          : (row.answer != null && typeof row.answer === 'object' ? row.answer.value : (row.answer != null ? row.answer : row.value));
+        let correct = null;
+        if (rawValue === true || rawValue === 'true' || rawValue === 'درست' || rawValue === 1 || rawValue === '1') correct = true;
+        else if (rawValue === false || rawValue === 'false' || rawValue === 'نادرست' || rawValue === 0 || rawValue === '0') correct = false;
+        return { text: U.safeText(rawText == null ? '' : rawText, LIMITS.maxQuestionText), correct: correct };
+      })
+      .filter((row) => row.text.length > 0)
+      .slice(0, 12);
+  }
+
+  /** The statements of a grouped true/false question, or an empty list. */
+  function trueFalseStatements(question) {
+    const rows = question && Array.isArray(question.statements) ? question.statements : [];
+    return rows.filter((row) => row && row.text);
+  }
+
+  /**
+   * The one-line-per-statement form every teacher form uses:
+   * «متن گزاره = درست» on each line. The same text round-trips through
+   * `statementsFromText`, so a form, a card and the bank agree on the shape.
+   */
+  function statementsToText(statements) {
+    return (Array.isArray(statements) ? statements : [])
+      .filter((row) => row && row.text)
+      .map((row) => row.text + ' = ' + (row.correct === true ? 'درست' : 'نادرست'))
+      .join('\n');
+  }
+
+  function statementsFromText(text) {
+    return String(text == null ? '' : text)
+      .split(/\r?\n/)
+      .map((line) => {
+        const raw = line.trim();
+        if (!raw) return null;
+        const parts = raw.split(/\s*=\s*/);
+        const answer = parts.length > 1 ? parts.pop() : '';
+        const statement = parts.join(' = ').trim();
+        if (!statement) return null;
+        const normalized = answer.trim();
+        const correct = normalized === 'درست' || normalized === 'true' || normalized === 'صحیح' || normalized === '1'
+          ? true
+          : (normalized === 'نادرست' || normalized === 'false' || normalized === 'غلط' || normalized === '0' ? false : null);
+        return { text: statement, correct: correct };
+      })
+      .filter(Boolean);
+  }
+
+  /**
    * The id a student's answer stores for this pair's right-column item. A
    * snapshot published before right-column ids existed keyed that answer by the
    * pair id itself, so such a snapshot keeps grading exactly as it did.
@@ -344,6 +411,9 @@
       correctIndexes: [],
       pairs: [],
       shuffleRight: data.shuffleRight === true,
+      // A grouped true/false question carries its statements here; a single
+      // statement keeps using `correct` exactly as before.
+      statements: [],
       numericAnswer: null,
       tolerance: 0,
       caseSensitive: data.caseSensitive === true,
@@ -363,7 +433,19 @@
         draft.correctIndexes = normalizeCorrectIndexes(rawCorrect, draft.options.length);
       }
     } else if (type === 'tf') {
-      draft.correct = data.correct === true || data.correct === 'true';
+      const statements = normalizeTrueFalseStatements(data.statements);
+      if (statements.length >= 2) {
+        // A group of related statements: each has its own answer and its own
+        // grading result, so the single `correct` key stays empty.
+        draft.statements = statements;
+        draft.correct = null;
+      } else {
+        // One statement keeps the historical shape. A package that states a
+        // single row inside `statements` is read as that one statement instead
+        // of being turned into a one-row group.
+        draft.correct = data.correct === true || data.correct === 'true' ||
+          (statements.length === 1 && statements[0].correct === true);
+      }
     } else if (type === 'matching') {
       draft.pairs = normalizeMatchingPairs(data.pairs);
     } else if (type === 'numeric') {
@@ -383,6 +465,23 @@
     return draft;
   }
 
+  /**
+   * Indexes of repeated options, compared the way the grader compares text, so
+   * «تهران» and « تهران » are the same option. A duplicated option makes a key
+   * ambiguous: the teacher can not tell which row the answer refers to.
+   */
+  function duplicateOptionIndexes(options) {
+    const seen = new Set();
+    const duplicates = [];
+    (Array.isArray(options) ? options : []).forEach((option, index) => {
+      const key = U.normalizeAnswer(option);
+      if (!key) return;
+      if (seen.has(key)) duplicates.push(index);
+      else seen.add(key);
+    });
+    return duplicates;
+  }
+
   function validateQuestionDraft(draft) {
     const errors = [];
     if (!draft.text) errors.push('متن سؤال الزامی است.');
@@ -399,6 +498,7 @@
       if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) {
         errors.push('گزینه صحیح باید یکی از گزینه‌های موجود باشد.');
       }
+      if (duplicateOptionIndexes(draft.options).length) errors.push('گزینه‌های تکراری مجاز نیستند.');
     }
     if (draft.type === 'multi') {
       if (draft.options.length < 2) errors.push('سؤال چندگزینه‌ای باید حداقل دو گزینه داشته باشد.');
@@ -407,6 +507,18 @@
         errors.push('برای سؤال چندگزینه‌ای حداقل یک پاسخ صحیح انتخاب کنید.');
       } else if (draft.correctIndexes.some((index) => index < 0 || index >= draft.options.length)) {
         errors.push('یکی از پاسخ‌های صحیح خارج از گزینه‌های موجود است.');
+      }
+      if (duplicateOptionIndexes(draft.options).length) errors.push('گزینه‌های تکراری مجاز نیستند.');
+    }
+    if (draft.type === 'tf') {
+      const statements = Array.isArray(draft.statements) ? draft.statements : [];
+      if (statements.length) {
+        if (statements.length < 2) errors.push('سؤال درست و نادرست گروهی باید حداقل دو گزاره داشته باشد.');
+        statements.forEach((row, index) => {
+          const label = 'گزارهٔ ' + U.faNum(index + 1);
+          if (!row || !row.text) errors.push(label + ' متن ندارد.');
+          if (!row || typeof row.correct !== 'boolean') errors.push(label + ' باید پاسخ درست یا نادرست داشته باشد.');
+        });
       }
     }
     if (draft.type === 'matching') {
@@ -480,6 +592,7 @@
       correctIndexes: base.correctIndexes,
       pairs: base.pairs,
       shuffleRight: base.shuffleRight,
+      statements: base.statements,
       numericAnswer: base.numericAnswer,
       tolerance: base.tolerance,
       caseSensitive: base.caseSensitive,
@@ -549,6 +662,17 @@
           errors.push('سؤال تطبیق ' + U.faNum(i + 1) + ' باید حداقل دو جفت داشته باشد.');
         } else if (pairs.some((pair) => !pair || !pair.left || !pair.right || !pair.id)) {
           errors.push('جفت‌های سؤال ' + U.faNum(i + 1) + ' کامل نیستند.');
+        }
+      }
+      if (q.type === 'tf') {
+        const statements = Array.isArray(q.statements) ? q.statements : [];
+        if (statements.length) {
+          if (statements.length < 2) errors.push('سؤال درست و نادرست گروهی ' + U.faNum(i + 1) + ' باید حداقل دو گزاره داشته باشد.');
+          else if (statements.some((row) => !row || !row.text || typeof row.correct !== 'boolean')) {
+            errors.push('گزاره‌های سؤال ' + U.faNum(i + 1) + ' کامل نیستند.');
+          }
+        } else if (typeof q.correct !== 'boolean') {
+          errors.push('پاسخ درست یا نادرست سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
         }
       }
       if (q.type === 'numeric' && (q.numericAnswer == null || !Number.isFinite(Number(q.numericAnswer)))) {
@@ -681,6 +805,11 @@
     normalizeAssignmentDraft,
     validateAssignmentDraft,
     normalizeAcceptedAnswers,
+    normalizeTrueFalseStatements,
+    trueFalseStatements,
+    statementsToText,
+    statementsFromText,
+    duplicateOptionIndexes,
     normalizeLesson,
     normalizeLessonRange,
     normalizeCorrectIndexes,

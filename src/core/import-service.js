@@ -390,6 +390,9 @@
       correct: draft.correct,
       correctIndexes: draft.correctIndexes || [],
       pairs: draft.pairs || [],
+      // A grouped true/false question keeps its statements (and their answers)
+      // when it moves from the review batch into the bank.
+      statements: draft.statements || [],
       shuffleRight: draft.shuffleRight === true,
       numericAnswer: draft.numericAnswer,
       tolerance: draft.tolerance || 0,
