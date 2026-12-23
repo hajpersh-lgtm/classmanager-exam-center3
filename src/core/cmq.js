@@ -1001,6 +1001,16 @@
     if (type === 'tf') {
       const statements = Array.isArray(q.statements) ? q.statements : [];
       if (statements.length) {
+        // The product rule for a grouped question, read from the one place that
+        // states it, so a package can never carry a shape the bank refuses.
+        const limits = CM.schema.STATEMENT_LIMITS;
+        if (statements.length < limits.min || statements.length > limits.max) {
+          add(
+            'STATEMENT_COUNT',
+            'سؤال درست و نادرست چندعبارتی باید ' + U.faNum(limits.min) + ' تا ' + U.faNum(limits.max) +
+              ' گزاره داشته باشد؛ این سؤال ' + U.faNum(statements.length) + ' گزاره دارد.'
+          );
+        }
         let sum = 0;
         const seenText = new Set();
         statements.forEach((statement, index) => {

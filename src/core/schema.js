@@ -37,6 +37,14 @@
     maxFormulaLength: 500
   };
 
+  /**
+   * The product rule for a grouped true/false question: it carries at least
+   * three and at most six statements. The same numbers are applied by the
+   * package reader (CMQ 3.0), the bank, the exam builder, the server API and
+   * the offline grader, so no surface accepts a shape another one refuses.
+   */
+  const STATEMENT_LIMITS = { min: 3, max: 6 };
+
   const QUESTION_TYPES = {
     mcq: { label: 'چهارگزینه‌ای (تک‌پاسخ)', auto: true },
     multi: { label: 'چندگزینه‌ای (چندپاسخ)', auto: true },
@@ -353,6 +361,94 @@
   }
 
   /**
+   * Re-spreads statement marks so that they add up to the question's own mark.
+   *
+   * The exam builder may state its own mark for a question it took from the
+   * bank, and the exam's mark wins — but a grouped question's statements must
+   * still add up to it, or the two grading engines would read the same question
+   * differently. Each statement keeps its share of the total (a statement worth
+   * twice another stays worth twice as much), every mark lands on a quarter and
+   * no statement is left without a mark.
+   */
+  function rescaleStatements(input, total) {
+    const rows = (Array.isArray(input) ? input : []).map((row) => Object.assign({}, row));
+    const target = Number(total);
+    if (!rows.length) return rows;
+    if (!Number.isFinite(target) || target <= 0) return rows;
+    // Marks that already add up are left exactly as the teacher wrote them.
+    const current = rows.reduce((sum, row) => sum + (Number(row.points) || 0), 0);
+    if (Math.abs(current - target) < 1e-9) return rows;
+    const quarters = Math.round(target * 4);
+    if (Math.abs(quarters - target * 4) > 1e-9) return rows;
+    // Every statement needs at least one quarter, so a mark below that can not
+    // be shared; the caller's own validation refuses it with a clear message.
+    if (quarters < rows.length) return rows;
+    const weights = rows.map((row) => {
+      const value = Number(row.points);
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    });
+    const weightSum = weights.reduce((sum, value) => sum + value, 0);
+    const spare = quarters - rows.length;
+    const raw = weights.map((weight) => (weightSum ? (spare * weight) / weightSum : spare / rows.length));
+    const extra = raw.map((value) => Math.floor(value));
+    let left = spare - extra.reduce((sum, value) => sum + value, 0);
+    const order = raw
+      .map((value, index) => ({ index: index, fraction: value - Math.floor(value) }))
+      .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+    for (let i = 0; i < order.length && left > 0; i += 1) {
+      extra[order[i].index] += 1;
+      left -= 1;
+    }
+    rows.forEach((row, index) => {
+      row.points = (1 + extra[index]) / 4;
+      row.scoreState = 'teacher';
+    });
+    return rows;
+  }
+
+  /**
+   * The statement rules of one grouped true/false question, in one place: the
+   * 3–6 count, each statement's own text, answer and quarter mark, and the
+   * requirement that their marks add up to the question's mark. The bank, the
+   * package reader and the offline grader all read these rules from here.
+   */
+  function statementIssues(input, points) {
+    const list = Array.isArray(input) ? input : [];
+    const errors = [];
+    if (!list.length) return errors;
+    if (list.length < STATEMENT_LIMITS.min || list.length > STATEMENT_LIMITS.max) {
+      errors.push(
+        'سؤال درست و نادرست چندعبارتی باید ' + U.faNum(STATEMENT_LIMITS.min) + ' تا ' + U.faNum(STATEMENT_LIMITS.max) +
+        ' گزاره داشته باشد؛ این سؤال ' + U.faNum(list.length) + ' گزاره دارد.'
+      );
+    }
+    let sum = 0;
+    // The same rule the CMQ validator applies: a statement repeated inside one
+    // question is not a second claim, so it is refused here too.
+    const seen = new Set();
+    list.forEach((statement, index) => {
+      const label = 'گزاره ' + U.faNum(index + 1);
+      if (!statement || !statement.text) errors.push(label + ' باید متن داشته باشد.');
+      else {
+        const key = U.normalizeAnswer(statement.text);
+        if (seen.has(key)) errors.push(label + ' تکراری است؛ گزاره‌های یک سؤال باید مستقل باشند.');
+        seen.add(key);
+      }
+      if (!statement || (statement.correct !== true && statement.correct !== false)) {
+        errors.push('پاسخ ' + label + ' (درست یا نادرست) مشخص نیست.');
+      }
+      const value = Number(statement && statement.points);
+      if (!(value > 0)) errors.push('بارم ' + label + ' باید بزرگ‌تر از صفر باشد.');
+      else if (!CM.scoring.isQuarter(value)) errors.push('بارم ' + label + ' باید مضربی از ۰٫۲۵ باشد.');
+      else sum += value;
+    });
+    if (sum > 0 && Math.abs(sum - Number(points)) > 0.001) {
+      errors.push('مجموع بارم گزاره‌ها با بارم سؤال برابر نیست.');
+    }
+    return errors;
+  }
+
+  /**
    * A true/false question's answer, read as a whole. A grouped question lists
    * every statement with its own answer; a legacy one is a single word. Shared
    * by every screen that shows a question's key, so a grouped question never
@@ -489,29 +585,7 @@
     if (draft.type === 'tf') {
       const statements = Array.isArray(draft.statements) ? draft.statements : [];
       if (statements.length) {
-        let sum = 0;
-        // The same rule the CMQ validator applies: a statement repeated inside
-        // one question is not a second claim, so it is refused here too.
-        const seen = new Set();
-        statements.forEach((statement, index) => {
-          const label = 'گزاره ' + U.faNum(index + 1);
-          if (!statement || !statement.text) errors.push(label + ' باید متن داشته باشد.');
-          else {
-            const key = U.normalizeAnswer(statement.text);
-            if (seen.has(key)) errors.push(label + ' تکراری است؛ گزاره‌های یک سؤال باید مستقل باشند.');
-            seen.add(key);
-          }
-          if (statement && statement.correct !== true && statement.correct !== false) {
-            errors.push('پاسخ ' + label + ' (درست یا نادرست) مشخص نیست.');
-          }
-          const value = Number(statement && statement.points);
-          if (!(value > 0)) errors.push('بارم ' + label + ' باید بزرگ‌تر از صفر باشد.');
-          else if (!CM.scoring.isQuarter(value)) errors.push('بارم ' + label + ' باید مضربی از ۰٫۲۵ باشد.');
-          else sum += value;
-        });
-        if (sum > 0 && Math.abs(sum - Number(draft.points)) > 0.001) {
-          errors.push('مجموع بارم گزاره‌ها با بارم سؤال برابر نیست.');
-        }
+        statementIssues(statements, draft.points).forEach((message) => errors.push(message));
       } else if (draft.correct !== true && draft.correct !== false) {
         errors.push('پاسخ درست یا نادرست این سؤال مشخص نیست.');
       }
@@ -575,6 +649,10 @@
     const data = input || {};
     const base = normalizeQuestionDraft(data);
     const points = Number(data.points);
+    // The exam states its own mark for each question, and that mark wins over
+    // the bank's. A grouped question's statements are re-spread over it, so the
+    // statements always add up to the mark the exam actually scores.
+    const examPoints = Number.isFinite(points) && points > 0 ? points : 1;
     return U.mergeKeepUnknown(data, {
       id: U.safeId(data.id) || newId('examq'),
       sourceQuestionId: U.safeId(data.sourceQuestionId || data.bankQuestionId) || null,
@@ -605,7 +683,7 @@
       // A grouped true/false question is frozen with its statements — their
       // texts, their marks and their answers — so the snapshot the student
       // receives and the grading record can never disagree about them.
-      statements: base.statements,
+      statements: rescaleStatements(base.statements, examPoints),
       shuffleRight: base.shuffleRight,
       numericAnswer: base.numericAnswer,
       tolerance: base.tolerance,
@@ -677,6 +755,13 @@
         } else if (pairs.some((pair) => !pair || !pair.left || !pair.right || !pair.id)) {
           errors.push('جفت‌های سؤال ' + U.faNum(i + 1) + ' کامل نیستند.');
         }
+      }
+      // A grouped true/false question obeys the same 3–6 rule inside an exam as
+      // it does in the bank: no exam may carry a shape the bank would refuse.
+      if (q.type === 'tf' && Array.isArray(q.statements) && q.statements.length) {
+        statementIssues(q.statements, q.points).forEach((message) => {
+          errors.push('سؤال ' + U.faNum(i + 1) + ': ' + message);
+        });
       }
       if (q.type === 'numeric' && (q.numericAnswer == null || !Number.isFinite(Number(q.numericAnswer)))) {
         errors.push('پاسخ عددی سؤال ' + U.faNum(i + 1) + ' مشخص نشده است.');
@@ -781,6 +866,7 @@
     PRE_RESTORE_KEY,
     LEGACY_KEYS,
     LIMITS,
+    STATEMENT_LIMITS,
     QUESTION_TYPES,
     EXAM_TYPES,
     EXAM_STATUS,
@@ -813,6 +899,8 @@
     normalizeCorrectIndexes,
     normalizeMatchingPairs,
     normalizeStatements,
+    rescaleStatements,
+    statementIssues,
     tfAnswerSummary,
     typeLabel,
     matchingRightId,

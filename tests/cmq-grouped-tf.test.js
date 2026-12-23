@@ -104,16 +104,18 @@ test('a statement without an answer or with a duplicate text is refused', () => 
   setup();
   assert.throws(() => CM.Service.saveQuestion(groupedInput({
     statements: [
-      { text: 'آب در دمای ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.75 },
-      { text: 'یخ سنگین‌تر از آب است.', points: 0.75 }
+      { text: 'آب در دمای ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.5 },
+      { text: 'یخ سنگین‌تر از آب است.', points: 0.5 },
+      { text: 'زمین گرد است.', correct: true, points: 0.5 }
     ],
     points: 1.5
   })), /پاسخ گزاره/);
 
   assert.throws(() => CM.Service.saveQuestion(groupedInput({
     statements: [
-      { text: 'یخ سنگین‌تر از آب است.', correct: true, points: 0.75 },
-      { text: 'یخ  سنگین‌تر از آب است. ', correct: false, points: 0.75 }
+      { text: 'یخ سنگین‌تر از آب است.', correct: true, points: 0.5 },
+      { text: 'یخ  سنگین‌تر از آب است. ', correct: false, points: 0.5 },
+      { text: 'زمین گرد است.', correct: true, points: 0.5 }
     ],
     points: 1.5
   })), /تکراری/);

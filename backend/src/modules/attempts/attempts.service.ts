@@ -1336,7 +1336,12 @@ export class AttemptsService {
         return next;
       });
       if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
-      row.earned = U.roundTo(U.sum(row.statements, (statement: any) => Number(statement.earned) || 0), 2);
+      // The question's own mark is its ceiling: the adjusted statements can
+      // never earn it more, so the row stays inside the exam's maximum.
+      row.earned = U.roundTo(
+        Math.min(Number(row.points) || 0, U.sum(row.statements, (statement: any) => Number(statement.earned) || 0)),
+        2
+      );
       row.teacherScore = adjusted ? row.earned : null;
       return adjusted;
     }
@@ -1408,7 +1413,13 @@ export class AttemptsService {
       // `earned` is the mark the sheet carries now; `autoEarned` is the mark the
       // automatic grader produced and is never overwritten, so a teacher
       // adjustment stays distinguishable from the machine's mark.
-      const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
+      //
+      // The machine's mark is exactly what the shared grader returned — the same
+      // function the offline app runs — so one answer scores identically on the
+      // server and in the browser. A grouped question's mark is the sum of its
+      // statements (never the question's full mark just because every statement
+      // was answered), and every mark stays inside the question's own ceiling.
+      const autoEarned = U.roundTo(result.earned, 2);
       return {
         questionId: question.id,
         text: question.text,

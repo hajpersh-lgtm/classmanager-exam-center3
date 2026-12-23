@@ -71,10 +71,23 @@ export class DedupService {
     return createHash('sha256').update(D.canonicalJson(value)).digest('hex');
   }
 
-  /** The content identity of a question: its text, options and answer, not its filing. */
+  /**
+   * The content identity of a question: its text, options and answer, not its
+   * filing.
+   *
+   * A grouped true/false question is identified by its statements too — their
+   * texts, their own answers and their marks, in order. Two grouped questions
+   * that share one instruction line are different questions whenever their
+   * statements differ, so the statements are part of the hash. Their ids are
+   * generated per row and are left out, exactly like a matching pair's ids: the
+   * same content published from two workspaces still hashes the same way.
+   */
   questionHash(payload: any): string {
     const p = payload || {};
-    return this.hashContent({
+    const statements = (Array.isArray(p.statements) ? p.statements : []).filter(
+      (statement: any) => statement && typeof statement === 'object'
+    );
+    const content: Record<string, unknown> = {
       type: p.type || '',
       text: p.text || '',
       options: p.options || [],
@@ -89,7 +102,18 @@ export class DedupService {
       // Two questions whose only difference is the formula source are not the
       // same question, so the formula list is part of the content identity.
       formulas: p.formulas || []
-    });
+    };
+    // A question with no statements adds no key at all, so every hash stored
+    // before grouped true/false existed is byte-identical to the one this
+    // method computes today and needs no rewrite.
+    if (statements.length) {
+      content.statements = statements.map((statement: any) => ({
+        text: String(statement.text || ''),
+        correct: statement.correct === true ? true : statement.correct === false ? false : null,
+        points: Number(statement.points) || 0
+      }));
+    }
+    return this.hashContent(content);
   }
 
   /** The content identity of a game: its stages and rules, not its title or filing. */

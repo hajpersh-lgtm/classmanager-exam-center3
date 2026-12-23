@@ -334,7 +334,8 @@ test('the approval gate accepts a complete grouped question and names a broken s
     points: 1,
     statements: [
       { id: 's-1', text: 'زمین گرد است.', correct: true, points: 0.5 },
-      { id: 's-2', text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 0.5 }
+      { id: 's-2', text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 0.25 },
+      { id: 's-3', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 0.25 }
     ]
   });
   complete.grade = 'ششم';
@@ -350,7 +351,8 @@ test('the approval gate accepts a complete grouped question and names a broken s
     points: 1,
     statements: [
       { id: 's-1', text: 'زمین گرد است.', correct: true, points: 0.25 },
-      { id: 's-2', text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 0.25 }
+      { id: 's-2', text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 0.25 },
+      { id: 's-3', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 0.25 }
     ]
   });
   broken.grade = 'ششم';

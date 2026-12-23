@@ -87,9 +87,16 @@
    * credit, so partial knowledge is scored honestly.
    */
   function gradeStatements(question, answer) {
-    const statements = (Array.isArray(question.statements) ? question.statements : [])
-      .filter((statement) => statement && statement.id);
-    if (!statements.length) return null;
+    const listed = (Array.isArray(question.statements) ? question.statements : [])
+      .filter((statement) => statement && typeof statement === 'object');
+    const statements = listed.filter((statement) => statement.id);
+    if (!statements.length) {
+      // A statement list whose rows carry no id is a corrupted question: it can
+      // not be graded statement by statement, and reading it as one boolean
+      // claim would grade it against a key it does not have. It waits for the
+      // teacher instead.
+      return listed.length ? { auto: false, isCorrect: null, earned: 0, requiresManual: true } : null;
+    }
     const source = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
     const map = source.statements && typeof source.statements === 'object' && !Array.isArray(source.statements)
       ? source.statements
@@ -302,6 +309,13 @@
         // A grouped question is adjusted statement by statement; its own mark
         // is the sum of the statements the teacher left adjusted.
         const wanted = isStatementMap ? (raw.statements && typeof raw.statements === 'object' ? raw.statements : raw) : {};
+        // An id that is not one of this question's statements is a mistake the
+        // teacher has to see — the same rule the server applies — never a line
+        // that is silently dropped.
+        const known = new Set(statements.map((statement) => String(statement.id)));
+        Object.keys(wanted).forEach((id) => {
+          if (!known.has(String(id))) U.fail('INVALID_SCORE', 'گزارهٔ ارسال‌شده در این سؤال نیست.');
+        });
         let adjusted = false;
         answer.statements = statements.map((statement) => {
           const row = Object.assign({}, statement);
@@ -321,7 +335,9 @@
         });
         const total = answer.statements.reduce((sum, row) => sum + (Number(row.earned) || 0), 0);
         if (answer.autoEarned == null) answer.autoEarned = Number(answer.earned) || 0;
-        answer.earned = CM.scoring.roundToQuarter(total);
+        // The question's own mark is its ceiling: no set of statement marks can
+        // earn it more, so the sheet can never exceed the question's share.
+        answer.earned = Math.min(U.roundTo(Number(answer.points) || 0, 2), CM.scoring.roundToQuarter(total));
         answer.teacherScore = adjusted ? answer.earned : null;
         if (adjusted) {
           answer.adjustedAt = at;

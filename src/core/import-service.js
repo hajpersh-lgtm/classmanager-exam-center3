@@ -388,6 +388,17 @@
       explanation: draft.explanation || '',
       options: draft.options || [],
       correct: draft.correct,
+      // A grouped true/false question travels into the bank with every
+      // statement it was reviewed with: its text, its own answer and its own
+      // mark, under the same id, so the bank question grades exactly like the
+      // draft the teacher approved. Dropping them here turned a grouped
+      // question into a single unanswered درست/نادرست one.
+      statements: (Array.isArray(draft.statements) ? draft.statements : []).map((statement) => ({
+        id: statement && statement.id,
+        text: statement && statement.text,
+        correct: statement && statement.correct,
+        points: statement && statement.points
+      })),
       correctIndexes: draft.correctIndexes || [],
       pairs: draft.pairs || [],
       shuffleRight: draft.shuffleRight === true,

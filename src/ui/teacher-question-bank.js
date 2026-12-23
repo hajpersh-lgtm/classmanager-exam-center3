@@ -360,9 +360,17 @@
 
   // -------------------------------------------------------------- question form
 
-  function answerControls(data, typeSelect, existingPairs) {
+  function answerControls(data, typeSelect, existingPairs, readPoints) {
     const dynamic = h('div', { class: 'form-grid' });
+    const currentPoints = () => (typeof readPoints === 'function' ? Number(readPoints()) || 0 : 0);
     let controls = {};
+
+    // The single-claim answer control applies only while the question carries no
+    // statements; once it is a grouped question, the statements own the key.
+    function syncTfMode() {
+      if (!controls.correct) return;
+      controls.correct.disabled = controls.statements ? !controls.statements.isEmpty() : false;
+    }
 
     function build() {
       dynamic.textContent = '';
@@ -412,34 +420,22 @@
         }
       } else if (type === 'tf') {
         const statements = groupedStatements(data);
-        if (statements.length) {
-          // A grouped question is one question with several statements. The
-          // single درست/نادرست select would read «نادرست» for it (its `correct`
-          // is null) and its payload would carry no statements, so the
-          // statements are shown read-only and only passed back on save.
-          dynamic.appendChild(
-            h(
-              'div',
-              { class: 'bank-options' },
-              statements.map((row, index) => {
-                const answer = row && row.correct === true ? 'درست' : row && row.correct === false ? 'نادرست' : '—';
-                const mark = row && Number(row.points) > 0 ? U.faNum(row.points) + ' نمره' : 'بدون بارم';
-                return h(
-                  'div',
-                  { class: 'bank-option' },
-                  h('span', { class: 'bank-option-index', text: U.faNum(index + 1) + '.' }),
-                  h('span', { class: 'bank-option-text', text: String((row && row.text) || '') + ' — ' + answer + ' (' + mark + ')' })
-                );
-              })
-            )
-          );
-          dynamic.appendChild(
-            D.notice('گزاره‌های این سؤال در کارت بازبینی CMQ ویرایش می‌شوند و با ذخیرهٔ این فرم بدون تغییر می‌مانند.', 'info')
-          );
-        } else {
-          controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
-          dynamic.appendChild(D.field('پاسخ صحیح', controls.correct));
-        }
+        // A grouped question is one question with several statements, and every
+        // one of them is edited right here: its text, its own درست/نادرست answer
+        // and its own mark. The 3–6 count and the mark rules come from the
+        // shared schema, so this form accepts exactly what the server and the
+        // offline grader accept.
+        controls.statements = CM.statementEditor.create({
+          statements: statements,
+          points: currentPoints(),
+          onChange: () => syncTfMode()
+        });
+        dynamic.appendChild(controls.statements.el);
+        // A single-claim question keeps its one boolean answer until the teacher
+        // turns it into a grouped one with «ساخت سؤال چندعبارتی».
+        controls.correct = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], data.correct === true ? 'true' : 'false');
+        dynamic.appendChild(D.field('پاسخ صحیح (سؤال تک‌گزاره‌ای)', controls.correct));
+        syncTfMode();
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
         dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
@@ -469,9 +465,9 @@
             .map((value) => value - 1);
         }
       } else if (type === 'tf') {
-        // A grouped question's statements travel back exactly as they came in;
-        // a plain one keeps its single boolean answer.
-        const statements = groupedStatements(data);
+        // A grouped question saves the statements exactly as the teacher edited
+        // them (each keeping its id); a plain one keeps its boolean answer.
+        const statements = controls.statements ? controls.statements.values() : [];
         if (statements.length) payload.statements = statements;
         else payload.correct = controls.correct.value === 'true';
       }
@@ -491,7 +487,17 @@
       return payload;
     }
 
-    return { el: dynamic, build: build, values: values };
+    return {
+      el: dynamic,
+      build: build,
+      values: values,
+      // The teacher changed the question's mark: a grouped question's statements
+      // are re-spread over the new mark, so they always add up to the mark the
+      // question is actually scored by.
+      syncPoints: () => {
+        if (controls.statements) controls.statements.setPoints(currentPoints());
+      }
+    };
   }
 
   async function openForm(question, onSaved) {
@@ -532,9 +538,11 @@
     const publish = h('input', { type: 'checkbox', checked: data.publishStatus === 'published' });
     const errorHost = h('div');
     const existingPairs = Array.isArray(data.pairs) ? data.pairs : [];
-    const answers = answerControls(data, typeSelect, existingPairs);
+    const answers = answerControls(data, typeSelect, existingPairs, () => Number(points.value) || 0);
     answers.build();
     typeSelect.addEventListener('change', answers.build);
+    // A grouped question's statement marks follow the question's own mark.
+    points.addEventListener('change', () => answers.syncPoints());
 
     let saving = false;
     const submitBtn = D.button(question ? 'ذخیره تغییرات' : 'ذخیره در بانک سؤال', {

@@ -195,30 +195,33 @@
             : D.field('گزینه صحیح', correctSelect)
         ]);
       } else if (state.type === 'tf') {
-        if (state.statements.length) {
-          // A grouped question is read-only here: its statements and their
-          // answers belong to the question bank, so the form shows them and
-          // preserves them untouched when the question is saved.
-          const list = h('div');
-          state.statements.forEach((statement, index) => {
-            list.appendChild(h('div', { class: 'option-preview' },
-              h('span', {
-                text: U.faNum(index + 1) + '. ' + statement.text + ' — ' +
-                  statementAnswerLabel(statement.correct) + ' (' + U.faNum(statement.points) + ' نمره)'
-              })
-            ));
-          });
-          D.append(typeArea, [
-            h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'گزاره‌ها و پاسخ‌ها' }), list),
-            D.notice('گزاره‌ها و پاسخ‌های آن‌ها در بانک سؤال ویرایش می‌شوند و در اینجا بدون تغییر حفظ می‌شوند.', 'info')
-          ]);
-        } else {
-          const tf = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
-          tf.addEventListener('change', () => {
-            state.tfCorrect = tf.value === 'true';
-          });
-          typeArea.appendChild(D.field('پاسخ صحیح', tf));
-        }
+        // A grouped question is edited statement by statement right here: the
+        // exam keeps its own copy of the statements, so an edit made in the
+        // builder never reaches the question in the bank. The shared editor
+        // applies the same 3–6 count and mark rules as the bank and the server.
+        const single = D.select([{ value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }], state.tfCorrect ? 'true' : 'false');
+        single.addEventListener('change', () => {
+          state.tfCorrect = single.value === 'true';
+        });
+        const editor = CM.statementEditor.create({
+          statements: state.statements,
+          points: Number(opts.question && opts.question.points) || 1,
+          // The exam's mark wins over the bank's, so the statements are spread
+          // over it here instead of reporting a mismatch the teacher can not fix.
+          alignToPoints: true,
+          onChange: (rows) => {
+            state.statements = rows.slice();
+            // A grouped question's own statements carry the key, so the single
+            // boolean answer only applies while there are none.
+            single.disabled = rows.length > 0;
+          }
+        });
+        single.disabled = state.statements.length > 0;
+        D.append(typeArea, [
+          h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'گزاره‌ها و پاسخ‌ها *' }), editor.el),
+          D.notice('گزاره‌ها فقط روی همین آزمون اثر دارند؛ ویرایش آن‌ها سؤال بانک را تغییر نمی‌دهد.', 'info'),
+          D.field('پاسخ صحیح (سؤال تک‌گزاره‌ای)', single)
+        ]);
       } else if (state.type === 'matching') {
         const pairHost = h('div');
         state.pairs.forEach((pair, index) => {
@@ -689,6 +692,12 @@
               return;
             }
             q.points = U.roundTo(value, 2);
+            // A grouped question's statements follow the exam's own mark, so
+            // they always add up to the mark this exam scores — the same rule
+            // the server applies when it publishes the snapshot.
+            if (Array.isArray(q.statements) && q.statements.length) {
+              q.statements = S.rescaleStatements(q.statements, q.points);
+            }
             persistDraft(draft);
             renderQuestions();
           });
