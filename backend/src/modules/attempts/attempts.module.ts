@@ -6,6 +6,7 @@ import {
   ExamAnswer,
   ExamAssignment,
   ExamAttempt,
+  ExamProctoringEvent,
   GradingRecord,
   PublishedResult,
   Student
@@ -26,7 +27,8 @@ import { GradingController } from './grading.controller';
       Student,
       ClassRoom,
       GradingRecord,
-      PublishedResult
+      PublishedResult,
+      ExamProctoringEvent
     ]),
     AuditModule,
     WorkspacesModule

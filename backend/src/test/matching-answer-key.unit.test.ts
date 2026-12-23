@@ -184,6 +184,7 @@ test('the answer endpoint refuses a pair id as a value', () => {
     null as any,
     null as any,
     null as any,
+    null as any,
     null as any
   );
   const snapshot = snapshotFor({ pairs });

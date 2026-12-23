@@ -689,9 +689,38 @@ export class ExamAttempt {
   @Column({ name: 'expires_at', ...ts, nullable: true }) expiresAt: Date | null;
   @Column({ name: 'last_seen_at', ...ts }) lastSeenAt: Date;
   @Column({ name: 'submitted_at', ...ts, nullable: true }) submittedAt: Date | null;
+  /**
+   * The furthest question, by position in this attempt's own order, the student
+   * has reached. An exam that forbids going back uses it to refuse a write to
+   * any earlier question — the rule lives here, not in the browser.
+   */
+  @Column({ name: 'furthest_index', type: 'int', default: 0 }) furthestIndex: number;
   @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One behaviour worth a teacher's attention during an attempt: a hidden tab, a
+ * paste into an answer box, a dropped connection, a refused write.
+ *
+ * The row holds *what happened and when* — never the clipboard's content, never
+ * the page behind the tab, never anything the student typed outside the answer
+ * itself. It is evidence for the teacher to weigh, not a verdict: nothing in the
+ * system declares a student dishonest from these rows.
+ */
+@Entity('exam_proctoring_events')
+export class ExamProctoringEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'attempt_id', type: 'uuid' }) attemptId: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  /** tab_hidden | tab_visible | window_blur | window_focus | paste | offline | online | navigation_violation | late_answer */
+  @Column({ type: 'varchar', length: 40 }) kind: string;
+  /** How long the student was away, when the event has an extent. */
+  @Column({ name: 'duration_ms', type: 'int', nullable: true }) durationMs: number | null;
+  /** The server's clock, never the browser's. */
+  @Column({ name: 'occurred_at', ...ts }) occurredAt: Date;
+  @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
 }
 
 @Entity('exam_answers')
@@ -1838,6 +1867,7 @@ export const ENTITIES = [
   ExamAnswer,
   GradingRecord,
   PublishedResult,
+  ExamProctoringEvent,
   AuditEvent,
   AuthEvent,
   SupportTicket,

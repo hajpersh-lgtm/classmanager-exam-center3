@@ -12,6 +12,7 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 import { AuditService } from '../audit/audit.service';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
 import { buildSnapshot, toStudentSnapshot } from './snapshot';
+import { cleanExamSettings, resolveExamSettings } from './exam-settings';
 import { CmqExamVerdict, cmqExamVerdict, examQuestionMessage } from './exam-question-policy';
 import {
   CmqClassification,
@@ -396,15 +397,13 @@ export class ExamsController {
     }
   }
 
+  /**
+   * The teacher's write of the exam's switches. Only these keys are stored, and
+   * every default is the behaviour the system had before the switch existed:
+   * an exam saved by an older client keeps its historical behaviour.
+   */
   private cleanSettings(input: any) {
-    const settings = input && typeof input === 'object' ? input : {};
-    return {
-      releaseAnswers: settings.releaseAnswers !== false,
-      releaseExplanation: settings.releaseExplanation !== false,
-      showScoreBeforeRelease: settings.showScoreBeforeRelease === true,
-      // null means «use the workspace auto-grading rules» at publish time.
-      grading: settings.grading && typeof settings.grading === 'object' ? settings.grading : null
-    };
+    return cleanExamSettings(input);
   }
 
   /**
@@ -458,6 +457,10 @@ export class ExamsController {
       durationMinutes: exam.durationMinutes,
       type: exam.type,
       settings: exam.settings,
+      // The switches as the server applies them, so the form shows the same
+      // state the API will enforce — including the defaults of an old exam that
+      // never stored them.
+      examSettings: resolveExamSettings(exam.settings, exam.type),
       status: exam.status,
       publishedAt: exam.publishedAt,
       createdAt: exam.createdAt,

@@ -29,7 +29,10 @@
     studentTab: 'exams',
     studentSeq: 0,
     studentWorkspaceId: '',
-    timer: null
+    timer: null,
+    // The monitoring listeners of the attempt on screen, when the exam enables
+    // them; `stop()` removes every one before another attempt is opened.
+    proctor: null
   };
 
   function app() {
@@ -876,6 +879,8 @@
 
   function openAttempt(attemptId) {
     if (state.timer) clearInterval(state.timer);
+    if (state.proctor) state.proctor.stop();
+    state.proctor = null;
     loadAttempt(attemptId);
   }
 
@@ -901,7 +906,16 @@
     const questionHost = h('div');
     const answers = Object.assign({}, attempt.answers || {});
     const flags = new Set(attempt.flags || []);
-    let active = 0;
+    // The switches the server enforces on this attempt, frozen when it started.
+    // The page draws from them; it never decides anything on its own.
+    const examSettings = (attempt.exam && attempt.exam.settings) || {};
+    const allowBack = examSettings.allowPreviousQuestion !== false;
+    const practice = examSettings.examType === 'practice';
+    // How far into this attempt's own order the student has got, and the last
+    // practice verdict the server gave for each question.
+    let furthest = Math.max(0, Number(attempt.progress && attempt.progress.furthestIndex) || 0);
+    let active = furthest;
+    const feedbackByQuestion = new Map();
     let remaining = attempt.remainingSeconds;
     // Countdown anchored to the server's own clock: a wrong device clock or a
     // throttled background tab cannot stretch the exam past its expiry.
@@ -926,14 +940,40 @@
     }
 
     const navHost = h('div', { class: 'chip-row' });
+
+    /**
+     * Moves to one question. With «امکان بازگشت به سؤال قبلی» off, anything
+     * before the furthest question reached is refused here — and the server
+     * refuses the same move on its own, so this is only the visible half.
+     */
+    function goTo(index) {
+      if (index < 0 || index >= attempt.exam.questions.length) return;
+      if (!allowBack && index < furthest) {
+        D.toast('در این آزمون بازگشت به سؤال قبلی مجاز نیست.', 'error');
+        return;
+      }
+      if (index > furthest) {
+        furthest = index;
+        // Reported so the server's own marker keeps up; a failure here never
+        // blocks the move, because the answer save enforces the rule anyway.
+        state.client.post('/student/attempts/' + attempt.id + '/position', { index }).catch(() => {});
+      }
+      active = index;
+      renderQuestion();
+      renderNav();
+    }
+
     function renderNav() {
       navHost.textContent = '';
       attempt.exam.questions.forEach((question, index) => {
         const answered = answers[question.id] !== undefined && answers[question.id] !== '' && answers[question.id] !== null;
+        const locked = !allowBack && index < furthest;
         navHost.appendChild(h('button', {
           type: 'button',
           class: 'chip chip-btn' + (index === active ? ' active' : '') + (answered ? ' answered' : '') + (flags.has(question.id) ? ' flagged' : ''),
-          onclick: () => { active = index; renderQuestion(); renderNav(); }
+          disabled: locked,
+          title: locked ? 'بازگشت به سؤال قبلی در این آزمون مجاز نیست' : '',
+          onclick: () => goTo(index)
         }, h('span', { text: U.faNum(index + 1) })));
       });
     }
@@ -949,6 +989,18 @@
       renderNav();
       const request = state.client
         .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
+        .then((response) => {
+          // A practice exam answers the question the student just answered. The
+          // verdict comes from the server, so it is the same one the sheet will
+          // be graded with; a graded exam sends no verdict at all.
+          const feedback = response && response.feedback;
+          if (feedback && feedback.practice) {
+            feedbackByQuestion.set(questionId, feedback);
+            const shown = attempt.exam.questions[active];
+            if (shown && shown.id === questionId) renderQuestion();
+          }
+          return response;
+        })
         .catch((error) => {
           D.toast(error.message, 'error');
         })
@@ -1080,9 +1132,28 @@
         body.appendChild(input);
       }
 
+      // The practice verdict, once the server has answered this question. A
+      // graded exam never fills this map, so nothing is shown while it runs.
+      const feedback = practice ? feedbackByQuestion.get(question.id) : null;
+      if (feedback) {
+        const correct = feedback.requiresManual ? null : feedback.isCorrect;
+        body.appendChild(h('div', {
+          class: 'notice ' + (correct === true ? 'notice-ok' : correct === false ? 'notice-error' : 'notice-info'),
+          style: { marginTop: '12px' }
+        },
+          h('div', null,
+            h('b', { text: correct === true ? 'پاسخ درست است.' : correct === false ? 'پاسخ نادرست است.' : 'این سؤال پس از تصحیح معلم نمره می‌گیرد.' }),
+            feedback.correctAnswer ? h('div', { class: 'small', text: 'پاسخ صحیح: ' + feedback.correctAnswer }) : null,
+            feedback.explanation ? h('div', { class: 'small muted', text: 'توضیح: ' + feedback.explanation }) : null
+          )
+        ));
+      }
+
       const footer = h('div', { class: 'btn-row' },
-        D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => { active -= 1; renderQuestion(); renderNav(); } }),
-        D.button('بعدی', { variant: 'secondary', disabled: active >= attempt.exam.questions.length - 1, onclick: () => { active += 1; renderQuestion(); renderNav(); } })
+        // With «امکان بازگشت به سؤال قبلی» off there is no way back: the button
+        // is not drawn, and the server refuses the same move on its own.
+        allowBack ? D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => goTo(active - 1) }) : null,
+        D.button('بعدی', { variant: 'secondary', disabled: active >= attempt.exam.questions.length - 1, onclick: () => goTo(active + 1) })
       );
       setView(questionHost, body);
       questionHost.appendChild(footer);
@@ -1101,6 +1172,9 @@
         await Promise.all(Array.from(inflight));
         const result = await state.client.post('/student/attempts/' + attempt.id + '/submit');
         if (state.timer) clearInterval(state.timer);
+        // The exam is over: monitoring stops with it.
+        if (state.proctor) state.proctor.stop();
+        state.proctor = null;
         D.toast(result.expired ? 'زمان آزمون پایان یافت و پاسخ‌ها ارسال شد.' : 'پاسخ‌های شما ثبت شد.', 'success');
         renderStudent();
       } catch (error) {
@@ -1109,12 +1183,75 @@
       }
     }
 
+    /**
+     * Reports the behaviours the teacher asked to see while the exam runs.
+     *
+     * Only standard browser APIs are used and nothing else is installed: a
+     * hidden tab, a lost focus, a paste, a dropped connection. A paste is
+     * reported as an event — its content is never read, stored or sent, and no
+     * access to the device or its files is requested.
+     */
+    function startProctoring() {
+      const send = (kind, durationMs) => {
+        const body = { kind: kind };
+        if (durationMs != null) body.durationMs = durationMs;
+        state.client.post('/student/attempts/' + attempt.id + '/events', body).catch(() => {});
+      };
+      let hiddenAt = null;
+      let blurredAt = null;
+      const onVisibility = () => {
+        if (root.document.hidden) {
+          hiddenAt = Date.now();
+          send('tab_hidden');
+        } else {
+          send('tab_visible', hiddenAt ? Date.now() - hiddenAt : null);
+          hiddenAt = null;
+        }
+      };
+      const onBlur = () => {
+        blurredAt = Date.now();
+        send('window_blur');
+      };
+      const onFocus = () => {
+        send('window_focus', blurredAt ? Date.now() - blurredAt : null);
+        blurredAt = null;
+      };
+      const onPaste = () => send('paste');
+      const onOffline = () => send('offline');
+      const onOnline = () => send('online');
+      root.document.addEventListener('visibilitychange', onVisibility);
+      root.addEventListener('blur', onBlur);
+      root.addEventListener('focus', onFocus);
+      root.document.addEventListener('paste', onPaste, true);
+      root.addEventListener('offline', onOffline);
+      root.addEventListener('online', onOnline);
+      return {
+        stop() {
+          root.document.removeEventListener('visibilitychange', onVisibility);
+          root.removeEventListener('blur', onBlur);
+          root.removeEventListener('focus', onFocus);
+          root.document.removeEventListener('paste', onPaste, true);
+          root.removeEventListener('offline', onOffline);
+          root.removeEventListener('online', onOnline);
+        }
+      };
+    }
+    if (examSettings.proctoringEnabled === true) state.proctor = startProctoring();
+
     setView(host, [
       h('header', { class: 'topbar' },
         h('div', { class: 'brand' }, D.logo('brand-logo', 40), h('div', null, h('strong', { text: attempt.exam.title }), h('div', { class: 'muted small', text: 'زمان سرور ملاک است' }))),
         h('div', { class: 'inline' }, timerLabel, D.button('ارسال نهایی', { onclick: () => submit(false) }))
       ),
-      h('div', { class: 'page' }, navHost, questionHost)
+      h('div', { class: 'page' },
+        // Said plainly before the student starts answering, so monitoring is
+        // never a hidden behaviour.
+        examSettings.proctoringEnabled === true
+          ? h('div', { class: 'notice notice-warn small' },
+              h('span', { text: 'در این آزمون خروج از صفحه، چسباندن متن و قطع اتصال برای معلم ثبت می‌شود. متن کپی‌شده شما ذخیره نمی‌شود.' }))
+          : null,
+        navHost,
+        questionHost)
     ]);
     renderNav();
     renderQuestion();

@@ -6,6 +6,7 @@ import {
   ExamAnswer,
   ExamAssignment,
   ExamAttempt,
+  ExamProctoringEvent,
   ExamQuestion,
   GradingRecord,
   PublishedResult,
@@ -19,13 +20,18 @@ import { AuditService } from '../audit/audit.service';
 import { WorkspaceAccess } from '../workspaces/access.service';
 import { contextFor, eligibleFor, operationalContexts, studentContexts } from '../auth/student-identity';
 import {
+  AttemptMeta,
   ExamSnapshot,
+  attemptSettingsOf,
   correctAnswerText,
   ensureSnapshotRightIds,
   findSnapshotQuestion,
   studentAnswerText,
-  toStudentSnapshot
+  toStudentSnapshot,
+  withAttemptSettings
 } from '../exams/snapshot';
+import { EffectiveExamSettings } from '../exams/exam-settings';
+import { shuffledIds } from '../exams/attempt-order';
 
 const U = shared.util;
 
@@ -34,6 +40,41 @@ const U = shared.util;
  * message, never cut short, so a stored note is always the whole note.
  */
 const FEEDBACK_MAX_LENGTH = 2000;
+
+/**
+ * The monitoring events one attempt may store. A browser that loses and regains
+ * its connection in a loop, or a hand-written request, must not be able to fill
+ * the table: past this many events the attempt simply stops recording. The
+ * teacher still sees everything that was recorded before the cap.
+ */
+const PROCTORING_MAX_EVENTS = 200;
+
+/**
+ * When the teacher's sheet raises a flag beside the monitoring summary. These
+ * are *attention* thresholds, never a verdict: a student who left the tab twice
+ * for a minute is not accused of anything, and nothing in the system marks a
+ * student dishonest from these numbers.
+ */
+export const PROCTORING_ALERT_THRESHOLDS = {
+  tabHidden: 4,
+  paste: 3,
+  awayMs: 120000,
+  violations: 1
+};
+
+/** The monitoring events a student's browser may report. */
+const PROCTORING_CLIENT_KINDS = new Set([
+  'tab_hidden',
+  'tab_visible',
+  'window_blur',
+  'window_focus',
+  'paste',
+  'offline',
+  'online'
+]);
+
+/** Events the server records itself when a write is refused. */
+const PROCTORING_SERVER_KINDS = new Set(['navigation_violation', 'late_answer']);
 
 @Injectable()
 export class AttemptsService {
@@ -48,7 +89,8 @@ export class AttemptsService {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
-    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>
+    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>,
+    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>
   ) {}
 
   // ------------------------------------------------------------- student side
@@ -138,6 +180,16 @@ export class AttemptsService {
     // A snapshot published before the right column had its own id is re-keyed
     // for this attempt, so the answer key never travels to the student.
     const snapshot = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
+    // The effective settings and this student's question order are decided once,
+    // here, and frozen inside the attempt's own snapshot: a later edit to the
+    // exam, a re-publish, a refresh or a resume can never change them. The
+    // shuffle moves whole questions only — options, points, the answer key and
+    // the statements inside a grouped question keep their own order.
+    const settings = attemptSettingsOf(snapshot);
+    const questionOrder = settings.shuffleQuestions
+      ? shuffledIds((snapshot.questions || []).map((question) => question.id))
+      : (snapshot.questions || []).map((question) => question.id);
+    const attemptSnapshot = withAttemptSettings(snapshot, settings, questionOrder);
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
     if (existing) return this.answerForExistingAttempt(existing);
@@ -164,7 +216,7 @@ export class AttemptsService {
         expiresAt,
         lastSeenAt: now,
         submittedAt: null,
-        snapshot: snapshot as any
+        snapshot: attemptSnapshot as any
       });
     } catch (error: any) {
       // Two simultaneous starts race between the lookup above and this insert
@@ -220,12 +272,31 @@ export class AttemptsService {
     if (attempt.status !== 'in_progress') throw errors.conflict('این آزمون ارسال شده و قابل ویرایش نیست.');
 
     const state = await this.expireIfNeeded(attempt);
-    if (state.expired) throw errors.expired();
+    if (state.expired) {
+      // A late answer never reaches the sheet. The refusal is the same whether
+      // or not the exam monitors behaviour; the evidence is recorded only when
+      // it does.
+      await this.recordEvent(attempt, 'late_answer', null);
+      throw errors.expired();
+    }
 
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    const settings = attemptSettingsOf(snapshot);
     const question = findSnapshotQuestion(snapshot, questionId);
     if (!question) throw errors.validation('سؤال در این آزمون وجود ندارد.');
+    // The position is read from the attempt's own frozen order, so the rule
+    // holds whatever the browser sent and however the questions were shuffled.
+    const index = Math.max(
+      0,
+      (snapshot.questions || []).findIndex((row) => row.id === questionId)
+    );
+    const furthest = this.furthestIndex(attempt, snapshot);
+    if (!settings.allowPreviousQuestion && index < furthest) {
+      await this.recordEvent(attempt, 'navigation_violation', null);
+      throw errors.conflict('در این آزمون بازگشت به سؤال قبلی مجاز نیست.');
+    }
     const answer = this.validateAnswer(question as any, value);
+    const reached = Math.max(furthest, index);
 
     await this.dataSource.transaction(async (tx) => {
       // Upsert on the (attempt, question) unique key: two simultaneous saves of
@@ -238,10 +309,74 @@ export class AttemptsService {
          DO UPDATE SET answer = EXCLUDED.answer, updated_at = now()`,
         [attemptId, questionId, JSON.stringify(answer === undefined ? null : answer)]
       );
-      await tx.update(ExamAttempt, { id: attemptId }, { lastSeenAt: new Date(), updatedAt: new Date() });
+      // `furthest_index` only grows: answering an earlier question (allowed when
+      // the exam permits going back) never lowers the marker.
+      await tx.update(ExamAttempt, { id: attemptId }, { lastSeenAt: new Date(), updatedAt: new Date(), furthestIndex: reached });
     });
 
-    return { savedAt: new Date().toISOString(), value: answer };
+    return {
+      savedAt: new Date().toISOString(),
+      value: answer,
+      // A practice exam answers the question the student just answered. A graded
+      // exam answers nothing about correctness — before or after the save — so
+      // its payload carries no verdict at all.
+      feedback: settings.examType === 'practice' ? this.practiceFeedback(snapshot, question as any, answer) : null
+    };
+  }
+
+  /**
+   * Moves the student to a question in the attempt's own order.
+   *
+   * The server, not the browser, decides whether the move is allowed: with
+   * «امکان بازگشت به سؤال قبلی» off, a position before the furthest one already
+   * reached is refused even when the request is written by hand.
+   */
+  async setPosition(studentId: string, attemptId: string, rawIndex: unknown) {
+    await this.requireStudent(studentId);
+    const attempt = await this.requireOwnedAttempt(studentId, attemptId);
+    if (attempt.status !== 'in_progress') throw errors.conflict('این آزمون ارسال شده و قابل ویرایش نیست.');
+    const state = await this.expireIfNeeded(attempt);
+    if (state.expired) throw errors.expired();
+
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    const total = (snapshot.questions || []).length;
+    const position = Number(rawIndex);
+    if (!Number.isInteger(position) || position < 0 || position >= total) {
+      throw errors.validation('شماره سؤال معتبر نیست.');
+    }
+    const settings = attemptSettingsOf(snapshot);
+    const furthest = this.furthestIndex(attempt, snapshot);
+    if (!settings.allowPreviousQuestion && position < furthest) {
+      await this.recordEvent(attempt, 'navigation_violation', null);
+      throw errors.conflict('در این آزمون بازگشت به سؤال قبلی مجاز نیست.');
+    }
+    const reached = Math.max(furthest, position);
+    await this.attempts.update(
+      { id: attemptId },
+      { furthestIndex: reached, lastSeenAt: new Date(), updatedAt: new Date() }
+    );
+    return { index: position, furthestIndex: reached, serverNow: new Date().toISOString() };
+  }
+
+  /**
+   * One monitoring event the student's browser reports.
+   *
+   * The server owns the clock, the list of accepted kinds and the cap, so a
+   * hand-written request can neither back-date an event nor flood the table. An
+   * exam with monitoring off stores nothing, and the answer says so instead of
+   * pretending the event was kept.
+   */
+  async recordProctoringEvent(studentId: string, attemptId: string, body: any) {
+    await this.requireStudent(studentId);
+    const attempt = await this.requireOwnedAttempt(studentId, attemptId);
+    const kind = String(body?.kind || '');
+    if (!PROCTORING_CLIENT_KINDS.has(kind)) throw errors.validation('نوع رویداد نظارتی معتبر نیست.');
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    if (!attemptSettingsOf(snapshot).proctoringEnabled) return { recorded: false, reason: 'disabled' };
+    if (attempt.status !== 'in_progress') return { recorded: false, reason: 'closed' };
+    const stored = await this.storeEvent(attempt, kind, this.readDuration(body?.durationMs));
+    if (!stored) return { recorded: false, reason: 'capped' };
+    return { recorded: true, kind: stored.kind, occurredAt: stored.occurredAt };
   }
 
   async setFlag(studentId: string, attemptId: string, questionId: string, flagged: boolean) {
@@ -326,8 +461,9 @@ export class AttemptsService {
     }
 
     const record = await this.grading.findOne({ where: { attemptId } });
-    const exam = await this.exams.findOne({ where: { id: attempt.examId } });
-    const settings: any = exam?.settings || {};
+    // «نمایش نمره پیش از انتشار» is read from the attempt's own frozen settings,
+    // so flipping the switch later cannot reveal a mark this attempt never had.
+    const settings = attemptSettingsOf(attempt.snapshot as unknown as ExamSnapshot);
     const base: any = {
       released: false,
       status: record?.status || (attempt.status === 'in_progress' ? 'in_progress' : 'submitted'),
@@ -448,6 +584,11 @@ export class AttemptsService {
       gradingStatus: record?.status || null,
       released: !!released,
       releasedAt: released?.releasedAt || null,
+      // The switches this attempt actually ran under, so the sheet can say why a
+      // question was auto-marked or why the monitoring section is empty.
+      settings: attemptSettingsOf(snapshot),
+      // Evidence for the teacher to weigh, never a verdict on its own.
+      proctoring: await this.proctoringSummary(attempt),
       questions: (details.questions || []).map((row: any) => {
         const question = findSnapshotQuestion(snapshot, row.questionId);
         return {
@@ -673,9 +814,10 @@ export class AttemptsService {
     if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
     if (record.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
-    const exam = await this.exams.findOne({ where: { id: attempt.examId } });
-    const settings: any = exam?.settings || {};
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    // The release policy that applies is the one this attempt was started under,
+    // frozen in its snapshot — not a setting the teacher may have edited since.
+    const settings = attemptSettingsOf(snapshot);
 
     // The result row is read and written under the sheet's own row lock — the
     // same lock `reopen` takes — so a release and a reopen can no longer
@@ -725,8 +867,8 @@ export class AttemptsService {
           statements: Array.isArray(row.statements) ? row.statements : null,
           feedback: row.feedback || ''
         };
-        if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
-        if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
+        if (settings.releaseAnswers) out.correctAnswer = correctAnswerText(question as any);
+        if (settings.releaseExplanation && question?.explanation) out.explanation = question.explanation;
         return out;
       });
 
@@ -983,6 +1125,149 @@ export class AttemptsService {
     return this.results.findOne({ where: { attemptId, withdrawnAt: IsNull() } });
   }
 
+  /**
+   * How far into this attempt's own order the student has got, clamped to a real
+   * position. An attempt written before the marker existed answers 0 — the first
+   * question — which is exactly the state it is in.
+   */
+  private furthestIndex(attempt: ExamAttempt, snapshot: ExamSnapshot): number {
+    const total = (snapshot.questions || []).length;
+    if (!total) return 0;
+    const stored = Number(attempt.furthestIndex);
+    if (!Number.isFinite(stored) || stored <= 0) return 0;
+    return Math.min(Math.floor(stored), total - 1);
+  }
+
+  /**
+   * What a practice exam tells the student right after an answer is saved.
+   *
+   * The verdict comes from the same grading engine that will score the sheet, so
+   * the feedback the student reads and the mark the teacher sees cannot
+   * disagree. The answer key and the explanation travel only when the exam's own
+   * release settings allow them, and an essay — which the machine cannot judge —
+   * is reported as waiting for the teacher instead of being scored.
+   */
+  private practiceFeedback(snapshot: ExamSnapshot, question: any, answer: unknown) {
+    const settings = attemptSettingsOf(snapshot);
+    const result = shared.grading.gradeAnswer(question, answer, snapshot.gradingSettings);
+    const requiresManual = result.requiresManual === true;
+    const statements = Array.isArray(result.statements)
+      ? result.statements.map((row: any) => ({
+          id: row.id,
+          isCorrect: row.isCorrect === true,
+          correct: settings.releaseAnswers
+            ? (question.statements || []).some((statement: any) => statement.id === row.id && statement.correct === true)
+            : null
+        }))
+      : null;
+    return {
+      practice: true,
+      requiresManual,
+      // `null` means "not judged yet", which is the honest answer for an essay.
+      isCorrect: requiresManual ? null : result.isCorrect === true,
+      correctAnswer: !requiresManual && settings.releaseAnswers ? correctAnswerText(question) : null,
+      explanation: settings.releaseExplanation ? question.explanation || null : null,
+      statements
+    };
+  }
+
+  /** The event kinds this server accepts, client- or server-produced. */
+  private isKnownEvent(kind: string): boolean {
+    return PROCTORING_CLIENT_KINDS.has(kind) || PROCTORING_SERVER_KINDS.has(kind);
+  }
+
+  /** A browser-supplied duration, accepted only as a sane millisecond count. */
+  private readDuration(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) return null;
+    return Math.min(Math.round(value), 24 * 60 * 60 * 1000);
+  }
+
+  /**
+   * Stores one monitoring event, or nothing once the attempt is at its cap.
+   *
+   * The cap is checked before every insert, so a tab that flaps or a script that
+   * posts in a loop can never grow the table without bound; the teacher keeps
+   * everything recorded up to the cap. The count and the insert are not one
+   * atomic step on purpose — an event over the cap by a few rows is harmless
+   * evidence, while a lock on the attempt for every event would slow the exam.
+   */
+  private async storeEvent(
+    attempt: ExamAttempt,
+    kind: string,
+    durationMs: number | null
+  ): Promise<ExamProctoringEvent | null> {
+    if (!this.isKnownEvent(kind)) return null;
+    const used = await this.proctoring.count({ where: { attemptId: attempt.id } });
+    if (used >= PROCTORING_MAX_EVENTS) return null;
+    return this.proctoring.save({
+      attemptId: attempt.id,
+      workspaceId: attempt.workspaceId,
+      kind,
+      durationMs: durationMs == null ? null : durationMs,
+      occurredAt: new Date()
+    });
+  }
+
+  /**
+   * Evidence the server records itself when it refuses a write. Best effort: a
+   * failure here must never turn a refused answer into a server error, and an
+   * exam with monitoring off records nothing.
+   */
+  private async recordEvent(attempt: ExamAttempt, kind: string, durationMs: number | null): Promise<void> {
+    try {
+      if (!attemptSettingsOf(attempt.snapshot as unknown as ExamSnapshot).proctoringEnabled) return;
+      await this.storeEvent(attempt, kind, durationMs);
+    } catch {
+      /* the answer path owns the response; evidence never breaks it */
+    }
+  }
+
+  /**
+   * The teacher's compact view of one sheet's monitoring events.
+   *
+   * `suspicious` only raises attention: it says "look at this", never "this
+   * student cheated". An exam that does not monitor answers with `enabled:
+   * false` and no events, so an empty section is never read as proof of honest
+   * behaviour.
+   */
+  private async proctoringSummary(attempt: ExamAttempt) {
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    if (!attemptSettingsOf(snapshot).proctoringEnabled) {
+      return { enabled: false, suspicious: false, summary: null, events: [], thresholds: PROCTORING_ALERT_THRESHOLDS };
+    }
+    const events = await this.proctoring.find({ where: { attemptId: attempt.id }, order: { occurredAt: 'ASC' } });
+    const count = (kind: string) => events.filter((row) => row.kind === kind).length;
+    const awayMs = events
+      .filter((row) => row.kind === 'tab_hidden' || row.kind === 'window_blur')
+      .reduce((sum, row) => sum + (Number(row.durationMs) || 0), 0);
+    const summary = {
+      total: events.length,
+      tabHidden: count('tab_hidden'),
+      windowBlur: count('window_blur'),
+      paste: count('paste'),
+      offline: count('offline'),
+      violations: count('navigation_violation') + count('late_answer'),
+      awayMs,
+      firstAt: events.length ? events[0].occurredAt : null,
+      lastAt: events.length ? events[events.length - 1].occurredAt : null
+    };
+    const suspicious =
+      summary.tabHidden >= PROCTORING_ALERT_THRESHOLDS.tabHidden ||
+      summary.paste >= PROCTORING_ALERT_THRESHOLDS.paste ||
+      summary.awayMs >= PROCTORING_ALERT_THRESHOLDS.awayMs ||
+      summary.violations >= PROCTORING_ALERT_THRESHOLDS.violations;
+    return {
+      enabled: true,
+      suspicious,
+      summary,
+      // The latest events, oldest first, capped so one sheet stays readable.
+      events: events.slice(-40).map((row) => ({ kind: row.kind, occurredAt: row.occurredAt, durationMs: row.durationMs })),
+      thresholds: PROCTORING_ALERT_THRESHOLDS
+    };
+  }
+
   private async requireStudent(studentId: string) {
     const student = await this.students.findOne({ where: { id: studentId } });
     if (!student || student.status !== 'active') throw errors.unauthorized('حساب دانش‌آموز فعال نیست.');
@@ -1015,6 +1300,12 @@ export class AttemptsService {
       expiresAt: attempt.expiresAt,
       serverNow: now.toISOString(),
       remainingSeconds: remaining,
+      // Where the student is in this attempt's own order, and whether the exam
+      // lets them go back. The page draws from this; the server enforces it.
+      progress: {
+        furthestIndex: this.furthestIndex(attempt, snapshot),
+        allowPreviousQuestion: attemptSettingsOf(snapshot).allowPreviousQuestion
+      },
       exam: toStudentSnapshot(snapshot),
       answers: answers.reduce((acc: any, row) => {
         if (row.answer !== null && row.answer !== undefined) acc[row.questionId] = row.answer;

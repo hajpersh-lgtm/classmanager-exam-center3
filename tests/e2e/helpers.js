@@ -426,7 +426,7 @@ async function createExam(teacher, options = {}) {
     grade: 'ششم',
     subject: 'ریاضی',
     durationMinutes: options.durationMinutes === undefined ? 30 : options.durationMinutes,
-    type: 'graded',
+    type: options.type || 'graded',
     settings: options.settings || {},
     questions: options.questions || []
   });
@@ -475,6 +475,8 @@ async function publishedExamWithQuestions(context, teacher, options = {}) {
   context.track('questions', essay.id);
   const exam = await createExam(teacher, {
     title: options.title,
+    type: options.type,
+    settings: options.settings,
     questions: [
       { questionId: mcq.id, points: 2 },
       { questionId: essay.id, points: 3 }
@@ -519,6 +521,10 @@ const CLEANUP_STEPS = [
   },
   { sql: `DELETE FROM published_results WHERE workspace_id = ANY($1::uuid[])`, args: ['workspaces'] },
   { sql: `DELETE FROM grading_records WHERE workspace_id = ANY($1::uuid[])`, args: ['workspaces'] },
+  {
+    sql: `DELETE FROM exam_proctoring_events WHERE attempt_id IN (SELECT id FROM exam_attempts WHERE workspace_id = ANY($1::uuid[]))`,
+    args: ['workspaces']
+  },
   {
     sql: `DELETE FROM exam_answers WHERE attempt_id IN (SELECT id FROM exam_attempts WHERE workspace_id = ANY($1::uuid[]))`,
     args: ['workspaces']
@@ -590,6 +596,10 @@ const LEFTOVER_QUERIES = {
   },
   exam_answers: {
     sql: `SELECT count(*)::int AS n FROM exam_answers WHERE attempt_id IN (SELECT id FROM exam_attempts WHERE workspace_id = ANY($1::uuid[]))`,
+    args: ['workspaces']
+  },
+  exam_proctoring_events: {
+    sql: `SELECT count(*)::int AS n FROM exam_proctoring_events WHERE attempt_id IN (SELECT id FROM exam_attempts WHERE workspace_id = ANY($1::uuid[]))`,
     args: ['workspaces']
   },
   grading_records: {

@@ -1,5 +1,7 @@
 import { shared } from '../../shared/engine';
 import { Exam, ExamQuestion, Question } from '../../database/entities';
+import { EffectiveExamSettings, resolveExamSettings, studentSettingsFrom } from './exam-settings';
+import { orderByIds } from './attempt-order';
 
 export interface SnapshotQuestion {
   id: string;
@@ -35,6 +37,19 @@ export interface SnapshotQuestion {
   tags?: string[];
 }
 
+/**
+ * What one attempt decided about itself when it started.
+ *
+ * The published snapshot freezes the exam; this block freezes the attempt: the
+ * settings in force at that moment and the question order this student runs in.
+ * Both are read from the stored attempt on every later request, so a settings
+ * edit — or a re-publish — can never change an exam already under way.
+ */
+export interface AttemptMeta {
+  settings: EffectiveExamSettings;
+  questionOrder: string[];
+}
+
 export interface ExamSnapshot {
   examId: string;
   title: string;
@@ -46,6 +61,43 @@ export interface ExamSnapshot {
   totalScore: number;
   publishedAt: string;
   questions: SnapshotQuestion[];
+  /** Present on an attempt's own snapshot, absent on a published exam. */
+  attempt?: AttemptMeta;
+}
+
+/**
+ * The settings one attempt runs under.
+ *
+ * An attempt started by this version carries its own copy. An attempt started
+ * before the settings existed has none, and answers with the defaults — the
+ * behaviour it actually ran under, never a new one.
+ */
+export function attemptSettingsOf(snapshot: ExamSnapshot): EffectiveExamSettings {
+  if (snapshot && snapshot.attempt && snapshot.attempt.settings) return snapshot.attempt.settings;
+  return resolveExamSettings(snapshot ? snapshot.settings : null, snapshot ? snapshot.type : null);
+}
+
+/**
+ * The attempt's own snapshot: the published content, the effective settings and
+ * this student's question order, frozen together.
+ *
+ * The questions are re-ordered here rather than at read time, so the grading
+ * record, the released result and the per-question analytics are all built in
+ * the same order the student actually saw. The content of every question is
+ * copied untouched: shuffling moves questions, never their options, points,
+ * answer key or explanation.
+ */
+export function withAttemptSettings(
+  snapshot: ExamSnapshot,
+  settings: EffectiveExamSettings,
+  questionOrder: string[]
+): ExamSnapshot {
+  return {
+    ...snapshot,
+    settings: { ...(snapshot.settings || {}), ...settings },
+    questions: orderByIds(snapshot.questions || [], questionOrder),
+    attempt: { settings, questionOrder: questionOrder.slice() }
+  };
 }
 
 /** Builds the immutable published snapshot from the question bank. */
@@ -105,13 +157,17 @@ function statementAnswers(answer: any): Record<string, any> {
  * accepted answers, no numeric expectation, no explanation, no grading data.
  */
 export function toStudentSnapshot(snapshot: ExamSnapshot) {
+  const effective = attemptSettingsOf(snapshot);
   return {
     id: snapshot.examId,
     title: snapshot.title,
     description: snapshot.description,
-    type: snapshot.type,
+    type: effective.examType,
     duration: snapshot.durationMinutes,
     totalScore: snapshot.totalScore,
+    // The switches the student's page honours. They are the settings the server
+    // will enforce on this attempt, never a fresh read of the exam's row.
+    settings: studentSettingsFrom(effective),
     questions: (snapshot.questions || []).map((q, index) => {
       const out: any = {
         id: q.id,

@@ -3130,6 +3130,8 @@
       const duration = D.input({ type: 'number', min: '0', step: '1', value: '30' });
       const typeSelect = D.select([{ value: 'graded', label: 'نمره‌دار' }, { value: 'practice', label: 'تمرینی' }], 'graded');
       const description = D.textarea({ rows: 2, placeholder: 'توضیح کوتاه (اختیاری)' });
+      // A new exam starts on the defaults; the same switches the exam form has.
+      const directSettings = createExamSettingsControls({}, null);
       const previewHost = h('div', { class: 'cmq-exam-preview' });
       let examId = null;
 
@@ -3144,6 +3146,7 @@
           subject: subject.value.trim(),
           durationMinutes: Number(duration.value) || 0,
           type: typeSelect.value,
+          settings: directSettings.payload(),
           questions: plan.questions.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
         };
       }
@@ -3249,7 +3252,11 @@
             D.field('مدت (دقیقه)', duration, null, 'مدت زمان آزمون برای دانش‌آموز؛ صفر یعنی بدون محدودیت.'),
             D.field('نوع آزمون', typeSelect)
           ),
-          D.field('توضیح', description)
+          D.field('توضیح', description),
+          h('div', { class: 'card', style: { marginTop: '12px' } },
+            h('div', { class: 'card-head' }, h('h3', { text: 'تنظیمات آزمون' })),
+            directSettings.host
+          )
         ),
         h('div', { class: 'cmq-panel-head', style: { marginTop: '10px' } }, h('h3', { text: 'پیش‌نمایش آزمون' })),
         previewHost
@@ -3301,6 +3308,49 @@
       .catch(() => buildExamForm(exam, questions, CM.taxonomy.catalog()));
   }
 
+  /**
+   * The exam's switches, as one compact block of on/off rows.
+   *
+   * Every default is the behaviour the system had before the switch existed:
+   * an exam saved by an older client keeps its own order, keeps the way back,
+   * records no monitoring event and releases its answers. The labels are the
+   * teacher's words — no internal key, no long explanation beside each row.
+   */
+  function createExamSettingsControls(stored, raw) {
+    const settings = stored || {};
+    const inputs = {};
+    function row(key, label, initial) {
+      const input = h('input', { type: 'checkbox', checked: initial });
+      inputs[key] = input;
+      return h('label', { class: 'check' }, input, h('span', { text: label }));
+    }
+    const host = h(
+      'div',
+      { class: 'list' },
+      row('shuffleQuestions', 'ترتیب تصادفی سؤال‌ها', settings.shuffleQuestions === true),
+      row('allowPreviousQuestion', 'امکان بازگشت به سؤال قبلی', settings.allowPreviousQuestion !== false),
+      row('proctoringEnabled', 'نظارت بر رفتار مشکوک', settings.proctoringEnabled === true),
+      row('showScoreBeforeRelease', 'نمایش نمره پیش از انتشار نتیجه', settings.showScoreBeforeRelease === true),
+      row('releaseAnswers', 'انتشار پاسخ صحیح پس از تصحیح', settings.releaseAnswers !== false),
+      row('releaseExplanation', 'انتشار توضیحات آموزشی', settings.releaseExplanation !== false)
+    );
+    return {
+      host: host,
+      payload() {
+        return {
+          shuffleQuestions: inputs.shuffleQuestions.checked,
+          allowPreviousQuestion: inputs.allowPreviousQuestion.checked,
+          proctoringEnabled: inputs.proctoringEnabled.checked,
+          showScoreBeforeRelease: inputs.showScoreBeforeRelease.checked,
+          releaseAnswers: inputs.releaseAnswers.checked,
+          releaseExplanation: inputs.releaseExplanation.checked,
+          // The workspace auto-grading rules stay the exam's own when it has any.
+          grading: (raw && raw.grading) || null
+        };
+      }
+    };
+  }
+
   function buildExamForm(exam, questions, catalog) {
     const data = exam || {};
     // The chosen questions keep an explicit order; it is sent as the array
@@ -3317,6 +3367,13 @@
       [{ value: 'graded', label: 'نمره‌دار' }, { value: 'practice', label: 'تمرینی' }],
       data.type || 'graded'
     );
+
+    // The exam's switches, one line each. The values shown come from the
+    // server's own resolved settings, so an old exam opens with the state it
+    // actually runs in and a switch that is on is one the API will enforce.
+    const settingsControls = createExamSettingsControls(data.examSettings || data.settings || {}, data.settings);
+    const settingsHost = settingsControls.host;
+    const examSettingsPayload = settingsControls.payload;
 
     // The exam's own grade/subject pre-fill the question picker and narrow the
     // initial list to the right part of the bank.
@@ -3658,6 +3715,7 @@
                 subject: subjectSelect.value,
                 durationMinutes: Number(duration.value) || 0,
                 type: typeSelect.value,
+                settings: examSettingsPayload(),
                 questions: chosen.map((row) => ({ questionId: row.questionId, points: Number(row.points) || 0 }))
               };
               if (exam) await client().patch('/exams/' + exam.id, payload);
@@ -3676,6 +3734,12 @@
       h('div', { class: 'form-grid' }, branchField, fieldField),
       h('div', { class: 'form-grid' }, D.field('مدت (دقیقه)', duration), D.field('نوع آزمون', typeSelect)),
       D.field('توضیح', description),
+      h(
+        'div',
+        { class: 'card', style: { marginTop: '12px' } },
+        h('div', { class: 'card-head' }, h('h3', { text: 'تنظیمات آزمون' })),
+        settingsHost
+      ),
       h(
         'div',
         { class: 'field' },
@@ -4269,17 +4333,55 @@
           )
         );
       });
-      // The note is saved with the marks and reaches the student only with the
-      // released result, never before the teacher publishes it.
-      m.body.appendChild(
-        D.field(
-          'بازخورد برای دانش‌آموز',
-          feedback,
-          'این متن همراه نتیجه، پس از انتشار، به دانش‌آموز نشان داده می‌شود؛ حداکثر ' +
-            U.faNum(FEEDBACK_MAX_LENGTH) +
-            ' نویسه.'
-        )
+      // The note is optional and folded away until the teacher asks for it, so a
+      // sheet is graded without a large empty box in the way. It is saved with
+      // the marks and reaches the student only with the released result.
+      const hasFeedback = (submission.questions || []).some((row) => row && row.feedback);
+      const feedbackBody = D.field(
+        'بازخورد کلی برای دانش‌آموز',
+        feedback,
+        'این متن همراه نتیجه، پس از انتشار، به دانش‌آموز نشان داده می‌شود؛ حداکثر ' +
+          U.faNum(FEEDBACK_MAX_LENGTH) +
+          ' نویسه.'
       );
+      feedbackBody.style.display = hasFeedback ? '' : 'none';
+      const feedbackToggle = D.button(hasFeedback ? 'ویرایش بازخورد' : 'افزودن بازخورد', {
+        variant: 'ghost',
+        small: true,
+        icon: 'plus',
+        onclick: () => {
+          feedbackBody.style.display = '';
+          feedbackToggle.style.display = 'none';
+          feedback.focus();
+        }
+      });
+      m.body.appendChild(h('div', { class: 'inline', style: { margin: '8px 0' } }, feedbackToggle));
+      m.body.appendChild(feedbackBody);
+
+      // The monitoring evidence, when the exam recorded any. It sits beside the
+      // marks as something to weigh — never as a verdict on the student.
+      const proctoring = submission.proctoring || {};
+      if (proctoring.enabled) {
+        const seen = proctoring.summary || {};
+        m.body.appendChild(
+          h('div', { class: 'card', style: { marginTop: '12px' } },
+            h('div', { class: 'card-head' },
+              h('h3', { text: 'رویدادهای مشکوک' }),
+              proctoring.suspicious ? D.badge('نیازمند بررسی', 'orange') : D.badge('عادی', 'green')
+            ),
+            h('div', { class: 'inline', style: { flexWrap: 'wrap', gap: '8px' } },
+              D.badge('خروج از صفحه: ' + U.faNum(seen.tabHidden || 0), 'gray'),
+              D.badge('چسباندن متن: ' + U.faNum(seen.paste || 0), 'gray'),
+              D.badge('قطع اتصال: ' + U.faNum(seen.offline || 0), 'gray'),
+              D.badge('زمان خارج از آزمون: ' + U.faNum(Math.round((seen.awayMs || 0) / 1000)) + ' ثانیه', 'gray'),
+              D.badge('درخواست غیرمجاز: ' + U.faNum(seen.violations || 0), 'gray')
+            ),
+            proctoring.suspicious
+              ? h('p', { class: 'small muted', text: 'این اعداد فقط برای بررسی شماست؛ سامانه هیچ دانش‌آموزی را خودکار متقلب اعلام نمی‌کند.' })
+              : null
+          )
+        );
+      }
       m.footer.appendChild(
         D.button('ذخیره نمره‌ها', {
           variant: 'secondary',
