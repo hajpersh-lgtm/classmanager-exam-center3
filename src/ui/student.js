@@ -525,7 +525,38 @@
       const questionAssets = D.assetGallery(q.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) questionHost.appendChild(questionAssets);
 
-      if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
+      // A grouped true/false question is answered statement by statement: each
+      // statement keeps its own درست/نادرست choice, saved as a statement map.
+      const groupedStatements = q.type === 'tf' && Array.isArray(q.statements) ? q.statements : [];
+      if (groupedStatements.length) {
+        const savedAnswer = answers[q.id];
+        const savedMap = savedAnswer && typeof savedAnswer === 'object' && !Array.isArray(savedAnswer)
+          ? (savedAnswer.statements && typeof savedAnswer.statements === 'object' && !Array.isArray(savedAnswer.statements) ? savedAnswer.statements : savedAnswer)
+          : {};
+        const box = h('div', { class: 'match-rows' });
+        groupedStatements.forEach((statement) => {
+          const row = h('div', { class: 'match-row' }, h('div', { class: 'match-left', text: statement.text }));
+          const group = h('div', { class: 'inline' });
+          [true, false].forEach((value) => {
+            const btn = optionButton(value ? '✓' : '✗', savedMap[statement.id] === value, () => {
+              const live = answers[q.id];
+              const liveMap = live && typeof live === 'object' && !Array.isArray(live)
+                ? (live.statements && typeof live.statements === 'object' && !Array.isArray(live.statements) ? live.statements : live)
+                : {};
+              const next = Object.assign({}, liveMap);
+              next[statement.id] = value;
+              answers[q.id] = { statements: next };
+              markDirty(q.id);
+              renderCurrent();
+            });
+            btn.appendChild(h('span', { text: value ? 'درست' : 'نادرست' }));
+            group.appendChild(btn);
+          });
+          row.appendChild(group);
+          box.appendChild(row);
+        });
+        questionHost.appendChild(box);
+      } else if (q.type === 'mcq' || q.type === 'tf' || q.type === 'multi') {
         const opts = q.type === 'tf' ? ['درست', 'نادرست'] : q.options || [];
         const box = h('div', { class: 'runner-options' });
         opts.forEach((opt, i) => {

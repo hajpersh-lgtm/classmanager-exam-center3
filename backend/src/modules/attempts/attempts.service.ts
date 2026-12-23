@@ -471,26 +471,19 @@ export class AttemptsService {
     const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
     const map = scores || {};
 
+    // Every provided score is validated before anything is written, so a bad
+    // value never leaves the sheet half-adjusted. Any question may be adjusted —
+    // an automatically graded one included — as long as the value is a whole
+    // quarter within that question's own mark.
     for (const key of Object.keys(map)) {
       const index = Number(key);
       const row = questions[index];
       if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
-      if (!row.requiresManual) throw errors.validation('این سؤال خودکار تصحیح شده و نمره دستی نمی‌پذیرد.');
-      const raw = map[key];
-      if (raw === '' || raw === null || raw === undefined) {
-        row.teacherScore = null;
-        row.earned = 0;
-        continue;
+      const label = String(row.text || '').slice(0, 40);
+      if (this.adjustAnswerRow(row, map[key], label)) {
+        row.adjustedAt = new Date().toISOString();
+        row.adjustedBy = userId;
       }
-      const value = Number(raw);
-      if (!Number.isFinite(value)) throw errors.validation('نمره واردشده عددی نیست.');
-      if (value < 0 || value > Number(row.points)) {
-        throw errors.validation(`نمره سؤال باید بین صفر و ${U.faNum(row.points)} باشد.`);
-      }
-      // The manual score is kept exact; only the aggregate below is rounded,
-      // so awarding the full points is never shaved by a cent.
-      row.teacherScore = value;
-      row.earned = value;
     }
     if (typeof feedback === 'string') {
       questions.forEach((row) => {
@@ -498,18 +491,16 @@ export class AttemptsService {
       });
     }
 
+    const totals = this.gradingTotals(questions, Number(record.maxScore));
     const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
-    const autoScore = U.roundTo(U.sum(questions.filter((row) => !row.requiresManual), (row: any) => Number(row.earned) || 0), 2);
-    const manualScore = U.roundTo(U.sum(questions.filter((row) => row.requiresManual), (row: any) => Number(row.teacherScore) || 0), 2);
-    const total = Math.min(Number(record.maxScore), U.roundTo(autoScore + manualScore, 2));
 
     await this.grading.update(
       { id: record.id },
       {
-        autoScore: String(autoScore),
-        manualScore: String(manualScore),
-        total: String(total),
-        status: pending > 0 ? 'pending_manual' : 'graded',
+        autoScore: String(totals.autoScore),
+        manualScore: String(totals.manualScore),
+        total: String(totals.total),
+        status: this.gradingStatus(questions),
         details: { ...details, questions },
         gradedBy: userId,
         updatedAt: new Date()
@@ -522,6 +513,71 @@ export class AttemptsService {
       entity: 'attempt',
       entityId: attemptId,
       metadata: { pending }
+    });
+    return this.getSubmission(userId, attemptId);
+  }
+
+  /**
+   * Adjusts one question's mark on an answer sheet.
+   *
+   * The same rules as the batch route apply, so a single adjustment can never be
+   * a weaker path than the whole-sheet save: only a manager of the sheet's own
+   * workspace may write, a finalized sheet is locked, the value must be a whole
+   * quarter within the question's own mark, and the sheet's total and status are
+   * recomputed from the adjusted rows. A grouped true/false question accepts a
+   * per-statement map (`statements`) and recomputes its own mark from the
+   * statements that were adjusted.
+   */
+  async adjustQuestionScore(
+    userId: string,
+    attemptId: string,
+    questionId: string,
+    body: { score?: unknown; statements?: unknown; feedback?: string }
+  ) {
+    const attempt = await this.attempts.findOne({ where: { id: attemptId } });
+    if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
+    await this.access.requireManager(userId, attempt.workspaceId);
+    const record = await this.grading.findOne({ where: { attemptId } });
+    if (!record) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
+    if (record.status === 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی شده است.');
+
+    const details: any = record.details || {};
+    const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
+    const row = questions.find((entry) => entry && entry.questionId === questionId);
+    if (!row) throw errors.notFound('این سؤال در پاسخ‌برگ نیست.');
+
+    const payload = body || {};
+    // `statements` wins when it is present (a grouped question adjusts statement
+    // by statement); otherwise the single `score` is the adjustment.
+    const raw = payload.statements !== undefined ? payload.statements : payload.score;
+    if (raw === undefined) throw errors.validation('نمره‌ای برای ثبت ارسال نشده است.');
+    const label = String(row.text || '').slice(0, 40);
+    if (this.adjustAnswerRow(row, raw, label)) {
+      row.adjustedAt = new Date().toISOString();
+      row.adjustedBy = userId;
+    }
+    if (typeof payload.feedback === 'string') row.feedback = payload.feedback;
+
+    const totals = this.gradingTotals(questions, Number(record.maxScore));
+    await this.grading.update(
+      { id: record.id },
+      {
+        autoScore: String(totals.autoScore),
+        manualScore: String(totals.manualScore),
+        total: String(totals.total),
+        status: this.gradingStatus(questions),
+        details: { ...details, questions },
+        gradedBy: userId,
+        updatedAt: new Date()
+      }
+    );
+    await this.audit.record({
+      workspaceId: attempt.workspaceId,
+      actorUserId: userId,
+      action: 'grading.question_adjusted',
+      entity: 'attempt',
+      entityId: attemptId,
+      metadata: { questionId, teacherScore: row.teacherScore, earned: row.earned }
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -583,9 +639,14 @@ export class AttemptsService {
         answer: row.answer,
         answerText: studentAnswerText(question as any, row.answer),
         earned: Number(row.earned),
+        // The machine's own mark travels beside the released one, so a teacher
+        // adjustment is readable (and auditable) in the student's result.
+        autoEarned: row.autoEarned != null ? Number(row.autoEarned) : null,
         isCorrect: row.isCorrect,
         requiresManual: !!row.requiresManual,
         teacherScore: row.teacherScore,
+        // Grouped true/false: the per-statement result the student is shown.
+        statements: Array.isArray(row.statements) ? row.statements : null,
         feedback: row.feedback || ''
       };
       if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
@@ -765,11 +826,17 @@ export class AttemptsService {
             correct: 0,
             incorrect: 0,
             earnedTotal: 0,
+            // The machine's own total and how many sheets the teacher adjusted,
+            // so a report can show both marks of a grouped (or any) question.
+            autoEarnedTotal: 0,
+            adjusted: 0,
+            // One row per statement of a grouped true/false question.
+            statements: new Map<string, any>(),
             accuracy: 0
           });
         }
         const entry = byQuestion.get(key);
-        const answered = question.answer !== undefined && question.answer !== null && String(question.answer).trim() !== '';
+        const answered = this.hasStudentAnswer(question.answer);
         if (answered) entry.answered += 1;
         if (!question.requiresManual) {
           entry.autoGraded += 1;
@@ -777,11 +844,41 @@ export class AttemptsService {
           else if (answered) entry.incorrect += 1;
         }
         entry.earnedTotal += Number(question.earned) || 0;
+        entry.autoEarnedTotal += Number(question.autoEarned != null ? question.autoEarned : question.earned) || 0;
+        if (question.teacherScore != null) entry.adjusted += 1;
+        (Array.isArray(question.statements) ? question.statements : []).forEach((statement: any) => {
+          const statementId = String((statement && statement.id) || '');
+          if (!statementId) return;
+          if (!entry.statements.has(statementId)) {
+            entry.statements.set(statementId, {
+              id: statementId,
+              text: statement.text || '',
+              points: Number(statement.points) || 0,
+              answered: 0,
+              correct: 0,
+              incorrect: 0,
+              earnedTotal: 0
+            });
+          }
+          const row = entry.statements.get(statementId);
+          const given = statement.answer === true || statement.answer === false;
+          if (given) row.answered += 1;
+          if (statement.isCorrect === true) row.correct += 1;
+          else if (given) row.incorrect += 1;
+          row.earnedTotal += Number(statement.earned) || 0;
+        });
       });
     });
     return Array.from(byQuestion.values())
       .map((entry) => Object.assign(entry, {
         earnedTotal: U.roundTo(entry.earnedTotal, 2),
+        autoEarnedTotal: U.roundTo(entry.autoEarnedTotal, 2),
+        statements: Array.from((entry.statements as Map<string, any>).values()).map((row: any) =>
+          Object.assign(row, {
+            earnedTotal: U.roundTo(row.earnedTotal, 2),
+            accuracy: row.answered > 0 ? U.roundTo((row.correct / row.answered) * 100, 1) : null
+          })
+        ),
         accuracy: entry.autoGraded > 0 ? U.roundTo((entry.correct / entry.autoGraded) * 100, 1) : null
       }))
       .sort((a: any, b: any) => {
@@ -860,6 +957,121 @@ export class AttemptsService {
     return { expired: false, attempt };
   }
 
+  /**
+   * Whether a stored answer actually carries a student's choice. A grouped
+   * true/false answer is a statement map, so an empty map (or one holding only
+   * blanks) is an unanswered question, not an answered one.
+   */
+  private hasStudentAnswer(value: unknown): boolean {
+    if (value === undefined || value === null || value === '') return false;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      const nested = (value as any).statements;
+      const map = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
+      return Object.keys(map as Record<string, unknown>).some((key) => {
+        const given = (map as Record<string, unknown>)[key];
+        return given != null && String(given).trim() !== '';
+      });
+    }
+    return String(value).trim() !== '';
+  }
+
+  /**
+   * A score the server accepts: a whole quarter between zero and the ceiling.
+   * A value between two quarters is refused, never rounded, so the stored mark is
+   * exactly the one the teacher wrote (CMQ 3.0).
+   */
+  private readQuarterScore(raw: unknown, max: number, what: string): number {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) throw errors.validation('نمره واردشده برای ' + what + ' عددی نیست.');
+    if (value < 0 || value > max + 1e-9) {
+      throw errors.validation(`نمره ${what} باید بین صفر و ${U.faNum(max)} باشد.`);
+    }
+    if (!shared.scoring.isQuarter(value)) {
+      throw errors.validation(shared.scoring.QUARTER_MESSAGE + ' (' + what + ')');
+    }
+    return U.roundTo(value, 2);
+  }
+
+  /**
+   * Applies one answer row's adjustment in place.
+   *
+   * A grouped true/false row takes a per-statement map and recomputes its own
+   * mark from the statements the teacher adjusted; every other row takes one
+   * number. An empty value clears the adjustment and restores the automatic
+   * mark, and `autoEarned` is never overwritten. Returns whether the row now
+   * carries a teacher adjustment.
+   */
+  private adjustAnswerRow(row: any, raw: unknown, label: string): boolean {
+    const statements = Array.isArray(row.statements) ? row.statements : [];
+    const isMap = !!raw && typeof raw === 'object' && !Array.isArray(raw);
+    if (statements.length && (isMap || raw === '' || raw == null)) {
+      const nested = isMap ? (raw as any).statements : null;
+      const wanted: Record<string, unknown> =
+        nested && typeof nested === 'object' && !Array.isArray(nested)
+          ? nested
+          : isMap
+            ? (raw as Record<string, unknown>)
+            : {};
+      let adjusted = false;
+      row.statements = statements.map((statement: any) => {
+        const next = { ...statement };
+        if (!Object.prototype.hasOwnProperty.call(wanted, statement.id)) return next;
+        const value = wanted[statement.id];
+        if (value === '' || value == null) {
+          next.teacherScore = null;
+          next.earned = next.autoEarned != null ? next.autoEarned : next.earned;
+          return next;
+        }
+        const score = this.readQuarterScore(value, Number(statement.points) || 0, 'گزاره «' + label + '»');
+        if (next.autoEarned == null) next.autoEarned = Number(next.earned) || 0;
+        next.teacherScore = score;
+        next.earned = score;
+        adjusted = true;
+        return next;
+      });
+      if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
+      row.earned = U.roundTo(U.sum(row.statements, (statement: any) => Number(statement.earned) || 0), 2);
+      row.teacherScore = adjusted ? row.earned : null;
+      return adjusted;
+    }
+    if (raw === '' || raw == null) {
+      row.teacherScore = null;
+      row.earned = row.autoEarned != null ? row.autoEarned : row.earned;
+      return false;
+    }
+    const value = this.readQuarterScore(raw, Number(row.points) || 0, 'سؤال «' + label + '»');
+    if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
+    row.teacherScore = value;
+    row.earned = value;
+    return true;
+  }
+
+  /**
+   * The record's marks. `autoScore` is the machine's total and never moves;
+   * `manualScore` is the signed teacher adjustment, so the two always add up to
+   * the sheet's total. The total follows the adjusted marks and is capped at the
+   * exam's own maximum, so no adjustment can push a sheet past its ceiling.
+   */
+  private gradingTotals(questions: any[], maxScore: number) {
+    const autoScore = U.roundTo(
+      U.sum(questions, (row: any) => {
+        if (row.autoEarned != null) return Number(row.autoEarned) || 0;
+        return row.teacherScore == null ? Number(row.earned) || 0 : 0;
+      }),
+      2
+    );
+    const earned = U.roundTo(U.sum(questions, (row: any) => Number(row.earned) || 0), 2);
+    const total = U.roundTo(Math.min(Number(maxScore) || 0, earned), 2);
+    return { autoScore, manualScore: U.roundTo(total - autoScore, 2), total };
+  }
+
+  /** `pending_manual` while any manual question still waits for its mark. */
+  private gradingStatus(questions: any[]): string {
+    return questions.filter((row: any) => row.requiresManual && row.teacherScore == null).length
+      ? 'pending_manual'
+      : 'graded';
+  }
+
   private async gradeAttempt(
     attempt: ExamAttempt,
     options: { finalize: boolean; expired?: boolean; claim?: boolean }
@@ -876,6 +1088,15 @@ export class AttemptsService {
       // first would let a perfect paper fall short of the exam total whenever a
       // score has more than two decimals.
       const points = Number(question.points) || 0;
+      const statementText = new Map<string, string>(
+        (Array.isArray(question.statements) ? question.statements : [])
+          .filter((statement: any) => statement && statement.id)
+          .map((statement: any) => [String(statement.id), String(statement.text || '')] as [string, string])
+      );
+      // `earned` is the mark the sheet carries now; `autoEarned` is the mark the
+      // automatic grader produced and is never overwritten, so a teacher
+      // adjustment stays distinguishable from the machine's mark.
+      const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
       return {
         questionId: question.id,
         text: question.text,
@@ -887,15 +1108,35 @@ export class AttemptsService {
         formulas: Array.isArray(question.formulas) ? question.formulas.slice() : [],
         answer: raw === undefined || raw === null ? '' : raw,
         isCorrect: result.isCorrect,
-        earned: result.isCorrect === true ? points : U.roundTo(result.earned, 2),
+        earned: autoEarned,
+        autoEarned,
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,
+        // Grouped true/false: the per-statement result the teacher reviews. Each
+        // statement keeps its automatic mark so an adjustment can be undone.
+        statements: Array.isArray(result.statements)
+          ? result.statements.map((row: any) => ({
+              id: row.id,
+              // The statement's own text is frozen with the grading row, so the
+              // teacher sheet, analytics and the released result never need to
+              // re-read the snapshot to say which statement was missed.
+              text: statementText.get(row.id) || '',
+              points: row.points,
+              answer: row.answer,
+              isCorrect: row.isCorrect,
+              earned: row.earned,
+              autoEarned: row.earned,
+              teacherScore: null
+            }))
+          : null,
         order: index
       };
     });
 
-    const autoScore = U.roundTo(U.sum(questions.filter((q) => !q.requiresManual), (q: any) => Number(q.earned) || 0), 2);
+    // The automatic mark is the sum of every row's machine mark; a manual row
+    // contributes zero until the teacher scores it.
+    const autoScore = U.roundTo(U.sum(questions, (q: any) => Number(q.autoEarned) || 0), 2);
     const total = Math.min(Number(snapshot.totalScore) || 0, autoScore);
     const pending = questions.filter((q) => q.requiresManual).length;
     const status = pending > 0 ? 'pending_manual' : 'graded';
@@ -970,6 +1211,27 @@ export class AttemptsService {
       return set.sort((a, b) => a - b);
     }
     if (type === 'tf') {
+      // A grouped true/false question is answered statement by statement: the
+      // stored answer maps each statement id to its own boolean. A statement the
+      // student skipped is simply absent, so partial answers are accepted.
+      const statements = (Array.isArray(question.statements) ? question.statements : []).filter(
+        (statement: any) => statement && statement.id
+      );
+      if (statements.length) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          throw errors.validation('برای هر گزاره پاسخ درست یا نادرست را مشخص کنید.');
+        }
+        const nested = (value as any).statements;
+        const raw = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
+        const ids = new Set(statements.map((statement: any) => String(statement.id)));
+        const out: Record<string, boolean> = {};
+        for (const [key, given] of Object.entries(raw as Record<string, unknown>)) {
+          if (!ids.has(key)) throw errors.validation('یکی از گزاره‌های این سؤال معتبر نیست.');
+          if (typeof given !== 'boolean') throw errors.validation('پاسخ هر گزاره باید درست یا نادرست باشد.');
+          out[key] = given;
+        }
+        return { statements: out };
+      }
       if (typeof value !== 'boolean') throw errors.validation('پاسخ درست/نادرست باید بولی باشد.');
       return value;
     }

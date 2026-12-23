@@ -3064,7 +3064,7 @@
         if (question.type === 'multi' && Array.isArray(question.correctIndexes)) {
           return question.correctIndexes.map((i) => String((question.options || [])[i] || '')).join('، ');
         }
-        if (question.type === 'tf') return question.correct === true ? 'درست' : question.correct === false ? 'نادرست' : '';
+        if (question.type === 'tf') return CM.schema.tfAnswerSummary(question);
         if (question.type === 'numeric') return question.numericAnswer == null ? '' : String(question.numericAnswer);
         if (Array.isArray(question.acceptedAnswers)) return question.acceptedAnswers.join('، ');
         if (Array.isArray(question.pairs)) return question.pairs.map((pair) => pair.left + ' → ' + pair.right).join('، ');
@@ -3655,7 +3655,7 @@
 
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
-    if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'tf') return CM.schema.tfAnswerSummary(key) || '—';
     if (key.type === 'mcq') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');
@@ -4100,7 +4100,10 @@
 
     async function openSubmission(attemptId) {
       const submission = await client().get('/submissions/' + attemptId);
+      // Every question is adjustable — an automatically graded one included —
+      // and a grouped true/false question is adjusted statement by statement.
       const scoreInputs = [];
+      const statementInputs = [];
       const m = D.modal({ title: 'تصحیح ' + submission.studentName, subtitle: submission.examTitle, wide: true });
       (submission.questions || []).forEach((question, index) => {
         // The server sends the wording the student saw (option text, درست/نادرست,
@@ -4111,16 +4114,39 @@
             : typeof question.answer === 'string'
               ? question.answer
               : JSON.stringify(question.answer == null ? '' : question.answer);
-        const score = question.requiresManual
-          ? D.input({
-              type: 'number',
-              min: '0',
-              max: String(question.points),
-              step: '0.25',
-              value: question.teacherScore == null ? '' : String(question.teacherScore)
-            })
-          : null;
-        if (score) scoreInputs.push({ index: index, input: score });
+        const statements = Array.isArray(question.statements) ? question.statements : [];
+        const autoMark = question.autoEarned != null ? question.autoEarned : question.earned;
+        let score = null;
+        if (!statements.length) {
+          score = D.input({
+            type: 'number',
+            min: '0',
+            max: String(question.points),
+            step: '0.25',
+            value: question.teacherScore == null ? '' : String(question.teacherScore),
+            placeholder: U.faNum(autoMark)
+          });
+          scoreInputs.push({ index: index, input: score });
+        }
+        const statementRows = statements.map((statement) => {
+          const input = D.input({
+            type: 'number',
+            min: '0',
+            max: String(statement.points),
+            step: '0.25',
+            value: statement.teacherScore == null ? '' : String(statement.teacherScore),
+            placeholder: U.faNum(statement.autoEarned != null ? statement.autoEarned : statement.earned)
+          });
+          statementInputs.push({ index: index, id: statement.id, input: input });
+          const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : '—';
+          return h('div', { class: 'field-row' },
+            h('span', { text: statement.text }),
+            h('span', { class: 'inline' },
+              D.badge('پاسخ: ' + given, statement.isCorrect ? 'green' : 'red'),
+              D.badge(U.faNum(statement.points) + ' نمره', 'violet')),
+            input
+          );
+        });
         m.body.appendChild(
           h(
             'div',
@@ -4135,7 +4161,12 @@
             D.formulas(question),
             h('p', { class: 'muted', text: 'پاسخ دانش‌آموز: ' + (answerText || '—') }),
             h('p', { class: 'muted', text: 'کلید: ' + (question.correctAnswer || '—') }),
-            score ? D.field('نمره دستی (۰ تا ' + U.faNum(question.points) + ')', score) : h('p', { text: 'نمره خودکار: ' + U.faNum(question.earned) })
+            statements.length
+              ? h('div', {},
+                  h('p', { class: 'muted', text: 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمره خودکار: ' + U.faNum(autoMark) }),
+                  statementRows)
+              : D.field('نمره (۰ تا ' + U.faNum(question.points) + ')', score,
+                  'نمره خودکار: ' + U.faNum(autoMark) + ' — هر مقدار مضربی از ۰٫۲۵ باشد.')
           )
         );
       });
@@ -4147,6 +4178,15 @@
               const scores = {};
               scoreInputs.forEach((entry) => {
                 scores[entry.index] = entry.input.value === '' ? null : Number(entry.input.value);
+              });
+              // A grouped true/false question is saved as one statement map, so
+              // the server recomputes its mark from the statements themselves.
+              statementInputs.forEach((entry) => {
+                const bucket = scores[entry.index] && typeof scores[entry.index] === 'object'
+                  ? scores[entry.index]
+                  : { statements: {} };
+                bucket.statements[entry.id] = entry.input.value === '' ? '' : Number(entry.input.value);
+                scores[entry.index] = bucket;
               });
               await client().patch('/submissions/' + attemptId + '/grade', { scores: scores });
               D.toast('نمره‌ها ذخیره شد.', 'success');

@@ -15,7 +15,12 @@
     if (typeof value === 'number') return Number.isFinite(value);
     if (Array.isArray(value)) return value.length > 0;
     if (typeof value === 'object') {
-      return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
+      // A grouped true/false answer is a statement map: an empty map, or one
+      // holding only blanks, is an unanswered question.
+      const nested = value.statements && typeof value.statements === 'object' && !Array.isArray(value.statements)
+        ? value.statements
+        : value;
+      return Object.keys(nested).some((key) => nested[key] != null && String(nested[key]).trim() !== '');
     }
     return false;
   }

@@ -1531,7 +1531,20 @@
         .map((pair) => pair.left + ' ← ' + ((byRightId.get(map[pair.id]) || {}).right || '—'));
       return lines.length ? lines.join('؛ ') : '—';
     }
-    if (question.type === 'tf') return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    if (question.type === 'tf') {
+      // A grouped question is read statement by statement, so the wording names
+      // each statement and the answer the student gave for it.
+      const statements = Array.isArray(question.statements) ? question.statements.filter((row) => row && row.id) : [];
+      if (statements.length) {
+        const map = given && typeof given === 'object' && !Array.isArray(given)
+          ? (given.statements && typeof given.statements === 'object' && !Array.isArray(given.statements) ? given.statements : given)
+          : {};
+        return statements
+          .map((row) => row.text + ' ← ' + (map[row.id] === true ? 'درست' : map[row.id] === false ? 'نادرست' : '—'))
+          .join('؛ ');
+      }
+      return given === true ? 'درست' : given === false ? 'نادرست' : '—';
+    }
     return given === '' || given == null ? '—' : String(given);
   }
 
@@ -1544,7 +1557,7 @@
     if (question.type === 'matching') {
       return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     }
-    if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+    if (question.type === 'tf') return S.tfAnswerSummary(question) || '—';
     if (question.type === 'numeric') {
       const tolerance = Number(question.tolerance) || 0;
       return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');

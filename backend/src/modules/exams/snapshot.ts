@@ -11,6 +11,12 @@ export interface SnapshotQuestion {
   /** `rightId` is the right column's own id; the answer stores it, never `id`. */
   pairs?: Array<{ id: string; rightId?: string; left: string; right?: string }>;
   rightOptions?: Array<{ id: string; text: string }>;
+  /**
+   * A grouped true/false question: each statement carries its own text, its own
+   * true/false answer and its own mark (CMQ 3.0). The statement id is stable, so
+   * the student's answer map and the grading record refer to the same statement.
+   */
+  statements?: Array<{ id: string; text: string; correct?: boolean | null; points: number }>;
   correct?: number | boolean | null;
   correctIndexes?: number[];
   numericAnswer?: number | null;
@@ -81,6 +87,19 @@ export function buildSnapshot(
   };
 }
 
+/** True when a true/false question is the grouped (statement-by-statement) form. */
+function hasStatements(question: SnapshotQuestion | null | undefined): boolean {
+  return !!question && Array.isArray(question.statements) && question.statements.some((row) => row && row.id);
+}
+
+/** The statement answers a grouped true/false answer carries, keyed by id. */
+function statementAnswers(answer: any): Record<string, any> {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return {};
+  const nested = (answer as any).statements;
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) return nested;
+  return answer;
+}
+
 /**
  * The only projection a student browser ever receives: no correct indexes, no
  * accepted answers, no numeric expectation, no explanation, no grading data.
@@ -103,10 +122,23 @@ export function toStudentSnapshot(snapshot: ExamSnapshot) {
         options:
           q.type === 'mcq' || q.type === 'multi'
             ? (q.options || []).slice()
-            : q.type === 'tf'
+            : q.type === 'tf' && !hasStatements(q)
               ? ['درست', 'نادرست']
               : []
       };
+      // A grouped true/false question is delivered statement by statement: the
+      // student answers each one on its own, so the statement ids and texts
+      // travel and the correct answers never do.
+      if (q.type === 'tf' && hasStatements(q)) {
+        out.statements = (q.statements || [])
+          .filter((statement) => statement && statement.id)
+          .map((statement, statementIndex) => ({
+            id: statement.id,
+            order: statementIndex,
+            text: statement.text,
+            points: Number(statement.points) || 0
+          }));
+      }
       if (q.type === 'matching') {
         const pairs = (q.pairs || []).filter((pair) => pair && pair.id);
         out.pairs = pairs.map((pair) => ({ id: pair.id, left: pair.left }));
@@ -170,8 +202,22 @@ export function studentAnswerText(question: SnapshotQuestion | null, answer: any
         .filter((option: any) => option != null)
         .join(' / ');
     }
-    case 'tf':
+    case 'tf': {
+      // A grouped question is read statement by statement, so the wording names
+      // each statement and the answer the student gave for it.
+      if (hasStatements(question)) {
+        const map = statementAnswers(answer);
+        return (question.statements || [])
+          .filter((statement) => statement && statement.id)
+          .map((statement) => {
+            const given = map[statement.id];
+            const wording = given === true || given === 'true' ? 'درست' : given === false || given === 'false' ? 'نادرست' : '—';
+            return statement.text + ' ← ' + wording;
+          })
+          .join('؛ ');
+      }
       return answer === true || answer === 'true' ? 'درست' : 'نادرست';
+    }
     case 'numeric':
       return U.faNum(answer);
     case 'matching': {
@@ -204,7 +250,15 @@ export function correctAnswerText(question: SnapshotQuestion): string {
   if (question.type === 'matching') {
     return (question.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
   }
-  if (question.type === 'tf') return question.correct ? 'درست' : 'نادرست';
+  if (question.type === 'tf') {
+    if (hasStatements(question)) {
+      return (question.statements || [])
+        .filter((statement) => statement && statement.id)
+        .map((statement) => statement.text + ' ← ' + (statement.correct === true ? 'درست' : 'نادرست'))
+        .join('؛ ');
+    }
+    return question.correct ? 'درست' : 'نادرست';
+  }
   if (question.type === 'numeric') {
     const tolerance = Number(question.tolerance) || 0;
     return U.faNum(question.numericAnswer) + (tolerance > 0 ? ' (خطای مجاز: ' + U.faNum(tolerance) + ')' : '');

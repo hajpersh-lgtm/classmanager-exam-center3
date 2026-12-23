@@ -73,7 +73,18 @@
       if (indexes.length > 1) label = 'پاسخ‌های صحیح';
       indexes.forEach((index) => lines.push('گزینهٔ «' + optionLetter(index) + '» — ' + options[index]));
     } else if (type === 'tf') {
-      if (q.correct === true) lines.push('درست');
+      // A grouped true/false question states its answer statement by statement;
+      // a legacy one keeps its single boolean.
+      const statements = Array.isArray(q.statements) ? q.statements.filter((row) => row && row.text) : [];
+      if (statements.length) {
+        label = 'پاسخ گزاره‌ها';
+        statements.forEach((row, index) => {
+          const answer = row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : null;
+          if (answer == null) state = 'missing';
+          lines.push(U.faNum(index + 1) + '. ' + row.text + ' — ' + (answer || 'نامشخص')
+            + ' (' + U.faNum(Number(row.points) || 0) + ' نمره)');
+        });
+      } else if (q.correct === true) lines.push('درست');
       else if (q.correct === false) lines.push('نادرست');
       else state = 'missing';
     } else if (type === 'short' || type === 'fill') {
@@ -448,6 +459,38 @@
     const caseSensitive = h('input', { type: 'checkbox', checked: q.caseSensitive === true });
     const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
       q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+    // A grouped true/false question is edited statement by statement: each line
+    // is its text, its own درست/نادرست answer and its own mark.
+    const groupedStatements = Array.isArray(q.statements) && q.statements.length > 0;
+    const statements = D.textarea({
+      rows: Math.max(2, (q.statements || []).length),
+      value: (q.statements || []).map((row) => row.text + ' | '
+        + (row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : '') + ' | '
+        + String(Number(row.points) || 0)).join('\n'),
+      placeholder: 'هر گزاره در یک خط: متن | درست یا نادرست | بارم'
+    });
+
+    function statementLines(text) {
+      return String(text || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line, index) => {
+          const parts = line.split('|').map((part) => part.trim());
+          const answer = U.toLatinDigits(parts[1] || '').toLowerCase();
+          const rawPoints = U.toLatinDigits(parts[2] || '').replace(/[،,]/g, '').replace(/٫/g, '.');
+          const points = Number(rawPoints);
+          const original = (q.statements || [])[index];
+          return {
+            // The statement id is kept by position, so a saved student answer and
+            // a stored grading row keep pointing at the same statement.
+            id: original && original.id ? original.id : undefined,
+            text: parts[0] || '',
+            correct: answer === 'درست' || answer === 'true' ? true : answer === 'نادرست' || answer === 'false' ? false : null,
+            points: Number.isFinite(points) ? points : null
+          };
+        });
+    }
     let correctIndexes = Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [];
     const multiCorrectHost = h('div', { class: 'cmq-field-block' });
     const pairs = D.textarea({
@@ -514,7 +557,14 @@
         h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
       )
     );
-    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ درست/نادرست', tfCorrect,
+        groupedStatements ? 'برای سؤال گروهی، پاسخ هر گزاره در فهرست گزاره‌ها ثبت می‌شود.' : null),
+      groupedStatements
+        ? D.field('گزاره‌ها *', statements,
+            'هر گزاره در یک خط: متن | درست یا نادرست | بارم. مجموع بارم گزاره‌ها باید برابر بارم سؤال باشد.')
+        : null
+    );
     const matchingBlock = h('div', { class: 'cmq-field-block' },
       D.field('جفت‌های تطبیق', pairs, null, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -620,7 +670,14 @@
         patch.options = optionLines(optionsArea.value);
         patch.correctIndexes = correctIndexes.slice();
       } else if (type === 'tf') {
-        patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        const rows = statementLines(statements.value);
+        if (rows.length) patch.statements = rows;
+        else {
+          // Clearing every statement turns the question back into the legacy
+          // single-answer form, so the boolean control is what gets saved.
+          if (groupedStatements) patch.statements = [];
+          patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+        }
       } else if (type === 'matching') {
         patch.pairs = pairLines(pairs.value);
         patch.shuffleRight = shuffle.checked;

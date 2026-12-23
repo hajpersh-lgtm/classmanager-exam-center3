@@ -28,26 +28,38 @@
     const summaryHost = h('div');
     const feedback = D.textarea({ value: submission.feedback || '', rows: 3, placeholder: 'بازخورد کلی برای دانش‌آموز…' });
 
+    // The mark a row currently carries: what the teacher typed, or the mark the
+    // sheet already holds. A grouped question sums its statements.
+    function rowEarned(answer, index) {
+      const rows = inputs.filter((item) => item.index === index);
+      if (!rows.length) return Number(answer.teacherScore != null ? answer.teacherScore : answer.earned) || 0;
+      if (rows[0].statementId) {
+        return U.sum(rows, (item) => {
+          const raw = item.input.value.trim();
+          return raw === '' ? Number(item.autoEarned) || 0 : Number(raw) || 0;
+        });
+      }
+      const raw = rows[0].input.value.trim();
+      return raw === '' ? Number(answer.autoEarned != null ? answer.autoEarned : answer.earned) || 0 : Number(raw) || 0;
+    }
+
     function manualTotals() {
       let earned = 0;
       let pending = 0;
-      inputs.forEach((item) => {
-        const raw = item.input.value.trim();
-        if (raw === '') {
-          if (item.answer.teacherScore == null) pending += 1;
-          return;
+      submission.answers.forEach((answer, index) => {
+        earned += rowEarned(answer, index);
+        if (answer.requiresManual && answer.teacherScore == null) {
+          const row = inputs.find((item) => item.index === index);
+          if (!row || row.input.value.trim() === '') pending += 1;
         }
-        const value = Number(raw);
-        if (Number.isFinite(value)) earned += value;
       });
-      return { earned: earned, pending: pending };
+      return { earned: U.roundTo(earned, 2), pending: pending };
     }
 
     function renderSummary() {
       const manual = manualTotals();
-      const auto = U.sum(submission.answers.filter((a) => !a.requiresManual), (a) => Number(a.earned) || 0);
       const total = U.sum(submission.answers, (a) => Number(a.points) || 0);
-      const earned = U.roundTo(auto + manual.earned, 2);
+      const earned = manual.earned;
       summaryHost.textContent = '';
       summaryHost.appendChild(h('div', { class: 'summary-box' },
         h('div', { class: 'summary-metrics' },
@@ -70,8 +82,39 @@
         if (key) card.appendChild(h('div', { class: 'answer-key', text: 'پاسخ صحیح: ' + key }));
       }
       const controls = h('div', { class: 'grade-controls' });
-      if (answer.type === 'essay' || answer.requiresManual) {
-        if (answer.teacherScore == null) controls.appendChild(D.badge('در انتظار نمره دستی', 'orange'));
+      const statements = Array.isArray(answer.statements) ? answer.statements : [];
+      if (statements.length) {
+        // A grouped true/false question is adjusted statement by statement; the
+        // question's own mark is the sum of them.
+        statements.forEach((statement) => {
+          const auto = statement.autoEarned != null ? statement.autoEarned : statement.earned;
+          const input = D.input({
+            type: 'number',
+            min: '0',
+            max: String(statement.points),
+            step: '0.25',
+            value: statement.teacherScore == null ? '' : String(statement.teacherScore),
+            dir: 'ltr',
+            placeholder: '۰ تا ' + U.faNum(statement.points)
+          });
+          input.addEventListener('input', renderSummary);
+          inputs.push({
+            index: index,
+            input: input,
+            max: Number(statement.points),
+            answer: answer,
+            statementId: statement.id,
+            autoEarned: auto
+          });
+          controls.appendChild(h('div', { class: 'field-row' },
+            h('span', { text: statement.text }),
+            h('span', { class: 'grade-status', text: 'نمره خودکار: ' + U.faNum(auto) }),
+            input
+          ));
+        });
+      } else {
+        if (answer.requiresManual && answer.teacherScore == null) controls.appendChild(D.badge('در انتظار نمره دستی', 'orange'));
+        const auto = answer.autoEarned != null ? answer.autoEarned : answer.earned;
         const scoreInput = D.input({
           type: 'number',
           min: '0',
@@ -83,12 +126,13 @@
         });
         scoreInput.setAttribute('aria-label', 'نمره سؤال ' + U.faNum(index + 1));
         scoreInput.addEventListener('input', renderSummary);
-        inputs.push({ index: index, input: scoreInput, max: Number(answer.points), answer: answer });
-        controls.appendChild(D.field('نمره سؤال', scoreInput, 'بین صفر و ' + U.faNum(answer.points)));
-      } else {
-        const tone = answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray';
-        controls.appendChild(D.badge(answer.isCorrect === true ? 'پاسخ صحیح' : answer.isCorrect === false ? 'پاسخ نادرست' : 'بدون پاسخ', tone));
-        controls.appendChild(h('span', { class: 'grade-status', text: U.faNum(answer.earned) + ' از ' + U.faNum(answer.points) + ' نمره (خودکار)' }));
+        inputs.push({ index: index, input: scoreInput, max: Number(answer.points), answer: answer, autoEarned: auto });
+        if (!answer.requiresManual) {
+          const tone = answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray';
+          controls.appendChild(D.badge(answer.isCorrect === true ? 'پاسخ صحیح' : answer.isCorrect === false ? 'پاسخ نادرست' : 'بدون پاسخ', tone));
+        }
+        controls.appendChild(D.field('نمره سؤال', scoreInput,
+          'نمره خودکار: ' + U.faNum(auto) + ' — بین صفر و ' + U.faNum(answer.points) + ' و مضربی از ۰٫۲۵'));
       }
       card.appendChild(controls);
       questionHost.appendChild(card);
@@ -100,7 +144,16 @@
         const item = inputs[i];
         const raw = item.input.value.trim();
         if (raw === '') {
-          scores[item.index] = null;
+          if (item.statementId) {
+            // An emptied statement clears its adjustment instead of zeroing it.
+            const bucket = scores[item.index] && typeof scores[item.index] === 'object'
+              ? scores[item.index]
+              : { statements: {} };
+            bucket.statements[item.statementId] = '';
+            scores[item.index] = bucket;
+          } else {
+            scores[item.index] = null;
+          }
           continue;
         }
         const value = Number(raw);
@@ -109,8 +162,21 @@
           item.input.focus();
           throw new Error('نمره سؤال ' + U.faNum(item.index + 1) + ' باید بین صفر و ' + U.faNum(item.max) + ' باشد.');
         }
+        if (!CM.scoring.isQuarter(value)) {
+          item.input.setAttribute('aria-invalid', 'true');
+          item.input.focus();
+          throw new Error(CM.scoring.QUARTER_MESSAGE);
+        }
         item.input.removeAttribute('aria-invalid');
-        scores[item.index] = value;
+        if (item.statementId) {
+          const bucket = scores[item.index] && typeof scores[item.index] === 'object'
+            ? scores[item.index]
+            : { statements: {} };
+          bucket.statements[item.statementId] = value;
+          scores[item.index] = bucket;
+        } else {
+          scores[item.index] = value;
+        }
       }
       return scores;
     }

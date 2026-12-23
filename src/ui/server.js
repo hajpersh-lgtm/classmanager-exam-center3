@@ -954,7 +954,39 @@
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
-      if (question.type === 'mcq' || question.type === 'tf') {
+      // A grouped true/false question is answered statement by statement: each
+      // statement keeps its own درست/نادرست choice, and the saved answer maps
+      // every statement id to the boolean the student chose.
+      const statements = question.type === 'tf' && Array.isArray(question.statements) ? question.statements : [];
+      if (statements.length) {
+        const saved = answers[question.id];
+        const savedMap = saved && typeof saved === 'object' && !Array.isArray(saved)
+          ? (saved.statements && typeof saved.statements === 'object' && !Array.isArray(saved.statements) ? saved.statements : saved)
+          : {};
+        statements.forEach((statement) => {
+          const row = h('div', { class: 'field-row' },
+            h('span', { text: statement.text }),
+            h('div', { class: 'inline' }, [true, false].map((value) => {
+              const input = h('input', {
+                type: 'radio',
+                name: 'q-' + question.id + '-' + statement.id,
+                checked: savedMap[statement.id] === value,
+                onchange: () => {
+                  const live = answers[question.id];
+                  const currentMap = live && typeof live === 'object' && !Array.isArray(live)
+                    ? (live.statements && typeof live.statements === 'object' && !Array.isArray(live.statements) ? live.statements : live)
+                    : {};
+                  const next = Object.assign({}, currentMap);
+                  next[statement.id] = value;
+                  save(question.id, { statements: next });
+                }
+              });
+              return h('label', { class: 'check' }, input, h('span', { text: value ? 'درست' : 'نادرست' }));
+            }))
+          );
+          body.appendChild(row);
+        });
+      } else if (question.type === 'mcq' || question.type === 'tf') {
         const options = question.type === 'tf' ? ['درست', 'نادرست'] : question.options;
         options.forEach((option, index) => {
           const value = question.type === 'tf' ? index === 0 : index;

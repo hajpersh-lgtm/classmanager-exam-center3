@@ -350,6 +350,25 @@
   }
 
   /**
+   * A true/false question's answer, read as a whole. A grouped question lists
+   * every statement with its own answer; a legacy one is a single word. Shared
+   * by every screen that shows a question's key, so a grouped question never
+   * reads as an unanswered single boolean.
+   */
+  function tfAnswerSummary(question) {
+    const q = question || {};
+    const statements = Array.isArray(q.statements) ? q.statements.filter((row) => row && row.text) : [];
+    if (statements.length) {
+      return statements
+        .map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : '—'))
+        .join('؛ ');
+    }
+    if (q.correct === true) return 'درست';
+    if (q.correct === false) return 'نادرست';
+    return '';
+  }
+
+  /**
    * Normalizes a question draft coming from a form or an imported backup.
    * Unknown fields are preserved by the caller through mergeKeepUnknown.
    */
@@ -766,6 +785,7 @@
     normalizeCorrectIndexes,
     normalizeMatchingPairs,
     normalizeStatements,
+    tfAnswerSummary,
     matchingRightId,
     ensureMatchingRightIds,
     snapshotFromBankQuestion
