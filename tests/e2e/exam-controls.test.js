@@ -119,6 +119,11 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
       order,
       'the order is stored on the attempt, so a reload cannot reshuffle it'
     );
+    assert.equal(
+      reloaded.furthestIndex,
+      0,
+      'a reloaded sheet reads its progress from the server, not from the browser'
+    );
   });
 
   await t.test('3. a write behind the furthest question is refused', async () => {
@@ -136,6 +141,13 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
       'a write to an earlier question is refused, not silently accepted: ' + JSON.stringify(back.body)
     );
 
+    const behind = await student.put('/student/attempts/' + attemptId + '/answers/' + order[1], { answer: 0 });
+    assert.equal(
+      behind.status,
+      409,
+      'every question behind the furthest one is refused, not only the first: ' + JSON.stringify(behind.body)
+    );
+
     const after = expect(await student.get('/student/attempts/' + attemptId), 200, 'reload after the refusal');
     assert.equal(after.answers[order[0]], undefined, 'the refused answer was not stored');
     assert.equal(after.furthestIndex, 2, 'a refused write does not move the counter');
@@ -146,6 +158,10 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
       'answer the fourth question'
     );
     assert.equal(fourth.furthestIndex, 3, 'moving forward is still allowed');
+
+    const resumed = expect(await student.get('/student/attempts/' + attemptId), 200, 're-enter the attempt');
+    assert.equal(resumed.furthestIndex, 3, 're-entering the exam reports the last question the student may open');
+    assert.equal(resumed.answers[order[0]], undefined, 'the refused answer is still absent after re-entering');
   });
 
   await t.test('4. a supervision event is recorded server-side and reaches the teacher', async () => {

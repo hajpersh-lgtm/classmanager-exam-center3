@@ -902,6 +902,29 @@
     }
   }
 
+  /**
+   * The server refuses a write to a question behind the furthest one reached
+   * when an exam forbids going back (`saveAnswer` in attempts.service.ts), so
+   * the sheet offers exactly the same window: the furthest question and the one
+   * right after it. Everything behind it is locked, not merely discouraged.
+   */
+  function questionIsOpen(allowPreviousQuestion, furthest, index) {
+    // Only an explicit `false` locks: a snapshot saved before the control
+    // existed carries no key, and the API reports the permissive default for it.
+    if (allowPreviousQuestion !== false) return true;
+    return index >= furthest && index <= furthest + 1;
+  }
+
+  /**
+   * The question a sheet opens on. A reload must not drop the student onto a
+   * question the server would refuse to save, so a «no going back» attempt
+   * resumes on the furthest question it reports.
+   */
+  function initialQuestionIndex(allowPreviousQuestion, furthest, total) {
+    if (allowPreviousQuestion !== false) return 0;
+    return Math.max(0, Math.min(furthest, Math.max(0, total - 1)));
+  }
+
   function renderAttempt(attempt) {
     const host = app();
     const timerLabel = h('span', { class: 'badge badge-orange', text: '—' });
@@ -916,20 +939,21 @@
     let furthest = Number(attempt.furthestIndex) || 0;
     // Resuming a «no going back» exam opens the question the student last
     // reached; behind it the server would refuse the write anyway.
-    let active = controls.allowPreviousQuestion
-      ? 0
-      : Math.max(0, Math.min(furthest, (attempt.exam.questions || []).length - 1));
-    /**
-     * Which questions the sheet may open. With «no going back» the server refuses
-     * a write to anything behind the furthest question, so the sheet does not
-     * offer it either: the student may move one question past the furthest one
-     * reached, and no further.
-     */
+    let active = initialQuestionIndex(
+      controls.allowPreviousQuestion,
+      furthest,
+      (attempt.exam.questions || []).length
+    );
+    // Which questions the sheet may open. The decision is the server's own rule,
+    // kept in one testable place.
     function canOpen(index) {
-      if (controls.allowPreviousQuestion) return true;
-      // Previously reached questions are locked too: the server rejects writes behind furthest.
-      // Only the current furthest question and the next sequential question may be opened.
-      return index >= furthest && index <= furthest + 1;
+      return questionIsOpen(controls.allowPreviousQuestion, furthest, index);
+    }
+    // The «بعدی» button of the question on screen, refreshed when the server
+    // reports progress instead of re-rendering the answer being read.
+    let nextButton = null;
+    function nextDisabled() {
+      return active >= attempt.exam.questions.length - 1 || !canOpen(active + 1);
     }
     // Countdown anchored to the server's own clock: a wrong device clock or a
     // throttled background tab cannot stretch the exam past its expiry.
@@ -954,15 +978,27 @@
     }
 
     const navHost = h('div', { class: 'chip-row' });
+    // Why a chip is locked: a question already left behind cannot be reopened,
+    // and one beyond the next has not been reached yet.
+    function lockReason(index) {
+      return index < furthest
+        ? 'در این آزمون بازگشت به سؤال‌های قبلی مجاز نیست.'
+        : 'پس از پاسخ دادن به سؤال فعلی باز می‌شود.';
+    }
     function renderNav() {
       navHost.textContent = '';
       attempt.exam.questions.forEach((question, index) => {
         const answered = answers[question.id] !== undefined && answers[question.id] !== '' && answers[question.id] !== null;
+        // A question the sheet may not open is disabled, not hidden: the student
+        // still sees how far the exam goes. A real `disabled` button takes no
+        // click and no tab stop, so a locked chip can never send the write the
+        // server would answer with 409.
+        const open = canOpen(index);
         navHost.appendChild(h('button', {
           type: 'button',
-          // A question the sheet may not open is disabled, not hidden: the
-          // student still sees how far the exam goes.
-          disabled: !canOpen(index),
+          disabled: !open,
+          title: open ? null : lockReason(index),
+          'aria-label': open ? null : 'سؤال ' + U.faNum(index + 1) + ' — قفل شده',
           class: 'chip chip-btn' + (index === active ? ' active' : '') + (answered ? ' answered' : '') + (flags.has(question.id) ? ' flagged' : ''),
           onclick: () => { active = index; renderQuestion(); renderNav(); }
         }, h('span', { text: U.faNum(index + 1) })));
@@ -988,6 +1024,9 @@
           if (Number.isFinite(reported) && reported > furthest) {
             furthest = reported;
             renderNav();
+            // The question on screen is untouched, only its «بعدی» control
+            // follows the progress the server just reported.
+            if (nextButton) nextButton.disabled = nextDisabled();
           }
         })
         .catch((error) => {
@@ -1000,6 +1039,7 @@
 
     function renderQuestion() {
       const question = attempt.exam.questions[active];
+      nextButton = null;
       // An exam published without questions must not crash the sheet; the
       // student can still deliver it (the server grades it as it is).
       if (!question) {
@@ -1123,15 +1163,16 @@
 
       // «قبلی» is absent, not merely disabled, when the exam forbids going back:
       // there is no gesture left that would reach an earlier question.
+      nextButton = D.button('بعدی', {
+        variant: 'secondary',
+        disabled: nextDisabled(),
+        onclick: () => { active += 1; renderQuestion(); renderNav(); }
+      });
       const footer = h('div', { class: 'btn-row' },
         controls.allowPreviousQuestion
           ? D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => { active -= 1; renderQuestion(); renderNav(); } })
           : null,
-        D.button('بعدی', {
-          variant: 'secondary',
-          disabled: active >= attempt.exam.questions.length - 1 || !canOpen(active + 1),
-          onclick: () => { active += 1; renderQuestion(); renderNav(); }
-        })
+        nextButton
       );
       setView(questionHost, body);
       questionHost.appendChild(footer);
@@ -1228,5 +1269,13 @@
     enterSession: enterSession,
     renderAuth: renderAuth
   };
-  CM.server = { start: start, state: state, matchingRightOptions: matchingRightOptions };
+  CM.server = {
+    start: start,
+    state: state,
+    matchingRightOptions: matchingRightOptions,
+    // The «no going back» sheet rules, exported so the unit tests pin them to
+    // the server's own contract instead of reading the source.
+    questionIsOpen: questionIsOpen,
+    initialQuestionIndex: initialQuestionIndex
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
