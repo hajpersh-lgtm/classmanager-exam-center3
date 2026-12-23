@@ -47,8 +47,13 @@ test('type selection is a global three-stage process, not a per-question default
 
 test('the prompt evaluates all six types by their real structural requirements', () => {
   const text = prompt.build();
-  assert.match(text, /single_choice: یک پاسخ صحیح مشخص/);
-  assert.match(text, /multiple_select: فقط وقتی استفاده کن که دست‌کم دو پاسخ صحیح مستقل/);
+  assert.match(text, /single_choice: دقیقاً یک گزینهٔ صحیح و دست‌کم یک گزینهٔ انحرافیِ قطعاً نادرست/);
+  assert.match(text, /محدودیت «فقط از PDF» به معنی ممنوعیت ساخت گزینهٔ غلط نیست/);
+  assert.match(text, /جابه‌جایی ویژگی‌ها یا پاسخ‌های دو مفهوم/);
+  assert.match(text, /نبودنِ یک ادعا در سند، به‌تنهایی اثبات نادرستی آن نیست/);
+  assert.match(text, /دقیقاً یکی باید درست و تمام گزینه‌های دیگر باید به‌طور مستند نادرست باشند/);
+  assert.match(text, /اگر همهٔ گزینه‌های منبع صحیح‌اند/);
+  assert.match(text, /حداقل دو گزینهٔ صحیحِ مستقل و قابل اثبات و حداقل یک گزینهٔ انحرافیِ قطعاً نادرست/);
   assert.match(text, /true_false: یک گزاره روشن و تک‌موضوعی/);
   assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
   assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
@@ -160,7 +165,7 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
 });
 
 test('prompt version 2.1.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '2.1.0');
+  assert.equal(prompt.version, '2.2.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
