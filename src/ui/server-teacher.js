@@ -4104,6 +4104,13 @@
       // and a grouped true/false question is adjusted statement by statement.
       const scoreInputs = [];
       const statementInputs = [];
+      // The teacher's own note travels with the released result, so it is
+      // written once for the whole sheet, never per question.
+      const feedback = D.textarea({
+        rows: 3,
+        value: (submission.questions || []).map((row) => row.feedback).find((value) => value) || '',
+        placeholder: 'بازخورد برای دانش‌آموز (اختیاری)…'
+      });
       const m = D.modal({ title: 'تصحیح ' + submission.studentName, subtitle: submission.examTitle, wide: true });
       (submission.questions || []).forEach((question, index) => {
         // The server sends the wording the student saw (option text, درست/نادرست,
@@ -4170,6 +4177,11 @@
           )
         );
       });
+      // The note is saved with the marks and reaches the student only with the
+      // released result, never before the teacher publishes it.
+      m.body.appendChild(
+        D.field('بازخورد برای دانش‌آموز', feedback, 'این متن همراه نتیجه، پس از انتشار، به دانش‌آموز نشان داده می‌شود.')
+      );
       m.footer.appendChild(
         D.button('ذخیره نمره‌ها', {
           variant: 'secondary',
@@ -4188,7 +4200,7 @@
                 bucket.statements[entry.id] = entry.input.value === '' ? '' : Number(entry.input.value);
                 scores[entry.index] = bucket;
               });
-              await client().patch('/submissions/' + attemptId + '/grade', { scores: scores });
+              await client().patch('/submissions/' + attemptId + '/grade', { scores: scores, feedback: feedback.value });
               D.toast('نمره‌ها ذخیره شد.', 'success');
               m.close();
               load();

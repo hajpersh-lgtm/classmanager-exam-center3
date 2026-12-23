@@ -138,6 +138,11 @@ test('manual score adjustment — statements, limits and history', async (t) => 
         422,
         'a statement mark above its own mark is refused'
       );
+      assert.equal(
+        (await grade({ [tfIndex]: 3 })).status,
+        422,
+        'one number for a grouped question is refused: it is marked statement by statement'
+      );
     });
 
     await t.test('4. a question index and a statement id that are not on the sheet are refused', async () => {
@@ -205,6 +210,11 @@ test('manual score adjustment — statements, limits and history', async (t) => 
         (await route(built.tf.id, { statements: { stmt_not_on_this_question: 1 } })).status,
         422,
         'an unknown statement id is refused'
+      );
+      assert.equal(
+        (await route(built.tf.id, { score: 3 })).status,
+        422,
+        'a single number for a grouped question is refused here too'
       );
       const saved = expect(await route(built.mcq.id, { score: 2 }), 200, 'adjust one question');
       sheet = saved;

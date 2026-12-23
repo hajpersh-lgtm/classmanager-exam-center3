@@ -163,6 +163,39 @@ test('review card — a rewritten key gets its own confirmation action, apart fr
   assert.ok(done.textContent.indexOf('پاسخ تأییدشده') >= 0, 'the confirmed key is shown as confirmed');
 });
 
+test('review card — correcting only the question text never claims the answer key was rewritten', () => {
+  const calls = [];
+  const draft = completeDraft();
+  const card = renderCard(draft, { onSave: (patch) => calls.push(patch) });
+  const textArea = findAll(card, (node) => node.tagName === 'TEXTAREA')[0];
+  assert.ok(textArea, 'the text field is rendered');
+  textArea.value = draft.text + ' (ویرایش متن)';
+  const save = buttons(card).find((button) => button.textContent.indexOf('ذخیره و بستن') >= 0);
+  assert.ok(save, 'the card offers a save button');
+  save.click();
+  assert.equal(calls.length, 1, 'the save is reported once');
+  const patch = calls[0];
+  assert.equal(patch.text, draft.text + ' (ویرایش متن)', 'the corrected text travels');
+  // An answer field in the patch is what marks the key as teacher-rewritten, so
+  // a save that touched only the wording must not carry one.
+  ['correct', 'correctIndexes', 'statements', 'pairs', 'numericAnswer', 'tolerance', 'acceptedAnswers', 'caseSensitive'].forEach((key) => {
+    assert.equal(Object.prototype.hasOwnProperty.call(patch, key), false, 'the untouched answer field «' + key + '» is not sent');
+  });
+});
+
+test('review card — a changed answer key still travels in the patch', () => {
+  const calls = [];
+  const draft = completeDraft();
+  const card = renderCard(draft, { onSave: (patch) => calls.push(patch) });
+  const answer = findAll(card, (node) => node.tagName === 'SELECT' && String(node.value) === '0')[0];
+  assert.ok(answer, 'the answer control is rendered with the draft value');
+  answer.value = '1';
+  const save = buttons(card).find((button) => button.textContent.indexOf('ذخیره و بستن') >= 0);
+  save.click();
+  assert.equal(calls.length, 1, 'the save is reported once');
+  assert.equal(calls[0].correct, 1, 'the changed key travels in the patch');
+});
+
 test('review card — the missing-fields notice lists exactly what the server requires', () => {
   const draft = completeDraft({ subject: '', chapter: '', topic: '' });
   const notice = C.missingFieldsNotice(draft);

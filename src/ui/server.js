@@ -818,7 +818,14 @@
       D.statCard('نمره', U.faNum(result.result.score) + ' از ' + U.faNum(result.result.total)),
       D.statCard('درصد', U.faNum(result.result.percentage) + '٪')
     ));
-    (result.result.answers || []).forEach((answer, index) => {
+    const answers = result.result.answers || [];
+    // A note written for the whole sheet (the teacher's feedback box) is the
+    // same on every answer, so it is shown once above the questions; a note
+    // that belongs to one answer stays beside that answer.
+    const notes = answers.map((answer) => String(answer.feedback || ''));
+    const sheetNote = notes.length && notes.every((note) => note && note === notes[0]) ? notes[0] : '';
+    if (sheetNote) modal.body.appendChild(h('p', { class: 'muted', text: 'نظر معلم: ' + sheetNote }));
+    answers.forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
@@ -834,9 +841,9 @@
                 : JSON.stringify(answer.answer == null ? '' : answer.answer))
         }),
         answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
-        // The teacher's own written feedback on a manually graded answer reaches
-        // the student with the released result, not only the score.
-        answer.feedback ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
+        // A note that belongs to this answer alone (an adjusted question) stays
+        // with it; the note written for the whole sheet was already shown above.
+        answer.feedback && answer.feedback !== sheetNote ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
         answer.explanation ? h('p', { class: 'muted', text: 'توضیح: ' + answer.explanation }) : null
       ));
     });

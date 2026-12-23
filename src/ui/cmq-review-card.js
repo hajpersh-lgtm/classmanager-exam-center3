@@ -647,6 +647,74 @@
     fields.addEventListener('input', dirty);
     fields.addEventListener('change', dirty);
 
+    /**
+     * The answer fields this save really changes.
+     *
+     * Every answer control is pre-filled from the draft, so a field equal to the
+     * draft's own value is left out of the patch. `applyDraftPatch` reads an
+     * answer field in the patch as "the teacher rewrote this key": it moves the
+     * provenance to `teacher_confirmed` and clears the answer confirmation. An
+     * untouched key must not travel, or correcting a question's text would report
+     * a rewrite that never happened and demand a confirmation for an answer
+     * nobody changed.
+     */
+    function answerPatch(type) {
+      const out = {};
+      const typeChanged = type !== q.type;
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const statementsOf = (rows) =>
+        (rows || []).map((row) => [
+          String(row.text || ''),
+          row.correct === true ? true : row.correct === false ? false : null,
+          Number(row.points) || 0
+        ]);
+      if (type === 'mcq') {
+        const next = correct.value === '' ? null : Number(correct.value);
+        if (typeChanged || next !== (q.correct == null ? null : Number(q.correct))) out.correct = next;
+      } else if (type === 'multi') {
+        const next = correctIndexes.slice().sort();
+        const current = (Array.isArray(q.correctIndexes) ? q.correctIndexes : []).slice().sort();
+        if (typeChanged || !same(next, current)) out.correctIndexes = correctIndexes.slice();
+      } else if (type === 'tf') {
+        const rows = statementLines(statements.value);
+        if (rows.length) {
+          if (typeChanged || !same(statementsOf(rows), statementsOf(q.statements))) out.statements = rows;
+        } else if (groupedStatements) {
+          // Clearing every statement turns the question back into the legacy
+          // single-answer form, so the boolean control is what gets saved.
+          out.statements = [];
+        } else {
+          const next = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+          const current = q.correct === true ? true : q.correct === false ? false : null;
+          if (typeChanged || next !== current) out.correct = next;
+        }
+      } else if (type === 'matching') {
+        const next = pairLines(pairs.value);
+        const current = (Array.isArray(q.pairs) ? q.pairs : []).map((row) => [String(row.left || ''), String(row.right || '')]);
+        if (typeChanged || !same(next.map((row) => [row.left, row.right]), current)) out.pairs = next;
+        if (typeChanged || shuffle.checked !== (q.shuffleRight === true)) out.shuffleRight = shuffle.checked;
+      } else if (type === 'numeric') {
+        const next = numericAnswer.value === '' ? null : Number(numericAnswer.value);
+        const current = q.numericAnswer == null || q.numericAnswer === '' ? null : Number(q.numericAnswer);
+        if (typeChanged || next !== current) out.numericAnswer = next;
+        const tolerance = Number(tolerance.value) || 0;
+        if (typeChanged || tolerance !== (Number(q.tolerance) || 0)) out.tolerance = tolerance;
+      } else if (type === 'short' || type === 'fill') {
+        const next = optionLines(accepted.value);
+        const current = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).map((row) => String(row));
+        if (typeChanged || !same(next, current)) out.acceptedAnswers = next;
+        if (typeChanged || caseSensitive.checked !== (q.caseSensitive === true)) out.caseSensitive = caseSensitive.checked;
+      } else if (type === 'essay' && typeChanged) {
+        // Converting to a descriptive question drops the key it had.
+        out.correct = null;
+        out.correctIndexes = [];
+        out.pairs = [];
+        out.numericAnswer = null;
+        out.acceptedAnswers = [];
+      }
+      return out;
+    }
+
     function buildPatch() {
       const type = typeSelect.value;
       const patch = {
@@ -663,38 +731,9 @@
         formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
       };
       if (grade) patch.grade = grade.value;
-      if (type === 'mcq') {
-        patch.options = optionLines(optionsArea.value);
-        patch.correct = correct.value === '' ? null : Number(correct.value);
-      } else if (type === 'multi') {
-        patch.options = optionLines(optionsArea.value);
-        patch.correctIndexes = correctIndexes.slice();
-      } else if (type === 'tf') {
-        const rows = statementLines(statements.value);
-        if (rows.length) patch.statements = rows;
-        else {
-          // Clearing every statement turns the question back into the legacy
-          // single-answer form, so the boolean control is what gets saved.
-          if (groupedStatements) patch.statements = [];
-          patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
-        }
-      } else if (type === 'matching') {
-        patch.pairs = pairLines(pairs.value);
-        patch.shuffleRight = shuffle.checked;
-      } else if (type === 'numeric') {
-        patch.numericAnswer = numericAnswer.value === '' ? null : Number(numericAnswer.value);
-        patch.tolerance = Number(tolerance.value) || 0;
-      } else if (type === 'short' || type === 'fill') {
-        patch.acceptedAnswers = optionLines(accepted.value);
-        patch.caseSensitive = caseSensitive.checked;
-      } else if (type === 'essay') {
-        patch.options = [];
-        patch.correct = null;
-        patch.correctIndexes = [];
-        patch.pairs = [];
-        patch.numericAnswer = null;
-        patch.acceptedAnswers = [];
-      }
+      if (type === 'mcq' || type === 'multi') patch.options = optionLines(optionsArea.value);
+      if (type === 'essay' && type !== q.type) patch.options = [];
+      Object.assign(patch, answerPatch(type));
       return patch;
     }
 

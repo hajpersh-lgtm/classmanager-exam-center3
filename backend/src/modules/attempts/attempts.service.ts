@@ -263,15 +263,18 @@ export class AttemptsService {
     await this.requireStudent(studentId);
     const attempt = await this.requireOwnedAttempt(studentId, attemptId);
 
+    // A repeated submit answers in the student's own shape, never the teacher's:
+    // the sheet's mark may only reach the student through a released result, so
+    // a second submit must not hand back a score the teacher has not published.
     if (attempt.status !== 'in_progress') {
       const record = await this.grading.findOne({ where: { attemptId } });
-      return { duplicate: true, status: attempt.status, submission: record ? this.teacherSummary(record) : null };
+      return { duplicate: true, status: attempt.status, submission: record ? this.studentSubmission(record) : null };
     }
 
     const state = await this.expireIfNeeded(attempt);
     if (state.expired) {
       const record = await this.grading.findOne({ where: { attemptId } });
-      return { expired: true, duplicate: false, status: 'expired', submission: record ? this.teacherSummary(record) : null };
+      return { expired: true, duplicate: false, status: 'expired', submission: record ? this.studentSubmission(record) : null };
     }
 
     // The claim inside gradeAttempt makes the in_progress → submitted
@@ -283,7 +286,7 @@ export class AttemptsService {
       return {
         duplicate: true,
         status: fresh ? fresh.status : 'submitted',
-        submission: record ? this.teacherSummary(record) : null
+        submission: record ? this.studentSubmission(record) : null
       };
     }
     return { duplicate: false, expired: false, status: graded.status, submission: this.studentSubmission(graded) };
@@ -1107,6 +1110,12 @@ export class AttemptsService {
       row.teacherScore = adjusted ? row.earned : null;
       return adjusted;
     }
+    // A grouped true/false row is marked statement by statement only. One number
+    // for the whole question would leave the row's own mark disagreeing with the
+    // statements it is made of, so it is refused instead of stored.
+    if (statements.length) {
+      throw errors.validation('این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمرهٔ هر گزاره را جداگانه ثبت کنید.');
+    }
     if (raw === '' || raw == null) {
       row.teacherScore = null;
       row.earned = row.autoEarned != null ? row.autoEarned : row.earned;
@@ -1340,15 +1349,6 @@ export class AttemptsService {
       return value;
     }
     throw errors.validation('نوع سؤال پشتیبانی نمی‌شود.');
-  }
-
-  private teacherSummary(record: GradingRecord) {
-    return {
-      attemptId: record.attemptId,
-      status: record.status,
-      score: Number(record.total),
-      total: Number(record.maxScore)
-    };
   }
 
   private studentSubmission(record: GradingRecord) {
