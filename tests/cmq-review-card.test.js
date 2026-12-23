@@ -205,3 +205,24 @@ test('review card — the missing-fields notice lists exactly what the server re
   assert.ok(text.indexOf('فصل') >= 0, 'the missing chapter is named');
   assert.equal(C.missingFieldsNotice(completeDraft()), null, 'a complete draft gets no notice');
 });
+
+test('review card — an unsaved edit is shown on the card itself', () => {
+  const draft = completeDraft();
+  const clean = renderCard(draft);
+  assert.equal(
+    findAll(clean, (node) => node.textContent === 'ذخیره‌نشده').length,
+    0,
+    'a saved card carries no unsaved badge'
+  );
+  const unsaved = renderCard(draft, { unsaved: true });
+  assert.equal(
+    findAll(unsaved, (node) => node.textContent === 'ذخیره‌نشده').length,
+    1,
+    'an unsaved card says so'
+  );
+  assert.equal(
+    findAll(unsaved, (node) => node.textContent === 'تأییدشده').length,
+    0,
+    'an unsaved draft is never shown as approved'
+  );
+});

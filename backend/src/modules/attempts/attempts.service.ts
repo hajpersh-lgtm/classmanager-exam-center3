@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
   Exam,
   ExamAnswer,
@@ -28,6 +28,12 @@ import {
 } from '../exams/snapshot';
 
 const U = shared.util;
+
+/**
+ * The longest teacher note this API stores. Longer text is refused with a
+ * message, never cut short, so a stored note is always the whole note.
+ */
+const FEEDBACK_MAX_LENGTH = 2000;
 
 @Injectable()
 export class AttemptsService {
@@ -466,65 +472,72 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
-    if (record.status === 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی شده است.');
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
+    // The note is validated before the sheet is locked, so a value the API does
+    // not accept never waits for a lock and never reaches the stored row.
+    const note = this.readFeedback(feedback);
 
-    const details: any = record.details || {};
-    const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
-    const map = scores || {};
-    // What each row carried before this save, so the audit entry states the
-    // previous mark beside the new one instead of only that something was saved.
-    const before = questions.map((row) => this.scoreSnapshot(row));
+    await this.writeSheet(existing.id, async (tx, record) => {
+      const details: any = record.details || {};
+      const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
+      const map = scores || {};
+      // What each row carried before this save, so the audit entry states the
+      // previous mark beside the new one instead of only that something was saved.
+      const before = questions.map((row) => this.scoreSnapshot(row));
+      const beforeNotes = questions.map((row) => String(row.feedback || ''));
 
-    // Every provided score is validated before anything is written, so a bad
-    // value never leaves the sheet half-adjusted. Any question may be adjusted —
-    // an automatically graded one included — as long as the value is a whole
-    // quarter within that question's own mark.
-    for (const key of Object.keys(map)) {
-      const index = Number(key);
-      const row = questions[index];
-      if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
-      const label = String(row.text || '').slice(0, 40);
-      if (this.adjustAnswerRow(row, map[key], label)) {
-        row.adjustedAt = new Date().toISOString();
-        row.adjustedBy = userId;
+      // Every provided score is validated before anything is written, so a bad
+      // value never leaves the sheet half-adjusted. Any question may be adjusted —
+      // an automatically graded one included — as long as the value is a whole
+      // quarter within that question's own mark.
+      for (const key of Object.keys(map)) {
+        const index = Number(key);
+        const row = questions[index];
+        if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
+        const label = String(row.text || '').slice(0, 40);
+        if (this.adjustAnswerRow(row, map[key], label)) {
+          row.adjustedAt = new Date().toISOString();
+          row.adjustedBy = userId;
+        }
       }
-    }
-    if (typeof feedback === 'string') {
-      questions.forEach((row) => {
-        row.feedback = feedback;
-      });
-    }
-
-    const totals = this.gradingTotals(questions, Number(record.maxScore));
-    const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
-    // The marks this save moved, each with the mark it had before it.
-    const changes = questions
-      .map((row, index) => this.scoreChange(row, before[index]))
-      .filter((change) => change !== null);
-
-    await this.grading.update(
-      { id: record.id },
-      {
-        autoScore: String(totals.autoScore),
-        manualScore: String(totals.manualScore),
-        total: String(totals.total),
-        status: this.gradingStatus(questions),
-        details: { ...details, questions },
-        gradedBy: userId,
-        updatedAt: new Date()
+      if (note !== undefined) {
+        questions.forEach((row) => {
+          row.feedback = note;
+        });
       }
-    );
-    await this.audit.record({
-      workspaceId: attempt.workspaceId,
-      actorUserId: userId,
-      action: 'grading.saved',
-      entity: 'attempt',
-      entityId: attemptId,
-      // `changes` keeps the history the standard asks for: the previous mark,
-      // the new one, the teacher (the actor on this event) and the moment.
-      metadata: { pending, total: totals.total, changes }
+
+      const totals = this.gradingTotals(questions, Number(record.maxScore));
+      const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
+      // The marks this save moved, each with the mark it had before it.
+      const changes = questions
+        .map((row, index) => this.scoreChange(row, before[index]))
+        .filter((change) => change !== null);
+      const noteChanges = this.feedbackChanges(questions, beforeNotes);
+
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        {
+          autoScore: String(totals.autoScore),
+          manualScore: String(totals.manualScore),
+          total: String(totals.total),
+          status: this.gradingStatus(questions),
+          details: { ...details, questions },
+          gradedBy: userId,
+          updatedAt: new Date()
+        }
+      );
+      await this.audit.record({
+        workspaceId: attempt.workspaceId,
+        actorUserId: userId,
+        action: 'grading.saved',
+        entity: 'attempt',
+        entityId: attemptId,
+        // `changes` keeps the history the standard asks for: the previous mark,
+        // the new one, the teacher (the actor on this event) and the moment.
+        // `feedback` records the note's operation without copying its text.
+        metadata: { pending, total: totals.total, changes, feedback: noteChanges }
+      }, tx);
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -549,55 +562,62 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
-    if (record.status === 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی شده است.');
-
-    const details: any = record.details || {};
-    const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
-    const row = questions.find((entry) => entry && entry.questionId === questionId);
-    if (!row) throw errors.notFound('این سؤال در پاسخ‌برگ نیست.');
-
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
     const payload = body || {};
     // `statements` wins when it is present (a grouped question adjusts statement
     // by statement); otherwise the single `score` is the adjustment.
     const raw = payload.statements !== undefined ? payload.statements : payload.score;
     if (raw === undefined) throw errors.validation('نمره‌ای برای ثبت ارسال نشده است.');
-    const label = String(row.text || '').slice(0, 40);
-    const before = this.scoreSnapshot(row);
-    if (this.adjustAnswerRow(row, raw, label)) {
-      row.adjustedAt = new Date().toISOString();
-      row.adjustedBy = userId;
-    }
-    if (typeof payload.feedback === 'string') row.feedback = payload.feedback;
-    const change = this.scoreChange(row, before);
+    const note = this.readFeedback(payload.feedback);
 
-    const totals = this.gradingTotals(questions, Number(record.maxScore));
-    await this.grading.update(
-      { id: record.id },
-      {
-        autoScore: String(totals.autoScore),
-        manualScore: String(totals.manualScore),
-        total: String(totals.total),
-        status: this.gradingStatus(questions),
-        details: { ...details, questions },
-        gradedBy: userId,
-        updatedAt: new Date()
+    await this.writeSheet(existing.id, async (tx, record) => {
+      const details: any = record.details || {};
+      const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
+      const row = questions.find((entry) => entry && entry.questionId === questionId);
+      if (!row) throw errors.notFound('این سؤال در پاسخ‌برگ نیست.');
+
+      const label = String(row.text || '').slice(0, 40);
+      const before = this.scoreSnapshot(row);
+      const beforeNote = String(row.feedback || '');
+      if (this.adjustAnswerRow(row, raw, label)) {
+        row.adjustedAt = new Date().toISOString();
+        row.adjustedBy = userId;
       }
-    );
-    await this.audit.record({
-      workspaceId: attempt.workspaceId,
-      actorUserId: userId,
-      action: 'grading.question_adjusted',
-      entity: 'attempt',
-      entityId: attemptId,
-      metadata: {
-        questionId,
-        previousEarned: before.earned,
-        teacherScore: row.teacherScore,
-        earned: row.earned,
-        statements: change ? change.statements : []
-      }
+      if (note !== undefined) row.feedback = note;
+      const change = this.scoreChange(row, before);
+      const noteChanges = this.feedbackChanges([row], [beforeNote]);
+
+      const totals = this.gradingTotals(questions, Number(record.maxScore));
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        {
+          autoScore: String(totals.autoScore),
+          manualScore: String(totals.manualScore),
+          total: String(totals.total),
+          status: this.gradingStatus(questions),
+          details: { ...details, questions },
+          gradedBy: userId,
+          updatedAt: new Date()
+        }
+      );
+      await this.audit.record({
+        workspaceId: attempt.workspaceId,
+        actorUserId: userId,
+        // A save that only moved the note is its own action, so the trail says
+        // which decision was taken and not merely that something was saved.
+        action: change || !noteChanges.length ? 'grading.question_adjusted' : 'grading.feedback_saved',
+        entity: 'attempt',
+        entityId: attemptId,
+        metadata: {
+          questionId,
+          previousEarned: before.earned,
+          teacherScore: row.teacherScore,
+          earned: row.earned,
+          statements: change ? change.statements : [],
+          feedback: noteChanges
+        }
+      }, tx);
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -606,21 +626,30 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
-    if (record.status === 'finalized') return this.getSubmission(userId, attemptId);
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
+    if (existing.status === 'finalized') return this.getSubmission(userId, attemptId);
 
-    const details: any = record.details || {};
-    const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null);
-    if (pending.length) throw errors.conflict('پیش از نهایی‌سازی، نمره همه سؤال‌های دستی را ثبت کنید.');
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // The sheet may have been finalized (or adjusted) between the read above
+      // and this lock; the locked row is what decides, and its total is the one
+      // that is frozen.
+      if (record.status === 'finalized') return;
+      const details: any = record.details || {};
+      const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null);
+      if (pending.length) throw errors.conflict('پیش از نهایی‌سازی، نمره همه سؤال‌های دستی را ثبت کنید.');
 
-    const total = Math.min(Number(record.maxScore), Number(record.total));
-    await this.grading.update(
-      { id: record.id },
-      { status: 'finalized', total: String(U.roundTo(total, 2)), finalizedAt: new Date(), gradedBy: userId, updatedAt: new Date() }
-    );
-    await this.attempts.update({ id: attemptId }, { status: 'graded', updatedAt: new Date() });
-    await this.audit.record({ workspaceId: attempt.workspaceId, actorUserId: userId, action: 'grading.finalized', entity: 'attempt', entityId: attemptId });
+      const total = Math.min(Number(record.maxScore), Number(record.total));
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        { status: 'finalized', total: String(U.roundTo(total, 2)), finalizedAt: new Date(), gradedBy: userId, updatedAt: new Date() }
+      );
+      await tx.getRepository(ExamAttempt).update({ id: attemptId }, { status: 'graded', updatedAt: new Date() });
+      await this.audit.record(
+        { workspaceId: attempt.workspaceId, actorUserId: userId, action: 'grading.finalized', entity: 'attempt', entityId: attemptId },
+        tx
+      );
+    });
     return this.getSubmission(userId, attemptId);
   }
 
@@ -718,18 +747,19 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
-    if (record.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
+    if (existing.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
 
-    const details: any = record.details || {};
-    const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
     const published = await this.activeResult(attemptId);
     const withdrawnAt = published ? new Date() : null;
 
-    await this.dataSource.transaction(async (tx) => {
-      await tx.update(
-        GradingRecord,
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // Only a finalized sheet is reopened; a concurrent reopen already did it.
+      if (record.status !== 'finalized') return;
+      const details: any = record.details || {};
+      const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
+      await tx.getRepository(GradingRecord).update(
         { id: record.id },
         {
           status: pending > 0 ? 'pending_manual' : 'graded',
@@ -738,18 +768,21 @@ export class AttemptsService {
           updatedAt: new Date()
         }
       );
-      await tx.update(ExamAttempt, { id: attemptId }, { status: 'submitted', updatedAt: new Date() });
+      await tx.getRepository(ExamAttempt).update({ id: attemptId }, { status: 'submitted', updatedAt: new Date() });
       if (published) {
-        await tx.update(PublishedResult, { id: published.id }, { withdrawnAt });
+        await tx.getRepository(PublishedResult).update({ id: published.id }, { withdrawnAt });
       }
-    });
-    await this.audit.record({
-      workspaceId: attempt.workspaceId,
-      actorUserId: userId,
-      action: 'grading.reopened',
-      entity: 'attempt',
-      entityId: attemptId,
-      metadata: { wasReleased: !!published, releasedAt: published ? published.releasedAt : null, withdrawnAt: published ? withdrawnAt : null }
+      await this.audit.record(
+        {
+          workspaceId: attempt.workspaceId,
+          actorUserId: userId,
+          action: 'grading.reopened',
+          entity: 'attempt',
+          entityId: attemptId,
+          metadata: { wasReleased: !!published, releasedAt: published ? published.releasedAt : null, withdrawnAt }
+        },
+        tx
+      );
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -1014,6 +1047,71 @@ export class AttemptsService {
       throw errors.validation(shared.scoring.QUARTER_MESSAGE + ' (' + what + ')');
     }
     return U.roundTo(value, 2);
+  }
+
+  /**
+   * Runs one answer-sheet write against the record's own row.
+   *
+   * The row is read FOR UPDATE inside the transaction, so two saves of the same
+   * sheet — the same question or two different ones — run one after the other
+   * instead of overwriting each other's marks, and every save writes its audit
+   * row in that same transaction: a save whose history cannot be recorded leaves
+   * no mark behind, and a mark that commits always has its history.
+   */
+  private async writeSheet(recordId: string, work: (tx: EntityManager, record: GradingRecord) => Promise<void>): Promise<void> {
+    await this.dataSource.transaction(async (tx) => {
+      const record = await tx
+        .getRepository(GradingRecord)
+        .createQueryBuilder('record')
+        .setLock('pessimistic_write')
+        .where('record.id = :id', { id: recordId })
+        .getOne();
+      if (!record) throw errors.conflict('این پاسخ‌برگ پیدا نشد.');
+      await work(tx, record);
+    });
+  }
+
+  /**
+   * The teacher's note, as this API accepts it.
+   *
+   * A note is text. A number, an object or an array is refused instead of being
+   * turned into a note, and a note longer than the limit is refused instead of
+   * being cut short, so a stored note is exactly the one the teacher wrote.
+   * `undefined`/`null` mean "this request does not touch the note"; an empty
+   * string clears it.
+   */
+  private readFeedback(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== 'string') throw errors.validation('بازخورد باید متن باشد.');
+    if (raw.length > FEEDBACK_MAX_LENGTH) {
+      throw errors.validation('بازخورد حداکثر ' + U.faNum(FEEDBACK_MAX_LENGTH) + ' نویسه می‌تواند باشد.');
+    }
+    return raw;
+  }
+
+  /**
+   * What one save did to the teacher's notes, row by row.
+   *
+   * The trail records the teacher (the event's actor), the moment, the operation
+   * and which question's note moved — never the note's own text: a note is a
+   * teacher's remark about a named student's work, and copying it into the audit
+   * trail would spread personal data to a second table for no audit value. The
+   * lengths show that the note changed and how much was added or removed.
+   */
+  private feedbackChanges(questions: any[], before: string[]): any[] {
+    const changes: any[] = [];
+    questions.forEach((row, index) => {
+      const previous = String(before[index] || '');
+      const next = String((row && row.feedback) || '');
+      if (previous === next) return;
+      changes.push({
+        questionId: row.questionId,
+        operation: !previous ? 'created' : !next ? 'cleared' : 'updated',
+        previousLength: previous.length,
+        length: next.length
+      });
+    });
+    return changes;
   }
 
   /**

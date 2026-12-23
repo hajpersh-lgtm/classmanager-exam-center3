@@ -825,6 +825,30 @@
     const notes = answers.map((answer) => String(answer.feedback || ''));
     const sheetNote = notes.length && notes.every((note) => note && note === notes[0]) ? notes[0] : '';
     if (sheetNote) modal.body.appendChild(h('p', { class: 'muted', text: 'نظر معلم: ' + sheetNote }));
+    // A grouped true/false question is shown statement by statement: what the
+    // student said about each statement, whether it was right, and the mark it
+    // earned on its own, so the question's total is readable from its parts.
+    const statementBlock = (answer) => {
+      const statements = Array.isArray(answer.statements) ? answer.statements : [];
+      if (!statements.length) return null;
+      const box = h('div', { class: 'result-statements' });
+      statements.forEach((statement, sIndex) => {
+        const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : 'بدون پاسخ';
+        const verdict = statement.isCorrect === true ? 'درست' : statement.isCorrect === false ? 'نادرست' : 'بدون داوری';
+        box.appendChild(h('div', { class: 'result-statement' },
+          h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
+          h('div', { class: 'inline' },
+            D.badge('پاسخ شما: ' + given, statement.answer == null ? 'gray' : 'violet'),
+            D.badge('وضعیت: ' + verdict, statement.isCorrect ? 'green' : 'red'),
+            D.badge(
+              'نمره: ' + U.faNum(statement.earned) + ' از ' + U.faNum(statement.points),
+              Number(statement.earned) > 0 ? 'green' : 'red'
+            )
+          )
+        ));
+      });
+      return box;
+    };
     answers.forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
@@ -840,6 +864,7 @@
                 ? answer.answer
                 : JSON.stringify(answer.answer == null ? '' : answer.answer))
         }),
+        statementBlock(answer),
         answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
         // A note that belongs to this answer alone (an adjusted question) stays
         // with it; the note written for the whole sheet was already shown above.

@@ -352,3 +352,45 @@ test('review session — changing a score the package stated is the teacher’s 
   assert.equal(item.approved, false, 'the approval belonged to the previous content');
   assert.equal(R.approve(session, 'q-1', 'h2').approved, true, 'the corrected question can be approved again');
 });
+
+test('review session — the server’s approval list and content hash are the authority', () => {
+  setup();
+  const session = R.create(reportOf([mcq({ text: 'سؤال یک' }), mcq({ text: 'سؤال دو' })]));
+  R.approve(session, 'q-1', 'local-hash');
+  assert.equal(session.items[0].approved, true);
+
+  // The server still holds the first approval — with its own hash — and has no
+  // row for the second question, so the local session is corrected to exactly
+  // that after the save.
+  const result = R.reconcile(session, [{ draftKey: 'q-1', contentHash: 'server-hash' }]);
+  assert.deepEqual(result.changed, ['q-1'], 'only the row whose hash moved is reported');
+  assert.equal(session.items[0].approved, true, 'the approval the server holds is kept');
+  assert.equal(session.items[0].approvalHash, 'server-hash', 'the hash is the server’s, not the local one');
+  assert.equal(session.items[1].approved, false, 'a draft with no server row is not approved');
+  assert.deepEqual(R.importable(session).map((item) => item.key), ['q-1'], 'only the server-approved draft is importable');
+});
+
+test('review session — a local approval the server does not hold is dropped', () => {
+  setup();
+  const session = R.create(reportOf([mcq({ text: 'سؤال یک' })]));
+  R.approve(session, 'q-1', 'local-hash');
+  const result = R.reconcile(session, []);
+  assert.deepEqual(result.changed, ['q-1'], 'the dropped approval is reported');
+  assert.equal(session.items[0].approved, false, 'an approval the server never stored cannot survive');
+  assert.equal(session.items[0].approvalHash, null);
+  assert.equal(R.importable(session).length, 0, 'nothing is imported on a local-only approval');
+});
+
+test('review session — reconcile never approves an excluded or an imported draft', () => {
+  setup();
+  const session = R.create(reportOf([mcq({ text: 'سؤال یک' }), mcq({ text: 'سؤال دو' })]));
+  R.exclude(session, 'q-1', true);
+  R.markImported(session, ['q-2']);
+  R.reconcile(session, [
+    { draftKey: 'q-1', contentHash: 'h1' },
+    { draftKey: 'q-2', contentHash: 'h2' }
+  ]);
+  assert.equal(session.items[0].approved, false, 'an excluded draft stays out of the import');
+  assert.equal(session.items[1].approved, false, 'an imported draft is not approved again');
+  assert.equal(R.importable(session).length, 0);
+});

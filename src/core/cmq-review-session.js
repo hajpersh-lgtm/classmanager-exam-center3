@@ -11,7 +11,9 @@
  *  - excluding a draft withdraws its approval,
  *  - reordering never changes approval, only the final import order,
  *  - the importable set is exactly the approved, not-excluded, still-valid
- *    drafts, in the teacher's current order.
+ *    drafts, in the teacher's current order,
+ *  - the server's approval list is the authority: `reconcile` adopts the
+ *    approvals (and content hashes) it holds and drops the ones it does not.
  *
  * Nothing here talks to the network; the caller persists approvals and sends
  * the final import, and the server re-checks all of it independently.
@@ -187,6 +189,31 @@
     return { moved: true, order: target };
   }
 
+  /**
+   * Reconciles the session's approvals with the server's own list.
+   *
+   * The server is the authority: an approval it holds is adopted with the
+   * content hash it stored, and one it does not hold is dropped. Only a server
+   * row can mark a draft approved, so a local click can never survive a reload
+   * the server knows nothing about. Returns the keys that changed, so the screen
+   * repaints exactly those cards.
+   */
+  function reconcile(session, approvals) {
+    const byKey = new Map((approvals || []).map((row) => [String(row.draftKey), row]));
+    const changed = [];
+    (session.items || []).forEach((item) => {
+      const row = byKey.get(item.key);
+      const nextApproved = !!(row && !item.imported && !item.excluded);
+      const nextHash = nextApproved ? row.contentHash || null : null;
+      if (item.approved !== nextApproved || item.approvalHash !== nextHash) {
+        item.approved = nextApproved;
+        item.approvalHash = nextHash;
+        changed.push(item.key);
+      }
+    });
+    return { changed: changed };
+  }
+
   /** The questions this session may import, in the teacher's current order. */
   function importable(session) {
     return (session.items || []).filter((item) => isImportable(item, session));
@@ -268,6 +295,7 @@
     approve: approve,
     confirmAnswer: confirmAnswer,
     revoke: revoke,
+    reconcile: reconcile,
     exclude: exclude,
     move: move,
     importable: importable,

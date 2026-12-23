@@ -241,6 +241,84 @@ test('manual score adjustment — statements, limits and history', async (t) => 
       assert.equal(event.metadata.previousEarned, 1.75, 'the previous mark is recorded');
       assert.equal(event.metadata.earned, 2, 'the new mark is recorded');
     });
+
+    await t.test('8. two simultaneous adjustments of the same question leave one consistent mark and both audit rows', async () => {
+      const route = (questionId, body) =>
+        teacher.session.patch(`/submissions/${attemptId}/questions/${questionId}/score`, body);
+      // Both requests read the same sheet and write the same row. Without the
+      // record's own row lock the second save would start from the sheet the
+      // first one read, overwriting its mark, and one audit row would describe a
+      // mark that never existed.
+      const auditCount = async () => {
+        const rows = await context.db.query(
+          `SELECT metadata
+             FROM audit_events
+            WHERE workspace_id = $1 AND entity_id = $2 AND action = 'grading.question_adjusted'
+              AND metadata->>'questionId' = $3
+            ORDER BY created_at ASC`,
+          [teacher.workspaceId, attemptId, built.mcq.id]
+        );
+        return rows.rows.map((row) => row.metadata);
+      };
+      const before = (await auditCount()).length;
+      const [first, second] = await Promise.all([
+        route(built.mcq.id, { score: 1.5 }),
+        route(built.mcq.id, { score: 1.75 })
+      ]);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(second.status, 200, JSON.stringify(second.body));
+
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read sheet after the race');
+      const finalMark = sheet.questions[mcqIndex].earned;
+      assert.ok([1.5, 1.75].includes(finalMark), 'the sheet keeps one of the two marks, not a mix');
+      assert.ok(sheet.score <= sheet.total, 'the total never passes the ceiling');
+
+      const events = await auditCount();
+      assert.equal(events.length, before + 2, 'both saves are audited');
+      const forMcq = events.slice(-2);
+      const last = forMcq.find((row) => row.earned === finalMark);
+      const other = forMcq.find((row) => row !== last);
+      assert.ok(last && other, 'the final mark is one of the two audited marks');
+      assert.equal(last.previousEarned, other.earned, 'the two saves are a chain, not two branches of the same read');
+      assert.equal(sheet.questions[mcqIndex].teacherScore, finalMark, 'the stored teacher mark is the audited one');
+    });
+
+    await t.test('9. two simultaneous statement adjustments both survive', async () => {
+      const route = (body) => teacher.session.patch(`/submissions/${attemptId}/questions/${built.tf.id}/score`, body);
+      // Two different statements of the same grouped question, written at the
+      // same moment: each save must see the other's statement, not the sheet the
+      // other request read.
+      const [first, second] = await Promise.all([
+        route({ statements: { [built.tfStatements[0].id]: 1.5 } }),
+        route({ statements: { [built.tfStatements[2].id]: 0.5 } })
+      ]);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(second.status, 200, JSON.stringify(second.body));
+
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read sheet after the statement race');
+      assert.deepEqual(
+        sheet.questions[tfIndex].statements.map((row) => row.earned),
+        [1.5, 1.5, 0.5],
+        'neither statement adjustment overwrote the other'
+      );
+      assert.equal(sheet.questions[tfIndex].earned, 3.5, 'the grouped mark sums both adjustments');
+      assert.ok(sheet.score <= sheet.total, 'the total stays within the exam ceiling');
+
+      const rows = await context.db.query(
+        `SELECT metadata
+           FROM audit_events
+          WHERE workspace_id = $1 AND entity_id = $2 AND action = 'grading.question_adjusted'
+            AND metadata->>'questionId' = $3`,
+        [teacher.workspaceId, attemptId, built.tf.id]
+      );
+      assert.equal(rows.rows.length, 2, 'both statement saves are audited');
+      const changed = rows.rows.map((row) => row.metadata.statements.map((statement) => statement.id)).flat();
+      assert.deepEqual(
+        changed.sort(),
+        [built.tfStatements[0].id, built.tfStatements[2].id].sort(),
+        'each audit row names the statement it changed'
+      );
+    });
   } finally {
     const leftover = await H.cleanup(context);
     assert.deepEqual(

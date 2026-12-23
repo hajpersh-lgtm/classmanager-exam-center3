@@ -280,7 +280,7 @@
    * Renders one review card.
    *
    * options: draft, index, total, locked, excluded, approved, autoGradeOnly,
-   *          answerConfirmed, gradeOptions (array), onSave(patch),
+   *          answerConfirmed, unsaved, gradeOptions (array), onSave(patch),
    *          onApprove(boolean), onConfirmAnswer(), onMove(delta),
    *          onExclude(boolean), onDirty()
    */
@@ -371,7 +371,10 @@
             q.chapter || q.topic ? D.badge(String(q.chapter || q.topic), 'gray') : null,
             D.badge('بارم ' + (q.points == null ? '—' : U.faNum(q.points)), 'gray'),
             q.number ? D.badge('شماره ' + q.number, 'gray') : null,
-            teacherChip({ draft: q, approved: opts.approved, excluded: opts.excluded })
+            teacherChip({ draft: q, approved: opts.approved, excluded: opts.excluded }),
+            // An edit that is not saved yet is shown as its own state: the
+            // draft on screen is not the question the server holds.
+            opts.unsaved ? D.badge('ذخیره‌نشده', 'orange') : null
           )
         )
       ),
