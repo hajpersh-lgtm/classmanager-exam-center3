@@ -673,78 +673,97 @@ export class AttemptsService {
     if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
     if (record.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
-    // A withdrawn snapshot (the sheet was reopened) is refreshed in place when
-    // it is released again, so the row and its release history are kept.
-    const existing = await this.results.findOne({ where: { attemptId } });
-    if (existing && !existing.withdrawnAt) return { released: true, result: existing.payload };
-
     const exam = await this.exams.findOne({ where: { id: attempt.examId } });
     const settings: any = exam?.settings || {};
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
-    const details: any = record.details || {};
-    const questions = (details.questions || []).map((row: any) => {
-      const question = findSnapshotQuestion(snapshot, row.questionId);
-      const out: any = {
-        questionId: row.questionId,
-        text: row.text,
-        type: row.type,
-        points: Number(row.points),
-        // The formula sources were on screen during the attempt, so they are
-        // released with the question itself. The answer key stays behind the
-        // releaseAnswers setting below.
-        formulas: Array.isArray(question?.formulas)
-          ? question.formulas.slice()
-          : Array.isArray(row.formulas)
-            ? row.formulas.slice()
-            : [],
-        answer: row.answer,
-        answerText: studentAnswerText(question as any, row.answer),
-        earned: Number(row.earned),
-        // The machine's own mark travels beside the released one, so a teacher
-        // adjustment is readable (and auditable) in the student's result.
-        autoEarned: row.autoEarned != null ? Number(row.autoEarned) : null,
-        isCorrect: row.isCorrect,
-        requiresManual: !!row.requiresManual,
-        teacherScore: row.teacherScore,
-        // Grouped true/false: the per-statement result the student is shown.
-        statements: Array.isArray(row.statements) ? row.statements : null,
-        feedback: row.feedback || ''
-      };
-      if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
-      if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
-      return out;
-    });
 
-    const total = Number(record.maxScore);
-    const payload = {
-      attemptId,
-      examId: attempt.examId,
-      examTitle: snapshot.title,
-      studentId: attempt.studentId,
-      score: Number(record.total),
-      total,
-      percentage: total > 0 ? U.roundTo((Number(record.total) / total) * 100, 1) : 0,
-      releasedAt: new Date().toISOString(),
-      answers: questions
-    };
+    // The result row is read and written under the sheet's own row lock — the
+    // same lock `reopen` takes — so a release and a reopen can no longer
+    // interleave: a reopened sheet never keeps a result the student can still
+    // see, and two releases can never insert two active rows.
+    let payload: any = null;
+    await this.writeSheet(record.id, async (tx, locked) => {
+      // The locked row decides: a sheet reopened since the read above is being
+      // edited, and publishing now would freeze marks the teacher no longer
+      // stands behind.
+      if (locked.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
-    if (existing) {
-      await this.results.update(
-        { id: existing.id },
-        { releasedBy: userId, releasedAt: new Date(), withdrawnAt: null, payload: payload as any }
-      );
-    } else {
-      await this.results.insert({
-        attemptId,
-        workspaceId: attempt.workspaceId,
-        examId: attempt.examId,
-        studentId: attempt.studentId,
-        releasedBy: userId,
-        releasedAt: new Date(),
-        payload: payload as any
+      // A withdrawn snapshot (the sheet was reopened) is refreshed in place when
+      // it is released again, so the row and its release history are kept.
+      const existing = await tx.getRepository(PublishedResult).findOne({ where: { attemptId } });
+      if (existing && !existing.withdrawnAt) {
+        payload = existing.payload;
+        return;
+      }
+
+      const details: any = locked.details || {};
+      const questions = (details.questions || []).map((row: any) => {
+        const question = findSnapshotQuestion(snapshot, row.questionId);
+        const out: any = {
+          questionId: row.questionId,
+          text: row.text,
+          type: row.type,
+          points: Number(row.points),
+          // The formula sources were on screen during the attempt, so they are
+          // released with the question itself. The answer key stays behind the
+          // releaseAnswers setting below.
+          formulas: Array.isArray(question?.formulas)
+            ? question.formulas.slice()
+            : Array.isArray(row.formulas)
+              ? row.formulas.slice()
+              : [],
+          answer: row.answer,
+          answerText: studentAnswerText(question as any, row.answer),
+          earned: Number(row.earned),
+          // The machine's own mark travels beside the released one, so a teacher
+          // adjustment is readable (and auditable) in the student's result.
+          autoEarned: row.autoEarned != null ? Number(row.autoEarned) : null,
+          isCorrect: row.isCorrect,
+          requiresManual: !!row.requiresManual,
+          teacherScore: row.teacherScore,
+          // Grouped true/false: the per-statement result the student is shown.
+          statements: Array.isArray(row.statements) ? row.statements : null,
+          feedback: row.feedback || ''
+        };
+        if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
+        if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
+        return out;
       });
-    }
-    await this.audit.record({ workspaceId: attempt.workspaceId, actorUserId: userId, action: 'result.released', entity: 'attempt', entityId: attemptId });
+
+      const total = Number(locked.maxScore);
+      payload = {
+        attemptId,
+        examId: attempt.examId,
+        examTitle: snapshot.title,
+        studentId: attempt.studentId,
+        score: Number(locked.total),
+        total,
+        percentage: total > 0 ? U.roundTo((Number(locked.total) / total) * 100, 1) : 0,
+        releasedAt: new Date().toISOString(),
+        answers: questions
+      };
+
+      if (existing) {
+        await tx.getRepository(PublishedResult).update(
+          { id: existing.id },
+          { releasedBy: userId, releasedAt: new Date(), withdrawnAt: null, payload: payload as any }
+        );
+      } else {
+        await tx.getRepository(PublishedResult).insert({
+          attemptId,
+          workspaceId: attempt.workspaceId,
+          examId: attempt.examId,
+          studentId: attempt.studentId,
+          releasedBy: userId,
+          releasedAt: new Date(),
+          payload: payload as any
+        });
+      }
+      await this.audit.record(
+        { workspaceId: attempt.workspaceId, actorUserId: userId, action: 'result.released', entity: 'attempt', entityId: attemptId },
+        tx
+      );
+    });
     return { released: true, result: payload };
   }
 
@@ -763,12 +782,16 @@ export class AttemptsService {
     if (!existing) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
     if (existing.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
 
-    const published = await this.activeResult(attemptId);
-    const withdrawnAt = published ? new Date() : null;
-
     await this.writeSheet(existing.id, async (tx, record) => {
       // Only a finalized sheet is reopened; a concurrent reopen already did it.
       if (record.status !== 'finalized') return;
+      // Read under the same lock `release` takes, so a release committed between
+      // the check above and this transaction is withdrawn with the sheet instead
+      // of staying visible to the student.
+      const published = await tx.getRepository(PublishedResult).findOne({
+        where: { attemptId, withdrawnAt: IsNull() }
+      });
+      const withdrawnAt = published ? new Date() : null;
       const details: any = record.details || {};
       const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
       await tx.getRepository(GradingRecord).update(
