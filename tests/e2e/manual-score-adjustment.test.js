@@ -13,7 +13,9 @@
  *    between two quarters, a negative one, one above the mark and a statement id
  *    that is not on the question are all refused;
  *  - the audit entry keeps the history: the previous mark, the new mark, the
- *    teacher and the moment.
+ *    teacher and the moment;
+ *  - a finalized sheet is closed to both grading routes until it is reopened;
+ *  - a save whose audit row cannot be written leaves the mark exactly as it was.
  */
 
 const test = require('node:test');
@@ -318,6 +320,76 @@ test('manual score adjustment — statements, limits and history', async (t) => 
         [built.tfStatements[0].id, built.tfStatements[2].id].sort(),
         'each audit row names the statement it changed'
       );
+    });
+
+    await t.test('10. a save whose audit row cannot be written leaves the mark untouched', async () => {
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read sheet before the failure');
+      const before = sheet.questions[mcqIndex].earned;
+      const attempted = before === 1.5 ? 1.75 : 1.5;
+      const auditRows = async () => {
+        const rows = await context.db.query(
+          `SELECT count(*)::int AS n FROM audit_events WHERE workspace_id = $1 AND entity_id = $2`,
+          [teacher.workspaceId, attemptId]
+        );
+        return rows.rows[0].n;
+      };
+      const audited = await auditRows();
+
+      // The trail is part of the same transaction as the mark, so a trail that
+      // cannot be written must take the mark down with it. The trigger fails the
+      // audit insert for THIS answer sheet only, so suites running beside this
+      // one keep writing their own events.
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      assert.ok(uuid.test(attemptId), 'the attempt id is a uuid');
+      await context.db.query(
+        "CREATE OR REPLACE FUNCTION test_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit store unavailable'; END $$"
+      );
+      await context.db.query(
+        `CREATE TRIGGER test_audit_fail BEFORE INSERT ON audit_events FOR EACH ROW
+           WHEN (NEW.entity_id = '${attemptId}')
+           EXECUTE FUNCTION test_audit_fail()`
+      );
+      try {
+        const failed = await teacher.session.patch(`/submissions/${attemptId}/questions/${built.mcq.id}/score`, {
+          score: attempted
+        });
+        assert.ok(failed.status >= 500, `the save fails when its audit row cannot be written (got ${failed.status})`);
+      } finally {
+        await context.db.query('DROP TRIGGER IF EXISTS test_audit_fail ON audit_events');
+        await context.db.query('DROP FUNCTION IF EXISTS test_audit_fail()');
+      }
+
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read sheet after the failure');
+      assert.equal(sheet.questions[mcqIndex].earned, before, 'the refused save left the stored mark as it was');
+      assert.equal(await auditRows(), audited, 'the refused save left no audit row behind');
+    });
+
+    let lockedMark = null;
+    await t.test('11. a finalized sheet refuses both grading routes until it is reopened', async () => {
+      expect(await teacher.session.post(`/submissions/${attemptId}/finalize`, {}), 201, 'finalize the sheet');
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read the finalized sheet');
+      assert.equal(sheet.gradingStatus, 'finalized', 'the sheet is finalized');
+      lockedMark = sheet.questions[mcqIndex].earned;
+
+      const batch = await teacher.session.patch(`/submissions/${attemptId}/grade`, { scores: { [mcqIndex]: 2 } });
+      assert.equal(batch.status, 409, 'the whole-sheet route refuses a finalized sheet');
+      const single = await teacher.session.patch(`/submissions/${attemptId}/questions/${built.mcq.id}/score`, {
+        score: 2
+      });
+      assert.equal(single.status, 409, 'the single-question route refuses a finalized sheet');
+
+      sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read after the refusals');
+      assert.equal(sheet.questions[mcqIndex].earned, lockedMark, 'a refused save did not move the locked mark');
+      assert.equal(sheet.gradingStatus, 'finalized', 'a refused save did not reopen the sheet');
+
+      const reopened = expect(await teacher.session.post(`/submissions/${attemptId}/reopen`, {}), 201, 'reopen');
+      assert.equal(reopened.gradingStatus, 'graded', 'the reopened sheet is editable again');
+      const saved = expect(
+        await teacher.session.patch(`/submissions/${attemptId}/questions/${built.mcq.id}/score`, { score: 2 }),
+        200,
+        'adjust after reopen'
+      );
+      assert.equal(saved.questions[mcqIndex].earned, 2, 'the adjustment is accepted once the sheet is reopened');
     });
   } finally {
     const leftover = await H.cleanup(context);

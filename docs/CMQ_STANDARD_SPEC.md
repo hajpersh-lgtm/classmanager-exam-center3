@@ -1108,6 +1108,10 @@ automatic mark beside the adjusted one.
 Only a number, or the digits a form sends as text, is a mark: a boolean or an array is refused
 instead of being coerced, so a stored mark is always the one the teacher wrote.
 
+A **finalized** sheet is closed to both grading routes. The check runs on the locked row inside
+the transaction, so a sheet finalized (and possibly released) a moment earlier cannot be edited
+underneath its published result; the teacher reopens it first (§15.5).
+
 Routes (`backend/src/modules/attempts/grading.controller.ts`):
 
 ```
@@ -1118,10 +1122,98 @@ PATCH /submissions/:attemptId/questions/:questionId/score  one question: { score
 Analytics reads the adjusted mark for a released attempt, so a report and a student's sheet
 always agree.
 
-### 15.3 Tests for this contract
+### 15.3 Transaction, locking and the audit trail
+
+Every answer-sheet write goes through `writeSheet()` in
+`backend/src/modules/attempts/attempts.service.ts`; `grade`, `adjustQuestionScore`, `finalize`
+and `reopen` all use it and nothing else writes a mark:
+
+- one database transaction reads the grading record `FOR UPDATE`
+  (`setLock('pessimistic_write')`), and the callback sees **the locked row**, not the row the
+  request read before taking the lock;
+- the mark and its audit row are written in that same transaction, through
+  `AuditService.record(input, tx)`. If the audit insert fails, the whole transaction rolls back
+  and the stored mark is exactly what it was — a mark that commits always has its history, and
+  a save whose history cannot be written leaves no mark behind;
+- two saves of the same sheet serialise on the row lock, so the second one starts from the
+  first one's marks instead of a stale copy: no lost update on the same question, and two
+  statement adjustments of one grouped question both survive;
+- `finalize` and `reopen` decide on the locked row's status, so a second, simultaneous
+  `finalize` (or `reopen`) is a no-op instead of a second transition;
+- automatic grading of a submitted attempt (`gradeAttempt`) claims the attempt with a
+  conditional `UPDATE ... WHERE status = 'in_progress'`, so only one concurrent submit grades,
+  and the grading record is written in that same transaction.
+
+What the trail carries for a mark: `previousEarned`, `earned` and `teacherScore` on the row,
+and `previousEarned`/`earned` per statement that moved. The teacher is the event's
+`actor_user_id` and the moment its `created_at`; nothing is taken from the request body.
+Whole-sheet saves record `grading.saved`, one-question saves `grading.question_adjusted`, a
+note-only save `grading.feedback_saved`, and the state changes `grading.finalized`,
+`grading.reopened` and `result.released`.
+
+No other route changes a mark. `release` copies a finalized sheet's marks into the published
+payload and writes its own audit event; it does not edit the sheet, so it stays outside
+`writeSheet`. It is therefore not serialised against a `reopen` that runs in the same instant:
+the teacher flow finalizes and then releases, and a `release` on a sheet that is no longer
+finalized is refused by the status check it makes before publishing.
+
+### 15.4 The teacher's note (feedback)
+
+- **Text only.** A note is a string; a number, boolean, array or object is refused instead of
+  being turned into a note.
+- **2 000 characters**, enforced by the API and by the grading dialog with the same rule: a
+  longer note is refused, never silently cut short. Both sides count JavaScript `.length`, so
+  they agree on Persian half-space (ZWNJ, one unit) and on emoji (two units).
+- **Audited, without its text.** Creating, editing and clearing a note are each recorded with
+  the operation (`created` / `updated` / `cleared`), the previous length and the new length.
+  The note's text is never copied into the audit trail: a note is a teacher's remark about a
+  named student's work, and duplicating it into a second table spreads personal data for no
+  audit value.
+- **Not disclosed before release.** The note lives on the sheet's rows and reaches the student
+  only inside a released result payload; the student routes read only a non-withdrawn published
+  result (§15.5).
+- **Safe to display.** Every surface renders it as text (`text:` / notice body), never as
+  markup, so a note cannot inject HTML or script.
+
+### 15.5 What the student sees, and when
+
+After release the result sheet carries the score, the total, the percentage, each question's
+earned mark and points, the student's own answer, the answer key (when `releaseAnswers` allows
+it), the explanation (when `releaseExplanation` allows it), the teacher's note, and — for a
+grouped true/false question — every statement with its text, the student's answer, whether it
+was right and the mark it earned on its own, so the question's total is readable from its
+parts.
+
+Before release the student route answers `released: false` with no score, no key and no note.
+Reopening a finalized sheet **withdraws** the published result (`withdrawn_at`) rather than
+deleting it, so the student stops seeing the old marks while the teacher edits; finalizing and
+releasing again refreshes the same row in place.
+
+### 15.6 Review drafts: what is and is not saved
+
+Review edits in the CMQ workspace live in the page's memory only. There is **no** server-side
+draft store and no local storage, so nothing survives a reload:
+
+- while the session differs from the saved state, the card shows an unsaved badge and the
+  session summary counts the unsaved questions;
+- leaving with unsaved edits — an in-app navigation, a panel switch, a reload or a tab close —
+  raises a warning first; the warning does not save anything, and continuing discards the edits;
+- a question counts as approved only when the **server** returns the approved state with the
+  content hash it stored; a local draft is never treated as approved.
+
+Durable draft recovery would need a server-side draft table scoped to the workspace and the
+teacher, storing the same content hashes the approval uses. It is **not** implemented in 3.0
+and is proposed as separate future work; no temporary or unsecured local storage is used in its
+place.
+
+### 15.7 Tests for this contract
 
 ```
 tests/cmq-3.0-contract.test.js                   option rules, grouped statements, quarters, 20 points
 tests/scoring.test.js, tests/cmq-score-allocation.test.js   quarter marks and rebalancing
 tests/grading.test.js                            automatic grading, partial credit, adjustments
+tests/e2e/manual-score-adjustment.test.js        real HTTP: quarters, statements, concurrent saves,
+                                                 finalized-sheet lock, audit-failure rollback
+tests/e2e/grading-feedback.test.js               note bounds, audit without text, release visibility,
+                                                 statement-level result
 ```

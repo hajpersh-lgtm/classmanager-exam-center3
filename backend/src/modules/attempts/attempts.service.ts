@@ -479,6 +479,12 @@ export class AttemptsService {
     const note = this.readFeedback(feedback);
 
     await this.writeSheet(existing.id, async (tx, record) => {
+      // The locked row decides: a sheet finalized (and possibly released) since
+      // the read above is closed for editing, exactly as the grading dialog
+      // says, so its published result can never drift from its stored marks.
+      if (record.status === 'finalized') {
+        throw errors.conflict('این پاسخ‌برگ نهایی شده است؛ برای ویرایش نمره آن را بازگشایی کنید.');
+      }
       const details: any = record.details || {};
       const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
       const map = scores || {};
@@ -572,6 +578,12 @@ export class AttemptsService {
     const note = this.readFeedback(payload.feedback);
 
     await this.writeSheet(existing.id, async (tx, record) => {
+      // Same lock as the batch route: a finalized sheet is closed for editing
+      // until it is reopened, so the single-question path is never a weaker way
+      // in than the whole-sheet save.
+      if (record.status === 'finalized') {
+        throw errors.conflict('این پاسخ‌برگ نهایی شده است؛ برای ویرایش نمره آن را بازگشایی کنید.');
+      }
       const details: any = record.details || {};
       const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
       const row = questions.find((entry) => entry && entry.questionId === questionId);
