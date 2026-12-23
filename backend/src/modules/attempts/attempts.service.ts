@@ -470,6 +470,9 @@ export class AttemptsService {
     const details: any = record.details || {};
     const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
     const map = scores || {};
+    // What each row carried before this save, so the audit entry states the
+    // previous mark beside the new one instead of only that something was saved.
+    const before = questions.map((row) => this.scoreSnapshot(row));
 
     // Every provided score is validated before anything is written, so a bad
     // value never leaves the sheet half-adjusted. Any question may be adjusted —
@@ -493,6 +496,10 @@ export class AttemptsService {
 
     const totals = this.gradingTotals(questions, Number(record.maxScore));
     const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
+    // The marks this save moved, each with the mark it had before it.
+    const changes = questions
+      .map((row, index) => this.scoreChange(row, before[index]))
+      .filter((change) => change !== null);
 
     await this.grading.update(
       { id: record.id },
@@ -512,7 +519,9 @@ export class AttemptsService {
       action: 'grading.saved',
       entity: 'attempt',
       entityId: attemptId,
-      metadata: { pending }
+      // `changes` keeps the history the standard asks for: the previous mark,
+      // the new one, the teacher (the actor on this event) and the moment.
+      metadata: { pending, total: totals.total, changes }
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -552,11 +561,13 @@ export class AttemptsService {
     const raw = payload.statements !== undefined ? payload.statements : payload.score;
     if (raw === undefined) throw errors.validation('نمره‌ای برای ثبت ارسال نشده است.');
     const label = String(row.text || '').slice(0, 40);
+    const before = this.scoreSnapshot(row);
     if (this.adjustAnswerRow(row, raw, label)) {
       row.adjustedAt = new Date().toISOString();
       row.adjustedBy = userId;
     }
     if (typeof payload.feedback === 'string') row.feedback = payload.feedback;
+    const change = this.scoreChange(row, before);
 
     const totals = this.gradingTotals(questions, Number(record.maxScore));
     await this.grading.update(
@@ -577,7 +588,13 @@ export class AttemptsService {
       action: 'grading.question_adjusted',
       entity: 'attempt',
       entityId: attemptId,
-      metadata: { questionId, teacherScore: row.teacherScore, earned: row.earned }
+      metadata: {
+        questionId,
+        previousEarned: before.earned,
+        teacherScore: row.teacherScore,
+        earned: row.earned,
+        statements: change ? change.statements : []
+      }
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -993,6 +1010,55 @@ export class AttemptsService {
   }
 
   /**
+   * A row's marks as they stand: the row itself and each statement of a grouped
+   * question. Taken before a save so the audit entry can carry the previous
+   * mark beside the new one.
+   */
+  private scoreSnapshot(row: any): any {
+    return {
+      earned: Number(row && row.earned) || 0,
+      teacherScore: row && row.teacherScore != null ? Number(row.teacherScore) : null,
+      statements: (Array.isArray(row && row.statements) ? row.statements : []).map((statement: any) => ({
+        id: statement.id,
+        earned: Number(statement.earned) || 0,
+        teacherScore: statement.teacherScore != null ? Number(statement.teacherScore) : null
+      }))
+    };
+  }
+
+  /**
+   * What one save moved on one row: null when nothing moved, otherwise the
+   * previous mark, the new mark and the statements that changed. The teacher and
+   * the moment come from the audit event itself, never from the request.
+   */
+  private scoreChange(row: any, before: any): any {
+    const after = this.scoreSnapshot(row);
+    const statements = after.statements
+      .map((statement: any) => {
+        const previous = (before.statements || []).find((entry: any) => entry.id === statement.id);
+        if (previous && previous.earned === statement.earned && previous.teacherScore === statement.teacherScore) {
+          return null;
+        }
+        return {
+          id: statement.id,
+          previousEarned: previous ? previous.earned : null,
+          earned: statement.earned,
+          teacherScore: statement.teacherScore
+        };
+      })
+      .filter((entry: any) => entry !== null);
+    const moved = before.earned !== after.earned || before.teacherScore !== after.teacherScore || statements.length > 0;
+    if (!moved) return null;
+    return {
+      questionId: row.questionId,
+      previousEarned: before.earned,
+      earned: after.earned,
+      teacherScore: after.teacherScore,
+      statements
+    };
+  }
+
+  /**
    * Applies one answer row's adjustment in place.
    *
    * A grouped true/false row takes a per-statement map and recomputes its own
@@ -1012,6 +1078,13 @@ export class AttemptsService {
           : isMap
             ? (raw as Record<string, unknown>)
             : {};
+      // Every id the request names must belong to this question. An unknown id
+      // is a mistake the teacher has to see, never a silently dropped line, and
+      // an id from another question must not reach this row at all.
+      const known = new Set(statements.map((statement: any) => String(statement.id)));
+      for (const key of Object.keys(wanted)) {
+        if (!known.has(String(key))) throw errors.validation('گزارهٔ ارسال‌شده در این سؤال نیست.');
+      }
       let adjusted = false;
       row.statements = statements.map((statement: any) => {
         const next = { ...statement };
