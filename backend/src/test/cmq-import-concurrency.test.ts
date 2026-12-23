@@ -232,6 +232,29 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   /**
+   * Waits until the import has actually entered the PostgreSQL trigger that
+   * holds its transaction open. A fixed delay after starting an HTTP request
+   * does not establish ordering: on a busy CI runner the competing request can
+   * acquire the review lock first even after the import was invoked first.
+   */
+  async function waitForSlowWrite(): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const rows = await ctx.dataSource.query(
+        `SELECT 1
+           FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND application_name = 'cmq_test_slow_write'
+            AND wait_event = 'PgSleep'
+          LIMIT 1`
+      );
+      if (rows.length) return;
+      await pause(10);
+    }
+    throw new Error('the import did not reach the slow-write trigger within 5 seconds');
+  }
+
+  /**
    * Holds one write inside its own transaction with a real database trigger, so
    * a request that arrives in that window is genuinely concurrent with it.
    *
@@ -249,7 +272,7 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
     run: () => Promise<void>
   ) {
     const literal = `'${text.replace(/'/g, "''")}'`;
-    const sleep = 'PERFORM pg_sleep(0.4);';
+    const sleep = "PERFORM set_config('application_name', 'cmq_test_slow_write', true); PERFORM pg_sleep(0.4);";
     const triggers = {
       // The question insert is the last write of an import: while it sleeps the
       // session is locked, its approval consumed and its status not yet closed.
@@ -665,7 +688,7 @@ test('CMQ import concurrency — an approval can be consumed exactly once', asyn
       let revoked: any;
       await withSlowWrite('import', question.text, async () => {
         const importing = importBatch(owner, reviewId, [{ draftKey: 'q-1', question }]);
-        await pause(80);
+        await waitForSlowWrite();
         revoked = await revoke(owner, reviewId, 'q-1');
         imported = await importing;
       });
