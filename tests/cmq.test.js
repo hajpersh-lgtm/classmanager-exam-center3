@@ -506,7 +506,7 @@ test('a missing score and an invalid score stay distinct and are never replaced 
   assert.ok(result.questions[1].warnings.some((w) => w.code === 'SCORE_INVALID'));
 });
 
-test('a score stated by the PDF is kept exactly, without rounding', async () => {
+test('a score stated by the PDF is kept exactly, and a mark between quarters is refused', async () => {
   setup();
   const result = await validate(buildPackage({
     questions: [
@@ -514,19 +514,24 @@ test('a score stated by the PDF is kept exactly, without rounding', async () => 
       tfQuestion({ id: 'q-b', score: 2.75 })
     ]
   }));
-  assert.equal(result.questions[0].points, 1.333);
-  assert.equal(result.questions[0].scoreState, 'pdf');
-  assert.equal(result.questions[0].status !== 'invalid', true);
+  // 1.333 is not a whole quarter: it is never rounded to a nearby value, it is
+  // reported as unusable and the teacher has to decide the real mark.
+  assert.equal(result.questions[0].points, null);
+  assert.equal(result.questions[0].scoreState, 'invalid');
+  assert.ok(result.questions[0].warnings.some((w) => w.code === 'SCORE_INVALID'));
   assert.equal(result.questions[1].points, 2.75);
   assert.equal(result.questions[1].scoreState, 'pdf');
 });
 
 test('a teacher-edited score is kept exactly and stops being a PDF value', async () => {
   const { batch } = await importedBatch();
-  const edited = CM.ImportService.updateDraftQuestion(batch.id, batch.questions[0].id, { points: 1.333 });
-  assert.equal(edited.points, 1.333);
+  const edited = CM.ImportService.updateDraftQuestion(batch.id, batch.questions[0].id, { points: 1.25 });
+  assert.equal(edited.points, 1.25);
   assert.equal(edited.scoreState, 'teacher');
   assert.equal(edited.status !== 'invalid', true);
+  const refused = CM.ImportService.updateDraftQuestion(batch.id, batch.questions[0].id, { points: 1.13 });
+  assert.equal(refused.points, null, 'a non-quarter mark is never stored as if it were valid');
+  assert.equal(refused.scoreState, 'invalid');
 });
 
 test('mathematical formulas and multiple assets per question are preserved', async () => {

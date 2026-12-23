@@ -112,7 +112,7 @@ test('rejecting or withdrawing a question needs a written reason', () => {
 test('the scope and type labels are the expected Persian wording', () => {
   assert.equal(Q.scopeMeta('official').label, 'رسمی / اشتراکی');
   assert.equal(Q.scopeMeta('private').label, 'شخصی معلم');
-  assert.equal(Q.typeLabel('mcq'), 'تک‌گزینه‌ای');
+  assert.equal(Q.typeLabel('mcq'), 'چهارگزینه‌ای (تک‌پاسخ)');
   assert.equal(Q.typeLabel('unknown'), 'unknown');
 });
 
